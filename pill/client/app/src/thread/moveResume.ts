@@ -5,6 +5,7 @@
 import type { Json, Row } from "@pill/sync";
 import { mayCarryAttached, readAttached } from "../attach/format";
 import type { SentFile } from "../attach/format";
+import { withoutNoticeRefs } from "../attach/noticeRef";
 import { plainOf } from "../attach/userText";
 import { withoutDictationSignature } from "../dictation/signature";
 import { mayCarryBrief, splitBrief, stripBriefContext } from "./brief";
@@ -177,16 +178,18 @@ export function buildResendCommand(thread: string, msg: LastMessage, project: st
     // Those named in place come again by their tokens in the words; the hub reads each once.
     const refs = att.refs.filter((r) => !(r as { inline?: unknown }).inline).map((r) => ({ kind: WIRE_REF_KIND[r.kind] ?? r.kind, id: r.id }));
     const attIds = [...new Set([...att.attachments.map((a) => a.id), ...msg.files.map((f) => f.id)])];
+    // The hub on the line now may be one from before a notice could be named: there it goes as its ID (`noticeRef.ts`).
+    const said = withoutNoticeRefs(linksAsTokens(att.words), refs);
     const nodeFiles = att.files.filter((f) => !f.inline).map((f) => ({ ...(f.node ? { node: f.node } : {}), path: f.path, ...(f.name ? { name: f.name } : {}) }));
     if (notes.length || att.refs.length || att.events.length || attIds.length || att.files.length) {
       return {
         name: "thread.send_attached",
         args: {
           thread,
-          text: linksAsTokens(att.words),
+          text: said.text,
           ...tagged,
           ...(notes.length ? { notes: notes as unknown as Json } : {}),
-          ...(refs.length ? { refs: refs as unknown as Json } : {}),
+          ...(said.refs.length ? { refs: said.refs as unknown as Json } : {}),
           ...(att.events.length ? { events: att.events as unknown as Json } : {}),
           ...(attIds.length ? { attachments: attIds } : {}),
           ...(nodeFiles.length ? { files: nodeFiles as unknown as Json } : {}),

@@ -1191,13 +1191,13 @@ function isDismissed(id: string): boolean {
 }
 
 /** A question for the member, in the flow: the ask card (`asks/AskCard.tsx`) on the one shell, with its mode word. */
-function AskInThread(props: { id: string; parent: Row | null | undefined; running: boolean; noDiscuss?: boolean }): JSX.Element {
+function AskInThread(props: { id: string; parent: Row | null | undefined; running: boolean }): JSX.Element {
   const ask = useRow("ask", () => props.id);
   // Its last title: the copy lets an answered ask go while its card still takes a part answered late (`AskCard`).
   const title = createMemo((was: string = "") => str(ask()?.title) || was);
   return (
     <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={`Asked you: ${title()}`} scope={`ask:${props.id}`} class="mc-ask">
-      <AskCard id={props.id} inThread noDiscuss={props.noDiscuss} />
+      <AskCard id={props.id} inThread />
     </MindCard>
   );
 }
@@ -5600,7 +5600,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         <Show when={list.span().start === 0 && attachedAsk()}>
           {(id) => (
             <div class="th-ask">
-              <AskInThread id={id()} parent={row()} running={running()} noDiscuss />
+              <AskInThread id={id()} parent={row()} running={running()} />
             </div>
           )}
         </Show>

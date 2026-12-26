@@ -573,8 +573,10 @@ fn the_owners_assistant_carries_on_a_note_only_what_it_reads() {
 
 /// An ask with no asking thread (the member's own, about a task) resolves
 /// a note's references as the work of its project sees them: the project,
-/// its outcomes and tasks are there; a sealed compartment's, a routine and
-/// a board message (which work with no thread never reads) are not.
+/// its outcomes and tasks are there, and an open notice; a sealed
+/// compartment's (its notices too), what the owner's assistant posted about
+/// nothing, a routine and a board message (which work with no thread never
+/// reads) are not.
 #[test]
 fn an_ask_with_no_asking_thread_resolves_what_its_projects_work_sees() {
     let mut w = World::new();
@@ -591,6 +593,17 @@ fn an_ask_with_no_asking_thread_resolves_what_its_projects_work_sees() {
         command("routine.create", json!({ "scope": { "kind": "project", "project": launch }, "name": "Launch standup", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Stand up" } })),
     ));
     let post = board_post(&mut w, World::agent(&worker), &launch, "dev/hub", "Hero crop options are in.");
+    let inside = w.thread(Some(&client), "Client A's renewal");
+    let owners = owners_assistant(&mut w);
+    let mut noticed = |by: Actor, project: Option<&ProjectId>, thread: Option<&ThreadId>| -> NoticeId {
+        made(&w.ok(by, command("notice.post", json!({ "text": "Something happened.", "project": project, "thread": thread }))))
+    };
+    let open_notice = noticed(World::agent(&worker), Some(&launch), None);
+    let owners_open = noticed(World::agent(&owners), Some(&launch), None);
+    let sealed_notice = noticed(World::agent(&inside), Some(&client), None);
+    let about_sealed = noticed(World::agent(&inside), None, Some(&inside));
+    let owners_private = noticed(World::agent(&owners), None, None);
+    let owners_own = noticed(World::agent(&owners), None, Some(&owners));
 
     let mut raise = ask_for(&worker, "Publish it?", vec![part("p1", PartKind::Approve)]);
     raise.thread = None;
@@ -606,14 +619,20 @@ fn an_ask_with_no_asking_thread_resolves_what_its_projects_work_sees() {
         (RefKind::Project, client.to_string(), "a sealed project"),
         (RefKind::Routine, routine.to_string(), "a routine"),
         (RefKind::BoardPost, post.to_string(), "a board message"),
+        (RefKind::Notice, sealed_notice.to_string(), "a sealed project's notice"),
+        (RefKind::Notice, about_sealed.to_string(), "a notice about a sealed thread"),
+        (RefKind::Notice, owners_private.to_string(), "the owner's assistant's notice about nothing"),
+        (RefKind::Notice, owners_own.to_string(), "the owner's assistant's notice about its own conversation"),
     ] {
         let why = w.refused(w.member(), note(vec![reference(kind, &id)]));
-        assert!(matches!(why, Rejected::NotFound { .. }), "{what}: {why:?}");
+        assert!(matches!(&why, Rejected::NotFound { row } if row.id == id), "{what}: {why:?}");
     }
     assert_eq!(w.ask(&ask).state, AskState::Open);
-    w.ok(w.member(), note(vec![reference(RefKind::Project, &launch), reference(RefKind::Outcome, &outcome), reference(RefKind::Item, &task)]));
+    w.ok(w.member(), note(vec![reference(RefKind::Project, &launch), reference(RefKind::Outcome, &outcome), reference(RefKind::Item, &task), reference(RefKind::Notice, &open_notice), reference(RefKind::Notice, &owners_open)]));
     let given = w.ask(&ask).parts[0].answer.clone().unwrap();
-    assert_eq!(given.note_refs.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["project", "outcome", "task"]);
+    assert_eq!(given.note_refs.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["project", "outcome", "task", "notice", "notice"]);
+    let told: Vec<_> = given.note_refs.iter().filter_map(|r| r.notice.as_ref()).map(|n| n.thread.as_ref()).collect();
+    assert_eq!(told, vec![Some(&worker), None], "the assistant's conversation is never named");
 }
 
 /// A title or a file name someone else wrote, with line breaks in it, is

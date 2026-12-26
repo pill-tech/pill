@@ -3333,12 +3333,24 @@ pub(crate) fn parts_named(ctx: &Ctx, ask: &Ask) -> R<AskNamed> {
 /// counts as sealed from every thread, as the hub's reads hold such a
 /// notice to the member. False for a notice that is not there (refused so
 /// by the command itself).
-fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
+pub(crate) fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     let Some(notice) = ctx.get::<Notice>(notice.as_str())? else { return Ok(false) };
     let mine = super::reach::reaching(ctx, row)?;
+    notice_sealed(ctx, &mine, Some(&row.id), row.project.as_ref(), &notice)
+}
+
+/// [`notice_sealed_from`] for work of `project` (none: outside projects)
+/// with no thread, as an ask with no asking thread is.
+pub(crate) fn notice_sealed_from_work(ctx: &Ctx, project: Option<&ProjectId>, notice: &Notice) -> R<bool> {
+    notice_sealed(ctx, &super::reach::of_work(ctx, project)?, None, project, notice)
+}
+
+/// Whether `notice` is of work that `mine` does not see: the work of the
+/// thread `me` (none: work with no thread), in the project `home`.
+fn notice_sealed(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, home: Option<&ProjectId>, notice: &Notice) -> R<bool> {
     let mut works = Vec::new();
     if let Some(project) = &notice.project {
-        if (row.project.as_ref() != Some(project) || straddles(&mine)) && ctx.get::<Project>(project.as_str())?.is_some() {
+        if (home != Some(project) || straddles(mine)) && ctx.get::<Project>(project.as_str())?.is_some() {
             works.push(super::reach::of_work(ctx, Some(project))?);
         }
     }
@@ -3347,7 +3359,7 @@ fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
         _ => None,
     };
     for thread in notice.thread.iter().chain(poster) {
-        if *thread == row.id {
+        if Some(thread) == me {
             continue;
         }
         let Some(other) = ctx.get::<Thread>(thread.as_str())? else { return Ok(true) };
@@ -3357,10 +3369,10 @@ fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     // workspace's: seen from open work only. One in the caller's own
     // project, or about the caller, or posted by it, is its own work, never
     // the workspace's (`#8435` P2-1, `#8436`).
-    if notice.project.is_none() && notice.thread.is_none() && poster.is_none() && !sees_thread(&mine, &super::reach::of_work(ctx, None)?) {
+    if notice.project.is_none() && notice.thread.is_none() && poster.is_none() && !sees_thread(mine, &super::reach::of_work(ctx, None)?) {
         return Ok(true);
     }
-    Ok(works.iter().any(|work| !sees_thread(&mine, work)))
+    Ok(works.iter().any(|work| !sees_thread(mine, work)))
 }
 
 /// The other projects a command names beside the one it is about: the

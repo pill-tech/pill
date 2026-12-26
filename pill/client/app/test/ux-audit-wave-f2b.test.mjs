@@ -167,26 +167,13 @@ test("UX-35: LineageBody names each group from its rows; the keys, data-group an
 
 // ── UX-20(2): an ask's trailing buttons wrap as one ─────────────────────────────────────────────────────────────────
 
-test("UX-20(2): Discuss, Open and Dismiss go in one .ask-trail whenever two or more are drawn; one alone stays bare", () => {
+test("UX-20(2): Dismiss is always in the .ask-trail each part's row places, after Open when there is one; Open alone stays bare", () => {
   const card = read("asks/AskCard.tsx");
   assert.match(
     card,
-    /<Show when=\{\[canDiscuss\(\), !!\(src\(\) \|\| elsewhere\(\)\), canDismiss\(\)\]\.filter\(Boolean\)\.length >= 2\} fallback=\{<>\{canDiscuss\(\) && discussButton\(\)\}\{openButton\(\)\}\{dismissButton\(\)\}<\/>\}>\s*<span class="ask-trail">\s*\{canDiscuss\(\) && discussButton\(\)\}\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}\s*<\/span>/,
+    /<Show when=\{canDismiss\(\)\} fallback=\{openButton\(\)\}>\s*<span class="ask-trail">\s*\{openButton\(\)\}\s*\{dismissButton\(\)\}\s*<\/span>/,
   );
-  assert.doesNotMatch(card, /<Show when=\{canDiscuss\(\) && \(src\(\) \|\| elsewhere\(\)\)\}/, "the old rule, which left Discuss and Dismiss apart in a thread");
-  assert.doesNotMatch(card, /<span class="ask-trail">\s*\{discussButton\(\)\}/, "Discuss is never drawn in the trail unguarded");
-  // The rule as a table, as the card draws it: wrapped whenever two or more are drawn, and Discuss only where it may be.
-  const drawn = (discuss, source, dismiss) => ({
-    wrap: [discuss, source, dismiss].filter(Boolean).length >= 2,
-    buttons: [discuss && "Discuss", source && "Open", dismiss && "Dismiss"].filter(Boolean),
-  });
-  assert.deepEqual(drawn(true, false, true), { wrap: true, buttons: ["Discuss", "Dismiss"] }, "in a thread: Discuss + Dismiss");
-  assert.deepEqual(drawn(true, true, false), { wrap: true, buttons: ["Discuss", "Open"] }, "in Inbox: Discuss + Open");
-  // A noDiscuss card in a thread (the thread's own attached ask) for a task's or a routine's ask: Open and Dismiss
-  // wrapped, and no Discuss (review P2-1).
-  assert.deepEqual(drawn(false, true, true), { wrap: true, buttons: ["Open", "Dismiss"] }, "noDiscuss: Open + Dismiss, no Discuss");
-  assert.deepEqual(drawn(false, false, true), { wrap: false, buttons: ["Dismiss"] }, "Dismiss alone");
-  assert.deepEqual(drawn(true, false, false), { wrap: false, buttons: ["Discuss"] }, "Discuss alone");
+  assert.doesNotMatch(card, /discussButton|canDiscuss|noDiscuss/, "no Discuss on a card");
   const css = read("asks/ask-origin.css");
   assert.match(css, /\.ask-trail\{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;max-width:100%\}/);
 });

@@ -90,7 +90,7 @@ export function opensFrom(src: ReturnType<typeof useSource>, inThread?: boolean)
 }
 
 /**
- * The plain action that opens where an ask was raised, beside Discuss: none in the thread it is drawn in. `bare` draws
+ * The plain action that opens where an ask was raised, beside Copy ID: none in the thread it is drawn in. `bare` draws
  * the icon alone, named for a screen reader and by its title, where a header has no room for the words.
  */
 export function OpenSource(props: { ask: Row; inThread?: boolean; class?: string; bare?: boolean }): JSX.Element {

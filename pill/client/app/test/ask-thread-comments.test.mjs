@@ -1,5 +1,5 @@
-// In a thread, the ask card takes a comment beside its answer (#17930): "Add a comment" sits in the row before Discuss
-// and Dismiss (Dismiss stays last; no More and no Answer in words there, the composer is below), opens the comment
+// In a thread, the ask card takes a comment beside its answer (#17930): "Add a comment" sits in the row before
+// Dismiss (Dismiss stays last; no More and no Answer in words there, the composer is below), opens the comment
 // field inside the card with the focus in it, and every kind that takes a note (an approval, a choice, a file, a script
 // approval) sends what was typed as the answer's `note`, which the card then shows under the part's decision. At 1440
 // (mouse), 834 and 390 (finger), in Dark and in Light. `PILL_SHOTS=<dir>` keeps a picture of each cell: the card at
@@ -173,7 +173,8 @@ for (const [width, height, finger] of [
         assert.ok(!row.includes("Answer in words"), `no Answer in words in a thread: ${J(row)}`);
         assert.equal(row.at(-1), "Dismiss", `Dismiss last: ${J(row)}`);
         assert.ok(row.indexOf("Add a comment") < row.indexOf("Dismiss"), J(row));
-        if (row.includes("Discuss")) assert.ok(row.indexOf("Add a comment") < row.indexOf("Discuss") && row.indexOf("Discuss") < row.indexOf("Dismiss"), `Discuss before Dismiss: ${J(row)}`);
+        assert.ok(!row.includes("Discuss"), `no Discuss: ${J(row)}`);
+        assert.equal(await app.run(`${card(rest)}.querySelector('.ask-end .ask-copy')?.getAttribute('aria-label') ?? null`), "Copy ask ID", "Copy ID in its head");
         assert.equal(await app.run(`!!${card(rest)}.querySelector('.akd-more')`), false, "no More on a card in a thread");
         assert.equal(await app.run(`!!${card(rest)}.querySelector('.anote')`), false, "no field until asked for");
         await shot("rest", `${card(rest)}.closest('.mc-ask')`);

@@ -1095,7 +1095,7 @@ html[data-u-at="desk"] .pjp .shl-r {
   text-wrap: balance;
 }
 /* Where the answers would wrap (a phone, the chat's bubble) they are whole rows of one width: four as two and two, three
-   in one. What ends a card's row (Discuss, Dismiss) stands under them, on the text's edge. */
+   in one. What ends a card's row (Open thread, Dismiss) stands under them, on the text's edge. */
 @container (max-width: 440px) {
   .capr > .nip-acts {
     display: grid;

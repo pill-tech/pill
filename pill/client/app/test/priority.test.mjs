@@ -2,7 +2,7 @@
 //
 // 1. An ask whose question is its title says it once: no second line under the title repeating it. Words that add
 //    something (a spend's vendor and item) stay.
-// 2. Discuss ends the ask's row of answers, on the same line as its buttons, not on a row of its own.
+// 2. Dismiss ends the ask's row of answers, on the same line as its buttons, not on a row of its own.
 // 3. Outcomes (the sidebar's and a project's page) has an info button: its popover says the order is the priority
 //    and Learn more opens How priority works, a dialog with a small queue that reorders and shows where agents
 //    that free up go: the highest outcome with tasks waiting takes them all until none are left, and only then the
@@ -29,29 +29,29 @@ const BRUNCH = "Which brunch place?";
 const RESERVE = "Reserve the API tier for a year";
 const card = (title) => `[...document.querySelectorAll('article.ask')].find((a) => a.querySelector('h3 span')?.textContent === ${JSON.stringify(title)})`;
 
-/** A card's facts: the words under its title, where Discuss is, and the answer buttons on its line. */
+/** A card's facts: the words under its title, where Dismiss is, and the answer buttons on its line. */
 const CARD = (title) => `(() => {
   const c = ${card(title)};
   if (!c) return null;
   c.scrollIntoView({ block: 'center' });
   const words = [...c.querySelectorAll('.pt > .akm, .pt > .lq')].map((e) => e.textContent.trim());
-  const d = c.querySelector('.ask-dsc');
-  // Discuss and Dismiss are kept together (.ask-trail) in the row of answers, so they wrap as one.
+  const d = c.querySelector('.ask-dms');
   const row = d?.closest('.acts');
-  const last = d?.closest('.ask-trail')?.lastElementChild;
   const btns = row ? [...row.querySelectorAll(':scope > .btn')] : [];
   const top = (e) => Math.round(e.getBoundingClientRect().top + e.getBoundingClientRect().height / 2);
   return {
     words,
-    discussIn: (row ?? d?.parentElement)?.className ?? null,
+    dismissIn: (row ?? d?.parentElement)?.className ?? null,
     ownLine: !!c.querySelector(':scope > .dsc'),
     buttons: btns.map((b) => [...b.childNodes].filter((n) => !(n.classList && n.classList.contains('sr'))).map((n) => n.textContent).join('').trim()),
     sameLine: !!d && btns.length > 0 && Math.abs(top(d) - top(btns[0])) <= 2,
-    // In a thread the row ends with Dismiss, last and quiet (T1, 7.2 rule 4), Discuss just before it: the row's last
+    // In a thread the row ends with Dismiss, last and quiet (T1, 7.2 rule 4): the row's last
     // control ends at the card's right.
-    right: !!last && Math.round(c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight) - last.getBoundingClientRect().right),
-    dismissLast: !!row && !!last && row.lastElementChild === last.parentElement && last.classList.contains('ask-dms') && last.previousElementSibling === d,
-    // Each box from Discuss up to the card: its right edge, end padding and display, so a short row names what holds it.
+    right: !!d && Math.round(c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight) - d.getBoundingClientRect().right),
+    dismissLast: !!row && !!d && row.lastElementChild?.contains(d) === true,
+    discuss: [...c.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Discuss'),
+    copy: c.querySelector('.ask-end .ask-copy')?.getAttribute('aria-label') ?? null,
+    // Each box from Dismiss up to the card: its right edge, end padding and display, so a short row names what holds it.
     chain: (() => { const out = []; for (let e = d; e && e !== c.parentElement; e = e.parentElement) { const cs = getComputedStyle(e); out.push((e.className || e.tagName) + '|' + Math.round(e.getBoundingClientRect().right) + '|' + cs.paddingRight + '|' + cs.display + '|' + cs.maxWidth); } return out; })(),
   };
 })()`;
@@ -70,7 +70,7 @@ const DIALOG = `(() => {
   return { role: d.getAttribute('role'), modal: d.getAttribute('aria-modal'), title: d.querySelector('h1')?.textContent, items, wide: d.scrollWidth - d.clientWidth };
 })()`;
 
-test("an ask says its question once, Discuss sits on its answers' line, and outcome priority is explained", async (t) => {
+test("an ask says its question once, Dismiss sits on its answers' line, and outcome priority is explained", async (t) => {
   const app = await openApp({ signal: t.signal });
   try {
     const project = app.world.projects[0];
@@ -80,31 +80,25 @@ test("an ask says its question once, Discuss sits on its answers' line, and outc
     cmd(app.hub, "ask.raise", { thread: weekend, title: RESERVE, parts: [{ kind: "spend", vendor: "Amazon Web Services", item: "Reserved instances, 6 × m7g.xlarge, 1 year, no upfront", amount: 1_384_000, currency: "USD", how_often: "monthly" }] });
 
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(weekend)} } })`);
-    const brunch = await app.until(`(() => { const r = ${CARD(BRUNCH)}; return r && r.discussIn && r; })()`, 15_000);
+    const brunch = await app.until(`(() => { const r = ${CARD(BRUNCH)}; return r && r.dismissIn && r; })()`, 15_000);
     assert.deepEqual(brunch.words, [], `the question that is its title is not said again: ${JSON.stringify(brunch)}`);
-    assert.match(brunch.discussIn, /\bacts\b/, "Discuss is in the answers' row");
-    assert.equal(brunch.ownLine, false, "no row of its own for Discuss");
+    assert.match(brunch.dismissIn, /\bacts\b/, "Dismiss is in the answers' row");
+    assert.equal(brunch.discuss, false, "no Discuss on the card");
+    assert.equal(brunch.copy, "Copy ask ID", "Copy ID in its head");
+    assert.equal(brunch.ownLine, false, "no row of its own for Dismiss");
     // A choice's options are rows to pick, the recommended one picked and named; Choose sends what is picked.
     assert.deepEqual(brunch.buttons, ["Choose"]);
     const brunchOptions = await app.run(`[...${card(BRUNCH)}.querySelectorAll('.aop .aop-o')].map((o) => [o.querySelector('b').textContent, !!o.querySelector('.aop-r'), o.querySelector('input').checked])`);
     assert.deepEqual(brunchOptions, [["The Wharf", true, true], ["Dock 7", false, false]]);
-    assert.ok(brunch.sameLine, `Discuss on the buttons' line: ${JSON.stringify(brunch)}`);
-    assert.ok(brunch.dismissLast, `Dismiss last, Discuss just before it: ${JSON.stringify(brunch)}`);
+    assert.ok(brunch.sameLine, `Dismiss on the buttons' line: ${JSON.stringify(brunch)}`);
+    assert.ok(brunch.dismissLast, `Dismiss last: ${JSON.stringify(brunch)}`);
     assert.ok(brunch.right >= 0 && brunch.right <= 1, `the row ends at the card's right: ${JSON.stringify(brunch)}`);
 
-    const reserve = await app.until(`(() => { const r = ${CARD(RESERVE)}; return r && r.discussIn && r; })()`, 15_000);
+    const reserve = await app.until(`(() => { const r = ${CARD(RESERVE)}; return r && r.dismissIn && r; })()`, 15_000);
     assert.deepEqual(reserve.words, ["Amazon Web Services Reserved instances, 6 × m7g.xlarge, 1 year, no upfront"], "words that add to the title stay");
     assert.deepEqual(reserve.buttons, ["Approve", "Not now"]);
-    assert.ok(reserve.sameLine, `Discuss on Approve's line: ${JSON.stringify(reserve)}`);
+    assert.ok(reserve.sameLine, `Dismiss on Approve's line: ${JSON.stringify(reserve)}`);
     await shoot(app, "ask-thread-ink");
-
-    // Discussing an ask: the card rides along in the new thread, without a Discuss of its own (noDiscuss).
-    await app.run(`${card(BRUNCH)}.querySelector('.ask-dsc').click()`);
-    const along = await app.until(`(() => { const c = document.querySelector('.th-ask article.ask'); return c && { discuss: !!c.querySelector('.ask-dsc'), buttons: c.querySelectorAll('.acts > .btn').length }; })()`, 15_000);
-    assert.equal(along.discuss, false, "no Discuss on the ask being discussed");
-    assert.ok(along.buttons > 0, `its answers still show: ${JSON.stringify(along)}`);
-    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${JSON.stringify(weekend)} } })`);
-    await app.until(`!!${card(BRUNCH)}`, 15_000);
 
     // No mid-dot in anything this work draws.
     assert.equal(await app.run(`[...document.querySelectorAll('article.ask')].some((a) => a.textContent.includes('\\u00b7'))`), false);
@@ -228,13 +222,13 @@ test("on a phone: the ask's row wraps cleanly and How priority works fits, with 
     const brunch = await app.until(`(() => {
       const c = ${card(BRUNCH)};
       if (!c) return null;
-      const d = c.querySelector('.acts .ask-dsc');
+      const d = c.querySelector('.acts .ask-dms');
       if (!d) return null;
       const cr = c.getBoundingClientRect(), dr = d.getBoundingClientRect();
       return { inside: dr.left >= cr.left && dr.right <= cr.right + 0.5, h: dr.height, wide: c.scrollWidth - c.clientWidth };
     })()`, 15_000);
-    assert.ok(brunch.inside && brunch.wide <= 0, `Discuss stays inside the card: ${JSON.stringify(brunch)}`);
-    assert.ok(brunch.h >= 44, `Discuss is a thumb's 44px: ${brunch.h}`);
+    assert.ok(brunch.inside && brunch.wide <= 0, `Dismiss stays inside the card: ${JSON.stringify(brunch)}`);
+    assert.ok(brunch.h >= 44, `Dismiss is a thumb's 44px: ${brunch.h}`);
     await shoot(app, "ask-thread-phone");
 
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "none" } })`);

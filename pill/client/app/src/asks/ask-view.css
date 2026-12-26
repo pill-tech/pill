@@ -14,8 +14,8 @@
 .bd .akv-a{--_akv-gap:24px;display:grid;gap:var(--_akv-gap);min-width:0}
 /* ---- The head: one row for the title and what is done with the ask, one quiet line under it for where it came from ----
    The same for an ask and a notice, on every frame. The title keeps one line and ends in an ellipsis (pressed, it shows
-   whole: `data-whole`); Discuss, Open thread and More stand at its row's end, never on a row of their own. On a phone
-   that row is the page's bar (`.pgh`). Where the row is narrow the two are icons, named as before. */
+   whole: `data-whole`); Open thread, Copy ID and More stand at its row's end, never on a row of their own. On a phone
+   that row is the page's bar (`.pgh`). Copy ID is always an icon; where the row is narrow Open thread is one too. */
 .bd .akv-h{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;container-type:inline-size}
 .bd .akv-tr{display:flex;align-items:center;gap:16px;min-width:0;min-height:var(--u-tap)}
 .bd .akv-t{justify-self:start;max-width:100%;margin:0}
@@ -42,7 +42,18 @@
 .bd :is(.pgh,.akv-m)>.akv-acts{gap:0}
 .bd :is(.pgh,.akv-m)>.akv-acts>.btn{justify-content:center;width:44px;min-width:44px;min-height:44px;padding:0;background:none;color:var(--u-text-2)}
 .bd :is(.pgh,.akv-m)>.akv-acts .akv-al{display:none}
-.bd .akv-acts>.btn:is(:hover,:focus-visible){color:var(--u-text)}
+/* A phone's bar has room for one: where there is a More, Copy ID is in it, and the title takes the room. */
+.bd .pgh>.akv-acts:has(.akd-more,.akn-ways)>.cpi{display:none}
+.bd .akv-acts>.cpi{flex:none;color:var(--u-text-2)}
+.bd .akv-acts>:is(.btn,.cpi):is(:hover,:focus-visible),.bd .akv-acts>.cpi[data-copied]{color:var(--u-text)}
+/* One filled action, Open thread; after it icons of one weight and one tone (Snooze, Copy ID, More), and Open thread as
+   one of them where it is an icon too. */
+.bd .akv-acts>.akv-sz{justify-content:center;width:var(--u-tap);padding:0;background:none;color:var(--u-text-2)}
+.bd .akv-acts>.akv-sz:is(:hover,[aria-expanded=true]){background:var(--u-step);color:var(--u-text)}
+.bd .akv-acts>.akv-sz .ic.s,.bd :is(.pgh,.akv-m)>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:1.8}
+@container (max-width:599.98px){.bd .akv-tr>.akv-acts>.btn .ic.s{width:16px;height:16px;stroke-width:1.8}}
+.bd .akv-acts :is(.akd-more .ic.s,.akv-pop .ic.s,.akn-ways .u-ic){width:18px;height:18px;stroke-width:1.6}
+.bd .akv-acts .akn-ways .u-ib:not(:hover,[aria-expanded=true]){color:var(--u-text-2)}
 
 /* Where it came from: its state, its project, who asked in which thread about which task, on one line. Each name gives
    way by itself, ending in an ellipsis, so the line still names the thread and the task when neither fits whole and
@@ -331,10 +342,12 @@ html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
 html[data-u-at="phone"] .akp-req>.akp-req-f>textarea{font-size:16px}
 /* A title line with a link drawn as its markdown (`titleMd`, as the sheet's `.mbi-tw`): the head's own type, its link the
    kit's, wrapping in the title's own room beside the chip and More. */
-.akn-tw,.akn-tw :is(p,h1,h2,h3){display:inline;margin:0;font:inherit;color:inherit}
+/* Under the title's class, over the words' own (`.pz-w`, as specific and later in the sheet): their grid would keep the
+   title from its ellipsis, their type is a paragraph's, and their `text-wrap:pretty` lets it wrap. */
+.akv-t .akn-tw,.akv-t .akn-tw :is(p,h1,h2,h3){display:inline;margin:0;font:inherit;color:inherit;text-wrap:inherit}
 .akn-chip{display:inline-flex;flex:none;align-items:center;height:24px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--u-step);font:var(--u-t-small)}
 .akn-chip.akn-past{color:var(--u-text-2)}
-/* The head's More (Open in Files, Pin to sidebar): one icon button at its row's end, at every width. */
+/* The head's More (Open in Files, Pin to sidebar, Copy ID): one icon button at its row's end, at every width. */
 .akn-ways{display:inline-flex;flex:none;align-items:center}
 .akn-words{font:var(--u-t-read)}
 /* The notice's foot is the ask's answer bar (`.akb`, asks-focus.css, which docks both): the same tray end to end on the
@@ -404,7 +417,7 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
    the channel wizard's column does (assistant/setup/setup.css). The deck stays under the bar, never over the ask's head
    row (unified.css); while it is up the ask starts under the deck at rest, as tall as it stands now
    (`--u-toast-persistent-h`, kit/Toast.tsx: max(the front card plus its peeks, the tallest toast that stays among the
-   cards drawn)), plus 12px, so its title, who asked, Discuss, Open thread and More stay seen and pressable; a toast that
+   cards drawn)), plus 12px, so its title, who asked, Open thread, Copy ID and More stay seen and pressable; a toast that
    goes, raised in front of it (a dismissal's), deepens the deck only when its card and the peeks stand taller than the
    tallest that stays, and the ask follows until it leaves. Toasts that go,
    alone, move nothing: they keep the top right corner (the phone's top, an Undo's under its bar) for their few seconds

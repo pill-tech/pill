@@ -223,7 +223,7 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
             // An iPad upright: the stepper starts the row, Previous clear, and most of Next under it for its seven seconds.
             if (pad) assert.ok(meets(at.card, following) && !following.hit, `${tag}: Next under the toast, as said: ${J({ card: at.card, following })}`);
             // The title's actions end its row, in the toast's corner: under it for its seven seconds, each one, as said.
-            for (const label of ["Discuss", "Open thread", ...(beside ? ["Snooze"] : []), "More"]) {
+            for (const label of ["Open thread", ...(beside ? ["Snooze"] : []), "Copy ask ID", "More"]) {
               const h = named(label);
               assert.ok(meets(at.card, h) && !h.hit, `${tag}: ${label} under the toast, as said: ${J({ card: at.card, h })}`);
             }

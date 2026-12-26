@@ -189,8 +189,9 @@ const Card = () => (
           live={!ro && answer === "open"}
           trail={
             <span class="ask-trail">
-              <button type="button" class="lk">
-                Discuss
+              <button type="button" class="lk ask-src">
+                <Ic i="i-open" class="ic s" />
+                Open thread
               </button>
               <button type="button" class="lk ask-dms">
                 Dismiss

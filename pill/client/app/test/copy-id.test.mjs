@@ -1,8 +1,9 @@
-// Copying a thread's, task's or outcome's ID to reference it elsewhere: the clipboard helper on every kind of page (the
+// Copying a thread's, task's, outcome's, ask's or notice's ID to reference it elsewhere: the clipboard helper on every kind of page (the
 // Clipboard API, and the old selection way where it is missing or refuses), the toast's words, and the copy button on
 // every surface that shows one: a thread's header and menu, a helper's card, a sidebar row (live and settled), the
 // queue, an outcome's header and menu, the sidebar's and the project page's outcome rows, a task's header (wide and
-// phone) and menu (owed, closed and dropped), and a task's row. Never an ID on screen.
+// phone) and menu (owed, closed and dropped), and a task's row. Never an ID on screen. An ask's and a notice's own places are
+// `inbox-copy-id-chips.test.mjs`'s.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -166,6 +167,8 @@ test("copyEntityId: the toast's words for each kind and for a failure, never the
   assert.equal(copiedWords("thread", true), "Thread ID copied");
   assert.equal(copiedWords("task", true), "Task ID copied");
   assert.equal(copiedWords("outcome", true), "Outcome ID copied");
+  assert.equal(copiedWords("ask", true), "Ask ID copied");
+  assert.equal(copiedWords("notice", true), "Notice ID copied");
   assert.equal(copiedWords("task", false), "Couldn't copy ID");
   const said = [];
   const stop = onCopied((w) => said.push(w));

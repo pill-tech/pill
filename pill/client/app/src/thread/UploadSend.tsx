@@ -151,7 +151,7 @@ const focusLost = () => !document.activeElement || document.activeElement === do
  */
 function editFrom(item: OutgoingSend, into?: string): void {
   const went = editOutgoing(item.id, into);
-  if (into && went && went !== into) go({ project: item.about?.project ?? item.brief?.project ?? null, screen: { kind: "new" } });
+  if (into && went && went !== into) go({ project: item.brief?.project ?? null, screen: { kind: "new" } });
 }
 
 function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: string }): JSX.Element {
@@ -170,7 +170,7 @@ function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: string }): 
   const editable = () => {
     const i = props.item;
     if (transcribing(i)) return false;
-    return !!wordsOf(spokenValue(i)) || i.value.some(isChip) || i.cites.length + i.notes.length + i.refs.length > 0 || !!i.brief || !!i.about;
+    return !!wordsOf(spokenValue(i)) || i.value.some(isChip) || i.cites.length + i.notes.length + i.refs.length > 0 || !!i.brief;
   };
   let root: HTMLDivElement | undefined;
   // The focus was in its actions: once they go (the message sent, edited back, cancelled, or being sent), it goes back

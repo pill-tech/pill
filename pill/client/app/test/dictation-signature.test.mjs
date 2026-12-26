@@ -425,14 +425,11 @@ test("the hub reads off a signature before the very brief and ask heads the clie
   const briefed = withBrief(S.withDictationSignature("hook up linear"), { kind: "plugin", subject: "Linear", instruction: "Connect it.", facts: [] });
   assert.ok(briefed.includes(`${SIG}\n\n${heads[0]}`), JSON.stringify(briefed));
 
-  // `asks/context.ts`'s opening, byte for byte: as `askContext` writes it and as `stripAskContext` looks for it.
+  // `asks/context.ts`'s opening, byte for byte, as `stripAskContext` looks for it in a message an older app sent about an ask.
   const context = read("../src/asks/context.ts");
-  const opens = /const out = \[`([^`$]*)\$\{str\(ask\.title\)\}/.exec(context);
-  assert.ok(opens, "askContext opens with its head, then the ask's title");
-  assert.equal(opens[1], heads[1], "ask context head byte for byte");
   const strips = /const head = "((?:[^"\\]|\\.)*)";/.exec(context);
   assert.ok(strips, "stripAskContext looks for its head");
-  assert.equal(JSON.parse(`"${strips[1]}"`), heads[1], "the head it strips is the one it writes");
+  assert.equal(JSON.parse(`"${strips[1]}"`), heads[1], "the head it strips, byte for byte");
 });
 
 test("the hub cuts a brief's unseen context at the very mark the client writes: CONTEXT_MARK never drifts", async () => {

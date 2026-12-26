@@ -143,10 +143,12 @@ function keep(hub, name, bytes) {
  * a proposal waiting, the crop opens the head until the card has read the file and the proposal after, so a run that
  * must open one revision every time (webkit-qa/file-panel-equivalence.mjs) seeds none.
  */
-export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true } = {}) {
+export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true, plain = false } = {}) {
+  // `plain`: titles as a person writes them, for pictures; else each run's are its own.
+  const own = plain ? "" : ` ${Date.now().toString(36)}`;
   const projects = rows(hub, "project");
   const project = projects[0]?.id ?? null;
-  const title = `Budget review ${Date.now().toString(36)}`;
+  const title = `Budget review${own}`;
   cmd(hub, "thread.create", { ...(project ? { project } : { project: null }), title, harness: "claude-code" });
   const thread = rows(hub, "thread").find((t) => t.title === title)?.id;
   if (!thread) throw new Error("the thread was not made");
@@ -194,7 +196,7 @@ export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true
   }
 
   // An ask in the thread that pins the head, and a notice that delivers it.
-  const askTitle = `Sign off the Q4 budget ${Date.now().toString(36)}`;
+  const askTitle = `Sign off the Q4 budget${own}`;
   cmd(
     hub,
     "ask.raise",

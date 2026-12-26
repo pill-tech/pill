@@ -886,10 +886,10 @@ test("Focus at 834 under a finger: the open ask's bar, read-back and stepper are
       });
     })()`);
     assert.ok(look.some((x) => /btn pri/.test(x.what)), `the bar's send button: ${J(look)}`);
-    // The head: the stepper, Discuss, Open thread and More, each there; Back is the sidebar's (`.sh-back`), none of the
+    // The head: the stepper, Open thread, Copy ID and More, each there; Back is the sidebar's (`.sh-back`), none of the
     // ask's own beside it (#38479).
     assert.ok(!look.some((x) => /akv-bk/.test(x.what)) && (await app.run(`!!document.querySelector('.app.r27 > .sh > .sh-back')`)), `one Back, the sidebar's: ${J(look)}`);
-    for (const [name, re] of [["the stepper", /^ib:/], ["Discuss", /:Discuss/], ["Open thread", /:Open thread/], ["More", /akd-more/]]) assert.ok(look.some((x) => re.test(x.what)), `${name} in the head: ${J(look)}`);
+    for (const [name, re] of [["the stepper", /^ib:/], ["Open thread", /:Open thread/], ["Copy ID", /:Copy ask ID/], ["More", /akd-more/]]) assert.ok(look.some((x) => re.test(x.what)), `${name} in the head: ${J(look)}`);
     assert.deepEqual(look.filter((x) => x.w < 44 || x.h < 44 || !x.inside || !x.hit || x.cut), [], `under 44, out of the window, covered or cut: ${J(look)}`);
   } finally {
     await app.close();

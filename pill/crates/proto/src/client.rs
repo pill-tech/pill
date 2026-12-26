@@ -110,6 +110,8 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `working_set_jobs`: see [`WORKING_SET_JOBS_FEATURE`].
 ///
+/// `notice_ref`: see [`NOTICE_REF_FEATURE`].
+///
 /// `integration_owner_step_input`: the hub takes the code an integration's
 /// sign-in page shows (`integration.owner_step_input`, and `owner_step`'s
 /// `login_complete`). A client offers a way in that needs one only on a hub
@@ -122,7 +124,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `dictation_chunked_audio`: see [`DICTATION_CHUNKED_AUDIO_FEATURE`].
 ///
 /// `deliverables_paged`: see [`DELIVERABLES_PAGED_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -214,6 +216,13 @@ pub const PROJECT_PROPOSE_TEAM_FEATURE: &str = "project_propose_team";
 /// the switch, and the ask for it, covers threads only on a hub that said
 /// this.
 pub const REMOTE_COMMANDS_THREADS_FEATURE: &str = "remote_commands_threads";
+
+/// The feature a hub says when a reference may name a notice
+/// ([`crate::attach::RefKind::Notice`]): in `thread.send_attached`'s `refs`,
+/// as an inline chip and in `entities.resolve`. A hub from before it reads
+/// neither the kind (it refuses the whole command) nor the chip, so a client
+/// sends one a notice's id as plain words.
+pub const NOTICE_REF_FEATURE: &str = "notice_ref";
 
 /// The feature that says a hub answers [`PageRequest::after`] and
 /// [`PageRequest::around`].
@@ -2721,6 +2730,7 @@ mod tests {
         // NI-W1: a web deploy card's owner actions, on a hub that says it takes them.
         assert_eq!(WEB_DEPLOY_ACTIONS_FEATURE, "web_deploy_actions");
         assert_eq!(CLIENT_FEATURES.iter().filter(|f| **f == WEB_DEPLOY_ACTIONS_FEATURE).count(), 1);
+        assert!(CLIENT_FEATURES.contains(&NOTICE_REF_FEATURE));
         let bundle = PageAuthBundle {
             kind: PageAuthKind::OAuth,
             access_token: Some("tok_access_9f8e7d".into()),

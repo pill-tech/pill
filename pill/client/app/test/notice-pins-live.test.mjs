@@ -44,6 +44,7 @@ const { useNoticePins } = await load("asks/NoticeDetailSheet", {
   "../kit/Button": none("Btn"),
   "../kit/Sheet": none("Sheet"),
   "../kit/say": none("ago"),
+  "../CopyId": none("CopyIdButton"),
   "../ui": none("Ic", "ProjectIcon", "cap", "str"),
   "./NoticeView": "const pinsOfNotice = (id) => globalThis.__noticePins.read(id), samePins = (a, b) => a.length === b.length && a.every((p, i) => p.deliverable === b[i].deliverable && p.revision === b[i].revision);",
   "./LinkCard": none("LinkCard"),

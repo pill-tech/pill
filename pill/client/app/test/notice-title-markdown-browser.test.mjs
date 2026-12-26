@@ -55,6 +55,9 @@ const HEAD = `(() => {
     html: t.innerHTML.slice(0, 600),
     link: a ? { href: a.getAttribute('href'), text: a.textContent.trim() } : null,
     title: R(t), lines, chip: R(h.querySelector('.akn-chip')), ways: R(h.querySelector('.akn-ways')),
+    // Drawn as markdown: every box between the title and its words inline, else the title ends with no ellipsis; its type the title's.
+    md: [...t.querySelectorAll('.akn-tw, .akn-tw p')].map((e) => { const c = getComputedStyle(e), o = getComputedStyle(t); return [c.display, c.fontSize === o.fontSize && c.fontWeight === o.fontWeight && c.fontFamily === o.fontFamily]; }),
+    ends: getComputedStyle(t).textOverflow,
     body: words ? words.textContent.replace(/\\s+/g, ' ').trim() : '',
     sideways: document.documentElement.scrollWidth > innerWidth + 1,
     coarse: matchMedia('(pointer: coarse)').matches,
@@ -71,7 +74,7 @@ test("Notice Focus heads a bold or linked title in its words, its link live, its
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   await app.listen();
   try {
-    const world = seedDeliverables(app.hub);
+    const world = seedDeliverables(app.hub, { plain: true });
     assert.ok(world.notice, "the demo's notice posted and pinned the file");
     const posted = (out, text) => J(out).match(/ntc_[0-9A-HJKMNP-TV-Z]{26}/)?.[0] ?? rows(app.hub, "notice").find((n) => n.text === text)?.id;
     const post = (text, tag) => {
@@ -109,7 +112,9 @@ test("Notice Focus heads a bold or linked title in its words, its link live, its
       assert.doesNotMatch(h.text, RAW, `${tag}: no markdown left standing`);
       if (link) {
         assert.deepEqual(h.link, link, `${tag}: the link is live in the head: ${J(h.html)}`);
+        assert.ok(h.md.length >= 2 && h.md.every(([display, own]) => display === "inline" && own), `${tag}: the title's own line and type: ${J(h.md)}`);
       } else assert.equal(h.link, null, `${tag}: no link`);
+      assert.equal(h.ends, "ellipsis", tag);
       assert.ok(h.lines.length > 0, `${tag}: the title has its line`);
       // By its words' own boxes: on a phone the title's is a finger's 44px, pressed to read it whole.
       const tall = Math.max(...h.lines.map((l) => l.b)) - Math.min(...h.lines.map((l) => l.t));

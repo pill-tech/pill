@@ -10,7 +10,6 @@ import { docked, isRoot } from "./shell/dock";
 import { isMobileViewport } from "./thread/deskState";
 import { parentOf as folderOf } from "./files/explorer";
 import { entryShown } from "./shell/historyEntry";
-import { holdReload } from "./shell/unsaved";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
 export type Screen = { kind: "thread"; id: string; lineage?: boolean; run?: string } | { kind: "needs"; ask?: string; notice?: string; history?: boolean } | { kind: "deliverable"; id: string; rev?: string; compare?: string; view?: "compare"; note?: string; page?: boolean } | { kind: "runs"; id?: string } | { kind: "queue" } | { kind: "files"; node?: string; path?: string; view?: "expanded" | "compare"; note?: string } | { kind: "terminal"; node?: string; session?: string; cwd?: string } | { kind: "board"; channel?: string; post?: string } | { kind: "wiki"; slug?: string; folder?: string; contact?: string } | { kind: "settings"; part?: string } | { kind: "settings-page"; area?: SettingsArea; path?: string[]; unknown?: boolean } | { kind: "roles" } | { kind: "agent-discussions" } | { kind: "deliverables" } | { kind: "views" } | { kind: "view"; slug: string; params?: Record<string, string> } | { kind: "usage"; range?: string } | { kind: "outcome"; id: string; item?: string } | { kind: "new" } | { kind: "chat"; channel: string; contact: string } | { kind: "assistant"; tab?: AssistantTab; sel?: string; add?: boolean; plugins?: AssistantPlugins } | { kind: "onboarding"; step: OnboardingStep; beat?: number } | { kind: "in-app" } | { kind: "overview" } | { kind: "none" };
@@ -1642,7 +1641,7 @@ function accepted(was: number): void {
 function putUp(next: Place, step: number, at = cursor): void {
   // Back or Forward leaves the screen as a press does: on a phone the drawer over it is put away, so the screen Back
   // went to is the one seen.
-  leaving(next, true, at, at + step);
+  leaving(next, true);
   // Back or Forward to another project's screen: its threads kept warm first, as a press there does.
   if (next.project !== place().project) {
     try {
@@ -1692,28 +1691,6 @@ if (typeof document !== "undefined") {
 
 /** For measuring a switch: when the screen asked for was put up. */
 export const marks: { asked: number; shown: number; thread: string | null } = { asked: 0, shown: 0, thread: null };
-
-/** An ask taken into a new discussion (Discuss): the composer there holds it until it is sent or removed. */
-type Attached = { ask: string; project: string | null };
-const [attached, writeAttached] = createSignal<Attached | null>(null, { ownedWrite: true });
-/**
- * `attached` as last set. Solid 2.0 settles a set later, and a move that waited for a step runs in the very tick the step
- * lands (`landed`): what it leaves is read here, never the signal's value from before the step gave the ask back.
- */
-let attachedNow: Attached | null = null;
-export function setAttached(a: Attached | null): void {
-  attachedNow = a;
-  writeAttached(a);
-}
-export { attached };
-/**
- * An attached ask whose new discussion was left to read that same ask on its own screen (Read it all): kept with the
- * history entry the discussion stands on (`at`), and given back only by a step straight back onto that entry, where its
- * words still wait. Any other move lets it go (`leaving`), so it never turns up on a discussion it was not taken into.
- * Never `attached` meanwhile: a new discussion opened from the ask's screen carries nothing. A reload the app would make
- * by itself waits while one is kept, as it does while the composer holds the ask.
- */
-let parked: (Attached & { at: number; release: () => void }) | null = null;
 
 /**
  * A brief for Hive (Add a role, Refine a role, a playbook, a rule, the placement rule): opened as a new discussion
@@ -1770,7 +1747,6 @@ export function discussBrief(b: Brief, taken?: () => void): void {
   const opts: GoOpts | undefined = jumping > 0 ? { via: "jump" } : undefined;
   const open = () => {
     goNow(to, opts);
-    setAttached(null);
     setBrief(b);
     taken?.();
   };
@@ -1792,8 +1768,8 @@ export function onLeave(fn: (next: Place) => void): () => void {
 
 /**
  * Asked before the screen shown is left for another address: `true` to go on, `false` (or a promise of it) to stay.
- * Every way of leaving asks it before anything moves (the place, the address, a brief or an attached ask): `go`, the
- * app's Back and Forward (`back`, `goBack`, `goForward`), `closeTo`, `discussBrief`, `discuss`, and the browser's own
+ * Every way of leaving asks it before anything moves (the place, the address, a brief): `go`, the
+ * app's Back and Forward (`back`, `goBack`, `goForward`), `closeTo`, `discussBrief`, and the browser's own
  * Back and Forward, whose entry is stepped back to when held. A guard with nothing to keep answers `true` at once, and
  * then every move stays synchronous. Says how to stop.
  */
@@ -1868,7 +1844,7 @@ function mayLeave(next: Place, from: Place): boolean | Promise<boolean> {
  * every guard said go on; never when one says stay. A move asked while a check is on its way is dropped, so two quick
  * presses never stack two questions. The browser's own traversal cannot be dropped: one that lands meanwhile is the
  * latest thing the member did, so it wins. A yes goes where the browser went and `move` never runs, whatever it was (a
- * Back, a `go` to another screen, a `discussBrief` or `discuss`, whose brief or ask is then not taken).
+ * Back, a `go` to another screen, a `discussBrief`, whose brief is then not taken).
  */
 function guarded(next: Place, from: Place, move: () => void): void {
   if (asking) return;
@@ -1905,12 +1881,10 @@ function guarded(next: Place, from: Place, move: () => void): void {
 
 /**
  * What leaving the screen shown for `next` puts away, by a press (`go`) or by Back and Forward (`hashchange`): the
- * drawer. An attached ask belongs to the new discussion it was taken into: leaving for any other
- * screen, or another project, drops it, so it never turns up on a later, unrelated one. So does a brief. Leaving to read
- * that very ask keeps it for the step back (`parked`). `from` is the history entry left; `onto` the one stepped to, for a
- * step through the stack (null for a screen opened anew or written over the shown one).
+ * drawer. A brief belongs to the new discussion it was opened for: leaving for any other screen, or another project,
+ * drops it, so it never turns up on a later, unrelated one.
  */
-function leaving(next: Place, moved: boolean, from = cursor, onto: number | null = null): void {
+function leaving(next: Place, moved: boolean): void {
   // Only a move to another address: the same screen again (a drawer closed, the address rewritten) leaves nothing. A
   // listener that throws never stops the move, nor the listeners after it.
   if (moved) {
@@ -1921,15 +1895,6 @@ function leaving(next: Place, moved: boolean, from = cursor, onto: number | null
         console.error("A leave listener failed:", err);
       }
     }
-  }
-  const a = attachedNow;
-  if (a && (next.screen.kind !== "new" || next.project !== a.project)) setAttached(null);
-  if (moved) {
-    const p = parked;
-    parked = null;
-    p?.release();
-    if (p && onto === p.at && next.screen.kind === "new" && next.project === p.project) setAttached({ ask: p.ask, project: p.project });
-    else if (a && next.screen.kind === "needs" && next.screen.ask === a.ask && next.project === a.project) parked = { ...a, at: from, release: holdReload() };
   }
   const b = brief();
   if (b && (next.screen.kind !== "new" || next.project !== b.project)) setBrief(null);
@@ -1996,7 +1961,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
       // The step's own hashchange will find the place already there and do nothing: what a move puts away, now.
       // Left once for where the step goes: by the move that started it, else now (its hashchange finds it there).
       const first = !stepping.left;
-      leaving(next, !stepping.left, cursor, cursor + (stepping.by ?? 0));
+      leaving(next, !stepping.left);
       stepping.left = true;
       // The entry's own address again, whatever the screen had since said it better as.
       if (stepping.kept) stepping.then = undefined;
@@ -2020,7 +1985,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   // Read before the screen left is told: it takes back what it said as it goes. A step back onto an entry keeps that one's.
   const own = beneath.get(cursor) ?? null;
   const under = at === from ? own : root || onto ? null : opts?.under !== undefined ? opts.under : underFor(next, parse(from), own, !!opts?.replace);
-  leaving(next, at !== from, cursor, onto ? cursor - behind : null);
+  leaving(next, at !== from);
   if (next.screen.kind === "thread") {
     marks.asked = performance.now();
     marks.shown = 0;
@@ -2063,7 +2028,7 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
 
 /**
  * The address and the place made to say where the screen already is (Files' home resolved to its folder, a node that is
- * gone swapped for the one shown), and nothing else: no drawer closed, nothing attached dropped.
+ * gone swapped for the one shown), and nothing else: no drawer closed.
  * Dropped while a leave check is on its way and the browser already stands on another entry (its Back, not yet
  * answered): that entry is not the shown screen's to write over, and a yes would then step from it once more. Once
  * answered no, it waits for the browser to be back on the shown screen's entry (`restoring`), and is dropped if a move
@@ -2109,21 +2074,6 @@ export function openThread(id: string, project: string | null, opts?: GoOpts): v
 /** A contact's conversation on a channel (board 10k), from Home. */
 export function openChat(channel: string, contact: string): void {
   go({ project: null, screen: { kind: "chat", channel, contact } });
-}
-
-/** Discuss an ask with Hive: a new discussion in its project (a new thread outside one), the ask in its composer. */
-export function discuss(ask: string, project: string | null): void {
-  // Gone to first: the move puts away the ask the screen left held (`leaving`), never the one taken now.
-  const to: Place = { project, screen: { kind: "new" } };
-  // Attached only once the screen is left: a move a leave guard holds leaves no ask behind.
-  const opts: GoOpts | undefined = jumping > 0 ? { via: "jump" } : undefined;
-  const open = () => {
-    goNow(to, opts);
-    setBrief(null);
-    setAttached({ ask, project });
-  };
-  if (stepping) return open();
-  guarded(moved(to), shownPlace(), open);
 }
 
 // For the tests only.

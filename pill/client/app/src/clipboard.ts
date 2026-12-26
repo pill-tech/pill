@@ -50,9 +50,9 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export type EntityKind = "thread" | "task" | "outcome";
+export type EntityKind = "thread" | "task" | "outcome" | "ask" | "notice";
 
-const NAMES: Record<EntityKind, string> = { thread: "Thread", task: "Task", outcome: "Outcome" };
+const NAMES: Record<EntityKind, string> = { thread: "Thread", task: "Task", outcome: "Outcome", ask: "Ask", notice: "Notice" };
 
 /** What the toast says after a copy: never the ID itself. */
 export function copiedWords(kind: EntityKind, ok: boolean): string {
@@ -66,7 +66,7 @@ export function onCopied(listen: (words: string) => void): () => void {
   return () => void heard.delete(listen);
 }
 
-/** Copies a thread's, task's or outcome's ID, and says how that went. */
+/** Copies a thread's, task's, outcome's, ask's or notice's ID, and says how that went. */
 export async function copyEntityId(kind: EntityKind, id: string): Promise<boolean> {
   const ok = await copyText(id);
   const words = copiedWords(kind, ok);

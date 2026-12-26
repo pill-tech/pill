@@ -1,5 +1,5 @@
-// A notice with no file, read whole in the kit's sheet: its title in the head, who sent it and when, its words, and
-// Open thread and Dismiss at its foot. One sheet for every Inbox (owner, 16 Dec 2026: "make notices list cleaner like we
+// A notice with no file, read whole in the kit's sheet: its title in the head, who sent it and when, Copy ID, its words,
+// and Open thread and Dismiss at its foot. One sheet for every Inbox (owner, 16 Dec 2026: "make notices list cleaner like we
 // have on mobile"): the phone's (`MobileInbox`) rises from the foot; the desktop's and the tablet's (`NeedsYou`) is the
 // kit's wide centred window, a 720px measure to read in. A notice that delivers a file never opens here: its row opens
 // Notice Focus (`NoticeView`), where the file is drawn whole; one given a file while it is open here goes on there.
@@ -19,6 +19,7 @@ import { Words } from "../md/Words";
 import { Btn } from "../kit/Button";
 import { Sheet } from "../kit/Sheet";
 import { ago } from "../kit/say";
+import { CopyIdButton } from "../CopyId";
 import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
@@ -188,6 +189,8 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
         <Show when={past()}>
           <span class="mbi-chip">Dismissed</span>
         </Show>
+        {/* Its ID, past or active: to name it in a message, where it becomes a chip. */}
+        <Show when={noticeId()}>{(id) => <CopyIdButton id={id()} kind="notice" class="ib mbi-cp" small />}</Show>
       </p>
       <Show when={body()}>
         <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />

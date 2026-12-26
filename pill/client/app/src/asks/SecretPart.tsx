@@ -131,7 +131,7 @@ export interface SecretPartProps {
   live: boolean;
   /** Answer in words is offered (the ask's page). */
   words?: boolean;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending (an update to look at, a press too soon). */
   beforeSend?: BeforeSend;

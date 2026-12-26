@@ -4,8 +4,8 @@
 // keyboard focus on one, shows a short overview of what it names. A task: where
 // it stands, who has it, what it waits on. A thread: its kind, its live state,
 // when it last spoke and what. An outcome: its tasks by where they stand. And a
-// project's, an ask's, a wiki page's, a page's, a routine's and a board post's
-// few facts. Drawn at once from the device's own rows, the hub's answer
+// project's, an ask's, a notice's, a wiki page's, a page's, a routine's and a
+// board post's few facts. Drawn at once from the device's own rows, the hub's answer
 // (`entities.resolve`, asked as the pointer arrives) filling in what they lack.
 // A tap never opens it: on a touch screen a chip opens what it names.
 
@@ -20,6 +20,7 @@ import { modelWords } from "../thread/Thread";
 import { status, useRow, warm } from "../sync";
 import { Ic, Pg, ProjectIcon, harnessName, now, str } from "../ui";
 import { entityDetail, entityOf, resolveEntityDetail, titleNow } from "./entities";
+import { noticeSheetParts } from "../asks/mobileInbox";
 import type { Entity } from "./entityIds";
 import {
   KIND_LABEL,
@@ -34,6 +35,7 @@ import {
   dayWords,
   fullTime,
   lastAt,
+  noticeStateLabel,
   outcomeStateLabel,
   projectStateLabel,
   routineStateLabel,
@@ -143,7 +145,12 @@ export function EntityHoverHost(): JSX.Element {
       return;
     }
     const el = chipOf(e.target);
-    if (!el) return;
+    if (!el) {
+      // Its chip was redrawn under the pointer (a sent message, as the hub's copy lands): no `pointerout` ever came from
+      // it, so the pointer resting on anything else is what says it left.
+      if (current && !current.el.isConnected && !closing) leave();
+      return;
+    }
     if (current?.el === el && card.isOpen()) {
       stopClosing();
       return;
@@ -277,6 +284,9 @@ function CardBody(props: { kind: string; id: string }): JSX.Element {
         <Match when={props.kind === "ask"}>
           <AskCard id={props.id} detail={detail()} known={known()} />
         </Match>
+        <Match when={props.kind === "notice"}>
+          <NoticeCard id={props.id} detail={detail()} known={known()} />
+        </Match>
         <Match when={props.kind === "wiki"}>
           <WikiCard id={props.id} detail={detail()} known={known()} />
         </Match>
@@ -333,12 +343,16 @@ function Fact(props: { label: string; children: JSX.Element; title?: string }): 
   );
 }
 
-/** A time in words, its full moment on hover. */
+/** A time in words, its full moment on hover: "Just now" where it opens the fact, as pages and lists say it. */
 function When(props: { at: number; prefix?: string }): JSX.Element {
+  const said = () => {
+    const words = agoWords(props.at, now());
+    return props.prefix ? words : words.replace(/^just/, "Just");
+  };
   return (
     <time datetime={new Date(props.at).toISOString()} title={fullTime(props.at)}>
       {props.prefix ? `${props.prefix} ` : ""}
-      {agoWords(props.at, now())}
+      {said()}
     </time>
   );
 }
@@ -618,6 +632,54 @@ function AskCard(props: Known): JSX.Element {
         <Show when={!answered() && at()}>
           <Fact label="Asked">
             <When at={at()} />
+          </Fact>
+        </Show>
+      </dl>
+    </>
+  );
+}
+
+function NoticeCard(props: Known): JSX.Element {
+  const row = useRow("notice", () => props.id);
+  const d = () => props.detail ?? props.known;
+  const poster = useRow("thread", () => str(((row()?.from ?? null) as Row | null)?.thread) || null);
+  const about = useRow("thread", () => str(row()?.thread) || null);
+  // As the Inbox files it (`noticeProject.ts`): its own project, else that of who posted it, else (no thread did) of the one
+  // it is about.
+  const filedBy = () => (str(((row()?.from ?? null) as Row | null)?.thread) ? poster() : about());
+  const project = useProject(
+    () => str(row()?.project) || str(filedBy()?.project) || d()?.project,
+    () => d()?.project_name,
+  );
+  const parts = createMemo(() => (row() ? noticeSheetParts(str(row()!.text)) : null));
+  const stateWord = () => (row() ? (row()!.past ? "dismissed" : "active") : str(d()?.state));
+  const title = () => parts()?.title || d()?.title || "Notice";
+  const summary = () => words(parts() ? parts()!.body : props.detail?.summary);
+  const thread = () => words((about() ?? poster())?.title) || words(props.detail?.thread_title);
+  const at = () => n(row()?.at) || n(props.detail?.created_at);
+  const files = () => n(row()?.pinned_deliverables_count) || n(props.detail?.deliverables_count);
+  return (
+    <>
+      <Head kind="Notice" project={project.name()} projectRow={project.row()} state={noticeStateLabel(stateWord()) ? { label: noticeStateLabel(stateWord()), tone: "done" } : null} />
+      <p class="eht ehl2">{title()}</p>
+      <Show when={summary()}>
+        <p class="ehx ehl2">{summary()}</p>
+      </Show>
+      <dl class="ehd">
+        <Show when={props.detail?.author}>
+          <Fact label="From">{props.detail!.author}</Fact>
+        </Show>
+        <Show when={thread()}>
+          <Fact label="Thread">{thread()}</Fact>
+        </Show>
+        <Show when={at()}>
+          <Fact label="Sent">
+            <When at={at()} />
+          </Fact>
+        </Show>
+        <Show when={files() > 0}>
+          <Fact label="Deliverables">
+            <span class="num">{files()}</span>
           </Fact>
         </Show>
       </dl>

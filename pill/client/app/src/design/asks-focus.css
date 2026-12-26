@@ -579,7 +579,7 @@
 .bd .phn .app ul.al.akrl>li.akr>.apr,.bd .app.phn ul.al.akrl>li.akr>.apr{min-width:44px;min-height:44px}
 /* A finger beyond the phone (no `.phn`: a primary coarse pointer, as on a tablet; a touch laptop's mouse keeps the
    desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Back, stepper,
-   Discuss, Open thread and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
+   Open thread, Copy ID and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
    read-back items, each a 44 box that wraps in the line (the phone clamps that line to two instead, so its items stay
    inline there). A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
    own `min-width:0` (ask-view.css, loaded after this): a short name ("Ask") left it 42px wide. */

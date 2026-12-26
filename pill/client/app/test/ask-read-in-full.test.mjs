@@ -6,9 +6,7 @@
 // 2. In a real browser against a real hub, at 1440 (a mouse), 834 and 390 (a finger): Read it all, the line that names
 //    what the ask shows, and "+N" on what it brings each open the ask's screen at its own address, with Back returning
 //    to the thread; a page it brings opens there on that page, "Back to the ask" returning to the ask; an answer there
-//    never steps on into the Inbox's other asks. From a new discussion the ask is attached to, each way in and Back
-//    returns to that discussion, its words and its ask still there, and what is sent carries the ask; left for another
-//    screen, the ask is let go.
+//    never steps on into the Inbox's other asks.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -154,66 +152,6 @@ for (const d of CELLS) {
         await app.until(`!document.querySelector('.pgv') && !!${view}?.querySelector('.akq')`, 10_000);
         assert.equal(await app.run(`location.hash`), askHash, "still the ask");
         await backToThread("a page");
-
-        const newHash = project ? `#/p/${project}/new` : "#/new";
-        const WORDS = `Would the second week cost more? ${tag}`;
-        const fresh = `document.querySelector('.fresh .fresh-ask article.ask')`;
-        const words = `(document.querySelector('.fresh #msg')?.value ?? null)`;
-        const discussed = async () => {
-          await openCard();
-          await app.run(`${card}.querySelector('.ask-dsc').click()`);
-          await app.until(`location.hash === ${J(newHash)} && ${fresh}?.querySelector('h3 span')?.textContent === ${J(title)} && !!document.querySelector('.fresh #msg')`, 15_000);
-        };
-        /** Back on the new discussion: its ask still attached, its words still typed. */
-        const backToNew = async (how) => {
-          await app.until(`location.hash === ${J(newHash)} && !document.querySelector('.main.akv') && ${fresh}?.querySelector('h3 span')?.textContent === ${J(title)} && ${words} === ${J(WORDS)}`, 15_000).catch(async (e) => {
-            throw new Error(`${tag}, New discussion, Back after ${how}: ${e.message}: ${J(await app.run(`({ hash: location.hash, ask: !!${fresh}, words: ${words} })`))}`);
-          });
-        };
-        await discussed();
-        await app.run(`(() => { const t = document.querySelector('.fresh #msg'); t.focus(); if (t instanceof HTMLTextAreaElement) Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${J(WORDS)}); else t.value = ${J(WORDS)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
-        for (const [how, sel] of [["Read it all", ".rdl .lk"], ["what it shows", ".rbk-sum"], ["+N", ".ask-att-more"], ["the browser's Back", ".rdl .lk"]]) {
-          step(`${tag}: from a new discussion, ${how}, and Back to it with its ask and its words`);
-          await app.until(`!!${fresh}?.querySelector(${J(sel)})`, 15_000);
-          await app.run(`${fresh}.querySelector(${J(sel)}).click()`);
-          await inFull(how);
-          await app.run(how === "the browser's Back" ? `(history.back(), true)` : `${way}.click()`);
-          await backToNew(how);
-        }
-        step(`${tag}: from a new discussion, a page the ask brings, and Back to it`);
-        await app.run(`[...${fresh}.querySelectorAll('.ask-att-c')].find((b) => b.textContent.trim() === ${J(PAGE)}).click()`);
-        await app.until(`location.hash === ${J(askHash)} && (${view}?.querySelector('.pgv .pgr')?.textContent ?? '').includes('Three waves')`, 20_000);
-        await app.run(`${back}.click()`);
-        await app.until(`!document.querySelector('.pgv') && !!${view}?.querySelector('.akq')`, 10_000);
-        await app.run(`${way}.click()`);
-        await backToNew("a page");
-
-        step(`${tag}: left for another screen, the new discussion lets its ask go`);
-        // A pushed screen, not a root: on a phone nothing is behind a root to come back to (#62368).
-        await app.run(`__pill.go(${J({ project: null, screen: { kind: "settings-page", area: "models" } })})`);
-        await app.until(`!document.querySelector('.fresh')`, 15_000);
-        await app.run(`(history.back(), true)`);
-        await app.until(`location.hash === ${J(newHash)} && ${words} === ${J(WORDS)}`, 15_000);
-        assert.equal(await app.run(`!!document.querySelector('.fresh-ask')`), false, `${tag}: no ask on it any more`);
-
-        step(`${tag}: sent after reading the ask in full, the discussion carries it`);
-        await discussed();
-        await app.run(`${fresh}.querySelector('.rdl .lk').click()`);
-        await inFull("Read it all before Send");
-        await app.run(`${way}.click()`);
-        await backToNew("Read it all before Send");
-        await app.run(`document.querySelector('.fresh .snd').click()`);
-        for (const end = Date.now() + 20_000; ; ) {
-          const sent = rows("thread").filter((t) => t.id !== thread && t.ask === ask);
-          if (sent.length) {
-            assert.equal(sent.length, 1, `${tag}: one discussion`);
-            assert.equal(sent[0].project ?? null, project, `${tag}: in the place it was started`);
-            break;
-          }
-          assert.ok(Date.now() < end, `${tag}: a discussion sent with the ask: ${await app.run(`location.hash`)}`);
-          await new Promise((r) => setTimeout(r, 150));
-        }
-        await app.until(`/\\/t\\/thr_/.test(location.hash) && !document.querySelector('.fresh')`, 15_000);
 
         step(`${tag}: read again, the ask itself: the page asked for is not kept`);
         await openCard();

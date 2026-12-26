@@ -34,7 +34,7 @@ function el(matches, parent = null) {
   return node;
 }
 
-test("a press lands on the innermost of the five kinds: a chip in a message is the chip's, a card in a turn the card's", () => {
+test("a press lands on the innermost kind: a chip in a message is the chip's, a card in a turn the card's", () => {
   const msg = el(["article.ag[data-k]"]);
   const card = el(["[data-deliverable]"], msg);
   const chip = el(["[data-entity][data-kind]"], msg);
@@ -47,9 +47,10 @@ test("a press lands on the innermost of the five kinds: a chip in a message is t
   assert.equal(M.findTarget(el([], el(["li.swr[data-row-id]"]))).kind, "thread", "Home's rows too");
   assert.equal(M.findTarget(el(["[data-thread-id]"])).kind, "thread");
   assert.equal(M.findTarget(el(["button[data-project]"])).kind, "project");
+  for (const row of [".akr[data-ask]", ".akno-face[data-notice]"]) assert.equal(M.findTarget(el([], el([row]))).kind, "inbox", row);
   assert.equal(M.findTarget(el(["div"])), null);
   assert.equal(M.findTarget(null), null);
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message"]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => k), ["entity", "deliverable", "thread", "project", "message", "inbox"]);
 });
 
 test("the browser's own menu wins with Shift, in a field or code, over selected words, on a link, or once taken", () => {
@@ -63,7 +64,7 @@ test("the browser's own menu wins with Shift, in a field or code, over selected 
 });
 
 test("a held finger opens every kind's menu but a message's: its words are the device's to select, a chip in it still its own", () => {
-  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false]]);
+  assert.deepEqual(M.CTX_TARGETS.map(([k]) => [k, M.allowTouchHold(k)]), [["entity", true], ["deliverable", true], ["thread", true], ["project", true], ["message", false], ["inbox", false]]);
   for (const mark of ["article.ag[data-k]", "article.me[data-k]"]) {
     const msg = el([mark]);
     const held = (e) => M.allowTouchHold(M.findTarget(e).kind);

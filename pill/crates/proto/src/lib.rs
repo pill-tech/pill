@@ -107,6 +107,7 @@ pub mod decision;
 pub mod session_format;
 pub mod sidebar_page;
 pub mod places;
+pub mod plain_markdown;
 pub mod rank;
 pub mod reads;
 pub mod remote_cua;

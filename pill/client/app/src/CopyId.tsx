@@ -1,4 +1,4 @@
-// Copy a thread's, task's or outcome's ID to reference it elsewhere (a thread, a message): one button wherever the
+// Copy a thread's, task's, outcome's, ask's or notice's ID to reference it elsewhere (a thread, a message): one button wherever the
 // thing is shown, and one quiet toast for the whole app that says it was copied. The ID itself is never on screen.
 
 import { Show, createSignal, onCleanup } from "solid-js";
@@ -8,7 +8,7 @@ import { toast } from "./kit/Toast";
 import { copiedWords, copyEntityId, onCopied } from "./clipboard";
 import type { EntityKind } from "./clipboard";
 
-const LABEL: Record<EntityKind, string> = { thread: "Copy thread ID", task: "Copy task ID", outcome: "Copy outcome ID" };
+const LABEL: Record<EntityKind, string> = { thread: "Copy thread ID", task: "Copy task ID", outcome: "Copy outcome ID", ask: "Copy ask ID", notice: "Copy notice ID" };
 
 /** How long the button shows its tick after a copy, and the toast stays. */
 const TICK_MS = 1600;

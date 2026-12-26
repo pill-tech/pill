@@ -739,12 +739,10 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .dre .fe{margin:0;color:var(--fault,var(--text))}
 .phn .drt{flex-direction:column}
 
-/* Discuss: the card's quiet way into a discussion with Hive about it */
+/* A card's own ways out, on a line of their own */
 .dsc{margin:4px 0 0}
-.btn.dsb{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;width:auto;padding:0 12px}
-/* the ask taken into the composer, as a chip over the field */
+/* the ask a thread was started about, over its first message */
 .th-ask{display:flex;flex-direction:column;gap:6px}
-.th-ask-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;font:var(--t-ui);color:var(--text-2)}
 /* What a yes gave once (a join command, a pairing link): kept on screen until Done. */
 .once{display:grid;gap:8px;margin:0 0 12px;min-width:0}
 .once-it{display:grid;gap:6px;min-width:0;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
@@ -1071,7 +1069,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 :is(.phn,.phw) .s10g .bnk-a>.tgl{min-height:44px}
 
 /* Owner polish (ask cards, checkpoint card): tighter vertical rhythm. The title, its who-line, its words and its
-   answers sit as one group; Discuss ends the answers' row instead of taking a row of its own. Inline padding stays
+   answers sit as one group; Open thread and Dismiss end the answers' row instead of taking one of their own. Inline padding stays
    on the one padding rule (24 wide, 20 on a phone) so the cards' words keep their x down a thread. Doubled classes
    outweigh the boards' scoped rules, which win an equal match by being nearer their scope. */
 .bd article.ask.ask{padding-block:16px}
@@ -1084,8 +1082,6 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* A part with no words of its own (its question was the title again): its answers come straight under the title. */
 .bd article.ask.ask .pt>.acts:first-child{margin-top:12px}
 .bd article.ask.ask>.pt:has(>.acts:first-child){margin-top:0}
-.bd article.ask.ask .acts>.ask-dsc{margin-left:auto}
-.bd article.ask.ask .nt .acts>.ask-dsc{align-self:center}
 .bd article.ask.ask>.dsc{margin-top:8px}
 .bd article.ask.ask>.rdl{margin-top:8px}
 

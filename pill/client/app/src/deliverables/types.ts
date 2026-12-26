@@ -511,7 +511,7 @@ export interface NoteStoredFile {
 }
 
 /** What a note or a reply may point at (`refs` on `note_add` / `note_update`): its kind on the wire and its id. */
-export type NoteRefKind = "thread" | "project" | "outcome" | "item" | "ask" | "page" | "routine" | "wiki" | "board_post";
+export type NoteRefKind = "thread" | "project" | "outcome" | "item" | "ask" | "page" | "routine" | "wiki" | "board_post" | "notice";
 
 /** A reference as a note or a reply sends it. */
 export interface NoteRefArg {

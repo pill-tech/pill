@@ -96,13 +96,13 @@ let drawn = 0;
 export interface PreflightApprovalPartProps {
   ask: Row;
   part: Row;
-  /** Inside a card (a thread's, the Inbox's): its own row's way out (Discuss, Dismiss) beside the actions. */
+  /** Inside a card (a thread's, the Inbox's): its own row's way out (Open thread, Dismiss) beside the actions. */
   inline?: boolean;
   /** The part's heading level; false when the page draws it already. */
   heading?: "h3" | "h4" | false;
   /** Answerable here now: the member's, open, nothing settling. Not: its facts alone. */
   live: boolean;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** The ask's hold: false keeps a press from sending. */
   beforeSend?: BeforeSend;

@@ -346,7 +346,6 @@ export interface EditBack {
   tagPicks: string[];
   dictated: boolean;
   brief: Brief | null;
-  about: { ask: string; project: string | null } | null;
 }
 
 export type Phase = "uploading" | "sending" | "error";
@@ -412,8 +411,7 @@ export interface OutgoingInput {
   tagPicks: string[];
   dictated: boolean;
   brief: Brief | null;
-  about: { ask: string; project: string | null } | null;
-  /** Whether it carries anything besides its words and files (citations, comments, references, a brief, an ask). */
+  /** Whether it carries anything besides its words and files (citations, comments, references, a brief). */
   carriesMore: boolean;
   /**
    * Sends it, its files kept: `text` the field's words with every chip's token in place, `inline` what they carry.
@@ -709,9 +707,8 @@ export function editOutgoing(id: string, into?: string): string | null {
   // Back where Edit was pressed: the composer of the thread it is drawn in (`into`), else the draft it was written in
   // (New's strip). Never by the state of its thread alone: one whose thread is made but not landed may still be taken
   // back (its first message refused and the thread removed), and only the screen it was pressed on is in view. One
-  // carrying an ask or a brief goes back to New whichever, the only composer that holds either (`carried`, the ask
-  // card); the caller opens New (`editOutgoing` answers where it went).
-  const key = into && !item.brief && !item.about ? into : item.key;
+  // carrying a brief goes back to New whichever, the only composer that holds one (`carried`); the caller opens New (`editOutgoing` answers where it went).
+  const key = into && !item.brief ? into : item.key;
   const back: EditBack = {
     key,
     value: flat(value).trim() || value.some(isChip) ? value : [],
@@ -722,12 +719,11 @@ export function editOutgoing(id: string, into?: string): string | null {
     tagPicks: item.tagPicks,
     dictated: item.dictated || spoke,
     brief: item.brief,
-    about: item.about,
   };
   // A second Edit before the composer took the first: both come back, the later after the earlier.
   const prior = editBacks.get().get(key);
   const next = new Map(editBacks.get());
-  next.set(key, prior ? { ...back, value: [...prior.value, "\n\n", ...back.value], handles: [...prior.handles, ...back.handles], cites: [...prior.cites, ...back.cites], notes: [...prior.notes, ...back.notes], refs: [...prior.refs, ...back.refs], tagPicks: [...new Set([...prior.tagPicks, ...back.tagPicks])], dictated: prior.dictated || back.dictated, brief: back.brief ?? prior.brief, about: back.about ?? prior.about } : back);
+  next.set(key, prior ? { ...back, value: [...prior.value, "\n\n", ...back.value], handles: [...prior.handles, ...back.handles], cites: [...prior.cites, ...back.cites], notes: [...prior.notes, ...back.notes], refs: [...prior.refs, ...back.refs], tagPicks: [...new Set([...prior.tagPicks, ...back.tagPicks])], dictated: prior.dictated || back.dictated, brief: back.brief ?? prior.brief } : back);
   editBacks.set(next);
   drop(id);
   pump(laneOf(item));

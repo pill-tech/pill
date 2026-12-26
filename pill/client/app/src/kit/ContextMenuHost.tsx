@@ -1,7 +1,8 @@
 // Native context menus (Wave N9c), wired to the app: one host, mounted once beside the entity hover card, listening at
 // the document for what a right click, the ContextMenu key (or Shift+F10) or a held finger lands on, by the marks the
-// five surfaces already carry (`contextMenuModel.ts` CTX_TARGETS): an entity chip, a Deliverable's card, a thread's
-// row, a project in the rail, a message. Each gets its own actions, every one the app's real command.
+// surfaces already carry (`contextMenuModel.ts` CTX_TARGETS): an entity chip, a Deliverable's card, a thread's
+// row, a project in the rail, a message, an Inbox row (an ask's or a notice's). Each gets its own actions, every one the
+// app's real command.
 //
 // The browser's own menu is left alone with Shift held, in a field or code, over selected words, and on a link inside a
 // message or a card. A finger held still on a target gives a little at 160ms and, at 420ms, the device's tap: the menu
@@ -350,7 +351,7 @@ export function ContextMenuHost(): JSX.Element {
       label: "Copy ID",
       icon: "i-copy",
       run: () => {
-        const as = kind === "thread" ? "thread" : kind === "item" ? "task" : kind === "outcome" ? "outcome" : null;
+        const as = kind === "item" ? "task" : kind === "thread" || kind === "outcome" || kind === "ask" || kind === "notice" ? kind : null;
         if (as) void copyEntityId(as, id);
         else void copyText(id).then((ok) => toast(ok ? "ID copied" : "Couldn't copy ID"));
       },
@@ -361,6 +362,24 @@ export function ContextMenuHost(): JSX.Element {
       lines,
       target: { kind: "entity", id },
       preview: { kind: KIND_LABEL[kind] ?? "Reference", title, chips: [str(known?.project_name) || projectName(project)].filter(Boolean), badge: shortId(id) },
+    };
+  };
+
+  /** An Inbox row, an ask's or a notice's: opened as a press on the row opens it (its page, or its sheet), and its ID. */
+  const forInbox = (el: HTMLElement): Built | null => {
+    const kind = el.dataset.ask ? "ask" : el.dataset.notice ? "notice" : el.dataset.kind === "ask" || el.dataset.kind === "notice" ? el.dataset.kind : null;
+    const id = el.dataset.ask || el.dataset.notice || el.dataset.entry || "";
+    if (!kind || !id) return null;
+    const title = entityOf(id)?.title || titleNow(id) || KIND_LABEL[kind]!;
+    return {
+      label: `${title}, actions`,
+      lines: [
+        { id: "open", label: "Open", icon: "i-go", run: () => el.click() },
+        "-",
+        { id: "copy-id", label: "Copy ID", icon: "i-copy", run: () => void copyEntityId(kind, id) },
+      ],
+      target: { kind: "inbox", id },
+      preview: null,
     };
   };
 
@@ -376,6 +395,8 @@ export function ContextMenuHost(): JSX.Element {
         return forMessage(hit.el);
       case "entity":
         return forEntity(hit.el);
+      case "inbox":
+        return forInbox(hit.el);
     }
   };
 
@@ -539,7 +560,7 @@ export function ContextMenuHost(): JSX.Element {
     if ((hit.kind === "message" || hit.kind === "deliverable") && t.closest(LINK_ZONE)) return said(() => "hold: a link");
     // A row swiped open (Home's runs too, whose open state is on the row around the target) or renamed in place.
     if (hit.el.closest('[data-sw]:not([data-sw="close"]), [data-editing]')) return said(() => "hold: swiped open or renamed");
-    if (!allowTouchHold(hit.kind, onFileWords(hit, t))) return said(() => (hit.kind === "message" ? "hold: message text stays selectable" : "hold: a file's words stay selectable"));
+    if (!allowTouchHold(hit.kind, onFileWords(hit, t))) return said(() => (hit.kind === "message" ? "hold: message text stays selectable" : hit.kind === "inbox" ? "hold: an Inbox row's swipe and press" : "hold: a file's words stay selectable"));
     // Words selected: the finger is at their handles, or at the device's own menu for them. A bare caret is not words.
     const sel = selectionNow();
     if (sel.picked) return said(() => "hold: words are selected");

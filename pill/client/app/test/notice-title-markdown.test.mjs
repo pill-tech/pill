@@ -309,7 +309,7 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
 
 test("a head drawn from its markdown keeps the head's own type and its one line, cut with an ellipsis (stylesheet)", () => {
   const css = code(read("asks/ask-view.css"));
-  assert.match(css, /\.akn-tw,\.akn-tw :is\(p,h1,h2,h3\)\{display:inline;margin:0;font:inherit;color:inherit\}/);
+  assert.match(css, /\.akv-t \.akn-tw,\.akv-t \.akn-tw :is\(p,h1,h2,h3\)\{display:inline;margin:0;font:inherit;color:inherit;text-wrap:inherit\}/, "a title drawn as markdown is the title's own line, in its type");
   // An ask's title and a notice's, by one rule: a block (a flex box draws no ellipsis), one line, whole once pressed.
   assert.match(css, /\.bd \.akv \.akv-t\{display:block\}/);
   assert.match(css, /\.bd \.akv \.akv-t:not\(\[data-whole\]\)\{overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);

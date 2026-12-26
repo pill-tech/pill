@@ -2,7 +2,7 @@
 // a headless Chrome, on a desktop beside the Inbox's list, on a tablet and on a phone:
 //
 //   - the title keeps one line, cut with an ellipsis; pressed it shows whole, pressed again it is one line;
-//   - what is done with it (Discuss, Open thread, Snooze beside the list, More) stands in the title's row, at its end;
+//   - what is done with it (Open thread, Snooze beside the list, Copy ID, More) stands in the title's row, at its end;
 //   - an ask's menu stays open while the ask syncs under it, and on a phone it is a sheet from the foot;
 //   - the questions' index shows from three questions on, never at two;
 //   - the answers and a notice's foot stand in the middle; the phone's dock is away on both;
@@ -132,7 +132,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
       // ---- A desktop, beside the list: Snooze is the open ask's there, whose row leaves it to it.
       await device({ width: 1440, height: 900 }, theme);
       await beside(three);
-      const f = await holds(three, ["Discuss", "Open thread", "Snooze", "More"], `beside the list, ${theme}`);
+      const f = await holds(three, ["Open thread", "Snooze", "Copy ask ID", "More"], `beside the list, ${theme}`);
       assert.equal(f.index, 3, "three questions: their index");
       await shot(`ask-split-1440-${theme}`);
       if (theme === "dark") {
@@ -153,7 +153,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
       await beside(two);
       assert.equal((await app.run(HEAD(two))).index, 0, "two questions stand in view as they are");
       await beside(notice);
-      const g = await holds(notice, ["Open thread"], `a notice beside the list, ${theme}`);
+      const g = await holds(notice, ["Open thread", "Copy notice ID"], `a notice beside the list, ${theme}`);
       assert.ok(Math.abs(g.title.t - f.title.t) <= 1, `one title line, an ask's or a notice's: ${J([f.title, g.title])}`);
       const foot = await app.run(MIDDLE(notice, ".akn-actions > button"));
       assert.ok(foot.n >= 2 && foot.off <= 2, `the notice's buttons in the middle: ${J(foot)}`);
@@ -171,7 +171,8 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
         await app.until(`location.hash.includes(${J(thread)})`, 15_000);
         await open(three, "ask");
-        const h = await holds(three, ["Discuss", "Open thread", "More"], at, { finger: !!d.touch });
+        // On a phone Copy ID is in More, the title taking its room.
+        const h = await holds(three, phone ? ["Open thread", "More"] : ["Open thread", "Copy ask ID", "More"], at, { finger: !!d.touch });
         assert.equal(h.words.some(Boolean), d.name === "1440", `their words where the row has the room: ${at}: ${J(h.words)}`);
         assert.equal(h.index, 3, at);
         if (phone) assert.equal(h.dock, "off", `no dock under an ask: ${at}`);
@@ -182,7 +183,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
           await sleep(500);
           const m = await app.run(`(() => { const r = document.querySelector('.akd-menu.u-menu-sheet').getBoundingClientRect(); return { l: r.left, w: r.width, b: r.bottom, vw: innerWidth, vh: innerHeight, rows: [...document.querySelectorAll('.akd-menu .u-menu-i')].map((i) => [i.textContent.trim(), i.getBoundingClientRect().height]) }; })()`);
           assert.ok(m.w >= m.vw - 40 && m.b >= m.vh - 40, `a sheet from the foot: ${J(m)}`);
-          assert.ok(m.rows.length === 1 && m.rows[0][0] === "Dismiss ask" && m.rows[0][1] >= 44, J(m));
+          assert.ok(m.rows.map((r) => r[0]).join() === "Copy ID,Dismiss ask" && m.rows.every((r) => r[1] >= 44), J(m));
           await shot(`ask-more-${d.name}-${theme}`);
           await escape();
           await app.until(`!document.querySelector('.akd-menu')?.getClientRects().length`, 5_000);
@@ -192,7 +193,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
         const mid = await app.run(MIDDLE(one, ".akb-acts > button"));
         assert.ok(mid.n >= 1 && mid.off <= 30, `the answer in the bar's middle: ${at}: ${J(mid)}`);
         await open(notice, "notice");
-        const n = await holds(notice, ["Open thread"], `notice ${at}`, { finger: !!d.touch });
+        const n = await holds(notice, ["Open thread", "Copy notice ID"], `notice ${at}`, { finger: !!d.touch });
         if (phone) assert.equal(n.dock, "off", `no dock under a notice: ${at}`);
         await shot(`notice-${d.name}-${theme}`);
       }

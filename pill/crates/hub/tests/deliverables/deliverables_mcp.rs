@@ -1915,7 +1915,7 @@ fn attached_lines_tell_files_and_references_on_lines_of_their_own() {
     let id: pill_proto::AttachmentId = IdGen::new().id(5);
     let gone: pill_proto::AttachmentId = IdGen::new().id(6);
     let stored = vec![pill_proto::StoredFile { id: id.clone(), name: "shot\n1.png".into(), mime: "image/png".into(), size: 2 * 1_048_576 }];
-    let refs = vec![pill_proto::attach::Resolved { kind: "board_post".into(), id: "bpo_1".into(), title: "Ship\nit".into(), project: Some("prj_01JD0000000000000000000000".parse().unwrap()), project_name: Some("Pill".into()), read_with: vec!["board_read".into()], inline: false }];
+    let refs = vec![pill_proto::attach::Resolved { kind: "board_post".into(), id: "bpo_1".into(), title: "Ship\nit".into(), project: Some("prj_01JD0000000000000000000000".parse().unwrap()), project_name: Some("Pill".into()), read_with: vec!["board_read".into()], inline: false, notice: None }];
     let lines = pill_hub::deliverables::attached_lines(&[id.clone(), gone.clone()], &stored, &refs);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(lines[0], format!("Attached 2 files: shot 1.png (image/png, 2.0 MB, {id}), `{gone}`"));

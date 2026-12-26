@@ -1,6 +1,6 @@
 // Markdown read as plain words, for what a notification or a toast says: a banner, a lock screen and the kit's toast
 // draw text as it is, so `**`, a code tick or a link's target would stand there as written. The hub reads a
-// notification's words the same way before it sends them (pill/crates/hub/src/notifications/plain.rs), and the app
+// notification's words the same way before it sends them (pill/crates/proto/src/plain_markdown.rs), and the app
 // shows those as they come; this reads a toast's words drawn from a row's own title or text, case for case alike
 // (test/notifications-markdown.test.mjs holds the hub's table).
 //

@@ -1,0 +1,16 @@
+[
+  { "what": "one line", "text": "One line", "title": "One line", "rest": "" },
+  { "what": "nothing said", "text": " \n\n---\n", "title": "Notice", "rest": "" },
+  { "what": "a heading and a list", "text": "## **Shipped** [v2](https://example.com/n)\n\n- see `notes`\n- and more", "title": "Shipped v2", "rest": "see notes and more" },
+  { "what": "code first: the first words outside it", "text": "```sh\nnpm run build\n```\n\nBuild passed\n\nAll green.", "title": "Build passed", "rest": "npm run build All green." },
+  { "what": "code alone: its first line", "text": "```\nnpm run build\nnpm test\n```", "title": "npm run build", "rest": "npm test" },
+  { "what": "an underlined heading: its underline is no words", "text": "Release is out\n===\n\nIt went well.", "title": "Release is out", "rest": "It went well." },
+  { "what": "an underlined heading over two lines is one title", "text": "Release 2.4\nis out\n===\n\nIt went well.", "title": "Release 2.4 is out", "rest": "It went well." },
+  { "what": "underlined with dashes", "text": "Release 2.4\nis out\n---\nIt went well.", "title": "Release 2.4 is out", "rest": "It went well." },
+  { "what": "in a quote", "text": "> Release\n> is out\n> ===\n\nIt went well.", "title": "Release is out", "rest": "It went well." },
+  { "what": "in a list item", "text": "- Release\n  is out\n  ===\n- next", "title": "Release is out", "rest": "next" },
+  { "what": "a heading lower down: its underline goes too", "text": "Weekly report\n\nWhat changed\n===\n\nLess noise.", "title": "Weekly report", "rest": "What changed Less noise." },
+  { "what": "a picture in the heading is told after it", "text": "Release is out\n![The new page](https://example.com/a.png)\n===\n\nIt went well.", "title": "Release is out", "rest": "The new page It went well." },
+  { "what": "signs that underline nothing stay words", "text": "Totals\n\n=== 42", "title": "Totals", "rest": "=== 42" },
+  { "what": "a table's cells", "text": "| Region | Spent |\n| --- | --- |\n| Gulf | 42 |", "title": "Region Spent", "rest": "Gulf 42" }
+]

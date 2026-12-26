@@ -30,7 +30,7 @@ export function ChipLead(props: { kind: string; state: ChipState | null }): JSX.
 }
 
 /** The kinds the device's own copy keeps rows of: their titles follow the row as it changes. */
-const LOCAL: ReadonlySet<string> = new Set(["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki"]);
+const LOCAL: ReadonlySet<string> = new Set(["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki", "notice"]);
 
 /**
  * `label`: what the message called it (a link's words), shown until its live title is known. `fallback`: what is

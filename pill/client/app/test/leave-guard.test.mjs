@@ -1,9 +1,8 @@
 // The leave guard (waves/active #44160): leaving a screen over unsaved edits asks first, once.
 //
 //   - `route.ts`'s `beforeLeave`: every way of leaving (`go`, `back`, `goBack`, `goForward`, `closeTo`, `discussBrief`,
-//     `discuss`, the browser's own Back and Forward) asks the guards before anything moves; nothing registered, the same
-//     address, or every guard saying `true` keeps each move synchronous; a no moves nothing (no brief, no attached ask,
-//     no onLeave), Back held is still handled (`true`), the browser's Back held steps the history back to the entry shown,
+//     the browser's own Back and Forward) asks the guards before anything moves; nothing registered, the same
+//     address, or every guard saying `true` keeps each move synchronous; a no moves nothing (no brief, no onLeave), Back held is still handled (`true`), the browser's Back held steps the history back to the entry shown,
 //     a check on its way drops further moves, and a step the app took after its guards said go on is never asked again;
 //   - `sharedSurface.tsx`'s `surfaceStays`: the moves that keep the shared surface mounted (the same file, View or thread;
 //     Expanded ↔ the Side Panel holding the same file in every browser) ask nothing;
@@ -167,7 +166,7 @@ test("nothing registered, the same address, or every guard saying true: each mov
   assert.equal(asked.length, 4, "a guard let go is never asked again");
 });
 
-test("a guard that says no moves nothing: no address, no entry, no onLeave, no brief, no attached ask", async () => {
+test("a guard that says no moves nothing: no address, no entry, no onLeave, no brief", async () => {
   const R = await routeAt("#/");
   R.go(A);
   flush();
@@ -179,15 +178,13 @@ test("a guard that says no moves nothing: no address, no entry, no onLeave, no b
   R.go(B);
   R.go(C, { replace: true });
   R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" }, () => left.push("taken"));
-  R.discuss("ask_1", "prj_1");
   R.closeTo(C, (p) => p.screen.kind === "deliverable");
   flush();
-  assert.equal(asks, 5, "every way of leaving asked");
+  assert.equal(asks, 4, "every way of leaving asked");
   assert.equal(location.hash, R.hashOf(A), "the address stays");
   assert.deepEqual(entries, [], "no entry written");
   assert.deepEqual(left, [], "nothing told it was left");
   assert.equal(R.brief(), null, "no brief left behind");
-  assert.equal(R.attached(), null, "no ask left attached");
   assert.deepEqual(R.place(), A, "the place stays");
 });
 
@@ -397,7 +394,7 @@ test("a step the app took is told apart from the browser's own Back that follows
   assert.equal(location.hash, R.hashOf(B));
 });
 
-test("discussBrief and discuss inside asJump stay jumps, whether asked at once or after a guard said yes", async () => {
+test("discussBrief inside asJump stays a jump, whether asked at once or after a guard said yes", async () => {
   const R = await routeAt("#/");
   R.go(A);
   flush();
@@ -407,12 +404,12 @@ test("discussBrief and discuss inside asJump stay jumps, whether asked at once o
   assert.equal(R.currentEntryIsJump(), false);
   const l = later();
   R.beforeLeave(() => l.p);
-  R.asJump(() => R.discuss("ask_1", "prj_2"));
+  R.asJump(() => R.discussBrief({ project: "prj_2", kind: "New role", title: "u", facts: [], instruction: "i" }));
   l.answer(true);
   await settle();
   assert.equal(location.hash, "#/p/prj_2/new");
-  assert.equal(R.currentEntryIsJump(), true, "discuss, after its guard said yes: still a jump");
-  assert.equal(R.attached()?.ask, "ask_1");
+  assert.equal(R.currentEntryIsJump(), true, "after its guard said yes: still a jump");
+  assert.equal(R.brief()?.title, "u");
 });
 
 test("an address typed in (no entry of this load) held: written over with the screen shown", async () => {
@@ -1043,12 +1040,11 @@ test("m3: Compare while the app's own Back is asked, the browser still on the fi
   g.off();
 });
 
-test("m2: the browser's Back during the check of another move wins on a yes: that move is dropped, its brief and ask too", async () => {
+test("m2: the browser's Back during the check of another move wins on a yes: that move is dropped, its brief too", async () => {
   const X = P("prj_1", { kind: "thread", id: "thr_x" });
   for (const [name, move] of [
     ["go", (R) => R.go(X)],
     ["discussBrief", (R) => R.discussBrief({ project: "prj_1", kind: "New role", title: "t", facts: [], instruction: "i" })],
-    ["discuss", (R) => R.discuss("ask_1", "prj_1")],
   ]) {
     const { R, T, D, g } = await fileOverThread(SURFACES[0], { asyncGo: true });
     move(R);
@@ -1061,7 +1057,6 @@ test("m2: the browser's Back during the check of another move wins on a yes: tha
     assert.equal(location.hash, R.hashOf(T));
     assert.deepEqual(R.nextPlace(), D, `${name}: no entry pushed`);
     assert.equal(R.brief(), null, `${name}: no brief taken`);
-    assert.equal(R.attached(), null, `${name}: no ask attached`);
     assert.equal(g.answers.length, 1);
     g.off();
   }

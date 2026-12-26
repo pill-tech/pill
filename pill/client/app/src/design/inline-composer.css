@@ -102,11 +102,17 @@
 @media (pointer:coarse){.cte .cte-more::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}}
 
 /* ------------------------------------------------------------ chips in words (a reply, a message, a tool's line) */
-.ech{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;max-width:min(32ch,100%);padding:1px 7px 1px 5px;
-  border-radius:6px;background:var(--control);color:var(--text);
+.ech{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:5px;max-width:min(32ch,100%);padding-block:1px;padding-inline:8px 10px;
+  border-radius:var(--u-r-pill,999px);background:var(--control);color:var(--text);
   font:500 0.92em/1.6 var(--pd-sans);vertical-align:baseline;white-space:nowrap;text-decoration:none;cursor:pointer}
 .ech .ic.s{flex:none;width:14px;height:14px;color:var(--text-2)}
 .ech .echt{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* In a message its name stands on the line's own baseline, as in the composer (`.rte .icht`), where the icon set it 2px
+   high. Never in a table, a tool's line or a wiki page, whose chips are taller than their words and centre them. */
+.utx .ech>.echt,.th .pz-w :is(p,li) .ech>.echt{align-self:baseline}
+/* Room above and below, as the composer's chips have: two on lines one under the other never touch. */
+.utx .ech{margin-block:1px}
+@media (pointer:coarse){.utx .ech{margin-block:2px}}
 .ech:hover{background:color-mix(in srgb,var(--text) 8%,var(--control))}
 .ech:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 .ech.file{cursor:default}

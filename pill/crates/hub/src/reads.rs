@@ -5928,6 +5928,44 @@ fn asks_sealed_by_parts(store: &SqliteStore, reader: Option<&Thread>, asks: &[pi
     }
 }
 
+/// Whether `sight` sees a notice, as `record.rows` decides it
+/// (`Seer::about_seen` and `Seer::poster_held`): the thread it is about
+/// (one that is gone fails closed) and its project, that thread's when it
+/// names none; about neither, as the workspace's. And never past the thread
+/// that posted it: one across a sealed wall or gone holds it whatever it is
+/// about, and one of the assistant's conversations held from the caller
+/// holds what it posted about nothing. The member sees every notice.
+fn notice_seen(store: &SqliteStore, sight: &Sight, notice: &pill_proto::Notice) -> Result<bool, StoreError> {
+    if sight.thread.is_none() {
+        return Ok(true);
+    }
+    // A partial sight names only some of the threads it holds back.
+    debug_assert!(!sight.partial, "a partial sight never decides a notice");
+    if sight.partial {
+        return Ok(false);
+    }
+    let about = match &notice.thread {
+        Some(thread) => match store.find::<Thread>(thread.as_str())? {
+            Some(row) if sight.sees_thread(&row) => Some(row),
+            _ => return Ok(false),
+        },
+        None => None,
+    };
+    let project = notice.project.as_ref().or(about.as_ref().and_then(|row| row.project.as_ref()));
+    if project.is_some_and(|p| !sight.sees_project(p)) {
+        return Ok(false);
+    }
+    let about_nothing = about.is_none() && project.is_none();
+    if about_nothing && !sight.sees_unowned() {
+        return Ok(false);
+    }
+    let Actor::Thread { thread: poster } = &notice.from else { return Ok(true) };
+    if store.find::<Thread>(poster.as_str())?.is_none() {
+        return Ok(false);
+    }
+    Ok(!sight.sealed_from.contains(poster) && !(about_nothing && sight.held.contains(poster)))
+}
+
 /// Whether an item an ask names lets a thread see the ask: by its project,
 /// and by the thread that owes it and that thread's project (one that is
 /// gone hides an item in no project, and leaves one in a project to its
@@ -6186,6 +6224,18 @@ fn resolve_one(
                     let title = format!("#{} {}", row.seq, pill_record::title_of(&row)).trim_end().to_owned();
                     let state = row.task.as_ref().and_then(state_of);
                     readable.then(|| (title, Some(row.project.clone()), state, detail::board_post(&row)))
+                }
+                _ => None,
+            }
+        }
+        RefKind::Notice => {
+            let Ok(key) = NoticeId::parse(id) else { return Ok(None) };
+            match store.find::<Notice>(key.as_str())? {
+                Some(row) if notice_seen(store, sight, &row)? => {
+                    let (title, rest) = pill_proto::plain_markdown::notice_parts(&row.text);
+                    let state = if row.past { "dismissed" } else { "active" };
+                    let (project, extra) = detail::notice(store, sight, &row, &rest)?;
+                    Some((title, project, Some(state.to_owned()), extra))
                 }
                 _ => None,
             }

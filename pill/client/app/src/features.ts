@@ -7,6 +7,7 @@
 
 import { historyOfferedBy } from "./asks/historyOffered";
 import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
+import { noticeRefOfferedBy } from "./attach/noticeRef";
 import { capsulesSaidBy } from "./craft/which";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
@@ -84,3 +85,6 @@ capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
 terminalOfferedBy(() => hasFeature("terminal"));
+// And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
+export const NOTICE_REF_FEATURE = "notice_ref";
+noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);

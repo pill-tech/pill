@@ -33,7 +33,7 @@ export function CardApprovalPart(props: {
   headed?: boolean;
   /** The ask's hold: false keeps a press from sending. */
   beforeSend?: BeforeSend;
-  /** What ends the card's row (Discuss, Dismiss). */
+  /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** Answered here, as it reads in a few words: told as it is sent, and "" if it was refused. */
   onAnswer?: (word: string) => void;

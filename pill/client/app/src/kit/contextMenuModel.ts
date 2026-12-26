@@ -3,7 +3,7 @@
 // press's clock. No page, no store: `ContextMenu.tsx` draws, `ContextMenuHost.tsx` listens and wires the actions.
 
 /** What a menu is opened on, innermost first: a chip inside a message is the chip's, a card inside a turn the card's. */
-export type CtxKind = "entity" | "deliverable" | "thread" | "project" | "message";
+export type CtxKind = "entity" | "deliverable" | "thread" | "project" | "message" | "inbox";
 
 /** The selectors each kind is found by, in the order they are tried (innermost first). */
 export const CTX_TARGETS: ReadonlyArray<readonly [CtxKind, string]> = [
@@ -12,6 +12,8 @@ export const CTX_TARGETS: ReadonlyArray<readonly [CtxKind, string]> = [
   ["thread", "li.trw[data-row-id], li.swr[data-row-id], [data-thread-id]"],
   ["project", "button[data-project]"],
   ["message", "article.ag[data-k], article.me[data-k]"],
+  // An Inbox row, an ask's or a notice's: the desktop's and the tablet's, the phone's, and Inbox History's.
+  ["inbox", ".akr[data-ask], .mbi-face:is([data-ask], [data-notice]), .akno-face[data-notice], .ih-row:is([data-kind='ask'], [data-kind='notice'])[data-entry]"],
 ];
 
 /** Where the browser's own menu, and a finger's own selection, always win: a field, a code block. */
@@ -22,11 +24,12 @@ export const TOUCH_SKIP = ".ra, .sw-ta, .sw-act, .sw-more, .row-more, .tact, .cx
 
 /**
  * Whether a held finger or pen may open this kind's menu. Never a message's, nor over the words of a file a notice shows
- * whole (`fileWords`): a hold there is the device's own way to select them. A chip or a card inside a message is its own
- * kind (`findTarget`), and keeps its hold.
+ * whole (`fileWords`): a hold there is the device's own way to select them. Nor an Inbox row's, whose swipe and press are
+ * the finger's: what it opens has Copy ID. A chip or a card inside a message is its own kind (`findTarget`), and keeps its
+ * hold.
  */
 export function allowTouchHold(kind: CtxKind, fileWords = false): boolean {
-  return kind !== "message" && !fileWords;
+  return kind !== "message" && kind !== "inbox" && !fileWords;
 }
 
 /** A file a notice shows whole: its own target, where a card is only the file's name and a crop of it. */
@@ -57,7 +60,7 @@ export interface CtxHit<E extends Closest = Closest> {
   el: E;
 }
 
-/** The innermost target at `start`, or null where none of the five kinds is. */
+/** The innermost target at `start`, or null where none of the kinds is. */
 export function findTarget<E extends Closest>(start: E | null | undefined): CtxHit<E> | null {
   if (!start || typeof start.closest !== "function") return null;
   for (const [kind, sel] of CTX_TARGETS) {

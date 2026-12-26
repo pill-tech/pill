@@ -7,7 +7,7 @@
 //   UX-32  An approval's Ask detail: Does, Where and Undo said once; nothing over the answer bar repeats Does.
 //   UX-35  Lineage: two queued threads of fourteen under "Active 2"; two running threads of three under "Running 2";
 //          no sentence above the groups (.lnb-sum is gone).
-//   UX-20  An ask in its thread: Discuss and Dismiss in one .ask-trail, on one line, each 44×44 under a finger and apart.
+//   UX-20  An ask in its thread: Dismiss ends its row, Copy ID in its head, each 44×44 under a finger and apart.
 //          The phone's Integrations list keeps "dev-sam" and "ops-bot" as they are written; a row with no profile still
 //          reads "On <machine>".
 // Every picture is taken with the toasts put away (an Update ready toast never covers what is shown).
@@ -352,7 +352,7 @@ for (const d of DEVICES) {
         for (let i = 0; i < 60 && (await Promise.all(runKids.slice(0, 2).map(threadState))).some((s) => s === "running"); i++) await sleep(500);
       });
 
-      // ── UX-20(2): an ask's Discuss and Dismiss kept together in its thread ─────────────────────────────────────
+      // ── UX-20(2): an ask's Dismiss in its thread, its ID copied from its head ─────────────────────────────────────
       if (wants("ux20"))
         await tryStep(`${mode} UX-20(2)`, async () => {
         step(`${d.name} ${mode}: UX-20(2)`);
@@ -361,22 +361,19 @@ for (const d of DEVICES) {
         await sleep(300);
         const m = await app.run(`(() => {
           const card = document.querySelector('.th article.ask');
-          const trail = card.querySelector('.ask-trail');
-          const box = (e) => { const r = e.getBoundingClientRect(); const a = getComputedStyle(e, '::after'); const aw = parseFloat(a.width) || 0, ah = parseFloat(a.height) || 0; return { x: r.left, y: r.top, w: r.width, h: r.height, hw: Math.max(r.width, aw), hh: Math.max(r.height, ah) }; };
-          const dsc = card.querySelector('.ask-dsc'), dms = card.querySelector('.ask-dms');
-          const a = dsc && box(dsc), b = dms && box(dms);
+          const box = (e) => { const r = e.getBoundingClientRect(); const a = getComputedStyle(e, e.matches('.cpi') ? '::before' : '::after'); const aw = parseFloat(a.width) || 0, ah = parseFloat(a.height) || 0; return { x: r.left, y: r.top, w: r.width, h: r.height, hw: Math.max(r.width, aw), hh: Math.max(r.height, ah) }; };
+          const cpy = card.querySelector('.ask-copy'), dms = card.querySelector('.ask-dms');
+          const a = cpy && box(cpy), b = dms && box(dms);
           const apart = a && b && (a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
           return {
-            trail: !!trail, inTrail: !!trail && !!dsc && !!dms && trail.contains(dsc) && trail.contains(dms),
-            sameLine: !!a && !!b && Math.abs(a.y - b.y) < 1,
-            discuss: a ? [Math.round(a.hw), Math.round(a.hh)] : null, dismiss: b ? [Math.round(b.hw), Math.round(b.hh)] : null, apart: !!apart,
+            last: !!dms && dms.closest('.acts')?.lastElementChild?.contains(dms) === true,
+            copy: a ? [Math.round(a.hw), Math.round(a.hh)] : null, dismiss: b ? [Math.round(b.hw), Math.round(b.hh)] : null, apart: !!apart,
           };
         })()`);
         const reach = d.finger ? 44 : 0;
         await shot("ux20-ask-card-trail", mode, m, [
-          ["Discuss and Dismiss in one .ask-trail", m.inTrail],
-          ["on one line, Dismiss never alone", m.sameLine],
-          ["44×44 under a finger", !!m.discuss && !!m.dismiss && m.discuss.every((v) => v >= reach) && m.dismiss.every((v) => v >= reach)],
+          ["Dismiss ends the row of answers", m.last],
+          ["44×44 under a finger", !!m.copy && !!m.dismiss && m.copy.every((v) => v >= reach) && m.dismiss.every((v) => v >= reach)],
           ["their boxes apart", m.apart],
         ]);
       });

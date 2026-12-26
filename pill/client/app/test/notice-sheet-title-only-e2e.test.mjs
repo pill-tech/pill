@@ -88,14 +88,20 @@ const MEASURE = `(() => {
     footGap: Math.round(foot - (words ? words.bottom : meta.bottom)),
     metaToFoot: Math.round(foot - meta.bottom),
     scrolls: body.scrollHeight > body.clientHeight + 1,
+    // What a failure needs to say: the body's own box, and whether this Chrome counts as a finger's.
+    box: [body.clientHeight, body.scrollHeight], coarse: matchMedia('(any-hover: none), (pointer: coarse)').matches,
     sheetTop: Math.round(sheet.top), sheetBottom: Math.round(sheet.bottom), sheetH: Math.round(sheet.height), vh: innerHeight,
     buttons: btns.length,
+    // What a finger reaches of Copy ID, up and down from its middle.
+    copy: (() => { const b = s.querySelector('.mbi-cp'), q = r(b), x = q.left + q.width / 2, y = q.top + q.height / 2, on = (d) => b.contains(document.elementFromPoint(x, y + d)); let n = on(0) ? 1 : 0; for (let d = 1; on(d); d++) n++; for (let d = 1; on(-d); d++) n++; return n; })(),
   };
 })()`;
 
 test("a title-only notice's sheet closes up on its actions; one with words keeps its room and scrolls when long — desktop, tablet, phone, Dark and Light", { timeout: 900_000 }, async (t) => {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
-  const app = await openApp({ width: 1200, height: 900, signal: t.signal });
+  // A mouse for the desktop, said to Chrome as it starts (left to itself, a headless one may have none); touch emulation is a
+  // finger over it on the tablet and the phone.
+  const app = await openApp({ width: 1200, height: 900, hover: true, signal: t.signal });
   const measured = {};
   try {
     const s = seed(app.hub);
@@ -146,6 +152,8 @@ test("a title-only notice's sheet closes up on its actions; one with words keeps
         assert.ok(solo.m.metaToFoot >= 8 && solo.m.metaToFoot <= 20, `its actions stand on its line, no dead gap: ${solo.tag}`);
         assert.ok(Math.abs(solo.m.metaToFoot - solo.m.headGap) <= 12, `balanced over and under the line: ${solo.tag}`);
         assert.ok(!solo.m.scrolls, `nothing to scroll: ${solo.tag}`);
+        assert.equal(solo.m.coarse, d.touch, `drawn for its own pointer: ${solo.tag}`);
+        assert.ok(solo.m.copy >= (d.touch ? 43 : 24), `Copy ID, a finger's 44: ${solo.tag}`);
 
         // A comment box on the title-only notice: drawn, the sheet takes its room back around it; folded by Escape
         // (the sheet stays open), it closes up on its actions again.
@@ -172,7 +180,8 @@ test("a title-only notice's sheet closes up on its actions; one with words keeps
         const folded = await app.run(MEASURE);
         const ftag = `${d.name}-${theme}-comment-folded: ${J(folded)}`;
         measured[`${d.name}-${theme}-comment-folded`] = folded;
-        assert.ok(folded.solo && !folded.words && folded.metaToFoot >= 12 && folded.metaToFoot <= 16, `folded by Escape, the sheet open and closed up again: ${ftag}`);
+        // Under a finger 20: Copy ID's own 44 reaches down to the actions.
+        assert.ok(folded.solo && !folded.words && folded.metaToFoot >= 12 && folded.metaToFoot <= (d.touch ? 20 : 16), `folded by Escape, the sheet open and closed up again: ${ftag}`);
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true`);
         await app.until(`!document.querySelector('.u-sheet.mbi-sheet')`, 5_000);
         await sleep(300);

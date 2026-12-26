@@ -1,8 +1,8 @@
 //! What a chip's hover card says of an entity, past its title: a task's
 //! status, who has it and what it waits on; a thread's kind, when it last
 //! spoke and what; an outcome's tasks by where they stand; a project's,
-//! an ask's, a wiki page's, a page's, a routine's and a board post's few
-//! facts. `entities.resolve` adds them to each entity it gives, each field
+//! an ask's, a wiki page's, a page's, a routine's, a board post's and a
+//! notice's few facts. `entities.resolve` adds them to each entity it gives, each field
 //! left out when there is nothing to say.
 //!
 //! Nothing here is told past the caller's sight: a waited task, an
@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use pill_proto::{
-    Actor, Ask, AskState, Hold, Holder, Item, ItemId, ItemState, Member, Outcome, OutcomeId, Page, ProjectId, ProjectRole, ProofOf, Role, Routine, RoutineWhen, Scope, Thread, ThreadId,
+    Actor, Ask, AskState, Hold, Holder, Item, ItemId, ItemState, Member, Notice, Outcome, OutcomeId, Page, ProjectId, ProjectRole, ProofOf, Role, Routine, RoutineWhen, Scope, Thread, ThreadId,
     ThreadOrigin, ThreadState, WaitOn, WikiPage,
 };
 use pill_record::{SqliteStore, StoreError};
@@ -361,6 +361,52 @@ pub(crate) fn ask(row: &Ask) -> Map<String, Value> {
         out.insert("answered_at".into(), json!(row.parts.iter().filter_map(|p| p.answer.as_ref().map(|a| a.at)).max()));
     }
     out
+}
+
+/// A notice's few facts, and the project it is filed in, as the Inbox files
+/// it (the app's `noticeProject.ts`): its own, else that of the thread that
+/// posted it, else (the hub's, a member's) of the one it is about. `rest`: its words after its title. That
+/// thread is named only when the caller sees it, its role never else.
+pub(crate) fn notice(store: &SqliteStore, sight: &Sight, row: &Notice, rest: &str) -> Result<(Option<ProjectId>, Map<String, Value>), StoreError> {
+    let seen = |id: Option<&ThreadId>| -> Result<Option<Thread>, StoreError> {
+        match id {
+            Some(id) => Ok(store.find::<Thread>(id.as_str())?.filter(|thread| sight.sees_thread(thread))),
+            None => Ok(None),
+        }
+    };
+    let poster = seen(row.from.thread())?;
+    let about = match &row.thread {
+        Some(_) => seen(row.thread.as_ref())?,
+        None => poster.clone(),
+    };
+    let filed_by = if row.from.thread().is_some() { &poster } else { &about };
+    let project = row.project.clone().or_else(|| filed_by.as_ref()?.project.clone()).filter(|p| sight.sees_project(p));
+    let author = match &row.from {
+        Actor::Thread { .. } => match &poster {
+            Some(thread) => {
+                let role = match &thread.role {
+                    Some(role) => role_name_seen(store, sight, role)?,
+                    None => None,
+                };
+                Some(role.unwrap_or_else(|| if thread.project.is_some() { "Hive" } else { "Assistant" }.into()))
+            }
+            None => None,
+        },
+        Actor::Hub => Some("Pill".into()),
+        Actor::Routine { .. } => Some("Routine".into()),
+        Actor::Member { member } => Some(member_name(store, member, "Member")?),
+        Actor::Page { .. } => Some("Member".into()),
+        Actor::Outside { name } => Some(clip(name, 60)).filter(|name| !name.is_empty()).or(Some("Outside".into())),
+    };
+    let mut out = Map::new();
+    out.insert("author".into(), json!(author));
+    out.insert("thread_title".into(), json!(about.map(|thread| clip(&pill_proto::plain_markdown::plain_title(&thread.title), 80)).filter(|title| !title.is_empty())));
+    out.insert("summary".into(), json!(Some(clip(rest, SUMMARY_MOST)).filter(|s| !s.is_empty())));
+    out.insert("created_at".into(), json!(row.at));
+    if row.pinned_deliverables_count > 0 {
+        out.insert("deliverables_count".into(), json!(row.pinned_deliverables_count));
+    }
+    Ok((project, out))
 }
 
 /// A wiki page's few facts, its slug among them (where it opens).

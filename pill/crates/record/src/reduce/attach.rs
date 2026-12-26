@@ -8,7 +8,7 @@
 //! the hub keeps go with the message, to be given to the turn natively or
 //! staged onto its machine.
 
-use pill_proto::attach::{plain_words, render_with, shown_words, AttachedFile, AttachedNodeFile, Parts, RefKind, Reference, Resolved, SendAttached};
+use pill_proto::attach::{plain_words, render_with, shown_words, AttachedFile, AttachedNodeFile, NoticeSaid, Parts, RefKind, Reference, Resolved, SendAttached};
 use pill_proto::command::{AttachmentUpload, ThreadText};
 use pill_proto::*;
 
@@ -21,6 +21,10 @@ const WORK_READS: &[&str] = &["record_rows"];
 const PAGE_READS: &[&str] = &["page_read"];
 const WIKI_READS: &[&str] = &["wiki_read", "wiki_index"];
 const BOARD_READS: &[&str] = &["board_read"];
+
+/// The most characters of a notice's words after its title a reference
+/// tells: the rest is `record_rows`' (`collection: notices`, by its id).
+const NOTICE_PREVIEW_MOST: usize = 240;
 
 /// The most of the assistant's conversations one thread is let read
 /// ([`Thread::granted_threads`]).
@@ -63,6 +67,15 @@ fn reads_board(ctx: &Ctx, thread: &ThreadId, post: &BoardPost) -> R<bool> {
         Ok(gate) => gate.allows(&post.path),
         Err(_) => false,
     })
+}
+
+/// Words held to `most` characters, cut on a character with an ellipsis.
+fn cut_short(words: &str, most: usize) -> String {
+    if words.chars().count() <= most {
+        return words.to_owned();
+    }
+    let cut: String = words.chars().take(most - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
 }
 
 fn not_found(kind: RowKind, id: &str) -> R<Resolved> {
@@ -205,6 +218,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project_name: project.map(|p| p.name),
                 read_with: THREAD_READS.iter().map(|s| (*s).to_owned()).collect(),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Project => {
@@ -221,6 +235,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project_name: None,
                 read_with: PROJECT_READS.iter().map(|s| (*s).to_owned()).collect(),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Outcome => {
@@ -238,6 +253,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project_name: project.map(|p| p.name),
                 read_with: WORK_READS.iter().map(|s| (*s).to_owned()).collect(),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Item => {
@@ -262,6 +278,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project_name: project.map(|p| p.name),
                 read_with: WORK_READS.iter().map(|s| (*s).to_owned()).collect(),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Ask => {
@@ -281,6 +298,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project,
                 read_with: reads(WORK_READS),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Page => {
@@ -303,6 +321,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project,
                 read_with: reads(PAGE_READS),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Routine => {
@@ -338,6 +357,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project,
                 read_with: reads(WORK_READS),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::Wiki => {
@@ -357,6 +377,7 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project: Some(row_project),
                 read_with: reads(WIKI_READS),
                 inline: false,
+                notice: None,
             })
         }
         RefKind::BoardPost => {
@@ -386,6 +407,73 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 project: Some(row.project.clone()),
                 read_with: reads(BOARD_READS),
                 inline: false,
+                notice: None,
+            })
+        }
+        RefKind::Notice => {
+            let Ok(notice) = NoticeId::parse(id) else { return not_found(RowKind::Notice, id) };
+            let Some(row) = ctx.get::<Notice>(notice.as_str())? else { return not_found(RowKind::Notice, id) };
+            // Across no sealed wall, either way, as the record's guard has
+            // it for a thread that names it (`setting::notice_sealed_from`):
+            // for the receiver, and for a sending thread.
+            let walled = match to {
+                Receiver::Thread(to) => super::setting::notice_sealed_from(ctx, to, &row.id)?,
+                Receiver::Work(project) => super::setting::notice_sealed_from_work(ctx, project, &row)?,
+            };
+            if walled {
+                return not_found(RowKind::Notice, id);
+            }
+            if let Some(from) = sender_thread {
+                let Some(from) = ctx.get::<Thread>(from.as_str())? else { return not_found(RowKind::Notice, id) };
+                if super::setting::notice_sealed_from(ctx, &from, &row.id)? {
+                    return not_found(RowKind::Notice, id);
+                }
+            }
+            // Nor told of a conversation the assistant holds, as
+            // `record.rows` keeps it: by the thread it is about, and by the
+            // one that posted it when it is about nothing.
+            let poster = match &row.from {
+                Actor::Thread { thread } => Some(thread),
+                _ => None,
+            };
+            let told = |thread: &ThreadId| -> R<bool> {
+                match ctx.get::<Thread>(thread.as_str())? {
+                    Some(other) => thread_seen(&other),
+                    None => Ok(false),
+                }
+            };
+            let held_by = row.thread.as_ref().or(if row.project.is_none() { poster } else { None });
+            if let Some(thread) = held_by {
+                if !told(thread)? {
+                    return not_found(RowKind::Notice, id);
+                }
+            }
+            let about = match row.thread.as_ref().or(poster) {
+                Some(thread) if told(thread)? => Some(thread.clone()),
+                _ => None,
+            };
+            // As the Inbox files it (the app's `noticeProject.ts`): its own
+            // project, else that of the thread that posted it, else (the
+            // hub's, a member's) of the one it is about.
+            let filed_by = match poster {
+                Some(thread) if told(thread)? => Some(thread),
+                Some(_) => None,
+                None => about.as_ref(),
+            };
+            let project = match &row.project {
+                Some(p) => Some(p.clone()),
+                None => project_of_owner(ctx, filed_by, None)?,
+            };
+            let (title, rest) = pill_proto::plain_markdown::notice_parts(&row.text);
+            Ok(Resolved {
+                kind: "notice".into(),
+                id: row.id.to_string(),
+                title,
+                project_name: project_name(ctx, project.as_ref())?,
+                project,
+                read_with: reads(WORK_READS),
+                inline: false,
+                notice: Some(NoticeSaid { state: if row.past { "dismissed" } else { "active" }.into(), thread: about, preview: cut_short(&rest, NOTICE_PREVIEW_MOST), links: row.links.clone() }),
             })
         }
     }

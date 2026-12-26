@@ -38,6 +38,17 @@ test("comments, references and view choices go again through send_attached, each
   assert.equal("attachments" in got.args || "files" in got.args, false, "nothing it did not carry");
 });
 
+test("a notice goes again as a reference, and as its ID on a hub that takes none", async () => {
+  const NTC = "ntc_01ARZ3NDEKTSV4RRFFQ69G5FAZ";
+  const listed = "ntc_01ARZ3NDEKTSV4RRFFQ69G5FB0";
+  const sent = last(block(`See [Shipped](pill-ref://notice/${NTC})`, { refs: [{ kind: "notice", id: NTC, title: "Shipped", inline: true }, { kind: "notice", id: listed, title: "Old" }, { kind: "ask", id: "ask_1", title: "Ship?" }] }));
+  const [N, M] = await loadMany(["attach/noticeRef", "thread/moveResume"]);
+  const again = () => M.buildResendCommand("thr_1", sent, null, () => null).args;
+  assert.deepEqual([again().text, again().refs], [`See ${NTC}\n${listed}`, [{ kind: "ask", id: "ask_1" }]], "the hub has not said it takes one");
+  N.noticeRefOfferedBy(() => true);
+  assert.deepEqual([again().text, again().refs], [`See [[pill:ref:notice:${NTC}]]`, [{ kind: "notice", id: listed }, { kind: "ask", id: "ask_1" }]]);
+});
+
 test("uploads are named once, a node's files named in place go by their tokens", () => {
   const body = {
     attachments: [{ id: ATT, name: "x.png", mime: "image/png" }, { id: ATT2, name: "y.png", mime: "image/png", inline: true }],

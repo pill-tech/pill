@@ -462,8 +462,8 @@ test("composer wiring: the secret guard reads each paste in place, a paste open 
   assert.ok(flushAt > 0 && flushAt < expanded, "a quote's comment still open is kept in the words before they are read");
   assert.match(src, /if \(pasteOpenNow\) return;/, "a paste open in its editor holds the send");
   assert.match(src, /secretLooking\(words\)\) return false;/, "a secret-looking paste is never kept on the device while a secret ask is open");
-  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted \}\)/, "a send waiting on its files carries the pastes");
-  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, about, pasted, dictation \}\)/, "and so does one waiting on its dictation");
+  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted \}\)/, "a send waiting on its files carries the pastes");
+  assert.match(src, /sendLater\(how, \{ spoken, citedNow, x, b, pasted, dictation \}\)/, "and so does one waiting on its dictation");
   assert.match(src, /if \(dictation && looksSecret\(withoutVaultChips\(expandInlinePastes\(text, pasted\)\.text\)\)/, "whose late secret check reads each paste's words, never its token");
   assert.match(src, /signedIf\(expandInlinePastes\(vaultsAsLinks\(text\.trim\(\)\), pasted\)\.text, spoken\)/, "and puts each in place as it goes");
   assert.match(src, /clearPastes\(draftKey\(\), \{ forget: !keepPasteCopies \}\);/, "a send clears them with the draft, and this page's copy unless an Edit back may come");

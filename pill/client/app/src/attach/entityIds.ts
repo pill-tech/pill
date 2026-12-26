@@ -18,6 +18,7 @@ export const PREFIX_KIND = {
   wk: "wiki",
   rtn: "routine",
   bpo: "board_post",
+  ntc: "notice",
 } as const;
 
 export type EntityKind = (typeof PREFIX_KIND)[keyof typeof PREFIX_KIND];
@@ -74,7 +75,7 @@ export interface Entity {
   counts?: Partial<Record<"in_progress" | "queued" | "waiting" | "stuck" | "closed" | "dropped" | "outcomes_open" | "threads_running" | "asks_open", number>> | null;
   parts?: number | null;
   statement?: string | null;
-  /** An ask's, a wiki page's or a board post's words; when each was made, written or answered. */
+  /** An ask's, a wiki page's, a board post's or a notice's words; when each was made, written or answered. */
   summary?: string | null;
   created_at?: number | null;
   answered_at?: number | null;
@@ -91,6 +92,9 @@ export interface Entity {
   /** A board post: its author and how many replied. */
   author?: string | null;
   replies?: number | null;
+  /** A notice: who sent it (`author`), from which thread, and how many deliverables came with it. */
+  thread_title?: string | null;
+  deliverables_count?: number | null;
 }
 
 export function isEntityId(s: string): boolean {
@@ -375,6 +379,7 @@ export function nextAsk(): number {
 
 /** What the resolver reads: the device's copy (`undefined` when it holds no such row), and the hub, in one batch. */
 export interface ResolverSources {
+  /** The device's own: `undefined` where it holds none (the hub is asked), `null` for one that is never to resolve. */
   local: (kind: EntityKind, id: string) => Entity | null | undefined;
   remote: (ids: string[]) => Promise<Record<string, Entity | null | undefined>>;
   now?: () => number;
@@ -444,8 +449,7 @@ export function createResolver(src: ResolverSources): Resolver {
   const fromLocal = (id: string): Entity | null | undefined => {
     const kind = kindOfId(id);
     if (!kind) return null;
-    const got = src.local(kind, id);
-    return got ?? undefined;
+    return src.local(kind, id);
   };
   const fresh = (id: string): Kept | undefined => {
     const k = kept.get(id);
@@ -462,7 +466,8 @@ export function createResolver(src: ResolverSources): Resolver {
   };
   const peek = (id: string) => {
     if (!kindOfId(id)) return null;
-    return fromLocal(id) ?? fromKept(id);
+    const here = fromLocal(id);
+    return here === undefined ? fromKept(id) : here;
   };
   /** A read's answer for one id (`got` null: the read failed), kept unless a read asked later already answered. */
   const land = (id: string, asked: number, got: Record<string, Entity | null | undefined> | null): Entity | null => {

@@ -468,7 +468,7 @@ describe("links to files, and the retired words", () => {
   });
   test("Page and Wiki page are Deliverable and Wiki doc", () => {
     assert.match(read("asks/ReviewBlocks.tsx"), /page: "Deliverable"/);
-    assert.match(read("asks/AskCard.tsx"), /page: \["i-doc", "Deliverable"\]/);
+    assert.match(read("asks/AskCard.tsx"), /page: "Deliverable"/);
     assert.match(read("asks/AskAttached.tsx"), /\|\| "Deliverable";/);
     const composer = read("thread/composerModel.ts");
     assert.match(composer, /page: "Deliverable",\s*wiki: "Wiki doc",/);

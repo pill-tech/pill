@@ -10,6 +10,13 @@
 @media (pointer:coarse){.akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}}
 .phn .akd-more.ib{width:44px;height:44px;min-width:44px;min-height:44px}
 .akd-menu .mi{min-width:160px}
+/* Its lines' icons as the notice's More has them (`.u-menu-i`, unified.css): a line with none keeps the label's column.
+   Over the gap of a line that says its keys (`.mi:has(>.mt)`, app.css). */
+.pop.upop.akd-menu .mi{gap:8px}
+.akd-menu .mi>.u-ic{flex:none;width:16px;height:16px;color:var(--text-2)}
+.akd-menu .mi>.u-menu-l{flex:1 1 auto}
+.akd-menu .mi>.u-menu-l:first-child{padding-inline-start:24px}
+.akd-menu .mi>.mt{margin-inline-start:16px}
 
 /* A Settled row: More in the tick's slot, always in sight; its swipe actions sit left of it. */
 .bd .app ul.al>li.akd-st{--apr-w:36px;display:grid;grid-template-columns:minmax(0,1fr) var(--apr-w);column-gap:4px;align-items:center}

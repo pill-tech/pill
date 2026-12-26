@@ -18,7 +18,7 @@
 // Residuals (itm_01MA9G2V80SG5Q9NR16AVGZ2ZC): what an ask brings (`ul.ask-att`) straight under its origin's line with no
 // lead takes its own taps under the line's links' reach, 13px or 27px under the line as the first part does (N7); a
 // View's origin on the ask's own screen takes a line of its own on a narrow column, its task's link never cut off
-// whole, and keeps the row beside Discuss, Open thread and More on a wider one (N2: the threshold is 560px now, below);
+// whole, and keeps the row beside Open thread, Copy ID and More on a wider one (N2: the threshold is 560px now, below);
 // a keyboard's focus on an origin link shows on its underline, full colour and 2px, since no ring is drawn (N6); and
 // the diagnostics in the fixtures split class names on whitespace (M1). Each fixture is kept on screen for its
 // picture, then taken away.
@@ -27,7 +27,7 @@
 // app puts first in it (`.akp`), takes a line of its own on any column of 560px or less: the phone's, and the portrait
 // tablet's beside the sidebar (477 at 834), where a long View title and its task both read whole (on the phone's 358 a
 // long one is still cut short). On a wider column (the landscape tablet's at 1194, drawn in the 834 cell; the
-// desktop's) it keeps the row beside Discuss, Open thread and More, centred on them. The attachments' list takes a tap
+// desktop's) it keeps the row beside Open thread, Copy ID and More, centred on them. The attachments' list takes a tap
 // inside its top, where the line's last link's reach meets it, at that link's own x (as the View card's first part).
 
 import { test } from "node:test";
@@ -140,7 +140,6 @@ const CONTRAST = (rootExpr) => `(() => {
     body: root.querySelector('.kv dd, .dsc, .bdy, .ask-b p, p:not(.ask-from)'),
     approve: root.querySelector('button.pri') ?? btn(/^(Approve|Restart the gateway)$/),
     decline: btn(/^Decline$/),
-    discuss: root.querySelector('.ask-dsc') ?? btn(/^Discuss$/),
     dismiss: root.querySelector('.ask-dms') ?? btn(/^Dismiss$/),
   };
   const named = {};
@@ -366,7 +365,7 @@ const ATT_CARD = (afterExpr, keep = false) => `(async () => {
 /**
  * R2 and N2: a View's ask on its own screen, its origin's line (one line, cut short with an ellipsis: views.css) drawn
  * in place of the seeded origin in the head's row, `view` its View's title and `task` its task's, led by the project's
- * tag (`.akp`) cloned from the seeded origin, as AskView draws it (`tag`). Discuss, Open thread
+ * tag (`.akp`) cloned from the seeded origin, as AskView draws it (`tag`). Open thread, Copy ID
  * and More stand over it, in the title's own row, at every width (ask-view.css). Each link's part
  * the clip leaves is probed: it reaches 21px over and under its words' middle, though the line clips; a link the
  * ellipsis hides whole is said, not probed, and `whole` says one the clip leaves uncut. The row's controls take their
@@ -406,7 +405,7 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
     });
     const fr = fx.getBoundingClientRect();
     const words = fx.querySelector('.ask-from-v').getClientRects()[0];
-    const controls = [...row.querySelectorAll(':scope :is(.dsb, .ask-src, .akd-more)')].filter((e) => e.getBoundingClientRect().width > 0).map((el) => {
+    const controls = [...row.querySelectorAll(':scope :is(.ask-src, .cpi, .akd-more)')].filter((e) => e.getBoundingClientRect().width > 0).map((el) => {
       const r = el.getBoundingClientRect();
       const x = r.left + r.width / 2;
       const on = (y) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); };
@@ -418,8 +417,9 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
     const head = row.closest('.akv-h');
     const hs = head ? getComputedStyle(head) : null;
     const column = head ? Math.round(head.clientWidth - parseFloat(hs.paddingLeft) - parseFloat(hs.paddingRight)) : null;
-    const acts = [...document.querySelectorAll('.main.akv .akv-acts :is(.dsb, .ask-src, .akd-more)')].filter((e) => e.getBoundingClientRect().width > 0);
-    const outside = acts.length >= 3 && acts.every((e) => e.getBoundingClientRect().bottom <= words.top + 6);
+    const acts = [...document.querySelectorAll('.main.akv .akv-acts :is(.ask-src, .cpi, .akd-more)')].filter((e) => e.getBoundingClientRect().width > 0);
+    // A phone's bar has no Copy ID beside a More: it is in More.
+    const outside = acts.length >= (document.querySelector('.main.akv > .pgh .akv-acts') ? 2 : 3) && acts.every((e) => e.getBoundingClientRect().bottom <= words.top + 6);
     const rr = row.getBoundingClientRect();
     return {
       column, outside, tag: !!tag,
@@ -869,11 +869,12 @@ for (const cell of CELLS) {
           record[`inbox-targets-${mode}`] = t;
           for (const l of t.links) assert.ok(l.h >= 43.5 && l.above && l.below && l.middle, `${tag} ${mode} Inbox: the origin's link ${J(l)}`);
           // Its thread (its task is the ask's own title, never named twice), reaching over and under its line; the
-          // title's row over it (Discuss, Open thread, More) takes a tap on its middle and 6px under its top all the same.
+          // title's row over it (Open thread, Copy ID, More) takes a tap on its middle and 6px under its top all the same.
           assert.ok(t.links.length >= 1, `${tag} ${mode} Inbox: the origin's link ${J(t.links)}`);
-          const hits = await app.run(HITS(ASK_VIEW, ".akv-acts :is(.dsb, .ask-src, .akd-more)", "top"));
+          const hits = await app.run(HITS(ASK_VIEW, ".akv-acts :is(.ask-src, .cpi, .akd-more)", "top"));
           record[`inbox-hits-${mode}`] = hits;
-          assert.ok(hits.controls.length >= 3, `${tag} ${mode} Inbox: Discuss, Open thread and More drawn ${J(hits)}`);
+          // On a phone Copy ID is in More, never beside it.
+          assert.ok(hits.controls.length >= (width < 600 ? 2 : 3), `${tag} ${mode} Inbox: Open thread, Copy ID and More drawn ${J(hits)}`);
           for (const h of hits.controls) assert.ok(h.middle && h.edge, `${tag} ${mode} Inbox: ${h.text} ${J(h)}`);
           for (const l of hits.links) assert.ok(l.own && l.h >= 43.5, `${tag} ${mode} Inbox: the origin's link on its own words ${J(l)}`);
         }
@@ -893,7 +894,7 @@ for (const cell of CELLS) {
           assert.ok(vo.tag, `${what}: the project's tag leads the View line, as AskView draws it ${J(vo)}`);
           // The title's row holds the actions at every width: the View line has the row under it to itself.
           assert.ok(Number.isFinite(vo.column), `${what}: the head's column measured ${J(vo)}`);
-          assert.ok(vo.outside, `${what}: Discuss, Open thread and More over the View line, in the title's row ${J(vo)}`);
+          assert.ok(vo.outside, `${what}: Open thread, Copy ID and More over the View line, in the title's row ${J(vo)}`);
           if (!suffix || w >= 834) assert.ok(vo.links.length === 2 && vo.links.every((l) => !l.clipped), `${what}: neither of the View line's links cut off whole ${J(vo.links)}`);
           if (coarse) {
             assert.ok(vo.outer <= 24, `${what}: the line's own room unchanged by its reach ${J(vo)}`);

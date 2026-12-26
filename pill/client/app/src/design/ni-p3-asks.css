@@ -605,7 +605,7 @@ button.nip-file:hover {
   align-items: center;
   gap: 8px;
 }
-/* The card's own ways out (Discuss, Open thread, Dismiss) are one group: it moves to a line of its own whole. */
+/* The card's own ways out (Open thread, Dismiss) are one group: it moves to a line of its own whole. */
 .nip-acts > .ask-trail {
   flex: none;
   flex-wrap: nowrap;
@@ -685,7 +685,7 @@ button.nip-file:hover {
   }
 }
 /* While the credential is asked for, and to a member who is not the owner, Deny is the one answer here: a card's own ways
-   out (Discuss, Dismiss) end its line. */
+   out (Open thread, Dismiss) end its line. */
 @container (max-width: 640px) {
   .nip-sl[data-verifier] .nip-acts > .u-btn:only-of-type ~ .ask-trail {
     flex-basis: auto;

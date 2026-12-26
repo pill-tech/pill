@@ -5,7 +5,6 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1708,119 +1707,6 @@ test("RC3: a step the browser drops leaves the stack where the history stands", 
   });
 });
 
-// ------------------------------------------------------------------ an ask attached to a new discussion, read in full
-
-/** A thread, then an ask discussed from it: the new discussion with the ask attached (`discuss`), at `project`. */
-async function discussing(project = "prj_1") {
-  const m = await at_("#/");
-  m.R.go(P(project, { kind: "thread", id: "thr_a" }));
-  m.R.discuss("ask_1", project);
-  flush();
-  assert.deepEqual(m.R.attached(), { ask: "ask_1", project });
-  return m;
-}
-const NEW = (project = "prj_1") => P(project, { kind: "new" });
-
-for (const project of ["prj_1", null]) {
-  test(`the ask a new discussion carries, read in full and Back: still attached (${project ?? "Home"})`, async () => {
-    const { R, A, U } = await discussing(project);
-    for (const back of [() => backed(R), () => backed(R, "goBack"), () => (history.back(), flush()), () => (R.go(NEW(project), { replace: true }), flush())]) {
-      A.openAsk("ask_1");
-      flush();
-      assert.equal(location.hash, H(R, project, { kind: "needs", ask: "ask_1" }));
-      assert.equal(R.attached(), null, "nothing attached while the ask is read");
-      assert.equal(U.unsaved(), true, "no reload of the app's own meanwhile: it would lose the ask");
-      back();
-      assert.equal(location.hash, R.hashOf(NEW(project)));
-      assert.deepEqual(R.attached(), { ask: "ask_1", project }, "given back with its discussion");
-      assert.equal(U.unsaved(), false, "the hold let go");
-    }
-    history.forward();
-    flush();
-    assert.equal(R.attached(), null, "Forward to the ask again");
-    history.back();
-    flush();
-    assert.deepEqual(R.attached(), { ask: "ask_1", project }, "and Back again");
-  });
-}
-
-test("an ask read in full from its new discussion turns up on no other discussion", async () => {
-  const cases = {
-    "a new discussion opened from the ask's screen": (R) => R.go(NEW()),
-    "another project's new discussion": (R) => R.go(NEW("prj_2")),
-    "a new discussion written over the ask's screen": (R) => (R.go(P("prj_1", { kind: "needs", ask: "ask_2" }), { replace: true }), flush(), R.go(P("prj_1", { kind: "runs" }), { replace: true }), flush(), R.go(P(null, { kind: "new" }))),
-    "another screen, then Back and Back": (R) => (R.go(P("prj_1", { kind: "runs" })), backed(R), backed(R)),
-    "another ask stepped to in place, then Back": (R) => (R.go(P("prj_1", { kind: "needs", ask: "ask_2" }), { replace: true }), backed(R)),
-    "two steps back at once, then Forward": (R) => (history.go(-2), flush(), history.forward(), flush()),
-  };
-  for (const [how, move] of Object.entries(cases)) {
-    const { R, A, U } = await discussing();
-    A.openAsk("ask_1");
-    flush();
-    move(R);
-    flush();
-    assert.match(location.hash, /new$/, how);
-    assert.equal(R.attached(), null, how);
-    assert.equal(U.unsaved(), false, `${how}: nothing held`);
-  }
-});
-
-test("leaving a new discussion for any screen but its own ask still drops the ask, and removed it stays removed", async () => {
-  for (const to of [P("prj_1", { kind: "runs" }), P("prj_1", { kind: "needs", ask: "ask_2" }), P(null, { kind: "needs", ask: "ask_1" }), P("prj_1", { kind: "needs" })]) {
-    const { R } = await discussing();
-    R.go(to);
-    flush();
-    assert.equal(R.attached(), null);
-    backed(R);
-    assert.equal(location.hash, R.hashOf(NEW()));
-    assert.equal(R.attached(), null, `${R.hashOf(to)}, then Back`);
-  }
-  const { R, A } = await discussing();
-  A.openAsk("ask_1");
-  backed(R);
-  R.setAttached(null);
-  flush();
-  A.openAsk("ask_1");
-  backed(R);
-  assert.equal(R.attached(), null, "removed, then the ask read: nothing comes back");
-  // Another ask discussed from the ask's screen: that one alone.
-  const m = await discussing();
-  m.A.openAsk("ask_1");
-  flush();
-  m.R.discuss("ask_2", "prj_1");
-  flush();
-  assert.deepEqual(m.R.attached(), { ask: "ask_2", project: "prj_1" });
-});
-
-test("a Back still landing gives the ask back at once; a move pressed meanwhile drops it, or keeps it for the ask read again", async () => {
-  for (const flushed of [true, false]) {
-    const { R, A, U } = await discussing();
-    A.openAsk("ask_1");
-    flush();
-    // The step lands later, as a browser's does: the move pressed meanwhile runs in the tick it lands, settled or not.
-    await slowly((_asked, land) => {
-      assert.equal(R.back(), true);
-      if (flushed) {
-        flush();
-        assert.deepEqual([R.place(), R.attached()], [NEW(), { ask: "ask_1", project: "prj_1" }], "with its screen, before the history has moved");
-      }
-      A.openAsk("ask_1");
-      land();
-      assert.equal(location.hash, H(R, "prj_1", { kind: "needs", ask: "ask_1" }));
-      assert.deepEqual([R.attached(), U.unsaved()], [null, true], "read again: kept for the way back");
-      R.back();
-      if (flushed) flush();
-      R.go(P("prj_1", { kind: "runs" }));
-      land();
-      assert.equal(location.hash, H(R, "prj_1", { kind: "runs" }));
-      assert.deepEqual([R.attached(), U.unsaved()], [null, false], "left with its discussion");
-      R.go(NEW());
-      flush();
-      assert.equal(R.attached(), null, "never on the next discussion");
-    });
-  }
-});
-
 test("a page asked for with its ask is asked for only as the move is taken", async () => {
   const { R, Q } = await at_("#/p/prj_1/t/thr_a");
   let says = false;
@@ -1849,13 +1735,4 @@ test("a page asked for with its ask is asked for only as the move is taken", asy
   off();
   flush();
   assert.equal(Q.askedPage("ask_1"), null);
-});
-
-// The app ships Solid's browser build, whose sets settle later; Node takes its server build, which reads one back at once.
-test("the ask a new discussion carries, over Solid's browser build", { skip: process.execArgv.includes("--conditions=browser") && "this run is it" }, () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const run = spawnSync(process.execPath, ["--conditions=browser", "--test", "--test-reporter=tap", "--test-name-pattern=(ask a new discussion carries, read|ask read in full from its new|leaving a new discussion|a Back still landing)", fileURLToPath(import.meta.url)], { env, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.match(run.stdout, /^# pass 5$/m, run.stdout);
 });

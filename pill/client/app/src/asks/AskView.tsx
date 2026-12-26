@@ -2,7 +2,7 @@
 // its stepper, the next after an answer, or a chip of it in a thread. Its header carries Back and, opened from the list,
 // the count and a stepper (J and K step the same way, Escape returns to the list on the row that was open). Then its
 // title, where it comes from (its project, who asked in which thread, the task it is about, each a way there, and Open
-// thread beside Discuss), the ledger (`Ledger.tsx`), what it shows, what it rests on, and every question asked now on
+// thread beside Copy ID), the ledger (`Ledger.tsx`), what it shows, what it rests on, and every question asked now on
 // one page (`Questions.tsx`) with the answer bar docked at its foot. Answered from the list's order, the next ask opens
 // by itself; after the last, the list. Answered or withdrawn, it is read here as it ended.
 
@@ -10,7 +10,7 @@ import { inboxBeside } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { discuss, go, goBack, phone, place, previousPlace } from "../route";
+import { go, goBack, phone, place, previousPlace } from "../route";
 import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
 import { useCrumbName } from "../shell/crumbNames";
 import { wideDetailBack } from "../shell/wideBack";
@@ -73,6 +73,7 @@ import { AskOrigin, fromChannel } from "./AskOrigin";
 import { AskPin, type CarryEnd } from "./AskPin";
 import { pinsExpected } from "./askPin";
 import { KEEP_LIVE } from "./PinFrame";
+import { CopyIdButton } from "../CopyId";
 import { AskMoreMenu, Dismissed, isDismissingAsk, stateWord } from "./DismissAsk";
 import { askPopoutTarget, isPopoutWindow, offersPopout, openInNewWindow } from "../shell/popout";
 import { SnoozeMenu, snoozedUntil } from "../shell/settle";
@@ -1505,24 +1506,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const backing = () => <Backing ask={ask()!} id={`akv-${props.id}-bg`} thread={threadId()} onPage={setPage} to={noteTo()} />;
 
   /**
-   * What is done with the ask besides answering it, in its title's row at every width: Discuss, Open thread (else its
-   * task, else its routine; Back returns here), Snooze beside the Inbox's list, then More (Dismiss ask, on any open ask,
-   * never while an answer settles) or, once it is closed, its own window. Their words show where the row has the room
+   * What is done with the ask besides answering it, in its title's row at every width: Open thread (else its task,
+   * else its routine; Back returns here), Snooze beside the Inbox's list, Copy ID (open or closed: named in a message, it
+   * becomes a chip), then More (Dismiss ask, on any open ask, never while an answer settles) or, once it is closed, its
+   * own window. Their words show where the row has the room
    * (`.akv-al`, ask-view.css). Drawn once and reading the ask as it stands: a sync of it never closes a menu open here.
    */
   const actions = () => (
     <span class="akv-acts" role="group" aria-label="This ask">
-      <Show when={answerable()}>
-        <button type="button" class="btn dsb" aria-label="Discuss" title="Discuss" onClick={() => discuss(props.id, project())}>
-          <Ic i="i-bubble" class="ic s" />
-          <span class="akv-al">Discuss</span>
-        </button>
-      </Show>
       <OpenSource ask={ask()!} class="btn ask-src" />
       {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
       <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
         {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label="Snooze" name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
       </Show>
+      <CopyIdButton id={props.id} kind="ask" class="ib" />
       <Show when={open() && !got.settling()}>
         <AskMoreMenu ask={ask()!} thread={src.thread()} role={src.role()} onDone={dismissed} focuses={queued} sheet />
       </Show>

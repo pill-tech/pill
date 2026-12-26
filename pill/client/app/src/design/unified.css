@@ -3614,6 +3614,13 @@ html[data-u-at="phone"] .u-confirm > .u-sheet-f {
   background: var(--u-step);
   outline: 0;
 }
+/* A finger's sheet opens with its first line highlighted, which nobody chose and which reads as pressed, edge to edge: it
+   is drawn for the keys (a tablet's keyboard) and under the press itself. */
+@media (any-hover: none) {
+  .u-menu.u-menu-sheet .u-menu-i[data-highlighted]:not(:focus-visible, :active) {
+    background: none;
+  }
+}
 
 /* ── K20: the foot of a flow's one primary action ──────────────────────────────────────────────────────────── */
 /* The desktop: the actions end the column, on its end edge. The phone: a bar pinned over the home indicator, the

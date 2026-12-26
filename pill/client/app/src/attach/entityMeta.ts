@@ -239,6 +239,11 @@ export function askStateLabel(state: string): string {
   return ({ open: "Waiting on you", answered: "Answered", withdrawn: "Withdrawn" } as Record<string, string>)[state] ?? "";
 }
 
+/** What the card calls a notice's state: withdrawn and superseded are dismissed too. One not past says nothing, as on its page. */
+export function noticeStateLabel(state: string): string {
+  return state === "dismissed" ? "Dismissed" : "";
+}
+
 /** What the card calls a routine's state. */
 export function routineStateLabel(state: string): string {
   return ({ on: "On", off: "Off", test: "Test", proposed: "Proposed" } as Record<string, string>)[state] ?? "";
@@ -266,6 +271,7 @@ export const KIND_LABEL: Record<string, string> = {
   wiki: "Wiki",
   routine: "Routine",
   board_post: "Board",
+  notice: "Notice",
   thread: "Thread",
 };
 

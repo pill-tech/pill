@@ -201,11 +201,13 @@ pub enum RefKind {
     Wiki,
     /// A message on a project's board, by its id.
     BoardPost,
+    /// A notice of the Inbox, by its id.
+    Notice,
 }
 
 impl RefKind {
     /// Every kind, in order.
-    pub const ALL: [RefKind; 9] = [
+    pub const ALL: [RefKind; 10] = [
         RefKind::Thread,
         RefKind::Project,
         RefKind::Outcome,
@@ -215,6 +217,7 @@ impl RefKind {
         RefKind::Routine,
         RefKind::Wiki,
         RefKind::BoardPost,
+        RefKind::Notice,
     ];
 
     /// Its word, as it is sent and as an inline chip and a `pill-ref://`
@@ -230,6 +233,7 @@ impl RefKind {
             RefKind::Routine => "routine",
             RefKind::Wiki => "wiki",
             RefKind::BoardPost => "board_post",
+            RefKind::Notice => "notice",
         }
     }
 
@@ -255,6 +259,7 @@ impl RefKind {
             RefKind::Routine => RoutineId::parse(id).ok().map(|x| x.to_string()),
             RefKind::Wiki => WikiPageId::parse(id).ok().map(|x| x.to_string()),
             RefKind::BoardPost => BoardPostId::parse(id).ok().map(|x| x.to_string()),
+            RefKind::Notice => NoticeId::parse(id).ok().map(|x| x.to_string()),
         };
         parsed.unwrap_or_else(|| id.to_owned())
     }
@@ -272,6 +277,7 @@ impl RefKind {
             "rtn" => RefKind::Routine,
             "wk" => RefKind::Wiki,
             "bpo" => RefKind::BoardPost,
+            "ntc" => RefKind::Notice,
             _ => return None,
         })
     }
@@ -549,14 +555,15 @@ enum RefWord {
     Routine,
     Wiki,
     BoardPost,
+    Notice,
 }
 
 /// A reference as the record resolved it, as the agent reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Resolved {
     /// `thread`, `discussion` (a thread in a project), `project`,
-    /// `outcome`, `task`, `ask`, `page`, `routine`, `wiki` or
-    /// `board_post`.
+    /// `outcome`, `task`, `ask`, `page`, `routine`, `wiki`, `board_post`
+    /// or `notice`.
     pub kind: String,
     pub id: String,
     pub title: String,
@@ -570,6 +577,26 @@ pub struct Resolved {
     /// stands, and the plain list does not repeat it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inline: bool,
+    /// What a notice says past its title, on a `notice` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<NoticeSaid>,
+}
+
+/// What a reference to a notice tells of it, past its title.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoticeSaid {
+    /// `active`, or `dismissed` (withdrawn and superseded too).
+    pub state: String,
+    /// The thread it is about, else the one that posted it, when the
+    /// receiver sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// Its words after its title, cut short.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
+    /// The web pages it points at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::blocks::ReviewLink>,
 }
 
 /// A hub-kept file a message carries, as the agent and a screen read it in
@@ -1824,7 +1851,7 @@ mod tests {
     #[test]
     fn the_message_reads_plainly_and_carries_the_whole_structure() {
         let notes = vec![diff(10, Some(12)), Note { anchor: Anchor::Media { name: "demo.mp4".into(), at_ms: 83_400, shape: Some(Shape::Circle { cx: 0.5, cy: 0.5, r: 0.1 }) }, text: "This `flickers`".into(), voice: true }];
-        let refs = vec![Resolved { kind: "discussion".into(), id: "thr_x".into(), title: "Pricing".into(), project: None, project_name: None, read_with: vec!["recall_read".into(), "threads_index".into()], inline: false }];
+        let refs = vec![Resolved { kind: "discussion".into(), id: "thr_x".into(), title: "Pricing".into(), project: None, project_name: None, read_with: vec!["recall_read".into(), "threads_index".into()], inline: false, notice: None }];
         let text = render("Have a look", &notes, &refs, &[]);
         assert!(text.starts_with("Have a look\n\nAttached:\n1. Comment on src/a.rs, lines 10 to 12: Rename this\n"), "{text}");
         assert!(text.contains("2. Comment on demo.mp4 at 1:23.4, a circle around 50% across, 50% down, radius 10% (said aloud): This `flickers`"), "{text}");
@@ -1855,6 +1882,8 @@ mod tests {
         assert_eq!(RefKind::of_id(OUT), Some(RefKind::Outcome));
         assert_eq!(RefKind::of_id("bpo_01JD0000000000000000000001"), Some(RefKind::BoardPost));
         assert_eq!(RefKind::of_id("wk_01JD0000000000000000000001"), Some(RefKind::Wiki));
+        assert_eq!(RefKind::of_id("ntc_01JD0000000000000000000001"), Some(RefKind::Notice));
+        assert_eq!(RefKind::Notice.canonical(" ntc_01jd0000000000000000000001 "), "ntc_01JD0000000000000000000001");
         assert_eq!(RefKind::of_id("nod_x"), None);
         assert_eq!(RefKind::of_id("plain"), None);
     }
@@ -1921,7 +1950,7 @@ mod tests {
     }
 
     fn outcome(inline: bool) -> Resolved {
-        Resolved { kind: "outcome".into(), id: OUT.into(), title: "Daily-Driver [UX] (v2)".into(), project: None, project_name: None, read_with: vec!["record_rows".into()], inline }
+        Resolved { kind: "outcome".into(), id: OUT.into(), title: "Daily-Driver [UX] (v2)".into(), project: None, project_name: None, read_with: vec!["record_rows".into()], inline, notice: None }
     }
 
     fn kept(id: &str, name: &str, class: AttachmentClass) -> AttachedFile {
@@ -1975,7 +2004,7 @@ mod tests {
     #[test]
     fn listed_references_stay_in_the_plain_list_beside_inline_ones() {
         let text = format!("About [[pill:ref:outcome:{OUT}]]");
-        let other = Resolved { kind: "discussion".into(), id: "thr_x".into(), title: "Pricing".into(), project: None, project_name: None, read_with: vec!["recall_read".into()], inline: false };
+        let other = Resolved { kind: "discussion".into(), id: "thr_x".into(), title: "Pricing".into(), project: None, project_name: None, read_with: vec!["recall_read".into()], inline: false, notice: None };
         let refs = [other.clone(), outcome(true)];
         let asked = [Reference { kind: RefKind::Thread, id: "thr_x".into() }, Reference { kind: RefKind::Outcome, id: OUT.into() }];
         let files = [AttachedNodeFile { file: FileRef { node: None, path: "/a/b.txt".into(), name: String::new() }, inline: false }];
