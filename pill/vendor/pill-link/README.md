@@ -17,9 +17,9 @@ and the Rust relay also accepts. The Rust relay still takes the legacy
 | `crates/client` | the hub's connection to the relay (`HubConnection`), its card and download requests (`next_any`, `CardRequest`), and its end of a device's stream straight to it on `/e2e` (`accept_direct`) |
 | `crates/server` | the relay itself, run in-process by the hub's end-to-end tests only |
 
-`web/test/vectors.json` is the byte-for-byte test vector file the crypto crate
-and the TypeScript client (`pill/client/sync/src/pill_link/`) both check
-against. `docs/protocol.md` is the wire protocol, which the crates' own
+`web/test/vectors.json` (version 1) and `web/test/vectors-v2.json` (version 2)
+are the byte-for-byte test vector files the crypto crate and the TypeScript
+client (`pill/client/sync/src/pill_link/`) both check against. `docs/protocol.md` is the wire protocol, which the crates' own
 comments point to.
 
 ## Since then: faster transfers (pill-link `0962896`)

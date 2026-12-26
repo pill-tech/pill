@@ -47,6 +47,6 @@ copy comes back (tsc would not catch one).
 
 `../relay.ts` builds on them: pairing links, and a WebSocket-shaped transport
 over a tunnel for `Line`, `Engine` and `pair`. The tests in
-`test/relay.test.ts` check this copy against
-`pill/vendor/pill-link/web/test/vectors.json`, the file the Rust side is
-pinned to. The wire format is `pill/vendor/pill-link/docs/protocol.md`.
+`test/relay.test.ts` (version 1) and `test/pill-link-v2-vectors.test.ts`
+(version 2) check this copy against `vectors.json` and `vectors-v2.json` in
+`pill/vendor/pill-link/web/test/`, the files the Rust side is pinned to. The wire format is `pill/vendor/pill-link/docs/protocol.md`.
