@@ -142,6 +142,21 @@ This is the CLI's documented way to pass images and audio, so it stays. A path i
   - Built with the sandbox's older Go 1.23.4, 48 standard-library findings were reachable. Homebrew builds with its current Go, so none of these apply to what Pill installs.
 - The `kin-openapi` pin is upstream's: v0.8.0's `go.mod`, which only a new upstream release can move. `audit-integrations.mjs` looks up advisories for the program's own module (`github.com/replicate/cli`, in OSV and GitHub), not its Go dependencies, so this finding is recorded here. A new upstream release, or a move to a maintained client, is the fix.
 
+## Triggers
+
+Two polls, both on the read-only list. Neither is a webhook, and neither runs a model or bills anything. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `prediction.status_changed` | `replicate prediction show {param:prediction} --json` | 10 s | the one prediction; watches `status` |
+| `predictions.status_changed` | `replicate prediction list --json` | 30 s | `id`, in `results`; watches `status` |
+
+- `list` takes no flag but `--json`: it prints the first page the API gives, newest first.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- An event holds the prediction's `input`, `output` and `logs`. One past 64 KiB is passed on without them: `previous` and `current` stay, and of the rest at most the fields it may be filtered on.
+- `prediction.status_changed` goes on polling after the prediction ends. Wait on it with a live subscription, which ends by itself, or turn its routine off then.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), both started and Replicate answered `Unauthenticated`. Not run on a Mac.
+
 ## Maintenance risk
 
 v0.8.0 is two and a half years old (2024-06), and the repository has had no commits since 2024-09. It still works against today's API: with an invalid token, every allowlisted command reached the API and got its 401, and the request shapes are those of the current `api.replicate.com/v1`. No live run with a real token was made, since no Replicate account is available to this audit, so the first authenticated run is the member's own. The setup check (`account current --json`) proves the token on the member's machine.
@@ -149,7 +164,7 @@ v0.8.0 is two and a half years old (2024-06), and the repository has had no comm
 ## Checks
 
 - argv only: `runtime.command` is the bare program name. Nothing runs through a shell, since `scaffold`, the one shell call, is blocked.
-- No webhooks: `prediction create` takes no webhook option at v0.8.0 (`replicate-go` is passed `nil`), no listener is reachable, `permissions.public_webhook` is absent and there are no triggers.
+- No webhooks: `prediction create` takes no webhook option at v0.8.0 (`replicate-go` is passed `nil`), no listener is reachable, `permissions.public_webhook` is absent, and both triggers are outbound polls (see [Triggers](#triggers)).
 - No TLS downgrades: no `*_VERIFY_SSL`, `NODE_TLS_REJECT_UNAUTHORIZED`, `*_INSECURE` or CA-override variable is set.
 - Setup test: `account current --json` exits 1 on an invalid token ("Unauthenticated") and prints the account as JSON on a good one.
 - No files written: `--help` of every command and every allowlisted command left `HOME` and `XDG_CONFIG_HOME` empty.

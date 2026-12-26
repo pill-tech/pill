@@ -3,7 +3,7 @@
   "id": "dev.pill.elevenlabs",
   "name": "ElevenLabs",
   "aliases": ["11labs", "Text to speech", "Voiceover", "SFX", "Voice cloning", "Dubbing", "Scribe", "Speech to text", "AI music", "Eleven v4", "Eleven v3", "Conversational AI"],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -723,6 +723,51 @@
     ],
     "test_args": ["user", "get"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "conversations.new",
+      "name": "New agent conversation",
+      "description": "A conversation with one of the workspace's voice agents has ended and been processed, or failed. It reads the newest 100. Runs only where a Linux machine keeps the connection, not a Mac.",
+      "command_args": ["agents", "conversations", "list", "--agent-id", "{param:agent}", "--exclude-statuses", "initiated", "--exclude-statuses", "in-progress", "--exclude-statuses", "processing", "--page-size", "100", "--format", "json"],
+      "poll_interval_secs": 120,
+      "cursor_field": "start_time_unix_secs",
+      "dedupe_key": "conversation_id",
+      "items_path": "conversations",
+      "order": "newest_first",
+      "params": {
+        "agent": {
+          "type": "string",
+          "description": "Only this agent's conversations, by its id. Left out: every agent's.",
+          "pattern": "[A-Za-z0-9_]+",
+          "max_len": 128,
+          "flag": "--agent-id"
+        }
+      },
+      "filter_fields": ["agent_id", "agent_name", "status", "call_successful", "direction", "main_language"],
+      "event_schema": {
+        "type": "object",
+        "required": ["conversation_id", "agent_id", "start_time_unix_secs", "status", "call_successful"],
+        "properties": {
+          "conversation_id": { "type": "string" },
+          "agent_id": { "type": "string" },
+          "agent_name": { "type": ["string", "null"] },
+          "start_time_unix_secs": { "type": "integer" },
+          "call_duration_secs": { "type": "integer" },
+          "message_count": { "type": "integer" },
+          "status": { "type": "string", "description": "done or failed." },
+          "call_successful": { "type": "string", "description": "success, failure or unknown, as the agent's own criteria judge it." },
+          "termination_reason": { "type": "string" },
+          "call_summary_title": { "type": ["string", "null"] },
+          "direction": { "type": ["string", "null"], "description": "inbound or outbound, for a phone call." },
+          "main_language": { "type": ["string", "null"] },
+          "rating": { "type": ["number", "null"] }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "recommend_when": "Use when the member wants expressive speech (Eleven v4/v3 audio tags), voice cloning or design, sound effects, AI music, audio isolation, Scribe transcription, dubbing, Studio audiobooks, Flows, or voice agents. Not for video editing (FFmpeg) or image generation.",
     "summary_line": "ElevenLabs: expressive v4/v3 voices with [audio tags], cloning, SFX, music, dubbing, Scribe STT, Flows and voice agents.",

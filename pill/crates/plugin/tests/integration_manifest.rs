@@ -8098,7 +8098,15 @@ fn quickbooks_signs_in_through_the_broker_and_names_what_each_level_runs() {
     for call in [&["--dry-run", "invoices", "delete", "7"][..], &["invoices", "--dry-run", "delete", "7"], &["invoices"], &["webhooks", "listen"], &["customers", "delete", "7"]] {
         assert!(!runs(read_only, call) && !runs(standard, call) && !runs(admin, call), "{call:?} is no level's");
     }
-    assert!(blocked(&qbo, &["help"]) && qbo.triggers.is_empty());
+    assert!(blocked(&qbo, &["help"]));
+    // Intuit pushes changes by webhook alone, which Pill never takes: its
+    // one trigger reads the invoices changed last, outbound, at Read-only.
+    let [invoices] = qbo.triggers.as_slice() else { panic!("one trigger") };
+    assert_eq!((invoices.id.as_str(), invoices.kind, invoices.poll_interval_secs), ("invoices.changed", integ::TriggerKind::Poll, Some(600)));
+    assert_eq!((invoices.items_path.as_deref(), invoices.dedupe_key.as_deref()), (Some("data"), Some("Id")));
+    assert_eq!(invoices.diff_fields, strings(&["Balance", "SyncToken"]), "a payment or an edit, told apart from a reread");
+    let words: Vec<&str> = invoices.command_args.iter().map(String::as_str).collect();
+    assert!(runs(read_only, &words), "{words:?}");
 }
 
 /// IC-4: Zoho Cliq runs as Pill's own REST helper, signed in by the hub in

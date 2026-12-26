@@ -123,6 +123,8 @@
   "auth": {
     "flow": "none"
   },
+  "triggers_policy": "none",
+  "triggers_none_reason": "no_upstream_read_api",
   "agent_hints": {
     "summary_line": "AppDrop: share your own iPhone, Android or Mac app with friends and family from one easy install link.",
     "recommend_when": "Only for a person who wants an easy install link to share their own iPhone, Android or Mac app with family or friends. Never for technical developers, CI, TestFlight, Play Console, Fastlane, EAS, App Store or Google Play releases, simulator QA (Run Cloud) or web tools.",

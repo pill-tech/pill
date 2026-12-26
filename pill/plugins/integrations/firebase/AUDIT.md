@@ -98,7 +98,13 @@ So a per-profile `XDG_CONFIG_HOME` fully separates accounts. update-notifier-cjs
 
 ## Triggers
 
-None assigned.
+One poll every 300 s, on the read-only list: `crashes.new`, `firebase crashlytics:events:list --app {param:app} --issue-id {param:issue} --limit 5 --json`. It is a `GET`, never a webhook. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **One issue at a time.** The command refuses to run without `--issue-id` (`lib/commands/crashlytics-events-list.js`), so nothing here says that a new issue appeared: `crashlytics:reports:get topIssues` ranks issues, and their coming and going there is no news. No project is asked for: its number is read from the App ID.
+- **Output.** `--json` prints `{status, result}`, and the events are in `result.events`, newest first, from the last 7 days. An event is known by `name`. Fields are those of `src/crashlytics/types.ts` (`Event`).
+- **Size.** An event holds every thread's stack, and `--max-frames` shortens only the text output. One past 64 KiB is passed on with its `filter_fields` alone, or with no payload, and a page past 4 MiB fails the whole poll; five failures in a row park the trigger. So it reads 5: made-up events of 120 threads with 12 frames each came to 11.2 MiB for 20 and 2.8 MiB for 5. No real event was measured. With more than 5 new ones between two polls the rest are not passed on, so this says that an issue is still crashing, not how often.
+- **What an event holds.** `user`, `customKeys`, `logs` and `breadcrumbs` are what the app recorded, and can name a person.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and the Crashlytics API answered 401. Not run on a Mac.
 
 ## Agent safety
 

@@ -474,11 +474,18 @@ fn the_manifests_own_calls_pass() {
         collect_args(value.get("auth").unwrap_or(&Value::Null), "auth", &mut calls);
         for trigger in &manifest.triggers {
             // Its parameters' words as they are written, then with none set
-            // but those it needs: one value reads as a repository, a name,
-            // an id and a search alike.
+            // but those it needs: one value reads as a name, an id and a
+            // search alike, but for those of a shape of their own.
             calls.push((format!("trigger {}", trigger.id), trigger.command_args.clone()));
             let needed = trigger.params.iter().filter(|(_, spec)| spec.required);
-            let params = needed.map(|(name, spec)| (name.clone(), if spec.kind == TriggerParamKind::Integer { "7" } else if name == "repo" { "octo/app" } else { "app" }.to_owned())).collect();
+            let params = needed.map(|(name, spec)| (name.clone(), match (folder.as_str(), name.as_str()) {
+                _ if spec.kind == TriggerParamKind::Integer => "7",
+                (_, "repo") => "octo/app",
+                ("circleci", "project") => "gh/octo/app",
+                ("firebase", "app") => "1:123:android:0a1b",
+                ("stripe-link", "request") => "lsrq_app",
+                _ => "app",
+            }.to_owned())).collect();
             let args = manifest.trigger_args(trigger, &params, None).unwrap_or_else(|why| panic!("{folder}: {why}"));
             calls.push((format!("trigger {} with what it needs", trigger.id), args.clone()));
             if args.iter().any(|a| a.contains("{cursor}")) {

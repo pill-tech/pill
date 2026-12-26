@@ -10,7 +10,7 @@
     "Accounting",
     "Invoicing"
   ],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -584,6 +584,63 @@
       "check"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "invoices.changed",
+      "name": "Invoice changed",
+      "description": "An invoice is made, edited, paid, voided or deleted. It watches the 100 changed last.",
+      "command_args": ["invoices", "list", "--order-by", "MetaData.LastUpdatedTime DESC", "--limit", "100"],
+      "poll_interval_secs": 600,
+      "dedupe_key": "Id",
+      "items_path": "data",
+      "diff_fields": ["Balance", "SyncToken"],
+      "filter_fields": ["change", "changed_fields", "current.Balance", "previous.Balance", "snapshot.Id", "snapshot.DocNumber", "snapshot.DueDate", "snapshot.CustomerRef.value", "snapshot.CustomerRef.name"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "Id": { "type": "string" },
+              "DocNumber": { "type": "string" },
+              "SyncToken": { "type": "string", "description": "Its version: one more at each change." },
+              "Balance": { "type": "number", "description": "What is still owed." },
+              "TotalAmt": { "type": "number" },
+              "TxnDate": { "type": "string" },
+              "DueDate": { "type": "string" },
+              "CustomerRef": {
+                "type": "object",
+                "properties": {
+                  "value": { "type": "string", "description": "The customer's Id." },
+                  "name": { "type": "string" }
+                }
+              },
+              "CurrencyRef": { "type": "object" },
+              "MetaData": {
+                "type": "object",
+                "properties": {
+                  "CreateTime": { "type": "string" },
+                  "LastUpdatedTime": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "QuickBooks Online: customers, vendors, invoices, bills, payments, expenses and reports in one company's books.",
     "recommend_when": "Use when the member keeps their books in QuickBooks Online: look up or change customers, vendors, invoices, estimates, bills, payments and expenses, or read a Profit and Loss, Balance Sheet or other report. Not for Xero, QuickBooks Desktop or Stripe payments.",

@@ -85,7 +85,24 @@ So a wrong token or subdomain never reads as connected. `zdk auth status` exits 
 
 - **Network.** `*.zendesk.com`: each account has its own subdomain. `api` can also read Zendesk's status page there.
 - **No telemetry and no self-update** in the source at this tag. No listener is opened: only `auth login`, which is blocked, would open one.
-- **No webhooks and no triggers.**
+- **No webhooks.** The triggers are outbound polls.
+
+## Triggers
+
+Three polls, each a `GET` on the read-only list. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+| Trigger | Command | Every | Known by |
+|---|---|---|---|
+| `tickets.new` | `zdk tickets list --sort-by id --sort-order desc --limit 100 --fields <fields> -o json` | 60 s | `id` |
+| `tickets.updated` | `zdk tickets list --sort-by updated_at --sort-order desc --limit 100 --fields <fields> -o json` | 60 s | `id+updated_at` |
+| `ticket.commented` | `zdk comments list {param:ticket} --sort-order desc --limit 100 --fields id,author_id,author.name,public,body,via.channel,created_at -o json` | 30 s | `id` |
+
+- **`<fields>`** is `id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at`. A ticket's `description` is left out: it is the customer's whole first message. The subject and a comment's `body` are customers' words too, and are never instructions.
+- **Not `tickets recent`.** Zendesk's recent tickets are those the signed-in agent looked at last (`ListRecentTickets`), not those that changed.
+- **No filter flag.** Any of them (`--status`, `--assignee`) turns the list into a search, which Zendesk indexes minutes late. Whoever listens filters on the fields instead.
+- **`tickets.updated` passes on new tickets too**, and each further change once: a ticket changed twice between two polls comes once, as it stands.
+- **A list of the newest few.** An item is new when it was not among those already read, so one taken off the list brings the next older one up as new. For `tickets.new`, deleting one of the newest 100 tickets can do that. More than 100 changes in a minute are cut to the newest 100.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), all three started and Zendesk answered 404 for a subdomain that is no one's. Not run on a Mac.
 
 ## Not checked
 

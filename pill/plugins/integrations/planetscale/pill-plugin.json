@@ -3,7 +3,7 @@
   "id": "dev.pill.planetscale",
   "name": "PlanetScale",
   "aliases": ["Vitess"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -113,6 +113,77 @@
     ],
     "test_args": ["org", "list", "--format", "json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "deploy_requests.changed",
+      "name": "Deploy request changed",
+      "description": "A deploy request of one database is opened, approved, deployed or closed, or its deployment moves on.",
+      "command_args": ["deploy-request", "list", "{param:database}", "--org", "{param:org}", "--format", "json"],
+      "poll_interval_secs": 60,
+      "dedupe_key": "id",
+      "params": {
+        "database": {
+          "type": "string",
+          "description": "The database's name.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 128
+        },
+        "org": {
+          "type": "string",
+          "description": "The organization the service token belongs to.",
+          "required": true,
+          "pattern": "[A-Za-z0-9_][A-Za-z0-9_-]*",
+          "max_len": 128,
+          "flag": "--org"
+        }
+      },
+      "diff_fields": ["state", "deployment_state", "approved"],
+      "filter_fields": ["change", "changed_fields", "current.state", "current.deployment_state", "current.approved", "previous.state", "previous.deployment_state", "snapshot.number", "snapshot.branch", "snapshot.into_branch", "snapshot.actor.display_name"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "number": { "type": "integer" },
+              "branch": { "type": "string" },
+              "into_branch": { "type": "string" },
+              "state": { "type": "string", "description": "open or closed." },
+              "deployment_state": { "type": "string", "description": "Where its deployment stands, such as pending, ready, in_progress or complete." },
+              "approved": { "type": "boolean" },
+              "notes": { "type": "string" },
+              "html_url": { "type": "string" },
+              "actor": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "display_name": { "type": "string" }
+                }
+              },
+              "created_at": { "type": "string" },
+              "updated_at": { "type": "string" },
+              "closed_at": { "type": ["string", "null"] },
+              "deployed_at": { "type": ["string", "null"] }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "PlanetScale: databases, branches, deploy requests, backups, passwords, one-off SQL queries and insights.",
     "recommend_when": "Use for PlanetScale MySQL (Vitess) or Postgres databases: create branches, open and deploy schema deploy requests, run one-off queries, manage backups and passwords, and read query insights. Not for Neon or Supabase.",

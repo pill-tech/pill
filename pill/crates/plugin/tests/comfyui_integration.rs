@@ -154,7 +154,13 @@ fn it_is_comfy_orgs_cli_pinned_to_the_members_server() {
     // comfy-cli's fixed config folder (config.ini, jobs/), outside the
     // profile where `HOME` is the member's: disclosed for the member to approve.
     assert_eq!(v["permissions"]["files"], serde_json::json!(["~/Library/Application Support/comfy-cli", "%LOCALAPPDATA%\\comfy-cli"]));
-    assert!(v.get("triggers").is_none(), "no triggers, so no webhook");
+    // One outbound poll of the server's own jobs at Read-only: no webhook,
+    // and none of `jobs`' commands that wait or cancel.
+    let triggers = v["triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!((&triggers[0]["id"], &triggers[0]["kind"]), (&serde_json::json!("jobs.status_changed"), &serde_json::json!("poll")));
+    assert_eq!(triggers[0]["command_args"], serde_json::json!(["jobs", "ls", "--limit", "100"]));
+    assert_eq!((&triggers[0]["items_path"], &triggers[0]["dedupe_key"]), (&serde_json::json!("data.jobs"), &serde_json::json!("prompt_id")), "inside comfy-cli's envelope");
 }
 
 #[test]

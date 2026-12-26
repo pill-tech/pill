@@ -84,13 +84,15 @@ Not listed: `api.github.com` / `github.com` (self-update, turned off), `ssh.rail
 
 ## Triggers
 
-> **Removed in the hardening fixes:** the `deploys.failed` trigger described below is gone. It had no `{cursor}` and deduplicated on `id`, so a deployment first seen `BUILDING` was never re-emitted as `FAILED`/`CRASHED`, and it needed `railway link` in the profile folder. A real cursor-based poll is planned.
+One poll every 60 s: `deploys.status_changed`, `railway deployment list --project {param:project} --environment {param:environment} --service {param:service} --limit 50 --json`. It is a GraphQL query, never a webhook. Deployments are known by `id`, and `status` is watched.
 
-`deploys.failed` (poll, every 60 s): `railway deployment list --json --limit 50`.
-
-- `deployment list` takes `--service`, `--environment`, `--project`, `--limit` (default 20, max 1000) and `--json` (https://github.com/railwayapp/cli/blob/v5.81.1/src/commands/deployment.rs#L33-L54). With `--json` it prints a top-level JSON array of `{id, status, createdAt, meta}` (`DeploymentOutput`, `rename_all = "camelCase"`, L56-L63, L129-L139). `status` is the `DeploymentStatus` name, e.g. `FAILED`, `CRASHED`.
-- `cursor_field` `createdAt` (RFC 3339 string), `dedupe_key` `id`.
-- **No `{cursor}`**: the CLI has no created-after or status filter. The GraphQL `deployments(input: DeploymentListInput!, first, after, before, last)` input only has `projectId`, `environmentId`, `serviceId`, `status {in, notIn}`, `includeDeleted` — no date filter (https://github.com/railwayapp/cli/blob/v5.81.1/src/gql/schema.json). `railway api --raw-var` (https://github.com/railwayapp/cli/blob/v5.81.1/src/commands/api.rs) could carry a cursor word, but there is no time field to filter on, and output would be nested under `data.deployments.edges[].node`. So the trigger polls the latest 50 and relies on `dedupe_key` `id`. A filter script keeps `status` `FAILED`/`CRASHED`.
+- **Output.** An array of `{id, status, createdAt, meta}` (`src/commands/deployment.rs`, `DeploymentOutput`). This was read in the source: the program has no setting for another API address, so it could not be run against a stand-in. With a made-up token the same words were taken and answered `Unauthorized`.
+- **What `meta` holds.** Railway does not document it. The program itself reads `serviceManifest` and `fileServiceManifest` out of it: the service's settings, its start and build commands among them. A secret written into such a command reaches whoever listens. Nothing seen says that a service's variables are in it, and no account was used to check. The command has no option to leave `meta` out.
+- **Why it changed.** The `deploys.failed` poll this file once had knew a deployment by `id` alone, so one first seen `BUILDING` never came back as `FAILED`. Watching `status` passes on each step.
+- **Project and environment are both needed**: `--project` without `--environment` is refused (`src/controllers/project.rs`, `resolve_service_context`), and a run's folder is never linked to a project. The service may be left out only when the project has one.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), but this manifest names none, so it is refused too. Either runs with a Standard grant, or on a profile that is itself Read-only.
+- **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and Railway answered `Unauthorized`. Not run on a Mac.
 
 ## Agent safety
 
@@ -98,7 +100,6 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
 
 ## Known gaps
 
-- **Trigger has no `{cursor}`** (no upstream filter exists). It needs a linked service in the working directory (`railway link`) or it fails; project/service ids can't be baked into a shared manifest.
 - **Profile isolation is token-based only.** `~/.railway/config.json` lives under the real `HOME`. If a profile signs in with the CLI's own `railway login` instead of the hub passing `RAILWAY_API_TOKEN`, the tokens land in the shared file.
 - The PKCE redirect is a loopback `http://127.0.0.1:<port>/callback` registered for the CLI's client id. Pill's hub must use a loopback redirect of the same form, and whether other redirect URIs are accepted is not verified.
 - An OAuth access token passed as `RAILWAY_API_TOKEN` is not refreshed by the CLI (refresh only runs for tokens saved in the config file, https://github.com/railwayapp/cli/blob/v5.81.1/src/client.rs#L360-L370): the hub must refresh it with the `offline_access` refresh token.
@@ -114,7 +115,7 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
   https://railway.com/account/tokens with no workspace selected. railwayapp/cli v5.81.1 reads it in
   `src/config.rs#L220` (`RAILWAY_API_TOKEN_ENV`), after the project-scoped `RAILWAY_TOKEN` (`#L216`). `test_args` stays
   `whoami --json`.
-- Triggers: `deploys.failed` removed; a cursor-based poll is planned.
+- Triggers: `deploys.failed` was removed then; `deploys.status_changed` took its place (see [Triggers](#triggers)).
 - `setup_note` names Pill as the product.
 - Verification (commit `3c070a770`, on top of `39ef832b1`): in a clean cloud sandbox, the manifest validated against the Draft 2020-12 schema (python-jsonschema and ajv strict) and every pinned file was downloaded again (0 SHA-256 mismatches). A second sandbox run checked `from_json` + `check(None, true)` (passes) and `check(None, false)` (refused); the runner refused every blocked entry bare, behind flags, with a flag between its words and in upper case, refused every attack command found in review, and ran one normal call and `test_args` unblocked.
 

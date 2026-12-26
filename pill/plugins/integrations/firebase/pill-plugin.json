@@ -3,7 +3,7 @@
   "id": "dev.pill.firebase",
   "name": "Firebase",
   "aliases": ["Firestore", "Crashlytics", "Google Firebase"],
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -146,6 +146,83 @@
     "logout_args": ["logout"],
     "test_args": ["projects:list", "--json"]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "crashes.new",
+      "name": "New crash",
+      "description": "A new Crashlytics event of one issue, in one app, within the last 7 days. It reads the newest 5.",
+      "command_args": ["crashlytics:events:list", "--app", "{param:app}", "--issue-id", "{param:issue}", "--limit", "5", "--json"],
+      "poll_interval_secs": 300,
+      "cursor_field": "eventTime",
+      "dedupe_key": "name",
+      "items_path": "result.events",
+      "order": "newest_first",
+      "params": {
+        "app": {
+          "type": "string",
+          "description": "The Firebase App ID, such as 1:1234567890:android:0a1b2c3d4e5f.",
+          "required": true,
+          "pattern": "[0-9]+:[0-9]+:[a-z]+:[0-9a-f]+",
+          "max_len": 200,
+          "flag": "--app"
+        },
+        "issue": {
+          "type": "string",
+          "description": "The Crashlytics issue's id.",
+          "required": true,
+          "pattern": "[A-Za-z0-9]+",
+          "max_len": 64,
+          "flag": "--issue-id"
+        }
+      },
+      "filter_fields": ["platform", "processState", "issue.errorType", "version.displayName", "operatingSystem.displayName", "device.displayName"],
+      "event_schema": {
+        "type": "object",
+        "required": ["name", "eventTime"],
+        "properties": {
+          "name": { "type": "string", "description": "The event's resource name." },
+          "eventTime": { "type": "string" },
+          "receivedTime": { "type": "string" },
+          "platform": { "type": "string", "description": "ANDROID, IOS or WEB." },
+          "processState": { "type": "string" },
+          "issue": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "subtitle": { "type": "string" },
+              "errorType": { "type": "string", "description": "FATAL, NON_FATAL or ANR." },
+              "uri": { "type": "string" }
+            }
+          },
+          "version": {
+            "type": "object",
+            "properties": {
+              "displayVersion": { "type": "string" },
+              "buildVersion": { "type": "string" },
+              "displayName": { "type": "string" }
+            }
+          },
+          "operatingSystem": {
+            "type": "object",
+            "properties": {
+              "displayName": { "type": "string" }
+            }
+          },
+          "device": {
+            "type": "object",
+            "properties": {
+              "displayName": { "type": "string" }
+            }
+          },
+          "blameFrame": { "type": "object" }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Firebase: projects, apps, deploys (hosting, functions, rules), Firestore, Realtime Database, Remote Config, Crashlytics.",
     "recommend_when": "Use for Firebase projects: deploy Hosting, Cloud Functions and security rules, read or edit Firestore and Realtime Database data, manage Remote Config, and read Crashlytics crash reports. Not for Supabase or Google Cloud (GCP).",

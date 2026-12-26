@@ -761,7 +761,11 @@ const POLICIES = {
     for (const words of readOnly) if (!LEAVES.includes(words) && !/ (list|get|info|preferences)$/.test(words)) err(`QuickBooks Read-only may not run ${JSON.stringify(words)}: it writes`);
     for (const words of standard) if (/ (void|delete)$/.test(words)) err(`QuickBooks Standard may not run ${JSON.stringify(words)}: that is Admin's`);
     if (readOnly.some((w) => !standard.includes(w)) || standard.some((w) => !admin.includes(w))) err('each QuickBooks level runs all the one below it does');
-    if ((m.triggers ?? []).length) err('QuickBooks has no trigger: Intuit offers webhooks, which Pill never takes');
+    // Intuit pushes changes by webhook alone, which Pill never takes: each trigger reads, outbound, and tells what changed.
+    for (const t of m.triggers ?? []) {
+      const words = (t.command_args ?? []).slice(0, 2).join(' ');
+      if (t.kind !== 'poll' || !t.diff_fields?.length || !readOnly.includes(words)) err(`QuickBooks trigger ${t.id} is an outbound poll of a Read-only command that tells what changed (diff_fields), never a webhook: it runs ${JSON.stringify(words)}`);
+    }
   },
   'dev.pill.figma-code-connect': (m, err) => {
     // `migrate`, and `unpublish` without `--node`, run the project's own
@@ -792,6 +796,16 @@ const POLICIES = {
     const reaches = (p) => p.length > 0 && p.length <= retrieve.length && p.every((w, i) => w === retrieve[i]);
     const includeHeld = (m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--include' && (!f.subcommand || reaches(f.subcommand)) && (!f.tier || f.tier === 'read_only' || f.tier === 'standard'));
     if ((m.runtime?.tier_subcommands?.read_only ?? []).some(reaches) && !includeHeld) err('Stripe Link: spend-request retrieve can --include card, so read_only runs it only with --include blocked at read_only');
+    // An event is kept and handed to an agent. Even without --include, retrieve prints a payment token Link gives with the
+    // request, and its approval page: a trigger names the plain fields it prints, and no other. Once: incur goes by the last.
+    const PLAIN = ['id', 'status', 'merchant_name', 'amount', 'currency', 'expires_at', 'created_at', 'updated_at'];
+    for (const t of m.triggers ?? []) {
+      const args = t.command_args ?? [];
+      if (!deepEqual(args.slice(0, 2), retrieve)) err(`Stripe Link trigger ${t.id} runs spend-request retrieve alone: ${JSON.stringify(args.slice(0, 2).join(' '))} is not that`);
+      const filters = args.filter((a) => /^--filter-?output\b/i.test(a));
+      const fields = args[args.indexOf('--filter-output') + 1]?.split(',') ?? [];
+      if (!deepEqual(filters, ['--filter-output']) || !fields.every((f) => PLAIN.includes(f)) || args.some((a) => /^--include\b/i.test(a))) err(`Stripe Link trigger ${t.id} prints only plain fields (--filter-output once, of ${PLAIN.join(', ')}), never a card, a payment token or an approval page`);
+    }
     // Card numbers and codes are scrubbed from every run's output.
     if (!(m.runtime?.output_redaction?.presets ?? []).includes('payment_card')) err('Stripe Link scrubs card numbers and codes from every run: runtime.output_redaction.presets ["payment_card"]');
     for (const p of m.auth?.providers ?? []) {
@@ -1489,7 +1503,7 @@ const POLICIES = {
     for (const tool of ['integration_appdrop_publish', 'integration_appdrop_drops', 'integration_appdrop_crashes']) {
       if (!(m.agent_hints?.quick_examples ?? []).some((e) => e.startsWith(tool))) err(`AppDrop's quick examples lead with ${tool}`);
     }
-    if ((m.triggers ?? []).length) err('AppDrop has no trigger: crash reports are pulled on request');
+    if ((m.triggers ?? []).length) err('AppDrop has no trigger: reading a link\'s crash reports takes its update key, which the hub keeps and never sends to a machine');
     // Suggested to non-technical people alone (owner, thr_01MA72BBB8DJ912DYT240HNEZZ):
     // never to a developer's CI, TestFlight, Fastlane or EAS flow, a store
     // release, simulator QA (Run Cloud) or a web tool (a PWA or Pill View).
@@ -4394,6 +4408,23 @@ async function selfTest() {
     const shippedOpen = copy();
     open(shippedOpen);
     ok(linkSays(shippedOpen).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link without its read-only --include block is caught');
+    for (const [what, change] of [
+      ['prints everything', (args) => args.splice(args.indexOf('--filter-output'), 2)],
+      ['prints a payment token', (args) => { args[args.indexOf('--filter-output') + 1] += ',shared_payment_token'; }],
+      ['prints the approval page', (args) => { args[args.indexOf('--filter-output') + 1] += ',approval_url'; }],
+      ['asks for the card', (args) => args.push('--include=card')],
+      ['names its fields twice', (args) => args.push('--filter-output', 'id,status,shared_payment_token,approval_url')],
+      ['names its fields again, joined', (args) => args.push('--filter-output=id,shared_payment_token')],
+    ]) {
+      const leaky = copy();
+      change(leaky.triggers[0].command_args);
+      ok(linkSays(leaky).some((w) => w.includes('prints only plain fields')), `a Stripe Link trigger that ${what} is caught`);
+    }
+    for (const words of [['spend-request', 'create'], ['spend-request', 'list'], ['mpp', 'pay']]) {
+      const other = copy();
+      other.triggers[0].command_args.splice(0, 2, ...words);
+      ok(linkSays(other).some((w) => w.includes('runs spend-request retrieve alone')), `a Stripe Link trigger that runs ${words.join(' ')} is caught`);
+    }
     const elsewhere = copy();
     elsewhere.runtime.blocked_flags = elsewhere.runtime.blocked_flags.map((f) => (f.flag === '--include' ? { ...f, subcommand: ['spend-request', 'create'] } : f));
     ok(linkSays(elsewhere).some((w) => w.includes('--include blocked at read_only')), 'Stripe Link blocking --include under another subcommand is caught');
@@ -4802,6 +4833,9 @@ async function selfTest() {
     ['a one-word prefix', (m) => { m.runtime.tier_subcommands.admin.push(['bills']); }],
     ['an open Admin', (m) => { delete m.runtime.tier_subcommands.admin; }],
     ['a sandbox by default', (m) => { m.auth.fields[0].default = 'sandbox'; }],
+    ['a trigger that writes', (m) => { m.triggers[0].command_args = ['invoices', 'send', '7']; }],
+    ['a trigger that listens', (m) => { m.triggers[0].kind = 'stream'; }],
+    ['a trigger that would emit every poll', (m) => { delete m.triggers[0].diff_fields; }],
   ]) ok(quickbooksPolicy(change).length > 0, `QuickBooks' rule catches ${what}`);
   // CircleCI's rule: the shipped manifest passes, and each weakening is caught.
   const circleciFile = join(ROOT, 'circleci', 'pill-plugin.json');

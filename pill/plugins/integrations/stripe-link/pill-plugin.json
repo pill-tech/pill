@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.stripe-link",
   "name": "Stripe Link",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -286,6 +286,56 @@
       }
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "spend_request.status_changed",
+      "name": "Spend request changed",
+      "description": "One spend request is approved, denied, paid, canceled or expires. It never carries the card or a payment token.",
+      "command_args": ["spend-request", "retrieve", "{param:request}", "--filter-output", "id,status,merchant_name,amount,currency,expires_at,updated_at", "--format", "json"],
+      "poll_interval_secs": 10,
+      "dedupe_key": "id",
+      "params": {
+        "request": {
+          "type": "string",
+          "description": "The spend request's id, such as lsrq_1A2b3C.",
+          "required": true,
+          "pattern": "lsrq_[A-Za-z0-9_]+",
+          "max_len": 128
+        }
+      },
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "What is read of it, now.",
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "description": "created, pending_approval, requires_action, approved, denied, submitted, succeeded, failed, canceled or expired." },
+              "merchant_name": { "type": "string" },
+              "amount": { "type": "integer", "description": "In the currency's smallest unit." },
+              "currency": { "type": "string" },
+              "expires_at": { "type": ["string", "null"] },
+              "updated_at": { "type": "string" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "recommend_when": "Use when the member wants to pay merchants, create spend requests, or manage saved cards via Stripe Link Agent Wallet across one or more Link accounts. Not for Stripe merchant billing/payouts or accounting ledgers.",
     "summary_line": "Stripe Link wallet: pay with one-time cards or machine payments, each approved in the Link app.",

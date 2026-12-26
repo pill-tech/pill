@@ -46,9 +46,19 @@ WP-CLI checks for new versions on its own once a day, only on a TTY and only whe
 ## Checks
 
 - argv only: `runtime.command` is the bare program name; nothing runs through a shell.
-- No webhooks: no listener is reachable through allowed commands, `permissions.public_webhook` is absent, and there are no triggers.
+- No webhooks: no listener is reachable through allowed commands, `permissions.public_webhook` is absent, and there are no triggers (see [Why no trigger](#why-no-trigger)).
 - No TLS downgrades: no `*_VERIFY_SSL`, `NODE_TLS_REJECT_UNAUTHORIZED`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the safety notes ask for confirmation only where the upstream action is destructive or reaches other people.
+
+## Why no trigger
+
+`triggers_policy: "none"` (`no_upstream_read_api`, the nearest of the reasons there are). WP-CLI can list posts and comments as JSON (`wp post list --format=json`), but no trigger can point it at a site:
+
+- **Site and password.** WP-CLI does not read an application password (see [Credentials](#credentials)), so this way in gives it no site.
+- **Folder.** A trigger runs in a new, empty folder. The site's own is an absolute `--path`, and a trigger's parameter that names a path outside its folder is refused.
+- **SSH.** `--ssh` starts the machine's own `ssh` with the member's keys. A trigger runs in the sandbox a call from elsewhere has, which starts no program but the integration's own and cannot read the member's home.
+
+Reading a site's posts through its REST API, as the sign-in check already does, would be another integration's work.
 
 ## Known gaps
 

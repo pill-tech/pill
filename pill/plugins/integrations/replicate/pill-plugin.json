@@ -7,7 +7,7 @@
     "Image Generation",
     "Video Generation"
   ],
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -123,6 +123,105 @@
       "--json"
     ]
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "poll",
+      "id": "prediction.status_changed",
+      "name": "One prediction changed",
+      "description": "One prediction starts, succeeds, fails or is canceled.",
+      "command_args": ["prediction", "show", "{param:prediction}", "--json"],
+      "poll_interval_secs": 10,
+      "dedupe_key": "id",
+      "params": {
+        "prediction": {
+          "type": "string",
+          "description": "The prediction's id.",
+          "required": true,
+          "pattern": "[a-z0-9]+",
+          "max_len": 64
+        }
+      },
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.model"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now.",
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "description": "starting, processing, succeeded, failed or canceled." },
+              "model": { "type": "string" },
+              "version": { "type": "string" },
+              "input": { "type": "object" },
+              "output": { "description": "What the model gave; its shape is the model's own." },
+              "error": {},
+              "logs": { "type": "string" },
+              "created_at": { "type": "string" },
+              "started_at": { "type": "string" },
+              "completed_at": { "type": "string" },
+              "urls": { "type": "object" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    },
+    {
+      "kind": "poll",
+      "id": "predictions.status_changed",
+      "name": "Prediction status changed",
+      "description": "Any prediction of the account starts, succeeds, fails or is canceled. It watches the newest page of them.",
+      "command_args": ["prediction", "list", "--json"],
+      "poll_interval_secs": 30,
+      "dedupe_key": "id",
+      "items_path": "results",
+      "diff_fields": ["status"],
+      "filter_fields": ["change", "changed_fields", "current.status", "previous.status", "snapshot.id", "snapshot.model"],
+      "event_schema": {
+        "type": "object",
+        "required": ["previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "enum": ["added", "changed", "removed"], "description": "What happened to it." },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before; null for one that was not listed." },
+          "current": { "type": ["object", "null"], "description": "The watched fields now; null for one no longer listed." },
+          "changed_fields": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "snapshot": {
+            "type": ["object", "null"],
+            "description": "All of it now; null for one no longer listed.",
+            "properties": {
+              "id": { "type": "string" },
+              "status": { "type": "string", "description": "starting, processing, succeeded, failed or canceled." },
+              "model": { "type": "string" },
+              "version": { "type": "string" },
+              "input": { "type": "object" },
+              "output": { "description": "What the model gave; its shape is the model's own." },
+              "error": {},
+              "logs": { "type": "string" },
+              "created_at": { "type": "string" },
+              "started_at": { "type": "string" },
+              "completed_at": { "type": "string" },
+              "urls": { "type": "object" }
+            }
+          }
+        }
+      },
+      "filter_script_supported": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Replicate: run image, video, audio and language models in the cloud; inspect models and predictions.",
     "recommend_when": "Use to run hosted open-source AI models: text-to-image (Flux), AI photo edits like background removal, text- or image-to-video, music, upscaling or open LLMs; each run bills the member's account. Not for a ComfyUI server, voice cloning or TTS, or plain trims (FFmpeg).",

@@ -93,6 +93,15 @@ Results:
 - **Refused before sending.** No request was made for an unbalanced journal, a `--dry-run`, an invoice marked delivered without `--deliver`, plain http to a public host, or an unknown command (`journals delete`).
 - **Server refusals.** A wrong key gave exit 1 with `HTTP 401`, and the key did not appear in any output. A missing organization header gave the stand-in's 400 message.
 
+## Triggers
+
+One poll every 600 s, on the read-only list: `invoices.changed`, `bigcapital invoices list --page-size 50`. It is a `GET`, never a webhook. Invoices are known by `id`, in `data`; `balance`, `due_amount`, `delivered_at` and `updated_at` are watched. Run on the pinned program against a local stand-in for the vendor's API (2026-12-25, Linux x86_64, no account): the words below were taken, and the fields named here were in what it printed.
+
+- **`due_amount` is what a payment moves.** `balance` is what the invoice was for, before any payment (Bigcapital's `SaleInvoice` model: `dueAmount` is the total less what was paid, credited or written off).
+- **Names.** Bigcapital's API reference writes them in camelCase (`dueAmount`). Its server answers in snake_case (`due_amount`): `SerializeInterceptor` renames every key, and its code was run on a list to be sure those inside `data` are renamed too. Both were read on its `develop` branch, not on a running instance.
+- **The newest 50 by when they were made** (`created_at`, the server's own default). A payment on an older invoice is not seen, and as new invoices come the oldest leave the list, each a `removed` event with only `previous`. The client has no option to sort or filter.
+- **It needs a public address, on port 443.** A trigger always runs in the node's own sandbox, whose proxy opens HTTPS on 443 alone and refuses a name that leads to a private address, Tailscale's 100.64.0.0/10 included. So with a `tailscale serve` name, a LAN address or another port every poll fails, and five failures in a row park it. An agent's own call on the machine that keeps the connection is not held so. Run in that sandbox on Linux x86_64 (2026-12-26), it reached a public site, and was refused (`403 Forbidden`) at a name that leads to 100.64.0.1. Not run on a Mac.
+
 ## Telemetry
 
 None. The client sends requests to `BIGCAPITAL_URL` only. The wheel's code names no other address, and the stand-in's log showed every request going to the configured `/api`.
