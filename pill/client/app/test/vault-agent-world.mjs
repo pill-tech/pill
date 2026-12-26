@@ -16,7 +16,7 @@ const SEED = ["JBSW", "Y3DP", "EHPK", "3PXP"].join("");
 const login = (username, password, ...urls) => J({ username, password, urls });
 
 const ITEMS = [
-  { id: "opdatadog1", title: "Datadog", user: "alerts@northwind.example", url: "https://app.datadoghq.com" },
+  { id: "oppager0001", title: "PagerDuty", user: "alerts@northwind.example", url: "https://alerts.northwind.example" },
   { id: "opfigma0001", title: "Figma", user: "design@northwind.example", url: "https://figma.com" },
 ];
 /** `op`, as the adapter runs it: its version, the list, and every listed item whole, one JSON document after another. */
