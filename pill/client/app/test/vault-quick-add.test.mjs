@@ -499,7 +499,7 @@ test("in the app: /vault attaches an entry, its Add row and the palette's save o
 });
 
 test("on a hub that does not offer it: no command in the palette, and a chip in a draft still goes with its words", { timeout: 180_000 }, async (t) => {
-  const app = await appOn(t, { PILL_HUB_FEATURES: "" });
+  const app = await appOn(t, { PILL_HUB_FEATURES: "-composer_superpowers" });
   try {
     const project = app.world.projects[0];
     await app.until(`Array.isArray(__pill.the().status.features)`, 30_000);

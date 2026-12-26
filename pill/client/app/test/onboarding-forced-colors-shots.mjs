@@ -17,6 +17,10 @@ import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { MODES, VIEWS, at, wait } from "./high-contrast-forced-colors-shots.mjs";
 
+// The setup guide as it was is drawn only on a hub that does not offer the rebuilt one (`onboarding/flow/on.ts`): the
+// demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-onboarding_flow" });
+
 const J = JSON.stringify;
 const on = (step, h = "") => `document.querySelector('.onb .onb-stage')?.dataset.step === ${J(step)} && ${h ? `document.querySelector('.onb #onb-h')?.textContent.trim() === ${J(h)}` : `!!document.querySelector('.onb #onb-h')`}`;
 const CODEX = `document.querySelector('.onb .onb-hr[data-harness=codex]')`;

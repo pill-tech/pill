@@ -4532,7 +4532,10 @@ async function main() {
     const findings = [];
     return report(findings, await terminalWalk(findings), { partial: true });
   }
-  const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await openApp({ hover: true }), 10_000);
+  // Its hub is told to leave the rebuilt setup guide out: the guide walked here (onboardingViews) is the one from before it.
+  const told = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
+  const walked = { ...told, PILL_HUB_FEATURES: [told.PILL_HUB_FEATURES, "-onboarding_flow"].filter(Boolean).join(",") };
+  const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await withHubEnv(walked, () => openApp({ hover: true })), 10_000);
   await stillCapsules(app);
   const findings = [];
   let checked = 0;

@@ -820,14 +820,14 @@ const ctrlSpace = async (app) => {
 };
 
 test("on a hub that does not offer it: / is a character, a long paste is words, and a draft's chip from before still opens and goes with its words", async (t) => {
-  // The hub as it starts by default: a Stable one: the part is lived with on Redpill alone, so not said.
-  const app = await openApp({ signal: t.signal });
+  // Every hub offers it unless told to leave it out.
+  const app = await appOn(t, { PILL_HUB_FEATURES: "-composer_superpowers" });
   const fail = async (e, what) => {
     throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}.slice(0, 300), open: ${listOpen}, chips: ${chipCount} })`))} ${what ?? ""}`);
   };
   try {
     await app.until("__pill.the().status.caughtUp === true && Array.isArray(__pill.the().status.features)", 30_000);
-    assert.equal(await app.run(offeredNow), false, "not said by default");
+    assert.equal(await app.run(offeredNow), false, "left out by name");
     await app.run(spy);
     const project = app.world.projects[0];
     const draftOfNew = `localStorage.getItem(${J(`pill:draft:new:${project}`)})`;

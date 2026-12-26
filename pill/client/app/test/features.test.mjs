@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app and media renders are on every hub; secret leases, folder access, the whole Deliverables list, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the pull request card, outward drafts, the composer's superpowers, a machine's disk cleanup, the rebuilt setup guide, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files and live subscriptions to integrations are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files and live subscriptions to integrations are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -40,22 +40,22 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "capsules", stage: "Stable" },
     { id: "sent_folder_machines", stage: "Stable" },
     { id: "macos_native_permissions", stage: "Stable" },
-    { id: "folder_access_policy", stage: "Redpill" },
-    { id: "deliverables_full_list", stage: "Redpill" },
+    { id: "folder_access_policy", stage: "Stable" },
+    { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },
     { id: "views_ux_v2", stage: "Redpill" },
     { id: "vault_sync_ui", stage: "Redpill" },
-    { id: "vault_lease", stage: "Redpill" },
+    { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Redpill" },
     { id: "disk_retention_ui", stage: "Redpill" },
-    { id: "git_forges_pr_card", stage: "Redpill" },
+    { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
     { id: "integration_subscriptions", stage: "Redpill" },
-    { id: "composer_superpowers", stage: "Redpill" },
-    { id: "onboarding_flow", stage: "Redpill" },
+    { id: "composer_superpowers", stage: "Stable" },
+    { id: "onboarding_flow", stage: "Stable" },
     { id: "settings_search_ask_agent", stage: "Redpill" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Redpill" },

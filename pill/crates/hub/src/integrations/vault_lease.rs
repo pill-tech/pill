@@ -1108,7 +1108,7 @@ pub(crate) mod lent {
             std::fs::create_dir_all(&dir).unwrap();
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
             let mut config = crate::Config::at(&dir);
-            config.features_override = offered.then(|| FEATURE.to_owned());
+            config.features_override = (!offered).then(|| format!("-{FEATURE}"));
             let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
             let way = hub.way.clone();

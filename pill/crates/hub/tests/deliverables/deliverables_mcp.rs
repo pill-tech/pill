@@ -266,15 +266,15 @@ const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 /// A pull request card's two tools (NI-W2) go with its part of the app: a
 /// hub that does not say `feat:git_forges_pr_card` lists neither, finds
 /// neither, and does neither called by name or through `tool_run`; one that
-/// says it has both.
+/// says it, as a Stable hub told nothing does, has both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pull_request_cards_tools_are_only_where_the_hub_offers_its_part() {
     let tools = pill_hub::integrations::git_forge::TOOLS;
     let calls = [(tools[0], json!({ "url": "not a pull request" })), (tools[1], json!({ "deliverable": "none" }))];
 
-    let mut off = world_offering("w2-tools-off", None).await;
+    let mut off = world_offering("w2-tools-off", Some("-git_forges_pr_card")).await;
     let writer = off.writer.clone();
-    let mut on = world_offering("w2-tools-on", Some("git_forges_pr_card")).await;
+    let mut on = world_offering("w2-tools-on", None).await;
     let on_writer = on.writer.clone();
     for (tool, args) in calls {
         let through = json!({ "name": tool, "args": args });

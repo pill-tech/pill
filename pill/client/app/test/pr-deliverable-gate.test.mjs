@@ -1,7 +1,8 @@
-// The pull request card (NI-W2, `feat:git_forges_pr_card`) in the real app on a real hub, in Chrome: on a Stable hub,
-// which does not offer it, a pull request deliverable is a plain file wherever it stands (its thread's card, Expanded,
-// a notice, an ask that pins it, answered there by the ask's own buttons), with nothing of the card on the screen; on a
-// Redpill one the same places draw the card and its actions. test/pr-deliverable-browser.test.mjs holds the card itself.
+// The pull request card (NI-W2, `feat:git_forges_pr_card`) in the real app on a real hub, in Chrome: on a hub told to
+// leave it out, a pull request deliverable is a plain file wherever it stands (its thread's card, Expanded, a notice, an
+// ask that pins it, answered there by the ask's own buttons), with nothing of the card on the screen; on a Stable one,
+// as on a Redpill one, the same places draw the card and its actions. test/pr-deliverable-browser.test.mjs holds the
+// card itself.
 //
 //   CHROME=… node --test test/pr-deliverable-gate.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -52,9 +53,13 @@ async function walk(app) {
   return said;
 }
 
+const FILE = { thread: "file", marked: false, expanded: "file", notice: "file", ask: "file", pinned: 1 };
+const CARD = { thread: "card", marked: true, expanded: "card", notice: "card", ask: "card", pinned: 0 };
 for (const [name, features, want] of [
-  ["a Stable hub draws a plain file in every place", "stable", { thread: "file", marked: false, expanded: "file", notice: "file", ask: "file", pinned: 1 }],
-  ["a Redpill hub draws the card and its actions", "redpill", { thread: "card", marked: true, expanded: "card", notice: "card", ask: "card", pinned: 0 }],
+  ["a hub told to leave the card out draws a plain file in every place", "-git_forges_pr_card", FILE],
+  ["a hub told to offer nothing draws a plain file in every place", "none", FILE],
+  ["a Stable hub draws the card and its actions", "stable", CARD],
+  ["a Redpill hub draws the card and its actions", "redpill", CARD],
 ]) {
   test(name, { skip, timeout: 240_000 }, async (t) => {
     const app = await appOn(features, t);
