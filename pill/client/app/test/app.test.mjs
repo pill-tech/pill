@@ -1405,7 +1405,8 @@ test("drafts edited and split, an ask discussed, threads settled and snoozed", a
     // Said once: the quiet line's state word, never a second line above it.
     await app.until(`document.querySelector('.thh .th-word')?.textContent === 'Settled'`);
     assert.equal(await app.run(`[...document.querySelectorAll('.thh .sub')].filter((p) => p.textContent.includes('Settled')).length`), 1);
-    assert.equal(state(manager)?.state, "archived");
+    // The header says it at once, before the hub has it.
+    await waitFor("settled from More", () => state(manager)?.state === "archived");
     await headMore(app, "Restore");
     await app.until(`document.querySelector('.thh .th-word')?.textContent !== 'Settled' && !document.querySelector('.thh .tst')`);
     await waitFor("restored from More", () => state(manager)?.state !== "archived");
