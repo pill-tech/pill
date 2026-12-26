@@ -5265,10 +5265,16 @@ impl<'a> Seer<'a> {
     /// part of any address and any link's key in them cut
     /// ([`pill_proto::link_tokens::redact`]);
     /// who started it, who stopped it, the thread its end wakes, the threads
-    /// told of it, its place and its routines (`from_routine`,
-    /// `stopped_by_routine`) only where the caller sees them.
+    /// told of it, its place, its routines (`from_routine`,
+    /// `stopped_by_routine`) and the thread the member's word it was started
+    /// on was given in (`directed_by`'s `root_thread`) only where the caller
+    /// sees them. Whose word and how far down stays, as on a thread's own row
+    /// ([`Seer::hide_unseen_threads`]).
     fn scrub_job(&self, row: &mut Value) {
         drop_unseen_id(row, "notify_thread", |thread| self.thread(thread));
+        if let Some(directed_by) = row.get_mut("directed_by") {
+            drop_unseen_id(directed_by, "root_thread", |thread| self.thread(thread));
+        }
         drop_unseen_id(row, "place", |place| self.place(place));
         drop_unseen_id(row, "from_routine", |routine| self.routine_seen(routine));
         drop_unseen_id(row, "stopped_by_routine", |routine| self.routine_seen(routine));
@@ -6706,11 +6712,15 @@ fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<Row
 
 /// One job for the thread `caller`, seen through its sight of only the
 /// threads the job names ([`sight_among_bounded`]): the one it runs for, the
-/// one its end wakes, those told of it, and who started and stopped it. Told
-/// only where the caller may read it ([`may_read_job_in`]); one it may not
-/// read, or not there, is no row, alike. A job that names a routine
-/// ([`job_names_routine`]), or was told to more threads than a fast reader
-/// looks up ([`NAMED_BY_KEY_MOST`]), is left to the caller's whole sight.
+/// one its end wakes, those told of it, who started and stopped it, and the
+/// one the member's word it was started on was given in (`directed_by`'s
+/// `root_thread`). Told only where the caller may read it
+/// ([`may_read_job_in`]); one it may not read, or not there, is no row,
+/// alike. A job that names a routine ([`job_names_routine`]), or was told to
+/// more threads than a fast reader looks up ([`NAMED_BY_KEY_MOST`]), is left
+/// to the caller's whole sight, but only once the thread it runs for alone
+/// has said the caller may read it: one it may not read is no row here too,
+/// never told apart by the slower read.
 fn job_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
     let told = |sight: Sight, rows: Vec<Value>, about: About, jobs_readable: Option<ThreadId>| {
         RowFound::Told(Box::new(sight), Box::new(RowsRead { rev: store.revision(), rows, about, memory: None, threads: Vec::new(), jobs_readable }))
@@ -6719,16 +6729,23 @@ fn job_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowF
         return Ok(told(sight_among_bounded(store, caller, [])?, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
     };
     let row = serde_json::to_value(&job).unwrap_or(Value::Null);
-    if job_names_routine(&row) || job.notified_threads.len() > NAMED_BY_KEY_MOST {
-        return Ok(RowFound::BySight);
-    }
-    let actors = [&job.by, &job.stopped_by].into_iter().flatten().filter_map(Actor::thread);
-    let named: HashSet<ThreadId> = std::iter::once(&job.thread).chain(&job.notify_thread).chain(&job.notified_threads).chain(actors).cloned().collect();
+    let by_sight = job_names_routine(&row) || job.notified_threads.len() > NAMED_BY_KEY_MOST;
+    let named: HashSet<ThreadId> = if by_sight {
+        // Only whether the caller may read it is decided here.
+        HashSet::from([job.thread.clone()])
+    } else {
+        let actors = [&job.by, &job.stopped_by].into_iter().flatten().filter_map(Actor::thread);
+        let directed_in = job.directed_by.as_ref().and_then(|directed| directed.root_thread.as_ref());
+        std::iter::once(&job.thread).chain(&job.notify_thread).chain(&job.notified_threads).chain(actors).chain(directed_in).cloned().collect()
+    };
     let sight = sight_among_bounded(store, caller, named)?;
     if may_read_job_in(store, &sight, &job.thread, &job.id)?.is_err() {
         return Ok(told(sight, Vec::new(), About::read_for(store, AboutNeeds::default())?, None));
     }
-    let mut about = About::read_for(store, AboutNeeds { places: true, ..AboutNeeds::default() })?;
+    if by_sight {
+        return Ok(RowFound::BySight);
+    }
+    let mut about = About::read_for(store, AboutNeeds { places: job.place.is_some(), ..AboutNeeds::default() })?;
     about.place_thread(store, job.thread.as_str())?;
     Ok(told(sight, vec![row], about, Some(job.thread)))
 }
@@ -13118,10 +13135,11 @@ mod tp2_record_rows_walls {
     /// threads the job names, and the member, by its key, as reading every
     /// job tells it, to the byte: its own, a peer's, one under it, another
     /// project's, one behind the wall, one whose thread is gone and one never
-    /// there; whoever started, stopped, waits on or was told of it, on either
-    /// side of the wall; with a project, a state, a view and fields named.
-    /// Only a job that names a routine, or was told to more threads than are
-    /// looked up, is left to the caller's whole sight.
+    /// there; whoever started, stopped, waits on or was told of it, wherever
+    /// it runs and whichever thread the member's word for it was given in, on
+    /// either side of the wall; with a project, a state, a view and fields
+    /// named. Only a job the caller may read that names a routine, or was told
+    /// to more threads than are looked up, is left to its whole sight.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_job_by_its_key_reads_as_every_job_read_does() {
         let mut w = World::start("rows-job-by-key");
@@ -13140,6 +13158,10 @@ mod tp2_record_rows_walls {
         let gone = "thr_01JD0000000000000000000099";
         let routine = w.member("routine.create", json!({ "name": "Nightly", "scope": { "kind": "project", "project": launch }, "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look" } })).await;
 
+        let place = |name: &str, project: &str| json!({ "name": name, "where": "away", "at_once": 1, "when_full": { "then": "queue" }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } });
+        let open_place = w.member("place.add", place("The print shop", &launch)).await;
+        let sealed_place = w.member("place.add", place("The data room", &secret)).await;
+
         // Each a real job's row, kept again under an id of its own.
         let first = w.member("job.start", json!({ "thread": ours, "command": "curl https://me:hunter2@example.com/feed" })).await;
         w.hub("hub.job_state", json!({ "job": first, "state": "running" })).await;
@@ -13149,6 +13171,10 @@ mod tp2_record_rows_walls {
         let by = |thread: &str| json!({ "kind": "thread", "thread": thread });
         let as_routine = json!({ "kind": "routine", "routine": routine });
         let everyone = json!([ours, peer, theirs, under, sealed, his, loose, gone]);
+        let Actor::Member { member: owner } = &w.me else { panic!("the owner is a member") };
+        // The member's word, two down from the thread it was given in: that
+        // thread is named nowhere else on the row.
+        let word = |root: &str| json!({ "directed_by": { "member": owner, "depth": 2, "root_thread": root } });
         let kept = [
             ("own", &ours, json!({ "by": by(&ours), "notify_thread": ours, "secrets": { "KEY": "a-secret" }, "place": "plc_01JD0000000000000000000099" })),
             ("a peer's, named across the wall", &peer, json!({ "by": by(&sealed), "stopped_by": by(&his), "notify_thread": sealed, "notified_threads": everyone })),
@@ -13166,6 +13192,15 @@ mod tp2_record_rows_walls {
             ("started by a routine", &ours, json!({ "by": as_routine })),
             ("stopped by a routine", &peer, json!({ "stopped_by": as_routine })),
             ("the wall's, from a routine", &sealed, json!({ "from_routine": routine })),
+            ("the wall's, one more told", &sealed, json!({ "notified_threads": vec![&ours; NAMED_BY_KEY_MOST + 1] })),
+            ("at a place it sees", &ours, json!({ "place": open_place })),
+            ("at a place behind the wall", &ours, json!({ "place": sealed_place })),
+            ("the wall's, at its own place", &sealed, json!({ "place": sealed_place })),
+            ("on a word given in a thread it sees", &ours, word(&theirs)),
+            ("on a word given behind the wall", &ours, word(&sealed)),
+            ("on a word given to the assistant", &ours, word(&his)),
+            ("on a word given in one gone", &ours, word(gone)),
+            ("the wall's, on a word given there", &sealed, word(&sealed)),
         ];
         let mut every = vec![("never there", "job_01JD0000000000000000000099".to_owned()), ("the first", first.clone())];
         for (n, (what, thread, more)) in kept.iter().enumerate() {
@@ -13201,7 +13236,7 @@ mod tp2_record_rows_walls {
                     json!({ "state": "running" }),
                     json!({ "view": "brief" }),
                     json!({ "view": "full" }),
-                    json!({ "fields": ["id", "state", "by", "stopped_by", "notified_threads"] }),
+                    json!({ "fields": ["id", "state", "by", "stopped_by", "notified_threads", "place", "directed_by"] }),
                     json!({ "fields": ["no_such_field"] }),
                     json!({ "cursor": "offset:1" }),
                     json!({ "cursor": "nowhere" }),
@@ -13225,7 +13260,7 @@ mod tp2_record_rows_walls {
 
         // What it tells: the walls hold, by key too.
         let as_ours = thread_actor(&ours);
-        for what in ["never there", "another project's", "the wall's", "in no project", "his", "a gone thread's", "the wall's, from a routine"] {
+        for what in ["never there", "another project's", "the wall's", "in no project", "his", "a gone thread's", "the wall's, from a routine", "the wall's, one more told"] {
             let answer = w.rows(&as_ours, json!({ "id": id_of(what) })).await;
             assert_eq!((&answer["total"], &answer["hint"], &answer["collection_from"]), (&json!(0), &json!(JOB_NOT_YET_HINT), &json!("id")), "{what}: {answer}");
         }
@@ -13244,15 +13279,52 @@ mod tp2_record_rows_walls {
         let refused = read(&w.record, &with, &as_ours, "record.rows", json!({ "collection": "jobs", "id": id_of("own"), "project": secret })).await;
         assert_eq!(refused, Err(NOT_SEEN.to_owned()));
 
-        // Which are told on the fast readers alone.
-        for (what, id) in &every {
-            let (of, me) = (id.clone(), ours.clone());
-            let found = w.record.read(move |store| job_for_thread(store, &store.find::<Thread>(&me)?.unwrap(), &of)).await.unwrap();
-            let by_sight = what.contains("routine") || *what == "one more told";
-            match found {
-                RowFound::Told(sight, _) => assert!(!by_sight && sight.partial, "{what}"),
-                RowFound::BySight => assert!(by_sight, "{what}"),
-                RowFound::NotByKey => panic!("{what}: a job is always told by its key"),
+        // Where it runs, and the thread the member's word was given in, are
+        // told only where they are seen, by its whole sight and by key alike;
+        // whose word, and how far down, always. The member is told it all.
+        let (as_sealed, me) = (thread_actor(&sealed), w.me.clone());
+        let (whole, unsaid) = (|root: &str| word(root)["directed_by"].clone(), json!({ "member": owner, "depth": 2 }));
+        for (reader, what, key, told) in [
+            (&as_ours, "at a place it sees", "place", json!(open_place)),
+            (&as_ours, "at a place behind the wall", "place", Value::Null),
+            (&as_sealed, "the wall's, at its own place", "place", json!(sealed_place)),
+            (&me, "at a place it sees", "place", json!(open_place)),
+            (&me, "at a place behind the wall", "place", json!(sealed_place)),
+            (&as_ours, "on a word given in a thread it sees", "directed_by", whole(&theirs)),
+            (&as_ours, "on a word given behind the wall", "directed_by", unsaid.clone()),
+            (&as_ours, "on a word given to the assistant", "directed_by", unsaid.clone()),
+            (&as_ours, "on a word given in one gone", "directed_by", unsaid.clone()),
+            (&as_sealed, "the wall's, on a word given there", "directed_by", whole(&sealed)),
+            (&me, "on a word given in a thread it sees", "directed_by", whole(&theirs)),
+            (&me, "on a word given behind the wall", "directed_by", whole(&sealed)),
+            (&me, "on a word given to the assistant", "directed_by", whole(&his)),
+            (&me, "on a word given in one gone", "directed_by", whole(gone)),
+        ] {
+            let args = json!({ "collection": "jobs", "id": id_of(what), "view": "full" });
+            let by_sight = record_rows_by(&w.record, sight(&w.record, reader).await.unwrap(), asked(args.clone()), with.now, false, None).await.unwrap();
+            let by_key = w.rows(reader, args).await;
+            for answer in [by_sight, by_key] {
+                assert_eq!((&answer["total"], &answer["rows"][0][key]), (&json!(1), &told), "{reader:?}, {what}: {answer}");
+            }
+        }
+
+        // Which are told on the fast readers alone: all it may not read, and
+        // of those it may, all that name no routine and few enough threads.
+        for (me, reads) in [(&ours, &[&ours, &peer, &under][..]), (&sealed, &[&sealed][..])] {
+            for (what, id) in &every {
+                let ran_for = if *what == "the first" { Some(&ours) } else { kept.iter().find(|(named, ..)| named == what).map(|(_, thread, _)| *thread) };
+                let readable = ran_for.is_some_and(|thread| reads.contains(&thread));
+                let by_sight = readable && (what.contains("routine") || what.contains("one more told"));
+                let (of, caller) = (id.clone(), me.clone());
+                let found = w.record.read(move |store| job_for_thread(store, &store.find::<Thread>(&caller)?.unwrap(), &of)).await.unwrap();
+                match found {
+                    RowFound::Told(sight, read) => {
+                        assert!(!by_sight && sight.partial, "{me}, {what}");
+                        assert_eq!(read.rows.is_empty(), !readable, "{me}, {what}");
+                    }
+                    RowFound::BySight => assert!(by_sight, "{me}, {what}"),
+                    RowFound::NotByKey => panic!("{me}, {what}: a job is always told by its key"),
+                }
             }
         }
         w.finish();

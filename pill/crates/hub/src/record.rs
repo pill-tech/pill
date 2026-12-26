@@ -103,16 +103,18 @@ pub const FEW_FILES_READERS: usize = 2;
 /// waits by key) and `record.rows` of one item by its `id` (the caller, the
 /// item, and by key what it names and at most `reads::BEHIND_BY_KEY_MOST`
 /// items waiting behind it; the few lines' reach where a message reported
-/// it) or of one job by its `id` that names no routine (the caller, the job,
-/// at most `reads::NAMED_BY_KEY_MOST` threads told of it and the few others
-/// it names by key; the places' reach), each seen through the caller's sight of only the threads
-/// it names (`reads::sight_among_bounded`: never every thread, contact or
-/// line). Never an unbounded scan (events since
-/// revision zero, every row of a large kind such as every wiki's pages or
-/// every contact, a search, a project's pulse): those stay on the shared
-/// queue, so nothing here is queued behind a long read that holds every
-/// shared reader. One that waits or runs 50 ms or more is said
-/// ([`slow_fast_read`]).
+/// it) or of one job by its `id` that names no routine, or that the caller
+/// may not read (the caller, the job, at most `reads::NAMED_BY_KEY_MOST`
+/// threads told of it and the few others it names by key; the places' reach
+/// where it names a place), each seen through the caller's sight of only the
+/// threads it names (`reads::sight_among_bounded`: never every thread, contact
+/// or line; where one of them is removed, its `held_among` reads the small
+/// `r_routine` table whole, for the routines that name it in passing). Never
+/// an unbounded scan (events since revision zero, every row of a large kind
+/// such as every wiki's pages or every contact, a search, a project's
+/// pulse): those stay on the shared queue, so nothing here is queued behind
+/// a long read that holds every shared reader. One that waits or runs 50 ms
+/// or more is said ([`slow_fast_read`]).
 pub const FAST_READERS: usize = 4;
 
 /// How many point look-up readers to open: [`FAST_READERS`], or one where
