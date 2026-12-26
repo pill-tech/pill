@@ -1,9 +1,9 @@
 // Password manager sources in a real headless Chrome (VS-3 Step 4B): the vault lab (test/vault-lab.mjs: the real
 // Settings > Vault under the app's stylesheets, the hub stood in, every command it is sent kept) pressed and typed in as
 // a member would. Pinned here, what neither the source guards nor the contact sheet can see:
-// - Connect a password manager: a manager pressed goes on and the focus goes with it, never lost to the page; Apple
-//   Passwords goes no further with nothing to read; a website typed and never Added is kept as the field is left; a
-//   token and two presses are enough; no Mac paired leads to pairing one; Keeper takes a folder's UID, not its name;
+// - Connect a password manager: a manager pressed goes on and the focus goes with it, never lost to the page; it goes no
+//   further without its token; a website typed and never Added is kept as the field is left; a token and two presses are
+//   enough; no Mac paired leads to pairing one; Keeper takes a folder's UID, not its name;
 //   another manager starts with an empty credential;
 // - Reset to source default sends `clear: true` (VS-1R2) and shows the source's default at once; a change made right
 //   after it never carries `clear`; a project is allowed from the menu and asks again in one press;
@@ -18,6 +18,8 @@
 //   Connect answered after its dialog or its page is gone is said, and takes the person nowhere;
 // - a mass removal the hub holds is said, and syncs only once the owner has read what goes;
 // - with password manager sync off on the hub, none of its commands can be reached, and the vault is as it was;
+// - Apple Passwords is offered nowhere, though a machine still says it is ready; a source of it kept from before opens and
+//   is disconnected as any other, and its logins still read;
 // - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
@@ -133,23 +135,26 @@ after(async () => {
   if (profile) await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
 });
 
-test("Connect from the keyboard: a manager goes on, its focus with it; Apple is told what to read before it connects", async () => {
+test("Connect from the keyboard: a manager goes on, its focus with it; nothing goes on without its token", async () => {
   await open({ wizard: "1" });
-  assert.ok(await until(`document.activeElement?.matches('.vt-pv-b[data-provider="apple_passwords"]')`), "the picker opens on its first manager");
+  assert.ok(await until(`document.activeElement?.matches('.vt-pv-b[data-provider="onepassword"]')`), "the picker opens on its first manager");
   await enter();
   assert.ok(await step(2), "Enter goes on");
   assert.ok(await until(`document.activeElement?.matches(".vt-wz-b")`), "the focus is in the new step");
   await click(".vt-wz-next");
-  assert.equal(await words("#vt-wz-seed-h"), "Add a website or an export file");
+  assert.equal(await words("#vt-wz-token-h"), "Required");
   assert.ok(await step(2), "and it stays");
-  await click("#vt-wz-seed-in");
-  await type("https://www.GitHub.com/login");
+  await click(".vt-wz-sealed textarea");
+  await type(["ops", "sample"].join("_"));
   await click(".vt-wz-next");
-  assert.ok(await step(3), "what was typed is kept as the field is left");
+  assert.ok(await step(3));
+  await run(`document.querySelector('.vt-fold[data-fold="limit"]').open = true, true`);
+  await click("#vt-wz-d-in");
+  await type("https://www.GitHub.com/login");
   await click(".vt-wz-go");
   assert.ok(await until(`globalThis.__vault.went.length > 0`));
   const [add] = await sent("vault.source_add");
-  assert.deepEqual(add.scope, { allow_domains: ["www.github.com"] });
+  assert.deepEqual(add.scope, { allow_domains: ["www.github.com"] }, "what was typed is kept as the field is left");
   assert.equal(add.direction, "pull_only");
   assert.equal(add.default_policy, "ask_each_time");
   assert.match(await run("JSON.stringify(globalThis.__vault.went)"), /"sources","vs_new01"/);
@@ -165,8 +170,8 @@ test("a pasted token and two presses connect a manager: every preference is chos
   assert.deepEqual([add.label, add.direction, add.schedule.every, add.mode, add.default_policy], ["1Password", "pull_only", "daily", "mirror", "ask_each_time"]);
 });
 
-test("with no Mac paired, Apple Passwords says so and leads to where one is paired", async () => {
-  await open({ wizard: "1", provider: "apple_passwords", step: "2", nomac: "1" });
+test("with no Mac paired, a way that needs one says so and leads to where one is paired", async () => {
+  await open({ wizard: "1", provider: "dashlane", way: "dashlane_touch", step: "2", nomac: "1" });
   assert.match(await words('[data-vault="no-machine"]'), /No Mac paired yet/);
   assert.ok(await pressWords('[data-vault="no-machine"]', "Pair a Mac"));
   assert.match(await run("JSON.stringify(globalThis.__vault.went)"), /"places"/);
@@ -606,20 +611,6 @@ test("P2-6: nothing is said missing before the workspace's row is in", async () 
   assert.match(await words(".vt-area"), /Not found/, "known to be none, it is said");
 });
 
-test("P2-7: Continue opens the fold that holds what is wrong", async () => {
-  await open({ wizard: "1", provider: "apple_passwords", step: "2", fill: "1" });
-  await run(`(() => { document.querySelector('.vt-fold[data-fold="export"]').open = true; const f = document.querySelector("#vt-wz-export"); f.focus(); return true; })()`);
-  await type("/Users/alex/notes.txt");
-  await run(`(() => { document.querySelector('.vt-fold[data-fold="export"]').open = false; return true; })()`);
-  for (const press of ["the first", "again, folded again"]) {
-    await click(".vt-wz-next");
-    assert.ok(await until(`document.querySelector('.vt-fold[data-fold="export"]').open`), press);
-    assert.match(await words("#vt-wz-export-h"), /A \.csv, \.zip or \.json export/);
-    await run(`(() => { document.querySelector('.vt-fold[data-fold="export"]').open = false; return true; })()`);
-  }
-  assert.ok(await step(2));
-});
-
 test("P2-8: Backspace held to clear a word never goes on into the entries kept", async () => {
   await open({ src: "vs_1p01" });
   await click("#vt-sc-v-in");
@@ -668,12 +659,14 @@ test("every step of Connect stands on its title's own start edge, on a desktop a
   for (const [w, h] of [[1440, 900], [390, 844]])
     for (const dir of ["ltr", "rtl"]) {
       const at = `${w} ${dir}`;
-      // Every manager's mark, Dashlane's too.
+      // Every manager's mark that is offered, Dashlane's too.
       await open({ wizard: "1", dashlane: "1", dir }, w, h);
-      assert.equal(await run(`document.querySelectorAll(".vt-pv-b > .vt-mk").length`), 7);
+      assert.equal(await run(`document.querySelectorAll(".vt-pv-b > .vt-mk").length`), 6);
       assert.deepEqual(await off(".vt-steps, .vt-pv-b > .vt-mk"), [], `step 1, ${at}`);
-      await open({ wizard: "1", provider: "apple_passwords", step: "2", fill: "1", dir }, w, h);
-      assert.deepEqual(await off(".vt-steps, .vt-ways, .vt-wz-l, .vt-tf-n, .vt-tf-f, .vt-wz .vt-set-n"), [], `step 2, ${at}`);
+      for (const provider of ["onepassword", "keepassxc"]) {
+        await open({ wizard: "1", provider, step: "2", fill: "1", dir }, w, h);
+        assert.deepEqual(await off(".vt-steps, .vt-ways, .vt-wz-connect > .vt-wz-f .vt-wz-l, .vt-wz-sealed > .vt-wz-l"), [], `step 2, ${provider}, ${at}`);
+      }
       await open({ wizard: "1", provider: "onepassword", step: "3", fill: "1", dir }, w, h);
       assert.deepEqual(await off(".vt-steps, .vt-wz-sync label, .vt-wz-sync .vf-box, .vt-wz-sync .vt-set-n"), [], `step 3, ${at}`);
     }
@@ -1031,12 +1024,40 @@ test("the gate follows the hub's word: nothing before the welcome, all of it onc
   assert.ok(await gone('.vt-tab[data-tab="sources"]'), "and gone the moment it is off");
 });
 
+test("Apple Passwords is offered nowhere; a source of it kept from before opens, and is let go, as any other", async () => {
+  const marks = (sel) => run(`document.querySelectorAll(${J(`${sel} .vt-mk`)}).length`);
+  // The lab's Mac still says it is ready, as one not updated yet does: it is not in the list all the same.
+  assert.ok(await open({ wizard: "1", dashlane: "1" }).then(() => run(`globalThis.__vault.outputs["vault.source_probe"].found.some((x) => x.provider === "apple_passwords" && x.state === "ready")`)), "the premise");
+  assert.ok(!(await has('.vt-pv-b[data-provider="apple_passwords"]')));
+  assert.doesNotMatch(await words(".vt-pv-list"), /Apple/);
+  assert.doesNotMatch((await run("globalThis.__vaultIndex()")).find((x) => x.name === "Password managers")?.words ?? "", /apple/i);
+  await open({ nosources: "1" });
+  assert.equal(await marks('[data-vault="connect"]'), 3);
+  await open({ nosources: "1", tab: "sources" });
+  assert.equal(await marks('[data-vault="none"]'), 4);
+
+  // Kept from before: listed, its page whole, nothing on it that sets up what is gone.
+  await open({ tab: "sources" });
+  assert.match(await words('[data-source="vs_apw01"]'), /Apple Passwords/);
+  await open({ src: "vs_apw01", disconnect: "1" });
+  for (const part of ["source-head", "source-status", "source-sync", "source-scope", "source-pool", "source-connection"]) assert.ok(await has(`[data-vault="${part}"]`), part);
+  assert.equal(await words('[data-vault="source-sync"] [data-seg="direction"] .vt-val'), "Pull only");
+  assert.doesNotMatch(await words(".vt-area"), /Reads from|export|Unlock automatically|Credential/);
+  assert.ok(await pressWords(".u-confirm", "Disconnect"));
+  await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_delete")`);
+  assert.deepEqual(await sent("vault.source_delete"), [{ id: "vs_apw01", keep_items: true }]);
+  // Its logins too.
+  await open({ path: "apw/stripe-0" });
+  assert.ok(await has('[data-vault="entry-head"]'));
+  assert.match(await words('[data-vault="provenance"]'), /Apple Passwords/);
+});
+
 test("Dashlane is in Connect's list and a search of Settings only where the hub says it syncs it", async () => {
   const listed = () => run(`[...document.querySelectorAll(".vt-pv-b")].map((b) => b.dataset.provider)`);
   const searched = async () => (await run("globalThis.__vaultIndex()")).find((x) => x.name === "Password managers")?.words ?? "";
-  const SIX = ["apple_passwords", "onepassword", "bitwarden", "proton_pass", "keeper", "keepassxc"];
+  const FIVE = ["onepassword", "bitwarden", "proton_pass", "keeper", "keepassxc"];
   await open({ wizard: "1" });
-  assert.deepEqual(await listed(), SIX);
+  assert.deepEqual(await listed(), FIVE);
   assert.ok(!(await run(`document.querySelector(".vt-pv-list").textContent`)).includes("Dashlane"));
   assert.match(await searched(), /keeper/);
   assert.doesNotMatch(await searched(), /dashlane/i);
@@ -1044,7 +1065,7 @@ test("Dashlane is in Connect's list and a search of Settings only where the hub 
   await world({ features: ["feat:vault_sync_ui", "feat:vault_sync_dashlane"] });
   assert.ok(await until(`document.querySelector('.vt-pv-b[data-provider="dashlane"]')`));
   await open({ wizard: "1", dashlane: "1" });
-  assert.deepEqual(await listed(), ["apple_passwords", "onepassword", "bitwarden", "proton_pass", "keeper", "dashlane", "keepassxc"]);
+  assert.deepEqual(await listed(), ["onepassword", "bitwarden", "proton_pass", "keeper", "dashlane", "keepassxc"]);
   assert.match(await searched(), /\bdashlane\b/);
   // Without password manager sync itself it is nowhere.
   await open({ gate: "off" });

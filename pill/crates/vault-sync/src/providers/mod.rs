@@ -18,8 +18,8 @@ pub use private_home::sweep_left_behind;
 /// built by its own `Default` (VS-1R): a provider that holds state (a
 /// [`crate::cli::CommandRunner`], a database handle) makes it in its own
 /// file, never here.
-// KeePassXC's adapter is a unit struct today; fields added to it later (a
-// handle) leave this list as it is, so `default()` stays.
+// Some are unit structs today (Apple Passwords, KeePassXC); fields added to
+// one later (a handle) leave this list as it is, so `default()` stays.
 #[allow(clippy::default_constructed_unit_structs)]
 pub fn all() -> Vec<Box<dyn VaultSyncAdapter>> {
     vec![

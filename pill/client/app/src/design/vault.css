@@ -1436,11 +1436,6 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
     background-clip: border-box;
   }
 }
-.vt-tf-l {
-  margin: -4px 0 0;
-  color: var(--u-text-2);
-  font: var(--u-t-small);
-}
 /* As round as its chips and the 4 round them: a pill while it is one line. */
 .vt-tf-f {
   display: flex;
@@ -1518,31 +1513,8 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
 .vt-tf-h > .u-ic {
   color: var(--u-fault);
 }
-.vt-tf-o {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.vt-offer {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 32px;
-  padding: 0 12px 0 8px;
-  border: 0;
-  border-radius: var(--u-r-pill);
-  background: color-mix(in srgb, var(--u-step) 50%, transparent);
-  color: var(--u-text-2);
-  font: var(--u-t-ui);
-  cursor: pointer;
-}
-.vt-offer > .u-ic {
-  width: 14px;
-  height: 14px;
-  stroke-width: var(--ic-w-s, 2.25);
-}
 @media (hover: hover) {
-  :is(.vt-offer, .vt-tk-x):hover {
+  .vt-tk-x:hover {
     background: var(--u-hover);
     color: var(--u-text);
   }
@@ -1552,7 +1524,7 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
     min-height: 52px;
     border-radius: calc(var(--u-r-window) + 10px);
   }
-  :is(.vt-tk, .vt-tf-in, .vt-offer) {
+  :is(.vt-tk, .vt-tf-in) {
     min-height: 44px;
   }
   .vt-tf-in {
@@ -1604,9 +1576,6 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
 .vt-add-f[hidden],
 .vt-add-f > .u-note[hidden] {
   display: none;
-}
-.vt-add-f .vf-f > .vt-tf-l {
-  margin: -2px 0 2px;
 }
 .vt-whose {
   display: flex;
@@ -2003,19 +1972,6 @@ button.vt-pick:focus-visible {
 }
 .vt-wz-pool > .u-field-h:empty {
   display: none;
-}
-.vt-code-li {
-  padding: 2px 0 8px;
-}
-.vt-code {
-  display: inline-block;
-  max-width: 100%;
-  padding: 6px 12px;
-  border-radius: var(--u-r-panel);
-  background: var(--u-step);
-  overflow-wrap: anywhere;
-  font: var(--u-t-code);
-  user-select: all;
 }
 .vt-wz-back.u-btn {
   margin-inline-end: auto;

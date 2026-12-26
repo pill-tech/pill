@@ -3,16 +3,14 @@
 // 390x844 with a finger, in Ink (dark) and Paper (light). An older version could keep one there; the hub refuses it now,
 // so it is written in the workspace's row, then the hub is asked to sync it and says so itself.
 //
-//   list         Vault: its strip says where Apple Passwords syncs, and Move.
-//   list-sheet   The strip's Move: the Mac it goes to, picked already.
-//   no-mac       The same sheet while no Mac is paired: Pair a Mac.
-//   mac          Apple Passwords' own page: Move to a Mac.
-//   mac-moved    The same page once moved.
-//   sources      The Sources tab with Bitwarden kept on a machine.
-//   cloud        Bitwarden's page: Move to cloud.
-//   cloud-sheet  Its sheet.
-//   cloud-moved  The same page once moved.
-//   file         KeePassXC's sheet: the machine picked, and its database there.
+//   list           Vault: its strip says where KeePassXC syncs, and Move.
+//   file           The strip's Move: the machine picked already, and its database there.
+//   machine        KeePassXC's own page: Move to a machine.
+//   machine-moved  The same page once moved.
+//   sources        The Sources tab with Bitwarden kept on a machine.
+//   cloud          Bitwarden's page: Move to cloud.
+//   cloud-sheet    Its sheet.
+//   cloud-moved    The same page once moved.
 //
 // After each Move the hub's own row is read: it must stand where its manager runs, its hold lifted. Anything found is in
 // notes-<device>.json and the script exits 1. Needs the release `pill-hub` and stand-in node, and the built app.
@@ -46,7 +44,7 @@ const LOGINS = [
   ["HETZNER_LOGIN", "Hetzner", "ops@northfield.example", "https://accounts.hetzner.com"],
 ];
 
-const SCENES = 10;
+const SCENES = 8;
 
 const inRecord = (hub, change) => {
   const db = new DatabaseSync(join(hub, "record.db"));
@@ -119,38 +117,29 @@ for (const d of DEVICES) {
       return s;
     };
 
-    // One of the demo's machines is a Mac (its new name is what sends its row, and its system with it, to the app).
     const studio = rows(hub, "node").find((n) => !n.revoked && /studio/i.test(n.name));
-    const studioIs = (os, name) => {
-      inRecord(hub, (db) => db.prepare("UPDATE r_node SET body = json_set(body, '$.os', ?) WHERE id = ?").run(os, studio.id));
-      cmd(hub, "node.rename", { node: studio.id, name });
-    };
-    studioIs("macOS 26.2", "MacBook Pro");
     for (const [name, label, username, url] of LOGINS) cmd(hub, "secret.save", { name, kind: "password", label, value: J({ v: 2, kind: "password", username, password: "not-a-real-one", urls: [url] }) });
 
-    const apple = misplaced(
+    const keepass = misplaced(
       hub,
-      { provider: "apple_passwords", label: "Apple Passwords", locality: "machine_pool", machine_pool: [studio.id], direction: "pull_only", schedule: { every: "daily" }, settings: { mode: "bridge" }, scope: { allow_domains: ["github.com", "icloud.com"] } },
-      { locality: "hub", machine_pool: [] },
+      { provider: "keepassxc", label: "Archive.kdbx", locality: "machine_pool", machine_pool: [studio.id], direction: "pull_only", schedule: { every: "daily" }, credential: "not-a-real-one" },
+      { locality: "hub", machine_pool: [], node_settings: {} },
     );
     await go();
-    await shot("list", '[data-vault="attention"]', "Only syncs on a Mac");
+    await shot("list", '[data-vault="attention"]', "Only syncs on a machine");
     await press('[data-vault="attention"] .vt-strip-b');
-    await shot("list-sheet", ".vt-move", "MacBook Pro");
+    await shot("file", ".vt-move", "Database on");
     await press(".vt-move .u-sheet-f .u-btn:not(.pri)");
-    studioIs("Ubuntu 24.04", "Studio");
-    await go("sources", apple);
+    await go("sources", keepass);
+    await shot("machine", ".vt-head", "Move to a machine");
     await press(".vt-move-b");
-    await shot("no-mac", ".vt-move", "No Mac paired yet");
-    await press(".vt-move .u-sheet-f .u-btn:not(.pri)");
-    studioIs("macOS 26.2", "MacBook Pro");
-    await shot("mac", ".vt-head", "Move to a Mac");
-    await press(".vt-move-b");
-    await move("Apple Passwords");
-    const moved = await stands(apple, "machine_pool");
-    if (J(moved.machine_pool) !== J([studio.id])) notes.push(`Apple Passwords moved to ${J(moved.machine_pool)}`);
+    const path = "~/Documents/Archive.kdbx";
+    await app.run(`(() => { for (const f of document.querySelectorAll(".vt-move .vf-in")) { f.value = ${J(path)}; f.dispatchEvent(new InputEvent("input", { bubbles: true })); } return true; })()`);
+    await move("KeePassXC");
+    const filed = await stands(keepass, "machine_pool");
+    if (!filed.machine_pool.length || filed.machine_pool.some((n) => filed.node_settings?.[n]?.database_path !== path)) notes.push(`KeePassXC moved to ${J({ pool: filed.machine_pool, settings: filed.node_settings })}`);
     await wait(4500);
-    await shot("mac-moved", ".vt-head", "Sync now");
+    await shot("machine-moved", ".vt-head", "Sync now");
 
     const bitwarden = misplaced(
       hub,
@@ -168,20 +157,6 @@ for (const d of DEVICES) {
     await stands(bitwarden, "hub");
     await wait(4500);
     await shot("cloud-moved", ".vt-head", "Cloud 24/7");
-
-    const keepass = misplaced(
-      hub,
-      { provider: "keepassxc", label: "Archive.kdbx", locality: "machine_pool", machine_pool: [studio.id], direction: "pull_only", schedule: { every: "daily" }, credential: "not-a-real-one" },
-      { locality: "hub", machine_pool: [], node_settings: {} },
-    );
-    await go("sources", keepass);
-    await press(".vt-move-b");
-    await shot("file", ".vt-move", "Database on");
-    const path = "~/Documents/Archive.kdbx";
-    await app.run(`(() => { for (const f of document.querySelectorAll(".vt-move .vf-in")) { f.value = ${J(path)}; f.dispatchEvent(new InputEvent("input", { bubbles: true })); } return true; })()`);
-    await move("KeePassXC");
-    const filed = await stands(keepass, "machine_pool");
-    if (!filed.machine_pool.length || filed.machine_pool.some((n) => filed.node_settings?.[n]?.database_path !== path)) notes.push(`KeePassXC moved to ${J({ pool: filed.machine_pool, settings: filed.node_settings })}`);
   } catch (e) {
     notes.push(String(e?.stack ?? e).slice(0, 1500));
     await app.shot(join(out, `error-${d.name}.png`)).catch(() => {});

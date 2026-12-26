@@ -393,9 +393,8 @@ pub trait VaultSyncAdapter: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities;
 
     /// Whether it writes back under these settings (the machine's own over
-    /// the source's): a mode that only reads (an export file, a secrets-only
-    /// CLI) never does, whatever the manager can. By default, as its
-    /// capabilities say.
+    /// the source's): a mode that only reads (a secrets-only CLI) never
+    /// does, whatever the manager can. By default, as its capabilities say.
     fn writes_back(&self, _settings: &BTreeMap<String, String>) -> bool {
         self.capabilities().supports_writeback
     }

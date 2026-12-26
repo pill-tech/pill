@@ -121,7 +121,7 @@ export const vaultArea: AreaDef = {
   index: () => [
     { words: "cards credit card vault payment", name: "Cards", path: [] },
     { words: "secrets passwords logins api keys one-time codes totp vault", name: "Passwords", path: [] },
-    ...(vaultSyncEnabled() ? [{ words: "password manager sources sync 1password bitwarden apple passwords keepassxc proton keeper" + (hasFeature("vault_sync_dashlane") ? " dashlane" : ""), name: "Password managers", path: ["sources"] }] : []),
+    ...(vaultSyncEnabled() ? [{ words: "password manager sources sync 1password bitwarden keepassxc proton keeper" + (hasFeature("vault_sync_dashlane") ? " dashlane" : ""), name: "Password managers", path: ["sources"] }] : []),
     ...(vaultEntries() ?? []).map((e) => ({ words: `${e.name} ${e.label ?? ""} ${KIND_NAMES[e.kind]}`, name: entryTitle(e), path: [e.name] })),
   ],
   says: () => {

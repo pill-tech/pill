@@ -330,7 +330,7 @@ function ConnectStrip(props: { onConnect: () => void }): JSX.Element {
   return (
     <section class="vt-strip" data-vault="connect" aria-label="Connect a password manager">
       <span class="vt-strip-m">
-        <For each={["apple_passwords", "onepassword", "bitwarden"] as const}>{(p) => <ManagerMark provider={p} size={28} />}</For>
+        <For each={["onepassword", "bitwarden", "proton_pass"] as const}>{(p) => <ManagerMark provider={p} size={28} />}</For>
       </span>
       <span class="vt-strip-t">
         <span class="vt-strip-n">Bring your passwords</span>
@@ -526,7 +526,7 @@ function SourceLedger(props: { sources: VaultSource[]; needs: SourceNeed[]; now:
       fallback={
         <div class="vt-none vt-none-src" data-vault="none">
           <span class="vt-strip-m">
-            <For each={["apple_passwords", "onepassword", "bitwarden", "proton_pass"] as const}>{(p) => <ManagerMark provider={p} size={36} />}</For>
+            <For each={["onepassword", "bitwarden", "proton_pass", "keepassxc"] as const}>{(p) => <ManagerMark provider={p} size={36} />}</For>
           </span>
           <p>No password manager connected</p>
           <Btn kind="pri" onClick={props.onAdd}>

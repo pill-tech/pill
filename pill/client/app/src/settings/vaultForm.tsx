@@ -56,12 +56,12 @@ export function SegRow<T extends string>(props: { name: string; value: T; option
  * A list of names (websites, a manager's vaults) kept in one field: what is in it as chips, then where the next is
  * typed; empty, the field says in its placeholder what that means. Each change is written at once: Enter, a comma,
  * Add, or leaving the field. `domains`: what is typed is read as a website (`https://www.github.com/x` is
- * `www.github.com`). `offers`: likely ones, a press each, while they are not in the list.
+ * `www.github.com`).
  *
  * A change is what to do to the list, never the list as it was drawn: two made close together both stand.
  */
 export type ListEdit = (now: readonly string[]) => string[];
-export function TokenField(props: { id: string; name: string; value: readonly string[]; onChange: (edit: ListEdit) => Promise<Wrote>; placeholder: string; line?: string; domains?: boolean; check?: (v: string) => string; why?: string; offers?: readonly string[]; optional?: boolean }): JSX.Element {
+export function TokenField(props: { id: string; name: string; value: readonly string[]; onChange: (edit: ListEdit) => Promise<Wrote>; placeholder: string; domains?: boolean; check?: (v: string) => string; why?: string; optional?: boolean }): JSX.Element {
   let field: HTMLInputElement | undefined;
   const [typed, setTyped] = createSignal("");
   const [own, setOwn] = createSignal("");
@@ -93,7 +93,6 @@ export function TokenField(props: { id: string; name: string; value: readonly st
     put("");
     if (more.length && !(await write((now) => [...now, ...more.filter((v) => !now.includes(v))])) && !field?.value) put(raw);
   };
-  const offers = () => (props.offers ?? []).filter((o) => !props.value.includes(o));
   return (
     <div class="vt-tf" data-chips={props.id}>
       <label class="vt-tf-n" for={`${props.id}-in`}>
@@ -102,11 +101,6 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           <span class="vf-opt">Optional</span>
         </Show>
       </label>
-      <Show when={props.line}>
-        <p class="vt-tf-l" id={`${props.id}-l`}>
-          {props.line}
-        </p>
-      </Show>
       {/* The whole field is where it is typed: a press beside the chips puts the caret in it. */}
       <div class="vt-tf-f" data-state={why() ? "error" : undefined} onClick={(e) => e.target === e.currentTarget && field?.focus()}>
         <For each={props.value}>
@@ -132,7 +126,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           inputmode={props.domains ? "url" : "text"}
           enterkeyhint="done"
           aria-invalid={why() ? "true" : undefined}
-          aria-describedby={why() ? `${props.id}-h` : props.line ? `${props.id}-l` : undefined}
+          aria-describedby={why() ? `${props.id}-h` : undefined}
           onInput={(e) => (setTyped(e.currentTarget.value), setOwn(""))}
           onKeyDown={(e) => {
             if (e.key === "Enter" || (e.key === "," && props.domains)) (e.preventDefault(), void add());
@@ -152,18 +146,6 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           <Ic i="i-fault" class="u-ic" />
           {why()}
         </p>
-      </Show>
-      <Show when={offers().length}>
-        <div class="vt-tf-o" role="group" aria-label="Suggested">
-          <For each={offers()}>
-            {(o) => (
-              <button type="button" class="vt-offer" onClick={() => void write((now) => (now.includes(o) ? [...now] : [...now, o]))}>
-                <Ic i="i-plus" class="u-ic" />
-                {o}
-              </button>
-            )}
-          </For>
-        </div>
       </Show>
     </div>
   );
@@ -199,27 +181,6 @@ export function Fold(props: { name: string; says?: string; open?: boolean; fault
   );
 }
 
-/** The Keychain item Apple Passwords is unlocked with, unattended: the owner makes it, on their own Mac. */
-export const UNLOCK_ITEM = "dev.pill.node.macos-unlock";
-/**
- * Unlock automatically (Apple Passwords), as Connect and the source's own page both ask it: a switch, and, on, the one
- * thing it needs, with the item's name to copy.
- */
-export function UnlockRow(props: { id: string; checked: boolean; onChange: (on: boolean) => void }): JSX.Element {
-  return (
-    <>
-      <SetRow name="Unlock automatically" id={props.id} line={props.checked ? "In Keychain Access, add a password item with this name and your Mac's password:" : "Otherwise it syncs while Passwords is unlocked"} data={{ "data-setting": "unattended" }}>
-        <SwitchIn id={props.id} checked={props.checked} onChange={props.onChange} />
-      </SetRow>
-      <Show when={props.checked}>
-        <li class="vt-code-li">
-          <code class="vt-code">{UNLOCK_ITEM}</code>
-        </li>
-      </Show>
-    </>
-  );
-}
-
 /** What is wrong with a field, under it; nothing drawn while nothing is. */
 export function FieldWhy(props: { id: string; why: string | undefined }): JSX.Element {
   return (
@@ -232,8 +193,8 @@ export function FieldWhy(props: { id: string; why: string | undefined }): JSX.El
   );
 }
 
-/** A plain field (never a secret's): its label, a quiet line, its value, what is wrong with it. */
-export function PlainField(props: { id: string; label: string; value: string; onInput: (v: string) => void; placeholder?: string; line?: string; why?: string; mono?: boolean; optional?: boolean; readonly?: boolean }): JSX.Element {
+/** A plain field (never a secret's): its label, its value, what is wrong with it. */
+export function PlainField(props: { id: string; label: string; value: string; onInput: (v: string) => void; placeholder?: string; why?: string; mono?: boolean; optional?: boolean; readonly?: boolean }): JSX.Element {
   return (
     <div class="u-field vf-f" data-state={props.why ? "error" : undefined}>
       <label for={props.id}>
@@ -242,9 +203,6 @@ export function PlainField(props: { id: string; label: string; value: string; on
           <span class="vf-opt">Optional</span>
         </Show>
       </label>
-      <Show when={props.line}>
-        <p class="vt-tf-l">{props.line}</p>
-      </Show>
       <div class="vf-box">
         <input
           id={props.id}

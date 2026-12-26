@@ -117,7 +117,7 @@ test("the design system's rules: pill radii, flat tone steps, no border, no rest
   for (const m of rules.matchAll(/border-radius:\s*([^;]+);/g)) assert.match(m[1].trim(), /^(0|var\(--u-r-(pill|panel|window)\)|calc\(var\(--u-r-window\) \+ \d+px\))$/, `radius ${m[1]}`);
   // None at all is a list in a sheet, drawn with no panel of its own.
   assert.equal([...rules.matchAll(/border-radius:\s*0;/g)].length, 1);
-  for (const cls of [".vt-on", ".vt-tk", ".vt-tk-x", ".vt-offer", ".vt-tick"]) {
+  for (const cls of [".vt-on", ".vt-tk", ".vt-tk-x", ".vt-tick"]) {
     const block = rules.slice(rules.indexOf(`${cls} {`), rules.indexOf("}", rules.indexOf(`${cls} {`)));
     assert.match(block, /border-radius: var\(--u-r-pill\)/, `${cls} is a pill`);
   }
@@ -193,7 +193,7 @@ test("P1-2: Update credential asks for its way's own fields and seals them as th
   const s = code("settings/VaultSources.tsx");
   assert.match(s, /const way = \(\) => \(props\.source \? wayOfSource\(props\.source\) : "op_service"\)/);
   assert.match(s, /<For each=\{fields\(\)\}>/, "one field per credential field of the way");
-  assert.match(s, /buildCredential\(way\(\), secrets, !!s\.settings\.keyfile_path\)/);
+  assert.match(s, /buildCredential\(w, secrets, !!s\.settings\.keyfile_path\)/);
   assert.match(s, /saveCredential\(s\.id, built\.credential\)/);
   // A way that unlocks on its machine has no credential row and no Update credential.
   assert.match(s, /<Show when=\{wayHasCredential\(way\(\)\)\}>\s*<LRow\s+name="Credential"[^\n]*onOpen=\{\(\) => setCred\(true\)\} label="Update credential"/, "its row is the press that changes it");
@@ -212,16 +212,13 @@ test("M2, M5: step 2 never reads a sealed field; a Connect answering late never 
   assert.ok(!/onAway/.test(w), "the address moving on closes it as Close does, and lets a Connect in flight go");
 });
 
-test("P2-1, P2-2, M6: a machine let go takes its settings; Direction locks on an export or a read-only manager; a daily hour kept", () => {
+test("P2-1, P2-2, M6: a machine let go takes its settings; Direction locks on a read-only manager; a daily hour kept", () => {
   const s = code("settings/VaultSources.tsx");
   assert.match(s, /machine_pool: pool, node_settings: pruneNodeSettings\(now\.node_settings, pool\)/);
   assert.match(s, /node_settings: pruneNodeSettings\(\{ \.\.\.now\.node_settings,[^\n]*now\.machine_pool\)/);
   assert.match(s, /data="direction" value=\{locked\(\) \? "pull_only" : s\(\)\.direction\} options=\{DIRECTIONS\} locked=\{locked\(\)\}/, "what it cannot do is never shown as chosen");
   assert.match(s, /const locked = \(\) => directionLocked\(source\(\)!\);/);
   assert.match(s, /schedule: scheduleWith\(now\.schedule, v\)/);
-  assert.match(s, /name=\{s\(\)\.settings\.mode === "export" \? "Export file" : "Websites from an export"\}/, "an Apple export names its file after setup too");
-  assert.match(s, /<UnlockRow id="vt-unat-n"/, "the bridge's own unlock is changed after setup too, and names what it needs");
-  assert.match(code("settings/VaultSourceWizard.tsx"), /<UnlockRow id="vt-wz-unat"/, "asked as Connect asks it");
 });
 
 test("P2-4, M12: Push and Delete only where the hub takes them; an upstream told nothing of says so", () => {
@@ -287,7 +284,7 @@ test("a synced login's edit form clears nothing it cannot see; Apple's changes t
   assert.match(v, /passwordOnly=\{synced\(\) && loginEdits\(source\(\)\) === "password"\}/);
 });
 
-test("Connect, step 1: seven in one list, a press goes on, and only good news stands beside one", () => {
+test("Connect, step 1: every manager in one list, a press goes on, and only good news stands beside one", () => {
   const w = code("settings/VaultSourceWizard.tsx");
   assert.match(w, /onClick=\{\(\) => \(pick\(p\), goStep\(2\)\)\}/);
   assert.match(w, /step\(\) === 1 \? undefined :/, "no foot under the picker: nothing to press after a press");
@@ -299,21 +296,23 @@ test("Connect, step 1: seven in one list, a press goes on, and only good news st
   assert.match(css, /\.vt-pv-go:is\(\[dir="rtl"\], \[dir="rtl"\] \*\) \{\s*transform: scaleX\(-1\);/, "a chevron points on, whichever way the page reads");
 });
 
-test("Add source asks each manager for what its adapter takes (VS-2A, 2E, 2F)", () => {
+test("Add source asks each manager for what its adapter takes (VS-2E, 2F)", () => {
   const w = code("settings/VaultSourceWizard.tsx");
-  assert.match(w, /<TokenField id="vt-wz-seed" name="Websites to sync"[^\n]* domains/, "Apple's bridge is told its websites as it connects");
   assert.match(w, /not its one-time token/, "Keeper: the config, never the token redeeming it spends");
   assert.match(w, /opens your whole vault, like your master password/, "Dashlane: what a Service Device Key is worth is said before it is pasted");
   assert.match(w, /placeholder=\{s\.hint \?\? "Paste it here"\}/);
   assert.match(code("settings/VaultSources.tsx"), /machines\(\)\.filter\(\(n\) => machineTakes\(props\.way, isMac\(n\)\)\)/, "a service device is never offered a Mac");
   const s = code("settings/VaultSources.tsx");
-  assert.ok(!/data="apple-mode"/.test(s), "the bridge and an export are never switched on a kept source: their ids differ");
-  assert.match(s, /when=\{way\(\) === "apple_bridge"\}[\s\S]*?!bridgeSeeded\(change\(s\(\)\.scope\.allow_domains\), s\(\)\.settings\.export_path\) \? Promise\.resolve\(KEEP_SEED\)/, "its last website stays while no export names any");
   assert.match(s, /id="vt-sc-d" name="Never these websites" domains placeholder="None"/, "nothing denied is None, never Any");
-  // The unlock key's name is the one the bridge looks for, in the owner's own Keychain.
-  const bridge = readFileSync(resolve(HERE, "../../../crates/vault-sync/src/providers/apple_passwords.rs"), "utf8");
-  const item = /UNLOCK_KEYCHAIN_SERVICE: &str = "([^"]+)"/.exec(bridge)?.[1];
-  assert.ok(item && code("settings/vaultForm.tsx").includes(`const UNLOCK_ITEM = "${item}";`), "the Keychain item named is the one that is read");
+});
+
+test("Apple Passwords is offered nowhere: not in Connect, nor beside its button, nor in a search of Settings", () => {
+  const w = code("settings/VaultSourceWizard.tsx");
+  assert.match(w, /VAULT_PROVIDERS\.filter\(\(p\): p is Offered => p !== "apple_passwords" && /);
+  assert.ok(!/apple_(bridge|export)|Passwords on your Mac/.test(w), "no way to connect it is left");
+  assert.ok(!/apple_passwords/.test(code("settings/VaultList.tsx")), "no mark of it where none is connected");
+  assert.ok(!/apple/i.test(code("settings/VaultSection.tsx")), "nor a word of it in a search");
+  for (const f of ALL) assert.ok(!/UnlockRow|macos-unlock|unattended/.test(code(f)), `${f}: nothing asks for a Mac's password`);
 });
 
 test("the tabs are Integrations' own row, one line at every width, their ends heard as every strip's", () => {

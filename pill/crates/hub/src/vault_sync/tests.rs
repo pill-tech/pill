@@ -2162,7 +2162,8 @@ async fn dashlane_waits_for_its_feature() {
     let on = Hub::start_with("dashlane-on", Some("vault_sync_ui,vault_sync_dashlane")).await;
     let looked = || DASHLANE_PROBES.load(std::sync::atomic::Ordering::Relaxed);
     let before = looked();
-    assert_eq!(probed(on.owner("vault.source_probe", json!({})).await.unwrap()), VaultProvider::ALL.into_iter().collect());
+    let offered = |dashlane: bool| -> BTreeSet<_> { VaultProvider::ALL.into_iter().filter(|provider| *provider != VaultProvider::ApplePasswords && (dashlane || *provider != VaultProvider::Dashlane)).collect() };
+    assert_eq!(probed(on.owner("vault.source_probe", json!({})).await.unwrap()), offered(true));
     assert_eq!(looked(), before + 1, "the premise: a look is counted");
     assert_eq!(probed(on.owner("vault.source_probe", json!({ "provider": "dashlane" })).await.unwrap()), [VaultProvider::Dashlane].into());
     on.owner("vault.source_add", add.clone()).await.expect("on: added");
@@ -2172,9 +2173,8 @@ async fn dashlane_waits_for_its_feature() {
     // Password manager sync itself does not bring it.
     let h = Hub::start_with("dashlane-off", Some("vault_sync_ui")).await;
     let keys = &h.hub.way.keys;
-    let all_but: BTreeSet<_> = VaultProvider::ALL.into_iter().filter(|provider| *provider != VaultProvider::Dashlane).collect();
     let before = looked();
-    assert_eq!(probed(h.owner("vault.source_probe", json!({})).await.unwrap()), all_but, "every other is told as ever");
+    assert_eq!(probed(h.owner("vault.source_probe", json!({})).await.unwrap()), offered(false), "every other is told as ever");
     assert!(probed(h.owner("vault.source_probe", json!({ "provider": "dashlane" })).await.unwrap()).is_empty());
     assert_eq!(probed(h.owner("vault.source_probe", json!({ "provider": "keeper" })).await.unwrap()), [VaultProvider::Keeper].into());
     assert_eq!(looked(), before, "its CLI is never run to look for it");
@@ -2209,6 +2209,54 @@ async fn dashlane_waits_for_its_feature() {
     let gone = h.owner("vault.source_delete", json!({ "id": id })).await.expect("still disconnected");
     assert!(matches!(gone.output, Output::VaultSourceDeleted { items_dropped: 1, .. }), "{:?}", gone.output);
     assert!(h.workspace().await.vault_sources.is_empty() && keys.provenance("dl/gated/old").is_none());
+}
+
+/// Apple Passwords is not found, added or synced, by the owner or on a
+/// schedule, whatever the hub's features; a source kept from before is still
+/// there to read, and to disconnect with its items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apple_passwords_is_never_synced_and_one_kept_is_let_go() {
+    const OFF: &str = "Apple Passwords is not offered for Vault sync";
+    let _one = ONE_AT_A_TIME.lock().await;
+    let apple = adapters().apple.clone();
+    let h = Hub::start_with("apple-kept", Some("vault_sync_ui,vault_sync_dashlane")).await;
+    let keys = &h.hub.way.keys;
+    let Output::VaultSourcesProbed { found } = h.owner("vault.source_probe", json!({ "provider": "apple_passwords" })).await.unwrap().output else { panic!() };
+    assert!(found.is_empty(), "{found:?}");
+    let node = match h.owner("node.pair", json!({ "name": "the laptop", "public_key": format!("sha256:{}", "af".repeat(32)) })).await.unwrap().output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let add = json!({ "provider": "apple_passwords", "label": "Apple Passwords", "locality": "machine_pool", "machine_pool": [node], "schedule": { "every": "6h" }, "settings": { "mode": "bridge" }, "scope": { "allow_domains": ["example.com"] } });
+    assert_eq!(h.owner("vault.source_add", add.clone()).await.expect_err("never offered"), Rejected::invalid(OFF));
+    assert!(h.workspace().await.vault_sources.is_empty());
+    let unknown = format!("{:?}", h.owner("vault.source_add", json!({ "provider": "lastpass", "label": "Another", "locality": "hub" })).await.expect_err("no manager of ours"));
+    assert!(unknown.contains("onepassword") && !unknown.contains("apple_passwords"), "{unknown}");
+
+    // Past the hub's own check, as one kept from a hub that synced it.
+    let id = "vs_00000000000000a1".to_owned();
+    let mut before: v::VaultSourceAdd = serde_json::from_value(add).unwrap();
+    before.id = Some(id.clone());
+    seal_source(keys, &id, None, 1).unwrap();
+    h.hub.way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceAdd(before))).await.unwrap();
+    let typed = Typed { kind: SecretKind::Password, label: Some("Old".into()), meta: None };
+    keys.put_synced_secret("apw/old", JIT_SEALED, 1, &typed, &Provenance { source_id: id.clone(), external_id: "a1".into(), ..Default::default() }).unwrap();
+    let pulls = apple.vault.lock().unwrap().pulls;
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    assert!(pull_due(&source.status, h.hub.way.clock.now()), "the premise: due");
+    for _ in 0..2 {
+        h.hub.way.vault_sync_tick().await;
+        h.clock.advance(24 * 3600 * 1000);
+    }
+    assert_eq!(h.owner("vault.source_sync", json!({ "id": id })).await.expect_err("never synced"), Rejected::invalid(OFF));
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Both, Asked::Owner { allow_mass: false }, None).await;
+    assert_eq!(report.error.as_deref(), Some("provider_unavailable"));
+    assert_eq!(apple.vault.lock().unwrap().pulls, pulls, "never run");
+    assert_eq!(h.workspace().await.vault_sources[0].status, source.status, "and nothing said against it");
+    assert!(h.list(json!({})).await.to_string().contains("apw/old"), "still listed");
+    let gone = h.owner("vault.source_delete", json!({ "id": id })).await.expect("still disconnected");
+    assert!(matches!(gone.output, Output::VaultSourceDeleted { items_dropped: 1, .. }), "{:?}", gone.output);
+    assert!(h.workspace().await.vault_sources.is_empty() && keys.provenance("apw/old").is_none());
 }
 
 /// What `resolution` of `name`'s conflict is refused with.

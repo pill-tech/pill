@@ -128,12 +128,8 @@ const SHOTS = [
   ["source-disconnect-live-fetch", { surface: "vault", src: "vs_pp01", disconnect: "1" }],
   ["source-credential-bitwarden", { surface: "vault", src: "vs_bw01", cred: "1" }],
   ["source-credential-keepassxc", { surface: "vault", src: "vs_kpx01", cred: "1" }],
-  // Connect a password manager: the seven, each one's connect step, and the sync step.
+  // Connect a password manager: each one offered, each one's connect step, and the sync step.
   ["wizard-1-pick", { surface: "vault", wizard: "1" }],
-  ["wizard-2-apple", { surface: "vault", wizard: "1", provider: "apple_passwords", step: "2", fill: "1" }],
-  ["wizard-2-apple-no-website", { surface: "vault", wizard: "1", provider: "apple_passwords", step: "3" }],
-  ["wizard-2-apple-no-mac", { surface: "vault", wizard: "1", provider: "apple_passwords", step: "2", nomac: "1" }],
-  ["wizard-2-apple-export", { surface: "vault", wizard: "1", provider: "apple_passwords", step: "2", way: "apple_export", fill: "1" }],
   ["wizard-2-1password", { surface: "vault", wizard: "1", provider: "onepassword", step: "2", fill: "1" }],
   ["wizard-2-1password-mac", { surface: "vault", wizard: "1", provider: "onepassword", step: "2", way: "op_desktop" }],
   ["wizard-2-bitwarden", { surface: "vault", wizard: "1", provider: "bitwarden", step: "2" }],
@@ -142,11 +138,11 @@ const SHOTS = [
   ["wizard-2-keeper", { surface: "vault", wizard: "1", provider: "keeper", step: "2" }],
   ["wizard-2-dashlane", { surface: "vault", wizard: "1", provider: "dashlane", step: "2" }],
   ["wizard-2-dashlane-mac", { surface: "vault", wizard: "1", provider: "dashlane", step: "2", way: "dashlane_touch" }],
+  ["wizard-2-dashlane-no-mac", { surface: "vault", wizard: "1", provider: "dashlane", step: "2", way: "dashlane_touch", nomac: "1" }],
   ["wizard-2-keepassxc", { surface: "vault", wizard: "1", provider: "keepassxc", step: "2", fill: "1" }],
   ["wizard-2-errors", { surface: "vault", wizard: "1", provider: "bitwarden", step: "3" }],
   ["wizard-3-sync", { surface: "vault", wizard: "1", provider: "onepassword", step: "3", fill: "1" }],
   ["wizard-3-two-way-limits", { surface: "vault", wizard: "1", provider: "onepassword", step: "3", fill: "1", twoway: "1", limit: "1" }],
-  ["wizard-3-apple", { surface: "vault", wizard: "1", provider: "apple_passwords", step: "3", fill: "1" }],
   // Right to left: the ledger, the picker's chevrons, a source's page and the two versions.
   ["rtl-list", { surface: "vault", dir: "rtl" }],
   ["rtl-wizard-1", { surface: "vault", wizard: "1", dir: "rtl" }],

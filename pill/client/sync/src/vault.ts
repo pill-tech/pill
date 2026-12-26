@@ -726,7 +726,8 @@ export interface ProviderInfo {
 }
 
 export const PROVIDER_INFO: Readonly<Record<VaultProvider, ProviderInfo>> = {
-  // Pull only (VS-4 Track 4A-2): `apw pw save` opens a macOS dialog that holds up every other run, then saves nothing while answering that it did.
+  // No longer synced (macOS lets nothing list what Passwords keeps): never offered, `CONNECT_WAYS` has no way for it. Kept so a source
+  // and logins from before still read as what they are, and can be let go.
   apple_passwords: { id: "apple_passwords", name: "Apple Passwords", mono: "AP", prefix: "apw", hub: false, machine: true, mac: true, writeback: false, edits: "none", deletes: false, jit: false, docs: "https://support.apple.com/guide/passwords/welcome/mac" },
   // Its CLI drops a login's passkey on any edit, so one it holds is never edited from here (VS-2B: `op_edit_unsafe_passkeys`).
   onepassword: { id: "onepassword", name: "1Password", mono: "1P", prefix: "1p", hub: true, machine: true, writeback: true, edits: "none", deletes: true, twoWay: "New and archived logins sync back. Edits stay in 1Password to protect passkeys.", jit: true, docs: "https://developer.1password.com/docs/service-accounts/get-started/" },
@@ -963,6 +964,7 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
   provider_missing: "Manager not found",
   provider_unavailable: "Manager not reachable",
   provider_error: "Manager error",
+  apple_passwords_removed: "No longer supported",
   invalid: "Check its settings",
   not_found: "Not found",
   read_only: "Read only",
@@ -1059,10 +1061,10 @@ export function pruneNodeSettings(nodeSettings: Readonly<Record<string, Record<s
 }
 
 /**
- * Whether a way to connect writes back at all: never an Apple Passwords export (a file read), Bitwarden's Secrets Manager
- * (its CLI takes a value only on its argument list), nor a manager whose CLI only reads.
+ * Whether a way to connect writes back at all: never Bitwarden's Secrets Manager (its CLI takes a value only on its argument
+ * list), nor a manager whose CLI only reads, nor one no way connects any more (`w` null).
  */
-export const wayWritesBack = (p: VaultProvider, w: ConnectWay): boolean => PROVIDER_INFO[p].writeback && w !== "apple_export" && w !== "bw_secrets";
+export const wayWritesBack = (p: VaultProvider, w: ConnectWay | null): boolean => PROVIDER_INFO[p].writeback && w !== null && w !== "bw_secrets";
 
 /**
  * Whether a source is read only, never written back: by its manager or the way it connects, or once it ran and said it
@@ -1458,8 +1460,6 @@ export function domainFromInput(raw: string): string {
 
 /** How a manager connects, as the wizard's second step offers it. */
 export type ConnectWay =
-  | "apple_bridge"
-  | "apple_export"
   | "op_service"
   | "op_desktop"
   | "bw_api_key"
@@ -1470,9 +1470,9 @@ export type ConnectWay =
   | "dashlane_touch"
   | "keepass_file";
 
-/** The ways a manager connects, the first the one offered first. */
+/** The ways a manager connects, the first the one offered first; none: it is no longer offered. */
 export const CONNECT_WAYS: Readonly<Record<VaultProvider, readonly ConnectWay[]>> = {
-  apple_passwords: ["apple_bridge", "apple_export"],
+  apple_passwords: [],
   onepassword: ["op_service", "op_desktop"],
   bitwarden: ["bw_api_key", "bw_secrets"],
   proton_pass: ["proton_pat"],
@@ -1485,12 +1485,10 @@ export const CONNECT_WAYS: Readonly<Record<VaultProvider, readonly ConnectWay[]>
 export const wayOnHub = (w: ConnectWay): boolean => w === "op_service" || w === "bw_api_key" || w === "bw_secrets" || w === "proton_pat" || w === "keeper_ksm" || w === "dashlane_service";
 
 /**
- * What a source's vault filter names, by how it connects, as its field says it; null where it has none (Apple's bridge
- * reads by website). Keeper takes a shared folder's UID, never its display name.
+ * What a source's vault filter names, by how it connects, as its field says it. Keeper takes a shared folder's UID, never
+ * its display name.
  */
-export const SCOPE_FIELDS: Readonly<Record<ConnectWay, { name: string; hint: string } | null>> = {
-  apple_bridge: null,
-  apple_export: { name: "Groups", hint: "Group name" },
+export const SCOPE_FIELDS: Readonly<Record<ConnectWay, { name: string; hint: string }>> = {
   op_service: { name: "Vaults", hint: "Vault name" },
   op_desktop: { name: "Vaults", hint: "Vault name" },
   bw_api_key: { name: "Folders", hint: "Folder or collection" },
@@ -1502,21 +1500,15 @@ export const SCOPE_FIELDS: Readonly<Record<ConnectWay, { name: string; hint: str
   keepass_file: { name: "Groups", hint: "Work/Cloud" },
 };
 /** What is wrong with a name typed into a way's vault filter, or "": a Keeper folder is its UID (`ksm_folder_uid`). */
-export const scopeNameProblem = (w: ConnectWay, name: string): string => (w === "keeper_ksm" && !/^[A-Za-z0-9_-]{16,64}$/.test(name.trim()) ? "Use the folder's UID, not its name" : "");
-
-/** An Apple Passwords bridge reads the websites it is told, or those an export file lists: with neither, nothing. */
-export const bridgeSeeded = (domains: readonly string[], exportPath: string | undefined): boolean => domains.length > 0 || !!exportPath?.trim();
-/** Said of a path that is no Apple Passwords export: the three a Mac makes. */
-export const EXPORT_WANTED = "A .csv, .zip or .json export";
-/** Whether a path names an Apple Passwords export. */
-export const exportPathOk = (path: string): boolean => /\.(csv|zip|json)$/i.test(path.trim());
+export const scopeNameProblem = (w: ConnectWay | null, name: string): string => (w === "keeper_ksm" && !/^[A-Za-z0-9_-]{16,64}$/.test(name.trim()) ? "Use the folder's UID, not its name" : "");
 
 /**
- * Whether a source may sync on a machine: Apple Passwords and Dashlane's Touch ID on a Mac alone; a Dashlane service
- * device never on one (its CLI would write over the owner's own key in the login keychain).
+ * Whether a source may sync on a machine: Dashlane's Touch ID on a Mac alone; a Dashlane service device never on one (its
+ * CLI would write over the owner's own key in the login keychain). One no way connects any more (`w` null: Apple
+ * Passwords, kept from before) stays a Mac's.
  */
-export function machineTakes(w: ConnectWay, mac: boolean): boolean {
-  if (w === "apple_bridge" || w === "apple_export" || w === "dashlane_touch") return mac;
+export function machineTakes(w: ConnectWay | null, mac: boolean): boolean {
+  if (w === null || w === "dashlane_touch") return mac;
   return w !== "dashlane_service" || !mac;
 }
 
@@ -1539,14 +1531,12 @@ export interface SourceDraft {
   machine_pool: string[];
   vaults: string[];
   allow_domains: string[];
-  /** Non-secret fields by key (`server`, `server_url`, `export_path`, `keyfile_path`). */
+  /** Non-secret fields by key (`server`, `server_url`, `keyfile_path`). */
   fields: Record<string, string>;
   /** Secret fields by key (`token`, `client_id`, `client_secret`, `master_password`, `password`). */
   secrets: Record<string, string>;
   /** Per machine, its own `.kdbx` path (KeePassXC). */
   node_paths?: Record<string, string>;
-  /** Apple Passwords: unlock the bridge unattended with the Mac's own keychain. */
-  unattended?: boolean;
 }
 
 /** A field a way's credential is typed into: sealed unless `plain` (a client id), required unless `optional`. */
@@ -1560,8 +1550,6 @@ export interface CredentialField {
 }
 /** The credential fields each way asks for, in order; none: the way has no credential (it unlocks on the machine). */
 export const CREDENTIAL_FIELDS: Readonly<Record<ConnectWay, readonly CredentialField[]>> = {
-  apple_bridge: [],
-  apple_export: [],
   op_service: [{ key: "token", label: "Service account token", hint: "Paste the ops_… token" }],
   op_desktop: [],
   bw_api_key: [
@@ -1576,8 +1564,8 @@ export const CREDENTIAL_FIELDS: Readonly<Record<ConnectWay, readonly CredentialF
   dashlane_touch: [],
   keepass_file: [{ key: "password", label: "Master password", optional: true }],
 };
-/** Whether a way keeps a credential in the hub at all. */
-export const wayHasCredential = (w: ConnectWay): boolean => CREDENTIAL_FIELDS[w].length > 0;
+/** Whether a way keeps a credential in the hub at all; none (`w` null) keeps none. */
+export const wayHasCredential = (w: ConnectWay | null): boolean => w !== null && CREDENTIAL_FIELDS[w].length > 0;
 
 /**
  * A way's credential as the hub seals it (`credential`): one string, a single token as typed, several values as one
@@ -1611,12 +1599,12 @@ export function buildCredential(way: ConnectWay, secrets: Readonly<Record<string
   }
 }
 
-/** The way a kept source connects, read from its manager and its settings (`auth`, `mode`). */
-export function wayOfSource(s: Pick<VaultSource, "provider" | "settings" | "locality">): ConnectWay {
+/** The way a kept source connects, read from its manager and its settings (`auth`, `mode`); null: its manager is no longer offered. */
+export function wayOfSource(s: Pick<VaultSource, "provider" | "settings" | "locality">): ConnectWay | null {
   const mode = s.settings.mode ?? "";
   switch (s.provider) {
     case "apple_passwords":
-      return mode === "export" ? "apple_export" : "apple_bridge";
+      return null;
     case "onepassword":
       return mode === "desktop" || (!mode && s.locality === "machine_pool") ? "op_desktop" : "op_service";
     case "bitwarden":
@@ -1731,21 +1719,6 @@ export function buildSourceAdd(d: SourceDraft): SourceBuilt {
   Object.assign(problems, built.problems);
   const credential = built.credential;
   switch (d.way) {
-    case "apple_bridge":
-      settings.mode = "bridge";
-      settings.unattended_unlock = d.unattended ? "on" : "off";
-      if (!bridgeSeeded(d.allow_domains, f("export_path"))) problems.allow_domains = "Add a website or an export file";
-      if (f("export_path") && !exportPathOk(f("export_path"))) problems.export_path = EXPORT_WANTED;
-      else if (f("export_path")) settings.export_path = f("export_path");
-      break;
-    case "apple_export": {
-      settings.mode = "export";
-      const path = f("export_path");
-      if (!path) problems.export_path = "Required";
-      else if (!exportPathOk(path)) problems.export_path = EXPORT_WANTED;
-      else settings.export_path = path;
-      break;
-    }
     case "op_service":
       settings.mode = "service_account";
       break;
@@ -1798,7 +1771,7 @@ export function buildSourceAdd(d: SourceDraft): SourceBuilt {
     schedule: { every: d.schedule },
     locality: hub ? "hub" : "machine_pool",
     ...(hub ? {} : { machine_pool: [...d.machine_pool] }),
-    scope: { ...(d.vaults.length && SCOPE_FIELDS[d.way] ? { vaults: [...d.vaults] } : {}), ...(d.allow_domains.length ? { allow_domains: [...d.allow_domains] } : {}) },
+    scope: { ...(d.vaults.length ? { vaults: [...d.vaults] } : {}), ...(d.allow_domains.length ? { allow_domains: [...d.allow_domains] } : {}) },
     default_policy: d.default_policy,
     ...(Object.keys(settings).length ? { settings } : {}),
     ...(Object.keys(nodeSettings).length ? { node_settings: nodeSettings } : {}),

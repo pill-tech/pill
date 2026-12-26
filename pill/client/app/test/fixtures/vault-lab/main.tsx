@@ -102,6 +102,7 @@ const MAC = "nod_01M90GF409V5KE71TTKBFF69GW";
 const LNX = "nod_01M9LAB0STUD10L1NUX0000001";
 const SOURCES = [
   { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}) } },
+  // Kept from before Apple Passwords was no longer offered.
   { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "pull_only", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: false } },
   { id: "vs_bw01", provider: "bitwarden", label: "Family Vaultwarden", locality: "hub", schedule: { every: "daily" }, has_credential: true, settings: { server_url: "https://vault.example.org", auth: "api_key" }, scope: { allow_domains: ["example.org"] }, status: { item_count: 41, last_pull_at: NOW - 3 * 24 * 60 * MIN, halted: true, consecutive_failures: 4, last_error_code: "bad_credential", last_error_at: NOW - 6 * 60 * MIN } },
   { id: "vs_kpx01", provider: "keepassxc", label: "Archive.kdbx", direction: pullOnly ? "pull_only" : "two_way", locality: "machine_pool", machine_pool: [LNX, MAC], schedule: { every: "daily" }, has_credential: true, node_settings: { [LNX]: { database_path: "/home/alex/Archive.kdbx" }, [MAC]: { database_path: "/Users/alex/Archive.kdbx" } }, status: { item_count: 17, last_pull_at: NOW - 2 * 24 * 60 * MIN, pull_behind_since: NOW - 2 * 24 * 60 * MIN + 30 * MIN, missed_pulls: 2, due_when_online: true, failed_writebacks: 1, conflict_count: 1, supports_writeback: true } },
@@ -260,6 +261,7 @@ const CUSTOM = [
         { provider: "proton_pass", state: "ready", supports_writeback: true },
         { provider: "keeper", state: "missing", supports_writeback: false },
         { provider: "dashlane", state: "ready", supports_writeback: false },
+        // As a machine not updated yet still says it.
         { provider: "apple_passwords", state: "ready", node: MAC, supports_writeback: false },
         { provider: "keepassxc", state: "ready", node: MAC, supports_writeback: true },
         { provider: "onepassword", state: "locked", node: MAC, supports_writeback: true },
@@ -602,13 +604,6 @@ async function vaultSettle() {
       for (const ta of scope.querySelectorAll<HTMLTextAreaElement>(".vt-wz-sealed textarea")) put(ta, j("sample-", "token-", "value"));
       put(scope.querySelector<HTMLInputElement>("#vt-wz-cid"), "user.5f1c2e0a-lab");
       for (const p of scope.querySelectorAll<HTMLInputElement>('input[id^="vt-wz-p-"]')) put(p, "/Users/alex/Passwords.kdbx");
-      put(way === "apple_export" ? scope.querySelector<HTMLInputElement>("#vt-wz-export") : null, "/Users/alex/Passwords.csv");
-      for (const site of ["github.com", "dashboard.stripe.com"]) {
-        const seed = scope.querySelector<HTMLInputElement>("#vt-wz-seed-in");
-        put(seed, site);
-        seed?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-        await wait(60);
-      }
       await wait(120);
     }
     if (step >= 3) {

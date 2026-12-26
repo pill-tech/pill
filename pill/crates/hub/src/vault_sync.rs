@@ -59,6 +59,11 @@ pub const DASHLANE_FEATURE: &str = "vault_sync_dashlane";
 /// [`DASHLANE_FEATURE`] is off.
 const DASHLANE_OFF: &str = "Dashlane is not available yet";
 
+/// What a sync or a new source of Apple Passwords is refused with, always:
+/// Apple lets nothing list what it keeps. One kept from before is still
+/// listed and disconnected.
+const APPLE_PASSWORDS_OFF: &str = "Apple Passwords is not offered for Vault sync";
+
 /// Whether the hub answers `command` here, as the vault's (`crate::vault`).
 pub(crate) fn is_vault_sync_command(command: &Command) -> bool {
     matches!(
@@ -133,7 +138,7 @@ fn syncs_at(provider: v::VaultProvider, locality: SyncLocality) -> Result<(), Re
 }
 
 /// Refuses a live-fetch source of a manager that fetches no item by itself
-/// (a KeePassXC database, Apple Passwords): what it synced would be kept with
+/// (a KeePassXC database): what it synced would be kept with
 /// no value, and never have one when used.
 fn fetches_live(provider: v::VaultProvider) -> Result<(), Rejected> {
     if hub_registry().get(provider).is_some_and(|adapter| !adapter.capabilities().supports_jit) {
@@ -1211,10 +1216,20 @@ impl WayIn {
         Ok(online)
     }
 
-    /// Whether `provider` is one this hub does not sync yet
-    /// ([`DASHLANE_FEATURE`]).
+    /// Why this hub does not sync `provider`, if it does not: Apple
+    /// Passwords never, Dashlane until its feature ([`DASHLANE_FEATURE`]).
+    fn withheld_reason(&self, provider: v::VaultProvider) -> Option<&'static str> {
+        match provider {
+            v::VaultProvider::ApplePasswords => Some(APPLE_PASSWORDS_OFF),
+            v::VaultProvider::Dashlane if !self.offers_feature(DASHLANE_FEATURE) => Some(DASHLANE_OFF),
+            _ => None,
+        }
+    }
+
+    /// Whether this hub does not sync `provider`
+    /// ([`Self::withheld_reason`]).
     fn withheld(&self, provider: v::VaultProvider) -> bool {
-        provider == v::VaultProvider::Dashlane && !self.offers_feature(DASHLANE_FEATURE)
+        self.withheld_reason(provider).is_some()
     }
 
     async fn vault_source_probe(&self, probe: v::VaultSourceProbe) -> Result<Applied, Rejected> {
@@ -1287,10 +1302,10 @@ impl WayIn {
     async fn vault_source_add(&self, envelope: Envelope, mut add: v::VaultSourceAdd, credential: Option<Zeroizing<String>>) -> Result<Applied, Rejected> {
         if add.provider == v::VaultProvider::Unknown {
             let dashlane = if self.withheld(v::VaultProvider::Dashlane) { "" } else { "dashlane, " };
-            return Err(Rejected::invalid(format!("`provider` is one of apple_passwords, onepassword, bitwarden, proton_pass, keeper, {dashlane}keepassxc")));
+            return Err(Rejected::invalid(format!("`provider` is one of onepassword, bitwarden, proton_pass, keeper, {dashlane}keepassxc")));
         }
-        if self.withheld(add.provider) {
-            return Err(Rejected::invalid(DASHLANE_OFF));
+        if let Some(why) = self.withheld_reason(add.provider) {
+            return Err(Rejected::invalid(why));
         }
         let caps = hub_registry().get(add.provider).map(|adapter| adapter.capabilities());
         syncs_at(add.provider, add.locality)?;
@@ -1431,8 +1446,8 @@ impl WayIn {
 
     async fn vault_source_sync(&self, sync: v::VaultSourceSync, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let source = self.vault_source(&sync.id).await?;
-        if self.withheld(source.provider) {
-            return Err(Rejected::invalid(DASHLANE_OFF));
+        if let Some(why) = self.withheld_reason(source.provider) {
+            return Err(Rejected::invalid(why));
         }
         let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: sync.allow_mass }, key).await;
         let r = &report.reconciled;

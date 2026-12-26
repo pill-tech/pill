@@ -11,7 +11,7 @@ import {
   capGrant, capText, currencyDigits, majorText, minorFromInput,
   buildPayload, cardBrand, cardLabel, cardMetaOf, cardNumberProblem, cvvProblem, expiryProblem, expiryText, fieldSpecsOf,
   formatCardNumber, formatExpiry, luhnOk, nameFromLabel, parseExpiry, parseOtpauth, payloadText, policyFor, totpProblem,
-  CREDENTIAL_FIELDS, PROVIDER_INFO, SCOPE_FIELDS, bridgeSeeded, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, machineTakes, policyCleared, policyKept, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith,
+  CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, VAULT_PROVIDERS, SCOPE_FIELDS, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, machineTakes, policyCleared, policyKept, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith,
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, filterEntries, loginPolicyFor, providerOfName, scheduleWords,
   searchIndex, sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
@@ -365,15 +365,12 @@ test("the guided setup's command: credential sealed as one string, settings neve
   assert.deepEqual(JSON.parse(kp.args.credential as string), { password: "pw" });
   const kpBad = buildSourceAdd(draft({ provider: "keepassxc", way: "keepass_file", machine_pool: [NODE_A], node_paths: { [NODE_A]: "/x/notes.txt" } }));
   assert.ok(!kpBad.ok && kpBad.problems[`path:${NODE_A}`] === "A .kdbx file" && kpBad.problems.password);
-  assert.deepEqual((buildSourceAdd(draft({ provider: "apple_passwords", way: "apple_bridge", allow_domains: ["github.com"] })) as { problems: unknown }).problems, { machine_pool: "Pick a machine" }, "a machine source names a machine");
-
-  assert.deepEqual((buildSourceAdd(draft({ provider: "apple_passwords", way: "apple_export", machine_pool: [NODE_A] })) as { problems: unknown }).problems, { export_path: "Required" }, "an export names its file");
-  const apw = buildSourceAdd(draft({ provider: "apple_passwords", way: "apple_export", machine_pool: [NODE_A], direction: "two_way", fields: { export_path: "/Users/me/Passwords.csv" } }));
-  assert.ok(apw.ok);
-  assert.equal(apw.args.direction, "pull_only", "an export is read, never written back");
-  assert.equal(apw.args.credential, undefined);
+  assert.deepEqual((buildSourceAdd(draft({ way: "op_desktop" })) as { problems: unknown }).problems, { machine_pool: "Pick a machine" }, "a machine source names a machine");
+  const desk = buildSourceAdd(draft({ way: "op_desktop", machine_pool: [NODE_A] }));
+  assert.ok(desk.ok);
+  assert.equal(desk.args.credential, undefined, "it unlocks on its machine: nothing to seal");
   // No setting's key names a secret (the hub refuses one), and no setting holds a value typed as a secret.
-  for (const built of [op, bw, kp, apw]) {
+  for (const built of [op, bw, kp, desk]) {
     if (!built.ok) continue;
     const settings = { ...(built.args.settings as Record<string, string> | undefined) };
     for (const k of Object.keys(settings)) assert.ok(!/password|passphrase|secret|token|credential|api_key|apikey|private_key|otp/.test(k), k);
@@ -424,8 +421,6 @@ test("P1-2: each way's credential, from the fields it asks for; the way read bac
     ["bw_secrets", { token: tok }, JSON.stringify({ access_token: tok })],
     ["bw_api_key", { client_id: "user.a", client_secret: "s", master_password: "m p" }, JSON.stringify({ client_id: "user.a", client_secret: "s", master_password: "m p" })],
     ["keepass_file", { password: "pw" }, JSON.stringify({ password: "pw" })],
-    ["apple_bridge", {}, undefined],
-    ["apple_export", {}, undefined],
     ["op_desktop", {}, undefined],
     ["dashlane_touch", {}, undefined],
   ];
@@ -442,17 +437,15 @@ test("P1-2: each way's credential, from the fields it asks for; the way read bac
   const of = (provider: string, settings: Record<string, string>, locality = "hub") => wayOfSource({ provider, settings, locality } as never);
   assert.equal(of("bitwarden", { auth: "secrets_manager" }), "bw_secrets");
   assert.equal(of("bitwarden", { auth: "api_key" }), "bw_api_key");
-  assert.equal(of("apple_passwords", { mode: "export" }, "machine_pool"), "apple_export");
-  assert.equal(of("apple_passwords", { mode: "bridge" }, "machine_pool"), "apple_bridge");
   assert.equal(of("onepassword", { mode: "desktop" }, "machine_pool"), "op_desktop");
   assert.equal(of("onepassword", { mode: "service_account" }), "op_service");
   assert.equal(of("dashlane", { mode: "touch_id" }, "machine_pool"), "dashlane_touch");
   assert.equal(of("dashlane", {}), "dashlane_service");
   assert.equal(of("keepassxc", {}, "machine_pool"), "keepass_file");
   // Every way the wizard sets up is read back as itself from what it sent.
-  for (const [provider, ways] of Object.entries({ apple_passwords: ["apple_bridge", "apple_export"], onepassword: ["op_service", "op_desktop"], bitwarden: ["bw_api_key", "bw_secrets"], dashlane: ["dashlane_service", "dashlane_touch"] }))
+  for (const [provider, ways] of Object.entries({ onepassword: ["op_service", "op_desktop"], bitwarden: ["bw_api_key", "bw_secrets"], dashlane: ["dashlane_service", "dashlane_touch"] }))
     for (const way of ways) {
-      const built = buildSourceAdd(draft({ provider: provider as never, way: way as ConnectWay, machine_pool: [NODE_A], fields: { export_path: "/x/p.csv" }, secrets: { token: way === "dashlane_service" ? dls : "t", client_id: "c", client_secret: "s", master_password: "m" } }));
+      const built = buildSourceAdd(draft({ provider: provider as never, way: way as ConnectWay, machine_pool: [NODE_A], secrets: { token: way === "dashlane_service" ? dls : "t", client_id: "c", client_secret: "s", master_password: "m" } }));
       assert.ok(built.ok, way);
       assert.equal(wayOfSource({ provider, settings: built.args.settings ?? {}, locality: built.args.locality } as never), way, `${way} round-trips`);
     }
@@ -548,7 +541,7 @@ test("the catalog says what each approved adapter does: Keeper, Dashlane and App
   const can = (p: keyof typeof PROVIDER_INFO) => [PROVIDER_INFO[p].writeback, PROVIDER_INFO[p].jit, PROVIDER_INFO[p].edits, PROVIDER_INFO[p].deletes];
   assert.deepEqual(can("keeper"), [false, true, "none", false], "ksm 1.5 has no way to write off its argument list (VS-2E)");
   assert.deepEqual(can("dashlane"), [false, true, "none", false], "dcli never writes (VS-2F)");
-  assert.deepEqual(can("apple_passwords"), [false, false, "none", false], "`apw pw save` saves nothing (VS-4 Track 4A-2)");
+  assert.deepEqual(can("apple_passwords"), [false, false, "none", false], "no longer synced: nothing goes back");
   assert.deepEqual(can("onepassword"), [true, true, "none", true], "creates and archives, never an edit (VS-2B)");
   assert.deepEqual(can("proton_pass"), [true, true, "none", true]);
   assert.deepEqual(can("bitwarden"), [true, true, "all", true]);
@@ -589,19 +582,22 @@ test("a change its manager would refuse is never offered: edits, deletes and a c
   assert.ok(directionLocked(src("keeper")));
 });
 
-test("Apple's bridge is told what to read: a website or an export file, never an empty pull (VS-2A #50477)", () => {
-  const apple = (over: Partial<SourceDraft>) => buildSourceAdd(draft({ provider: "apple_passwords", way: "apple_bridge", machine_pool: [NODE_A], ...over }));
-  assert.deepEqual(apple({}), { ok: false, problems: { allow_domains: "Add a website or an export file" } });
-  const sites = apple({ allow_domains: ["github.com"] });
-  assert.ok(sites.ok);
-  assert.deepEqual(sites.args.scope, { allow_domains: ["github.com"] });
-  assert.deepEqual(sites.args.settings, { mode: "bridge", unattended_unlock: "off" });
-  const seeded = apple({ fields: { export_path: " /Users/me/Passwords.csv " }, vaults: ["Family"] });
-  assert.ok(seeded.ok);
-  assert.deepEqual(seeded.args.settings, { mode: "bridge", unattended_unlock: "off", export_path: "/Users/me/Passwords.csv" });
-  assert.deepEqual(seeded.args.scope, {}, "the bridge knows no vaults: a name there would take nothing");
-  assert.deepEqual(apple({ fields: { export_path: "/Users/me/notes.txt" } }), { ok: false, problems: { export_path: "A .csv, .zip or .json export" } });
-  assert.ok(bridgeSeeded(["a.com"], "") && bridgeSeeded([], "/x.csv") && !bridgeSeeded([], " ") && !bridgeSeeded([], undefined));
+test("Apple Passwords connects no way any more; a source and logins kept from before still read as what they are", () => {
+  assert.deepEqual(CONNECT_WAYS.apple_passwords, []);
+  for (const p of VAULT_PROVIDERS) assert.equal(CONNECT_WAYS[p].length > 0, p !== "apple_passwords", `${p}: every other manager still connects`);
+  for (const settings of [{ mode: "bridge", unattended_unlock: "on" }, { mode: "export", export_path: "/Users/me/Passwords.csv" }, {}]) {
+    const kept = sourcesOf([{ id: "vs_a1", provider: "apple_passwords", label: "Apple Passwords", locality: "machine_pool", machine_pool: [NODE_A], direction: "two_way", settings, scope: { vaults: ["Family"], allow_domains: ["github.com"] }, status: { halted: true, last_error_code: "bad_credential" } }])[0]!;
+    assert.ok(kept, "read from the workspace's row");
+    const way = wayOfSource(kept);
+    assert.equal(way, null);
+    assert.ok(!wayHasCredential(way) && !credentialFixes(kept), "no credential is asked for");
+    assert.ok(!wayWritesBack("apple_passwords", way) && directionLocked(kept) && !sourceWritesBack(kept), "nothing goes back");
+    assert.equal(scopeNameProblem(way, "Family"), "", "a name it kept is no problem");
+    assert.ok(machineTakes(way, true) && !machineTakes(way, false), "still a Mac's");
+    assert.ok(keepItemsAllowed(kept), "and its logins may stay as it is let go");
+  }
+  assert.equal(PROVIDER_INFO[providerOfName("apw/github")!].name, "Apple Passwords");
+  assert.equal(syncErrorWords("apple_passwords_removed"), "No longer supported");
 });
 
 test("Keeper and Dashlane: the credential and the folder each takes, checked before they are sent", () => {
@@ -611,7 +607,6 @@ test("Keeper and Dashlane: the credential and the folder each takes, checked bef
   assert.equal(buildCredential("dashlane_service", { token: `\n${key} ` }).credential, key);
   for (const bad of [`export DASHLANE_SERVICE_DEVICE_KEYS=${key}`, `{"token":"${key}"}`, "dls_", "plain"]) assert.deepEqual(buildCredential("dashlane_service", { token: bad }).problems, { token: "Paste the dls_… value only" }, bad.slice(0, 12));
   assert.deepEqual(SCOPE_FIELDS.keeper_ksm, { name: "Shared folders", hint: "Shared Folder UID" });
-  assert.equal(SCOPE_FIELDS.apple_bridge, null);
   assert.equal(scopeNameProblem("keeper_ksm", "Engineering logins"), "Use the folder's UID, not its name");
   assert.equal(scopeNameProblem("keeper_ksm", "AbC-dEf_0123456789xyzQ"), "");
   assert.equal(scopeNameProblem("op_service", "Engineering logins"), "");
@@ -620,11 +615,11 @@ test("Keeper and Dashlane: the credential and the folder each takes, checked bef
   // Touch ID on a Mac alone; a service device never on one.
   assert.ok(machineTakes("dashlane_touch", true) && !machineTakes("dashlane_touch", false));
   assert.ok(!machineTakes("dashlane_service", true) && machineTakes("dashlane_service", false));
-  assert.ok(machineTakes("apple_bridge", true) && !machineTakes("apple_export", false) && machineTakes("keepass_file", false) && machineTakes("op_desktop", true));
+  assert.ok(machineTakes("keepass_file", false) && machineTakes("op_desktop", true));
 });
 
 test("the adapters' own error codes and the hub's missing CLI are said in words", () => {
-  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes", "pass_cli_cannot_update_secret_fields", "pass_cli_cannot_remove_urls", "server_unreachable", "share_not_found", "ambiguous_item_id", "unknown_vault", "url_with_comma"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
+  for (const code of ["not_yet_implemented", "provider_unavailable", "provider_locked", "needs_permission", "bad_credential", "not_found", "read_only", "invalid", "timed_out", "provider_error", "machine_away", "mass_tombstone_guard", "credential_missing", "credential_incomplete", "op_edit_unsafe_passkeys", "apw_password_only_writeback", "apple_passwords_removed", "server_url_https_required", "kdbx_inconsistent", "pass_cli_cannot_write_notes", "pass_cli_cannot_update_secret_fields", "pass_cli_cannot_remove_urls", "server_unreachable", "share_not_found", "ambiguous_item_id", "unknown_vault", "url_with_comma"]) assert.notEqual(syncErrorWords(code), "Sync error", code);
   assert.equal(syncErrorWords("server_unreachable"), "Server not reachable");
   assert.equal(syncErrorWords("pass_cli_cannot_update_secret_fields"), "Passwords and notes can't sync back");
   assert.equal(syncErrorWords("pass_cli_cannot_remove_urls"), "Removing websites can't sync back");
@@ -812,7 +807,6 @@ test("M2, M5: what a manager will not take back is never offered, and a login's 
   assert.equal(loginDirection(src("bitwarden"), { read_only: true }), "Pull only");
   assert.equal(loginDirection(src("bitwarden", { direction: "pull_only" }), {}), "Pull only");
   assert.equal(loginDirection(null, {}), "Pull only");
-  assert.deepEqual(buildSourceAdd(draft({ provider: "apple_passwords", way: "apple_export", machine_pool: [NODE_A], fields: { export_path: "/x/Passwords.json" } })).ok, true, "a .json export is taken, and said to be");
 });
 
 test("one source's conflicts are a filter of their own; a plain secret says nothing more of its kind", () => {

@@ -59,11 +59,11 @@ export {
   base32Of, base32Ok, buildPayload, cardBrand, cardLabel, cardLeast, cardMetaOf, cardMost, cardNumberProblem, cvvProblem, digitsOf,
   expiryProblem, expiryText, fieldSpecsOf, formatCardNumber, formatExpiry, grantOf, isSecretKind, kindOf, luhnOk, nameFromLabel,
   parseExpiry, parseOtpauth, payloadText, policyCleared, policyFor, policyKept, policyOf, secretNameOk, totpProblem, currencyDigits, minorFromInput, majorText, capText, capGrant,
-  BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, SCOPE_FIELDS, bridgeSeeded, buildCredential, conflictPushes, directionLocked, exportPathOk, loginDeletes, loginEdits, machineTakes, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith, sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource, buildLoginEdit, HEALTH_WORDS, PROVIDER_INFO, SYNC_ERROR_WORDS, SYNC_STATE_WORDS, VAULT_PAGE, VAULT_PROVIDERS, agoShort, buildSourceAdd,
+  BITWARDEN_SERVERS, CONNECT_WAYS, CREDENTIAL_FIELDS, SCOPE_FIELDS, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, machineTakes, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith, sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource, buildLoginEdit, HEALTH_WORDS, PROVIDER_INFO, SYNC_ERROR_WORDS, SYNC_STATE_WORDS, VAULT_PAGE, VAULT_PROVIDERS, agoShort, buildSourceAdd,
   domainFromInput, domainOk, entryAddresses, entryHasCode, entryHosts, entryInFilter, entrySearchText, filterEntries, isVaultProvider, loginPolicyFor, providerOfName,
   scheduleOf, scheduleWords, searchIndex, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
   ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
-  EXPORT_WANTED, addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
+  addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, syncedWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "./vault.js";
 export type {

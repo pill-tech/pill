@@ -12,7 +12,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
-  CREDENTIAL_FIELDS, EXPORT_WANTED, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, bridgeSeeded, buildCredential, credentialFixes, directionLocked, entryLine, entryTitle, exportPathOk, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
+  CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
   massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
@@ -33,7 +33,7 @@ import { plainWords } from "../shell/refusals";
 import { HubAway, NO_LINE, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { vaultLockOn, vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
-import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField, UnlockRow } from "./vaultForm";
+import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField } from "./vaultForm";
 import type { ListEdit } from "./vaultForm";
 import { ACCESS } from "./VaultAccess";
 import { Paused } from "./VaultLockParts";
@@ -141,7 +141,7 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   const [problems, setProblems] = createSignal<Record<string, string>>({});
   const [filled, setFilled] = createSignal<Record<string, boolean>>({});
   const way = () => (props.source ? wayOfSource(props.source) : "op_service");
-  const fields = () => CREDENTIAL_FIELDS[way()];
+  const fields = () => ((w) => (w ? CREDENTIAL_FIELDS[w] : []))(way());
   const wipe = () => {
     for (const h of sealed.values()) h.clear();
     if (plain) plain.value = "";
@@ -161,11 +161,12 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   };
   const save = async () => {
     const s = props.source;
-    if (!s || busy()) return;
+    const w = way();
+    if (!s || !w || busy()) return;
     const secrets: Record<string, string> = {};
     for (const [k, h] of sealed) secrets[k] = h.read();
     if (plain) secrets[plain.dataset.key ?? "client_id"] = plain.value;
-    const built = buildCredential(way(), secrets, !!s.settings.keyfile_path);
+    const built = buildCredential(w, secrets, !!s.settings.keyfile_path);
     if (Object.keys(built.problems).length || !built.credential) {
       setProblems(Object.keys(built.problems).length ? built.problems : { [fields()[0]?.key ?? "token"]: "Required" });
       return;
@@ -175,14 +176,14 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
     if (!lineUp()) return void setWhy(NO_LINE);
     const mine = session;
     setBusy(true);
-    const w = await saveCredential(s.id, built.credential);
+    const saved = await saveCredential(s.id, built.credential);
     // Taken, whether or not the sheet is still there to say it.
-    if (w === true) toast({ text: "Credential updated" });
+    if (saved === true) toast({ text: "Credential updated" });
     if (mine !== session) return;
-    if (w === true) return void close();
+    if (saved === true) return void close();
     wipe();
     setBusy(false);
-    setWhy(String(w));
+    setWhy(String(saved));
   };
   const any = () => Object.values(filled()).some(Boolean);
   return (
@@ -274,7 +275,8 @@ export function Tick(props: { on: boolean }): JSX.Element {
  */
 export function MachinePicks(props: {
   id: string;
-  way: ConnectWay;
+  /** Null: one no way connects any more (a kept Apple Passwords source, moved to a Mac). */
+  way: ConnectWay | null;
   pool: readonly string[];
   onPool: (pool: string[]) => void;
   paths: Readonly<Record<string, string>>;
@@ -296,7 +298,7 @@ export function MachinePicks(props: {
           <Ic i={macOnly() ? "i-laptop" : "i-server"} class="u-ic" />
           <span class="vt-pick-t">
             <span class="vt-pick-n">{macOnly() ? "No Mac paired yet" : "No machine paired yet"}</span>
-            <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use Passwords on" : "Pair the one your file is on"}</span>
+            <span class="vt-pick-l">{macOnly() ? "Pair the Mac you use it on" : "Pair the one your file is on"}</span>
           </span>
           <Show when={props.onPair}>
             <Btn onClick={() => props.onPair?.()}>{macOnly() ? "Pair a Mac" : "Pair"}</Btn>
@@ -482,9 +484,6 @@ export function MoveSheet(props: { source: VaultSource | null; onClose: () => vo
   );
 }
 
-/** Said when the last thing an Apple Passwords bridge reads by would go: with none it reads nothing. */
-const KEEP_SEED = "Keep a website or an export file";
-
 /** The provider's own settings that are no secret, as rows that open a field: a server, a database file, a key file. */
 function ProviderSettings(props: { source: VaultSource; edit: (edit: SourceEdit) => Promise<Wrote>; nameOf: (id: string | undefined) => string }): JSX.Element {
   const s = () => props.source;
@@ -500,22 +499,6 @@ function ProviderSettings(props: { source: VaultSource; edit: (edit: SourceEdit)
     <>
       <Show when={s().provider === "bitwarden"}>
         <LText name="Server" value={s().settings.server_url ?? ""} mono placeholder="https://vault.bitwarden.com" check={(v) => (!v || /^https:\/\/[^\s/@]+(\/\S*)?$/i.test(v) ? "" : "Use an https:// address")} onSave={(v) => setSetting("server_url", v.replace(/\/+$/, ""))} />
-      </Show>
-      <Show when={s().provider === "apple_passwords"}>
-        {/* Never switched here: the bridge and an export know a login by different ids, so one source is one or the other. */}
-        <LRow name="Reads from" value={s().settings.mode === "export" ? "Export file" : "Passwords on your Mac"} />
-        <LText
-          name={s().settings.mode === "export" ? "Export file" : "Websites from an export"}
-          value={s().settings.export_path ?? ""}
-          mono
-          none={s().settings.mode === "export" ? "Not set" : "None"}
-          placeholder="~/Downloads/Passwords.csv"
-          check={(v) => (v ? (exportPathOk(v) ? "" : EXPORT_WANTED) : s().settings.mode === "export" ? "Required" : bridgeSeeded(s().scope.allow_domains, "") ? "" : KEEP_SEED)}
-          onSave={(v) => setSetting("export_path", v)}
-        />
-        <Show when={s().settings.mode !== "export"}>
-          <UnlockRow id="vt-unat-n" checked={s().settings.unattended_unlock === "on"} onChange={(on) => void setSetting("unattended_unlock", on ? "on" : "off").then((w) => w !== true && toast({ text: String(w), tone: "fault" }))} />
-        </Show>
       </Show>
       <Show when={s().provider === "keepassxc"}>
         <For each={s().machine_pool}>
@@ -687,8 +670,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const way = () => wayOfSource(source()!);
   const locked = () => directionLocked(source()!);
   const keepable = () => keepItemsAllowed(source()!);
-  const hasSettings = () => ["bitwarden", "apple_passwords", "keepassxc"].includes(source()!.provider);
-  const scopeField = () => SCOPE_FIELDS[way()];
+  const hasSettings = () => ["bitwarden", "keepassxc"].includes(source()!.provider);
+  const scopeField = () => ((w) => (w ? SCOPE_FIELDS[w] : null))(way());
   /** One list of what it takes, changed on its own: the others stay as they stand when its turn comes. */
   const scope = (list: "vaults" | "allow_domains" | "deny_domains") => (change: ListEdit) => edit((now) => ({ scope: { ...now.scope, [list]: change(now.scope[list]) } }));
   // What is wrong, in its own words (a sign-in refused, a machine offline), else how it stands.
@@ -845,34 +828,12 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                       <TokenField id="vt-sc-v" name={scopeField()?.name ?? "Vaults"} placeholder={`All ${(scopeField()?.name ?? "vaults").toLowerCase()}`} value={s().scope.vaults} check={(v) => scopeNameProblem(way(), v)} onChange={scope("vaults")} />
                     </li>
                   </Show>
-                  <Show
-                    when={way() === "apple_bridge"}
-                    fallback={
-                      <li>
-                        <Fold name="Filter by website" says={websiteFilterWords(s().scope) || "Off"} open={!!websiteFilterWords(s().scope)} data="websites">
-                          <TokenField id="vt-sc-a" name="Only these websites" domains placeholder="Any website" value={s().scope.allow_domains} onChange={scope("allow_domains")} />
-                          <TokenField id="vt-sc-d" name="Never these websites" domains placeholder="None" value={s().scope.deny_domains} onChange={scope("deny_domains")} />
-                        </Fold>
-                      </li>
-                    }
-                  >
-                    {/* Apple's bridge reads the websites it is told and nothing else: they are what it syncs, not a filter. */}
-                    <li>
-                      <TokenField
-                        id="vt-sc-a"
-                        name="Websites"
-                        domains
-                        placeholder={s().settings.export_path ? "Taken from the export file" : "github.com"}
-                        value={s().scope.allow_domains}
-                        onChange={(change) => (!bridgeSeeded(change(s().scope.allow_domains), s().settings.export_path) ? Promise.resolve(KEEP_SEED) : scope("allow_domains")(change))}
-                      />
-                    </li>
-                    <li>
-                      <Fold name="Leave out websites" says={s().scope.deny_domains.length ? String(s().scope.deny_domains.length) : "None"} open={s().scope.deny_domains.length > 0} data="websites">
-                        <TokenField id="vt-sc-d" name="Never these websites" domains placeholder="None" value={s().scope.deny_domains} onChange={scope("deny_domains")} />
-                      </Fold>
-                    </li>
-                  </Show>
+                  <li>
+                    <Fold name="Filter by website" says={websiteFilterWords(s().scope) || "Off"} open={!!websiteFilterWords(s().scope)} data="websites">
+                      <TokenField id="vt-sc-a" name="Only these websites" domains placeholder="Any website" value={s().scope.allow_domains} onChange={scope("allow_domains")} />
+                      <TokenField id="vt-sc-d" name="Never these websites" domains placeholder="None" value={s().scope.deny_domains} onChange={scope("deny_domains")} />
+                    </Fold>
+                  </li>
                 </LRows>
               </LSection>
 
@@ -886,7 +847,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
               <LSection name="Connection" class="vt-sec" data={{ "data-vault": "source-connection" }}>
                 <LRows class="vt-set">
                   <LText name="Name" value={s().label} most={80} check={(v) => (v.trim() ? "" : "Required")} onSave={(v) => edit(() => ({ label: v.trim() }))} />
-                  {/* A way that unlocks on the machine (Apple's, 1Password's or Dashlane's desktop app) keeps no credential. */}
+                  {/* A way that unlocks on the machine (1Password's or Dashlane's desktop app) keeps no credential. */}
                   <Show when={wayHasCredential(way())}>
                     <LRow name="Credential" value={s().has_credential ? "Sealed" : "None"} onOpen={() => setCred(true)} label="Update credential" class="vt-cred-r" />
                   </Show>

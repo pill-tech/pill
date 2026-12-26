@@ -1746,7 +1746,7 @@ impl VaultSource {
             return Err("a source's id is `vs_` and up to 32 of `[a-z0-9]`".into());
         }
         if self.provider == VaultProvider::Unknown {
-            return Err("`provider` is one of apple_passwords, onepassword, bitwarden, proton_pass, keeper, dashlane, keepassxc".into());
+            return Err("`provider` is one of onepassword, bitwarden, proton_pass, keeper, dashlane, keepassxc".into());
         }
         if !label_ok(&self.label) {
             return Err(format!("a label is 1 to {SECRET_LABEL_MOST} characters on one line"));

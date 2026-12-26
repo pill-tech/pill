@@ -103,7 +103,8 @@ fn reason(said: &str) -> String {
 
 /// The hub's in-memory managers for every test here, set once (they share
 /// one process), one manager per test: Keeper (a source's blanket),
-/// Bitwarden (a tombstoned login), 1Password (a change keeping what is
+/// Bitwarden (a tombstoned login; a live-fetch source's metadata alone, in a
+/// vault of its own), 1Password (a change keeping what is
 /// never shown), Proton Pass (an item narrowed from its source's blanket)
 /// and Dashlane (what is told of one gone upstream).
 struct Managers {
@@ -112,8 +113,6 @@ struct Managers {
     onepassword: MemoryAdapter,
     proton: MemoryAdapter,
     dashlane: MemoryAdapter,
-    /// Apple Passwords: a live-fetch source's metadata alone (VS-1R3).
-    apple: MemoryAdapter,
     /// KeePassXC on the hub: a change its manager refuses, upstream's side
     /// of a conflict (VS-1R3).
     keepass: MemoryAdapter,
@@ -128,11 +127,10 @@ fn adapters() -> &'static Managers {
             onepassword: MemoryAdapter::new(VaultProvider::OnePassword),
             proton: MemoryAdapter::new(VaultProvider::ProtonPass),
             dashlane: MemoryAdapter::new(VaultProvider::Dashlane),
-            apple: MemoryAdapter::new(VaultProvider::ApplePasswords),
             keepass: MemoryAdapter::new(VaultProvider::KeePassXc),
         };
         let mut registry = pill_vault_sync::ProviderRegistry::with_defaults();
-        for adapter in [&managers.keeper, &managers.bitwarden, &managers.onepassword, &managers.proton, &managers.dashlane, &managers.apple, &managers.keepass] {
+        for adapter in [&managers.keeper, &managers.bitwarden, &managers.onepassword, &managers.proton, &managers.dashlane, &managers.keepass] {
             registry.register(Box::new(adapter.clone()));
         }
         pill_hub::vault_sync::set_hub_registry_for_tests(registry);
@@ -924,9 +922,9 @@ fn workspace_source(member: &mut Client, id: &str) -> Value {
 /// item is fetched naming the vault its pull said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_live_fetch_source_keeps_metadata_alone_and_names_its_vault() {
-    let apple = adapters().apple.clone();
+    let bitwarden = adapters().bitwarden.clone();
     let h = start_hub("vault-jit-metadata").await;
-    let added = h.send("vault.source_add", json!({ "provider": "apple_passwords", "label": "Apple", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "manual" }, "scope": { "vaults": [" work "] } })).await.expect("added");
+    let added = h.send("vault.source_add", json!({ "provider": "bitwarden", "label": "Bitwarden", "locality": "hub", "mode": "jit_metadata", "schedule": { "every": "manual" }, "scope": { "vaults": [" work "] }, "credential": "bw-0123456789" })).await.expect("added");
     let id = source_id(&added);
     let mut member = h.client();
     assert_eq!(workspace_source(&mut member, &id)["scope"]["vaults"], json!(["work"]), "kept trimmed");
@@ -938,29 +936,29 @@ async fn a_live_fetch_source_keeps_metadata_alone_and_names_its_vault() {
             i.urls = vec!["https://mail.example.com/login".into()];
         })
     };
-    apple.put_upstream(b"any", listed_only("a1", "Mail", pill_proto::vault::SecretKind::Password));
-    apple.put_upstream(b"any", listed_only("a2", "Codes", pill_proto::vault::SecretKind::Totp));
-    apple.put_upstream(b"any", listed_only("a3", "A note", pill_proto::vault::SecretKind::Generic));
-    apple.put_upstream(b"any", listed_only("a4", "Home", pill_proto::vault::SecretKind::Password).with(|i| i.vault = Some("Home".into())));
+    bitwarden.put_upstream(b"any", listed_only("a1", "Mail", pill_proto::vault::SecretKind::Password));
+    bitwarden.put_upstream(b"any", listed_only("a2", "Codes", pill_proto::vault::SecretKind::Totp));
+    bitwarden.put_upstream(b"any", listed_only("a3", "A note", pill_proto::vault::SecretKind::Generic));
+    bitwarden.put_upstream(b"any", listed_only("a4", "Home", pill_proto::vault::SecretKind::Password).with(|i| i.vault = Some("Home".into())));
     let synced = h.send("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.expect("pulled");
     assert_eq!(serde_json::to_value(&synced.output).unwrap()["changed"], 2, "{:?}", synced.output);
-    let mail = listed(&mut member, "apw/mail");
+    let mail = listed(&mut member, "bw/mail");
     assert_eq!((mail["kind"].as_str(), mail["meta"]["username"].as_str()), (Some("password"), Some("me@example.com")), "{mail}");
     assert_eq!(mail["meta"]["domains"], json!(["example.com"]), "{mail}");
-    assert_eq!(listed(&mut member, "apw/codes")["kind"], "totp");
-    assert!(!is_listed(&mut member, "apw/a-note") && !is_listed(&mut member, "apw/home"), "a note is no login; another vault is out of scope");
+    assert_eq!(listed(&mut member, "bw/codes")["kind"], "totp");
+    assert!(!is_listed(&mut member, "bw/a-note") && !is_listed(&mut member, "bw/home"), "a note is no login; another vault is out of scope");
     // Used: fetched now, its vault named; the values decide (a login's TOTP
     // key unknown to its list is still found).
     {
-        let mut vault = apple.vault.lock().unwrap();
+        let mut vault = bitwarden.vault.lock().unwrap();
         let item = vault.items.get_mut("a1").unwrap();
         item.password = "mail-secret-0123".into();
         item.totp_uri = Some(BANK_TOTP.into());
         vault.items.get_mut("a2").unwrap().totp_uri = Some(BANK_TOTP.into());
     }
-    h.send("secret.totp_code", json!({ "name": "apw/mail" })).await.expect("the login's own TOTP key, fetched");
-    h.send("secret.totp_code", json!({ "name": "apw/codes" })).await.expect("a TOTP key, fetched");
-    assert_eq!(apple.vault.lock().unwrap().jit_vaults, vec![Some("Work".to_owned()), Some("Work".to_owned())]);
+    h.send("secret.totp_code", json!({ "name": "bw/mail" })).await.expect("the login's own TOTP key, fetched");
+    h.send("secret.totp_code", json!({ "name": "bw/codes" })).await.expect("a TOTP key, fetched");
+    assert_eq!(bitwarden.vault.lock().unwrap().jit_vaults, vec![Some("Work".to_owned()), Some("Work".to_owned())]);
     assert!(!member.ask(json!({ "do": "read", "name": "secrets.list", "args": {} })).to_string().contains("mail-secret-0123"));
     h.hub.stop().await;
 }
@@ -1429,9 +1427,10 @@ async fn the_owners_sync_removes_most_of_a_source_only_where_it_says_so() {
 }
 
 /// VS-4R3: a hub not told to sync Dashlane finds none on a machine that has
-/// it, asks no machine for it by name, adds none and says so, credential unkept.
+/// it, asks no machine for it by name, adds none and says so, credential
+/// unkept. Apple Passwords is so on every hub.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_machines_dashlane_is_not_found_until_the_hub_syncs_it() {
+async fn a_machines_withheld_managers_are_neither_found_nor_added() {
     use pill_proto::vault::{ProbeState, ProviderProbe};
     use pill_proto::wire::VaultSyncProbed;
     const MAC: &str = "nod_01JD0000000000000000000081";
@@ -1451,14 +1450,14 @@ async fn a_machines_dashlane_is_not_found_until_the_hub_syncs_it() {
             async move { way.send(owner, None, "vault.source_probe", json!({ "node": MAC }), vec![]).await }
         });
         // Each question as it comes; the machine has both, and an older one
-        // may tell of more than it was asked.
+        // tells of more than it was asked.
         let mut asked = Vec::new();
         let answering = async {
             loop {
                 let (id, provider) = mac.until("a probe", |frame| if let HubFrame::VaultSyncProbe(order) = frame { Some((order.id.clone(), order.provider)) } else { None }).await;
                 asked.push(provider);
                 let seen = |provider| ProviderProbe { provider, state: ProbeState::Ready, detail: None, supports_writeback: false, node: None };
-                let found = if provider.is_none_or(|one| one == VaultProvider::ApplePasswords) { vec![seen(VaultProvider::ApplePasswords), seen(VaultProvider::Dashlane)] } else { Vec::new() };
+                let found = if provider == Some(VaultProvider::OnePassword) { vec![seen(VaultProvider::ApplePasswords), seen(VaultProvider::OnePassword), seen(VaultProvider::Dashlane)] } else { Vec::new() };
                 mac.send(&NodeFrame::VaultSyncProbed(VaultSyncProbed { id, ok: true, found, error: None })).await;
             }
         };
@@ -1466,24 +1465,22 @@ async fn a_machines_dashlane_is_not_found_until_the_hub_syncs_it() {
             probed = probing => probed.unwrap().expect("probed"),
             _ = answering => unreachable!("it answers for as long as it is asked"),
         };
-        if on {
-            assert_eq!(asked, [None], "one question of them all, as ever");
-        } else {
-            for one in [VaultProvider::ApplePasswords, VaultProvider::OnePassword, VaultProvider::KeePassXc] {
-                assert_eq!(asked.iter().filter(|provider| **provider == Some(one)).count(), 1, "{one:?}: {asked:?}");
-            }
-            assert!(!asked.contains(&None) && !asked.contains(&Some(VaultProvider::Dashlane)), "never one that would look for it: {asked:?}");
+        for one in [VaultProvider::OnePassword, VaultProvider::KeePassXc] {
+            assert_eq!(asked.iter().filter(|provider| **provider == Some(one)).count(), 1, "{one:?}: {asked:?}");
         }
+        assert!(!asked.contains(&None) && !asked.contains(&Some(VaultProvider::ApplePasswords)), "never one that would look for it: {asked:?}");
+        assert_eq!(asked.contains(&Some(VaultProvider::Dashlane)), on, "{asked:?}");
         let found = serde_json::to_value(&probed.output).unwrap();
         let found: Vec<&str> = found["found"].as_array().unwrap().iter().map(|seen| seen["provider"].as_str().unwrap()).collect();
-        assert_eq!(found, if on { vec!["apple_passwords", "dashlane"] } else { vec!["apple_passwords"] });
-        if !on {
-            let named = h.send("vault.source_probe", json!({ "node": MAC, "provider": "dashlane" })).await.expect("answered");
-            assert_eq!(serde_json::to_value(&named.output).unwrap()["found"], json!([]));
+        assert_eq!(found, if on { vec!["onepassword", "dashlane"] } else { vec!["onepassword"] }, "what this hub withholds is left out, told or not");
+        let withheld: &[(&str, &str)] = if on { &[("apple_passwords", "Apple Passwords is not offered for Vault sync")] } else { &[("apple_passwords", "Apple Passwords is not offered for Vault sync"), ("dashlane", "Dashlane is not available yet")] };
+        for (provider, why) in withheld {
+            let named = h.send("vault.source_probe", json!({ "node": MAC, "provider": provider })).await.expect("answered");
+            assert_eq!(serde_json::to_value(&named.output).unwrap()["found"], json!([]), "{provider}");
             let asked = tokio::time::timeout(std::time::Duration::from_millis(300), mac.until("no probe", |frame| matches!(frame, HubFrame::VaultSyncProbe(_)).then_some(()))).await;
-            assert!(asked.is_err(), "the machine was asked for it");
-            let refused = h.send("vault.source_add", json!({ "provider": "dashlane", "label": "Dashlane", "locality": "machine_pool", "machine_pool": [MAC], "mode": "jit_metadata", "credential": "dcli-0123456789" })).await.expect_err("not yet");
-            assert!(format!("{refused:?}").contains("Dashlane is not available yet"), "{refused:?}");
+            assert!(asked.is_err(), "the machine was asked for {provider}");
+            let refused = h.send("vault.source_add", json!({ "provider": provider, "label": "Mine", "locality": "machine_pool", "machine_pool": [MAC], "credential": "dcli-0123456789" })).await.expect_err("not offered");
+            assert!(format!("{refused:?}").contains(why), "{refused:?}");
         }
         mac.close().await;
         h.hub.stop().await;

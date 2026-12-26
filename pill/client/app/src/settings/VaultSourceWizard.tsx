@@ -28,7 +28,7 @@ import { plainWords } from "../shell/refusals";
 import { NO_LINE, lineUp, refreshVault } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { ManagerMark } from "./vaultMarks";
-import { FieldWhy, Fold, PlainField, SegRow, TokenField, UnlockRow } from "./vaultForm";
+import { FieldWhy, Fold, PlainField, SegRow, TokenField } from "./vaultForm";
 import { expectSource } from "./vaultWrites";
 import { ACCESS } from "./VaultAccess";
 import { DIRECTIONS, SCHEDULES, STORAGE, STORAGE_LINE, MachinePicks, Tick, useOwnerMachines } from "./VaultSources";
@@ -39,8 +39,6 @@ import type { GoTo } from "./Settings";
  * what to do in a sentence (`say`), and the page that says how.
  */
 export const WAYS: Readonly<Record<ConnectWay, { name: string; line: string; say: string; docs: string; url?: string }>> = {
-  apple_bridge: { name: "Sync from my Mac", line: "Stays up to date by itself", say: "", docs: "Apple Passwords help" },
-  apple_export: { name: "Import export file", line: "From Passwords on your Mac", say: "In Passwords on your Mac, choose File, then Export All Passwords.", docs: "How to export", url: "https://support.apple.com/guide/passwords/export-passwords-mchl00531510/mac" },
   op_service: { name: "Cloud 24/7", line: "Syncs with your computers off", say: "Make a service account in 1Password, let it read the vaults you want, and paste its token.", docs: "Create a token" },
   op_desktop: { name: "Desktop app", line: "Uses 1Password on your machine", say: "Turn on the command-line integration in 1Password's Developer settings.", docs: "Show me how", url: "https://developer.1password.com/docs/cli/app-integration/" },
   bw_api_key: { name: "Password vault", line: "Your logins, both ways", say: "In Bitwarden's web vault, open Settings, Security, Keys, then View API key.", docs: "Find your API key" },
@@ -51,9 +49,10 @@ export const WAYS: Readonly<Record<ConnectWay, { name: string; line: string; say
   dashlane_touch: { name: "This Mac", line: "Unlocks with Touch ID", say: "Sign in to Dashlane's command-line tool once on your Mac.", docs: "Show me how" },
   keepass_file: { name: "Database file", line: "", say: "Say where your .kdbx file is on each machine that syncs it.", docs: "KeePassXC guide" },
 };
+/** A manager Connect offers: Apple Passwords is one no more (macOS lets nothing list what it keeps). */
+type Offered = Exclude<VaultProvider, "apple_passwords">;
 /** Each manager's line in the picker: where it can sync from, in the fewest words. */
-const PICK_LINE: Readonly<Record<VaultProvider, string>> = {
-  apple_passwords: "Mac and iCloud",
+const PICK_LINE: Readonly<Record<Offered, string>> = {
   onepassword: "Cloud 24/7 or desktop app",
   bitwarden: "Cloud or your own server",
   proton_pass: "Cloud 24/7",
@@ -61,8 +60,6 @@ const PICK_LINE: Readonly<Record<VaultProvider, string>> = {
   dashlane: "Cloud 24/7 or your Mac",
   keepassxc: "Encrypted .kdbx file",
 };
-/** Websites most people keep a login for: one press each, where Apple Passwords asks which to sync. */
-const COMMON_SITES = ["icloud.com", "google.com", "github.com"] as const;
 
 /** A way's own help page, else its manager's. */
 export const docsOf = (w: ConnectWay, p: VaultProvider): string => WAYS[w].url ?? PROVIDER_INFO[p].docs;
@@ -82,7 +79,6 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   const [pool, setPool] = createSignal<string[]>([]);
   const [fields, setFields] = createSignal<Record<string, string>>({});
   const [nodePaths, setNodePaths] = createSignal<Record<string, string>>({});
-  const [unattended, setUnattended] = createSignal(false);
   const [label, setLabel] = createSignal("");
   const [vaults, setVaults] = createSignal<string[]>([]);
   const [domains, setDomains] = createSignal<string[]>([]);
@@ -103,16 +99,13 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   // nothing, says nothing in the next opening's place and never takes the address over.
   let session = 0;
 
-  // Dashlane only where the hub says it syncs it: any other refuses it.
-  const managers = createMemo(() => VAULT_PROVIDERS.filter((p) => p !== "dashlane" || hasFeature("vault_sync_dashlane")));
+  // Apple Passwords never; Dashlane only where the hub says it syncs it: any other refuses it.
+  const managers = createMemo(() => VAULT_PROVIDERS.filter((p): p is Offered => p !== "apple_passwords" && (p !== "dashlane" || hasFeature("vault_sync_dashlane"))));
   const info = () => (provider() ? PROVIDER_INFO[provider()!] : null);
   const onHub = () => wayOnHub(way());
   const macOnly = () => !machineTakes(way(), false);
   const offered = createMemo(() => machines().filter((n) => machineTakes(way(), isMac(n))));
   const scopeField = () => SCOPE_FIELDS[way()];
-  // Apple's bridge is told its websites as it connects (it reads nothing without them); every other way narrows by
-  // them, if at all, at the last step.
-  const seeds = () => way() === "apple_bridge";
 
   const probe = async (only?: VaultProvider) => {
     try {
@@ -168,7 +161,6 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
     setPool([]);
     setFields({});
     setNodePaths({});
-    setUnattended(false);
     setLabel("");
     setVaults([]);
     setDomains([]);
@@ -252,11 +244,10 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
       fields: fields(),
       secrets,
       node_paths: nodePaths(),
-      unattended: unattended(),
     };
   };
   /** The fields of the last step: a problem of any other is shown at Connect's. */
-  const atLast = (k: string) => k === "label" || k === "vaults" || (k === "allow_domains" && !seeds());
+  const atLast = (k: string) => k === "label" || k === "vaults" || k === "allow_domains";
   const next = () => {
     if (step() === 2) {
       // What can be checked without reading a secret: the machines, a server's address, each database's path.
@@ -312,7 +303,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   const hubSays = () => (onHub() && provider() ? probeOn(provider()!, probes()) : null);
   const writes = () => wayWritesBack(provider()!, way());
   /** What the last step's filters come to, said on their fold. */
-  const limits = () => [vaults().length ? `${vaults().length} ${(vaults().length === 1 ? (scopeField()?.name ?? "").replace(/ies$/, "y").replace(/s$/, "") : (scopeField()?.name ?? "")).toLowerCase()}` : "", !seeds() && domains().length ? `${domains().length} ${domains().length === 1 ? "website" : "websites"}` : ""].filter(Boolean).join(", ");
+  const limits = () => [vaults().length ? `${vaults().length} ${(vaults().length === 1 ? scopeField().name.replace(/ies$/, "y").replace(/s$/, "") : scopeField().name).toLowerCase()}` : "", domains().length ? `${domains().length} ${domains().length === 1 ? "website" : "websites"}` : ""].filter(Boolean).join(", ");
   return (
     <Sheet
       open={props.open}
@@ -437,19 +428,6 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               </div>
             </Show>
 
-            <Show when={seeds()}>
-              <TokenField id="vt-wz-seed" name="Websites to sync" line="Apple shares passwords one website at a time." domains placeholder="github.com" offers={COMMON_SITES} value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
-              <ul class="us-rows vt-set">
-                <UnlockRow id="vt-wz-unat" checked={unattended()} onChange={setUnattended} />
-              </ul>
-              <Fold name="Take websites from an export file" says={fields().export_path?.trim() ? "On" : "Off"} data="export" fault={!!problems().export_path}>
-                <PlainField id="vt-wz-export" label="Export file on your Mac" line="Its websites are read from it. The passwords still come from your Mac." value={fields().export_path ?? ""} placeholder="~/Downloads/Passwords.csv" why={problems().export_path} mono onInput={(v) => (setField("export_path", v), setProblems((x) => ({ ...x, allow_domains: "" })))} />
-              </Fold>
-            </Show>
-            <Show when={way() === "apple_export"}>
-              <PlainField id="vt-wz-export" label="Export file on your Mac" value={fields().export_path ?? ""} placeholder="~/Downloads/Passwords.csv" why={problems().export_path} mono onInput={(v) => setField("export_path", v)} />
-            </Show>
-
             <Show when={way() === "bw_api_key" || way() === "bw_secrets"}>
               <div class="vt-wz-f">
                 <span class="vt-wz-l">Server</span>
@@ -515,16 +493,10 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               </Show>
               <SegRow name="Default access" data="access" value={access()} options={ACCESS} line={access() === "blanket" ? "Your Assistant uses these without asking" : undefined} onChange={(v) => (setAccess(v), yes())} />
             </ul>
-            <Show when={scopeField() || !seeds()}>
-              <Fold name="Limit what syncs" says={limits() || "Everything"} open={!!limits()} fault={!!problems().vaults || !!problems().allow_domains} data="limit">
-                <Show when={scopeField()}>
-                  {(f) => <TokenField id="vt-wz-v" name={f().name} placeholder={`All ${f().name.toLowerCase()}`} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />}
-                </Show>
-                <Show when={!seeds()}>
-                  <TokenField id="vt-wz-d" name="Only these websites" domains placeholder="Any website" value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
-                </Show>
-              </Fold>
-            </Show>
+            <Fold name="Limit what syncs" says={limits() || "Everything"} open={!!limits()} fault={!!problems().vaults || !!problems().allow_domains} data="limit">
+              <TokenField id="vt-wz-v" name={scopeField().name} placeholder={`All ${scopeField().name.toLowerCase()}`} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />
+              <TokenField id="vt-wz-d" name="Only these websites" domains placeholder="Any website" value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
+            </Fold>
             <p class="u-note fault" role="alert" hidden={!why()}>
               <Ic i="i-fault" class="u-ic" />
               <span>{why()}</span>
