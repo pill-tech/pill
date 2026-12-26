@@ -638,14 +638,21 @@ pub enum SecretIntakeMode {
     Intake,
     VaultUnlock,
     VaultPasswordSetup,
+    /// A `pill.link` card's share, approved or declined (PC-2 N3d).
+    CardApprove,
 }
 
-/// [`SecretIntakeLink::mode`] as a tool lists it: the words worth saying.
+/// [`SecretIntakeLink::mode`] as a tool lists it: the words worth saying. A
+/// hub that offers no Vault password, or no cards, takes theirs out
+/// (`Catalog::without_vault_password`, `Catalog::without_cards`).
 fn intake_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "enum": ["vault_unlock", "vault_password_setup"] })
+    schemars::json_schema!({ "type": "string", "enum": ["vault_unlock", "vault_password_setup", SecretIntakeMode::CARD_APPROVE] })
 }
 
 impl SecretIntakeMode {
+    /// [`SecretIntakeMode::CardApprove`], as it is written.
+    pub const CARD_APPROVE: &'static str = "card_approve";
+
     pub fn is_intake(&self) -> bool {
         *self == SecretIntakeMode::Intake
     }
@@ -753,7 +760,8 @@ pub enum SecretIntake {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         /// A string for `generic`/`api_key`, else the typed payload; for an
-        /// unlock or a setup, the Vault password (or recovery key).
+        /// unlock or a setup, the Vault password (or recovery key); for a
+        /// card's share, `{ "choice": …, "password"?: … }`.
         #[serde(default)]
         payload: Value,
         /// An unlock's: say no, with no password.
@@ -851,6 +859,47 @@ pub struct SecretIntakeSpec {
     /// set and holds at most [`SECRET_INTAKE_PICTURE_MOST`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_picture: Option<String>,
+    /// A card's share, as it stands now ([`SecretIntakeMode::CardApprove`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardApprovalSpec>,
+}
+
+/// A card's share as its approval form shows it: the hub's own record of
+/// the link's terms, read each time the form asks, never an agent's words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardApprovalSpec {
+    /// The card's title and kind (`stat`, `interactive_html`), as the hub
+    /// drew it.
+    pub title: String,
+    pub kind: String,
+    /// None: the link never ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_days: Option<u32>,
+    /// The same in words: `In 7 days`, `Never`.
+    pub expires_label: String,
+    /// Whose password the link has as asked; none: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<crate::cards::PasswordBy>,
+    /// The member's own password is taken off, or replaced by the agent's.
+    #[serde(default)]
+    pub replaces_yours: bool,
+    /// The link's preview names nothing of the card.
+    #[serde(default)]
+    pub preview_hidden: bool,
+    /// The link is out already: a no leaves it out, and only keeping the
+    /// card in Pill takes it down.
+    #[serde(default)]
+    pub already_public: bool,
+    /// The answers its ask takes now, in order.
+    pub options: Vec<CardApprovalOption>,
+}
+
+/// One answer to a card's share: `allow_once`, `always` (only where its ask
+/// offers it), `in_app_only` or `decline`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardApprovalOption {
+    pub id: String,
+    pub label: String,
 }
 
 /// What a form's submit kept: never the value.
@@ -865,7 +914,7 @@ pub struct SecretIntakeKept {
     /// An unlock's: until when the thread may use it, once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlocked_until: Option<Millis>,
-    /// An unlock said no to.
+    /// An unlock, or a card's share, said no to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub denied: bool,
     /// A setup's one-time recovery key: shown on the form alone.
@@ -2396,6 +2445,27 @@ mod tests {
         // A no carries nothing typed.
         let deny: SecretIntake = serde_json::from_value(serde_json::json!({ "op": "submit", "token": "sit_x", "deny": true })).unwrap();
         assert!(matches!(deny, SecretIntake::Submit { deny: true, use_recovery_key: false, payload: Value::Null, .. }));
+    }
+
+    /// A card's share is said on its own form alone, and none of it is said
+    /// where it is not so.
+    #[test]
+    fn a_cards_share_is_said_on_its_own_form_alone() {
+        assert_eq!(serde_json::to_value(SecretIntakeMode::CardApprove).unwrap(), SecretIntakeMode::CARD_APPROVE);
+        let link: SecretIntakeLink = serde_json::from_value(serde_json::json!({ "mode": "card_approve", "ask": "ask_01JD0000000000000000000001" })).unwrap();
+        assert_eq!(link.mode, Some(SecretIntakeMode::CardApprove));
+        let told = serde_json::json!({
+            "title": "t", "what": "", "requester": "r", "name": "card-share", "secret_kind": "generic", "fields": [], "expires_at": 1, "mode": "card_approve",
+            "card": { "title": "Q3", "kind": "stat", "expires_in_days": 7, "expires_label": "In 7 days", "password": "agent", "replaces_yours": false, "preview_hidden": true, "already_public": true, "options": [{ "id": "allow_once", "label": "Allow once" }] },
+        });
+        let spec: SecretIntakeSpec = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!(spec.card.as_ref().and_then(|card| card.password), Some(crate::cards::PasswordBy::Agent));
+        assert_eq!(serde_json::to_value(&spec).unwrap(), told);
+        // The password typed on it goes as every form's does.
+        let mut form = WipedIntake(SecretIntake::Submit { token: "sit_a".into(), hub_key: None, label: None, payload: serde_json::json!({ "choice": "allow_once", "password": "typed" }), deny: false, use_recovery_key: false });
+        form.wipe();
+        let SecretIntake::Submit { payload, .. } = &form.0 else { unreachable!() };
+        assert!(!payload.to_string().contains("typed"), "{payload}");
     }
 
     /// A hub from before the assistant was named on a form says neither, and

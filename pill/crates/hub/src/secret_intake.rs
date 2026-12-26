@@ -8,7 +8,9 @@
 //! - the token: 256 bits, kept as its SHA-256 digest alone, good 15
 //!   minutes by default and 60 at most, spent once, in one write, on a
 //!   submit that is kept (`keys.db`'s `secret_intake_token`); one that
-//!   takes the Vault password (VP-1), also on its third wrong one;
+//!   takes the Vault password (VP-1), also on its third wrong one; one that
+//!   answers a card's share (PC-2 N3d), as soon as that share is answered
+//!   anywhere or withdrawn;
 //! - the feed (`pill_sync`): at most 8 such lines at once, one `get_spec`
 //!   and one `submit` each, closed at once on a refusal;
 //! - here: at most 10 unknown, lapsed or spent tokens a minute, from
@@ -24,7 +26,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pill_proto::vault::{SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, SECRET_INTAKE_PICTURE_MOST, VAULT_UNLOCK_TRIES_MOST};
+use pill_proto::vault::{CardApprovalOption, CardApprovalSpec, SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, SECRET_INTAKE_PICTURE_MOST, VAULT_UNLOCK_TRIES_MOST};
 use pill_proto::{Actor, Command, Envelope, Member, MemberRole, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -47,6 +49,9 @@ pub const FAILED_WINDOW: Duration = Duration::from_secs(60);
 pub const EXPIRED: &str = "this link has expired or was used: ask for a new one";
 /// The owner keeps unlocking to the app: said to a link made before too.
 pub(crate) const IN_THE_APP_ALONE: &str = "the owner unlocks the vault in the app's Inbox alone: no unlock link is made or taken";
+/// What a card share's form is told once its ask waits no more: answered
+/// here or in the app, withdrawn, or its approval spent.
+pub const HANDLED: &str = "This approval request has already been handled or expired.";
 /// What every try is told while too many failed.
 pub const TOO_MANY: &str = "too many tries with links that are no longer good: wait a minute and try again";
 
@@ -138,6 +143,9 @@ impl Intake {
         let Ok(ticket) = serde_json::from_str::<Ticket>(&spec) else {
             return SecretIntakeReply::refused(EXPIRED);
         };
+        if ticket.mode == SecretIntakeMode::CardApprove {
+            return self.card_share(frame, &ticket, &digest, expires_at).await;
+        }
         match frame {
             // Told to unlock in the app alone since it was sent, a link says
             // nothing of the ask it was for.
@@ -208,7 +216,139 @@ impl Intake {
             attempts_remaining: (ticket.mode == SecretIntakeMode::VaultUnlock).then(|| VAULT_UNLOCK_TRIES_MOST.saturating_sub(self.way.keys.intake_tries(digest))),
             assistant_name,
             assistant_picture,
+            card: None,
         }
+    }
+
+    /// A card share's form (PC-2 N3d): shown as the share stands now, and
+    /// answered as the member its ask is to. Whatever is wrong with an
+    /// answer is said with the link still good (the spec beside it); a share
+    /// that waits no more spends every link to it.
+    async fn card_share(&self, frame: &mut SecretIntake, ticket: &Ticket, digest: &str, expires_at: pill_proto::Millis) -> SecretIntakeReply {
+        // Taken out of the frame first, so it is wiped whatever comes next.
+        let typed = match frame {
+            SecretIntake::GetSpec { .. } => None,
+            SecretIntake::Submit { payload, deny, use_recovery_key, .. } => {
+                let typed = card_answer(payload).filter(|_| !*deny && !*use_recovery_key);
+                wipe(payload);
+                Some(typed)
+            }
+        };
+        let way = &self.way;
+        let Some(ask) = &ticket.ask else { return SecretIntakeReply::refused(EXPIRED) };
+        let over = || {
+            crate::cards::burn_links(way, ask);
+            SecretIntakeReply::refused(HANDLED)
+        };
+        if !way.cards_enabled() {
+            return over();
+        }
+        let unread = |why: String| {
+            eprintln!("pill-hub: a card share's form for {ask} was not read: {why}");
+            SecretIntakeReply::refused("the hub could not read this request: try again")
+        };
+        let cards = match way.cards() {
+            Ok(cards) => cards,
+            Err(why) => return unread(why),
+        };
+        let found = match crate::cards::app::waiting(way, &cards, ask).await {
+            Ok(Some(found)) => found,
+            Ok(None) => return over(),
+            Err(why) => return unread(why),
+        };
+        // Sealed since its link was made, whoever made it: answered in the
+        // app, as none is sent for it either (`approve_link::links_for`).
+        match crate::cards::approve_link::walled(way, &found.row).await {
+            Ok(false) => {}
+            Ok(true) => return over(),
+            Err(why) => return unread(why),
+        }
+        let spec = self.card_spec(ticket, digest, expires_at, &found).await;
+        let Some(typed) = typed else { return SecretIntakeReply { ok: true, spec: Some(spec), kept: None, error: None } };
+        // Nothing is spent on an answer that is not one: the form says why.
+        let again = |why: String| SecretIntakeReply { ok: false, spec: Some(spec.clone()), kept: None, error: Some(why) };
+        let Some((choice, password)) = typed else { return again("choose one of this request's answers".into()) };
+        let Some(choice) = found.options.iter().copied().find(|id| *id == choice) else { return again("this request does not take that answer".into()) };
+        if let Some(password) = &password {
+            if !matches!(choice, crate::cards::ALLOW_ONCE | crate::cards::ALWAYS) {
+                return again("a password goes only with an answer that allows the link".into());
+            }
+            // The card's own rule, never the Vault password's.
+            if let Err(why) = pill_proto::cards::password_ok(password) {
+                return again(why);
+            }
+        }
+        let member = match &found.row.to {
+            Some(member) => member.clone(),
+            None => match self.owner().await {
+                Ok(member) => member,
+                Err(why) => return again(why),
+            },
+        };
+        let password_set = password.is_some();
+        // In a task of its own, which a dropped line does not end.
+        let (its_way, its_cards) = (way.clone(), cards.clone());
+        let given = crate::cards::app::Given { ask: ask.clone(), choice, password, expect_rev: Some(found.rev), through: "a secret form", link: Some(digest.to_owned()) };
+        let given = tokio::spawn(async move { crate::cards::app::answer_from_form(&its_way, &its_cards, member, given).await })
+            .await
+            .unwrap_or_else(|err| Err(format!("the approval stopped: {err}")));
+        if let Err(why) = given {
+            // Answered or withdrawn while this one was on its way: over. Else
+            // it may be tried again, for as long as its link is good.
+            return match crate::cards::app::waiting(way, &cards, ask).await {
+                Ok(Some(_)) if way.keys.intake_spec(digest, way.clock.now()).is_some() => again(why),
+                Ok(_) => over(),
+                Err(why) => unread(why),
+            };
+        }
+        eprintln!("pill-hub: a secret form answered the card share {ask}");
+        let kept = SecretIntakeKept {
+            name: ticket.name.clone(),
+            kind: Default::default(),
+            label: Some(found.asked.title),
+            meta: Some(json!({ "choice": choice, "password_set": password_set })),
+            unlocked_until: None,
+            denied: choice == crate::cards::DECLINE,
+            recovery_key: None,
+        };
+        SecretIntakeReply { ok: true, spec: None, kept: Some(kept), error: None }
+    }
+
+    /// What a card share's form shows: the terms as they stand, and the
+    /// answers its ask takes now in the hub's own words, never the ask's,
+    /// which its asker may rewrite.
+    async fn card_spec(&self, ticket: &Ticket, digest: &str, expires_at: pill_proto::Millis, found: &crate::cards::app::Waiting) -> SecretIntakeSpec {
+        let always = if found.row.project.is_some() { "Always in project" } else { "Always in Assistant" };
+        let label = |id: &str| match id {
+            crate::cards::ALLOW_ONCE => "Allow once",
+            crate::cards::ALWAYS => always,
+            crate::cards::IN_APP_ONLY => "Keep in-app",
+            _ => "Decline",
+        };
+        let asked = &found.asked;
+        let days = asked.expires_in_days.map(|days| u32::try_from(days.max(0)).unwrap_or(u32::MAX));
+        let card = CardApprovalSpec {
+            title: asked.title.clone(),
+            kind: asked.kind.clone(),
+            expires_in_days: days,
+            // In the words the app's own approval says it in (`expiresWord`).
+            expires_label: match (found.hours, days) {
+                (Some(..0), _) => "Already expired".into(),
+                (Some(0), _) => "In <1 hour".into(),
+                (Some(1), _) => "In 1 hour".into(),
+                (Some(hours), _) => format!("In {hours} hours"),
+                (None, None) => "Never".into(),
+                (None, Some(0)) => "In <12 hours".into(),
+                (None, Some(1)) => "In 1 day".into(),
+                (None, Some(days)) => format!("In {days} days"),
+            },
+            password: asked.password,
+            replaces_yours: asked.replaces_yours,
+            preview_hidden: asked.preview_hidden,
+            already_public: asked.already_public,
+            options: found.options.iter().map(|id| CardApprovalOption { id: (*id).to_owned(), label: label(id).to_owned() }).collect(),
+        };
+        SecretIntakeSpec { card: Some(card), ..self.spec(ticket, digest, expires_at).await }
     }
 
     /// The Vault password typed for one ask (VP-1): the ask answered yes and
@@ -372,6 +512,23 @@ impl Intake {
             .min_by(|a, b| a.as_str().cmp(b.as_str()))
             .ok_or_else(|| "this workspace has no owner to answer it".to_owned())
     }
+}
+
+/// A card share's answer as its form sends it, `{ "choice": …, "password"?: … }`
+/// and nothing else: the password taken out of the frame whole, never copied,
+/// and an empty one is none. None for any other shape.
+fn card_answer(payload: &mut Value) -> Option<(String, Option<Zeroizing<String>>)> {
+    let fields = payload.as_object_mut()?;
+    if !fields.keys().all(|key| matches!(key.as_str(), "choice" | "password")) {
+        return None;
+    }
+    let choice = fields.get("choice")?.as_str()?.to_owned();
+    let password = match fields.get_mut("password") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(typed)) => Some(Zeroizing::new(std::mem::take(typed))).filter(|typed| !typed.is_empty()),
+        Some(_) => return None,
+    };
+    Some((choice, password))
 }
 
 /// A refusal as a form says it: its reason, never a value (none is in it).

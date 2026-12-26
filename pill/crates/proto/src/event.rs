@@ -1917,6 +1917,9 @@ pub enum Output {
     /// A one-use secret intake link (`secret.intake_link`): sent to the
     /// owner, opened once, until `expires_at`.
     SecretIntakeLink {
+        /// The link; for a card's share (`mode: card_approve`), which answers
+        /// as the owner, a placeholder the hub puts the link in place of on
+        /// its way to the owner's own chat alone.
         url: String,
         name: String,
         expires_at: Millis,

@@ -12,6 +12,7 @@ import "./standalone.css";
 import "../design/unified.css";
 import "../design/vault.css";
 import "../design/vault-password.css";
+import "../design/card-share.css";
 
 // First, before anything is drawn: the fragment's key and token leave the address bar and the tab's history.
 const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url), { defaultRelay: "https://pill.link" });

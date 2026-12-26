@@ -741,6 +741,10 @@ pub(crate) const SPEND_FILLS_MOST: u32 = 10;
 /// wrong selector or frame): past it, the next ones are counted, so a page
 /// is never probed without end.
 pub(crate) const SPEND_PRE_ENTRY_REFUSALS_MOST: u32 = 30;
+
+/// What a card's approval link is refused with on a hub with cards off.
+const CARDS_OFF: &str = "pill.link cards are off on this hub: no approval link is made";
+
 /// The most intake links a thread (or the member) may have open at once.
 pub(crate) const INTAKE_OPEN_MOST: usize = 20;
 
@@ -2375,15 +2379,31 @@ impl WayIn {
             _ if mode == SecretIntakeMode::VaultUnlock => return Err(Rejected::invalid("`mode: vault_unlock` names the `ask` and `part` it unlocks for")),
             (None, None) if mode == SecretIntakeMode::VaultPasswordSetup => self.ticket_for_setup(&caller, actor, requester)?,
             _ if mode == SecretIntakeMode::VaultPasswordSetup => return Err(Rejected::invalid("`mode: vault_password_setup` names no ask: give the mode alone")),
+            (Some(ask), part) if mode == SecretIntakeMode::CardApprove && part.as_deref().is_none_or(|part| part == crate::cards::APPROVAL_PART) => self.ticket_for_card(&caller, actor, ask, requester).await?,
+            _ if mode == SecretIntakeMode::CardApprove => return Err(Rejected::invalid("`mode: card_approve` names the card share's `ask` alone")),
             (Some(ask), Some(part)) => self.ticket_for_part(&caller, actor, ask, part, requester).await?,
             (None, None) => self.ticket_for_new(&caller, actor, &link, requester).await?,
             _ => return Err(Rejected::invalid("`ask` and `part` go together: name both, or neither and a `name`")),
         };
-        let token = format!("{}{}", v::INTAKE_TOKEN_PREFIX, crate::keys::random_hex(32).map_err(|error| Rejected::Failed { error })?);
         let spec = serde_json::to_string(&ticket).map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        // One that answers as the owner is never told to whoever asks for
+        // it: a placeholder is, and the link is made as it goes to him.
+        if mode == SecretIntakeMode::CardApprove {
+            let id = crate::cards::approve_link::new_id().map_err(|error| Rejected::Failed { error })?;
+            self.keys.put_intake_token(&crate::cards::approve_link::row_of(&id), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
+            return Ok(self.vault_done(Output::SecretIntakeLink { url: crate::cards::approve_link::placeholder(&id), name: ticket.name, expires_at }));
+        }
+        let token = format!("{}{}", v::INTAKE_TOKEN_PREFIX, crate::keys::random_hex(32).map_err(|error| Rejected::Failed { error })?);
         self.keys.put_intake_token(&crate::keys::digest(&token), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
-        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-        let url = match ws {
+        let url = self.intake_address(&token).await.map_err(|error| Rejected::Failed { error })?;
+        Ok(self.vault_done(Output::SecretIntakeLink { url, name: ticket.name, expires_at }))
+    }
+
+    /// The address a form's `token` opens at, as the hub's connection
+    /// stands: whoever has it has what the form may do.
+    pub(crate) async fn intake_address(&self, token: &str) -> Result<String, String> {
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?;
+        Ok(match ws {
             Some(ws) => {
                 let relay = &ws.connection.relay;
                 let ready = relay.ready();
@@ -2396,12 +2416,11 @@ impl WayIn {
                     secrets_url.as_deref(),
                     &direct,
                     &self.places.hub_key(),
-                    &token,
+                    token,
                 )
             }
-            None => v::intake_url(None, None, None, None, "", &self.places.hub_key(), &token),
-        };
-        Ok(self.vault_done(Output::SecretIntakeLink { url, name: ticket.name, expires_at }))
+            None => v::intake_url(None, None, None, None, "", &self.places.hub_key(), token),
+        })
     }
 
     async fn ticket_for_part(&self, caller: &VaultCaller, actor: &Actor, ask: &AskId, part: &str, requester: String) -> Result<Ticket, Rejected> {
@@ -2486,6 +2505,35 @@ impl WayIn {
             card_label: card_label(&typed),
             ..Ticket::default()
         })
+    }
+
+    /// A link that answers a card's share (PC-2 N3d): its approval ask, as
+    /// the member it is to. The asking thread's own, or the owner's
+    /// assistant's for another thread's; never for a sealed compartment's,
+    /// nor on a hub with cards off. The ticket names the ask alone: what the
+    /// form shows is read as it asks.
+    async fn ticket_for_card(&self, caller: &VaultCaller, actor: &Actor, ask: &AskId, requester: String) -> Result<Ticket, Rejected> {
+        if !self.cards_enabled() {
+            return Err(Rejected::not_allowed(CARDS_OFF));
+        }
+        let cards = self.cards().map_err(|error| Rejected::Failed { error })?;
+        let found = crate::cards::app::waiting(self, &cards, ask).await.map_err(|error| Rejected::Failed { error })?;
+        let Some(crate::cards::app::Waiting { row, .. }) = found else {
+            return Err(Rejected::invalid("no card share waits for an answer on an ask by that id"));
+        };
+        match &caller.thread {
+            Some(thread) => {
+                if row.thread.as_ref() != Some(&thread.id) && !caller.assistant {
+                    return Err(Rejected::not_allowed("a thread makes an approval link for its own ask alone"));
+                }
+                if crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
+                    return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no approval link is made for it"));
+                }
+            }
+            None if row.to.is_some() && row.to.as_ref() != actor.member() => return Err(Rejected::not_allowed("this ask is for another member")),
+            None => {}
+        }
+        Ok(Ticket { title: "Approve a public link".into(), requester, name: "card-share".into(), ask: Some(row.id), minted_by: actor.member().cloned(), mode: SecretIntakeMode::CardApprove, ..Ticket::default() })
     }
 
     /// Refused while the owner keeps unlocking to the app's Inbox.

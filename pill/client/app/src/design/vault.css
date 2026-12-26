@@ -156,7 +156,8 @@ textarea.vf-in.u-input {
    state is: the hub's band stays put as the form is sent, and a short card is not left against the top edge. The room
    over it is a row of its own, the first to give way: a longer form takes it before the page scrolls. */
 .vf-page:not(.phn) {
-  grid-template-rows: minmax(0, max(0px, calc((100dvh - 872px) / 2))) 1fr auto;
+  --vf-room: minmax(0, max(0px, calc((100dvh - 872px) / 2)));
+  grid-template-rows: var(--vf-room) 1fr auto;
   padding-top: var(--u-safe-t, env(safe-area-inset-top, 0px));
 }
 .vf-page:not(.phn) > .vf-main {
@@ -170,6 +171,15 @@ textarea.vf-in.u-input {
   gap: 16px;
   padding-inline: calc(env(safe-area-inset-left, 0px) + 16px) calc(env(safe-area-inset-right, 0px) + 16px);
   padding-top: calc(var(--u-safe-t, env(safe-area-inset-top, 0px)) + 16px);
+}
+/* Until the hub says what it asks for, and once a link is no good, the card is short: the page's foot stands right under
+   it, not at the far end of an empty window. (Asked for the Vault password it has rows of its own, vault-password.css.) */
+.vf-page:not([data-vault]):has(> .vf-main > .vf-card:is([data-state="confirm"], [data-state="loading"], [data-state="fault"])) {
+  grid-template-rows: auto auto;
+  align-content: start;
+}
+.vf-page:not([data-vault], .phn):has(> .vf-main > .vf-card:is([data-state="confirm"], [data-state="loading"], [data-state="fault"])) {
+  grid-template-rows: var(--vf-room) auto auto;
 }
 /* The card's head: whom the secret goes to, in the page's largest words. A tone step across the card's top, so
    everything the hub wrote under it (title, words, requester) reads as that hub's. A mark and the two lines beside it
@@ -292,6 +302,11 @@ textarea.vf-in.u-input {
   width: 20px;
   height: 20px;
   color: var(--u-fault);
+}
+/* Over, and nothing went wrong: its mark is quiet, its edge the words' own. */
+.vf-t.vf-fault[data-tone="quiet"] > .u-ic {
+  margin-inline-start: -2px;
+  color: var(--u-text-2);
 }
 .vf-what {
   margin: -12px 0 0;

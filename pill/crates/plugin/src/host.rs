@@ -836,7 +836,7 @@ impl Host {
     /// where it works in that conversation and transport. The providers'
     /// ids, the files' last.
     pub async fn reply_full(&self, channel: &str, reply: Reply<'_>) -> Result<Vec<String>, ReplyFailed> {
-        let Reply { to, conversation, messages, files, style, voice, reply_to, key, transport, buttons } = reply;
+        let Reply { to, conversation, messages, files, style, voice, reply_to, key, transport, buttons, at_the_wire: wire } = reply;
         let none = |error: RpcError| ReplyFailed::new(Vec::new(), messages.to_vec(), error);
         let running = self.get(channel).map_err(none)?;
         let talk = conversation.as_ref().map_or(ConversationKind::Direct, |conversation| conversation.kind);
@@ -903,7 +903,7 @@ impl Host {
                 timing.typing += typed;
                 timing.pace += gap;
             }
-            let part = Part { text: Some(text.clone()), ..Part::of(kind) };
+            let part = Part { text: Some(at_the_wire(text, &wire)), ..Part::of(kind) };
             // Only the first message answers the one it replies to.
             let threaded = if n == 0 { reply_to.clone() } else { None };
             // Uncertain: it stops there, and that one counts as not sent.
@@ -913,7 +913,7 @@ impl Host {
                     continue;
                 }
                 Ok(Sent { state: SendState::Uncertain, .. }) => (uncertain(n), "uncertain"),
-                Err(error) => (error, "failed"),
+                Err(error) => (off_the_wire(error, &wire), "failed"),
             };
             timing.log(channel, outcome);
             let mut unsent = shaped[n..].to_vec();
@@ -1499,11 +1499,30 @@ pub struct Reply<'a> {
     /// last of its words, else its last file), where the conversation has
     /// `buttons`.
     pub buttons: Vec<Button>,
+    /// Words put in place of others in each message as it is handed to the
+    /// plugin ([`at_the_wire`]), and nowhere else: what is told unsent, and
+    /// why, says the words given. For what only its recipient may read.
+    pub at_the_wire: Vec<(String, String)>,
+}
+
+/// `text` with each of `put`'s first words written as its second.
+pub fn at_the_wire(text: &str, put: &[(String, String)]) -> String {
+    put.iter().fold(text.to_owned(), |text, (said, goes)| text.replace(said, goes))
+}
+
+/// [`at_the_wire`] undone in what a plugin says of a send it refused.
+fn off_the_wire(mut error: RpcError, put: &[(String, String)]) -> RpcError {
+    if !put.is_empty() {
+        error.message = put.iter().fold(error.message, |text, (said, goes)| text.replace(goes, said));
+        // Anything beside its words may quote the send too.
+        error.data = None;
+    }
+    error
 }
 
 impl<'a> Reply<'a> {
     pub fn new(to: Target, messages: &'a [String], style: &'a crate::style::Style) -> Reply<'a> {
-        Reply { to, conversation: None, messages, files: Vec::new(), style, voice: None, reply_to: None, key: None, transport: None, buttons: Vec::new() }
+        Reply { to, conversation: None, messages, files: Vec::new(), style, voice: None, reply_to: None, key: None, transport: None, buttons: Vec::new(), at_the_wire: Vec::new() }
     }
 }
 

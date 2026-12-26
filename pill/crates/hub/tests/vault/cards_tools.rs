@@ -24,23 +24,23 @@ use pill_proto::command::*;
 use pill_proto::*;
 use serde_json::{json, Value};
 
-const T0: i64 = 1_800_000_000_000;
+pub(crate) const T0: i64 = 1_800_000_000_000;
 
-struct Started {
+pub(crate) struct Started {
     _scratch: Scratch,
-    hub: Hub,
-    owner: MemberId,
+    pub(crate) hub: Hub,
+    pub(crate) owner: MemberId,
 }
 
-async fn start(name: &str) -> Started {
+pub(crate) async fn start(name: &str) -> Started {
     start_on(name, std::sync::Arc::new(ManualClock::at(T0))).await
 }
 
-async fn start_on(name: &str, clock: std::sync::Arc<ManualClock>) -> Started {
+pub(crate) async fn start_on(name: &str, clock: std::sync::Arc<ManualClock>) -> Started {
     start_with(name, clock, |config| config.features_override = Some("pill_link_cards".into())).await
 }
 
-async fn start_with(name: &str, clock: std::sync::Arc<ManualClock>, set: impl FnOnce(&mut Config)) -> Started {
+pub(crate) async fn start_with(name: &str, clock: std::sync::Arc<ManualClock>, set: impl FnOnce(&mut Config)) -> Started {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -59,34 +59,34 @@ fn command(name: &str, args: Value) -> Command {
     serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"))
 }
 
-async fn apply(hub: &Hub, actor: Actor, name: &str, args: Value) -> Applied {
+pub(crate) async fn apply(hub: &Hub, actor: Actor, name: &str, args: Value) -> Applied {
     let id = format!("{name}:{}", rand_id());
     hub.record.apply(Envelope::new(&id, actor, command(name, args))).await.unwrap_or_else(|why| panic!("{name} was refused: {why:?}"))
 }
 
-fn rand_id() -> String {
+pub(crate) fn rand_id() -> String {
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).unwrap();
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn created(applied: &Applied) -> String {
+pub(crate) fn created(applied: &Applied) -> String {
     match &applied.output {
         Output::Created { row } => row.id.clone(),
         other => panic!("{other:?}"),
     }
 }
 
-async fn project(s: &Started, name: &str) -> ProjectId {
+pub(crate) async fn project(s: &Started, name: &str) -> ProjectId {
     created(&apply(&s.hub, Actor::Member { member: s.owner.clone() }, "project.create", json!({ "name": name })).await).parse().unwrap()
 }
 
-async fn thread(s: &Started, project: Option<&ProjectId>, title: &str) -> ThreadId {
+pub(crate) async fn thread(s: &Started, project: Option<&ProjectId>, title: &str) -> ThreadId {
     created(&apply(&s.hub, Actor::Member { member: s.owner.clone() }, "thread.create", json!({ "project": project, "title": title })).await).parse().unwrap()
 }
 
 /// A tool's answer, or its refusal.
-async fn call(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
+pub(crate) async fn call(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
     let (content, error) = pill_hub::cards::call(&s.hub.way, thread, tool, &args).await;
     match error {
         Some(why) => Err(why),
@@ -122,11 +122,11 @@ fn never_waited_for(test: impl std::future::Future<Output = ()>) {
     runtime.0.as_ref().unwrap().block_on(test);
 }
 
-async fn answer(s: &Started, ask: &str, choice: &str) {
+pub(crate) async fn answer(s: &Started, ask: &str, choice: &str) {
     apply(&s.hub, Actor::Member { member: s.owner.clone() }, "ask.answer", json!({ "ask": ask, "part": "share", "value": { "kind": "chosen", "options": [choice] } })).await;
 }
 
-fn stat(title: &str) -> Value {
+pub(crate) fn stat(title: &str) -> Value {
     json!({ "title": title, "template": "stat", "data": { "value": 81.4, "unit": "kg" }, "visibility": "public_link" })
 }
 
@@ -184,7 +184,7 @@ async fn a_public_link_opens_on_one_answered_approval_for_its_own_terms_alone() 
     assert!(forged.contains("not an approval this hub asked"), "{forged}");
 }
 
-fn merge(mut base: Value, more: Value) -> Value {
+pub(crate) fn merge(mut base: Value, more: Value) -> Value {
     for (k, v) in more.as_object().unwrap() {
         base[k] = v.clone();
     }
@@ -307,7 +307,7 @@ fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
     cards.store().get(&CardId::parse(card).unwrap()).unwrap().unwrap()
 }
 
-fn is_public(s: &Started, card: &str) -> bool {
+pub(crate) fn is_public(s: &Started, card: &str) -> bool {
     kept_card(s, card).visibility == pill_proto::cards::CardVisibility::PublicLink
 }
 
@@ -515,7 +515,7 @@ async fn an_allow_already_used_then_changed_to_keep_in_app_takes_the_link_down()
     assert!(is_public(&s, &other), "his later word stands");
 }
 
-async fn blanket_on(s: &Started, project: &ProjectId) -> bool {
+pub(crate) async fn blanket_on(s: &Started, project: &ProjectId) -> bool {
     let id = project.clone();
     s.hub.record.read(move |store| store.find::<Project>(id.as_str())).await.unwrap().unwrap().settings.allow_public_pill_links
 }
@@ -1409,7 +1409,7 @@ const SENDBLUE: &str = "dev.pill.sendblue";
 
 /// The owner's iMessage line with his Assistant on it: his Assistant
 /// thread, outside every project.
-async fn owners_assistant(s: &Started) -> ThreadId {
+pub(crate) async fn owners_assistant(s: &Started) -> ThreadId {
     let plugin = PluginInstall {
         id: SENDBLUE.into(),
         name: "iMessage".into(),
@@ -1810,7 +1810,7 @@ async fn thread_row(s: &Started, thread: &ThreadId) -> Thread {
 
 /// The hub's message saying `words` that waits in `thread`'s queue (no node
 /// here takes it), once it comes.
-async fn told_by_hub(s: &Started, thread: &ThreadId, words: &str) -> QueuedMessage {
+pub(crate) async fn told_by_hub(s: &Started, thread: &ThreadId, words: &str) -> QueuedMessage {
     for _ in 0..200 {
         if let Some(told) = thread_row(s, thread).await.queued.into_iter().find(|m| m.by == Actor::Hub && m.text.contains(words)) {
             return told;
@@ -1821,7 +1821,7 @@ async fn told_by_hub(s: &Started, thread: &ThreadId, words: &str) -> QueuedMessa
 }
 
 /// The app's own card read (`cards.get`) as the member asks it.
-async fn app_read(s: &Started, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+pub(crate) async fn app_read(s: &Started, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     pill_hub::cards::app::read(&s.hub.way, actor, name, args).await
 }
 
@@ -1862,13 +1862,13 @@ async fn the_apps_card_read_keeps_a_threads_wall() {
 }
 
 /// The row of an ask, as the record keeps it.
-async fn ask_row(s: &Started, ask: &str) -> Ask {
+pub(crate) async fn ask_row(s: &Started, ask: &str) -> Ask {
     let id = AskId::parse(ask).unwrap();
     s.hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.unwrap().unwrap()
 }
 
 /// The card's password as the hub keeps it checks as `password`.
-fn opens_with(s: &Started, card: &str, password: &str) -> bool {
+pub(crate) fn opens_with(s: &Started, card: &str, password: &str) -> bool {
     let cards = pill_hub::cards::Cards::open(&s.hub.config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     let kept = cards.store().get(&CardId::parse(card).unwrap()).unwrap().unwrap();
     kept.password_hash.is_some_and(|hash| pill_hub::cards::secret::verify_password_blocking(&hash, password))
@@ -1963,7 +1963,7 @@ async fn the_members_password_stands_over_the_agents_and_a_refused_answer_keeps_
     assert_eq!(made["card"]["password"], false, "{made}");
 }
 
-async fn asked(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> String {
+pub(crate) async fn asked(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> String {
     let out = call(s, thread, tool, args).await.unwrap();
     assert_eq!(out["status"], "approval_needed", "{out}");
     out["ask"].as_str().unwrap().to_owned()
@@ -1971,17 +1971,17 @@ async fn asked(s: &Started, thread: &ThreadId, tool: &str, args: Value) -> Strin
 
 /// Long enough for the same ask raised again to be another ask, not a retry
 /// of the first (the record's `THREAD_RETRY_DEDUP_WINDOW_MS`, two minutes).
-const ASKED_ANEW: i64 = 180_000;
+pub(crate) const ASKED_ANEW: i64 = 180_000;
 
-async fn approve(s: &Started, ask: &str, choice: &str, password: &str) -> Result<Value, String> {
+pub(crate) async fn approve(s: &Started, ask: &str, choice: &str, password: &str) -> Result<Value, String> {
     app_read(s, &Actor::Member { member: s.owner.clone() }, "cards.approve", json!({ "ask": ask, "choice": choice, "password": password })).await
 }
 
-async fn take_back(s: &Started, ask: &str) {
+pub(crate) async fn take_back(s: &Started, ask: &str) {
     apply(&s.hub, Actor::Member { member: s.owner.clone() }, "ask.take_back", json!({ "ask": ask, "part": "share" })).await;
 }
 
-async fn blanket(s: &Started, project: &ProjectId) {
+pub(crate) async fn blanket(s: &Started, project: &ProjectId) {
     apply(&s.hub, Actor::Member { member: s.owner.clone() }, "card.set_public_links", json!({ "project": project, "allow": true })).await;
 }
 

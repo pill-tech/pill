@@ -90,10 +90,11 @@ test("the /secret page says where the secret goes: sent to the assistant its hub
   assert.ok(!/\bsaveWord\b|Saved|Hub vault|Claims/.test(form), "nothing is said to be saved, or claimed");
   assert.match(form, /sendWord\(kind, assistant\(\)\.name\)/);
   // Named by the hub, the assistant is the band's title; else the hub is. Sent, it is the page's.
-  assert.match(form, /const to = \(\) => \(state\(\)\.at === "form" \|\| state\(\)\.at === "done" \? assistant\(\)\.name : null\);/);
+  assert.match(form, /const to = \(\) => \(state\(\)\.at === "form" \|\| state\(\)\.at === "done" \|\| \(share\(\) && state\(\)\.at === "fault"\) \? assistant\(\)\.name : null\);/);
   assert.match(form, /<span class="vf-band-t">\{to\(\) \?\? <HubName \/>\}<\/span>/);
   assert.match(form, /<h1 class="vf-band-t" id="vf-h">\s*Sent to \{to\(\) \?\? <HubName \/>\}\s*<\/h1>/, "sent: whom it went to is the page's title");
-  assert.match(form, /state\(\)\.at === "fault" \? "Request from" : "Send to"/);
+  // Nothing is sent to be kept by a card's share (PC-2 N3d), nor by a link that is no good: each is a request from it.
+  assert.match(form, /state\(\)\.at === "fault" \|\| share\(\) \? "Request from" : "Send to"/);
   // Under an assistant's name the hub is still named, by the id checked against its key.
   assert.match(form, /<span class="u-chip vf-self">\s*<Show when=\{to\(\) && hub\(\)\?\.id\} fallback="Self-hosted">\s*<HubName \/>/);
   assert.match(form, /<span class="vf-hub" title=\{hub\(\)\?\.id \|\| undefined\}>/);
@@ -114,7 +115,7 @@ test("the /secret page says where the secret goes: sent to the assistant its hub
   // The hub named is the link's own, set only once its id is checked against its key.
   assert.ok(form.indexOf("await verifiedSecretLink(") < form.indexOf("setHub({"), "checked before it is shown");
   // Sealed end to end is said of a hub reached through a relay alone: a direct link has no tunnel (`relaySocket`).
-  assert.match(form, /<Show when=\{hub\(\)\?\.id\}>\s*<span class="u-chip">\s*<Ic i="i-shield" class="u-ic" \/>\s*End-to-end encrypted/);
+  assert.match(form, /<Show when=\{hub\(\)\?\.id\}>\s*<span class="u-chip">\s*<Ic i="i-shield" class="u-ic" \/>\s*(?:\{\}\s*)?\{share\(\) \? "Encrypted to this hub" : "End-to-end encrypted"\}/, "a card's share: of this page, never of its link");
   assert.equal(form.split("End-to-end encrypted").length, 2);
   // pill.dev's mark is the page's foot, never the request's head.
   assert.ok(form.indexOf("innerHTML={LOCKUP}") > form.indexOf('<footer class="vf-foot">'));

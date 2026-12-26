@@ -1201,6 +1201,18 @@ impl Keys {
         conn.query_row("SELECT value FROM meta WHERE name = 'vault_approved_use_since'", [], |row| row.get(0)).map_err(failed)
     }
 
+    /// Spends every open link that approves the card share `ask` asks about
+    /// (`SecretIntakeMode::CardApprove`), whoever made it: the share was
+    /// answered or withdrawn. How many there were.
+    pub(crate) fn burn_card_approve_links(&self, ask: &pill_proto::AskId) -> Result<usize, String> {
+        self.conn()
+            .execute(
+                "DELETE FROM secret_intake_token WHERE CASE WHEN json_valid(spec) THEN json_extract(spec, '$.mode') = ?1 AND json_extract(spec, '$.ask') = ?2 ELSE 0 END",
+                params![pill_proto::vault::SecretIntakeMode::CARD_APPROVE, ask.as_str()],
+            )
+            .map_err(|err| format!("keys.db: {err}"))
+    }
+
     /// Remembers whether the value kept under `name` holds a sign-in, read
     /// as it is written (`secrets.list` tells it without opening one).
     fn note_held(conn: &Connection, name: &str, value: &str) -> Result<(), String> {
@@ -2422,6 +2434,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The links to one card's share go together, whoever made them; no
+    /// other form's does, nor one whose spec reads as nothing.
+    #[test]
+    fn the_links_to_one_card_share_go_together_and_no_others() {
+        let dir = scratch("card-links");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let ask = |n: u8| pill_proto::AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+        let spec = |mode: &str, n: u8| serde_json::json!({ "mode": mode, "ask": ask(n) }).to_string();
+        for (digest, spec) in [("a", spec("card_approve", 1)), ("b", spec("card_approve", 1)), ("other", spec("card_approve", 2)), ("unlock", spec("vault_unlock", 1)), ("torn", "{".to_owned())] {
+            keys.put_intake_token(digest, &spec, digest, 1, 100).unwrap();
+        }
+        assert_eq!(keys.burn_card_approve_links(&ask(1)), Ok(2));
+        let left: Vec<&str> = ["a", "b", "other", "unlock", "torn"].into_iter().filter(|digest| keys.intake_spec(digest, 2).is_some()).collect();
+        assert_eq!(left, ["other", "unlock", "torn"]);
+        assert_eq!(keys.burn_card_approve_links(&ask(1)), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A secret is let go by version only while that version is the one

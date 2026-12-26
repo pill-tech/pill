@@ -770,6 +770,7 @@ impl Devices for Tokens {
                         attempts_remaining: None,
                         assistant_name: None,
                         assistant_picture: None,
+                        card: None,
                     }),
                     kept: None,
                     error: None,

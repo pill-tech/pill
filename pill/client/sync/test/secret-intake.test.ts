@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "../src/secretIntake.js";
+import { SecretIntakeError, SecretLinkError, getSecretSpec, secretLinkOf, secretRelayToConfirm, submitCardShare, submitSecret, submitVaultPasswordSetup, submitVaultUnlock, verifiedSecretLink } from "../src/secretIntake.js";
 import { base64urlEncode, hubIdFromKey } from "../src/pill_link/tunnel.js";
 import { PILL } from "./hub.js";
 
@@ -161,4 +161,18 @@ test("a setup gives back the recovery key, and one without it is not taken as do
   assert.deepEqual(await submitVaultPasswordSetup(LINK, "correct horse", { socketClass: done.Socket }), { recoveryKey: "PRK1-ABCD" });
   assert.deepEqual(done.log.sent, [{ t: "secret_intake", token: TOKEN, hub_key: KEY, op: "submit", payload: "correct horse" }]);
   await assert.rejects(submitVaultPasswordSetup(LINK, "correct horse", { socketClass: reply({}).Socket }), SecretIntakeError);
+});
+
+test("a card's share is answered with its choice, a password only where one was typed, and is good again where the hub says so", async () => {
+  const kept = { name: "card-share", kind: "generic", label: "Payroll", meta: { choice: "allow_once", password_set: true } };
+  const { Socket, log } = standIn(() => ({ t: "secret_intake_reply", ok: true, kept }));
+  assert.deepEqual(await submitCardShare(LINK, { choice: "allow_once", password: "open sesame" }, { socketClass: Socket }), kept);
+  await submitCardShare(LINK, { choice: "decline", password: "" }, { socketClass: Socket });
+  const base = { t: "secret_intake", token: TOKEN, hub_key: KEY, op: "submit" };
+  assert.deepEqual(log.sent, [{ ...base, payload: { choice: "allow_once", password: "open sesame" } }, { ...base, payload: { choice: "decline" } }]);
+  const spec = { title: "Approve a public link", mode: "card_approve", card: { title: "Payroll" } };
+  const again = standIn(() => ({ t: "secret_intake_reply", ok: false, spec, error: "a card's password is at least 6 characters" }));
+  await assert.rejects(submitCardShare(LINK, { choice: "allow_once", password: "short" }, { socketClass: again.Socket }), (e: unknown) => e instanceof SecretIntakeError && e.refused && e.spec?.card?.title === "Payroll");
+  const over = standIn(() => ({ t: "secret_intake_reply", ok: false, error: "This approval request has already been handled or expired." }));
+  await assert.rejects(submitCardShare(LINK, { choice: "decline" }, { socketClass: over.Socket }), (e: unknown) => e instanceof SecretIntakeError && e.refused && e.spec === null);
 });

@@ -169,7 +169,16 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   cannot read it, to your hub, which keeps it in `keys.db`. A link lasts 15 minutes unless it asks
   for longer (60 at most), and its token is spent by the first submit the hub accepts. The same page
   can take your Vault password, to unlock one item or to set the password up (see
-  [The Vault password](#the-vault-password)). The relay's own `pill.link/secret/<hub>` address
+  [The Vault password](#the-vault-password)). It can also take your answer to an agent that asks to
+  share a card as a public link, with a password for that link if you set one: the hub keeps that
+  password's Argon2id hash alone, and the agent is never told it. Whoever holds such a link can answer
+  that one request as you, so no agent is ever given one: it gets a placeholder, and the hub makes the
+  link and puts it in the message only as it is handed to the channel plugin for your own one-to-one
+  chat. A message with a placeholder to a contact, a group or the In-app chat is refused. The record
+  and logs keep the placeholder, and a form link that comes back on a channel (an echo, a quote, or one
+  you paste) is removed before it is stored or an agent reads it. The channel's provider still carries
+  the link, and an agent you let read those messages some other way (your messages app, or your screen)
+  could read it there. The link stops working once the request is answered anywhere or withdrawn. The relay's own `pill.link/secret/<hub>` address
   redirects to the same form. With a relay of your own, links open that relay's `/secret/` page
   instead, or `PILL_LINK_SECRETS_URL` (an `https://` address) on the hub names a form host of your
   own; with the relay off, they open the hub's own `/secret` page.

@@ -1881,7 +1881,8 @@ impl Book for RecordBook {
         let channel = channel.to_owned();
         let inner = self.inner.clone();
         Box::pin(async move {
-            inner.take(channel, received).await;
+            // A one-use form's link heard back is nobody's to read again.
+            inner.take(channel, crate::cards::approve_link::scrubbed(received)).await;
             Ok(())
         })
     }
@@ -1897,7 +1898,9 @@ impl Book for RecordBook {
 
     fn status(&self, channel: &str, status: Status) -> Fut<'_, ()> {
         if status.state == pill_plugin::protocol::DeliveryState::Failed {
-            eprintln!("pill-hub: channel {channel}: message {} failed after it was sent: {}", status.id, status.error.as_deref().unwrap_or("no reason given"));
+            // A provider may quote what it was sent.
+            let why = crate::cards::approve_link::without_links(status.error.as_deref().unwrap_or("no reason given"));
+            eprintln!("pill-hub: channel {channel}: message {} failed after it was sent: {why}", status.id);
         }
         Box::pin(async {})
     }

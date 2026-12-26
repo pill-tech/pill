@@ -36,16 +36,22 @@
 //!   is answered as the member. The password reaches neither the record nor
 //!   the agent. (An answer with no password is a plain `ask.answer`.)
 //!
+//! A one-use `secrets.pill.link` form (`SecretIntakeMode::CardApprove`,
+//! [`crate::secret_intake`]) shows a share that still waits ([`waiting`])
+//! and answers it as the member the ask is to ([`answer_from_form`]), by
+//! the same [`approve`].
+//!
 //! And the In-app feed's card messages are given each card's current view
 //! here ([`dress_feed`]), so a bubble redraws when its card's `version`
 //! moves on.
 
 use base64::Engine;
-use pill_proto::ask::{Ask, AskState};
+use pill_proto::ask::{Ask, AskState, PartSpec};
 use pill_proto::cards::{Card, CardOgMode, CardPayload, CardSource, CardStatus, CardView, CardVisibility, PreviewKind, CARD_LIST_MOST};
-use pill_proto::{Actor, AskId, CardId, Millis, ProjectId, ThreadId};
+use pill_proto::{Actor, AskId, CardId, MemberId, Millis, ProjectId, Revision, ThreadId};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use super::{expiry_of, http, secret, store, Cards};
 use crate::way_in::WayIn;
@@ -183,6 +189,31 @@ enum Allow {
     Always,
 }
 
+impl Allow {
+    fn id(self) -> &'static str {
+        match self {
+            Allow::AllowOnce => super::ALLOW_ONCE,
+            Allow::Always => super::ALWAYS,
+        }
+    }
+}
+
+/// An answer to a share's approval ask, as [`approve`] gives it. No
+/// `Debug`: it may hold a password.
+pub(crate) struct Given {
+    pub(crate) ask: AskId,
+    /// One of the share's options, by its id.
+    pub(crate) choice: &'static str,
+    /// The link's, on a yes alone.
+    pub(crate) password: Option<Zeroizing<String>>,
+    pub(crate) expect_rev: Option<Revision>,
+    /// What the answer says it came through.
+    pub(crate) through: &'static str,
+    /// The digest of the one-use link it came by, which must still be good
+    /// as the answer is given.
+    pub(crate) link: Option<String>,
+}
+
 fn args_of<T: serde::de::DeserializeOwned>(name: &str, args: Value) -> Result<T, String> {
     let args = if args.is_null() { json!({}) } else { args };
     serde_json::from_value(args).map_err(|err| format!("the arguments of `{name}`: {err}"))
@@ -294,7 +325,8 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
             // In a task of its own, which a dropped line does not end: the
             // record finishes an answer whose caller has gone, so the lock
             // it is given under must not go with the caller either.
-            tokio::spawn(async move { approve(&way, &actor, &cards, a).await }).await.map_err(|err| format!("the approval stopped: {err}"))??;
+            let given = Given { ask: a.ask, choice: a.choice.id(), password: Some(a.password.into()), expect_rev: a.expect_rev, through: "web", link: None };
+            tokio::spawn(async move { approve(&way, &actor, &cards, given).await }).await.map_err(|err| format!("the approval stopped: {err}"))??;
             Ok(json!({ "ok": true }))
         }
         other => Err(format!("`{other}` is not a card read")),
@@ -333,8 +365,54 @@ async fn waits(way: &WayIn, actor: &Actor, ask: &AskId) -> Result<(), String> {
     Ok(())
 }
 
-/// `cards.approve`: a share's approval ask answered yes, with the password
-/// its link gets. The hash is kept before the answer is given, since the
+/// A share's approval that still waits for its answer, as a one-use form
+/// shows it.
+pub(crate) struct Waiting {
+    pub(crate) row: Ask,
+    /// The link's terms, as its card stands now ([`super::terms_now`]).
+    pub(crate) asked: store::AskedTerms,
+    /// The hours left of an end the link keeps, where its days say too
+    /// little: -1 once it has ended.
+    pub(crate) hours: Option<i64>,
+    /// The options its ask offers now, by id, in the gate's order.
+    pub(crate) options: Vec<&'static str>,
+    /// The share part's revision as read.
+    pub(crate) rev: Revision,
+}
+
+/// The share `ask` asks about, read now from the record and the hub's own
+/// approval: none once it is answered, withdrawn, gone or spent, for an ask
+/// a Hive holds, and for one that is no share of the gate's (or whose terms
+/// were not kept).
+pub(crate) async fn waiting(way: &WayIn, cards: &Cards, ask: &AskId) -> Result<Option<Waiting>, String> {
+    let id = ask.clone();
+    let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())?;
+    let Some(row) = row.filter(|row| row.state == AskState::Open && row.for_hive.is_none() && row.part_is_active(super::APPROVAL_PART)) else { return Ok(None) };
+    let Some(part) = row.part(super::APPROVAL_PART).filter(|part| part.answer.is_none()) else { return Ok(None) };
+    let PartSpec::Choice { options: offered, .. } = &part.spec else { return Ok(None) };
+    let options: Vec<&'static str> = [super::ALLOW_ONCE, super::ALWAYS, super::IN_APP_ONLY, super::DECLINE].into_iter().filter(|id| offered.iter().any(|option| option.id == *id)).collect();
+    // The gate's own three stand on every share: an ask rewritten without
+    // one is answered in the app, by its own words.
+    if ![super::ALLOW_ONCE, super::IN_APP_ONLY, super::DECLINE].iter().all(|id| options.contains(id)) {
+        return Ok(None);
+    }
+    let rev = part.changed_rev();
+    let key = ask.clone();
+    let (kept, card) = cards.blocking(move |store| Ok::<_, String>((store.approval(&key)?, store.asks_about(&key)?.map_or(Ok(None), |id| store.get(&id))?))).await??;
+    let Some(asked) = kept.filter(|kept| kept.used_by.is_none()).and_then(|kept| kept.asked) else { return Ok(None) };
+    let (asked, hours) = super::as_it_stands(asked, card.as_ref(), way.clock.now());
+    Ok(Some(Waiting { row, asked, hours, options, rev }))
+}
+
+/// The answer a one-use form gives a share for `member`, whom its ask is
+/// to: his own, as one given in the app is; the form's link is spent with
+/// it. Run in a task of its own, as [`APPROVE_READ`]'s is.
+pub(crate) async fn answer_from_form(way: &WayIn, cards: &Cards, member: MemberId, given: Given) -> Result<(), String> {
+    approve(way, &Actor::Member { member }, cards, given).await
+}
+
+/// `cards.approve`, and a one-use form's answer: a share's approval ask
+/// answered, on a yes with the password its link gets. The hash is kept before the answer is given, since the
 /// answer wakes the agent that then makes the card, and is kept under the
 /// id that answer is sent with: whatever happens between the two (the line
 /// dropped, the hub stopped), and whatever is answered later, only that
@@ -342,28 +420,42 @@ async fn waits(way: &WayIn, actor: &Actor, ask: &AskId) -> Result<(), String> {
 /// waits, so a second device never replaces an answered one's password.
 /// Run to its end whether or not its caller stays ([`read`]): the lock is
 /// held until the answer is in or refused, and the hash with it or gone.
-async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: ApproveArgs) -> Result<(), String> {
-    secret::password_ok(&a.password)?;
+async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<(), String> {
+    if let Some(password) = &a.password {
+        secret::password_ok(password)?;
+    }
     let kept = approval_of(cards, &a.ask).await?;
     if kept.used_by.is_some() {
         return Err(used_words(cards, kept).await?.into());
     }
     // Before the hash: it is slow by design, and one of few slots.
     waits(way, actor, &a.ask).await?;
-    let hash = secret::hash_password(a.password).await?;
+    let hash = match a.password {
+        // Moved out of its buffer, never copied.
+        Some(mut password) => Some(secret::hash_password(std::mem::take(&mut *password)).await?),
+        None => None,
+    };
+    let guarded = hash.is_some();
     let command = format!("card-approve:{}", secret::new_token()?);
     let _one = cards.approving.lock().await;
+    // A link spent, burned or lapsed while this waited gives no answer: not
+    // even to an ask open again since (its first answer taken back).
+    if a.link.as_ref().is_some_and(|link| way.keys.intake_spec(link, way.clock.now()).is_none()) {
+        return Err(crate::secret_intake::EXPIRED.into());
+    }
     waits(way, actor, &a.ask).await?;
-    let (key, password) = (a.ask.clone(), store::ApprovedPassword { hash, command: command.clone() });
-    if !cards.blocking(move |store| store.set_approval_password(&key, &password)).await?? {
+    let open = match hash {
+        Some(hash) => {
+            let (key, password) = (a.ask.clone(), store::ApprovedPassword { hash, command: command.clone() });
+            cards.blocking(move |store| store.set_approval_password(&key, &password)).await??
+        }
+        None => approval_of(cards, &a.ask).await?.used_by.is_none(),
+    };
+    if !open {
         let kept = approval_of(cards, &a.ask).await?;
         return Err(used_words(cards, kept).await?.into());
     }
-    let choice = match a.choice {
-        Allow::AllowOnce => super::ALLOW_ONCE,
-        Allow::Always => super::ALWAYS,
-    };
-    let mut answer = json!({ "ask": a.ask, "part": super::APPROVAL_PART, "value": { "kind": "chosen", "options": [choice] }, "through": "web" });
+    let mut answer = json!({ "ask": a.ask, "part": super::APPROVAL_PART, "value": { "kind": "chosen", "options": [a.choice] }, "through": a.through });
     if let Some(rev) = a.expect_rev {
         answer["expect_rev"] = json!(rev);
     }
@@ -372,12 +464,18 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: ApproveArgs) -> R
         // all. Else the password is let go; nothing before it is put back,
         // for the share had no answer it could belong to.
         if super::answering_command(way, &a.ask).await?.as_ref() == Some(&command) {
+            super::burn_links(way, &a.ask);
             return Ok(());
         }
-        let key = a.ask.clone();
-        cards.blocking(move |store| store.drop_approval_password(&key, &command)).await??;
+        if guarded {
+            let key = a.ask.clone();
+            cards.blocking(move |store| store.drop_approval_password(&key, &command)).await??;
+        }
         return Err(why.to_string());
     }
+    // Before the next answer has its turn: every link that could give one is
+    // spent with this one.
+    super::burn_links(way, &a.ask);
     Ok(())
 }
 
