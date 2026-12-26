@@ -331,7 +331,8 @@ async fn usage_of(limit: Duration, exe: &Path, env: &BTreeMap<String, String>) -
 /// key already in it changes, and `harness-tools.json` is never touched.
 ///
 /// Off the runtime's own threads, as it waits on the harnesses' tools' write
-/// lock (B127). Given up part way, it is still done whole, or not begun.
+/// lock (B127). Given up part way, it is still done whole, or not begun, and
+/// why it failed is said in the log ([`Healed`]).
 pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) -> Result<(), String> {
     let Some(table) = crate::settings::for_harness(settings, harness) else { return Ok(()) };
     let (table, paths, named) = (table.clone(), paths.clone(), harness.to_owned());
@@ -340,11 +341,32 @@ pub async fn heal_before_run(settings: &Settings, harness: &str, paths: &Paths) 
         if healed == Ok(true) {
             tracing::info!(harness = %named, "its settings file was given the defaults it lacked before it ran");
         }
-        healed
+        Healed(healed.map(drop).map_err(|why| not_healed(&named, why)))
     });
-    match healed.await.unwrap_or_else(|why| Err(why.to_string())) {
-        Ok(_) => Ok(()),
-        Err(why) => Err(format!("{harness}'s settings file could not be brought up to date: {why}")),
+    healed.await.map_err(|why| not_healed(harness, why))?.told()
+}
+
+fn not_healed(harness: &str, why: impl std::fmt::Display) -> String {
+    format!("{harness}'s settings file could not be brought up to date: {why}")
+}
+
+/// What came of a heal done on another thread, for whoever waits on it: told
+/// to them alone ([`Healed::told`]), or, where they were given up before
+/// that, why it failed said in the log as it is dropped. Never both, as
+/// [`Carried`].
+struct Healed(Result<(), String>);
+
+impl Healed {
+    fn told(mut self) -> Result<(), String> {
+        std::mem::replace(&mut self.0, Ok(()))
+    }
+}
+
+impl Drop for Healed {
+    fn drop(&mut self) {
+        if let Err(why) = &self.0 {
+            tracing::warn!("{why}");
+        }
     }
 }
 
@@ -1663,6 +1685,49 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(read_json(&file)["mcpServers"]["mine"]["command"], json!("my-own-mcp"));
+    }
+
+    /// A heal that fails is said once: to whoever waits on it, or in the log
+    /// where they were given up while it ran, or once it had ended and before
+    /// they were told.
+    #[cfg(unix)]
+    #[test]
+    fn a_heal_that_fails_is_told_or_logged_and_never_both() {
+        const WHY: &str = "muse's settings file could not be brought up to date";
+        let heard = Heard::default();
+        let _here = tracing::subscriber::set_default(heard.clone());
+        let runtime = heard.runtime();
+        // A folder where the settings file is: nothing to read.
+        let app = App::new("heal-fails");
+        std::fs::create_dir_all(app.config().join("settings.json")).unwrap();
+
+        let why = runtime.block_on(heal_before_run(&app.settings, "muse", &app.paths)).unwrap_err();
+        assert!(why.starts_with(WHY), "{why}");
+        assert_eq!(heard.said(), Vec::<String>::new(), "told, so not logged");
+
+        for ended_first in [false, true] {
+            let lock = crate::harness_tools::write_lock_held_elsewhere(LOCK_HELD);
+            let mut waiting = Box::pin(heal_before_run(&app.settings, "muse", &app.paths));
+            // Begun, and waiting on the lock.
+            runtime.block_on(async { assert!(futures::poll!(waiting.as_mut()).is_pending()) });
+            if ended_first {
+                drop(lock);
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(heard.said(), Vec::<String>::new(), "someone still waits on it");
+                drop(waiting);
+            } else {
+                drop(waiting);
+                drop(lock);
+            }
+            let began = Instant::now();
+            while heard.said().is_empty() {
+                assert!(began.elapsed() < GOES_ON_WITHIN, "ended first {ended_first}: never said");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            let said = std::mem::take(&mut *heard.0.lock().unwrap());
+            assert!(said.len() == 1 && said[0].contains(WHY), "ended first {ended_first}: {said:?}");
+        }
     }
 
     /// Through Muse itself (the stand-in): a home with no key reads no
