@@ -146,6 +146,12 @@ const GIT_HANDOFF_WAIT: Duration = Duration::from_secs(600);
 /// `git_handoff::REMOTE_REFS_TOTAL_WAIT`). With [`LONG_POLL_GRACE`] past
 /// it, the hub answers first.
 const GIT_REMOTE_REFS_WAIT: Duration = Duration::from_secs(60);
+/// How long the hub may take over an `integration_outward_send`: the 90 s it
+/// gives the program that sends, and 15 s for its machine to answer (the
+/// hub's `integrations::outward_email_cal::send_via` and `ANSWER_GRACE`).
+/// With [`LONG_POLL_GRACE`] past it, a thread is never told a send it
+/// approved is late while the hub is still making it.
+const OUTWARD_SEND_WAIT: Duration = Duration::from_secs(105);
 /// The saves into a thread's own folder (the hub's `file_save`): waited
 /// for at least [`SAVE_TO_FOLDER_WAIT`], for up to 64 MiB goes through the
 /// hub a chunk at a time.
@@ -1715,6 +1721,8 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // An integration run on the machine that keeps it: its `timeout_s`,
         // clamped as the hub clamps it, and the grace.
         "integration_exec" => wait.max(integration_within(arguments) + LONG_POLL_GRACE),
+        // An approved draft sent by the hub: as long as it gives the send.
+        "integration_outward_send" => wait.max(OUTWARD_SEND_WAIT + LONG_POLL_GRACE),
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
@@ -2562,6 +2570,11 @@ mod tests {
         assert_eq!(wait_for("recall_ask", &none, Duration::from_secs(7200)), Duration::from_secs(7200), "a longer setting still wins");
         assert_eq!(wait_for("recall_ask", &json!({ "wait": 5 }), settings), RECALL_ASK_WAIT, "a `wait` changes nothing for Memory");
         assert_eq!(wait_for("recall_search", &none, settings), settings);
+        // An approved draft's send: past the 90 s its program is given and
+        // the 15 s its machine is, so the hub always answers first.
+        assert_eq!(wait_for("integration_outward_send", &json!({ "ask": "a", "part": "p1" }), settings), Duration::from_secs(135));
+        assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "integration_outward_send", "args": {} }), settings), Duration::from_secs(135));
+        assert_eq!(wait_for("integration_outward_send", &none, Duration::from_secs(600)), Duration::from_secs(600), "a longer setting still wins");
         let recall = late("recall_ask", RECALL_ASK_WAIT, LinkPhase::Connected, 1, CallKind::Reads, Attempt::default());
         assert!(recall.contains("within 3720 seconds") && recall.contains("recall_search"), "{recall}");
         assert_eq!(late("board_read", settings, LinkPhase::Connected, 2, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=2)");

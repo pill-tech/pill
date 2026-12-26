@@ -73,7 +73,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use pill_proto::{
-    McpHostCatalog, McpHostSpec, McpServerId, McpServerStatus, McpTestResult, McpTransport, ThreadId, MCP_ANY_TIME_LISTS, MCP_HOST_SESSION_IDLE_MS, MCP_PROXY_CALL_TIMEOUT_MS, MCP_PROXY_INIT_TIMEOUT_MS, MCP_PROXY_REPLY_MOST,
+    McpHostCatalog, McpHostSpec, McpServerId, McpServerStatus, McpTestResult, McpTransport, ThreadId, MCP_ANY_TIME_LISTS, MCP_HOST_SESSION_IDLE_MS, MCP_HUB_PING_ID, MCP_PROXY_CALL_TIMEOUT_MS, MCP_PROXY_INIT_TIMEOUT_MS, MCP_PROXY_REPLY_MOST,
     MCP_SESSION_GONE,
 };
 use serde_json::{json, Value};
@@ -1398,7 +1398,9 @@ impl McpHost {
 
     /// A message for a virtual session: its handshake, a ping and MCP's
     /// own lists answered with no process of its own; anything else makes
-    /// it live first.
+    /// it live first. So does the hub's own ping ([`MCP_HUB_PING_ID`]): it
+    /// asks whether a call would reach a server, so one that does not start
+    /// fails the ping, never the call.
     async fn call_virtual(&self, key: &Key, hosted: &Arc<Hosted>, virt: Arc<Virtual>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
         virt.touch();
         *virt.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = notices.clone();
@@ -1409,7 +1411,7 @@ impl McpHost {
                 *virt.initialized.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
                 Ok(None)
             }
-            (Some("ping"), Some(id)) => Ok(Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))),
+            (Some("ping"), Some(id)) if !id.as_str().is_some_and(|id| id.starts_with(MCP_HUB_PING_ID)) => Ok(Some(json!({ "jsonrpc": "2.0", "id": id, "result": {} }))),
             (Some("initialize"), Some(_)) => {
                 // Opened again: what it says now is what goes live.
                 let answer = self.discover_init(hosted, &message).await?;
@@ -3988,6 +3990,44 @@ done"#;
         assert_eq!(host.spawned.load(Ordering::Relaxed), 2, "made live once");
         let live = host.table().live.len();
         assert_eq!((live, host.virtual_sessions(), host.open_sessions()), (1, 0, 1));
+    }
+
+    /// The hub's own ping of a virtual session starts its server and is
+    /// answered by it; one that does not start fails the ping, the session
+    /// kept for the next try. A harness's ping still starts nothing.
+    #[tokio::test]
+    async fn the_hubs_ping_starts_a_virtual_sessions_server_or_fails() {
+        let broken = std::env::temp_dir().join(format!("pill-mcp-ping-{}", uuid::Uuid::new_v4().simple()));
+        // Its first process, discovery's, starts; none does while `broken`
+        // is there.
+        let script = format!(
+            r#"[ -e '{}' ] && exit 1
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  said=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-06-18","capabilities":{{}},"serverInfo":{{"name":"p"}}}}}}\n' "$id" ;;
+    *'"ping"'*) printf '{{"jsonrpc":"2.0","id":"%s","result":{{"by":"server"}}}}\n' "$said" ;;
+  esac
+done"#,
+            broken.display()
+        );
+        let host = host_with(spec_n(stdio(&script), 1));
+        let key: Key = (thread(), server_n(1), "s-1".into());
+        host.call(key.clone(), None, initialize(), quiet()).await.unwrap().unwrap();
+        let ping = |n: usize| json!({ "jsonrpc": "2.0", "id": format!("{MCP_HUB_PING_ID}{n}"), "method": "ping", "params": {} });
+        std::fs::write(&broken, "").unwrap();
+        let failed = host.call(key.clone(), Some("mcp-ping-1"), ping(1), quiet()).await;
+        assert!(failed.as_ref().is_err_and(|why| why != MCP_SESSION_GONE), "{failed:?}");
+        let live = host.table().live.len();
+        assert_eq!((live, host.virtual_sessions()), (0, 1), "kept for the next try");
+        let own = host.call(key.clone(), None, request(2, "ping"), quiet()).await.unwrap().unwrap();
+        assert_eq!(own, json!({ "jsonrpc": "2.0", "id": 2, "result": {} }), "a harness's needs no server");
+        std::fs::remove_file(&broken).unwrap();
+        let answered = host.call(key.clone(), Some("mcp-ping-2"), ping(2), quiet()).await.unwrap().unwrap();
+        assert_eq!(answered["result"]["by"], "server", "{answered}");
+        let live = host.table().live.len();
+        assert_eq!((live, host.virtual_sessions()), (1, 0));
     }
 
     /// §4.3: what a server said is forgotten as its catalog entry changes or

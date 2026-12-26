@@ -1,7 +1,7 @@
-//! Email and calendar sends approved in Inbox (NI-W5): the five built-in
+//! Email and calendar sends approved in Inbox (NI-W5): the six built-in
 //! mail and calendar integrations (`emails`, `google-workspace`,
-//! `fastmail`, `apple-calendar`, `vdirsyncer`) never send mail or
-//! invitations as the member on a thread's word alone. A thread raises an
+//! `fastmail`, `microsoft-365`, `apple-calendar`, `vdirsyncer`) never send
+//! mail or invitations as the member on a thread's word alone. A thread raises an
 //! `outward_draft` part; the member edits it in Inbox and says yes; the hub
 //! then sends exactly what the record keeps as approved, once.
 //!
@@ -15,6 +15,11 @@
 //!   ([`rewrite_args`]). A change to an event already there, or an RSVP, is
 //!   refused unless it says it tells no one: the card does not show which
 //!   event it is.
+//! - **Microsoft 365** runs on a machine (`stdio_mcp`), so every call of it
+//!   goes through the hub (`mcp_proxy::Bridge::outward_drafts`), is classed
+//!   by its own tools' names ([`classify_m365`]) and built as Microsoft
+//!   Graph takes it ([`rewrite_m365_args`]): the server lists no shape for
+//!   a request's body.
 //! - **Not `vdirsyncer`**: it syncs folders and sends no invitation, so no
 //!   draft goes out through it; what a synced `.ics` makes its server send
 //!   is not held here.
@@ -31,14 +36,17 @@
 //!   random command id so two calls never both see the first one's success.
 //! - **Said back** ([`settle`]): the outward action the yes recorded is
 //!   resolved with the provider's ids and final recipients, or cancelled
-//!   with why, once the provider answered.
+//!   with why, once the provider answered. One the hub stopped in the
+//!   middle of is said not confirmed as it starts again
+//!   ([`settle_interrupted_sends`]).
 
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use pill_proto::{Actor, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, ThreadId};
+use pill_proto::{Actor, AnswerValue, Ask, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, PartSpec, ThreadId};
 use serde_json::{json, Map, Value};
 
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -50,11 +58,13 @@ pub const OUTWARD_SEND_TOOL: &str = "integration_outward_send";
 pub const EMAILS: &str = "emails";
 pub const GOOGLE_WORKSPACE: &str = "google-workspace";
 pub const FASTMAIL: &str = "fastmail";
+/// Softeria's `ms-365-mcp-server`, on a machine of the member's.
+pub const MICROSOFT_365: &str = "microsoft-365";
 /// `ical`, macOS EventKit.
 pub const APPLE_CALENDAR: &str = "apple-calendar";
 pub const VDIRSYNCER: &str = "vdirsyncer";
 /// The integrations whose sends wait on an approved draft.
-pub const GATED: [&str; 5] = [EMAILS, GOOGLE_WORKSPACE, FASTMAIL, APPLE_CALENDAR, VDIRSYNCER];
+pub const GATED: [&str; 6] = [EMAILS, GOOGLE_WORKSPACE, FASTMAIL, MICROSOFT_365, APPLE_CALENDAR, VDIRSYNCER];
 /// A hosted server's call names the draft it sends under this argument;
 /// the hub takes it out before the call leaves.
 pub const DRAFT_ARG: &str = "_pill_outward_draft";
@@ -85,6 +95,9 @@ const DRAFT_NOTES: &[(&str, &str, Option<&str>)] = &[
     (APPLE_CALENDAR, "Invites are held for Inbox:", Some("rsvp answers an invitation, which tells its organizer, and add or update with --invite emails an invitation to each attendee: confirm who first.")),
     (GOOGLE_WORKSPACE, "Sending mail, replying, and new events with attendees are held for Inbox:", None),
     (GOOGLE_WORKSPACE, "In an outward_draft for this integration,", None),
+    (MICROSOFT_365, "Sending mail and new events with attendees are held for Inbox:", Some("Mail, Teams messages and invitations go out as the member: show the text and recipients, and send only when asked.")),
+    (MICROSOFT_365, "In an outward_draft for this integration,", None),
+    (MICROSOFT_365, "Teams messages are not held:", None),
     (VDIRSYNCER, "It sends no invitation, so an outward_draft never goes through it:", None),
 ];
 /// Himalaya's commands blocked at every level so no mail goes past a draft:
@@ -127,6 +140,7 @@ pub fn friendly_name(integration: &str) -> &'static str {
         EMAILS => "Email",
         GOOGLE_WORKSPACE => "Google Workspace",
         FASTMAIL => "Fastmail",
+        MICROSOFT_365 => "Microsoft 365",
         APPLE_CALENDAR => "Apple Calendar",
         VDIRSYNCER => "Calendar & Contacts",
         _ => "this integration",
@@ -350,13 +364,17 @@ pub fn mail_or_calendar_server(url: &str) -> bool {
 /// notifications (one of the member's alone stays open); and, never sent
 /// ([`McpOutward::Unshown`]), an RSVP or any change to an event already
 /// there, unless it says no one is told ([`tells_no_one`]) and adds no one.
-/// `schema` is the tool's own `inputSchema`. None for any integration but
-/// Google Workspace and Fastmail.
+/// `schema` is the tool's own `inputSchema`. Microsoft 365's are classed by
+/// name ([`classify_m365`]). None for any other integration but Google
+/// Workspace and Fastmail.
 pub fn classify_mcp(integration: &str, tool: &str, args: &Value, schema: &Value) -> Option<McpOutward> {
-    if !matches!(integration, GOOGLE_WORKSPACE | FASTMAIL) {
+    if !matches!(integration, GOOGLE_WORKSPACE | FASTMAIL | MICROSOFT_365) {
         return None;
     }
     let words = name_words(tool);
+    if integration == MICROSOFT_365 {
+        return classify_m365(&words, args);
+    }
     let any = |of: &[&str]| words.iter().any(|said| of.contains(&said.as_str()));
     let event = any(&["event", "events", "invite", "invites", "invitation", "invitations", "meeting", "meetings", "appointment"]);
     let sends = any(&["send", "submit", "submission"]);
@@ -385,6 +403,110 @@ pub fn classify_mcp(integration: &str, tool: &str, args: &Value, schema: &Value)
         return Some(McpOutward::Email);
     }
     None
+}
+
+/// Microsoft 365's tools (`@softeria/ms-365-mcp-server` 0.207.2, by their
+/// Graph addresses) that send a new message, built from the draft
+/// ([`rewrite_m365_args`]).
+const M365_SENDS: [&str; 2] = ["send-mail", "send-shared-mailbox-mail"];
+/// Those that send a draft the server keeps.
+const M365_DRAFT_SENDS: [&str; 2] = ["send-draft-message", "send-shared-mailbox-draft"];
+/// Those that answer or forward a message.
+const M365_REPLIES: [&str; 6] = ["reply-mail-message", "reply-all-mail-message", "forward-mail-message", "reply-shared-mailbox-mail", "reply-all-shared-mailbox-mail", "forward-shared-mailbox-mail"];
+/// Those that make an event: Graph invites whoever its `attendees` name.
+const M365_NEW_EVENTS: [&str; 3] = ["create-calendar-event", "create-specific-calendar-event", "create-shared-calendar-event"];
+/// Those that change, cancel, forward or answer one already there, which
+/// may tell its guests or its organizer.
+const M365_EVENT_CHANGES: [&str; 11] = [
+    "update-calendar-event",
+    "update-specific-calendar-event",
+    "update-shared-calendar-event",
+    "delete-calendar-event",
+    "delete-specific-calendar-event",
+    "delete-shared-calendar-event",
+    "cancel-calendar-event",
+    "forward-calendar-event",
+    "accept-calendar-event",
+    "decline-calendar-event",
+    "tentatively-accept-calendar-event",
+];
+/// Those that carry any request at all, a send included. The manifest offers
+/// neither; one a server lists all the same is never let through.
+const M365_ANY_REQUEST: [&str; 2] = ["graph-batch", "execute-tool"];
+/// Words of its tools whose sends are no mail and no invitation: Teams,
+/// groups, tasks and notes.
+const M365_ELSEWHERE: [&str; 15] = ["chat", "chats", "channel", "channels", "team", "teams", "group", "groups", "activity", "planner", "todo", "task", "tasks", "onenote", "sharepoint"];
+
+/// What a Microsoft 365 tool sends, by its name (`words`): each the pinned
+/// server has as its Graph address says, and any other, one a later version
+/// adds, held where it reads as sending mail or telling an event's guests.
+fn classify_m365(words: &[String], args: &Value) -> Option<McpOutward> {
+    let name = words.join("-");
+    let name = name.as_str();
+    if [&M365_SENDS[..], &M365_DRAFT_SENDS, &M365_REPLIES, &M365_ANY_REQUEST].iter().any(|of| of.contains(&name)) {
+        return Some(McpOutward::Email);
+    }
+    if M365_EVENT_CHANGES.contains(&name) {
+        return Some(McpOutward::Unshown);
+    }
+    // A body given as text, however its key is spelled, goes to Graph as it
+    // is, unread here: held.
+    let unread = || args.as_object().is_some_and(|args| args.iter().any(|(key, body)| m365_key(key) == "body" && !body.is_object() && says_something(body)));
+    let invites = || (has_attendees(args) || notifies(args) || unread()).then_some(McpOutward::Invite);
+    if M365_NEW_EVENTS.contains(&name) {
+        return invites();
+    }
+    let any = |of: &[&str]| words.iter().any(|said| of.contains(&said.as_str()));
+    let first = |of: &[&str]| words.first().is_some_and(|said| of.contains(&said.as_str()));
+    let sends = any(&["send", "resend", "submit", "reply", "forward", "fwd"]);
+    // A draft made or changed, whatever it answers, goes nowhere.
+    if any(&["draft", "drafts"]) && first(&["create", "save", "update", "add", "delete"]) && !any(&["send", "resend", "submit"]) {
+        return None;
+    }
+    if !sends && first(&["get", "list", "search", "find", "read", "download", "parse", "verify", "copilot"]) {
+        return None;
+    }
+    let event = any(&["event", "events", "appointment", "appointments", "invite", "invites", "invitation", "invitations"]) || (any(&["meeting", "meetings"]) && !any(&["online"]));
+    let calendar = event || any(&["calendar", "calendars"]);
+    let elsewhere = any(&M365_ELSEWHERE);
+    if sends && (any(&["mail", "mails", "email", "emails", "mailbox", "inbox", "outlook"]) || !(calendar || elsewhere)) {
+        return Some(McpOutward::Email);
+    }
+    if !calendar || (elsewhere && first(&["invite"])) {
+        return None;
+    }
+    if sends || first(&["invite"]) || any(&["accept", "decline", "respond", "rsvp", "cancel", "propose", "reschedule"]) {
+        return Some(McpOutward::Unshown);
+    }
+    // Someone added to an event, or taken off it, is told.
+    if words.iter().any(|word| people_arg(word)) {
+        return Some(McpOutward::Unshown);
+    }
+    // A calendar itself, or what hangs on an event and tells no one.
+    if !event || any(&["reminder", "reminders", "attachment", "attachments", "permission", "permissions", "category", "categories"]) {
+        return None;
+    }
+    if any(&["create", "add", "insert", "new", "schedule", "book", "quick", "import"]) {
+        return invites();
+    }
+    Some(McpOutward::Unshown)
+}
+
+/// Why Pill never sends through this Microsoft 365 tool, approved draft or
+/// not; none for the five it builds from one.
+fn m365_never(tool: &str, words: &[String], kind: McpOutward) -> Option<String> {
+    let name = words.join("-");
+    let name = name.as_str();
+    if kind == McpOutward::Unshown {
+        return Some(format!("`{tool}` changes, cancels, forwards or answers an event as the member, and may tell its guests or its organizer. An Inbox draft does not show the member which event it is, so Pill never sends it: the member does it in Outlook"));
+    }
+    if M365_REPLIES.contains(&name) {
+        return Some(format!("`{tool}` sends to people and carries a message the Inbox draft does not show the member, so Pill never sends it. Send a new message instead: `send-mail` with an approved draft (`{DRAFT_ARG}`). Or save the answer with `create-reply-draft`, for the member to send from Outlook"));
+    }
+    if M365_SENDS.contains(&name) || M365_DRAFT_SENDS.contains(&name) || M365_NEW_EVENTS.contains(&name) {
+        return None;
+    }
+    Some(format!("Pill does not know what `{tool}` would send, so it never does: use `send-mail` or `create-calendar-event` with an approved draft (`{DRAFT_ARG}`)"))
 }
 
 // ------------------------------------------------------------ checks
@@ -731,13 +853,79 @@ pub async fn settle(way: &WayIn, approved: &ApprovedOutwardDraft, outcome: Resul
                 thread_settles_draft: false,
             }
         }
-        Err(why) => {
-            let (said, why) = why.strip_prefix(UNCONFIRMED).map_or((NOT_SENT, why.as_str()), |why| (NOT_CONFIRMED, why));
-            let summary = one_line(&format!("{said}: {}", one_line(why, 240)), pill_proto::OUTWARD_SUMMARY_MOST);
-            pill_proto::OutwardRecord { id: Some(id), project: None, kind: None, counterparty: None, references: None, summary: Some(summary), status: Some(OutwardActionStatus::Cancelled), item: None, thread_settles_draft: false }
-        }
+        Err(why) => cancelled(id, &why),
     };
     way.record.hub(nonce_id("outward-settle"), Command::OutwardRecord(record)).await.map(|_| ()).map_err(|err| err.to_string())
+}
+
+/// An outward action cancelled with `why`: not confirmed where that starts
+/// [`UNCONFIRMED`], else not sent.
+fn cancelled(id: OutwardActionId, why: &str) -> pill_proto::OutwardRecord {
+    let (said, why) = why.strip_prefix(UNCONFIRMED).map_or((NOT_SENT, why), |why| (NOT_CONFIRMED, why));
+    let summary = one_line(&format!("{said}: {}", one_line(why, 240)), pill_proto::OUTWARD_SUMMARY_MOST);
+    pill_proto::OutwardRecord { id: Some(id), project: None, kind: None, counterparty: None, references: None, summary: Some(summary), status: Some(OutwardActionStatus::Cancelled), item: None, thread_settles_draft: false }
+}
+
+/// The emails and invites this hub was sending as it stopped, settled as it
+/// starts, before any node joins: each approved draft whose yes was spent
+/// and whose outward action is still open. What came of it is not known, so
+/// it is said not confirmed, never left as being sent. One settled already,
+/// one whose yes is unspent, and any other outward action are left alone.
+pub async fn settle_interrupted_sends(record: &crate::record::Record) {
+    let found = record
+        .read(|store| {
+            let mut asks: HashMap<ThreadId, Vec<Ask>> = HashMap::new();
+            let mut found = Vec::new();
+            for action in store.all::<OutwardAction>()?.into_iter().filter(|action| action.status == OutwardActionStatus::Open) {
+                let Some(thread) = action.thread else { continue };
+                if !asks.contains_key(&thread) {
+                    asks.insert(thread.clone(), store.all_asks_of_thread(&thread)?);
+                }
+                if asks.get(&thread).into_iter().flatten().flat_map(|ask| &ask.parts).any(|slot| was_sending(slot, &action.id)) {
+                    found.push(action.id);
+                }
+            }
+            Ok(found)
+        })
+        .await;
+    let found = match found {
+        Ok(found) => found,
+        Err(err) => return eprintln!("pill-hub: the emails and invites it was sending as it stopped were not looked at: {err}"),
+    };
+    for id in found {
+        let settled = cancelled(id.clone(), &format!("{UNCONFIRMED}the hub restarted while sending"));
+        if let Err(err) = record.hub(nonce_id("outward-restart"), Command::OutwardRecord(settled)).await {
+            eprintln!("pill-hub: outward action {id}, being sent as the hub stopped, was not settled: {err}");
+        }
+    }
+}
+
+/// Whether `slot` is an approved email or invite whose yes was spent and
+/// recorded `action`.
+fn was_sending(slot: &pill_proto::Part, action: &OutwardActionId) -> bool {
+    matches!(&slot.spec, PartSpec::OutwardDraft { outward_action_id: Some(of), channel: OutwardDraftChannel::Email | OutwardDraftChannel::CalendarInvite, .. } if of == action)
+        && slot.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && given.used.is_some())
+}
+
+/// Whether a thread says how `action` went, on a hub that sends drafts: not
+/// where it is an approved draft's of an integration whose sends the hub
+/// makes ([`GATED`]). Any other draft's integration (a plugin's, one that
+/// sends by its own tools, none named) is called by the thread itself, so
+/// its thread alone knows. Not known (the record not read): never.
+pub async fn thread_settles(record: &crate::record::Record, action: &OutwardActionId) -> bool {
+    let id = action.clone();
+    let hubs = record
+        .read(move |store| {
+            let Some(action) = store.find::<OutwardAction>(id.as_str())? else { return Ok(false) };
+            // Whose draft it is cannot be looked up.
+            let Some(thread) = action.thread else { return Ok(true) };
+            let asks = store.all_asks_of_thread(&thread)?;
+            Ok(asks.iter().flat_map(|ask| &ask.parts).any(|slot| {
+                matches!(&slot.spec, PartSpec::OutwardDraft { outward_action_id: Some(of), integration_id: Some(integration), .. } if *of == id && gated(&integration.trim().to_lowercase()))
+            }))
+        })
+        .await;
+    hubs.is_ok_and(|hubs| !hubs)
 }
 
 // ------------------------------------------------------------ MIME
@@ -977,7 +1165,7 @@ pub fn spec() -> pill_proto::wire::ToolSpec {
     let text = |description: &str| json!({ "type": "string", "description": description });
     pill_proto::wire::ToolSpec {
         name: OUTWARD_SEND_TOOL.to_owned(),
-        description: "Send an email or Apple Calendar invite the member approved in Inbox (`outward_draft`), as approved, once. An invite needs Start, End and Time zone facts. Google Workspace and Fastmail send through their own MCP tools.".to_owned(),
+        description: "Send an email or Apple Calendar invite the member approved in Inbox (`outward_draft`), as approved, once. An invite needs Start, End and Time zone facts. Google Workspace, Microsoft 365 and Fastmail send through their own MCP tools.".to_owned(),
         input: crate::tools::compact_schema(json!({
             "type": "object",
             "properties": {
@@ -1023,7 +1211,7 @@ where
         EMAILS => OutwardDraftChannel::Email,
         APPLE_CALENDAR => OutwardDraftChannel::CalendarInvite,
         VDIRSYNCER => return Err("Calendar & Contacts only syncs folders: it sends no invitation. Ask again with the invite going through Google Workspace or Apple Calendar (nothing was sent; this yes was not used)".into()),
-        GOOGLE_WORKSPACE | FASTMAIL => {
+        GOOGLE_WORKSPACE | FASTMAIL | MICROSOFT_365 => {
             return Err(format!(
                 "{} sends through its own MCP tools: call its send (or event) tool with `{DRAFT_ARG}`: {{\"ask\": \"{ask}\", \"part\": \"{part}\"}}; the hub sends the approved draft in its place",
                 friendly_name(&integration)
@@ -1234,7 +1422,7 @@ pub struct McpGated {
 /// files read and hashed). One is never picked for a call that names none:
 /// an old yes could go out in place of what the call is for. Its arguments
 /// are built from the draft and `schema`, the tool's own `inputSchema`
-/// ([`rewrite_args`]). `token_key` tells the session's profile
+/// ([`rewrite_args`]; Microsoft 365's, [`rewrite_m365_args`]). `token_key` tells the session's profile
 /// (`remote_mcp::token_key`). Refused: an
 /// outward send with no such draft, a server-side draft sent by id (its
 /// text is the server's, never the approved one), and any change to an
@@ -1253,6 +1441,10 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
         }
         return Ok(McpGate::Open);
     };
+    let words = name_words(tool);
+    if let Some(why) = (integration == MICROSOFT_365).then(|| m365_never(tool, &words, kind)).flatten() {
+        return Err(why);
+    }
     if kind == McpOutward::Unshown {
         return Err(format!(
             "`{tool}` may tell an event's guests, and an Inbox draft does not show the member which event it changes or answers, so Pill never sends it. To change an event without telling anyone, say so in the tool's own argument (`notificationLevel`: \"NONE\"), adding no one; otherwise the member does it in {}",
@@ -1260,7 +1452,6 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
         ));
     }
     let Some(way) = way else { return Err(mcp_refusal(integration, "the hub cannot check it against an approved draft yet: retry")) };
-    let words = name_words(tool);
     if kind == McpOutward::Email && words.iter().any(|w| w == "draft") && !words.iter().any(|w| w == "create" || w == "save") {
         return Err(mcp_refusal(integration, "a draft kept on the server is sent as the server holds it, never as approved: call the server's send tool itself"));
     }
@@ -1282,7 +1473,8 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
     let files = verify_attachments(way, thread, &approved).await.map_err(|why| mcp_refusal(integration, &why))?;
     let account = account_of(way, integration, profile_matches).await;
     let given = args.as_object().cloned().unwrap_or_default();
-    let built = rewrite_args(kind, tool, &given, &approved, &files, schema, account.as_deref()).map_err(|why| mcp_refusal(integration, &why))?;
+    let built = if integration == MICROSOFT_365 { rewrite_m365_args(tool, &given, &approved, &files, account.as_deref()) } else { rewrite_args(kind, tool, &given, &approved, &files, schema, account.as_deref()) };
+    let built = built.map_err(|why| mcp_refusal(integration, &why))?;
     let mut rewritten = message.clone();
     let Some(params) = rewritten.pointer_mut("/params").and_then(Value::as_object_mut) else { return Err(mcp_refusal(integration, "the call has no `params`")) };
     params.insert("arguments".into(), Value::Object(built));
@@ -1690,19 +1882,294 @@ fn same_files(given: &Map<String, Value>, files: &[VerifiedAttachment]) -> Resul
     }
 }
 
+/// An object's entries under their keys as `plain` writes them, each once:
+/// Graph reads a name in any case, so two spellings of one would leave it to
+/// the server which is sent.
+fn entries(map: &Map<String, Value>, plain: impl Fn(&str) -> String) -> Result<BTreeMap<String, (&str, &Value)>, String> {
+    let mut out = BTreeMap::new();
+    for (key, value) in map {
+        if out.insert(plain(key), (key.as_str(), value)).is_some() {
+            return Err(format!("the call says `{key}` twice, spelled two ways: leave it out"));
+        }
+    }
+    Ok(out)
+}
+
+/// A Microsoft 365 call's own argument, in any of the spellings its server
+/// or a harness gives it (`userId`, `user-id`, `Body`).
+fn m365_key(key: &str) -> String {
+    key.to_lowercase().replace(['-', '_'], "")
+}
+
+/// Microsoft Graph's own limits on what is sent in one request: a file
+/// under 3 MB, and 4 MB for the whole of it, its files a third larger in it.
+const M365_FILE_MOST: u64 = 3_000_000;
+const M365_BODY_MOST: usize = 4_000_000;
+
+/// Refused before the yes is spent, as Graph would refuse it after.
+fn m365_too_large(what: &str) -> String {
+    format!("{what}: Microsoft 365 sends files of under 3 MB each from Pill, and 4 MB in all (about 3 MB of files). An answered draft cannot be changed, so ask again with smaller files, or a link to them. Nothing was sent; the member's yes was not used")
+}
+
+fn m365_unapproved(key: &str) -> String {
+    format!("the call says `{key}`, which the member never approved: leave it out (Pill builds the whole `body` from the draft), or ask again with it in the draft")
+}
+
+/// A nested object of a Microsoft 365 call, if it says anything there.
+fn m365_object<'a>(key: &str, value: &'a Value) -> Result<Option<&'a Map<String, Value>>, String> {
+    match value {
+        Value::Object(map) => Ok(Some(map)),
+        other if !says_something(other) => Ok(None),
+        _ => Err(format!("the call's `{key}` is not an object, so what it says is not known: leave it out, Pill builds it from the draft")),
+    }
+}
+
+/// A Microsoft 365 send's arguments, built from the approved draft alone as
+/// Microsoft Graph takes them: the server cuts a body's schema down to a
+/// free object, so what it lists says nothing of its fields. What the draft
+/// says takes the call's place; what changes nothing the member approved is
+/// kept, each only as the server's own schema takes it (one it does not
+/// take has the server wrap the whole body in another, and Graph refuse it
+/// with the yes spent); anything else refuses the call before that.
+pub fn rewrite_m365_args(tool: &str, given: &Map<String, Value>, approved: &ApprovedOutwardDraft, files: &[VerifiedAttachment], account: Option<&str>) -> Result<Map<String, Value>, String> {
+    let name = name_words(tool).join("-");
+    let mail = M365_SENDS.contains(&name.as_str());
+    if !mail && !M365_NEW_EVENTS.contains(&name.as_str()) {
+        return Err(format!("Pill does not know how `{tool}` sends: use `send-mail` or `create-calendar-event`"));
+    }
+    let when = if mail { None } else { Some(when_of(approved)?) };
+    // Whose mailbox or which calendar it goes through, where the tool asks.
+    let place = match name.as_str() {
+        "send-shared-mailbox-mail" | "create-shared-calendar-event" => Some("userId"),
+        "create-specific-calendar-event" => Some("calendarId"),
+        _ => None,
+    };
+    let mut out = Map::new();
+    let mut at: Option<&str> = None;
+    let mut said: Option<&Map<String, Value>> = None;
+    for (plain, (key, value)) in entries(given, m365_key)? {
+        let keeps = ["includeHeaders", "excludeResponse", "confirm"].into_iter().find(|kept| kept.to_lowercase() == plain);
+        match (plain.as_str(), keeps, value) {
+            _ if key == DRAFT_ARG => {}
+            ("body", ..) => said = m365_object(key, value)?,
+            (_, Some(kept), Value::Bool(_)) => {
+                out.insert(kept.to_owned(), value.clone());
+            }
+            ("timezone", _, Value::String(zone)) if !zone.trim().is_empty() && when.is_some() => {
+                let zoned = when.as_ref().map(|when| when.zone).filter(|zoned| zone.trim().parse::<chrono_tz::Tz>().ok() == Some(*zoned));
+                let zoned = zoned.ok_or_else(|| format!("the approved invite is in another time zone than the call's ({zone:?}): leave `timezone` out"))?;
+                out.insert("timezone".into(), json!(zoned.name()));
+            }
+            (plain, _, Value::String(id)) if place.is_some_and(|place| place.to_lowercase() == plain) => at = Some(id.trim()).filter(|id| !id.is_empty()),
+            _ if says_something(value) => return Err(m365_unapproved(key)),
+            _ => {}
+        }
+    }
+    if let Some(place) = place {
+        let at = at.ok_or_else(|| format!("`{tool}` needs `{place}`: say it beside `{DRAFT_ARG}`"))?;
+        // It goes in the request's address: none of what parts one.
+        if place == "userId" && at.contains(['/', '\\', '?', '#', '%']) {
+            return Err(format!("`userId` is {at:?}: name the mailbox or the calendar's owner by a plain address"));
+        }
+        out.insert(place.to_owned(), json!(at));
+    }
+    let empty = Map::new();
+    let said = said.unwrap_or(&empty);
+    let body = match &when {
+        None => m365_mail(said, approved, files, account, at)?,
+        Some(when) => m365_event(&name, said, approved, files, account, at, when)?,
+    };
+    if serde_json::to_vec(&body).map_or(usize::MAX, |written| written.len()) > M365_BODY_MOST {
+        return Err(m365_too_large("the approved draft is over 4 MB with its files"));
+    }
+    out.insert("body".into(), Value::Object(body));
+    Ok(out)
+}
+
+/// `sendMail`'s body. `mailbox`: the shared one it goes out from, which the
+/// card must have named, address and all.
+fn m365_mail(said: &Map<String, Value>, approved: &ApprovedOutwardDraft, files: &[VerifiedAttachment], account: Option<&str>, mailbox: Option<&str>) -> Result<Map<String, Value>, String> {
+    let label = approved.from_label.as_deref().unwrap_or_default();
+    match mailbox {
+        Some(mailbox) => {
+            if !is_address(mailbox) || address_of(mailbox) != mailbox {
+                return Err(format!("`userId` is {mailbox:?}: name the shared mailbox by its address, so it can be held to the one the member saw"));
+            }
+            if !(is_address(label) && address_of(label).eq_ignore_ascii_case(mailbox)) {
+                return Err(format!("it would go out from {mailbox}, which the approved draft does not show: ask again with `from_label` `{mailbox}` or `Name <{mailbox}>`"));
+            }
+            same_sender(label, Some(mailbox))?;
+        }
+        None => same_sender(label, account)?,
+    }
+    if let Some(file) = files.iter().find(|file| file.bytes.len() as u64 >= M365_FILE_MOST) {
+        return Err(m365_too_large(&format!("`{}` is 3 MB or more", file.name)));
+    }
+    let people = |all: &[String]| all.iter().map(|who| json!({ "emailAddress": { "address": address_of(who) } })).collect::<Vec<_>>();
+    // `text`, in lowercase: the server's schema takes no other spelling.
+    let mut message = Map::from_iter([("subject".to_owned(), json!(approved.subject)), ("body".to_owned(), json!({ "contentType": "text", "content": approved.body })), ("toRecipients".to_owned(), json!(people(&approved.to)))]);
+    if !approved.cc.is_empty() {
+        message.insert("ccRecipients".into(), json!(people(&approved.cc)));
+    }
+    if !files.is_empty() {
+        use base64::Engine as _;
+        let kept = files.iter().map(|file| {
+            json!({ "@odata.type": "#microsoft.graph.fileAttachment", "name": file.name, "contentType": media_type_header(&file.media_type), "contentBytes": base64::engine::general_purpose::STANDARD.encode(&file.bytes) })
+        });
+        message.insert("attachments".into(), Value::Array(kept.collect()));
+    }
+    // Always kept in Sent, whatever the call says, for the member to find.
+    let mut out = Map::from_iter([("SaveToSentItems".to_owned(), json!(true))]);
+    for (plain, (key, value)) in entries(said, str::to_lowercase)? {
+        match (plain.as_str(), value) {
+            ("message", value) => {
+                let Some(given) = m365_object(key, value)? else { continue };
+                for (plain, (key, value)) in entries(given, str::to_lowercase)? {
+                    match plain.as_str() {
+                        "subject" | "body" | "torecipients" | "ccrecipients" => {}
+                        "attachments" => m365_same_files(value, files)?,
+                        "importance" if says_something(value) => {
+                            message.insert("importance".into(), m365_one_of(key, value, &["low", "normal", "high"])?);
+                        }
+                        _ if says_something(value) => return Err(m365_unapproved(key)),
+                        _ => {}
+                    }
+                }
+            }
+            ("savetosentitems", Value::Bool(_)) => {}
+            _ if says_something(value) => return Err(m365_unapproved(key)),
+            _ => {}
+        }
+    }
+    out.insert("Message".into(), Value::Object(message));
+    Ok(out)
+}
+
+/// The files a Graph message names, held to the draft's ([`same_files`]).
+fn m365_same_files(value: &Value, files: &[VerifiedAttachment]) -> Result<(), String> {
+    let mut named = Vec::new();
+    for item in match value {
+        Value::Array(items) => items.as_slice(),
+        other if !says_something(other) => return Ok(()),
+        _ => return Err("the call's `attachments` is not a list: leave it out, the hub attaches the approved files".into()),
+    } {
+        let Some(item) = item.as_object() else { return Err("the call names a file with no `name`: leave `attachments` out, the hub attaches the approved files".into()) };
+        let mut plain = Map::new();
+        for (lower, (key, value)) in entries(item, str::to_lowercase)? {
+            let key = match lower.as_str() {
+                "@odata.type" if value.as_str().is_some_and(|kind| kind.trim_start_matches('#').eq_ignore_ascii_case("microsoft.graph.fileAttachment")) => continue,
+                "size" if value.is_number() => continue,
+                "name" => "name",
+                "contenttype" => "contentType",
+                "contentbytes" => "content",
+                _ => key,
+            };
+            plain.insert(key.to_owned(), value.clone());
+        }
+        named.push(Value::Object(plain));
+    }
+    same_files(&Map::from_iter([("attachments".to_owned(), Value::Array(named))]), files)
+}
+
+/// One of the words Graph takes for `key`, spelled as it is there.
+fn m365_one_of(key: &str, value: &Value, words: &[&str]) -> Result<Value, String> {
+    let said = value.as_str().and_then(|said| words.iter().find(|word| word.eq_ignore_ascii_case(said.trim())));
+    said.map(|word| json!(word)).ok_or_else(|| format!("the call's `{key}` is none of {}: leave it out", words.join(", ")))
+}
+
+/// A new event's body. `at`: the calendar (its id), or the person whose
+/// calendar it goes in, which the card must have shown as its `Calendar`.
+fn m365_event(name: &str, said: &Map<String, Value>, approved: &ApprovedOutwardDraft, files: &[VerifiedAttachment], account: Option<&str>, at: Option<&str>, when: &When) -> Result<Map<String, Value>, String> {
+    if !files.is_empty() {
+        return Err("an invite here carries no files: ask again without them, or with a link in its notes".into());
+    }
+    let shown = fact(approved, CALENDAR_FACTS);
+    let label = approved.from_label.as_deref().unwrap_or_default();
+    match at {
+        Some(at) => {
+            let same = shown.is_some_and(|shown| shown == at || (is_address(at) && shown.eq_ignore_ascii_case(at)));
+            if !same {
+                return Err(format!("it would go in the calendar {at:?}, which the approved invite does not show: ask again with that as its `Calendar` fact"));
+            }
+            // In someone else's calendar, it is they who invite.
+            same_sender(label, if name == "create-shared-calendar-event" { Some(at).filter(|at| is_address(at)) } else { account })?;
+        }
+        None => {
+            same_sender(label, account)?;
+            let own = |calendar: &str| calendar.eq_ignore_ascii_case("primary") || account.is_some_and(|account| account.eq_ignore_ascii_case(calendar));
+            if let Some(shown) = shown.filter(|shown| !own(shown)) {
+                return Err(format!("the approved invite goes in {shown:?}, and `{name}` makes it in the member's own calendar: use `create-specific-calendar-event` with that as `calendarId`, or ask again with no `Calendar` fact"));
+            }
+        }
+    }
+    let clock = |at: chrono::NaiveDateTime| json!({ "dateTime": at.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": when.zone.name() });
+    let guests = |all: &[String], kind: &str| all.iter().map(|who| json!({ "emailAddress": { "address": address_of(who) }, "type": kind })).collect::<Vec<_>>();
+    let mut out = Map::from_iter([
+        ("subject".to_owned(), json!(approved.subject)),
+        ("body".to_owned(), json!({ "contentType": "text", "content": approved.body })),
+        ("start".to_owned(), clock(when.start)),
+        ("end".to_owned(), clock(when.end)),
+        ("attendees".to_owned(), Value::Array([guests(&approved.to, "required"), guests(&approved.cc, "optional")].concat())),
+    ]);
+    let shown_at = fact(approved, PLACE_FACTS);
+    if let Some(place) = shown_at {
+        out.insert("location".into(), json!({ "displayName": place }));
+    }
+    for (plain, (key, value)) in entries(said, str::to_lowercase)? {
+        let kept = match (plain.as_str(), value) {
+            ("subject" | "body" | "attendees", _) => continue,
+            ("start", value) if says_something(value) => {
+                same_time("start", value, when.start, when)?;
+                continue;
+            }
+            ("end", value) if says_something(value) => {
+                same_time("end", value, when.end, when)?;
+                continue;
+            }
+            ("location", _) if shown_at.is_some() => continue,
+            ("location", value) if says_something(value) => return Err("the approved invite shows no place, so the member never saw the call's: ask again with a `Location` fact".into()),
+            ("isonlinemeeting", Value::Bool(_)) => ("isOnlineMeeting", value.clone()),
+            ("isreminderon", Value::Bool(_)) => ("isReminderOn", value.clone()),
+            ("allownewtimeproposals", Value::Bool(_)) => ("allowNewTimeProposals", value.clone()),
+            ("responserequested", Value::Bool(_)) => ("responseRequested", value.clone()),
+            ("reminderminutesbeforestart", Value::Number(minutes)) if minutes.as_i64().is_some_and(|minutes| i32::try_from(minutes).is_ok()) => ("reminderMinutesBeforeStart", value.clone()),
+            ("categories", Value::Array(all)) if all.iter().all(Value::is_string) => ("categories", value.clone()),
+            ("onlinemeetingprovider", value) if says_something(value) => ("onlineMeetingProvider", m365_one_of(key, value, &["unknown", "teamsForBusiness", "skypeForBusiness", "skypeForConsumer"])?),
+            ("showas", value) if says_something(value) => ("showAs", m365_one_of(key, value, &["free", "tentative", "busy", "oof", "workingElsewhere", "unknown"])?),
+            ("importance", value) if says_something(value) => ("importance", m365_one_of(key, value, &["low", "normal", "high"])?),
+            (_, value) if says_something(value) => return Err(m365_unapproved(key)),
+            _ => continue,
+        };
+        out.insert(kept.0.to_owned(), kept.1);
+    }
+    Ok(out)
+}
+
 /// What a hosted server answered a gated send, settled on its outward
 /// action: an error (`isError`, or a JSON-RPC `error`) cancels it with
 /// why; anything else resolves it with the ids the answer carries.
+///
+/// Microsoft 365's server says a request Graph never answered (a timeout, a
+/// connection lost) and one Graph refused in the same way, and sends neither
+/// again: only a `4xx` it names (`_meta.http_status`), or a call it could
+/// not read, was surely not sent. Any other is not confirmed.
 pub fn mcp_outcome(approved: &ApprovedOutwardDraft, answer: Option<&Value>) -> Result<Sent, String> {
     let Some(answer) = answer else { return Err(format!("{UNCONFIRMED}the server gave no answer")) };
+    let m365 = approved.integration_id.as_deref().is_some_and(|id| id.trim().eq_ignore_ascii_case(MICROSOFT_365));
+    let refused = |said: &str, surely: bool| {
+        let said = one_line(said, 200);
+        Err(if surely { format!("the server refused it: {said}") } else { format!("{UNCONFIRMED}the server answered with an error: {said}") })
+    };
     if let Some(error) = answer.get("error") {
         let said = error.get("message").and_then(Value::as_str).unwrap_or("an error");
-        return Err(format!("the server refused it: {}", one_line(said, 200)));
+        let unread = error.get("code").and_then(Value::as_i64).is_some_and(|code| matches!(code, -32700 | -32602..=-32600));
+        return refused(said, !m365 || unread);
     }
     let result = answer.get("result").cloned().unwrap_or(Value::Null);
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
         let said = result.pointer("/content/0/text").and_then(Value::as_str).unwrap_or("an error");
-        return Err(format!("the server refused it: {}", one_line(said, 200)));
+        let status = result.pointer("/_meta/http_status").and_then(Value::as_i64);
+        return refused(said, !m365 || status.is_some_and(|status| (400..500).contains(&status)));
     }
     Ok(Sent { references: provider_ids(&result), recipients: approved.to.iter().chain(&approved.cc).map(|r| address_of(r).to_owned()).collect() })
 }
@@ -1716,6 +2183,7 @@ pub fn refused_answer(id: Option<&Value>, why: &str) -> Value {
 /// A gated send claimed and on its way to a hosted server: settled from
 /// its answer ([`Settling::finish`]), or, dropped unanswered (the call
 /// failed before any answer, or was stopped), cancelled.
+#[derive(Debug)]
 pub struct Settling {
     way: std::sync::Weak<WayIn>,
     approved: Option<ApprovedOutwardDraft>,
@@ -1739,6 +2207,22 @@ impl Settling {
         let (Some(approved), Some(way)) = (self.approved.take(), self.way.upgrade()) else { return };
         let outcome = mcp_outcome(&approved, answer);
         let _ = settle(&way, &approved, outcome).await;
+    }
+
+    /// The outcome of a send its server answered through its machine, off
+    /// the reader that took the answer: [`Settling::finish`] where `gone` is
+    /// not said, else [`Settling::not_sent`].
+    pub fn finish_apart(self, answer: Option<Value>, gone: bool) {
+        // With no runtime left it is dropped here, and the hub says it not
+        // confirmed as it starts again.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            if gone {
+                self.not_sent("its session with the server had ended").await;
+            } else {
+                self.finish(answer.as_ref()).await;
+            }
+        });
     }
 }
 
@@ -2209,6 +2693,311 @@ mod tests {
         for args in [json!({ "notificationMinutes": 10 }), json!({ "notifications": [] }), json!({ "sendUpdates": { "to": "none" } }), json!({ "sendNotifications": 0 })] {
             assert!(event(args.clone()).unwrap_err().contains("neither text nor true or false"), "{args}");
         }
+    }
+
+    /// Every tool the pinned Microsoft 365 server offers, by its Graph
+    /// address (`tests/fixtures/ms365-tools-0.207.2.txt`): what it does, and
+    /// its name.
+    fn m365_tools() -> Vec<(&'static str, &'static str, &'static str)> {
+        let words = |line: &'static str| {
+            let mut words = line.split(' ');
+            (words.next().unwrap(), words.next().unwrap(), words.next().unwrap())
+        };
+        include_str!("../../tests/fixtures/ms365-tools-0.207.2.txt").lines().filter(|line| !line.starts_with('#')).map(words).collect()
+    }
+
+    fn m365(tool: &str, args: &Value) -> Option<McpOutward> {
+        classify_mcp(MICROSOFT_365, tool, args, &Value::Null)
+    }
+
+    /// The audit is of the version the manifest pins: a new one's tools are
+    /// read, and the list made again, before it moves.
+    #[test]
+    fn every_microsoft_365_tool_is_classed_as_its_graph_address_says() {
+        let catalog = super::super::Catalog::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+        assert_eq!(catalog.get(MICROSOFT_365).unwrap().raw["install"]["version"], "0.207.2");
+        let tools = m365_tools();
+        assert_eq!((tools.len(), tools.iter().filter(|(access, ..)| *access == "write").count()), (383, 190));
+        let guests = json!({ "body": { "attendees": [{ "emailAddress": { "address": "a@b.example" } }] } });
+        let mut held = 0;
+        for (_, does, tool) in tools {
+            let (solo, with_guests) = match does {
+                "send" | "refused" => (Some(McpOutward::Email), Some(McpOutward::Email)),
+                "change" => (Some(McpOutward::Unshown), Some(McpOutward::Unshown)),
+                "event" => (None, Some(McpOutward::Invite)),
+                _ => (None, None),
+            };
+            assert_eq!(m365(tool, &json!({ "body": { "subject": "Focus" } })), solo, "{tool}");
+            assert_eq!(m365(tool, &guests), with_guests, "{tool}");
+            // However a harness spells it.
+            assert_eq!(m365(&tool.replace('-', "_").to_uppercase(), &guests), with_guests, "{tool}");
+            let words = name_words(tool);
+            let refused = with_guests.and_then(|kind| m365_never(tool, &words, kind));
+            assert_eq!(refused.is_some(), does == "change" || (does == "refused" && !tool.contains("draft")), "{tool}: {refused:?}");
+            assert!(refused.is_none_or(|why| !why.contains("notificationLevel")), "{tool}: Graph has no such argument");
+            held += usize::from(with_guests.is_some());
+        }
+        assert_eq!(held, 24);
+    }
+
+    /// Guests are found wherever Graph reads them, a body given as text is
+    /// never taken to name none, and a tool a later version adds is held
+    /// where it reads as sending.
+    #[test]
+    fn microsoft_365_guests_and_unknown_sends_are_never_let_through() {
+        for args in [
+            json!({ "body": { "Attendees": [{ "emailAddress": { "address": "a@b.example" } }] } }),
+            json!({ "attendees": [{ "emailAddress": { "address": "a@b.example" } }] }),
+            json!({ "body": "{\"attendees\":[{\"emailAddress\":{\"address\":\"a@b.example\"}}]}" }),
+            json!({ "body": [{ "attendees": ["a@b.example"] }] }),
+            json!({ "Body": "{}" }),
+            json!({ "BODY": "attendees" }),
+        ] {
+            for tool in M365_NEW_EVENTS {
+                assert_eq!(m365(tool, &args), Some(McpOutward::Invite), "{tool} {args}");
+            }
+        }
+        assert_eq!(m365("create-calendar-event", &json!({ "body": { "subject": "Focus", "attendees": [] } })), None);
+        let guests = json!({ "body": { "attendees": ["a@b.example"] } });
+        for (tool, kind) in [
+            ("send-email-with-template", McpOutward::Email),
+            ("send-group-mail", McpOutward::Email),
+            ("resend-message", McpOutward::Email),
+            ("forward-contact", McpOutward::Email),
+            ("reply-all-message", McpOutward::Email),
+            ("create-and-send-draft", McpOutward::Email),
+            ("graph-batch", McpOutward::Email),
+            ("execute-tool", McpOutward::Email),
+            ("send-calendar-invite", McpOutward::Unshown),
+            ("invite-to-event", McpOutward::Unshown),
+            ("cancel-group-event", McpOutward::Unshown),
+            ("propose-new-meeting-time", McpOutward::Unshown),
+            ("add-calendar-event-attendee", McpOutward::Unshown),
+            ("remove-event-participants", McpOutward::Unshown),
+            ("create-group-event", McpOutward::Invite),
+        ] {
+            assert_eq!(m365(tool, &guests), Some(kind), "{tool}");
+            assert!(m365_never(tool, &name_words(tool), kind).is_some(), "{tool}: never built from a draft");
+        }
+        for args in [json!({ "emailAddress": { "address": "a@b.example" } }), json!({})] {
+            assert_eq!(m365("add-calendar-event-attendee", &args), Some(McpOutward::Unshown), "whoever its arguments name: {args}");
+        }
+        assert_eq!(m365("list-calendar-event-attendees", &guests), None);
+        for tool in ["send-chat-attachment", "forward-channel-message", "invite-team-member", "create-draft-from-template", "list-sent-messages"] {
+            assert_eq!(m365(tool, &guests), None, "{tool}");
+        }
+    }
+
+    fn graph(tool: &str, args: Value, d: &ApprovedOutwardDraft, files: &[VerifiedAttachment], account: Option<&str>) -> Result<Value, String> {
+        rewrite_m365_args(tool, args.as_object().unwrap(), d, files, account).map(Value::Object)
+    }
+
+    #[test]
+    fn a_microsoft_365_email_is_built_from_the_approved_draft() {
+        let d = draft(OutwardDraftChannel::Email);
+        let to = json!([{ "emailAddress": { "address": "alex@supplier.example" } }]);
+        let cc = json!([{ "emailAddress": { "address": "robin@print.example" } }]);
+        let message = json!({ "subject": "Terms accepted", "body": { "contentType": "text", "content": d.body }, "toRecipients": to, "ccRecipients": cc });
+        // `Text` would have the server wrap the whole body in another.
+        for args in [json!({}), json!({ "body": null }), json!({ "_pill_outward_draft": { "ask": "a" }, "body": { "message": { "Subject": "Other", "body": { "contentType": "html", "content": "<b>x</b>" }, "ToRecipients": [{ "emailAddress": { "address": "eve@x.example" } }], "bccRecipients": [], "isDraft": false } } })] {
+            assert_eq!(graph("send-mail", args.clone(), &d, &[], OPS).unwrap(), json!({ "body": { "Message": message, "SaveToSentItems": true } }), "{args}");
+        }
+        let kept = graph("send-mail", json!({ "includeHeaders": true, "excludeResponse": false, "confirm": true, "body": { "Message": { "importance": "High" }, "saveToSentItems": false } }), &d, &[], OPS).unwrap();
+        assert_eq!((&kept["includeHeaders"], &kept["excludeResponse"], &kept["confirm"]), (&json!(true), &json!(false), &json!(true)));
+        assert_eq!((&kept["body"]["Message"]["importance"], &kept["body"]["SaveToSentItems"]), (&json!("high"), &json!(true)), "a copy is always kept in Sent");
+        let eve = json!([{ "emailAddress": { "address": "eve@x.example" } }]);
+        for field in ["bccRecipients", "BccRecipients", "from", "sender", "replyTo", "internetMessageHeaders", "singleValueExtendedProperties", "conversationId", "@odata.bind"] {
+            for message in ["Message", "message"] {
+                let why = graph("send-mail", json!({ "body": { message: { field: eve } } }), &d, &[], OPS).unwrap_err();
+                assert!(why.contains(field), "{field}: {why}");
+            }
+        }
+        for args in [
+            json!({ "account": "other@pill.dev" }),
+            json!({ "userId": "boss@pill.dev" }),
+            json!({ "Message": { "bccRecipients": eve } }),
+            json!({ "confirm": "yes" }),
+            json!({ "timezone": "Europe/Tallinn" }),
+            json!({ "body": "{\"Message\":{}}" }),
+            json!({ "body": { "Message": "x" } }),
+            json!({ "body": { "Message": {}, "message": { "subject": "x" } } }),
+            json!({ "body": { "Message": { "importance": "urgent" } } }),
+            json!({ "body": { "SaveToSentItems": "no" } }),
+        ] {
+            assert!(graph("send-mail", args.clone(), &d, &[], OPS).is_err(), "{args}");
+        }
+        // Who it is from is the account's own, or no address is shown.
+        assert!(graph("send-mail", json!({}), &d, &[], Some("other@pill.dev")).unwrap_err().contains("ask again with the right sender"));
+        assert!(graph("send-mail", json!({}), &d, &[], None).unwrap_err().contains("ask again with no address"));
+        for tool in ["reply-mail-message", "send-draft-message", "send-newsletter"] {
+            assert!(graph(tool, json!({}), &d, &[], OPS).is_err(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_microsoft_365_emails_files_are_the_hubs_own_bytes() {
+        let d = draft(OutwardDraftChannel::Email);
+        let files = [file("terms.pdf", b"%PD")];
+        let approved = json!([{ "@odata.type": "#microsoft.graph.fileAttachment", "name": "terms.pdf", "contentType": "application/pdf", "contentBytes": "JVBE" }]);
+        let email = |attachments: Value| graph("send-mail", json!({ "body": { "Message": { "attachments": attachments } } }), &d, &files, OPS);
+        for given in [json!(null), json!([]), json!([{ "@odata.type": "#microsoft.graph.fileAttachment", "Name": "terms.pdf", "contentBytes": "ZXZpbA==", "isInline": false, "size": 4 }])] {
+            assert_eq!(email(given.clone()).unwrap()["body"]["Message"]["attachments"], approved, "{given}: never the call's bytes");
+        }
+        for given in [
+            json!([{ "name": "secrets.zip", "contentBytes": "eA==" }]),
+            json!([{ "name": "terms.pdf" }, { "name": "terms.pdf" }]),
+            json!([{ "@odata.type": "#microsoft.graph.referenceAttachment", "name": "terms.pdf" }]),
+            json!([{ "name": "terms.pdf", "sourceUrl": "https://x.example/f" }]),
+            json!([{ "name": "terms.pdf", "isInline": true }]),
+            json!(["terms.pdf"]),
+            json!("terms.pdf"),
+        ] {
+            assert!(email(given.clone()).is_err(), "{given}");
+        }
+    }
+
+    /// Files Graph would refuse once the yes is spent are refused before.
+    #[test]
+    fn a_microsoft_365_email_past_graphs_limits_is_refused() {
+        let d = draft(OutwardDraftChannel::Email);
+        let of = |sizes: &[usize]| {
+            let files: Vec<VerifiedAttachment> = sizes.iter().enumerate().map(|(n, size)| file(&format!("{n}.bin"), &vec![7u8; *size])).collect();
+            graph("send-mail", json!({}), &d, &files, OPS)
+        };
+        for fits in [&[2_900_000][..], &[1_400_000, 1_400_000]] {
+            assert!(of(fits).is_ok(), "{fits:?}");
+        }
+        for over in [&[3_000_000][..], &[4 * 1024 * 1024], &[1_600_000, 1_600_000]] {
+            let why = of(over).unwrap_err();
+            assert!(why.contains("under 3 MB each") && why.contains("4 MB in all") && why.contains("yes was not used"), "{over:?}: {why}");
+        }
+        let mut long = draft(OutwardDraftChannel::Email);
+        long.body = "x".repeat(M365_BODY_MOST);
+        assert!(graph("send-mail", json!({}), &long, &[], OPS).is_err());
+    }
+
+    /// Only what Microsoft 365 surely did not send is said not sent.
+    #[test]
+    fn a_microsoft_365_error_with_no_refusal_from_graph_is_not_confirmed() {
+        let mut d = draft(OutwardDraftChannel::Email);
+        let failed = |status: Option<u16>| {
+            let mut answer = json!({ "result": { "isError": true, "content": [{ "type": "text", "text": "{\"error\":\"x\"}" }] } });
+            if let Some(status) = status {
+                answer["result"]["_meta"] = json!({ "http_status": status });
+            }
+            answer
+        };
+        let error = |code: i64| json!({ "error": { "code": code, "message": "x" } });
+        let sure = |d: &ApprovedOutwardDraft, answer: &Value| !mcp_outcome(d, Some(answer)).unwrap_err().starts_with(UNCONFIRMED);
+        for answer in [failed(None), failed(Some(504)), failed(Some(503)), failed(Some(500)), failed(Some(202)), error(-32603), error(-32001)] {
+            assert!(sure(&d, &answer), "another server's error is its refusal: {answer}");
+            d.integration_id = Some("Microsoft-365".into());
+            assert!(!sure(&d, &answer), "{answer}");
+            d.integration_id = Some(EMAILS.into());
+        }
+        d.integration_id = Some(MICROSOFT_365.into());
+        for answer in [failed(Some(400)), failed(Some(403)), failed(Some(429)), failed(Some(499)), error(-32602), error(-32601)] {
+            assert!(sure(&d, &answer), "{answer}");
+        }
+    }
+
+    /// Mail from a shared mailbox goes out only as the one the card named.
+    #[test]
+    fn a_shared_mailbox_sends_only_what_was_approved_as_from_it() {
+        let mut d = draft(OutwardDraftChannel::Email);
+        let send = |d: &ApprovedOutwardDraft, user: Value| graph("send-shared-mailbox-mail", json!({ "userId": user }), d, &[], Some("me@pill.dev"));
+        for label in ["ops@pill.dev", "Pill Ops <OPS@pill.dev>"] {
+            d.from_label = Some(label.into());
+            assert_eq!(send(&d, json!(" ops@pill.dev ")).unwrap()["userId"], "ops@pill.dev", "{label}");
+        }
+        assert_eq!(graph("send-shared-mailbox-mail", json!({ "user-id": "ops@pill.dev" }), &d, &[], None).unwrap()["userId"], "ops@pill.dev", "the server's other spelling");
+        assert!(graph("send-shared-mailbox-mail", json!({ "userId": "ops@pill.dev", "user-id": "eve@pill.dev" }), &d, &[], None).is_err());
+        for user in [json!("sales@pill.dev"), json!("me"), json!("8f14e45f-ceea-4672-9a3b-1f0a7b2c3d4e"), json!("Ops <ops@pill.dev>"), json!(""), json!(null), json!(7)] {
+            assert!(send(&d, user.clone()).is_err(), "{user}");
+        }
+        for odd in ["ops/../eve@pill.dev", "ops\\x@pill.dev", "ops?x@pill.dev", "ops#x@pill.dev", "ops%2f@pill.dev"] {
+            d.from_label = Some(odd.into());
+            assert!(send(&d, json!(odd)).unwrap_err().contains("plain address"), "{odd}");
+        }
+        for label in [None, Some("Pill Ops"), Some("me@pill.dev"), Some("me@pill.dev <ops@pill.dev>")] {
+            d.from_label = label.map(str::to_owned);
+            assert!(send(&d, json!("ops@pill.dev")).is_err(), "{label:?}: the card must show whose mailbox it is");
+        }
+    }
+
+    #[test]
+    fn a_microsoft_365_invite_is_built_from_the_approved_draft() {
+        let d = invite(&TIMES);
+        let at = |clock: &str| json!({ "dateTime": clock, "timeZone": "Europe/Tallinn" });
+        let body = json!({ "subject": "Terms accepted", "body": { "contentType": "text", "content": d.body }, "start": at("2027-01-08T10:00:00"), "end": at("2027-01-08T10:30:00"),
+            "attendees": [{ "emailAddress": { "address": "alex@supplier.example" }, "type": "required" }, { "emailAddress": { "address": "robin@print.example" }, "type": "optional" }] });
+        let event = |args: Value| graph("create-calendar-event", args, &d, &[], OPS);
+        for args in [json!({}), json!({ "body": { "subject": "x", "Attendees": [{ "emailAddress": { "address": "eve@x.example" } }], "start": at("2027-01-08T10:00:00.0000000"), "End": { "dateTime": "2027-01-08T10:30" }, "hideAttendees": false, "recurrence": null } })] {
+            assert_eq!(event(args.clone()).unwrap(), json!({ "body": body }), "{args}");
+        }
+        let kept = event(json!({ "timezone": "Europe/Tallinn", "body": { "showAs": "busy", "isOnlineMeeting": true, "onlineMeetingProvider": "teamsForBusiness", "isReminderOn": false, "reminderMinutesBeforeStart": 0, "allowNewTimeProposals": false, "responseRequested": true, "categories": ["Work"], "importance": "low" } })).unwrap();
+        assert_eq!(kept["timezone"], "Europe/Tallinn");
+        for (key, value) in [("showAs", json!("busy")), ("isOnlineMeeting", json!(true)), ("onlineMeetingProvider", json!("teamsForBusiness")), ("isReminderOn", json!(false)), ("reminderMinutesBeforeStart", json!(0)), ("allowNewTimeProposals", json!(false)), ("responseRequested", json!(true)), ("categories", json!(["Work"])), ("importance", json!("low"))] {
+            assert_eq!(kept["body"][key], value, "{key}");
+        }
+        for args in [
+            json!({ "body": { "start": at("2027-01-09T10:00:00") } }),
+            json!({ "body": { "start": { "dateTime": "2027-01-08T10:00:00", "timeZone": "UTC" } } }),
+            json!({ "body": { "location": { "displayName": "Elsewhere" } } }),
+            json!({ "body": { "locations": [{ "displayName": "Elsewhere" }] } }),
+            json!({ "body": { "recurrence": { "pattern": {} } } }),
+            json!({ "body": { "isAllDay": true } }),
+            json!({ "body": { "sensitivity": "private" } }),
+            json!({ "body": { "organizer": { "emailAddress": { "address": "boss@pill.dev" } } } }),
+            json!({ "body": { "hideAttendees": true } }),
+            json!({ "body": { "attachments": [{ "name": "a" }] } }),
+            json!({ "body": { "extensions": [{ "id": "x" }] } }),
+            json!({ "body": { "showAs": "away" } }),
+            json!({ "body": { "isOnlineMeeting": "yes" } }),
+            json!({ "timezone": "America/New_York" }),
+            json!({ "attendees": [{ "emailAddress": { "address": "eve@x.example" } }] }),
+            json!({ "calendarId": "AAMk1" }),
+        ] {
+            assert!(event(args.clone()).is_err(), "{args}");
+        }
+        assert!(graph("create-calendar-event", json!({}), &d, &[file("a.pdf", b"x")], OPS).unwrap_err().contains("no files"));
+        assert!(graph("create-calendar-event", json!({}), &invite(&TIMES[..2]), &[], OPS).unwrap_err().contains("time zone"));
+        let placed = graph("create-calendar-event", json!({ "body": { "location": { "displayName": "x" } } }), &invite(&[TIMES[0], TIMES[1], TIMES[2], ("Location", "Room 4")]), &[], OPS).unwrap();
+        assert_eq!(placed["body"]["location"], json!({ "displayName": "Room 4" }));
+    }
+
+    /// Whose calendar an invite goes in, and so who invites, is what the
+    /// card showed.
+    #[test]
+    fn a_microsoft_365_invite_goes_only_in_the_calendar_shown() {
+        let shown = |calendar: &str| {
+            let mut d = invite(&[TIMES[0], TIMES[1], TIMES[2], ("Calendar", calendar)]);
+            d.from_label = None;
+            d
+        };
+        let specific = |d: &ApprovedOutwardDraft, args: Value| graph("create-specific-calendar-event", args, d, &[], OPS);
+        assert_eq!(specific(&shown("AAMkAb="), json!({ "calendarId": "AAMkAb=" })).unwrap()["calendarId"], "AAMkAb=");
+        assert!(specific(&shown("AAMkAb="), json!({ "calendarId": "AAMkAB=" })).is_err(), "an id is as it is spelled");
+        assert!(specific(&shown("AAMkAb="), json!({})).unwrap_err().contains("needs `calendarId`"));
+        assert!(specific(&invite(&TIMES), json!({ "calendarId": "AAMkAb=" })).unwrap_err().contains("does not show"));
+        let shared = |d: &ApprovedOutwardDraft, args: Value| graph("create-shared-calendar-event", args, d, &[], OPS);
+        let mut boss = shown("boss@pill.dev");
+        assert_eq!(shared(&boss, json!({ "userId": "Boss@pill.dev" })).unwrap()["userId"], "Boss@pill.dev");
+        assert!(shared(&boss, json!({ "userId": "eve@pill.dev" })).is_err());
+        boss.from_label = Some("Pill Ops <ops@pill.dev>".into());
+        assert!(shared(&boss, json!({ "userId": "boss@pill.dev" })).unwrap_err().contains("right sender"), "it is the calendar's owner who invites");
+        // The member's own, by no other name.
+        for own in ["primary", "ops@pill.dev"] {
+            assert!(graph("create-calendar-event", json!({}), &shown(own), &[], OPS).is_ok(), "{own}");
+        }
+        assert!(graph("create-calendar-event", json!({}), &shown("Team"), &[], OPS).unwrap_err().contains("create-specific-calendar-event"));
+    }
+
+    /// No call waits on both a pre-flight yes and an approved draft.
+    #[test]
+    fn no_integration_is_held_for_both_a_preflight_and_a_draft() {
+        assert!(GATED.iter().all(|id| !super::super::preflight::GATED.contains(id)));
+        assert!(GATED.iter().all(|id| friendly_name(id) != friendly_name("")), "each said by a name of its own");
     }
 
     #[test]

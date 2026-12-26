@@ -1464,10 +1464,15 @@ impl WayIn {
             add.start_unchecked |= crate::integrations::starts_unchecked(&self.custom_plugins.for_owner(), &integration, provider);
         }
         // Who says how an approved email or invite went: the thread that sent
-        // it, where this hub sends none itself; whoever sent this, the hub's
-        // word alone.
+        // it, where this hub sends none itself, or not through the draft's
+        // own integration; whoever sent this, the hub's word alone.
         if let Command::OutwardRecord(record) = &mut envelope.command {
-            record.thread_settles_draft = !self.offers_feature(crate::integrations::outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
+            use crate::integrations::outward_email_cal as outward;
+            record.thread_settles_draft = match (&envelope.actor, &record.id) {
+                _ if !self.offers_feature(outward::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE) => true,
+                (Actor::Thread { .. }, Some(action)) => built_on_heap(|| outward::thread_settles(&self.record, action)).await,
+                _ => false,
+            };
         }
         // A profile moved to another machine or way in, or a connection's
         // machine moved under the profiles that follow it: each whose way in

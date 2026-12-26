@@ -1508,6 +1508,13 @@ impl Guard {
     }
 }
 
+/// What a guarded call is refused with before it left the hub (`said`),
+/// handed on with its outward action to say it was not sent.
+pub fn refused_unsent<T>(guard: &mut Option<Guard>, said: T) -> T {
+    mark(guard, Ended::NotSent);
+    said
+}
+
 /// How a guarded call ends if dropped from here on (none: nothing guarded).
 pub fn mark(guard: &mut Option<Guard>, ended: Ended) {
     if let Some(guard) = guard.as_mut() {

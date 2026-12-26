@@ -1019,6 +1019,9 @@ impl Hub {
         // ones' grants follow the Git screen: before any node joins, so a
         // thread's first seeding and push read the profiles.
         migrate_legacy_git_accounts(&record, clock.now()).await;
+        // Approved emails and invites this hub was sending as it stopped: how
+        // each went is not known, and is said so before any node joins.
+        integrations::outward_email_cal::settle_interrupted_sends(&record).await;
         // Connected built-ins whose manifest a release changed are brought to
         // it, and a hosted one with no sign-in kept is signed out now, before
         // its health is watched or a thread is told of it.

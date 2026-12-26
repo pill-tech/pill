@@ -711,3 +711,106 @@ async fn a_yes_from_before_the_hub_sent_drafts_never_goes_out_a_second_time() {
         assert_eq!(h.action(ask).await, before, "{integration} {status}: nothing is said of it");
     }
 }
+
+/// An email the hub was sending as it stopped is said not confirmed as it
+/// starts again, before any node joins; one never claimed, one settled and
+/// an action no draft recorded are left as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_the_hub_stopped_in_is_said_not_confirmed_as_it_starts_again() {
+    let h = start_hub("ni-w5-interrupted").await;
+    let times = json!([{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }, { "label": "Time zone", "value": "Europe/Tallinn" }]);
+    let (mail, invite) = (h.raise(email(json!({}))).await, h.raise(email(json!({ "channel": "calendar_invite", "integration_id": "apple-calendar", "event_meta": times }))).await);
+    // Each its own: two alike asked together are one ask.
+    let (unspent, sent, failed) = (h.raise(email(json!({ "subject": "Unspent" }))).await, h.raise(email(json!({ "subject": "Sent" }))).await, h.raise(email(json!({ "subject": "Failed" }))).await);
+    for ask in [&mail, &invite, &unspent, &sent, &failed] {
+        h.yes(ask).await;
+    }
+    for ask in [&mail, &invite, &sent, &failed] {
+        let approved = pill_hub::outward_draft::approved_from_record(&h.hub.way, ask, "p1").await.expect("approved");
+        outward::claim(&h.hub.way, &approved).await.expect("claimed");
+        if ask == &sent {
+            outward::settle(&h.hub.way, &approved, Ok(outward::Sent::default())).await.unwrap();
+        } else if ask == &failed {
+            outward::settle(&h.hub.way, &approved, Err("quota".into())).await.unwrap();
+        }
+    }
+    let other = match h.send(h.agent(), "outward.record", json!({ "kind": "order", "counterparty": "Print shop", "summary": "Ordered cards" })).await.unwrap().output {
+        Output::OutwardAction { id, .. } => id,
+        other => panic!("{other:?}"),
+    };
+    let before = [h.action(&unspent).await, h.action(&sent).await, h.action(&failed).await];
+
+    let h = restarted(h, |config| config.features_override = Some(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into())).await;
+    for ask in [&mail, &invite] {
+        let action = h.action(ask).await;
+        assert_eq!((action.status, action.summary.as_str()), (OutwardActionStatus::Cancelled, "Not confirmed: the hub restarted while sending"));
+    }
+    assert_eq!([h.action(&unspent).await, h.action(&sent).await, h.action(&failed).await], before);
+    let other = h.hub.record.read(move |store| store.find::<OutwardAction>(other.as_str())).await.unwrap().unwrap();
+    assert_eq!(other.status, OutwardActionStatus::Open);
+    // The unspent yes still sends.
+    outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": unspent, "part": "p1" }), |_, claim| async move {
+        claim.await?;
+        Ok(sent_ok())
+    })
+    .await
+    .expect("sent");
+}
+
+/// Where the hub sends drafts, a thread still says how one went that the
+/// hub never sends: through an integration it only calls, or none named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_settles_a_draft_only_its_own_tools_send() {
+    let h = start_hub("ni-w5-thread-settles").await;
+    let settle = |ask: AskId| {
+        let h = &h;
+        async move {
+            let id = h.action(&ask).await.id;
+            // Its own word for who may is never taken.
+            h.send(h.agent(), "outward.record", json!({ "id": id, "status": "resolved", "summary": "Sent", "thread_settles_draft": true })).await
+        }
+    };
+    for integration in [json!("resend"), json!("zoho-mail"), json!("my-own-mailer"), Value::Null] {
+        let ask = h.raise(email(json!({ "integration_id": integration }))).await;
+        h.yes(&ask).await;
+        settle(ask.clone()).await.unwrap_or_else(|why| panic!("{integration}: {why:?}"));
+        assert_eq!(h.action(&ask).await.status, OutwardActionStatus::Resolved, "{integration}");
+    }
+    for integration in outward::GATED.iter().map(|id| (*id).to_owned()).chain(["Emails".to_owned(), "MICROSOFT-365".to_owned()]) {
+        let ask = h.raise(email(json!({ "integration_id": integration }))).await;
+        h.yes(&ask).await;
+        let refused = settle(ask.clone()).await;
+        assert!(matches!(refused, Err(Rejected::NotAllowed { .. })), "{integration}: {refused:?}");
+        assert_eq!(h.action(&ask).await.status, OutwardActionStatus::Open, "{integration}");
+    }
+}
+
+/// Microsoft 365 sends through its own tools, held as a hosted server's
+/// are: told so by the CLIs' tool, its replies and event changes refused
+/// whatever they name, and an approved email built as Graph takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn microsoft_365_is_held_to_the_approved_draft() {
+    let h = start_hub("ni-w5-m365").await;
+    let ask = h.raise(email(json!({ "integration_id": "microsoft-365", "from_label": "Pill Ops" }))).await;
+    h.yes(&ask).await;
+    let never = |_: Value, _claim: outward::Claim<'_>| async move { Ok::<Value, String>(sent_ok()) };
+    let said = outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": ask, "part": "p1" }), never).await.unwrap_err();
+    assert!(said.contains("Microsoft 365") && said.contains("_pill_outward_draft"), "{said}");
+    let key = pill_hub::remote_mcp::token_key("microsoft-365", None);
+    let gate = |tool: &'static str, mut args: Value| {
+        args["_pill_outward_draft"] = json!({ "ask": ask, "part": "p1" });
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let (h, key) = (&h, &key);
+        async move { outward::mcp_gate(Some(&h.hub.way), &h.thread, "microsoft-365", key, &Value::Null, &call).await }
+    };
+    for tool in ["reply-mail-message", "forward-mail-message", "send-draft-message", "send-shared-mailbox-draft", "delete-calendar-event", "accept-calendar-event", "send-newsletter"] {
+        assert!(gate(tool, json!({})).await.is_err(), "{tool}");
+    }
+    let invite = gate("create-calendar-event", json!({ "body": { "attendees": [{ "emailAddress": { "address": "a@b.example" } }] } })).await.unwrap_err();
+    assert!(invite.contains("not a calendar invite"), "{invite}");
+    let McpGate::Stripped(solo) = gate("create-calendar-event", json!({ "body": { "subject": "Focus" } })).await.unwrap() else { panic!("not open") };
+    assert_eq!(solo.pointer("/params/arguments"), Some(&json!({ "body": { "subject": "Focus" } })));
+    let McpGate::Outward(gated) = gate("send-mail", json!({ "body": { "Message": { "subject": "Other" } } })).await.unwrap() else { panic!("not held") };
+    assert_eq!(gated.message.pointer("/params/arguments/body/Message/subject"), Some(&json!("Terms")));
+    assert!(!h.used(&ask).await, "the gate spends nothing");
+}

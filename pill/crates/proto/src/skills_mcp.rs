@@ -1061,6 +1061,10 @@ pub const MCP_BUSY: i64 = -32000;
 /// stopped): the calling side opens it again with the harness's own
 /// `initialize` and sends the message once more.
 pub const MCP_SESSION_GONE: &str = "mcp_session_gone";
+/// How the JSON-RPC id of the hub's own `ping` of a session on its host
+/// begins, asked before a call that can be made only once: the host starts
+/// the session's server to answer it, where a harness's `ping` needs none.
+pub const MCP_HUB_PING_ID: &str = "pill-hub-mcp-ping-";
 /// What a relay of `pill-node tools` names a hub MCP server by
 /// (`PILL_TOOLS_SERVER=mcp:<id>`).
 pub const MCP_RELAY_PREFIX: &str = "mcp:";

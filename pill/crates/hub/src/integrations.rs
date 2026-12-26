@@ -2575,6 +2575,17 @@ pub(crate) async fn run_profile(way: &WayIn, thread: &ThreadId, integration: &st
     way.record.read(move |store| run_as(store, &thread, &key, named.as_deref(), &offered, now)).await.map_err(|err| err.to_string())?.map(|run| run.profile)
 }
 
+/// An approved draft's yes spent (`claim`) once its machine is `ready` for
+/// the run: where either refuses, nothing was sent, and a pre-flight held
+/// with it says so too.
+pub(crate) async fn spend_when_ready(ready: Result<(), String>, claim: outward_email_cal::Claim<'_>, preflight: &mut Option<preflight::Guard>) -> Result<(), String> {
+    let spent = match ready {
+        Ok(()) => claim.await,
+        Err(why) => Err(why),
+    };
+    spent.map_err(|why| preflight::refused_unsent(preflight, why))
+}
+
 async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecFor, claim: Option<outward_email_cal::Claim<'_>>) -> Result<Value, String> {
     let integration = text_arg(args, "integration").ok_or("name the `integration`, by its id")?.to_lowercase();
     let argv: Vec<String> = match args.get("args") {
@@ -2790,8 +2801,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // machine there and able to run it, right before it is sent the run.
     let claimed = claim.is_some();
     if let Some(claim) = claim {
-        files.integration_ready(&host, &op)?;
-        claim.await?;
+        spend_when_ready(files.integration_ready(&host, &op), claim, &mut preflight).await?;
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
     // guard keeps its outcome unknown.
@@ -12060,7 +12070,7 @@ mod tests {
             async move {
                 let mut listed = super::list(&way, &thread, &json!({ "query": "linear" })).await.unwrap();
                 let one = listed["integrations"].as_array_mut().unwrap().iter_mut().find(|one| one["id"] == "linear").expect("Linear is listed").take();
-                let bridge = crate::mcp_proxy::Bridge { catalog: way.custom_plugins.for_agents(), tokens: Some(tokens), now: way.clock.now() };
+                let bridge = crate::mcp_proxy::Bridge { catalog: way.custom_plugins.for_agents(), tokens: Some(tokens), now: way.clock.now(), outward_drafts: false };
                 let given = way
                     .record
                     .read(move |store| {

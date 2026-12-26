@@ -122,7 +122,12 @@ Bytes are the tools as Pill keeps them. It keeps 1,048,576 for one server and re
 
 ## What to know at Standard
 
-- Sent mail, Teams messages and invitations go out as the person at once.
+- Mail and invitations wait for the member's yes in Inbox where the hub offers that (`outward_email_cal_drafts`), and are then built by the hub from what was approved. `send-mail`, `send-shared-mailbox-mail` and the three `create-…-event` tools (with attendees) take an approved draft. Replies, forwards, sending a saved draft, and any change, cancellation or answer to an event are refused: an Inbox draft does not show which message or event it is. An event with no attendees is made at once.
+- An email carries files of under 3 MB each and 4 MB in all, the limits Graph puts on `sendMail`, and always keeps a copy in Sent.
+- The server sends a message again only after a `429`. It says a timeout or a lost connection as an error with no `_meta.http_status`, so only a `4xx` there is taken as not sent.
+- That holds by tool name, so a new version's tools are read again before the pin moves: `crates/hub/tests/fixtures/ms365-tools-0.207.2.txt` lists all 383 by their Graph address.
+- The server's schema takes a body's `contentType` as `text` or `html` in lowercase alone. Given `Text`, it wraps the whole body in another and Graph refuses it.
+- Teams messages go out as the person at once.
 - `delete-mail-message` moves mail to Deleted Items. `delete-mail-message-skip-deleted-items` does not.
 - `create-drive-item-share-link` can make a link that anyone may open.
 - `create-mail-rule` can make a rule that forwards mail to an outside address for as long as it stands.
