@@ -41,7 +41,8 @@
 //!   refused (`invalid_grant`) signs the profile out and takes what was
 //!   handed over back from the machine; one refused for its scopes alone
 //!   (`invalid_scope`) asks for a new sign-in and keeps this one, which
-//!   renews again once the scopes are allowed again.
+//!   renews again once the scopes are allowed again, and finds the profile
+//!   good again as it does ([`renewed_again`]).
 //!   What the browser's return hands the program (`return_params`:
 //!   QuickBooks' company) goes in the same order, so the two are always of
 //!   one sign-in ([`handed_over`]).
@@ -1658,9 +1659,10 @@ fn signed_out_by(why: &str, brokered: bool) -> bool {
 
 /// A refresh refused for the scopes it was signed in with
 /// (`invalid_scope`): an admin took one from the client's allowed list after
-/// the sign-in. Renewing fails until they are allowed again or the member
-/// signs in again, but the refresh token itself was not refused, so the
-/// sign-in is kept ([`needs_sign_in`]).
+/// the sign-in. Renewing fails until they are allowed again in the
+/// provider's app settings: a new sign-in at the same level asks for the same
+/// scopes, so it is likely refused as well until then. The refresh token
+/// itself was not refused, so the sign-in is kept ([`needs_sign_in`]).
 ///
 /// Never a `brokered` one's: its client, and what that may ask for, is the
 /// broker's own trouble ([`signed_out_by`]).
@@ -1767,7 +1769,8 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                 kept.access_token = granted.access_token;
                 kept.refresh_token = granted.refresh_token.or(kept.refresh_token.take());
                 kept.expires_at_ms = granted.expires_in.map(|secs| now.saturating_add(secs.saturating_mul(1000)));
-                if store.save_if(&key, &kept, version, now)?.is_none() {
+                let mut stands = store.save_if(&key, &kept, version, now)?.is_some();
+                if !stands {
                     // Once whatever changes its level is done: the very one
                     // renewed, let go and kept again by a lowering that was
                     // refused, is spent now, and this takes its place.
@@ -1777,12 +1780,13 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                         Some(version) => store.save_if(&key, &kept, version, now)?,
                         None => None,
                     };
+                    stands = again.is_some();
                     // A program's sign-in kept meanwhile is the one handed
                     // over; a hosted MCP server's kept meanwhile is refused
                     // as above (never handed over, never let go), and one
                     // let go meanwhile (a lowered level, a removal) never is.
                     match store.load(&key) {
-                        _ if again.is_some() => {}
+                        _ if stands => {}
                         Some((newer, _)) => kept = program_only(newer)?,
                         None => {
                             // Renewed as it was let go: what was let go is
@@ -1791,6 +1795,11 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                             return Err(signed_out_meanwhile(entry));
                         }
                     }
+                }
+                // Before its machine is handed it: one away says nothing of
+                // the sign-in.
+                if stands {
+                    renewed_again(way, entry, row, (&store, &key, &kept)).await;
                 }
             }
             Err(why) if signed_out_by(&why, oauth.broker_url.is_some()) => return Err(sign_out(way, entry, row, (&store, &key, version), &to, &why).await),
@@ -1877,8 +1886,9 @@ async fn sign_out(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept:
 
 /// Tells a profile it needs a new sign-in while the one it has is kept
 /// ([`scope_refused`]; held under its `turn`): nothing let go, nothing taken
-/// back from the machine. The hub goes on trying to renew it, and a check
-/// that passes finds the profile good again. What the call is told.
+/// back from the machine. The hub goes on trying to renew it, and a renewal
+/// that works finds the profile good again ([`renewed_again`]). What the call
+/// is told.
 ///
 /// As in [`sign_out`], only for the sign-in the renewal read (`kept`): one
 /// kept or let go meanwhile is never spoken for. Told once, not again at
@@ -1894,7 +1904,43 @@ async fn needs_sign_in(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, 
             eprintln!("pill-hub: profile {}'s refused renewal could not be kept: {err}", row.id);
         }
     }
-    format!("{} could not renew its sign-in ({why}): the access it was given is no longer allowed. Sign in again in Settings, Integrations", entry.name())
+    format!("{} could not renew its sign-in ({why}): the access it was given is no longer allowed. Allow its scopes again in the provider's app settings, then sign in again in Settings, Integrations", entry.name())
+}
+
+/// Finds a profile told its sign-in ended ([`needs_sign_in`]) good again once
+/// that sign-in renewed (held under its `turn`): an expired profile is
+/// refused before a call could renew it, so it would else wait for its next
+/// passing check. One expired for any other reason is left so, and so is one
+/// no check ever found good whose way in has a test ([`signed_in_on_token`]).
+///
+/// Only while the renewed sign-in (`kept`: the store, its key and the tokens)
+/// is the one kept, looked at and marked in one turn of the profile's level:
+/// one let go meanwhile (a lowered level) is never said to be good.
+async fn renewed_again(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, kept: (&RemoteMcpTokenStore, &str, &RemoteMcpTokens)) {
+    let ended = |row: &IntegrationProfileRow| row.auth_state == ProfileAuthState::Expired && row.auth_reason.as_deref() == Some(SIGNED_OUT_REASON);
+    if !ended(row) || !signed_in_on_token(&way.custom_plugins.for_owner(), &entry.id, row.provider.as_deref(), row.health_last_ok_at.is_none()) {
+        return;
+    }
+    let (store, key, tokens) = kept;
+    {
+        let level_turn = way.remote_mcp_oauth.level_turn(key);
+        let _level = level_turn.lock().await;
+        // As it is now: changed since it was read, it is not this one's to
+        // mark.
+        let still = matches!(hosted(way, row.id.as_str()).await, Ok(Some((now, _))) if ended(&now));
+        if !still || version_of(store, key, tokens).is_none() {
+            return;
+        }
+        let good = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None));
+        if let Err(err) = way.record.hub(way.command_id("oauth-pkce-renewed-again", row.id.as_str()), good).await {
+            eprintln!("pill-hub: profile {}'s renewed sign-in could not be marked: {err}", row.id);
+            return;
+        }
+    }
+    // Its MCP server, where it is one, is its threads' to call again.
+    if let Some(mcp) = way.mcp.get() {
+        mcp.refresh_soon();
+    }
 }
 
 /// A sign-in let go: its profile's MCP server, where it is one, is no
