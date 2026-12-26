@@ -46,12 +46,13 @@ maintainers:
 
 ```sh
 git -C aur-pill-bin add PKGBUILD .SRCINFO
-git -C aur-pill-bin commit -m "pill-bin $v-1"
+git -C aur-pill-bin commit -m "pill-bin $v-$(sed -n 's/^pkgrel=//p' aur-pill-bin/PKGBUILD)"
 git -C aur-pill-bin push origin HEAD:master
 ```
 
 When the package changes and the release does not, render the same version with `--pkgrel 2` (then 3, and so
-on). A new version starts at 1 again.
+on). A new version starts at 1 again. The release is verified again then, so its signed manifest must still
+be in date: it expires 30 days after it was signed, unless it was signed for longer.
 
 The renderer's other form, `--sha256-x86_64` and `--sha256-aarch64`, or `--sums`, takes the checksums on
 trust and is for tests alone.

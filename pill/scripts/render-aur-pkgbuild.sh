@@ -99,7 +99,10 @@ while [ "$#" -gt 0 ]; do
     *) echo "render-aur-pkgbuild.sh: unknown argument $1" >&2; usage ;;
   esac
   case "$1" in
-    --version) version="${2#v}" ;;
+    --version)
+      version="${2#v}"
+      # `v$v` with no $v asks for a version too, not for any.
+      [ -n "$version" ] || bad_use "$2 is not a stable version (X.Y.Z)" ;;
     --pkgrel) pkgrel="$2" ;;
     --sha256-x86_64) sha_x86_64="$2" ;;
     --sha256-aarch64) sha_aarch64="$2" ;;
@@ -157,6 +160,7 @@ if [ -n "$deb_x86_64" ] || [ -n "$deb_aarch64" ]; then
     name="$(basename "$1")"
     said="$("$pill_release" verify --channel stable ${root:+--root "$root"} --manifest "$manifest" --sig "$sig" --artifact "$1")" \
       || refuse "the signed manifest, or $name against it, does not verify"
+    [ "$(said_of channel)" = stable ] || refuse "$pill_release verify named another channel than stable"
     said_version="$(said_of version)"
     [[ "$said_version" =~ $version_re ]] || refuse "$pill_release verify named no stable version (X.Y.Z)"
     if [ -z "$signed" ]; then
@@ -203,11 +207,12 @@ else
   fi
   [ -n "$sha_x86_64" ] && [ -n "$sha_aarch64" ] || { echo "render-aur-pkgbuild.sh: both .debs, both --sha256-x86_64 and --sha256-aarch64, or --sums are needed" >&2; usage; }
 fi
+# As given: $(...) below would drop a line's end.
+for sha in "$sha_x86_64" "$sha_aarch64"; do
+  [[ "$sha" =~ ^[0-9A-Fa-f]{64}$ ]] || bad_use "$sha is not a SHA-256"
+done
 sha_x86_64="$(printf '%s' "$sha_x86_64" | tr 'A-F' 'a-f')"
 sha_aarch64="$(printf '%s' "$sha_aarch64" | tr 'A-F' 'a-f')"
-for sha in "$sha_x86_64" "$sha_aarch64"; do
-  [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || bad_use "$sha is not a SHA-256"
-done
 
 render() { # <template>
   sed -e "s/@VERSION@/$version/g" -e "s/@PKGREL@/$pkgrel/g" -e "s/@SHA256_X86_64@/$sha_x86_64/g" -e "s/@SHA256_AARCH64@/$sha_aarch64/g" "$1"

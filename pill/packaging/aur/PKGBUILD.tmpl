@@ -43,26 +43,39 @@ sha256sums_aarch64=('@SHA256_AARCH64@')
 
 package() {
   local deb="${srcdir}/Pill-v${pkgver}-linux-${CARCH}.deb"
-  local data="${srcdir}/deb-data" f
+  local data="${srcdir}/deb-data" members f
 
   # A .deb is an ar archive; the files it installs are its data.tar, whatever
   # that is compressed with.
   rm -rf "${data}"
   mkdir "${data}"
+  mapfile -t members < <(bsdtar -tf "${deb}" 'data.tar*')
+  if [[ ${#members[@]} != 1 ]]; then
+    echo "the .deb has ${#members[@]} data.tar, not one" >&2
+    return 1
+  fi
   bsdtar -xf "${deb}" -C "${data}" 'data.tar*'
-  bsdtar --no-same-owner -xpf "${data}"/data.tar* -C "${pkgdir}"
+  if [[ ! -f "${data}/${members[0]}" || -L "${data}/${members[0]}" ]]; then
+    echo "the .deb's ${members[0]} is not a regular file" >&2
+    return 1
+  fi
+  bsdtar --no-same-owner -xpf "${data}/${members[0]}" -C "${pkgdir}"
 
   # Pill's own Cua Driver stays in /usr/lib/pill: /usr/bin is for a person's.
-  if [[ -e "${pkgdir}/usr/bin/cua-driver" ]]; then
+  if [[ -e "${pkgdir}/usr/bin/cua-driver" || -L "${pkgdir}/usr/bin/cua-driver" ]]; then
     echo "the .deb puts cua-driver in /usr/bin" >&2
     return 1
   fi
-  for f in usr/bin/pill-desktop usr/bin/pill-hub usr/bin/pill-node usr/lib/pill/cua-driver usr/lib/pill/cua-cursor-theme; do
+  for f in usr/bin/pill-desktop usr/bin/pill-hub usr/bin/pill-node usr/bin/pill-vm-krun usr/lib/pill/cua-driver usr/lib/pill/cua-cursor-theme; do
     if [[ ! -f "${pkgdir}/${f}" || ! -x "${pkgdir}/${f}" ]]; then
       echo "the .deb has no program /${f}" >&2
       return 1
     fi
   done
+  if [[ ! -f "${pkgdir}/usr/lib/pill/libkrun.so.1" ]]; then
+    echo "the .deb has no /usr/lib/pill/libkrun.so.1" >&2
+    return 1
+  fi
 
   # The window's class, so that a dock or a bar shows it under its launcher.
   sed -i -e '/^StartupWMClass=/d' -e '/^\[Desktop Entry\]$/a StartupWMClass=pill-desktop' \

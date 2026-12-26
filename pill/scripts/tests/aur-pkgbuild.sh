@@ -12,8 +12,8 @@
 #
 # where makepkg must print the .SRCINFO byte for byte, every dependency must
 # be a package Arch has, and makepkg must build the package for both
-# architectures. The first form builds it from stand-in .debs laid out as
-# check-linux-packages.sh holds the real ones to; the second takes a rendered
+# architectures. The first form builds it, as a --pkgrel 2, from stand-in
+# .debs laid out as check-linux-packages.sh holds the real ones to; the second takes a rendered
 # PKGBUILD and .SRCINFO and that release's two .debs, builds from those, then
 # installs the x86_64 package and checks that every program finds the
 # libraries it links.
@@ -82,7 +82,7 @@ finish() {
 # Run as root in a container of no worth; makepkg runs as `builder`.
 version=1.0.1
 in_arch() {
-  local real=0 pkg=/home/builder/pkg arch names
+  local real=0 pkg=/home/builder/pkg pkgrel arch names
   [ -d /package ] && real=1
   # Docker's seccomp profile refuses the sandbox pacman downloads in.
   sed -i 's/^#\?DisableSandbox.*/DisableSandbox/' /etc/pacman.conf
@@ -97,8 +97,11 @@ in_arch() {
     stand_in_deb "$pkg/Pill-v$version-linux-x86_64.deb" gz with-class
     stand_in_deb "$pkg/Pill-v$version-linux-aarch64.deb" zst
     (cd "$pkg" && sha256sum ./*.deb | sed 's|\./||') >"$tmp/SHA256SUMS"
-    check "arch: renders" bash "$render" --version "$version" --sums "$tmp/SHA256SUMS" --out-dir "$pkg"
+    check "arch: renders" bash "$render" --version "$version" --pkgrel 2 --sums "$tmp/SHA256SUMS" --out-dir "$pkg"
   fi
+  # makepkg names what it builds by both.
+  pkgrel="$(sed -n 's/^pkgrel=//p' "$pkg/PKGBUILD")"
+  echo "arch: pill-bin $version-$pkgrel"
   chown -R builder: "$pkg"
 
   as_builder "$pkg" makepkg --printsrcinfo >"$tmp/srcinfo" 2>"$tmp/err" || bad "arch: makepkg --printsrcinfo: $(cat "$tmp/err")"
@@ -116,11 +119,11 @@ in_arch() {
     build_for "$pkg" "$arch" || { bad "arch: makepkg builds for $arch: $(tail -30 "$tmp/build.log")"; continue; }
     ok "arch: makepkg builds for $arch"
     grep -q "Pill-v$version-linux-$arch.deb ... Passed" "$tmp/build.log" && ok "  ... its .deb held to its SHA-256" || bad "  ... $(cat "$tmp/build.log")"
-    holds_package "$pkg/pill-bin-$version-1-$arch.pkg.tar.zst" "$arch"
+    holds_package "$pkg/pill-bin-$version-$pkgrel-$arch.pkg.tar.zst" "$arch"
   done
 
   if [ "$real" = 1 ]; then
-    installs "$pkg/pill-bin-$version-1-x86_64.pkg.tar.zst"
+    installs "$pkg/pill-bin-$version-$pkgrel-x86_64.pkg.tar.zst"
   else
     refused_debs "$pkg"
   fi
@@ -134,7 +137,7 @@ build_for() { # <package folder> <arch>: nothing is compiled, so either is packe
   chmod 755 "$tmp"; chmod 644 "$tmp/makepkg-$2.conf"
   as_builder "$1" makepkg --config "$tmp/makepkg-$2.conf" --nodeps --force --cleanbuild >"$tmp/build.log" 2>&1
 }
-stand_in_deb() { # <file> <gz|zst> [with-class] [cua-in-bin] [no-data] [no-license] [no-hub]
+stand_in_deb() { # <file> <gz|zst> [with-class] [cua-in-bin] [cua-link] [no-data] [two-data] [twin-data] [no-license] [no-hub] [no-vm-krun] [no-libkrun]
   local file="$1" by="$2" root f; shift 2
   local opts=" $* "
   root="$(mktemp -d "$tmp/deb.XXXXXX")"
@@ -158,15 +161,26 @@ stand_in_deb() { # <file> <gz|zst> [with-class] [cua-in-bin] [no-data] [no-licen
     case "$opts" in *" with-class "*) ;; *) printf '\n[Desktop Action new]\nName=New\nExec=pill-desktop\n' ;; esac
   } >"$root/files/usr/share/applications/Pill.desktop"
   case "$opts" in *" cua-in-bin "*) cp "$root/files/usr/lib/pill/cua-driver" "$root/files/usr/bin/" ;; esac
+  case "$opts" in *" cua-link "*) ln -s /nowhere "$root/files/usr/bin/cua-driver" ;; esac
   case "$opts" in *" no-license "*) rm "$root/files/usr/share/doc/pill/LICENSE" ;; esac
   case "$opts" in *" no-hub "*) rm "$root/files/usr/bin/pill-hub" ;; esac
+  case "$opts" in *" no-vm-krun "*) rm "$root/files/usr/bin/pill-vm-krun" ;; esac
+  case "$opts" in *" no-libkrun "*) rm "$root/files/usr/lib/pill/libkrun.so.1" ;; esac
   echo 2.0 >"$root/debian-binary"
   mkdir "$root/control"; printf 'Package: pill\n' >"$root/control/control"
   bsdtar -czf "$root/control.tar.gz" -C "$root/control" control
   # An owner of its own, which the package must not keep.
   bsdtar -caf "$root/data.tar.$by" --uid 1234 --gid 1234 -C "$root/files" usr etc
-  case "$opts" in *" no-data "*) set -- debian-binary control.tar.gz ;; *) set -- debian-binary control.tar.gz "data.tar.$by" ;; esac
-  (cd "$root" && ar rc deb "$@") && mv "$root/deb" "$file"
+  cp "$root/data.tar.$by" "$root/data.tar.other"
+  case "$opts" in
+    *" no-data "*) set -- debian-binary control.tar.gz ;;
+    *" two-data "*) set -- debian-binary control.tar.gz "data.tar.$by" data.tar.other ;;
+    *) set -- debian-binary control.tar.gz "data.tar.$by" ;;
+  esac
+  (cd "$root" && ar rc deb "$@") || return 1
+  # ar q: a second of the same name, not in place of the first.
+  case "$opts" in *" twin-data "*) (cd "$root" && ar q deb "data.tar.$by") || return 1 ;; esac
+  mv "$root/deb" "$file"
 }
 holds_package() { # <package> <arch>
   local package="$1" root="$tmp/package-$2" f
@@ -178,7 +192,7 @@ holds_package() { # <package> <arch>
   holds "  ... every program in /usr/bin is 755" [ -z "$(find "$root/usr/bin" -mindepth 1 ! \( -type f -perm 755 \))" ]
   for f in cua-driver cua-cursor-theme; do holds "  ... /usr/lib/pill/$f, 755" [ "$(stat -c %a "$root/usr/lib/pill/$f")" = 755 ]; done
   holds "  ... /usr/lib/pill/libkrun.so.1, readable" [ "$(stat -c %a "$root/usr/lib/pill/libkrun.so.1")" = 644 ]
-  holds "  ... no /usr/bin/cua-driver" [ ! -e "$root/usr/bin/cua-driver" ]
+  holds "  ... no /usr/bin/cua-driver" [ -z "$(find "$root/usr/bin" -name cua-driver)" ]
   for f in usr/lib/Pill/app/index.html etc/apparmor.d/pill-vm-krun usr/share/icons/hicolor/32x32/apps/pill-desktop.png; do holds "  ... /$f" [ -s "$root/$f" ]; done
   holds "  ... the desktop entry's own group says StartupWMClass=pill-desktop, once" \
     [ "$(awk '/^\[/ { g = $0 } /^StartupWMClass=/ { print g $0 }' "$root/usr/share/applications/Pill.desktop")" = "[Desktop Entry]StartupWMClass=pill-desktop" ]
@@ -195,20 +209,30 @@ holds_package() { # <package> <arch>
   rm -rf "$root" "$root.deb"
 }
 refused_debs() { # <package folder>: what makepkg makes no package of
-  local pkg="$1" what
+  local pkg="$1" what why
   local deb="$pkg/Pill-v$version-linux-x86_64.deb"
   rm -f "$pkg"/*.pkg.tar.*
   printf x >>"$deb"
   build_for "$pkg" x86_64 && bad "arch: a .deb with one byte more is built from" || ok "arch: a .deb with one byte more is refused"
   grep -q 'One or more files did not pass the validity check' "$tmp/build.log" && ok "  ... by its SHA-256" || bad "  ... $(cat "$tmp/build.log")"
-  for what in cua-in-bin no-data no-license no-hub; do
+  while read -r what why; do
     stand_in_deb "$deb" gz with-class "$what"
     (cd "$pkg" && sha256sum ./*.deb | sed 's|\./||') >"$tmp/SHA256SUMS"
     bash "$render" --version "$version" --sums "$tmp/SHA256SUMS" --out-dir "$pkg" || bad "arch: renders for $what"
     chown -R builder: "$pkg"
     build_for "$pkg" x86_64 && bad "arch: a .deb with $what is built from" || ok "arch: a .deb with $what is refused"
-    grep -q 'A failure occurred in package()' "$tmp/build.log" && ok "  ... as it is packed" || bad "  ... $(cat "$tmp/build.log")"
-  done
+    grep -q 'A failure occurred in package()' "$tmp/build.log" && grep -qF -- "$why" "$tmp/build.log" && ok "  ... as it is packed: $why" || bad "  ... not for '$why': $(cat "$tmp/build.log")"
+  done <<'WHY'
+cua-in-bin the .deb puts cua-driver in /usr/bin
+cua-link the .deb puts cua-driver in /usr/bin
+no-data the .deb has 0 data.tar, not one
+two-data the .deb has 2 data.tar, not one
+twin-data the .deb has 2 data.tar, not one
+no-hub the .deb has no program /usr/bin/pill-hub
+no-vm-krun the .deb has no program /usr/bin/pill-vm-krun
+no-libkrun the .deb has no /usr/lib/pill/libkrun.so.1
+no-license usr/share/doc/pill/LICENSE
+WHY
   holds "arch: and no package is left of any" [ -z "$(find "$pkg" -name '*.pkg.tar.*')" ]
 }
 installs() { # <package>: a real one
@@ -220,8 +244,11 @@ installs() { # <package>: a real one
   [ -z "$missing" ] && ok "arch: every program finds the libraries it links" || bad "arch: a library is missing for$missing"
   # What a program links is a dependency of the package's own, not of another's.
   pacman -S --noconfirm --needed namcap >"$tmp/pacman.log" 2>&1 || bad "arch: namcap installs"
-  namcap "$1" >"$tmp/namcap" 2>&1
+  if namcap "$1" >"$tmp/namcap" 2>&1; then ok "arch: namcap runs"; else bad "arch: namcap exits $?: $(tail -30 "$tmp/namcap")"; fi
   grep 'Dependency' "$tmp/namcap" | cut -c1-160
+  # Opened as the app runs, so linked by nothing: namcap says so once it has
+  # looked at what is linked.
+  holds "arch: namcap looked at the dependencies" grep -q "Dependency included.*libayatana-appindicator" "$tmp/namcap"
   if grep 'E: Dependency .* detected and not included' "$tmp/namcap" >&2; then bad "arch: namcap finds a dependency not named"; else ok "arch: namcap finds no dependency not named"; fi
   holds "arch: pacman owns /usr/bin/pill-desktop" pacman -Qo /usr/bin/pill-desktop
   holds "arch: pacman -R removes it" pacman -R --noconfirm pill-bin
@@ -331,6 +358,11 @@ done
 exits "an unknown flag" 2 no --version 1.2.3 --sums "$tmp/SHA256SUMS" --aur x
 exits "an option without its value" 2 no --version
 exits "an empty option" 2 no --version ""
+exits "--version v, of an empty variable" 2 no --version v --sums "$tmp/SHA256SUMS"
+said "v is not a stable version"
+# (With a line's end after it.)
+exits "x86_64: a SHA-256 and a newline" 2 no --version 1.2.3 --sha256-x86_64 "$sha"$'\n' --sha256-aarch64 "$sha2"
+exits "aarch64: a SHA-256 and a newline" 2 no --version 1.2.3 --sha256-x86_64 "$sha" --sha256-aarch64 "$sha2"$'\n'
 exits "no --out-dir" 2 "$bash_bin" "$render" --version 1.2.3 --sums "$tmp/SHA256SUMS"
 mkdir "$tmp/templates"
 cp "$pill/packaging/aur/.SRCINFO.tmpl" "$tmp/templates/"
@@ -344,10 +376,11 @@ holds "  ... is a folder" [ -f "$tmp/-aur/PKGBUILD" ]
 # --------------------------------------------------------------- verified
 # The package published to the AUR: from two .debs pill-release and gh both
 # vouch for. Each a stand-in here, logging what it was asked: pill-release
-# answers as the real one does, for the version and commit in $v/version and
-# $v/commit and the SHA-256 in $v/sha256-<arch>; either refuses the file whose
-# name holds what $v/<name>-refuses says, or runs $v/<name>-does as it answers
-# for it (with $arch the .deb's).
+# answers as the real one does, for the channel, version and commit in
+# $v/channel, $v/version and $v/commit and the SHA-256 in $v/sha256-<arch>;
+# either refuses the file whose name holds what $v/<name>-refuses says, or runs
+# $v/<name>-does as it answers for it (with $arch the .deb's); and pill-release
+# answers in full, then fails, for what $v/pill-release-fails says.
 v="$tmp/verified"
 mkdir -p "$v/bin"
 dx="$v/$x" da="$v/$a"
@@ -361,7 +394,8 @@ echo "pill-release \$*" >>"$v/calls"
 case "\$*" in *x86_64.deb*) arch=x86_64 ;; *) arch=aarch64 ;; esac
 [ ! -e "$v/pill-release-refuses" ] || [ "\$(cat "$v/pill-release-refuses")" != "\$arch" ] || { echo "pill-release: does not verify" >&2; exit 1; }
 [ ! -e "$v/pill-release-does" ] || . "$v/pill-release-does"
-printf '{"channel":"stable","commit":"%s","manifest_seq":3,"ok":true,"sha256":"%s","version":"%s"}\n' "\$(cat "$v/commit")" "\$(cat "$v/sha256-\$arch")" "\$(cat "$v/version")"
+printf '{"channel":"%s","commit":"%s","manifest_seq":3,"ok":true,"sha256":"%s","version":"%s"}\n' "\$(cat "$v/channel")" "\$(cat "$v/commit")" "\$(cat "$v/sha256-\$arch")" "\$(cat "$v/version")"
+[ ! -e "$v/pill-release-fails" ] || [ "\$(cat "$v/pill-release-fails")" != "\$arch" ] || exit 1
 FAKE
 cat >"$v/bin/gh" <<FAKE
 #!/bin/sh
@@ -375,7 +409,7 @@ chmod 755 "$v/bin/pill-release" "$v/bin/gh"
 commit=0123456789abcdef0123456789abcdef01234567
 other="$(printf 'f%.0s' $(seq 40))"
 told() { # the stand-ins' answers, as for a release that verifies
-  echo 1.2.3 >"$v/version"; echo "$commit" >"$v/commit"
+  echo stable >"$v/channel"; echo 1.2.3 >"$v/version"; echo "$commit" >"$v/commit"
   sum "$dx" >"$v/sha256-x86_64"; sum "$da" >"$v/sha256-aarch64"
 }
 told
@@ -408,6 +442,11 @@ for n in x86_64 aarch64; do
   exits "verified: $n: a signature, or a checksum, that does not verify" 1 run; none
   holds "  ... gh is not asked" [ -z "$(grep '^gh' "$v/calls")" ]
   rm "$v/pill-release-refuses"
+  echo "$n" >"$v/pill-release-fails"
+  exits "verified: $n: pill-release says all is well, and fails" 1 run; none
+  said "Pill-v1.2.3-linux-$n.deb against it, does not verify"
+  holds "  ... gh is not asked" [ -z "$(grep '^gh' "$v/calls")" ]
+  rm "$v/pill-release-fails"
   echo "$n" >"$v/gh-refuses"
   exits "verified: $n: no SLSA provenance" 1 run; none
   said "Pill-v1.2.3-linux-$n.deb has no SLSA provenance"
@@ -443,6 +482,13 @@ for c in "" abc123; do
 done
 told
 
+for c in "" redpill; do
+  echo "$c" >"$v/channel"
+  exits "verified: a manifest whose channel is '$c'" 1 run; none
+  said "named another channel than stable"
+done
+told
+
 exits "verified: another version than asked for" 1 run --version 1.2.4; none
 echo 1.2.4 >"$v/version"
 exits "verified: a manifest of another version than the .debs'" 1 run; none
@@ -470,7 +516,7 @@ cp "$dx" "$v/Pill-v1.2.3-linux-x86_64.rpm"
 exits "verified: another of the release's files" 1 run --deb-x86_64 "$v/Pill-v1.2.3-linux-x86_64.rpm"; none
 exits "verified: no pill-release" 1 run --pill-release "$v/none"; none
 asked_nothing
-for f in "--version 1.0.2-redpill.1" "--pkgrel 0" "--sha256-x86_64 $sha" "--sha256-aarch64 $sha" "--sums $tmp/SHA256SUMS" "--commit 0123456" "--repo pill" \
+for f in "--version 1.0.2-redpill.1" "--version v" "--pkgrel 0" "--sha256-x86_64 $sha" "--sha256-aarch64 $sha" "--sums $tmp/SHA256SUMS" "--commit 0123456" "--repo pill" \
   "--bundle $v/none" "--manifest $v/none" "--sig $v/none" "--root $v/none" "--deb-x86_64 $v/none" "--deb-aarch64 $v/none"; do
   # shellcheck disable=SC2086 # an option and its value
   exits "verified: $f" 2 run $f; none
