@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { keyTo } from "./high-contrast-keyboard-shots.mjs";
 import { closePicker, openPicker, pickRow } from "./model-picker-ui.mjs";
 import { cmd, rolesWorld, rows } from "./roles-ux-world.mjs";
 
@@ -58,18 +59,19 @@ function serve(which) {
 }
 
 serve(parity ? "before" : "after");
-process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: parity ? "-roles_ux_v2" : "roles_ux_v2" });
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: parity ? "-roles_ux_v2" : "roles_ux_v2,token_efficiency_settings_ui" });
 const app = await openApp({ width: 1440, height: 900, realistic: true, dist: link, listen: true, hover: true });
 const checks = [];
 let project = null;
 let roles = {};
 
+/** `contrast`: High Contrast, in the system's dark or light palette (`ink`, `paper`), or the one Pill's `mode` is (true). */
 async function frame(name, mode, contrast = false) {
   const f = FRAMES[name];
   await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 0, mobile: f.width <= 600 });
   await app.send("Emulation.setTouchEmulationEnabled", { enabled: f.finger, ...(f.finger ? { maxTouchPoints: 5 } : {}) });
   await app.send("Emulation.setScrollbarsHidden", { hidden: f.finger });
-  await app.send("Emulation.setEmulatedMedia", { features: [...(f.finger ? COARSE : []), ...(contrast ? [{ name: "forced-colors", value: "active" }] : [])] });
+  await app.send("Emulation.setEmulatedMedia", { features: [...(f.finger ? COARSE : []), ...(contrast ? [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: (contrast === true ? mode : contrast) === "ink" ? "dark" : "light" }] : [])] });
   await app.run(`localStorage.setItem('pill.theme', ${J(mode === "ink" ? "dark" : "light")}); true`);
 }
 async function open(hash, mode) {
@@ -124,8 +126,8 @@ const LOOK = `(() => {
 })()`;
 
 let skipped = 0;
-async function shoot(file) {
-  await app.run(`document.activeElement?.blur?.(); true`).catch(() => {});
+async function shoot(file, focused = false) {
+  if (!focused) await app.run(`document.activeElement?.blur?.(); true`).catch(() => {});
   await wait(900);
   const { data } = await app.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   writeFileSync(join(out, file), Buffer.from(data, "base64"));
@@ -138,6 +140,16 @@ async function shoot(file) {
 const foot = () => app.run(`(() => { const m = document.querySelector('.main.rlp'); m.scrollTop = m.scrollHeight; return true; })()`);
 const theme = { ink: "dark", paper: "light" };
 
+/** Advanced, on a role's page or in the sheet, opened or not, in the middle of the one pane that scrolls there: never
+ *  `scrollIntoView`, which scrolls the sheet's own clipped box too, its title off the top. */
+const advanced = async (open) => {
+  await app.until(`!!document.querySelector('.adv-t')`);
+  if (open) await app.run(`document.querySelector('.adv-t').click(); true`);
+  await wait(900);
+  await app.run(`(() => { const e = document.querySelector('.adv'), pane = e.closest('.u-sheet-b') ?? document.querySelector('.main.rlp'), r = e.getBoundingClientRect(), p = pane.getBoundingClientRect(); pane.scrollTop += (r.top + r.bottom - p.top - p.bottom) / 2; return true; })()`);
+};
+/** The keyboard on a role's limit, its number selected as Tab selects it. */
+const onLimit = (sel) => keyTo(app, sel).then(() => app.run(`(document.activeElement.scrollIntoView({ block: 'center' }), document.activeElement.select(), true)`));
 const rtl = () => app.run(`document.documentElement.dir = 'rtl'; true`);
 /** Every screen of the redesign, and how it is reached. `role`: opened at that role's own address. */
 const SCENES = [
@@ -160,19 +172,33 @@ const SCENES = [
   // Words changed and not yet saved: Cancel and Save inside the words' own container.
   { name: "words", role: "Writer", go: async () => (await rolePage("Writer"), await app.run(`(() => { const e = document.querySelector('.rlp .rp-when textarea'); e.value += ' Never before the owner has read them.'; e.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`), app.until(`document.querySelectorAll('.rlp .rp-foot button').length === 2`)) },
   { name: "still-in-use", go: () => stillUsed() },
+  // How a role spends its tokens, under Advanced: shut, saying what is set, and open; on Claude Code, and on Codex.
+  { name: "advanced-shut", role: "Reviewer", go: async () => (await rolePage("Reviewer"), advanced(false)) },
+  { name: "advanced", role: "Reviewer", go: async () => (await rolePage("Reviewer"), advanced(true)) },
+  { name: "advanced-codex-shut", role: "Computer use", go: async () => (await rolePage("Computer use"), advanced(false)) },
+  { name: "advanced-codex", role: "Computer use", go: async () => (await rolePage("Computer use"), advanced(true)) },
+  { name: "duplicate-advanced-shut", go: async () => (await copyOf("Reviewer"), advanced(false)) },
+  { name: "duplicate-advanced", go: async () => (await copyOf("Reviewer"), advanced(true)) },
+  { name: "add-advanced-shut", go: async () => (await list(), await pressed("Add manually"), await sheet(), advanced(false)) },
+  { name: "add-advanced", go: async () => (await list(), await pressed("Add manually"), await sheet(), advanced(true)) },
   // Right to left, and in forced colors (one theme: the system's own colours draw both).
-  { name: "rtl-overview", frames: ["desktop", "phone"], modes: ["ink"], go: async () => (await list(), rtl()) },
+  { name: "rtl-overview", frames: ["desktop", "ipad", "phone"], go: async () => (await list(), rtl()) },
   { name: "rtl-role", role: "Reviewer", frames: ["desktop", "phone"], modes: ["paper"], go: async () => (await rolePage("Reviewer"), rtl()) },
   { name: "contrast-overview", frames: ["desktop", "phone"], modes: ["ink"], contrast: true, go: () => list() },
   { name: "contrast-duplicate", frames: ["desktop", "phone"], modes: ["ink"], contrast: true, go: () => copyOf("Reviewer") },
   { name: "contrast-still-in-use", frames: ["desktop"], modes: ["ink"], contrast: true, go: () => stillUsed() },
   { name: "contrast-role", role: "Reviewer", frames: ["desktop", "phone"], modes: ["ink"], contrast: true, go: () => rolePage("Reviewer") },
+  { name: "contrast-advanced", role: "Reviewer", frames: ["desktop", "phone"], contrast: true, go: async () => (await rolePage("Reviewer"), advanced(true)) },
+  // The keyboard on a role's limit, in the palette of Pill's own mode; then Pill dark in the light one.
+  { name: "contrast-limit", frames: ["desktop"], contrast: true, focused: true, go: async () => (await list(), onLimit(".rlp .rxc:nth-child(3) .rx-ao input")) },
+  { name: "contrast-limit-role", role: "Reviewer", frames: ["desktop"], contrast: true, focused: true, go: async () => (await rolePage("Reviewer"), onLimit(".rlp .rp .rx-ao input")) },
+  { name: "contrast-limit-against", frames: ["desktop"], modes: ["ink"], contrast: "paper", focused: true, go: async () => (await list(), onLimit(".rlp .rxc:nth-child(3) .rx-ao input")) },
 ];
 
 async function pictures() {
   roles = await rolesWorld(app.hub, project);
   // Settings its page has no control for, so it says each: how its context is kept, and when it is stuck.
-  cmd(app.hub, "role.update", { role: roles.Reviewer, context_window: "200k", prompt_cache_ttl: "1h", auto_compact_cold_over: 60_000, stuck_if_silent: 45 });
+  cmd(app.hub, "role.update", { role: roles.Reviewer, context_window: "200k", prompt_cache_ttl: "1h", auto_compact_cold_over: 60_000, auto_rotate_over: 150_000, stuck_if_silent: 45 });
   const wanted = SCENES.filter((x) => !only.length || only.includes(x.name));
   // The desktop's first: a headless Chrome loses the mouse it was launched with once touch is turned on and off again.
   for (const f of widths)
@@ -183,7 +209,7 @@ async function pictures() {
           await frame(f, mode, s.contrast);
           await open(at(s.role ? `/${roles[s.role]}` : ""), mode);
           await s.go();
-          await shoot(`${file}.png`);
+          await shoot(`${file}.png`, s.focused);
         } catch (e) {
           skipped++;
           console.log(`skip ${file}: ${String(e.message).slice(0, 400)}`);

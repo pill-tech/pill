@@ -8,4 +8,9 @@
    Where nothing sets the frame's colours, and in what sets them outside the frame (the tray's popover, the App lock),
    it is the system's. */
 ::selection{background:var(--text,Highlight);color:var(--ground,HighlightText)}
+/* Windows' High Contrast: the system's own pair, on every surface. A control that opts out of the forced colours sets its
+   words' to the system's and leaves the ground's as Pill has it: Dark's black ground under the system's black words.
+   A field in the frame is named: a board's copy (`.scr :where(.s10h) ::selection`, screens.css) outweighs the bare rule
+   there. Never `!important`: a covered secret's letters are kept unseen by a selection colour of their own (secret.css). */
+@media (forced-colors: active){::selection,.scr :is(input,textarea)::selection{background:Highlight;color:HighlightText}}
 :is(.tpop,.alk) ::selection{background:Highlight;color:HighlightText}

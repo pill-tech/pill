@@ -9,23 +9,30 @@
 import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { hasFeature } from "../features";
 import { Select } from "../Select";
+import type { SelectOption } from "../Select";
 import { Seg, Toggle, fieldId } from "../kit/Field";
 import { useModel } from "../model";
+import { Advanced } from "../settings/Advanced";
+import { CACHE_TTLS, ROTATE_ROLE, presetOptions, roleAdvancedSays } from "../settings/advancedWords";
 import { useAct } from "../settings/Form";
 import { fallbacksOf, fallbacksUpdate } from "../settings/effortPick";
 import type { FallbackPick } from "../settings/effortPick";
 import { sourcesOn } from "../settings/sourcesOn";
 import { wholeWriter } from "../settings/writeLane";
+import { usePickerData } from "../thread/pickerData";
+import { CACHE_HARNESS, runsOnHarness } from "../thread/promptCache";
+import { useStartModel } from "../thread/startModel";
 import { cap, str } from "../ui";
 import { startsItself } from "./capacity";
 import type { RoleLoad } from "./capacity";
-import { AtOnce, RunsAt, RunsOn, useLatest, usePick, usePointed, useRunsOn } from "./controls";
-import type { Where } from "./controls";
+import { AtOnce, RunsAt, RunsOn, choiceOf, useLatest, usePick, usePointed, useRunsOn } from "./controls";
+import type { RunsOnPick, Where } from "./controls";
 import { FallbackList } from "./Fallbacks";
 import type { FallbackEdit } from "./Fallbacks";
 import { APPROVALS, approvalArgs, factsOf, inheritedApprovals } from "./facts";
-import type { Fact } from "./facts";
+import type { Fact, Tuned } from "./facts";
 import { RoleNow } from "./RoleNow";
 import { inheritedAt } from "./where";
 
@@ -81,9 +88,66 @@ export function FactLines(props: { list: readonly Fact[] }): JSX.Element {
   );
 }
 
+/**
+ * Whether a role has its Advanced settings here (`on`: the hub offers them), and whether the prompt cache is one of them
+ * (`caches`): it is Claude Code's alone, so only while the role runs on it, by its own pick or by what new work starts on.
+ */
+export function useTuning(pick: () => RunsOnPick) {
+  const m = useModel();
+  const data = usePickerData(m);
+  const on = () => hasFeature("token_efficiency_settings_ui");
+  const starts = useStartModel(m, () => on() && !pick().harness && !pick().model);
+  return { on, caches: createMemo(() => on() && runsOnHarness(data.index(), pick(), starts.model()) === CACHE_HARNESS) };
+}
+
+/** One of them as it is drawn: what is set, how a change is made, and why the last was refused. */
+export interface Tuning<T> {
+  value: T;
+  set: (v: T) => void;
+  why?: string;
+}
+
+/**
+ * How a role spends its tokens, under Advanced: its page's (`of` its Engine, each saved as it is changed) and the Add
+ * sheet's, one set of rows. `ttl` is left out where the prompt cache is not the role's to set.
+ */
+export function TuningRows(props: { id: string; of?: string; label: string; ttl?: Tuning<string>; rotate: Tuning<number> }): JSX.Element {
+  return (
+    <Advanced id={props.id} of={props.of} says={roleAdvancedSays(props.ttl?.value ?? "", props.rotate.value)}>
+      <Show when={props.ttl}>
+        {(ttl) => <Choice name="Prompt cache lifetime" label={props.label} why={ttl().why} value={ttl().value} usual="" options={CACHE_TTLS} set={(v) => ttl().set(v)} />}
+      </Show>
+      <Choice
+        name="Fresh session when idle over"
+        label={props.label}
+        why={props.rotate.why}
+        value={String(props.rotate.value)}
+        usual="0"
+        options={presetOptions(ROTATE_ROLE, props.rotate.value)}
+        set={(v) => props.rotate.set(Number(v))}
+      />
+    </Advanced>
+  );
+}
+
+/** A row set from a short list; left at the `usual`, it is said quietly, as every inherited choice here is. */
+function Choice(props: { name: string; label: string; why?: string; value: string; usual: string; options: readonly SelectOption[]; set: (v: string) => void }): JSX.Element {
+  const { pointed, onPointerDown } = usePointed();
+  return (
+    <Line name={props.name} why={props.why}>
+      <span class="rx-at" data-inherit={props.value === props.usual ? "" : undefined} data-ptr={pointed()} onPointerDown={onPointerDown}>
+        <Select aria-label={`${props.name} for ${props.label}`} value={props.value} options={props.options} onChange={props.set} />
+      </span>
+    </Line>
+  );
+}
+
 export function RolePage(props: { role: Row; project: string; load: RoleLoad; where: Where; renaming: boolean; renamed: () => void }): JSX.Element {
   const label = () => cap(str(props.role.name));
-  const facts = createMemo(() => factsOf(props.role, sourcesOn()));
+  const tuning = useTuning(() => choiceOf(props.role));
+  // What has a control under Advanced is said there alone. A prompt cache set and out of use is still said as a fact.
+  const drawn = (): Tuned[] => (tuning.on() ? (tuning.caches() ? ["prompt_cache_ttl", "auto_rotate_over"] : ["auto_rotate_over"]) : []);
+  const facts = createMemo(() => factsOf(props.role, sourcesOn(), drawn()));
   return (
     <div class="rp">
       <div class="rp-main">
@@ -95,6 +159,9 @@ export function RolePage(props: { role: Row; project: string; load: RoleLoad; wh
           <Model role={props.role} label={label()} />
           <FallsBack role={props.role} label={label()} />
           <FactLines list={facts().engine} />
+          <Show when={tuning.on()}>
+            <EngineAdvanced role={props.role} label={label()} caches={tuning.caches()} />
+          </Show>
         </Group>
         <Group name="Execution">
           <Line name="Runs on" sub={props.role.target ? undefined : inheritedAt(props.where.inherited())}>
@@ -275,6 +342,31 @@ function FallsBack(props: { role: Row; label: string }): JSX.Element {
     <Line name="Fallbacks" sub={list().length ? "Tried in order" : "None"} why={why()} stack={list().length > 0}>
       <FallbackList label={props.label} list={list()} put={put} />
     </Line>
+  );
+}
+
+/** How it spends its tokens, each saved as it is picked. */
+function EngineAdvanced(props: { role: Row; label: string; caches: boolean }): JSX.Element {
+  const id = fieldId("rp-adv");
+  const role = () => str(props.role.id);
+  const ttl = usePick(
+    () => props.role,
+    () => str(props.role.prompt_cache_ttl) || null,
+    (v) => (v ? { role: role(), prompt_cache_ttl: v } : { role: role(), clear: ["prompt_cache_ttl"] }),
+  );
+  const rotate = usePick(
+    () => props.role,
+    () => (Number(props.role.auto_rotate_over ?? 0) ? String(props.role.auto_rotate_over) : null),
+    (v) => (v ? { role: role(), auto_rotate_over: Number(v) } : { role: role(), clear: ["auto_rotate_over"] }),
+  );
+  return (
+    <TuningRows
+      id={id}
+      of="Engine"
+      label={props.label}
+      ttl={props.caches ? { value: ttl.shown() ?? "", set: (v) => void ttl.pick(v || null), why: ttl.why() } : undefined}
+      rotate={{ value: Number(rotate.shown() ?? 0), set: (v) => void rotate.pick(v ? String(v) : null), why: rotate.why() }}
+    />
   );
 }
 

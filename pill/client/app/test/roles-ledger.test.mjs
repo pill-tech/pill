@@ -145,6 +145,11 @@ test("Roles against a real hub: the sidebar row and its starved mark, the old ad
     for (const place of rows(app.hub, "place")) cmd(app.hub, "place.update", { place: place.id, at_once: 64 });
     const updated = cmd(app.hub, "role.update", { role: tester.id, at_once: 1, model: "Sonnet 5.5", harness: "claude-code" });
     assert.ok(await settle(() => rows(app.hub, "role").find((r) => r.id === tester.id)?.at_once === 1), `Tester updated: ${J(updated)}`);
+    // Now there is a limit, there is a meter: an idle role's is told from the rule between two rows by its tone.
+    await app.until(`!!document.querySelector('.rlp .rx-bar .rx-tr')`, 10_000);
+    const thin = (c) => Number(c.match(/(?:\/ |rgba\(\d+, \d+, \d+, )([\d.]+)\)$/)?.[1]);
+    const tones = await app.run(`[getComputedStyle(document.querySelector('.rlp .rx-bar .rx-tr')).backgroundColor, getComputedStyle(document.querySelector('.rlp .rxc + .rxc')).borderTopColor]`);
+    assert.ok(thin(tones[0]) >= thin(tones[1]) + 0.05, `the meter's track and a row's rule: ${J(tones)}`);
     const discussion = rows(app.hub, "thread").find((t) => t.project === project && t.role === hiveRole?.id && t.state !== "archived");
     assert.ok(discussion, "a Hive discussion to start Tester's threads from");
     const threads = ["Payout retries", "Bank file names"].map((title) => {
@@ -1708,6 +1713,35 @@ test("Roles' place pill: a step up under a pointer, two in keyboard focus, none 
       Tester: { rest: 10, hover: 14, over: 14, clicked: 10, back: 10, shift: 10, thenKey: 18, keyed: 18, swiped: 18 },
       [other]: { rest: 6, hover: 10, over: 10, clicked: 6, back: 6, shift: 6, thenKey: 14, keyed: 14, swiped: 14 },
     });
+  } finally {
+    await app.close();
+  }
+});
+
+test("Roles' place pill under a finger: a tap leaves no pointer's tone behind, inherited or its own", async (t) => {
+  const app = await rolesOn(t, false);
+  try {
+    const project = app.world.projects[0];
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: ["hover", "any-hover"].map((name) => ({ name, value: "none" })).concat(["pointer", "any-pointer"].map((name) => ({ name, value: "coarse" }))) });
+    await app.until(`matchMedia('(hover: none)').matches && matchMedia('(pointer: coarse)').matches`);
+    const tester = rows(app.hub, "role").find((r) => r.name === "Tester" && r.scope?.project === project);
+    const machine = (await app.run(`__pill.the().read('places.targets', { project: ${J(project)} })`)).groups.flatMap((g) => g.targets).find((x) => x.available && x.kind === "node");
+    cmd(app.hub, "role.update", { role: tester.id, target: machine.target });
+    const pill = (own) => `[...document.querySelectorAll('.rlp .rxc')].find((li) => li.querySelector('.rx-at') && li.querySelector('.rx-at').hasAttribute('data-inherit') === ${!own}).querySelector('.rx-at select')`;
+    await app.until(`[...document.querySelectorAll('.rlp .rxc')].some((li) => li.querySelector('.rx-at') && !li.querySelector('.rx-at').hasAttribute('data-inherit'))`, 10_000);
+    const tone = async (own) => (await new Promise((r) => setTimeout(r, 300)), app.run(`getComputedStyle(${pill(own)}).backgroundColor`));
+    for (const own of [false, true]) {
+      const rest = await tone(own);
+      const at = await app.run(`(() => { const e = ${pill(own)}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
+      await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      // The browser holds a tapped control as pointed at until the next tap lands elsewhere.
+      await app.until(`${pill(own)}.matches(':hover')`, 5_000);
+      assert.equal(await tone(own), rest, own ? "a place of its own" : "inherited");
+      await app.run(`(document.activeElement?.blur(), true)`);
+    }
   } finally {
     await app.close();
   }

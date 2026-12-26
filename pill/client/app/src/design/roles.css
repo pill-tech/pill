@@ -155,7 +155,8 @@
 .rlp .rl-desc[data-open]{display:block;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
 /* Right to left it stands on the page's edge, its words in their own order (an English one keeps its full stop at its
    end). A cut English line's "…" is then drawn past its last word, so the box reaches 16 into the clear gutter there:
-   it hangs in it, never clipped. */
+   it hangs in it, never clipped. No rule brings it inside: Chromium (159) sets the line on the edge first and adds the "…"
+   after, so without the room it is cut away whole, and in the page's own order it stands before the line's first word. */
 .rlp .rl-desc:is([dir=rtl],[dir=rtl] *){margin-right:-16px;padding-right:16px;text-align:right;unicode-bidi:plaintext}
 .rlp .rl-more{min-height:24px;padding:0;border:0;background:none;color:var(--u-text-2);font:var(--u-t-small);text-decoration:none;cursor:pointer}
 .rlp .rl-more:hover{color:var(--u-text);text-decoration:underline;text-decoration-color:var(--u-rule);text-underline-offset:3px}
@@ -215,10 +216,13 @@
 .rlp .rl-ctl>.rl-at[data-inherit]{--text:var(--u-text-2);--u-text:var(--u-text-2)}
 /* A step up under a pointer, two in keyboard focus (the app's rings are off, so the fill alone says it). A `<select>`
    matches `:focus-visible` after a click too, so one a pointer pressed last is marked (`data-ptr`, Roles.tsx) and drawn as
-   at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. */
-.rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
+   at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. A finger has no
+   pointer to rest on it: its tap would leave the pointer's step behind. */
+@media (hover:hover){
+  .rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
+  .rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+}
 .rlp.rlp .rl-ctl>.rl-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-4)}
-.rlp.rlp .rl-ctl>.rl-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
 .rlp.rlp .rl-ctl>.rl-at[data-inherit]:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
 .rlp.rlp .rl-ctl>.rl-at .sel.pd-sel.pd-sel>.ic{color:var(--u-text-2)}
 
@@ -230,7 +234,8 @@
 .rlp .rl-ld>:first-child{font:var(--u-t-name);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rlp .rl-wait{color:var(--u-fault);font:var(--u-t-ui);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rlp .rl-bar{display:block;min-width:0}
-.rlp .rl-tr{display:block;height:2px;border-radius:999px;background:var(--u-rule);overflow:hidden}
+/* Its track is a step firmer than a rule, so an idle role's reads as an empty meter, never a line. */
+.rlp .rl-tr{display:block;height:2px;border-radius:999px;background:var(--rl-tint-4);overflow:hidden}
 .rlp .rl-in{height:100%;border-radius:inherit;background:var(--u-text-2);transition:width .24s cubic-bezier(.16,1,.3,1)}
 .rlp .rl-load[data-full] .rl-in{background:var(--u-text)}
 /* No limit: nothing to measure, so no meter. A bare hairline there read as a rule cutting the row in two. Wide, where the

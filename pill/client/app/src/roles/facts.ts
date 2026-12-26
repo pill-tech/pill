@@ -41,14 +41,22 @@ export interface Facts {
   access: Fact[];
 }
 
-/** The model's own settings a role is set to, in words. `sourced`: its model picker picks the source, so no fact says it too. */
-function modelFacts(role: Row, sourced = false): Fact[] {
+/** The settings with a control where the hub offers it (`token_efficiency_settings_ui`): under Advanced, in RolePage.tsx and AddRole.tsx. */
+export type Tuned = "prompt_cache_ttl" | "auto_rotate_over";
+/** Both of them: what the Add sheet sets itself, never what a copy takes along unasked. */
+export const TUNED: readonly Tuned[] = ["prompt_cache_ttl", "auto_rotate_over"];
+
+/**
+ * The model's own settings a role is set to, in words. `sourced`: its model picker picks the source, so no fact says it
+ * too. `drawn`: the settings with a control beside the facts, which says them.
+ */
+function modelFacts(role: Row, sourced = false, drawn: readonly Tuned[] = []): Fact[] {
   const out: Fact[] = [];
   if (str(role.source) && !sourced) out.push(["Source", sourceName(str(role.source))]);
   const window = str(role.context_window);
   if (window && window !== "default") out.push(["Context window", `${window} tokens`]);
   const cache = str(role.prompt_cache_ttl);
-  if (cache) out.push(["Prompt cache lifetime", CACHED[cache] ?? cache]);
+  if (cache && !drawn.includes("prompt_cache_ttl")) out.push(["Prompt cache lifetime", CACHED[cache] ?? cache]);
   return out;
 }
 
@@ -59,12 +67,13 @@ const only = (list: unknown, one: string, many: string) => (Array.isArray(list) 
  * nothing that changes how it runs is hidden. A role left at the usual says none. Engine: what its model runs on, and
  * how its context is kept; Execution: which tasks it takes, and when one gone quiet is stuck; Access: what it may use
  * and decide. `sourced`: the source is the model picker's to say (several are offered: `settings/sourcesOn.ts`).
+ * `drawn`: the settings drawn as controls beside them, so never said twice.
  */
-export function factsOf(role: Row, sourced = false): Facts {
-  const engine = modelFacts(role, sourced);
+export function factsOf(role: Row, sourced = false, drawn: readonly Tuned[] = []): Facts {
+  const engine = modelFacts(role, sourced, drawn);
   if (role.compact === "ask" || role.compact === "never") engine.push(["Context compaction", role.compact === "ask" ? "Asks first" : "Never"]);
   if (typeof role.auto_compact_cold_over === "number") engine.push(["Compact when idle over", `${tokens(role.auto_compact_cold_over)} tokens`]);
-  if (typeof role.auto_rotate_over === "number") engine.push(["Fresh session when idle over", `${tokens(role.auto_rotate_over)} tokens`]);
+  if (typeof role.auto_rotate_over === "number" && !drawn.includes("auto_rotate_over")) engine.push(["Fresh session when idle over", `${tokens(role.auto_rotate_over)} tokens`]);
   const execution: Fact[] = [];
   if (typeof role.stuck_if_silent === "number") execution.push(["Quiet timeout", `${role.stuck_if_silent} min`]);
   const picks = (role.picks_up ?? {}) as Row;
@@ -87,10 +96,10 @@ const COPIED = ["source", "picks_up", "may_use", "drafts_outward", "compact", "c
 
 /**
  * What the Add sheet says a copy takes along that it has no row to change (`carried`, in words): `factsOf`' own, but
- * what it may approve, and under another model (`sameModel`) what was the role's model's alone.
+ * what it may approve, and under another model (`sameModel`) what was the role's model's alone. `drawn`: as `carried`'s.
  */
-export function alsoCopied(role: Row, sameModel = true, sourced = false): Facts {
-  const { engine, execution, access } = factsOf(role, sourced);
+export function alsoCopied(role: Row, sameModel = true, sourced = false, drawn: readonly Tuned[] = []): Facts {
+  const { engine, execution, access } = factsOf(role, sourced, drawn);
   const left = new Set(sameModel ? [] : modelFacts(role).map(([label]) => label));
   return { engine: engine.filter(([k]) => !left.has(k)), execution, access: access.filter(([k]) => k !== "Can approve") };
 }
@@ -99,13 +108,14 @@ export function alsoCopied(role: Row, sameModel = true, sourced = false): Facts 
  * What a copy of `role` carries besides what the Add sheet shows: the settings the sheet has no row for. Left at the
  * usual, a setting is left out. `sameModel`: the copy keeps the role's own model. Never its approvals, neither the ones
  * it may give (`may_decide`: a project hands each of those to one role) nor the level of its own it asks at
- * (`asks_first`): those are set on the copy's page, and the sheet says the copy starts at the workspace's.
+ * (`asks_first`): those are set on the copy's page, and the sheet says the copy starts at the workspace's. `drawn`: the
+ * settings the sheet has a control for, which alone says what the copy is given.
  */
-export function carried(role: Row | null | undefined, sameModel = true): Record<string, unknown> {
+export function carried(role: Row | null | undefined, sameModel = true, drawn: readonly Tuned[] = []): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (!role) return out;
   for (const k of COPIED) {
-    if (OF_MODEL.has(k) && !sameModel) continue;
+    if ((OF_MODEL.has(k) && !sameModel) || drawn.some((d) => d === k)) continue;
     const v = role[k];
     if (v === null || v === undefined || v === false || v === "" || v === "auto" || v === "default") continue;
     if (typeof v === "object" && Object.values(v as Row).every((x) => Array.isArray(x) && !x.length)) continue;

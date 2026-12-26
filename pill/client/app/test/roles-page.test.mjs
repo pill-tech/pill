@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { media } from "./high-contrast-forced-colors-shots.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
+import { at, media } from "./high-contrast-forced-colors-shots.mjs";
 import { STOP, key, keyTo } from "./high-contrast-keyboard-shots.mjs";
 import { chipName, closePicker, openPicker, pickRow, pickWithEffort, rowOf } from "./model-picker-ui.mjs";
 import { cmd, madeId, rolesWorld, rows } from "./roles-ux-world.mjs";
@@ -81,6 +82,20 @@ test("a copy says every setting it takes along that its sheet has no row for, an
   // Where the model picker picks the source, it says it: no fact does, on the page or in the sheet.
   assert.deepEqual([factsOf({ source: "account", context_window: "200k" }, true), alsoCopied({ source: "account" }, true, true)], [[["Context window", "200k tokens"]], []]);
   assert.deepEqual(alsoCopied({ context_window: "default", asks_first: "commands", may_decide: ["merge"] }), []);
+});
+
+test("a setting with a control beside it is never said as a fact too, nor taken along unasked by a copy", () => {
+  const role = { source: "account", context_window: "200k", prompt_cache_ttl: "1h", auto_compact_cold_over: 60_000, auto_rotate_over: 150_000 };
+  const labels = (list) => list.map(([l]) => l);
+  const rest = ["Source", "Context window", "Compact when idle over"];
+  assert.deepEqual(labels(factsOf(role, false, ["auto_rotate_over"])), ["Source", "Context window", "Prompt cache lifetime", "Compact when idle over"], "no prompt cache control: still said");
+  assert.deepEqual(labels(factsOf(role, false, F.TUNED)), rest);
+  for (const same of [true, false]) {
+    const taken = F.carried(role, same, F.TUNED);
+    assert.deepEqual([taken.prompt_cache_ttl, taken.auto_rotate_over], [undefined, undefined]);
+    assert.equal(alsoCopied(role, same, false, F.TUNED).length, Object.keys(taken).length, "says each it takes, and no other");
+  }
+  assert.deepEqual(F.carried(role, true, []), F.carried(role));
 });
 
 test("threads at work stand longest first, and any that does not say since when after them all", () => {
@@ -179,6 +194,24 @@ test("a role's page against a real hub: its group, its live threads, its fallbac
     await app.until(`location.hash === ${J(`${list}/${ids.Reviewer}`)} && ${page("Reviewer")}`);
     await app.run(`location.hash = ${J(list)}`);
     await app.until(`document.querySelectorAll('.rlp .rxc').length === 8`, 20_000);
+
+    step("pressed as a link is for a new tab (Ctrl, Cmd, the middle button), it opens the page in one and this tab stays; with Shift or Alt, nothing");
+    const at2 = await app.run(`(() => { window.__opened = []; window.__open = window.open; window.open = (...a) => (window.__opened.push(a), null); const r = ${card("Reviewer")}.querySelector('.rx-fb').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const pressed = async (button, modifiers) => {
+      await app.run(`(window.__opened = [], true)`);
+      for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at2, button, modifiers, clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 200));
+      return app.run(`({ opened: window.__opened, hash: location.hash })`);
+    };
+    const apart = { opened: [[await app.run(`location.href.replace(/#.*/, '') + ${J(`${list}/${ids.Reviewer}`)}`), "_blank", "noopener"]], hash: list };
+    const CDP = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+    assert.deepEqual(await pressed("left", CDP.ctrl), apart, "Ctrl");
+    assert.deepEqual(await pressed("left", CDP.meta), apart, "Cmd");
+    assert.deepEqual(await pressed("left", CDP.meta | CDP.shift), apart, "Cmd and Shift");
+    assert.deepEqual(await pressed("middle", 0), apart, "the middle button");
+    for (const k of ["shift", "alt"]) assert.deepEqual(await pressed("left", CDP[k]), { opened: [], hash: list }, k);
+    assert.equal(await app.run(`${card("Reviewer")}.querySelector('.rx-fb').tabIndex`), -1, "no stop of its own");
+    await app.run(`(window.open = window.__open, getSelection().removeAllRanges(), true)`);
 
     step("its page: at its own address, its threads at work and the turns waiting, by name");
     await app.run(`${card("Reviewer")}.querySelector('.rx-go').click()`);
@@ -293,11 +326,13 @@ test("a role's page against a real hub: its group, its live threads, its fallbac
     // The page says it (it has no control for it): the copy is of the role as this page knows it.
     await app.until(`[...document.querySelectorAll('.rlp .rp-l')].some((l) => l.querySelector('.rp-n')?.textContent.trim() === 'Quiet timeout' && l.querySelector('.rp-fact')?.textContent.trim() === '45 min')`);
     const inGroups = await app.run(`[...document.querySelectorAll('.rlp .rp-main > .rp-g')].map((g) => [g.querySelector('h2').textContent.trim(), ...[...g.querySelectorAll('.rp-l')].filter((l) => l.querySelector('.rp-fact')).map((l) => l.querySelector('.rp-n').textContent.trim())]).filter((g) => g.length > 1)`);
+    assert.equal(await app.run(`document.querySelectorAll('.adv').length`), 0, "no Advanced on a hub that does not offer it");
     await app.run(`document.querySelector('.rlp [aria-label="More for Reviewer"]').click()`);
     await app.until(`!!${menu("Duplicate")}`);
     await app.run(`${menu("Duplicate")}.click()`);
     const sheet = `document.querySelector('.u-sheet.rl-sh')`;
     await app.until(`${sheet}?.querySelector('input.u-input')?.value === 'Reviewer copy'`);
+    assert.equal(await app.run(`document.querySelectorAll('.adv').length`), 0, "nor in the sheet");
     // Its own approval level is left behind, and the sheet says what the copy asks at instead.
     const approvals = () => app.run(`(() => { const l = [...${sheet}.querySelectorAll('.rp-l')].find((x) => x.querySelector('.rp-n')?.textContent.trim() === 'Approvals'); return l ? [l.querySelector('.rp-s')?.textContent.trim(), l.querySelector('.rp-fact')?.textContent.trim()] : null; })()`);
     assert.deepEqual(await approvals(), ["Accept everything", "Workspace default"]);
@@ -819,3 +854,245 @@ test("a role's settings while an answer is still out, and once the hub refuses: 
     ids.done?.();
   }
 });
+
+/** A hub that offers a role's Advanced settings too, on its lean seed: hive runs on Claude Code, tester on Codex. */
+const tuned = (t, opts = {}) => withHubEnv({ PILL_HUB_FEATURES: "roles_ux_v2,token_efficiency_settings_ui" }, () => openApp({ width: 1440, height: 900, hover: true, ...opts, signal: t.signal }));
+const CACHE = "Prompt cache lifetime";
+const FRESH = "Fresh session when idle over";
+
+test("a role's Advanced on its page: shut it says what is set, open each is saved as it is picked; the prompt cache on Claude Code alone", { timeout: 240_000 }, async (t) => {
+  const app = await tuned(t);
+  try {
+    const project = app.world.projects[0];
+    const list = `#/p/${encodeURIComponent(project)}/roles`;
+    const role = (name) => rows(app.hub, "role").find((r) => r.scope?.project === project && r.name.toLowerCase() === name);
+    const [hive, tester] = [role("hive"), role("tester")];
+    assert.equal(tester.harness, "codex");
+    // Codex runs on it: its models are offered, and a role moved to one, only while it is on.
+    cmd(app.hub, "account.turn_on", { account: "OpenRouter" });
+    const now = (r) => rows(app.hub, "role").find((x) => x.id === r.id);
+    const trigger = `document.querySelector('.rlp .rp-g > .adv > .adv-t')`;
+    const line = (name) => `[...document.querySelectorAll('.rlp .rp-main .rp-l')].filter((l) => l.querySelector('.rp-n')?.textContent.trim() === ${J(name)})`;
+    const select = (name) => `${line(name)}[0]?.querySelector('.rx-at select')`;
+    const openRole = async (r) => {
+      await app.run(`location.hash = ${J(`${list}/${r.id}`)}`);
+      await app.until(`document.querySelector('.rlp .rp-name')?.textContent.trim().toLowerCase() === ${J(r.name.toLowerCase())} && !!${trigger}`, 20_000);
+    };
+    const choose = (name, v) => app.run(`(() => { const s = ${select(name)}; s.value = ${J(v)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const quiet = (name) => app.run(`${line(name)}[0].querySelector('.rx-at').hasAttribute('data-inherit')`);
+
+    step("as every role has it: nothing said; its two rows, at the usual, quiet");
+    await openRole(hive);
+    assert.deepEqual(await app.run(`[${trigger}.textContent.trim(), ${trigger}.getAttribute('aria-label'), ${trigger}.closest('.rp-g').querySelector('h2').textContent, ${trigger}.closest('.rp-g').lastElementChild.className]`), ["Advanced", "Advanced, Engine", "Engine", "adv"]);
+    await app.run(`${trigger}.click()`);
+    await app.until(`!!${select(CACHE)} && !!${select(FRESH)}`);
+    assert.deepEqual(await app.run(`[${select(CACHE)}, ${select(FRESH)}].map((s) => [s.getAttribute('aria-label'), s.value, [...s.options].map((o) => o.textContent)])`), [
+      [`${CACHE} for Hive`, "", ["Automatic", "1 hour", "5 minutes"]],
+      [`${FRESH} for Hive`, "0", ["Never", "120k tokens", "150k tokens", "200k tokens", "300k tokens"]],
+    ]);
+    assert.deepEqual([await quiet(CACHE), await quiet(FRESH)], [true, true]);
+
+    step("each saved as it is picked, alone; then said on the pill once it is shut, and nowhere twice");
+    await choose(CACHE, "1h");
+    assert.ok(await settle(() => now(hive).prompt_cache_ttl === "1h"));
+    assert.ok(!now(hive).auto_rotate_over);
+    await choose(FRESH, "150000");
+    assert.ok(await settle(() => now(hive).auto_rotate_over === 150_000));
+    assert.deepEqual([await quiet(CACHE), await quiet(FRESH)], [false, false]);
+    assert.deepEqual(await app.run(`[${line(CACHE)}.length, ${line(FRESH)}.length]`), [1, 1]);
+    await app.run(`${trigger}.click()`);
+    await app.until(`${trigger}.querySelector('.adv-s')?.textContent === 'Cache 1h · Fresh over 150k'`);
+    assert.deepEqual(await app.run(`[${line(CACHE)}.length, ${line(FRESH)}.length]`), [0, 0], "shut, no fact says them either");
+
+    step("a number of the hub's own is offered in its place, and kept until another is picked");
+    cmd(app.hub, "role.update", { role: hive.id, auto_rotate_over: 175_000 });
+    await app.until(`${trigger}.querySelector('.adv-s')?.textContent === 'Cache 1h · Fresh over 175k'`);
+    await app.run(`${trigger}.click()`);
+    await app.until(`${select(FRESH)}?.value === '175000'`);
+    assert.deepEqual(await app.run(`[...${select(FRESH)}.options].map((o) => o.value)`), ["0", "120000", "150000", "175000", "200000", "300000"]);
+
+    step("pressed, a choice keeps no focus tone; the next key brings it back");
+    const tone = async (name) => (await new Promise((r) => setTimeout(r, 250)), app.run(`getComputedStyle(${select(name)}).backgroundColor`));
+    for (const name of [CACHE, FRESH]) {
+      const rest = await tone(name);
+      await app.run(`(() => { const s = ${select(name)}; s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' })); s.focus(); return true; })()`);
+      assert.equal(await tone(name), rest, `${name}: pressed`);
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "F9", code: "F9", windowsVirtualKeyCode: 120 });
+      assert.notEqual(await tone(name), rest, `${name}: then a key`);
+      await app.run(`document.activeElement.blur()`);
+    }
+
+    step("refused by the hub: back to what the role has, and why under its own row");
+    await between(app);
+    await app.run(`Object.assign(window.__rig, { stale: ['role.update'], calls: [] }) && true`);
+    for (const [name, v, was] of [[CACHE, "5m", "1h"], [FRESH, "300000", "175000"]]) {
+      await choose(name, v);
+      await app.until(`${line(name)}[0].querySelector('.rp-why')?.textContent.trim() === 'Changed elsewhere. Try again.' && ${select(name)}.value === ${J(was)}`);
+    }
+    assert.deepEqual([now(hive).prompt_cache_ttl, now(hive).auto_rotate_over], ["1h", 175_000]);
+    await app.run(`Object.assign(window.__rig, { stale: [], calls: [] }) && true`);
+
+    step("on another harness the prompt cache is not asked, and what was set stays, said as a fact");
+    cmd(app.hub, "role.update", { role: hive.id, model: tester.model, harness: tester.harness, ...(tester.effort ? { effort: tester.effort } : {}) });
+    assert.equal(now(hive).harness, "codex");
+    await app.until(`!${select(CACHE)} && !!${select(FRESH)}`, 10_000);
+    assert.deepEqual(await app.run(`${line(CACHE)}.map((l) => [l.querySelector('.rp-fact')?.textContent.trim(), !!l.closest('.adv')])`), [["1 hour", false]]);
+    assert.equal(now(hive).prompt_cache_ttl, "1h");
+    cmd(app.hub, "role.update", { role: hive.id, model: hive.model, harness: hive.harness, ...(hive.effort ? { effort: hive.effort } : {}) });
+    await app.until(`${select(CACHE)}?.value === '1h' && ${line(CACHE)}.length === 1`, 10_000);
+
+    step("back to the usual: each cleared");
+    await choose(CACHE, "");
+    await choose(FRESH, "0");
+    assert.ok(await settle(() => !now(hive).prompt_cache_ttl && !now(hive).auto_rotate_over), J(now(hive)));
+    assert.deepEqual(await app.run(`window.__rig.calls.map((c) => c.args)`), [{ role: hive.id, clear: ["prompt_cache_ttl"] }, { role: hive.id, clear: ["auto_rotate_over"] }]);
+
+    step("one on Codex: a fresh session alone");
+    await openRole(tester);
+    await app.run(`${trigger}.getAttribute('aria-expanded') === 'true' || ${trigger}.click()`);
+    await app.until(`!!${select(FRESH)}`);
+    assert.equal(await app.run(`${line(CACHE)}.length`), 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Advanced in the Add sheet: a copy is given what the sheet says and nothing else; on a phone a press brings its rows into view", { timeout: 240_000 }, async (t) => {
+  const app = await tuned(t);
+  try {
+    const project = app.world.projects[0];
+    const role = (name) => rows(app.hub, "role").find((r) => r.scope?.project === project && r.name === name);
+    const hive = rows(app.hub, "role").find((r) => r.scope?.project === project && r.name.toLowerCase() === "hive");
+    const tester = rows(app.hub, "role").find((r) => r.scope?.project === project && r.name.toLowerCase() === "tester");
+    // Codex runs on it: its models are offered only while it is on.
+    cmd(app.hub, "account.turn_on", { account: "OpenRouter" });
+    cmd(app.hub, "role.update", { role: hive.id, prompt_cache_ttl: "1h", auto_rotate_over: 175_000, stuck_if_silent: 45 });
+    await app.run(`location.hash = ${J(`#/p/${encodeURIComponent(project)}/roles`)}`);
+    await app.until(`document.querySelectorAll('.rlp .rxc .rx-at select').length >= 3 && __pill.the().row('role', ${J(hive.id)})?.auto_rotate_over === 175000`, 20_000);
+    const sheet = `document.querySelector('.u-sheet.rx-sh')`;
+    const trigger = `${sheet}?.querySelector('.adv-t')`;
+    const line = (name) => `[...${sheet}.querySelectorAll('.rp-l')].filter((l) => l.querySelector('.rp-n')?.textContent.trim() === ${J(name)})`;
+    const select = (name) => `${line(name)}[0]?.querySelector('.rx-at select')`;
+    const choose = (name, v) => app.run(`(() => { const s = ${select(name)}; s.value = ${J(v)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const add = async () => {
+      await app.run(`[...document.querySelectorAll('.rlp .rlp-acts button')].find((b) => b.textContent.trim() === 'Add manually').click()`);
+      await app.until(`!!${trigger}`);
+    };
+    const copy = async () => {
+      await app.run(`document.querySelector('.rlp [aria-label="More for Hive"]').click()`);
+      const item = `[...document.querySelectorAll('[data-slot=menu-content] .mi')].find((m) => m.textContent.trim() === 'Duplicate')`;
+      await app.until(`!!${item}`);
+      await app.run(`${item}.click()`);
+      await app.until(`!!${trigger}`);
+    };
+    const save = async (name) => {
+      await app.run(`(() => { const i = ${sheet}.querySelector('input.u-input'); i.value = ${J(name)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await app.run(`[...${sheet}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add role').click()`);
+      assert.ok(await settle(() => !!role(name)), `${name} made`);
+      await app.until(`!${sheet}`, 10_000);
+      const { prompt_cache_ttl, auto_rotate_over, stuck_if_silent } = role(name);
+      return [prompt_cache_ttl || null, auto_rotate_over || null, stuck_if_silent || null];
+    };
+
+    step("a copy left as it opens: said shut, with no fact for either, and made so");
+    await copy();
+    assert.equal(await app.run(`${trigger}.querySelector('.adv-s')?.textContent`), "Cache 1h · Fresh over 175k");
+    assert.deepEqual(await app.run(`[...${sheet}.querySelectorAll('.rp-l')].filter((l) => l.querySelector('.rp-fact')).map((l) => l.querySelector('.rp-n').textContent.trim())`), ["Quiet timeout"]);
+    assert.deepEqual(await save("As it was"), ["1h", 175_000, 45]);
+
+    step("put back to the usual, the copy has neither: the role's own never return");
+    await copy();
+    await app.run(`${trigger}.click()`);
+    await app.until(`${select(CACHE)}?.value === '1h' && ${select(FRESH)}?.value === '175000'`);
+    await choose(CACHE, "");
+    await choose(FRESH, "0");
+    await app.until(`${line(CACHE)}[0].querySelector('.rx-at').hasAttribute('data-inherit') && ${line(FRESH)}[0].querySelector('.rx-at').hasAttribute('data-inherit')`);
+    assert.deepEqual(await save("Put back"), [null, null, 45]);
+
+    step("under a model of another harness: the prompt cache neither asked nor sent, a fresh session still");
+    await copy();
+    await app.run(`${trigger}.click()`);
+    await app.until(`!!${select(CACHE)}`);
+    await openPicker(app, `${sheet}.querySelector('.rxm .u-mp-chip')`);
+    await pickRow(app, tester.model);
+    await closePicker(app);
+    await app.until(`!${select(CACHE)} && !!${select(FRESH)}`, 10_000);
+    assert.equal(await app.run(`${line(CACHE)}.length`), 0, "nor said");
+    assert.deepEqual(await save("On Codex"), [null, 175_000, 45]);
+
+    step("a new role: nothing said, then what is picked is what it has");
+    await add();
+    assert.equal(await app.run(`${trigger}.textContent.trim()`), "Advanced");
+    await app.run(`${trigger}.click()`);
+    await app.until(`!!${select(FRESH)}`);
+    await choose(FRESH, "120000");
+    assert.deepEqual(await save("Brand new"), [null, 120_000, null]);
+
+    step("on a phone, a finger's press brings both rows over the sheet's foot, each a finger's target");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("Emulation.setEmulatedMedia", { features: media({ finger: true, mode: "ink", forced: false }) });
+    await app.until(`matchMedia('(pointer: coarse)').matches && document.documentElement.dataset.uAt === 'phone' && !!document.querySelector('.rlp [aria-label="More for Hive"]')`);
+    await copy();
+    await new Promise((r) => setTimeout(r, 600));
+    const at = await app.run(`(() => { ${trigger}.scrollIntoView({ block: 'end' }); const r = ${trigger}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, h: r.height }; })()`);
+    assert.equal(at.h, 44);
+    for (const [type, touchPoints] of [["touchStart", [{ x: at.x, y: at.y }]], ["touchEnd", []]]) await app.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await app.until(`(() => { const box = ${sheet}.querySelector('.u-sheet-b').getBoundingClientRect(), all = [...${sheet}.querySelectorAll('.adv-b select')].map((s) => s.getBoundingClientRect()); return all.length === 2 && all.every((r) => r.height === 44 && r.top >= box.top && r.bottom <= box.bottom + 0.5); })()`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+/** How the first `sel` in sight is painted: its pixels counted by colour, against the system's own colours. */
+const painted = async (app, sel) => {
+  const clip = await app.run(`(() => { const r = [...document.querySelectorAll(${J(sel)})].find((e) => e.getClientRects().length).getBoundingClientRect(); return { x: r.left, y: r.top + 8, width: r.width, height: r.height - 16, scale: 2 }; })()`);
+  const { data } = await app.send("Page.captureScreenshot", { format: "png", clip });
+  return app.run(`(async () => {
+    const i = await createImageBitmap(new Blob([Uint8Array.from(atob(${J(data)}), (c) => c.charCodeAt(0))], { type: 'image/png' })), g = new OffscreenCanvas(i.width, i.height).getContext('2d');
+    g.drawImage(i, 0, 0);
+    const d = g.getImageData(0, 0, i.width, i.height).data, one = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+    // A system colour as it lands on the control's own ground: some Chromium builds paint the selection's part clear.
+    const sys = (c, on) => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:' + c; document.body.append(e); const v = getComputedStyle(e).color; e.remove(); if (on) (one.fillStyle = on), one.fillRect(0, 0, 1, 1); else one.clearRect(0, 0, 1, 1); one.fillStyle = v; one.fillRect(0, 0, 1, 1); return [...one.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+    const count = (want) => { let n = 0; for (let k = 0; k < d.length; k += 4) if (Math.abs(d[k] - want[0]) + Math.abs(d[k + 1] - want[1]) + Math.abs(d[k + 2] - want[2]) <= 12) n++; return n; };
+    const ground = 'rgb(' + sys('Field').join() + ')';
+    const [on, ink, off] = [sys('Highlight', ground), sys('HighlightText', ground), sys('FieldText', ground)];
+    return { on: count(on), ink: count(ink), off: count(off), said: { on, ink, off } };
+  })()`);
+};
+
+for (const [name, features] of [["the redesigned Roles", "roles_ux_v2"], ["Roles as it was", "-roles_ux_v2"]])
+  test(`in high contrast a number tabbed to is the system's selection, legible: ${name}`, { timeout: 180_000 }, async (t) => {
+    const app = await withHubEnv({ PILL_HUB_FEATURES: features }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+    try {
+      await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      const project = app.world.projects[0];
+      const role = rows(app.hub, "role").find((r) => r.scope?.project === project && !r.project_role);
+      cmd(app.hub, "role.update", { role: role.id, at_once: 88 });
+      const [row, limit] = features.startsWith("-") ? [".rlc", ".rl-ao"] : [".rxc", ".rx-ao"];
+      const input = `[...document.querySelectorAll('.rlp ${row} ${limit} input')].find((i) => i.value === '88')`;
+      // Pill's mode with the system's palette, and against it: the ground Pill keeps is then the words' own colour.
+      for (const mode of ["ink", "paper"])
+        for (const scheme of ["ink", "paper"]) {
+          await at(app, { width: 1440, height: 900, finger: false, mode, scheme, forced: true, hash: `#/p/${encodeURIComponent(project)}/roles`, ready: `!!${input}` });
+          const mark = await app.run(`(() => { const i = ${input}; i.id ||= 'hc-88'; i.scrollIntoView({ block: 'center' }); i.closest('.nst').querySelector('.nst-b').focus(); return '#' + CSS.escape(i.id); })()`);
+          await key(app, "Tab");
+          const tag = `Pill ${mode}, the system ${scheme}`;
+          // − and + may be no stops of their own: Tab until it is there.
+          for (let i = 0; i < 3 && !(await app.run(`document.activeElement === document.querySelector(${J(mark)})`)); i++) await key(app, "Tab");
+          assert.deepEqual(await app.run(`(() => { const i = document.activeElement; return [i.matches(${J(mark)}), i.selectionStart, i.selectionEnd]; })()`), [true, 0, 2], `${tag}: tabbed to, its number selected`);
+          await new Promise((r) => setTimeout(r, 250));
+          const p = await painted(app, mark);
+          assert.ok(p.on > 40 && p.ink > 20, `${tag}: the number in the selection's ink on its fill ${J(p)}`);
+        }
+      // A role's words are typed in a field that opts out of the forced colours too.
+      if (row === ".rxc") {
+        await app.run(`(location.hash = ${J(`#/p/${encodeURIComponent(project)}/roles/${role.id}`)}, true)`);
+        await app.until(`!!document.querySelector('.rlp .rp-when textarea')`, 20_000);
+        const [own, system] = await app.run(`(() => { const e = document.createElement('i'); e.style.cssText = 'forced-color-adjust:none;color:HighlightText;background:Highlight'; document.body.append(e); const of = (s) => [s.backgroundColor, s.color], out = [of(getComputedStyle(document.querySelector('.rlp .rp-when textarea'), '::selection')), of(getComputedStyle(e))]; e.remove(); return out; })()`);
+        assert.deepEqual(own, system, "when to use it");
+      }
+    } finally {
+      await app.close();
+    }
+  });

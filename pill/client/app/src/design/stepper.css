@@ -32,6 +32,8 @@
 :is(.phn,.phw) :is(.rlp,.plc,.np-sh,.aki-ctl) .nst input,html[data-u-at="phone"] .rl-sh .nst input{height:44px;min-width:44px}
 @media (pointer:coarse){
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst{box-sizing:border-box;height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+  /* Its words end as far in as every finger's pill's do. */
+  :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst:has(>.q){padding-inline-end:12px}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-g{margin-block:-4px}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst-b{width:44px;height:44px}
   :is(.rlp,.plc,.np-sh,.rl-sh,.aki-ctl) .nst input{box-sizing:border-box;width:calc(5ch + 4px);height:44px;min-width:44px;padding:0}

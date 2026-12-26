@@ -402,7 +402,7 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
           <span class="rxm" role="group" aria-labelledby={lid}>
             <RunsOn on={on} label={label()} />
           </span>
-          <FallbackCount list={fallbacksOf(props.role)} open={() => go(pageOf(props.project, props.role))} />
+          <FallbackCount list={fallbacksOf(props.role)} href={hashOf(pageOf(props.project, props.role))} open={() => go(pageOf(props.project, props.role))} />
           {/* Why what it runs on was not changed: under the model it was asked of. */}
           <Show when={on.why()}>
             <span class="q rx-why" role="alert">
@@ -426,13 +426,28 @@ function RoleRow(props: { role: Row; project: string; load: RoleLoad; still: boo
  * How many models stand behind a role's own for while it is down or refuses, as a small pill beside it, drawn as the
  * strip's failovers are (thread/FailoverBadge.tsx). Which they are, in the order it tries them, is said to a pointer that
  * rests on it and to a screen reader, and set on the role's page: a press goes there (`open`), as one on the row round it
- * does. None: nothing, it waits.
+ * does, and one that asks a link for a new tab (Cmd or Ctrl, the middle button) opens it in one (`href`). No link of its
+ * own: the role's name is the row's one stop for the keyboard. None: nothing, it waits.
  */
-function FallbackCount(props: { list: readonly FallbackPick[]; open: () => void }): JSX.Element {
+function FallbackCount(props: { list: readonly FallbackPick[]; href: string; open: () => void }): JSX.Element {
   const said = () => `${props.list.length === 1 ? "Fallback" : "Fallbacks in order"}: ${props.list.map((f) => f.model).join(", ")}`;
+  const apart = () => void window.open(new URL(props.href, location.href).href, "_blank", "noopener");
+  const press = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey) apart();
+    else if (!e.shiftKey && !e.altKey) props.open();
+  };
   return (
     <Show when={props.list.length}>
-      <span class="rx-fb" role="img" title={said()} aria-label={said()} onClick={() => props.open()}>
+      <span
+        class="rx-fb"
+        role="img"
+        title={said()}
+        aria-label={said()}
+        onClick={press}
+        // The middle button would start the browser's own scrolling here, as over anything that is no link.
+        onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+        onAuxClick={(e) => e.button === 1 && apart()}
+      >
         <span class="u-mp-place-b" aria-hidden="true">
           {`+${props.list.length}`}
           <span class="rx-fb-w">{props.list.length === 1 ? " fallback" : " fallbacks"}</span>

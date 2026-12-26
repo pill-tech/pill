@@ -15,9 +15,9 @@ import { splitList } from "./css-selectors.mjs";
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const sheets = readdirSync(SRC, { recursive: true }).map(String).filter((f) => f.endsWith(".css")).map((f) => f.split("\\").join("/")).sort();
 const css = (f) => readFileSync(resolve(SRC, f), "utf8");
-/** Every selector of a sheet that ends in `::selection`, as written (no sheet nests one). */
+/** Every selector of a sheet that ends in `::selection`, as written, the first in an `@media` too (no sheet nests one in a rule). */
 const picks = sheets.flatMap((f) =>
-  [...css(f).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?:^|[{};])([^{};]*)\{/g)]
+  [...css(f).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(?<=^|[{};])([^{};]*)\{/g)]
     .flatMap((m) => splitList(m[1].trim()))
     .map((s) => s.trim().replace(/\s+/g, " "))
     .filter((s) => /::selection$/.test(s))
@@ -27,7 +27,8 @@ const picks = sheets.flatMap((f) =>
 test("the app's own selection is one bare rule, before every sheet that says its own", () => {
   // Bare: `:where(.bd .scr) ::selection` weighs as little and cost twice as much to open a long thread.
   const own = css("design/selection.css").replace(/\/\*[\s\S]*?\*\//g, "").trim();
-  assert.equal(own, "::selection{background:var(--text,Highlight);color:var(--ground,HighlightText)}\n:is(.tpop,.alk) ::selection{background:Highlight;color:HighlightText}");
+  // High Contrast's too, the system's own pair: as bare, and beside it a frame's fields alone, few on any screen.
+  assert.equal(own.replace(/\n+/g, "\n"), "::selection{background:var(--text,Highlight);color:var(--ground,HighlightText)}\n@media (forced-colors: active){::selection,.scr :is(input,textarea)::selection{background:Highlight;color:HighlightText}}\n:is(.tpop,.alk) ::selection{background:Highlight;color:HighlightText}");
   const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
   assert.ok(main.includes('import "./design/selection.css";') && main.indexOf("selection.css") < main.indexOf("board9a.css"));
 });
@@ -35,7 +36,7 @@ test("the app's own selection is one bare rule, before every sheet that says its
 test("no other rule reaches every element's selection from the app's frame", () => {
   // The frame's names (App.tsx), alone before the descendant: each element of the app would match.
   const wide = picks.filter((p) => /^(?::root|html|body|\.bd|\.scr|\.app|\.r27|\.pd|\.th|\.msgs|[\s>])*\s*\*?::selection$/.test(p.sel));
-  assert.deepEqual(wide.map((p) => `${p.f}  ${p.sel}`), ["design/selection.css  ::selection", "sidebar-pages/kit.css  ::selection"], "kit.css is a View's own iframe's");
+  assert.deepEqual(wide.map((p) => `${p.f}  ${p.sel}`), ["design/selection.css  ::selection", "design/selection.css  ::selection", "sidebar-pages/kit.css  ::selection"], "kit.css is a View's own iframe's");
 });
 
 test("a selection of the weight the boards' scoped rule outweighed says it is for outside the frame", () => {

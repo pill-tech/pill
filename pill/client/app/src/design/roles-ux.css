@@ -145,7 +145,8 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
 .rlp .rx-desc{margin:0;color:var(--u-text-2);font:var(--u-t-ui);overflow-wrap:anywhere;text-wrap:pretty;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 /* Right to left it stands on the page's edge, its words in their own order (an English one keeps its full stop at its
    end). A cut English line's "…" is then drawn past its last word, so the box reaches 16 into the clear gutter there:
-   it hangs in it, never clipped. */
+   it hangs in it, never clipped. No rule brings it inside: Chromium (159) sets the line on the edge first and adds the "…"
+   after, so without the room it is cut away whole, and in the page's own order it stands before the line's first word. */
 .rlp .rx-desc:is([dir=rtl],[dir=rtl] *){margin-right:-16px;padding-right:16px;text-align:right;unicode-bidi:plaintext}
 
 /* ---------- the way in: the name leads to the role's page, and so does the row round its controls ---------- */
@@ -225,10 +226,13 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
 .rlp .rx-ctl>.rx-at[data-inherit]{--text:var(--u-text-2);--u-text:var(--u-text-2)}
 /* A step up under a pointer, two in keyboard focus (the app's rings are off, so the fill alone says it). A `<select>`
    matches `:focus-visible` after a click too, so one a pointer pressed last is marked (`data-ptr`, controls.tsx) and drawn
-   as at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. */
-.rlp.rlp .rx-ctl>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
+   as at rest: else its focus, which stays, would leave an inheriting place a step past a place of its own. A finger has no
+   pointer to rest on it: its tap would leave the pointer's step behind. */
+@media (hover:hover){
+  .rlp.rlp .rx-ctl>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-3)}
+  .rlp.rlp .rx-ctl>.rx-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+}
 .rlp.rlp .rx-ctl>.rx-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-4)}
-.rlp.rlp .rx-ctl>.rx-at[data-inherit] .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
 .rlp.rlp .rx-ctl>.rx-at[data-inherit]:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
 .rlp.rlp .rx-ctl>.rx-at .sel.pd-sel.pd-sel>.ic{color:var(--u-text-2)}
 
@@ -248,7 +252,8 @@ html[data-u-at="phone"] .rx-sh{--rl-band:44px;--rl-clear:4px}
 .rlp .rx-load[data-idle] .rx-ld>:first-child{font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 .rlp .rx-wait{color:var(--u-fault);font:var(--u-t-ui);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rlp .rx-bar{display:block;min-width:0}
-.rlp .rx-tr{display:block;height:2px;border-radius:999px;background:var(--u-rule);overflow:hidden}
+/* Its track is a step firmer than a rule, so an idle role's reads as an empty meter, never a line. */
+.rlp .rx-tr{display:block;height:2px;border-radius:999px;background:var(--rl-tint-4);overflow:hidden}
 .rlp .rx-in{height:100%;border-radius:inherit;background:var(--u-text-2);transition:width .24s cubic-bezier(.16,1,.3,1)}
 .rlp .rx-load[data-full] .rx-in{background:var(--u-text)}
 /* No limit: no meter to draw; its two pixels are kept, so every role keeps one rhythm. */
@@ -356,7 +361,7 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
 :is(.rlp,.rx-sh) .rp-v>.rx-at{display:flex;justify-content:flex-end;min-width:0;max-width:100%}
 /* Its controls are the ledger's: one flat quiet fill, a step firmer under a pointer or in use. */
 :is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel>select{background-color:var(--rl-tint)}
-:is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}
+@media (hover:hover){:is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at .sel.pd-sel.pd-sel:hover>select{background-color:var(--rl-tint-2)}}
 :is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.rx-at:not([data-ptr]) .sel.pd-sel.pd-sel>select:focus-visible{background-color:var(--rl-tint-3)}
 :is(.rlp,.rx-sh) .rp-v>.rx-at[data-inherit]{--text:var(--u-text-2);--u-text:var(--u-text-2)}
 :is(.rlp,.rx-sh) .rp-v>.rx-ao.nst{padding-inline-end:2px;background-color:var(--rl-tint)}
@@ -369,6 +374,12 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
   :is(.rlp.rlp,.rx-sh.rx-sh) .rp-v>.u-seg>button{box-sizing:border-box;margin-block:-4px;border-block:6px solid transparent;border-radius:16px/22px;background-clip:padding-box}
 }
 :is(.rlp,.rx-sh) .rp-sw{display:block;padding-block:0}
+/* Advanced (settings/Advanced.tsx, advanced.css), at the foot of what it is of: its pill on the rows' own fill and edge,
+   then rows as any other. In the sheet the form's gap parts it from the rows over it, and nothing stands under it. */
+.rlp .rp-g>.adv>.adv-t{background-color:var(--rl-tint)}
+.rlp .rp-g>.adv>.adv-t:focus-visible{background-color:var(--rl-tint-3)}
+@media (hover:hover){.rlp .rp-g>.adv>.adv-t:hover{background-color:var(--rl-tint-2)}}
+.rx-sh.rx-sh .adv-b{padding-block:4px 0}
 :is(.rlp,.rx-sh) .rp-sw>.u-toggle{min-height:52px}
 /* What is written on the page: one soft container, no field inside it, Cancel and Save at its own foot. */
 .rlp .rp-when{display:grid;grid-template-columns:minmax(0,1fr);margin:8px 0 0;border-radius:var(--u-r-window);background:var(--rl-tint);transition:background-color .12s linear}
@@ -476,6 +487,7 @@ html[data-capsule] .rlp .rxc>.rx-why{grid-column:1/-1}
   :is(.rlp.rlp,.rx-sh.rx-sh) .rx-at .sel.pd-sel.pd-sel>select{box-shadow:var(--rx-edge)}
   :is(.rlp.rlp.rlp,.rx-sh.rx-sh.rx-sh) .rx-ao.nst{--text:ButtonText;--text-2:ButtonText;--u-text:ButtonText;--u-text-2:ButtonText;--step:ButtonFace;--u-step:ButtonFace;--surf:ButtonFace;--u-surf:ButtonFace;forced-color-adjust:none;background-color:ButtonFace;color:ButtonText;box-shadow:var(--rx-edge)}
   :is(.rlp.rlp,.rx-sh.rx-sh) .rx-ao .nst-b[data-disabled]{color:GrayText;opacity:1}
+  :is(.rlp .rp-g,.rx-sh .rx-shf)>.adv>.adv-t{--rl-tint:ButtonFace;--rl-tint-2:ButtonFace;--rl-tint-3:ButtonFace;--u-step:ButtonFace;--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none;background-color:ButtonFace;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
   :is(.rlp,.rx-sh) .rp-fb>ol>li{--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none;color:ButtonText;box-shadow:var(--rx-edge)}
   /* Its Remove stands at the pill's end: the ring is inside what is painted, or it would cross the pill's own line. */
   :is(.rlp,.rx-sh) .rp-fb>ol>li>.u-ib:focus-visible{outline-offset:calc(-2px - var(--rl-clear))}

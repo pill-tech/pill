@@ -11,6 +11,7 @@ import { Sheet } from "../kit/Sheet";
 import { chipSpeedWord, rowIn } from "../kit/modelPick";
 import { useModel } from "../model";
 import { phone } from "../route";
+import { roleAdvancedChange } from "../settings/advancedWords";
 import { useAct } from "../settings/Form";
 import { fallbacksOf, fallbacksUpdate } from "../settings/effortPick";
 import type { FallbackPick } from "../settings/effortPick";
@@ -22,9 +23,9 @@ import { Ic, cap, str } from "../ui";
 import { atOnceOf, startsItself } from "./capacity";
 import { choiceOf, usePointed } from "./controls";
 import type { Where } from "./controls";
-import { alsoCopied, carried, inheritedApprovals } from "./facts";
+import { TUNED, alsoCopied, carried, inheritedApprovals } from "./facts";
 import { FallbackList } from "./Fallbacks";
-import { FactLines, Line } from "./RolePage";
+import { FactLines, Line, TuningRows, useTuning } from "./RolePage";
 import { inheritedAt } from "./where";
 
 /**
@@ -44,6 +45,11 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
   const [autoStart, setAutoStart] = createSignal(!from || startsItself(from));
   const [fallbacks, setFallbacks] = createSignal<FallbackPick[]>(from ? fallbacksOf(from) : []);
   const [runsAt, setRunsAt] = createSignal<string | null>(str(from?.target) || null);
+  const [ttl, setTtl] = createSignal(str(from?.prompt_cache_ttl));
+  const [rotate, setRotate] = createSignal(Number(from?.auto_rotate_over ?? 0) || 0);
+  const tuning = useTuning(model);
+  // What has a control of its own here is never also taken along unasked.
+  const drawn = () => (tuning.on() ? TUNED : []);
   const { why, busy, act } = useAct("Not added");
   const { pointed, onPointerDown } = usePointed();
   const id = fieldId("rl-sh");
@@ -53,7 +59,7 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
   const sameModel = () => model().model === (str(from?.model) || null) && model().harness === (str(from?.harness) || null);
   // What a copy takes along that this sheet has no control for: said before it is made, each after the rows of its group
   // on the role's page, and changed there after.
-  const also = createMemo(() => (from ? alsoCopied(from, sameModel(), sourcesOn()) : null));
+  const also = createMemo(() => (from ? alsoCopied(from, sameModel(), sourcesOn(), drawn()) : null));
   // The source picked, where several are offered: a copy's starts as the role's own and the picked one wins. One its
   // harness no longer runs the model on is left out (the hub takes none there anew), so the copy runs as the chip says.
   const picked = () => {
@@ -62,7 +68,7 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
   };
   const save = async () => {
     const on = model();
-    const { source: own, ...rest } = carried(from, sameModel());
+    const { source: own, ...rest } = carried(from, sameModel(), drawn());
     const source = sourcesOn() ? picked() : own;
     const ok = await act("role.create", {
       ...rest,
@@ -79,6 +85,7 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
       ...(readsOnly() ? { reads_only: true } : {}),
       ...(autoStart() ? {} : { auto_dispatch: false }),
       ...(runsAt() ? { target: runsAt() } : {}),
+      ...(tuning.on() ? roleAdvancedChange({}, tuning.caches() ? ttl() : "", rotate()).set : {}),
     });
     if (ok) props.done(name().trim());
   };
@@ -175,6 +182,9 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
           </Show>
           <FactLines list={also()?.access ?? []} />
         </div>
+        <Show when={tuning.on()}>
+          <TuningRows id={`${id}-adv`} label={named()} ttl={tuning.caches() ? { value: ttl(), set: setTtl } : undefined} rotate={{ value: rotate(), set: setRotate }} />
+        </Show>
         <Show when={why()}>
           <p class="u-note fault" role="alert">
             <Ic i="i-fault" class="u-ic" />
