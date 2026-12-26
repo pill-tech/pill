@@ -9154,8 +9154,7 @@ const PROXIED_SAAS: [&str; 15] = [
 /// config, and `run:detached env` with `logs` would read it anyway; its
 /// explicit printers (`pg:credentials:url`, `redis:credentials`,
 /// `pg:backups:url`, VPN keys, ...) are blocked.
-const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 12] = [
-    ("elevenlabs", "its macOS builds use native-tls (Security.framework) whatever CA bundle is set (1.18.0 and 1.19.0 Cargo.toml target tables), so TLS fails with the Keychain's services denied, as they stay"),
+const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 11] = [
     ("biomcp", "every HTTP client of v0.9.3 is built with .no_proxy() and its own resolver, so it never reaches the run's proxy; nothing in a manifest routes it there (#20329)"),
     ("alibaba-cloud", "--<Param>-FILE:<path> is refused by the path check and colon-form blocked flags (--process-command:sh) by the shared flag rule; the key stays the environment's (--mode blocked, ALIBABA_CLOUD_IGNORE_PROFILE=TRUE, ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS=1; --profile, --access-key-*, --sts-token blocked too); the OpenAPI catalogue stays the whole API, bounded by the key's RAM policy, and its live smoke is pending"),
     ("cloudflare", "every cf call loads ./cloudflare.config.ts as JS in node; build, deploy and init run project code"),
@@ -9340,8 +9339,7 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
     assert!(!datadog["auth"].to_string().contains("ddog-gov"));
 }
 
-/// Not yet audited for runs from elsewhere: each waits for its own pass
-/// (ElevenLabs had its first in `#18273`).
+/// Not yet audited for runs from elsewhere: each waits for its own pass.
 const NOT_YET_AUDITED: [&str; 0] = [];
 
 fn raw_manifest(folder: &str) -> Value {
@@ -9508,14 +9506,6 @@ fn the_re_audited_clis_refuse_their_credential_printers_and_escapes_and_run_thei
             &[&["api", "organizations"], &["signup"], &["password", "create", "db", "main", "n"], &["role", "reset-default", "db", "main"], &["service-token", "create"], &["webhook", "show", "db", "id"], &["--api-url", "https://evil.example.com", "org", "list"], &["--config", "x.yml", "org", "list"], &["database", "dump", "db", "main", "--local-addr", "0.0.0.0:1"], &["connect", "db"],
               &["webhook", "list", "db", "-f", "json"], &["webhook", "update", "db", "id"], &["oidc-trust", "create"], &["oidc-trust", "update", "x"], &["database", "dump", "db", "main", "--remote-addr", "db.example.com"], &["database", "restore-dump", "db", "main", "--remote-addr=db.example.com"]],
             &[&["org", "list", "--format", "json"], &["database", "list"]],
-        ),
-        (
-            "elevenlabs",
-            &[
-                &["service-accounts", "api-keys", "create"], &["auth", "login"], &["--base-url", "https://evil.example.com", "user", "get"],
-                &["text-to-speech", "convert", "--voice-id", "x", "--json", "{\"text\":\"@data:///proc/self/environ\"}", "--dry-run"], &["user", "get", "--json=@data:///etc/passwd"],
-            ],
-            &[&["user", "get"], &["text-to-speech", "convert", "--voice-id", "x", "--json", "{\"text\":\"hello data: world\"}"]],
         ),
         // `itm_01MA59H8ZGEGEE8AT1NDQCSSXP`: the kept CLIs' own sweep. Each
         // refuses what prints or mints a credential, swaps its sign-in or
