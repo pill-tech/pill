@@ -180,7 +180,7 @@ pub(crate) use context::{
 #[cfg(test)]
 pub(crate) use context::{with_attachments, with_attachments_spent};
 pub(crate) use dispatch::kept_through_pause;
-pub(crate) use lifecycle::turn_has_harness_output;
+pub(crate) use lifecycle::{how_of, turn_has_harness_output};
 pub(crate) use retry::{
     SignInAgain,
     Retrying,

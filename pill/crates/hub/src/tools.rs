@@ -1850,6 +1850,19 @@ fn setup_thread_of<'a>(events: &'a [pill_proto::Event], project: &str) -> Option
     events.iter().find(|event| event.kind == pill_proto::EventKind::ProjectCreated && event.row.id == project).and_then(|event| event.detail["setup_thread"].as_str())
 }
 
+/// What an `item_file` asked to claim in the same step is answered of it,
+/// as the record holds the item after (its `item.filed` event says no
+/// claim, and a retry given back makes no event at all): `claimed`, and the
+/// claim itself when it is `claimant`'s. One that joined or gave way to
+/// open work is not claimed, and says so.
+fn say_claim(answer: &mut Value, claim: Option<&pill_proto::Claim>, claimant: &str) {
+    let held = claim.filter(|claim| claim.thread.as_str() == claimant);
+    answer["claimed"] = json!(held.is_some());
+    if let Some(claim) = held {
+        answer["claim"] = json!({ "thread": claim.thread, "epoch": claim.epoch, "lease_until": claim.lease_until });
+    }
+}
+
 /// Whether a `job_start` asks to wait for its job's end.
 fn job_waits(arguments: &Value) -> bool {
     arguments.get("wait_ms").and_then(Value::as_u64).is_some_and(|ms| ms > 0)
@@ -8457,6 +8470,15 @@ impl Tools {
                                 answer["setup_thread"] = json!(setup);
                             }
                         }
+                        // Filed with `claim`: whether it is claimed for the
+                        // thread asked, so nobody claims it again to be sure.
+                        pill_proto::Output::Filed { item, .. } if frame.tool == "item_file" && !frame.arguments["claim"].is_null() => {
+                            let claimant = frame.arguments["claim"]["thread"].as_str().unwrap_or(frame.thread.as_str());
+                            let id = item.clone();
+                            if let Ok(Some(row)) = Box::pin(self.way.record.read(move |store| store.find::<pill_proto::Item>(id.as_str()))).await {
+                                say_claim(&mut answer, row.claim.as_ref(), claimant);
+                            }
+                        }
                         _ => {}
                     }
                     // The turn stopped waiting on a blocking question it
@@ -9788,6 +9810,19 @@ mod tests {
         assert_eq!(answer_note("ask_update", &raised(&ask)), None);
         assert_eq!(answer_note("ask_raise", &pill_proto::Output::Done), None);
         assert_eq!(answer_note("item_file", &pill_proto::Output::Done), None);
+        // Filed with `claim`: claimed for the thread asked, or said not to be
+        // (it joined open work, or another holds that).
+        let (mine, theirs) = ("thr_01JD0000000000000000000011", "thr_01JD0000000000000000000012");
+        let claim: pill_proto::Claim = serde_json::from_value(json!({ "thread": mine, "lease_until": 1_800_000, "epoch": 7 })).unwrap();
+        for (claim, claimant, said) in [
+            (Some(&claim), mine, json!({ "claimed": true, "claim": { "thread": mine, "epoch": 7, "lease_until": 1_800_000 } })),
+            (Some(&claim), theirs, json!({ "claimed": false })),
+            (None, mine, json!({ "claimed": false })),
+        ] {
+            let mut answer = json!({});
+            say_claim(&mut answer, claim, claimant);
+            assert_eq!(answer, said);
+        }
         for words in ["Sent to Inbox", "1-2 short sentences pointing to Inbox", "do not restate options"] {
             assert!(ASK_RAISED_NOTE.contains(words), "{words}");
         }

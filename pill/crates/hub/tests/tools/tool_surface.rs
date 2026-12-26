@@ -177,7 +177,29 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
     let project = w.project.clone();
     let filed = call(&mut w, "run-2", &tid, TOOL_RUN, json!({ "name": "item_file", "args": { "project": project, "title": "Found on the way" } })).await.unwrap();
     assert_eq!(filed["output"]["kind"], "filed", "{filed}");
+    assert!(filed.get("claimed").is_none() && filed.get("claim").is_none(), "it asked for no claim: {filed}");
     let item = filed["output"]["item"].as_str().unwrap().to_owned();
+    // Filed and claimed in one step: the answer says so, either way it is
+    // called, so it is never claimed again to be sure.
+    for (id, tool, args) in [
+        ("file-claim-1", "item_file", json!({ "title": "Mine at once", "claim": {} })),
+        ("file-claim-2", TOOL_RUN, json!({ "name": "item_file", "args": { "title": "Mine too", "claim": { "lease": 600_000 } } })),
+    ] {
+        let mine = call(&mut w, id, &tid, tool, args).await.unwrap();
+        assert_eq!((&mine["output"]["how"], &mine["claimed"], &mine["claim"]["thread"]), (&json!("new"), &json!(true), &json!(thread)), "{mine}");
+        assert!(mine["claim"]["epoch"].as_u64().is_some_and(|epoch| epoch > 0) && mine["claim"]["lease_until"].as_i64().is_some_and(|until| until > 0), "{mine}");
+        // Its blind retry, under another call's id, is the item kept: no
+        // event says it is claimed, the answer still does.
+        let args = if tool == TOOL_RUN { json!({ "name": "item_file", "args": { "title": "Mine too", "claim": { "lease": 600_000 } } }) } else { json!({ "title": "Mine at once", "claim": {} }) };
+        let again = call(&mut w, &format!("{id}-again"), &tid, tool, args).await.unwrap();
+        assert_eq!((&again["output"]["item"], &again["claimed"], &again["claim"]), (&mine["output"]["item"], &json!(true), &mine["claim"]), "{again}");
+    }
+    // One that joins open work on the same thing claims nothing, and says so.
+    let about = |claim: Value| json!({ "title": "Print the press kit", "things": [{ "key": "press-kit" }], "claim": claim });
+    let kept = call(&mut w, "file-about", &tid, "item_file", about(Value::Null)).await.unwrap();
+    let joined = call(&mut w, "file-joins", &tid, "item_file", about(json!({}))).await.unwrap();
+    assert_eq!((&joined["output"]["how"], &joined["output"]["item"], &joined["claimed"]), (&json!("merged"), &kept["output"]["item"], &json!(false)), "{joined}");
+    assert!(joined.get("claim").is_none() && kept.get("claimed").is_none(), "{joined} {kept}");
     let events = w.member.events();
     let cause = format!("tool:{tid}:run-2");
     let made: Vec<&Value> = events.iter().filter(|event| event["cause"]["id"] == cause.as_str()).collect();

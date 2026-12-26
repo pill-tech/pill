@@ -2339,7 +2339,7 @@ fn worth_a_review(ctx: &Ctx, project: &ProjectId, sched: &WikiReviewSchedule) ->
     let last = sched.last_thread.as_ref();
     Ok(crate::hub::has_open_work_beside(ctx, project, &|t| crate::hub::is_check_in(t) || crate::hub::is_wiki_review(t, last))?
         || crate::hub::routine_activity_since(ctx, project, since)?
-        || crate::hub::discussion_activity_since(ctx, project, since, last)?)
+        || crate::hub::turn_ended_since(ctx, project, since, last)?)
 }
 
 /// The most flagged pages a review's message lists, the most paths and

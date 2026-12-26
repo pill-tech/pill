@@ -16,6 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
+use crate::check_in::readable;
 use crate::ctx::{self, Ctx, Moved, PendingUnblockWake, R};
 use crate::derive;
 use crate::may;
@@ -9550,7 +9551,9 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// owner asks in plain words with options and a recommendation;
 /// ship what is ready (commitments and member discussions too, unfiled or
 /// recurring needs captured, work already running never as a commitment, a
-/// settled named discussion's member messages read, one at work left);
+/// settled named discussion's member messages read, its last reply and the
+/// items it closed trusted rather than audited in the repository, one at
+/// work left);
 /// recover stuck work, healthy claims left alone, a nudge never repeated,
 /// a stalled or split outcome settled on one keeper that is moving; fill
 /// free role capacity in one batch, small fixes to the same files as one
@@ -9567,7 +9570,7 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer and never re-nudge a nudged claim; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); respect lane WIP limits (start nothing new in a full lane); (5) failed routines: fix and re-enable each, turn it off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale and duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer, never nudging one twice; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); start nothing new in a full lane; (5) failed routines: fix and re-enable, turn off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale or duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";
@@ -11753,7 +11756,7 @@ pub(crate) fn role_room(ctx: &Ctx, role: &Role) -> R<(bool, String)> {
 /// One tick weighs a few projects at most ([`CheckInSweep::most`]): the
 /// rest wait for the next, which goes on from there, so every project comes
 /// up in turn and none holds the record's writer for all of them.
-fn check_in_with_hives(ctx: &mut Ctx, sweep: &mut CheckInSweep) -> R<()> {
+pub(crate) fn check_in_with_hives(ctx: &mut Ctx, sweep: &mut CheckInSweep) -> R<()> {
     // Nothing runs without the hub: a check-in would only wait.
     if ctx
         .get::<Workspace>(WORKSPACE_KEY)?
@@ -12572,33 +12575,137 @@ pub(crate) fn written_floor(ctx: &Ctx, since: Millis) -> R<i64> {
     Ok(crate::check_in::rev_at_or_before(ctx.conn, since)?.map_or(-1, |rev| i64::try_from(rev).unwrap_or(i64::MAX)))
 }
 
+/// The condition of [`turn_ended_since`], its five parameters in order.
+const TURN_ENDED_SINCE: &str = "project = ? AND rev > ? AND IFNULL(json_extract(body, '$.last_turn.at'), 0) > ? \
+     AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
+     OR json_extract(body, '$.origin.why') = ?)) AND id <> ?";
+
+fn turn_ended_params(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<Vec<Sql>> {
+    Ok(vec![
+        Sql::Text(project.to_string()),
+        Sql::Integer(written_floor(ctx, since)?),
+        Sql::Integer(since),
+        Sql::Text(WIKI_REVIEW_WHY.to_owned()),
+        Sql::Text(wiki_last.map(ToString::to_string).unwrap_or_default()),
+    ])
+}
+
 /// Whether any of a project's threads ended a turn after `since`, the
 /// hub's own check-ins and workers and its Wiki reviews (`wiki_last`: the
 /// thread the last one went to) aside: neither wakes the other. Only an
 /// ended turn counts: a turn still running is open work if it is anyone's
 /// but a member talking with Hive, and that one is no work of Hive's until
 /// it ends. Counted by the threads' columns alone, among those written
-/// since.
-pub(crate) fn discussion_activity_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
-    Ok(ctx.count(
-        RowKind::Thread,
-        "project = ? AND rev > ? AND IFNULL(json_extract(body, '$.last_turn.at'), 0) > ? \
-         AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
-         OR json_extract(body, '$.origin.why') = ?)) AND id <> ?",
-        &[
-            Sql::Text(project.to_string()),
-            Sql::Integer(written_floor(ctx, since)?),
-            Sql::Integer(since),
-            Sql::Text(WIKI_REVIEW_WHY.to_owned()),
-            Sql::Text(wiki_last.map(ToString::to_string).unwrap_or_default()),
-        ],
-    )? > 0)
+/// since. What a Wiki review goes by: a worker's run may be worth a page.
+pub(crate) fn turn_ended_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
+    Ok(ctx.count(RowKind::Thread, TURN_ENDED_SINCE, &turn_ended_params(ctx, project, since, wiki_last)?)? > 0)
 }
 
-/// Whether an outcome of the project is ready to close that was not yet
-/// when the last periodic check-in opened (`since_rev`; none: any is): it
-/// wakes Hive once, not each check-in while the owner decides.
-pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<bool> {
+/// [`turn_ended_since`] as a check-in goes by it: whether a discussion ran.
+/// A worker that settled cleanly ([`settled_worker`]) is no discussion, nor
+/// is a Project setup discussion no person has written in yet
+/// (`reduce::project::untouched_setup`) whose turn completed: the turn a
+/// new project opens with is the hub's, not a member's. One that failed or
+/// was cut short is still Hive's to look into.
+///
+/// The tick asks this of every project passed over, again and again, so the
+/// threads that count for nothing are left out in SQL ([`settled_in_sql`]),
+/// no row of theirs read. Any left is read by itself, and one that does not
+/// read (or whose helper does not) counts as a discussion that ran: it
+/// never holds the tick up.
+pub(crate) fn discussion_activity_since(ctx: &Ctx, project: &ProjectId, since: Millis, wiki_last: Option<&ThreadId>) -> R<bool> {
+    let hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
+    let mut params = turn_ended_params(ctx, project, since, wiki_last)?;
+    params.extend(hive.as_ref().map(|hive| Sql::Text(hive.to_string())));
+    for id in ctx.keys(RowKind::Thread, &discussion_ran_sql(hive.is_some()), &params)? {
+        let settled = match readable(ctx.get::<Thread>(&id))? {
+            Some(Some(thread)) => readable(settled_worker(ctx, &thread, hive.as_ref()))?.unwrap_or(false),
+            Some(None) => true,
+            None => false,
+        };
+        if !settled {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The condition of [`discussion_activity_since`]: [`TURN_ENDED_SINCE`]'s
+/// five parameters, then, in a project with a Hive role (`hive`), that role.
+fn discussion_ran_sql(hive: bool) -> String {
+    let mut cond = format!(
+        "{TURN_ENDED_SINCE} AND NOT (json_extract(body, '$.last_turn.how') IS 'completed' \
+         AND IFNULL(json_extract(body, '$.project_setup'), 0) = 1 \
+         AND json_extract(body, '$.last_member_at') IS NULL AND json_extract(body, '$.joined_at') IS NULL)"
+    );
+    if hive {
+        cond.push_str(&format!(" AND NOT ({})", settled_in_sql()));
+    }
+    cond
+}
+
+/// The workers [`settled_worker`] says are settled, as a condition on the
+/// threads' table, the Hive role bound to its one `?`: all of them but one
+/// with a helper not archived, whose own work only [`settled_worker`]
+/// weighs. Never one it does not say is.
+fn settled_in_sql() -> String {
+    let thread = crate::schema::table(RowKind::Thread);
+    let (item, job, id) = (crate::schema::table(RowKind::Item), crate::schema::table(RowKind::Job), format!("{thread}.id"));
+    format!(
+        "role IS NOT NULL AND role <> ? AND state NOT IN ('running', 'queued') \
+         AND json_extract(body, '$.last_turn.how') IS 'completed' \
+         AND IFNULL(json_array_length(body, '$.queued'), 0) = 0 \
+         AND IFNULL(json_extract(body, '$.holds_work'), 0) = 0 \
+         AND IFNULL(json_array_length(body, '$.waits_on_helpers'), 0) = 0 \
+         AND json_extract(body, '$.waiting_on') IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM {item} WHERE gone = 0 AND {claimed}) \
+         AND NOT EXISTS (SELECT 1 FROM {item} WHERE gone = 0 AND {owed}) \
+         AND NOT EXISTS (SELECT 1 FROM {job} WHERE gone = 0 AND {live}) \
+         AND NOT EXISTS (SELECT 1 FROM {thread} AS helper WHERE gone = 0 AND {helper})",
+        claimed = crate::store::OWED_ITEMS_CLAIMED_BY.replace('?', &id),
+        owed = OWED_ITEMS_OF_THREAD.replace('?', &id),
+        live = crate::check_in_ops::live_job_of_thread_sql().replace("?1", &id),
+        // `+` takes the column's TEXT affinity off the id. Compared with a
+        // TEXT column, the parent's `json_extract` (which has none) would be
+        // converted first, and SQLite then passes over the index on it
+        // (`r_thread_j3`) and reads every thread for each settled worker.
+        helper = crate::reduce::check_ins::HELPER_LIVE.replace('?', &format!("+{id}")),
+    )
+}
+
+/// The items one thread owes that are still owed (`ItemState::owed`), by
+/// the `thread` index.
+const OWED_ITEMS_OF_THREAD: &str = "thread = ? AND state IN ('open', 'later')";
+
+/// Whether `thread` is a worker whose run is over with nothing left of it:
+/// in a role that is not the project's Hive (`hive`), its last turn
+/// completed, nothing of it at work (`check_in_ops::thread_active_work`: a
+/// turn, a job, a helper), no message waiting, and no item claimed or owed
+/// by it that is open or put off until later. No check-in is opened for
+/// it, though a member wrote in it: one that opens for anything else still
+/// names it (`check_in::member_discussions`), so what a member asked there
+/// is not lost. One that failed, was cut short or left an item is not
+/// settled: Hive looks into those. A thread with no role is a discussion
+/// with Hive, and so is any in a project with no Hive role.
+/// [`settled_in_sql`] says the same of a thread not read.
+pub(crate) fn settled_worker(ctx: &Ctx, thread: &Thread, hive: Option<&RoleId>) -> R<bool> {
+    let worker = hive.is_some() && thread.role.is_some() && thread.role.as_ref() != hive;
+    if !worker
+        || !thread.queued.is_empty()
+        || !thread.last_turn.as_ref().is_some_and(|turn| turn.how == HowEnded::Completed)
+        || crate::check_in_ops::thread_active_work(ctx, thread)?.is_some()
+    {
+        return Ok(false);
+    }
+    let id = thread.id.to_string();
+    Ok(ctx.count(RowKind::Item, crate::store::OWED_ITEMS_CLAIMED_BY, &[Sql::Text(id.clone())])? == 0
+        && ctx.count(RowKind::Item, OWED_ITEMS_OF_THREAD, &[Sql::Text(id)])? == 0)
+}
+
+/// The project's outcomes ready to close that were not yet when the last
+/// periodic check-in opened (`since_rev`; none: any that is): each wakes
+/// Hive once, not each check-in while the owner decides.
+pub(crate) fn outcomes_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<Vec<crate::check_in::ReadyOutcome>> {
     // Nothing can have come ready unless an open outcome was written, or an
     // item settled, since: two indexed counts before any outcome is walked.
     if let Some(since) = since_rev {
@@ -12606,12 +12713,17 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
         let written = ctx.count(RowKind::Outcome, "project = ? AND state = 'open' AND rev > ?", &[of.clone(), rev.clone()])? > 0
             || ctx.count(RowKind::Item, "project = ? AND state IN ('closed', 'dropped') AND rev > ?", &[of, rev])? > 0;
         if !written {
-            return Ok(false);
+            return Ok(Vec::new());
         }
     }
     // As the check-in it wakes is told them: by the project's work's sight.
     let mut work = crate::check_in::BehindSight::new(project, None);
-    Ok(!crate::check_in::ready_outcomes(ctx, project, since_rev, &mut work)?.is_empty())
+    crate::check_in::ready_outcomes(ctx, project, since_rev, &mut work)
+}
+
+/// Whether [`outcomes_ready_since`] has any.
+pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Option<Revision>) -> R<bool> {
+    Ok(!outcomes_ready_since(ctx, project, since_rev)?.is_empty())
 }
 
 /// Whether a project with its check-in due is active enough to be woken
@@ -17524,7 +17636,7 @@ mod writer_stall_plan_tests {
     }
 
     /// A varied workspace, written as the record keeps its rows: threads of
-    /// three roles in every state, some gone; hub workers (of an item's
+    /// eight projects and three roles in every state, some gone; hub workers (of an item's
     /// scope, an outcome's, hidden) and member threads; no turn yet, a
     /// failed one or a done one; helpers and hand-offs, some several levels
     /// down and some pointing forward, as a record from before may keep
@@ -17532,7 +17644,7 @@ mod writer_stall_plan_tests {
     /// threads.
     fn seed(conn: &Connection) {
         let mut thread = conn
-            .prepare("INSERT INTO r_thread (id, rev, created_rev, gone, body, project, state, role) VALUES (?1, 1, 1, ?2, ?3, 'prj_01JD0000000000000000000001', ?4, ?5)")
+            .prepare("INSERT INTO r_thread (id, rev, created_rev, gone, body, project, state, role) VALUES (?1, 1, 1, ?2, ?3, ?4, ?5, ?6)")
             .unwrap();
         for n in 0..THREADS {
             let id = thread_id(n);
@@ -17567,16 +17679,19 @@ mod writer_stall_plan_tests {
             // role's threads fall in every state and each role has hub
             // workers asleep or warm to count.
             let role: Option<&str> = (n % 17 != 0).then(|| ROLES[(n / STATES.len()) % ROLES.len()]);
-            thread.execute(rusqlite::params![id, gone, body.to_string(), STATES[n % STATES.len()], role]).unwrap();
+            let project = format!("prj_01JD000000000000000000000{}", n % 8);
+            thread.execute(rusqlite::params![id, gone, body.to_string(), project, STATES[n % STATES.len()], role]).unwrap();
         }
         let mut item = conn
-            .prepare("INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, holder_kind, claim_thread) VALUES (?1, 1, 1, ?2, '{}', 'prj_01JD0000000000000000000001', ?3, 'agent', ?4)")
+            .prepare("INSERT INTO r_item (id, rev, created_rev, gone, body, project, state, holder_kind, claim_thread, thread) VALUES (?1, 1, 1, ?2, '{}', 'prj_01JD0000000000000000000001', ?3, 'agent', ?4, ?5)")
             .unwrap();
         for k in 0..ITEMS {
             // Many items to the first 400 threads: a thread holds several.
             let claim: Option<String> = (k % 3 != 0).then(|| thread_id((k * 13) % 400));
+            // Some owed by a thread, as a worker's own work is.
+            let owed_by: Option<String> = (k % 5 == 0).then(|| thread_id((k * 17) % THREADS));
             let state = if k % 4 == 0 { "closed" } else { "open" };
-            item.execute(rusqlite::params![format!("itm_01JD00000000000000000{k:05}"), i64::from(k % 29 == 0), state, claim]).unwrap();
+            item.execute(rusqlite::params![format!("itm_01JD00000000000000000{k:05}"), i64::from(k % 29 == 0), state, claim, owed_by]).unwrap();
         }
         // What brings an idle helper back (`#42904`): jobs, wakes and asks,
         // nearly all of them long done, as a busy record keeps them.
@@ -17703,6 +17818,21 @@ mod writer_stall_plan_tests {
             "thread board watch {when} reads through r_board_watch_i1: {all}"
         );
         assert!(!steps.iter().any(|s| s.starts_with("SCAN r_board_watch")), "thread board watch {when} scans: {all}");
+
+        // Whether a discussion ran, asked of every project the tick passes
+        // over: each settled worker's helpers through the index on a
+        // thread's parent, never every thread of the workspace for each.
+        let sql = format!("SELECT id FROM r_thread WHERE gone = 0 AND ({})", super::discussion_ran_sql(true));
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let params = rusqlite::params!["prj_01JD0000000000000000000001", 0, 0, super::WIKI_REVIEW_WHY, "", ROLES[0]];
+        let steps: Vec<String> = stmt.query_map(params, |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        let all = steps.join("; ");
+        eprintln!("discussion activity {when}: {all}");
+        assert!(
+            steps.iter().any(|s| s.starts_with("SEARCH helper USING INDEX r_thread_j3 (<expr>=? AND <expr>=?)")),
+            "discussion activity {when} finds a worker's helpers by their parent: {all}"
+        );
+        assert!(!steps.iter().any(|s| s.starts_with("SCAN")), "discussion activity {when} scans: {all}");
     }
 
     #[test]

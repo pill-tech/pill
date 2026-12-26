@@ -1153,11 +1153,13 @@ pub struct ItemFile {
     /// Left out: outcome's, owing or caller thread's.
     #[serde(default)]
     pub project: Option<ProjectId>,
-    /// Left out, unfiled in the project.
+    /// Optional: omit if no open outcome fits (never stall direct work waiting
+    /// for a new outcome).
     #[serde(default)]
     pub outcome: Option<OutcomeId>,
-    /// With no outcome: the thread that owes it (outside any project, or a
-    /// discussion with no outcome).
+    /// With no outcome: the thread that owes it.
+    ///
+    /// One outside any project, or a discussion with no outcome.
     #[serde(default)]
     pub thread: Option<ThreadId>,
     pub title: String,
@@ -1197,14 +1199,15 @@ pub struct ItemFile {
     /// The most times it may run (each round, and each helper run on it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
-    /// Where the task must run: the thread that claims it is started there.
+    /// Where it must run: its claimer's thread starts there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<PlaceId>,
     /// Absolute/`~/` host paths read via hub (<=32, none in `~/.pill`, so no
     /// thread's own folder); relative paths use `touches`.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    /// The repository its work is in, one of its project's (`owner/name`).
+    /// Its work's repository, one of its project's (`owner/name`).
+    ///
     /// An outcome names none: each of its items says its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -1214,7 +1217,8 @@ pub struct ItemFile {
     /// Lanes, for the project's WIP limits.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<String>,
-    /// Relative repo files or folders 5+ levels deep, for overlaps.
+    /// Relative repo files or folders 5+ levels deep (never bare `src/` or
+    /// `test/`), for overlaps; omit if not known yet.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub touches: Vec<String>,
     /// Where its thread runs, this task alone, ahead of its role's

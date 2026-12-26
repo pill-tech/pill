@@ -389,7 +389,7 @@ pub(crate) const BRIEF_HEAD: &str = "Roles in this project.";
 /// tests read.
 #[cfg(test)]
 pub(crate) fn project_brief_text(roles: &[Role], playbooks: &[String], seat: Seat, tools: &Exposed) -> String {
-    project_brief_text_for(roles, playbooks, seat, false, tools)
+    project_brief_text_for(roles, playbooks, seat, false, false, tools)
 }
 
 /// The brief every thread in a project starts with: its roles, each with
@@ -402,8 +402,10 @@ pub(crate) fn project_brief_text(roles: &[Role], playbooks: &[String], seat: Sea
 /// to inform other projects, which its wall keeps it from; every other seat
 /// is told its own part of it. A straddler is never given this brief at all
 /// (`runner::context::opening_held` withholds it): its `walled` here is
-/// defense in depth.
-pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat: Seat, walled: bool, tools: &Exposed) -> String {
+/// defense in depth. `rules_inlined`: the opening carries the Rules page
+/// whole, so the brief points there ([`RULES_PAGE_INLINED_RULE`]) rather
+/// than to `wiki_read`; never a wiki review's, which is told no index.
+pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat: Seat, walled: bool, rules_inlined: bool, tools: &Exposed) -> String {
     // A wiki review hands nothing over: it is told its roles' names alone,
     // on one line, for the playbooks it writes.
     if seat == Seat::WikiReview {
@@ -448,7 +450,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
     // specs, the board, its ways of working, routines, files on other
     // machines) is said whenever the thread may call what it names, listed
     // or not.
-    let said = [fit_reachable(HANDOVER_RULE, tools), fit(ROLES_GROW_RULE, tools), fit(WHERE_THINGS_GO_RULE, tools), fit_reachable(outcomes, tools), fit(RULES_PAGE_RULE, tools)];
+    let said = [fit_reachable(HANDOVER_RULE, tools), fit(ROLES_GROW_RULE, tools), fit(WHERE_THINGS_GO_RULE, tools), fit_reachable(outcomes, tools), fit(if rules_inlined { RULES_PAGE_INLINED_RULE } else { RULES_PAGE_RULE }, tools)];
     // The Hive's part, then where it keeps what it held between check-ins,
     // said whenever it may call the ledger, listed or not.
     let ledger = if seat == Seat::Hive { fit_reachable(HIVE_LEDGER_RULE, tools) } else { String::new() };
@@ -560,10 +562,12 @@ macro_rules! compact_handoff {
 /// (to a role, a peer, a subagent or a consulted model): a compact brief
 /// of decisions, changed files and revisions, findings, verification
 /// receipts and the next step, so the one taking it over never rereads
-/// raw history to rediscover it. The third names no tool, so every seat
+/// raw history to rediscover it. The first says never to give a role's work
+/// to the harness's own subagents: what those do is no item, seen by no
+/// other thread and gone with the turn. The third names no tool, so every seat
 /// is told it under any tool list. A thread not offered `thread_create`
 /// is told the first and the third, which is [`COMPACT_HANDOFF_RULE`].
-pub(crate) const HANDOVER_RULE: &str = concat!("Hand work that fits a role to it: file an item (`item_file` with `holder`); the hub starts it. Or start it: `thread_create` with `claim_item` and `first_message`. ", compact_handoff!());
+pub(crate) const HANDOVER_RULE: &str = concat!("Hand work that fits a role to it, not your harness's subagents: file an item (`item_file` with `holder`); the hub starts it. Or start it: `thread_create` with `claim_item` and `first_message`. ", compact_handoff!());
 
 /// [`HANDOVER_RULE`]'s third sentence, said alone (`compact_handoff!`).
 pub(crate) const COMPACT_HANDOFF_RULE: &str = compact_handoff!();
@@ -589,16 +593,23 @@ pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items un
 /// as an item under an outcome before anyone starts it. A quick answer,
 /// like an auxiliary lookup, is no tracked work (PB-4A, waves/active
 /// #34620): it pays for its words in the cross-project rule.
-pub(crate) const HIVE_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never run or start untracked ad-hoc project work, nor leave worked outcomes with no items. Propose only a separate new goal as an outcome (`outcome_propose`). File concrete work at once under the outcome it fits (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`). Filed open items and work wanted now need no new outcome. Board tasks serve items, never replace them. Seed them (`board_task_create`). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
+pub(crate) const HIVE_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never run or start untracked ad-hoc project work, nor leave worked outcomes with no items. Propose only a separate new goal as an outcome (`outcome_propose`). File concrete work at once under the outcome it fits (`item_file` with `outcome` and `holder`); its doer claims it (`item_claim`). Filed open items and work wanted now need no new outcome. If none exists yet, omit `outcome`: never stall work waiting for `outcome_propose`. Board tasks serve items, never replace them. Seed them (`board_task_create`). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
 
 /// The Outcome discipline of a thread working in a role: it works on a
 /// claimed item, and files one first when it has none; a quick answer
 /// is never tracked (PB-4A).
-pub(crate) const WORKER_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never do untracked ad-hoc work outside one. Claim your item before you start (`item_claim`, renewed with `item_renew`) and close it with its proof (`item_close`). If it is blocked, say why (`item_stuck`). Without an item, or finding work with none, file it under its outcome first and claim it. Use `item_file` with `outcome`, and `claim` for yours. Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
+pub(crate) const WORKER_OUTCOMES_RULE: &str = "Outcomes: all project work runs as items under the relevant outcome; never do untracked ad-hoc work outside one. Claim your item before you start (`item_claim`, renewed with `item_renew`) and close it with its proof (`item_close`). If it is blocked, say why (`item_stuck`). Without an item, or finding work with none, file it under its outcome first and claim it. Use `item_file` (with `outcome` if one fits, and `claim: {}` for yours). Work goes untracked only when the member explicitly asks for it, or for a purely auxiliary lookup or a quick answer.";
 
 /// The Rules page, and what is under Ask before. Read before acting,
 /// never just to answer a basic chat or a quick question (Wave L5).
 pub(crate) const RULES_PAGE_RULE: &str = "Rules: follow the project's fixed wiki page `rules`; under Ask before it lists what needs the owner's yes when unasked. Read it (`wiki_read`) before acting.";
+
+/// [`RULES_PAGE_RULE`] for a thread whose opening already carries the page
+/// whole, after its wiki index (`runner::context::project_wiki_said`): it is
+/// told where, and spends no call reading it again. It names no tool. It
+/// turns into the other only as the page outgrows what is told inline, or
+/// leaves the index.
+pub(crate) const RULES_PAGE_INLINED_RULE: &str = "Rules: follow the project's fixed wiki page `rules` (loaded below); under Ask before it lists what needs the owner's yes when unasked.";
 
 /// The playbooks, before starting: said only when the project's wiki
 /// holds a page under `playbooks/`, followed by their slugs.
@@ -744,6 +755,16 @@ fn autonomy_rule_of(seat: Seat) -> String {
 /// cleanup (a spent sandbox, a dead file) is no data of theirs.
 pub(crate) const PROACTIVE_SUGGESTIONS_RULE: &str = "Offer in chat to take over what the owner does by hand: an integration (see integration_suggest; connected: integration_request_access, else audited open source, CLI over MCP) for outside data, a routine or sidebar View for what repeats, is asked again or needs watching, a project with outcomes, a role a multi-role workflow lacks. `channels_catalog`: channels. Once + why (never for one-off Q&A, tasks/outcomes/wiki or if declined/ignored); never install, add creds/channels or spend before they say yes, nor destroy data, even told not to ask; register MCP servers as Integrations says. Any owner decision, fork, sign-off or gated act is an Inbox ask (`ask_raise`, `choice` for forks), never chat, chosen silently, or parked (`holder: member`); on a channel, say it too.";
 
+/// How the catalog's command-line integrations are run, and how one is
+/// registered, tested and updated: [`INTEGRATIONS_RULE`] after its first
+/// sentence, and all of [`INTEGRATIONS_NONE_RULE`], after its first letter.
+/// A macro, so both are built from the same literal.
+macro_rules! run_and_add_integrations {
+    () => {
+        "un `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host. Add unlisted signed-in CLIs and MCP servers (`connection_make` with `use_when`; code asks the owner), `connection_test`, `connection_update`."
+    };
+}
+
 /// What every thread working for the owner (a project's, Home, the owner's
 /// own assistant thread; never a contact's conversation) is told of
 /// integrations, before the ones it may use are listed. A worker uses
@@ -772,7 +793,16 @@ pub(crate) const PROACTIVE_SUGGESTIONS_RULE: &str = "Offer in chat to take over 
 /// (`reduce::routine::runs_code`). What installs, signs in, spends or opens
 /// a channel stays the owner's: the brief's Rules and the suggestions rule
 /// say so. General: no tool or vendor of anyone's is named.
-pub(crate) const INTEGRATIONS_RULE: &str = "Integrations: registered first, by `use_when`; if unclear ask the owner. Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host. Add unlisted signed-in CLIs and MCP servers (`connection_make` with `use_when`; code asks the owner), `connection_test`, `connection_update`.";
+pub(crate) const INTEGRATIONS_RULE: &str = concat!("Integrations: registered first, by `use_when`; if unclear ask the owner. R", run_and_add_integrations!());
+
+/// [`INTEGRATIONS_RULE`] for a thread with none it may use, neither a
+/// registered connection nor a command-line one it may run: how the
+/// catalog's are run and how one is registered alone, held to its tools as
+/// the whole rule is. There is none to prefer, so it pays nothing for how
+/// one is chosen; that comes back with the first it may use
+/// (`runner::context::integrations_said`), whose list changes the opening
+/// then anyway.
+pub(crate) const INTEGRATIONS_NONE_RULE: &str = concat!("Integrations: r", run_and_add_integrations!());
 
 /// What heads the list of integrations a thread is offered, after
 /// [`INTEGRATIONS_RULE`]: where each is read whole ([`HEAD_READS`], only to
@@ -1252,7 +1282,7 @@ pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own mess
 /// workspace's, so it is the same bytes in every such thread, under any tool
 /// list. A contact's conversation, which tells no one what the owner runs,
 /// and a Hive Review of the wiki are not told it.
-pub(crate) const PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, no telemetry, on the person's machines and cloud sandboxes. Home threads do direct work; a personal assistant answers messaging channels. Project threads share a Hive mind: outcomes and tasks, roles matched to models, a living wiki with playbooks, an agent board, deliverables and files, Views, routines and Memory. Inbox holds asks and notices; integrations connect other tools. Asked about Pill, answer from this, not a web search.";
+pub(crate) const PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, no telemetry, on the person's machines and cloud sandboxes. Home: direct work; personal assistant: channels. Projects share a Hive mind: outcomes, tasks, roles, wiki/playbooks, board, deliverables, files, Views, routines, Memory. Inbox: asks and notices; integrations connect tools. Asked about Pill, answer from this, not a web search.";
 
 /// [`PILL_IDENTITY_RULE`]'s place in a project's thread, in one sentence
 /// (B2-C): its brief already says what the project's threads share.
@@ -1303,7 +1333,7 @@ pub const REPLY_FORMATS_RULE: &str = "Show, don't describe; keep replies brief: 
 /// for or allowed. One sentence naming `card_create`, so a thread that may
 /// not make one (a reader) is told none of it. A contact's conversation is
 /// told its line's way instead ([`CHANNEL_CARDS_TEXT`]).
-pub(crate) const CARDS_RULE: &str = "Cards: show metrics, prices, comparisons, checklists, timelines, breakdowns, polls or previews as a native card (`card_create`; in Pill alone unless the member asks for a public link or sharing is on) and embed `[[pill:card:crd_...]]` in your reply.";
+pub(crate) const CARDS_RULE: &str = "Cards: `card_create` for metrics, prices, comparisons, checklists, timelines, breakdowns, polls or previews (in Pill unless member asks for public link or sharing is on); embed `[[pill:card:crd_...]]`.";
 
 /// What a thread answering on a line is told of cards there (PC-4), where
 /// public cards are its to share without an ask ([`PublicCards::Open`]: the
@@ -2560,22 +2590,41 @@ fn owner_asks_text(channel: &str) -> String {
 /// attachments (157 -> 155). Paid for in their own words. The two rules
 /// together are 1706 characters (cap 1714), a worker's 1451 (cap 1451). No
 /// ceiling moves.
+///
+/// Token hygiene (itm_01MAQN8MA0XD69HMNZ94J38G58, waves/active #73793): a
+/// thread with no integration it may use is not told how one is chosen
+/// ([`INTEGRATIONS_NONE_RULE`], -59); a compact Rules page is pointed to
+/// where it is loaded ([`RULES_PAGE_INLINED_RULE`], -22);
+/// [`PILL_IDENTITY_RULE`] says the same in 434 (-97). Out of that, the
+/// Hive's and a worker's outcome rules say an outcome is optional (+84, +18)
+/// and [`HANDOVER_RULE`] that a role's work never goes to a harness's own
+/// subagents (+30). Each ceiling falls by exactly what its seat saves:
+/// workhorse and reader -33, Home and the owner's assistant -156; the
+/// Hive's, told 33 more within the room it had, and a contact's stay. What
+/// comes back once it applies is held over it ([`applies_room`]).
+/// [`CARDS_RULE`] is 201 (-48), so [`cards_room`] falls with it.
 #[cfg(test)]
-pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)];
+pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
 
 /// What a seat's thread may pay over its [`BUDGETS`] ceiling for the rules it
 /// is told only where they apply: how it informs other projects once it sees
 /// one, how the vault's cards and codes are used once it holds something, and
-/// other machines' files once it reaches one ([`machines_room`]).
+/// other machines' files once it reaches one ([`machines_room`]), how a
+/// registered integration is chosen once it is offered one, and to read the
+/// Rules page once that is too long to be told whole.
 #[cfg(test)]
 pub(crate) fn applies_room(kind: &str) -> usize {
     let vault = VAULT_RULE.chars().count() - VAULT_ASK_RULE.chars().count();
     let others = |rule: &str| rule.chars().count() + 1;
+    // How an integration is chosen, once there is one it may use.
+    let choosing = INTEGRATIONS_RULE.chars().count() - INTEGRATIONS_NONE_RULE.chars().count();
+    let rules_page = RULES_PAGE_RULE.chars().count() - RULES_PAGE_INLINED_RULE.chars().count();
     machines_room(kind)
         + match kind {
-            "hive" => vault + others(HIVE_CROSS_PROJECT_RULE),
-            "workhorse" => vault + others(WORKER_CROSS_PROJECT_RULE),
-            "reader" => others(READER_CROSS_PROJECT_RULE),
+            "hive" => vault + others(HIVE_CROSS_PROJECT_RULE) + choosing + rules_page,
+            "workhorse" => vault + others(WORKER_CROSS_PROJECT_RULE) + choosing + rules_page,
+            "reader" => others(READER_CROSS_PROJECT_RULE) + choosing + rules_page,
+            "home" | "owner-assistant" => choosing,
             _ => 0,
         }
 }
@@ -2650,6 +2699,7 @@ pub(crate) mod tests {
         ("HIVE_OUTCOMES_RULE", HIVE_OUTCOMES_RULE),
         ("WORKER_OUTCOMES_RULE", WORKER_OUTCOMES_RULE),
         ("RULES_PAGE_RULE", RULES_PAGE_RULE),
+        ("RULES_PAGE_INLINED_RULE", RULES_PAGE_INLINED_RULE),
         ("PLAYBOOKS_RULE", PLAYBOOKS_RULE),
         ("HIVE_SEAT_RULE", HIVE_SEAT_RULE),
         ("HIVE_LEDGER_RULE", HIVE_LEDGER_RULE),
@@ -2687,6 +2737,7 @@ pub(crate) mod tests {
         ("PLACES_RULE", PLACES_RULE),
         ("CHANNEL_DELEGATION_RULE", CHANNEL_DELEGATION_RULE),
         ("INTEGRATIONS_RULE", INTEGRATIONS_RULE),
+        ("INTEGRATIONS_NONE_RULE", INTEGRATIONS_NONE_RULE),
         ("ASK_CONTEXT_RULE", ASK_CONTEXT_RULE),
         ("TOOL_SURFACE_RULE", TOOL_SURFACE_RULE),
         ("VAULT_RULE", VAULT_RULE),
@@ -2709,7 +2760,7 @@ pub(crate) mod tests {
         "reads_only", "chart", "table", "html-view", "pill-attached", "rules", "playbooks/", "kind: way", "origin", "collection: routines", "scope: workspace", "id", "choice",
         "[id: ...]", "reply_to", "choices", "message_ids", "collection: connections", "context", "[name](path)", "![name](path)", "use_when",
         "read_only: true", "blocking: false", "claim_item", "project: \"all\"", "project", "parent: {thread, as: \"helper\"}", "model",
-        "holder: member", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend",
+        "holder: member", "claim: {}", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend",
     ];
 
     /// Every tool offered: what a thread of work with the full list is.
@@ -2837,7 +2888,7 @@ pub(crate) mod tests {
         let every = every_tool();
         for (seat, rule) in [(Seat::Hive, HIVE_CROSS_PROJECT_RULE), (Seat::Worker, WORKER_CROSS_PROJECT_RULE), (Seat::Reader, READER_CROSS_PROJECT_RULE)] {
             assert!(project_brief_text(&[], &[], seat, &every).contains(rule), "{seat:?}");
-            let walled = project_brief_text_for(&[], &[], seat, true, &every);
+            let walled = project_brief_text_for(&[], &[], seat, true, false, &every);
             assert!(!walled.contains("Other projects:") && !walled.contains("`project_set_description`"), "{seat:?}: {walled}");
             assert!(walled.contains(HIVE_MIND_RULE), "the rest of its brief stays: {walled}");
         }
@@ -3045,13 +3096,13 @@ pub(crate) mod tests {
             }
         }
         for said in [
-            "the person's machines and cloud sandboxes", "Home threads do direct work", "a personal assistant answers messaging channels", "Hive mind", "outcomes and tasks", "roles matched to models",
-            "living wiki with playbooks", "agent board", "deliverables and files", "Views", "routines", "Memory", "Inbox holds asks and notices", "integrations connect other tools",
+            "the person's machines and cloud sandboxes", "Home: direct work", "personal assistant: channels", "Projects share a Hive mind", "outcomes, tasks", "roles",
+            "wiki/playbooks", "board", "deliverables, files", "Views", "routines", "Memory", "Inbox: asks and notices", "integrations connect tools",
         ] {
             assert!(PILL_IDENTITY_RULE.contains(said), "{said:?}: {PILL_IDENTITY_RULE}");
         }
         assert_eq!(sentences(PROJECT_PILL_IDENTITY_RULE).count(), 1, "{PROJECT_PILL_IDENTITY_RULE}");
-        for (rule, most) in [(PILL_IDENTITY_RULE, 531), (PROJECT_PILL_IDENTITY_RULE, 185)] {
+        for (rule, most) in [(PILL_IDENTITY_RULE, 434), (PROJECT_PILL_IDENTITY_RULE, 185)] {
             assert!(rule.chars().count() <= most, "{} characters: {rule}", rule.chars().count());
         }
     }
@@ -3546,7 +3597,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and again the
         // Hive's and workhorse's with PB-4A's words (VC-1 r5), none for this
         // rule.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
+        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for this rule");
         let worker = AssistantCaller::Worker { drafts_outward: false };
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false };
@@ -3616,7 +3667,7 @@ pub(crate) mod tests {
         // assistant's (`VAULT_RULE`, `OWNER_ASSISTANT_RULE`), and with
         // PB-4A's words the Hive's and workhorse's again (VC-1 r5); PB-4A on
         // its own raised none.
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
+        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for PB-4A");
     }
 
     /// PB-4A, AB-3H: a Discussion proposes an outcome at once when the
@@ -3721,7 +3772,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
+        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for CB-3E or CB-3F");
     }
 
     /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the suggestions
@@ -3916,9 +3967,12 @@ pub(crate) mod tests {
     fn every_seat_is_told_to_work_through_outcome_items() {
         for rule in [HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE] {
             assert!(rule.starts_with("Outcomes: all project work runs as items under the relevant outcome"), "{rule}");
-            assert!(rule.contains("`item_file` with `outcome`") && rule.contains("`item_claim`"), "{rule}");
+            assert!(rule.contains("`item_claim`"), "{rule}");
             assert!(rule.contains("only when the member explicitly asks for it, or for a purely auxiliary lookup"), "{rule}");
         }
+        // An outcome is optional: none open that fits never stalls the work.
+        assert!(HIVE_OUTCOMES_RULE.contains("(`item_file` with `outcome` and `holder`)") && HIVE_OUTCOMES_RULE.contains("If none exists yet, omit `outcome`: never stall work waiting for `outcome_propose`."), "{HIVE_OUTCOMES_RULE}");
+        assert!(WORKER_OUTCOMES_RULE.contains("Use `item_file` (with `outcome` if one fits, and `claim: {}` for yours)."), "{WORKER_OUTCOMES_RULE}");
         assert!(!HIVE_OUTCOMES_RULE.contains("playbook") && HIVE_OUTCOMES_RULE.contains("`outcome_propose`") && HIVE_OUTCOMES_RULE.contains("no items"));
         assert!(ROLES_GROW_RULE.contains("Never set a role read-only (`reads_only`) unless the owner explicitly asks."));
         assert!(WORKER_OUTCOMES_RULE.contains("`item_close`") && !WORKER_OUTCOMES_RULE.contains("`outcome_propose`") && !WORKER_OUTCOMES_RULE.contains("`playbook_file`"));
@@ -4005,9 +4059,9 @@ pub(crate) mod tests {
             "(2) ship what's ready within the rules, else hand it to its role",
             "(3) recover stuck work",
             "(4) fill free role capacity (`at_once`)",
-            "(5) failed routines: fix and re-enable each, turn it off, or ask",
+            "(5) failed routines: fix and re-enable, turn off, or ask",
             "(6) close outcomes once verified done, else file what's missing",
-            "(7) prune stale and duplicate items",
+            "(7) prune stale or duplicate items",
             "(8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck",
         ];
         let at: Vec<usize> = order.iter().map(|words| pill_record::CHECK_IN_LINE.find(words).unwrap_or_else(|| panic!("{words}: {}", pill_record::CHECK_IN_LINE))).collect();
@@ -4024,7 +4078,7 @@ pub(crate) mod tests {
             "by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds",
             "route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed)",
             "Never do deep work here (specs, audits, code review): dispatch it.",
-            "Leaving capacity idle beside ready work needs a named reason and a recheck condition; caution alone is not one.",
+            "Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one.",
             "End by recording what you did, held (why, until what) and asked.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
@@ -4050,7 +4104,7 @@ pub(crate) mod tests {
         // captured (step 2); a Horizon check sweeps for obligations nothing
         // tracks (step 9, after step 8, before the closing sentences).
         for words in [
-            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (never a commitment for work already running);",
+            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running);",
             "(9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
@@ -4075,7 +4129,9 @@ pub(crate) mod tests {
         // it says an unmarked discussion has settled: one Hive in three left
         // it unread as "not marked finished"; 2847 with each ask the digest
         // names as 12 hours old left, withdrawn or changed; 2865 with a
-        // withdrawn one's thread told only if it waits on it).
+        // withdrawn one's thread told only if it waits on it; no longer with
+        // a settled discussion's `last_reply` trusted, paid for in the words
+        // around it: check-ins on finished projects read Git logs and reports).
         assert!(!pill_record::CHECK_IN_LINE.contains('\n') && pill_record::CHECK_IN_LINE.chars().count() <= 2865, "{}", pill_record::CHECK_IN_LINE.chars().count());
         // Owner asks in plain words, with options, tradeoffs and a
         // recommendation; members' messages read only where a settled
@@ -4085,11 +4141,11 @@ pub(crate) mod tests {
         // failed routines; every missing workflow step or process gap
         // recorded as a rule now, even while asking.
         for words in [
-            "never parked on them, in plain words with concrete options, tradeoffs and a recommendation; (2)",
-            "read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled; a marked one only if stuck or overdue) or on a Horizon check; (3)",
-            "leave healthy claims within their timer and never re-nudge a nudged claim;",
+            "never parked on them, in plain words with options, tradeoffs and a recommendation; (2)",
+            "read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3)",
+            "leave healthy claims within their timer, never nudging one twice;",
             "when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4)",
-            "respect lane WIP limits (start nothing new in a full lane); (5)",
+            "start nothing new in a full lane; (5)",
             "unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6)",
             "record every missing workflow step or process gap via `rule_add` now, even while asking; (9)",
         ] {
@@ -4214,7 +4270,7 @@ pub(crate) mod tests {
             assert!(tool.description.contains(words), "{words}: {}", tool.description);
         }
         assert!(tool.description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS && !tool.description.contains('\u{2026}'), "{}", tool.description);
-        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
+        assert_eq!(BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no ceiling raised for AB-3A");
     }
 
     /// By tier: a project's worker (and reader) is told only of the
@@ -4491,6 +4547,11 @@ pub(crate) mod tests {
         // grows for it.
         assert!(INTEGRATIONS_RULE.chars().count() <= 401 && held.trim_end().chars().count() <= 194, "{} characters, a worker's {}", INTEGRATIONS_RULE.chars().count(), held.chars().count());
         assert_eq!(sentences(INTEGRATIONS_RULE).count(), 3, "{INTEGRATIONS_RULE}");
+        // With none it may use, a thread is told the rest of it alone, in
+        // the same words.
+        let rest: String = sentences(INTEGRATIONS_RULE).skip(1).collect();
+        assert_eq!(INTEGRATIONS_NONE_RULE.to_lowercase(), format!("Integrations: {rest}").to_lowercase());
+        assert_eq!(fit(INTEGRATIONS_NONE_RULE, &worker).trim_end(), "Integrations: run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host.");
     }
 
     /// Generality: the built-in prompt names no person, product or project
@@ -4531,6 +4592,10 @@ pub(crate) mod tests {
         assert!(WIKI_RULE.contains("Before deciding, read what bears on it (`wiki_search`, `wiki_read`)."));
         assert!(WIKI_RULE.contains("confirm one you checked (`wiki_verify`)."));
         assert!(RULES_PAGE_RULE.ends_with("Read it (`wiki_read`) before acting."));
+        // Told whole in the opening, it is never read again: the same words
+        // but for where it is, naming no tool.
+        assert_eq!(RULES_PAGE_INLINED_RULE, RULES_PAGE_RULE.replace("page `rules`;", "page `rules` (loaded below);").replace(" Read it (`wiki_read`) before acting.", ""));
+        assert!(tools_named(RULES_PAGE_INLINED_RULE).next().is_none(), "{RULES_PAGE_INLINED_RULE}");
         for (kind, text) in EVERY {
             for eager in ["At a turn's start", "decision first", "Read it with `wiki_read`.", "every turn, check"] {
                 assert!(!text.contains(eager), "{kind} still says {eager:?}");
@@ -4565,6 +4630,8 @@ pub(crate) mod tests {
         for seat in [Seat::Hive, Seat::Worker, Seat::Reader] {
             let brief = project_brief_text(&[], &[], seat, &every_tool());
             assert!(brief.contains(WIKI_RULE) && brief.contains(RULES_PAGE_RULE), "{seat:?}: {brief}");
+            let inlined = project_brief_text_for(&[], &[], seat, false, true, &every_tool());
+            assert_eq!(inlined, brief.replace(RULES_PAGE_RULE, RULES_PAGE_INLINED_RULE), "{seat:?}: nothing else moves");
         }
     }
 

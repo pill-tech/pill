@@ -2137,7 +2137,7 @@ pub(crate) fn ready_outcomes(ctx: &Ctx, project: &ProjectId, since_rev: Option<R
 /// What was read, or none where the row's body does not read as one (a
 /// damaged row, or one from a build this one does not know). Any other
 /// error, the store's own, is the read's still.
-fn readable<T>(read: R<T>) -> R<Option<T>> {
+pub(crate) fn readable<T>(read: R<T>) -> R<Option<T>> {
     match read {
         Ok(read) => Ok(Some(read)),
         Err(ctx::Stop::Json(_)) => Ok(None),
@@ -3511,8 +3511,11 @@ struct MemberDiscussions {
 /// the next check-in, so the check-in never acts on it beside its own Hive
 /// turn and never loses it. The hub's hidden check-ins and Wiki reviews
 /// aside, and only those the project's work sees (never across a sealed
-/// wall) and the caller does. Rows are read among those written since
-/// (`hub::written_floor`), filtered on their JSON in SQL.
+/// wall) and the caller does. A worker's thread that settled cleanly opens
+/// no check-in (`hub::discussion_activity_since`) but is named in one that
+/// opens: what a member asked for there may be in no item. Rows are read
+/// among those written since (`hub::written_floor`), filtered on their JSON
+/// in SQL; one that does not read is passed over, never holding up the tick.
 ///
 /// One with work of its own still under way (a lead waiting on its helpers,
 /// `check_in_ops::thread_active_work`) is marked (`(at work: helpers
@@ -3522,16 +3525,21 @@ struct MemberDiscussions {
 /// those the last check-in named so (`carried`) are named again until one
 /// has said them settled.
 fn member_discussions(ctx: &Ctx, project: &ProjectId, since: Millis, carried: &[ThreadId], caller: Option<&dyn Fn(&ThreadId) -> bool>) -> R<MemberDiscussions> {
-    let mut threads = ctx.list::<Thread>(
+    let written = ctx.keys(
+        RowKind::Thread,
         "project = ? AND rev > ? \
          AND COALESCE(json_extract(body, '$.last_member_at'), json_extract(body, '$.joined_at'), 0) > ? \
          AND NOT (json_extract(body, '$.origin.kind') = 'hub' AND (IFNULL(json_extract(body, '$.origin.hidden'), 0) = 1 \
          OR json_extract(body, '$.origin.why') = ?))",
         &[Sql::Text(project.to_string()), Sql::Integer(hub::written_floor(ctx, since)?), Sql::Integer(since), Sql::Text(WIKI_REVIEW_WHY.to_owned())],
     )?;
+    let mut threads: Vec<Thread> = Vec::new();
+    for id in &written {
+        threads.extend(readable(ctx.get::<Thread>(id))?.flatten());
+    }
     for id in carried {
         if !threads.iter().any(|t| &t.id == id) {
-            threads.extend(ctx.get::<Thread>(id.as_str())?.filter(|t| t.project.as_ref() == Some(project)));
+            threads.extend(readable(ctx.get::<Thread>(id.as_str()))?.flatten().filter(|t| t.project.as_ref() == Some(project)));
         }
     }
     if threads.is_empty() {
@@ -6519,7 +6527,7 @@ mod ready_order_tests {
     use std::collections::HashMap;
 
     use pill_proto::command::{Command, Envelope};
-    use pill_proto::{Actor, Holder, Item, ItemId, Output, Project, ProjectId, ProjectRole, Role, RoleId, Scope};
+    use pill_proto::{Actor, Holder, HowEnded, Item, ItemId, ItemState, Output, Project, ProjectId, ProjectRole, Role, RoleId, RowKind, Scope, Thread, ThreadId, ThreadState, TurnOver};
     use serde_json::json;
 
     use crate::{RecordStore, SqliteStore};
@@ -6603,6 +6611,140 @@ mod ready_order_tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A thread of the scene's project.
+    fn thread_of(store: &mut SqliteStore, project: &ProjectId) -> ThreadId {
+        let member = store.all::<pill_proto::Member>().unwrap().remove(0).id;
+        let command: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "project": project, "title": "Port the crate" } })).unwrap();
+        match store.apply(&Envelope::new("port", Actor::Member { member }, command), 2_000).unwrap().output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// It, as a worker whose turn completed at 2_500, a member having
+    /// written in it: settled, with nothing left of it.
+    fn settled(ctx: &mut crate::ctx::Ctx, thread: &ThreadId, workhorse: &RoleId) -> crate::ctx::R<Thread> {
+        let mut thread: Thread = ctx.need(thread.as_str())?;
+        (thread.role, thread.state, thread.last_member_at) = (Some(workhorse.clone()), ThreadState::Warm, Some(2_400));
+        thread.last_turn = Some(TurnOver { turn: "trn_01JD0000000000000000000001".parse().unwrap(), how: HowEnded::Completed, reason: None, at: 2_500 });
+        ctx.put(&mut thread)?;
+        Ok(thread)
+    }
+
+    /// What a worker left decides whether its run opens a check-in, and the
+    /// check-in's own look at a project (`discussion_activity_since`, most
+    /// of it in SQL) goes by just what `hub::settled_worker` says of the
+    /// row: a claimed or owed item put off until later is left too, as an
+    /// open one is; a helper only at rest is not.
+    #[test]
+    fn what_a_settled_worker_left_opens_a_check_in() {
+        let left_item = |ctx: &mut crate::ctx::Ctx, thread: &Thread, item: &Item, state: ItemState, claimed: bool| -> crate::ctx::R<()> {
+            let mut item = item.clone();
+            item.state = state;
+            if claimed {
+                item.claim = Some(serde_json::from_value(json!({ "thread": thread.id, "lease_until": 9_000_000, "epoch": 1 })).unwrap());
+            } else {
+                item.thread = Some(thread.id.clone());
+            }
+            ctx.put(&mut item)
+        };
+        fn helper(ctx: &mut crate::ctx::Ctx, thread: &Thread, state: ThreadState) -> crate::ctx::R<()> {
+            let mut helper = thread.clone();
+            helper.id = "thr_01JD0000000000000000000077".parse().unwrap();
+            helper.handle = "the-helper".into();
+            helper.parent = Some(serde_json::from_value(json!({ "thread": thread.id, "as": "helper" })).unwrap());
+            (helper.state, helper.last_turn, helper.last_member_at) = (state, None, None);
+            ctx.put(&mut helper)
+        }
+        fn job(ctx: &mut crate::ctx::Ctx, thread: &Thread, state: &str) -> crate::ctx::R<()> {
+            let body = json!({ "thread": thread.id, "state": state }).to_string();
+            ctx.conn.execute(&format!("INSERT INTO {} (id, rev, created_rev, body) VALUES ('job_01JD0000000000000000000001', 1, 1, ?1)", crate::schema::table(RowKind::Job)), [body])?;
+            Ok(())
+        }
+        type Leaves = Box<dyn Fn(&mut crate::ctx::Ctx, &mut Thread, &Item) -> crate::ctx::R<()>>;
+        let cases: Vec<(&str, bool, Leaves)> = vec![
+            ("nothing", false, Box::new(|_, _, _| Ok(()))),
+            ("a closed item", false, Box::new(move |ctx, thread, item| left_item(ctx, thread, item, ItemState::Closed, true))),
+            ("an open item claimed", true, Box::new(move |ctx, thread, item| left_item(ctx, thread, item, ItemState::Open, true))),
+            ("a later item claimed", true, Box::new(move |ctx, thread, item| left_item(ctx, thread, item, ItemState::Later, true))),
+            ("an open item owed", true, Box::new(move |ctx, thread, item| left_item(ctx, thread, item, ItemState::Open, false))),
+            ("a later item owed", true, Box::new(move |ctx, thread, item| left_item(ctx, thread, item, ItemState::Later, false))),
+            ("a failed turn", true, Box::new(|_, thread, _| { thread.last_turn.as_mut().unwrap().how = HowEnded::Failed; Ok(()) })),
+            ("a turn cut short", true, Box::new(|_, thread, _| { thread.last_turn.as_mut().unwrap().how = HowEnded::Interrupted; Ok(()) })),
+            ("a message waiting", true, Box::new(|_, thread, _| {
+                thread.queued = vec![serde_json::from_value(json!({ "id": "m1", "text": "And this", "by": { "kind": "hub" }, "at": 2_600 })).unwrap()];
+                Ok(())
+            })),
+            ("a turn running", true, Box::new(|_, thread, _| { thread.state = ThreadState::Running; Ok(()) })),
+            ("background work", true, Box::new(|_, thread, _| { thread.holds_work = true; Ok(()) })),
+            ("a helper waited on", true, Box::new(|_, thread, _| { thread.waits_on_helpers = vec!["thr_01JD0000000000000000000077".parse().unwrap()]; Ok(()) })),
+            ("a wait on a peer", true, Box::new(|_, thread, _| {
+                thread.waiting_on = Some(serde_json::from_value(json!({ "question": "q1", "thread": "thr_01JD0000000000000000000078", "until": 9_000_000 })).unwrap());
+                Ok(())
+            })),
+            ("a helper at work", true, Box::new(|ctx, thread, _| helper(ctx, thread, ThreadState::Running))),
+            ("a helper at rest", false, Box::new(|ctx, thread, _| helper(ctx, thread, ThreadState::Warm))),
+            ("a job running", true, Box::new(|ctx, thread, _| job(ctx, thread, "running"))),
+            ("a job done", false, Box::new(|ctx, thread, _| job(ctx, thread, "exited"))),
+            ("no role: a discussion with Hive", true, Box::new(|_, thread, _| { thread.role = None; Ok(()) })),
+        ];
+        for (left, opens, leave) in cases {
+            let (mut store, project, workhorse, items) = scene(&["The port"]);
+            let id = thread_of(&mut store, &project);
+            store
+                .with_ctx(Actor::Hub, 3_000, |ctx| {
+                    let mut thread = settled(ctx, &id, &workhorse)?;
+                    let item: Item = ctx.need(items[0].as_str())?;
+                    leave(ctx, &mut thread, &item)?;
+                    ctx.put(&mut thread)?;
+                    assert_eq!(crate::hub::discussion_activity_since(ctx, &project, 2_100, None)?, opens, "{left}");
+                    assert!(!crate::hub::discussion_activity_since(ctx, &project, 2_500, None)?, "{left}: not since its turn ended");
+                    let hive = crate::may::project_role(ctx, &project, ProjectRole::Hive)?.map(|role| role.id);
+                    assert_eq!(!crate::hub::settled_worker(ctx, &thread, hive.as_ref())?, opens, "{left}: the row itself says the same");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// A worker's row this build cannot read never holds up the tick. One
+    /// whose columns say it settled is passed over unread; one that may not
+    /// have counts as a discussion that ran, and the check-in that opens for
+    /// it passes it over too.
+    #[test]
+    fn a_settled_worker_that_does_not_read_holds_up_no_tick() {
+        const TEN: i64 = 10 * 60_000;
+        for (damage, opens) in [
+            ("json_set(body, '$.origin', json('{\"kind\":\"unheard_of\"}'))", false),
+            ("json_set(body, '$.last_turn.how', 'unheard_of')", true),
+        ] {
+            let (mut store, project, workhorse, _) = scene(&[]);
+            let id = thread_of(&mut store, &project);
+            let hurt = |ctx: &mut crate::ctx::Ctx| -> crate::ctx::R<()> {
+                let thread = settled(ctx, &id, &workhorse)?;
+                assert!(!crate::hub::discussion_activity_since(ctx, &project, 2_100, None)?, "the premise: settled");
+                assert_eq!(ctx.conn.execute(&format!("UPDATE r_thread SET body = {damage} WHERE id = ?1"), [thread.id.as_str()])?, 1);
+                assert!(ctx.get::<Thread>(thread.id.as_str()).is_err(), "the premise: it does not read");
+                Ok(())
+            };
+            store
+                .with_ctx(Actor::Hub, 3_000, |ctx| {
+                    hurt(ctx)?;
+                    assert_eq!(crate::hub::discussion_activity_since(ctx, &project, 2_100, None)?, opens, "{damage}");
+                    // As the digest of a check-in opened now reads it.
+                    let named = super::member_discussions(ctx, &project, 2_100, &[], None)?;
+                    assert_eq!(named.count, 0, "{damage}: passed over");
+                    // And the beat itself, once due.
+                    ctx.now = 2_000 + 2 * TEN;
+                    crate::hub::check_in_with_hives(ctx, &mut Default::default())?;
+                    let row: Project = ctx.need(project.as_str())?;
+                    assert_eq!(row.last_check_in_at.is_some(), opens, "{damage}: a check-in opened");
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// A full bounded role takes no turn: its items, though ranked first,

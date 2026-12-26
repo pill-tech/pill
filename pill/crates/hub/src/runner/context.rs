@@ -461,11 +461,18 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
         }
         texts.push(rule.text);
     }
+    // The record holds a straddler's own index back too (`wiki_turn_index`).
+    // Read before the brief, which says whether the index carries the Rules
+    // page whole.
+    let (wiki, rules_inlined) = match if walled || reviews_wiki { None } else { project_wiki_said(store, row, tools, now)? } {
+        Some((index, inlined)) => (Some(index), inlined),
+        None => (None, false),
+    };
     // Every thread in a project is told its roles and when to hand over
     // to one, to follow the Rules page, to read the playbooks, and how to
     // reach files on other nodes.
     if !walled {
-        if let Some(told) = project_brief(store, row, tools)? {
+        if let Some(told) = project_brief(store, row, rules_inlined, tools)? {
             texts.insert(0, told);
         }
     }
@@ -480,8 +487,6 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
     if !contacts {
         texts.extend(places_and_discussion_rules(store, row, tools)?);
     }
-    // The record holds a straddler's own index back too (`wiki_turn_index`).
-    let wiki = if walled || reviews_wiki { None } else { project_wiki_said(store, row, tools, now)? };
     // A contact's conversation, and the owner's own assistant outside
     // every project, open with the contact wikis they reach instead
     // (`contact_wiki_turn`); a project's thread keeps its project's.
@@ -661,17 +666,21 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
 /// outgrows the limit or falls out of the index, the index is sent again
 /// with no copy, which must not leave the older one read as current. So it
 /// is told only where the index lists its line, which enough pinned pages
-/// ahead of it leave to the index's `wiki_index` line.
-fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Millis) -> Result<Option<String>, StoreError> {
+/// ahead of it leave to the index's `wiki_index` line. With the index,
+/// whether it carries the page, which the brief's Rules line goes by
+/// ([`project_brief`]).
+fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Millis) -> Result<Option<(String, bool)>, StoreError> {
     let Some(mut index) = store.wiki_turn_index(row, now)? else { return Ok(None) };
+    let mut inlined = false;
     if let Some(rules) = store.wiki_rules_inline(row)? {
         let listed = format!("\n- {} [v{}, ", pill_proto::wiki::WIKI_RULES_SLUG, rules.version);
         if index.contains(&listed) {
             let unread = if tools.reaches("wiki_read") { format!("; no `wiki_read` needed while the index lists v{}", rules.version) } else { String::new() };
             index.push_str(&format!("\n\nProject rules (wiki `{}` v{}, loaded here{unread}):\n{}", pill_proto::wiki::WIKI_RULES_SLUG, rules.version, rules.body));
+            inlined = true;
         }
     }
-    Ok(Some(index))
+    Ok(Some((index, inlined)))
 }
 
 /// [`INTEGRATIONS_RULE`] held to the thread's tools; the command-line
@@ -680,13 +689,17 @@ fn project_wiki_said(store: &SqliteStore, row: &Thread, tools: &Exposed, now: Mi
 /// connections it is offered as a reach sees it (`scope::work_out`: never
 /// one kept for work it does not cover, nor a sealed compartment's it is
 /// outside). The two lists share one budget (`prompt::integration_lists`).
+/// With neither, the rule is told without how one is chosen
+/// ([`INTEGRATIONS_NONE_RULE`]).
+///
+/// [`INTEGRATIONS_NONE_RULE`]: prompt::INTEGRATIONS_NONE_RULE
 pub(super) fn integrations_said(store: &SqliteStore, row: &Thread, now: Millis, tools: &Exposed, plugins: &dyn crate::integrations::ToldOf) -> Result<String, StoreError> {
-    let mut said = prompt::fit_reachable(INTEGRATIONS_RULE, tools);
     let all = crate::scope::integrations(store)?;
     let reaching = crate::reach::reaching(store, row)?;
     let offers = crate::scope::work_out(&all, &row.id, &reaching, &row.integration_choices);
     let offered: Vec<pill_proto::Connection> = store.all::<pill_proto::Connection>()?.into_iter().filter(|c| offers.offers(c.id.as_str())).collect();
     let clis = if tools.reaches(crate::integrations::EXEC_TOOL) { crate::integrations::usable_clis(store, row, plugins, now)? } else { Vec::new() };
+    let mut said = prompt::fit_reachable(if clis.is_empty() && offered.is_empty() { prompt::INTEGRATIONS_NONE_RULE } else { INTEGRATIONS_RULE }, tools);
     for list in prompt::integration_lists(&clis, &offered, tools) {
         if !said.is_empty() {
             said.push('\n');
@@ -1058,7 +1071,9 @@ pub(crate) fn reads_only_of(store: &SqliteStore, row: &Thread) -> Result<bool, S
 }
 
 /// The brief every thread in a project starts with: none outside one.
-pub(super) fn project_brief(store: &SqliteStore, row: &Thread, tools: &Exposed) -> Result<Option<String>, StoreError> {
+/// `rules_inlined`: the opening carries the Rules page whole
+/// ([`project_wiki_said`]).
+pub(super) fn project_brief(store: &SqliteStore, row: &Thread, rules_inlined: bool, tools: &Exposed) -> Result<Option<String>, StoreError> {
     let Some(project) = &row.project else { return Ok(None) };
     let seat = seat_of(store, row)?;
     let mut roles: Vec<Role> = store
@@ -1076,7 +1091,7 @@ pub(super) fn project_brief(store: &SqliteStore, row: &Thread, tools: &Exposed) 
     // compartment does (B2-A). A straddler sees none, and `opening_held`
     // already withholds this whole brief from it.
     let walled = other_projects_seen(store, row)?.is_empty();
-    Ok(Some(project_brief_text_for(&roles, &playbooks, seat, walled, tools)))
+    Ok(Some(project_brief_text_for(&roles, &playbooks, seat, walled, rules_inlined, tools)))
 }
 
 /// Two notes for a turn's message, one after the other, as one context:

@@ -2889,7 +2889,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: THREAD_MEMBER_MESSAGES_READ,
-            description: "Read a page of the member's own past messages in a thread you see, newest page first, each oldest first: `{ messages: [{ seq, at, text }], has_more, next_before, first_message_seq }`; page back with `before` set to `next_before`. The member is the one whose turn you run for, else the workspace's owner.",
+            description: "Read a page of the member's own past messages in a thread you see, newest page first, each oldest first: `{ messages: [{ seq, at, text }], has_more, next_before, first_message_seq }`; page back with `before` set to `next_before`. The newest page also says how the thread settled: `last_turn` and `last_reply`. The member is the one whose turn you run for, else the workspace's owner.",
             args: schema_of::<ThreadMemberMessagesArgs>(),
         },
         ReadSpec {

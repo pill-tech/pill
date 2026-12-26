@@ -20,7 +20,7 @@ use pill_proto::reads::{
 };
 use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
-    Thread, ThreadId, Workspace, WORKSPACE_KEY,
+    Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{RecordStore, SqliteStore, Stored, StoreError};
 use serde_json::{json, Value};
@@ -933,6 +933,13 @@ fn known_version(versions: &[pill_proto::ThreadVersion], version: u32) -> Result
     Err(format!("it has no version {version}: it has {}", versions.iter().map(|v| v.n.to_string()).collect::<Vec<_>>().join(", ")))
 }
 
+/// The most characters of a thread's last reply [`thread_member_messages`]
+/// tells another thread.
+const LAST_REPLY_CHARS: usize = 300;
+
+/// The newest pieces of a thread looked through for its last reply.
+const LAST_REPLY_SCANNED: u64 = 2_000;
+
 /// `thread.member_messages`: a page of the calling member's own past
 /// messages in a thread, as the version asked for (the one that runs when
 /// none is) shows them, oldest first: `{ messages: [{ seq, at, text }],
@@ -941,8 +948,15 @@ fn known_version(versions: &[pill_proto::ThreadVersion], version: u32) -> Result
 /// only their own messages. A thread (a lazy tool since TP-2) reads, of a
 /// thread it sees (`Sight::sees_thread_id`, never across a sealed wall),
 /// the messages of the member its turn runs for, else the workspace's
-/// owner (`Sight::member`); never a contact's conversation. A routine, the
-/// hub itself or someone outside is refused before anything is read.
+/// owner (`Sight::member`); never a contact's conversation. A thread is
+/// also told, on the newest page, how the thread read settled, so a
+/// check-in need look no further: `last_turn` (`how` it ended and `at`) and
+/// `last_reply`, the start of what its agent said last after the member's
+/// messages ([`LAST_REPLY_CHARS`]), each held to what Memory would tell as
+/// the messages are. `last_reply` is that last turn's own: left out while a
+/// turn runs or a message waits for one, and where the last turn said
+/// nothing. A member's page is never given either. A routine, the hub
+/// itself or someone outside is refused before anything is read.
 pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::ThreadMemberMessagesArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args })
         .map_err(|err| format!("the arguments of `{}`: {err}", pill_proto::reads::THREAD_MEMBER_MESSAGES_READ))?;
@@ -993,10 +1007,34 @@ pub(crate) async fn thread_member_messages(record: &Record, with: &ReadWith<'_>,
     let version = asked.version.unwrap_or_else(|| pill_proto::ThreadVersion::current(&row.versions));
     known_version(&row.versions, version).map_err(|why| format!("thread {}: {why}", asked.thread))?;
     let (thread, limit, before) = (asked.thread.clone(), asked.limit(), asked.before);
-    let page = tokio::task::spawn_blocking(move || transcripts.member_history(&thread, &member, &row.versions, version, before, limit))
-        .await
-        .map_err(|err| err.to_string())??;
+    let settles = since.is_some() && before.is_none();
+    // Half a turn's words are no reply, nor are the last one's once another
+    // is on its way. A thread said to run with no turn runs nothing.
+    let in_flight = (row.state == ThreadState::Running && row.turn.is_some()) || row.state == ThreadState::Queued || !row.queued.is_empty();
+    let last_turn = row.last_turn.as_ref().map(|turn| (turn.how, turn.at));
+    let (page, last_reply) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let page = transcripts.member_history(&thread, &member, &row.versions, version, before, limit)?;
+        let last_reply = if settles && !in_flight { transcripts.last_reply(&thread, &row.versions, version, LAST_REPLY_SCANNED)? } else { None };
+        Ok((page, last_reply))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let mut page = serde_json::to_value(page).map_err(|err| err.to_string())?;
+    if let Some(from) = since.filter(|_| settles) {
+        if let Some((how, at)) = last_turn.filter(|(_, at)| *at >= from) {
+            page["last_turn"] = json!({ "how": how.as_str(), "at": at });
+        }
+        // A last turn that never reached its node left no mark there: the
+        // words are an earlier one's, which ended otherwise.
+        let its_own = |reply: &crate::transcripts::LastReply| match (reply.ended, last_turn) {
+            (Some(ended), Some((how, _))) => crate::runner::how_of(ended) == how,
+            _ => true,
+        };
+        // Begun before the project's memory did: not a word of it.
+        if let Some(reply) = last_reply.filter(|reply| reply.from >= from && its_own(reply)) {
+            page["last_reply"] = json!(crate::entity_detail::clip(&pill_proto::link_tokens::redact(&reply.text), LAST_REPLY_CHARS));
+        }
+    }
     // A thread is told only what was said since the project's memory began:
     // nothing before it, and no page further back.
     if let Some(from) = since.filter(|from| *from > 0) {
@@ -9186,6 +9224,71 @@ mod thread_member_messages_callers {
         assert_eq!(known_version(&[], 7), Ok(()));
     }
 
+    /// A thread is told another's last reply only once it is settled, and
+    /// only as its last turn's own: not while a message waits or a turn
+    /// runs, nor beside a later turn that failed before its node began it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_last_reply_is_told_only_as_the_last_turns_own() {
+        use pill_proto::command::{QueuedOne, ThreadText, TurnEnd, TurnWanted};
+        use pill_proto::wire::{TurnMark, TurnOutcome};
+        use pill_proto::HowEnded;
+        let dir = std::env::temp_dir().join(format!("pill-hub-last-reply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let me = Actor::Member { member: owner };
+        let create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Port the crate" })).unwrap();
+        let made = record.apply(Envelope::new("thread", me.clone(), Command::ThreadCreate(create))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let node: NodeId = IdGen::new().id(1);
+        let bare = |seq: u64| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: None, detail: None, turn: None, ask: None, retract: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        for piece in [
+            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..bare(1) },
+            EntryFrame { entry: Some(EntryBody::Text { text: "All tests green".into() }), ..bare(2) },
+            EntryFrame { turn: Some(done), ..bare(3) },
+        ] {
+            transcripts.take(&node, &piece);
+            transcripts.write(&node, piece).await;
+        }
+        transcripts.flush().await;
+        let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let row = || async { record.read({ let id = thread.clone(); move |store| store.find::<Thread>(id.as_str()) }).await.unwrap().unwrap() };
+        let told = || async {
+            let itself = Actor::Thread { thread: thread.clone() };
+            let page = crate::board::read(&record, &with, &itself, pill_proto::reads::THREAD_MEMBER_MESSAGES_READ, json!({ "thread": thread })).await.unwrap();
+            (page["last_turn"]["how"].as_str().map(str::to_owned), page["last_reply"].as_str().map(str::to_owned))
+        };
+        let green = || Some("All tests green".to_owned());
+        for (n, how, after) in [(1, HowEnded::Completed, green()), (2, HowEnded::Failed, None)] {
+            let before = told().await;
+            assert_eq!(before.1, green(), "{n}: at rest");
+            let text = ThreadText { thread: thread.clone(), text: "Go on".into(), mentions: Vec::new(), execution_target: None, draft: None };
+            record.apply(Envelope::new(format!("send-{n}"), me.clone(), Command::ThreadSend(text))).await.unwrap();
+            assert!(!row().await.queued.is_empty(), "{n}: the premise: a message waits");
+            assert_eq!(told().await, (before.0.clone(), None), "{n}: a message waits");
+            if row().await.turn.is_none() {
+                record.apply(Envelope::new(format!("want-{n}"), Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false }))).await.unwrap();
+            }
+            for message in row().await.queued {
+                record.apply(Envelope::new(format!("sent-{n}-{}", message.id), Actor::Hub, Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id }))).await.unwrap();
+            }
+            let running = row().await;
+            assert!(running.state == ThreadState::Running && running.queued.is_empty(), "{n}: the premise: its turn runs: {running:?}");
+            assert_eq!(told().await, (before.0, None), "{n}: a turn runs");
+            record.apply(Envelope::new(format!("end-{n}"), Actor::Hub, Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: running.turn, how, reason: (how == HowEnded::Failed).then(|| "its machine went away".to_owned()) }))).await.unwrap();
+            assert_eq!(told().await, (Some(how.as_str().to_owned()), after), "{n}: over");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The member reads their own messages of a thread the record holds,
     /// past a long run of the agent's work, paged back; another member's
     /// are never theirs; a thread the record does not hold is refused.
@@ -9232,6 +9335,11 @@ mod thread_member_messages_callers {
         let itself = Actor::Thread { thread: thread.clone() };
         let as_thread = crate::board::read(&record, &with, &itself, name, json!({ "thread": thread, "limit": 1 })).await.unwrap();
         assert_eq!(as_thread["messages"], json!([{ "seq": 3, "at": 1_003, "text": "the second" }]));
+        // And how it stands: what its agent said last, no turn having ended.
+        assert_eq!((&as_thread["last_reply"], as_thread.get("last_turn")), (&json!("working"), None), "{as_thread}");
+        // On the newest page alone, and never to a member.
+        let paged = crate::board::read(&record, &with, &itself, name, json!({ "thread": thread, "before": 3 })).await.unwrap();
+        assert!(paged.get("last_reply").is_none() && page.get("last_reply").is_none(), "{paged} {page}");
         let unseen: ThreadId = ids.id(1);
         let refused = crate::board::read(&record, &with, &itself, name, json!({ "thread": unseen })).await.expect_err("not seen");
         assert_eq!(refused, format!("no thread {unseen}"));

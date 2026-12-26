@@ -1559,7 +1559,7 @@ const BLOCK_BEFORE_SQL: &str = "SELECT body FROM piece INDEXED BY piece_thread_b
 /// ([`block_text`]): by the index [`BLOCK_BEFORE_SQL`] names, for the same
 /// reason. A store that gains `last_line_at` runs it for its threads before
 /// the hub is up ([`add_last_line_at`]).
-const BLOCK_TEXT_SQL: &str = "SELECT body, at FROM piece INDEXED BY piece_thread_block WHERE t = ?1 AND block = ?2 AND seq < ?3 ORDER BY seq";
+const BLOCK_TEXT_SQL: &str = "SELECT body, at, seq FROM piece INDEXED BY piece_thread_block WHERE t = ?1 AND block = ?2 AND seq < ?3 ORDER BY seq";
 
 const MEMBER_HISTORY_SQL: &str = "SELECT seq, at, body FROM piece INDEXED BY piece_member_msg \
     WHERE t = ?1 AND seq < ?2 \
@@ -1607,6 +1607,20 @@ pub struct MemberHistoryPage {
     /// oldest message opened the thread (and so carries its brief) when the
     /// thread's start is not on the device.
     pub first_message_seq: Option<u64>,
+}
+
+/// What a thread's agent said last ([`Transcripts::last_reply`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastReply {
+    /// Its words, whole.
+    pub text: String,
+    /// When its first words were said.
+    pub from: Millis,
+    /// When its last ones were.
+    pub at: Millis,
+    /// How the turn that said it ended, by its own end mark. None where it
+    /// has none: it runs still, or only the record says it is over.
+    pub ended: Option<TurnOutcome>,
 }
 
 /// A piece as it is kept: its entry or its turn mark, or that it takes its
@@ -4219,6 +4233,82 @@ impl Transcripts {
             let next_before = if has_more { found.first().map(|m| m.seq) } else { None };
             let first_message_seq = if before.is_none() { first_message(conn, t, versions, version)? } else { None };
             Ok(MemberHistoryPage { messages: found, has_more, next_before, first_message_seq })
+        })
+    }
+
+    /// What a thread's agent said last, whole, in its newest turn and after
+    /// anything a member wrote there, as version `version` of `versions`
+    /// shows it: how a discussion settled. With it, when it began being
+    /// said, when it was last said on, and how that turn ended. None while a
+    /// member's message is the last word, where the newest turn said nothing
+    /// (an earlier one's words are not its), or where its newest `scan_most`
+    /// pieces hold none of these. Words taken back are passed over, as are
+    /// actions, thinking, notes and anyone else's messages. This reads the
+    /// disk: call it off the async threads.
+    pub fn last_reply(&self, thread: &ThreadId, versions: &[pill_proto::ThreadVersion], version: u32, scan_most: u64) -> Result<Option<LastReply>, String> {
+        let shown = |seq: i64| u64::try_from(seq).is_ok_and(|seq| pill_proto::ThreadVersion::shows(versions, version, seq));
+        self.with_reader(|conn| {
+            let sql = "SELECT p.t, p.seq, p.at, p.block, p.body FROM piece p \
+                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) \
+                       AND p.seq > (SELECT COALESCE(MAX(q.seq), 0) FROM piece q WHERE q.t = (SELECT id FROM thread WHERE thread = ?1)) - ?2 \
+                       AND json_valid(p.body) \
+                       AND (json_extract(p.body, '$.entry.kind') = 'text' OR json_extract(p.body, '$.retract') = 1 \
+                         OR json_extract(p.body, '$.turn.mark') IN ('started', 'ended') \
+                         OR (json_extract(p.body, '$.entry.kind') = 'message' AND json_extract(p.body, '$.entry.from.kind') = 'member')) \
+                       ORDER BY p.seq DESC";
+            let mut stmt = conn.prepare_cached(sql).map_err(|err| err.to_string())?;
+            let scan = i64::try_from(scan_most).unwrap_or(i64::MAX);
+            let mut rows = stmt.query(params![thread.as_str(), scan]).map_err(|err| err.to_string())?;
+            let mut taken_back: HashSet<i64> = HashSet::new();
+            let mut ended: Option<TurnOutcome> = None;
+            while let Some(row) = rows.next().map_err(|err| err.to_string())? {
+                let get = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64, Millis, i64, String)> { Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)) };
+                let (t, seq, at, block, body) = get(row).map_err(|err| err.to_string())?;
+                if !shown(seq) {
+                    continue;
+                }
+                let Ok(body) = serde_json::from_str::<Body>(&body) else { continue };
+                if body.retract {
+                    taken_back.insert(block);
+                    continue;
+                }
+                match body.turn {
+                    // The newest turn began here and said nothing since.
+                    Some(TurnMark::Started { .. }) => return Ok(None),
+                    // Its first end: a turn cut short may be ended again late.
+                    Some(TurnMark::Ended { outcome, .. }) => {
+                        ended = Some(outcome);
+                        continue;
+                    }
+                    None => {}
+                }
+                let text = match body.entry {
+                    Some(EntryBody::Message { .. }) => return Ok(None),
+                    Some(EntryBody::Text { text }) if !text.trim().is_empty() && !taken_back.contains(&block) => text,
+                    _ => continue,
+                };
+                if block == 0 {
+                    return Ok(Some(LastReply { text, from: at, at, ended }));
+                }
+                // Its block whole, up to this piece, in the order it was
+                // said: only what this version shows of it.
+                let mut whole = LastReply { text: String::new(), from: at, at, ended };
+                let mut pieces = conn.prepare_cached(BLOCK_TEXT_SQL).map_err(|err| err.to_string())?;
+                let mut pieces = pieces.query(params![t, block, seq.saturating_add(1)]).map_err(|err| err.to_string())?;
+                while let Some(piece) = pieces.next().map_err(|err| err.to_string())? {
+                    let get = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(String, Millis, i64)> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) };
+                    let (body, said, seq) = get(piece).map_err(|err| err.to_string())?;
+                    if !shown(seq) {
+                        continue;
+                    }
+                    if let Ok(Body { entry: Some(EntryBody::Text { text }), turn: None, retract: false }) = serde_json::from_str::<Body>(&body) {
+                        whole.from = whole.from.min(said);
+                        whole.text.push_str(&text);
+                    }
+                }
+                return Ok(Some(whole));
+            }
+            Ok(None)
         })
     }
 
@@ -13052,6 +13142,68 @@ mod tests {
         assert!(json.get("via").is_none() && json.get("attached").is_none(), "{json}");
         let json = serde_json::to_value(&page.messages[1]).unwrap();
         assert_eq!((json["via"].as_str(), json["attached"].as_bool()), (Some("iMessage"), Some(false)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an agent said last is its newest turn's alone, with how that
+    /// turn ended: none once a later one began and said nothing, however it
+    /// ended, nor once a member wrote after it. A turn that never began here
+    /// is told apart by the end mark before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_last_reply_is_the_newest_turns_own() {
+        let dir = scratch("last-reply-turns");
+        let mut ids = IdGen::new();
+        let (node, member): (NodeId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        let start = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
+        let end = |outcome: TurnOutcome| TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false };
+        for later in [TurnOutcome::Failed, TurnOutcome::Interrupted, TurnOutcome::Completed] {
+            let thread: ThreadId = ids.id(1);
+            let last = |store: &Transcripts| store.last_reply(&thread, &[], 1, 2_000).unwrap();
+            hand(&store, &node, vec![message(&thread, 1, 1_001, &member, "Test it"), mark(&thread, 2, start()), text(&thread, 3, 3, true, "All tests"), text(&thread, 4, 3, false, " green")]).await;
+            store.flush().await;
+            let reply = LastReply { text: "All tests green".into(), from: 1_003, at: 1_004, ended: None };
+            assert_eq!(last(&store), Some(reply.clone()), "its turn runs still");
+            hand(&store, &node, vec![mark(&thread, 5, end(TurnOutcome::Completed))]).await;
+            store.flush().await;
+            let done = LastReply { ended: Some(TurnOutcome::Completed), ..reply };
+            assert_eq!(last(&store), Some(done.clone()));
+            // Ended with no start: the reply is still the first turn's, and
+            // says how that one ended.
+            hand(&store, &node, vec![mark(&thread, 6, end(later))]).await;
+            store.flush().await;
+            assert_eq!(last(&store), Some(done), "{later:?}");
+            hand(&store, &node, vec![mark(&thread, 7, start()), mark(&thread, 8, end(later))]).await;
+            store.flush().await;
+            assert_eq!(last(&store), None, "{later:?}: a later turn that said nothing");
+            hand(&store, &node, vec![mark(&thread, 9, start()), text(&thread, 10, 10, false, "Red after all"), mark(&thread, 11, end(later))]).await;
+            store.flush().await;
+            assert_eq!(last(&store), Some(LastReply { text: "Red after all".into(), from: 1_010, at: 1_010, ended: Some(later) }));
+            hand(&store, &node, vec![message(&thread, 12, 1_012, &member, "Fix it")]).await;
+            store.flush().await;
+            assert_eq!(last(&store), None, "the member's is the last word");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A version's cut inside a block of several pieces: only the pieces
+    /// that version shows are its last reply, and it began with the first
+    /// of those.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_last_reply_holds_no_piece_its_version_hides() {
+        let dir = scratch("last-reply-version");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![text(&thread, 1, 1, true, "hidden "), text(&thread, 2, 1, true, "shown "), text(&thread, 3, 1, false, "whole")]).await;
+        store.flush().await;
+        let version = |n: u32, parent: u32, edited: Option<u64>, from: u64, until: Option<u64>| pill_proto::ThreadVersion { n, parent, edited, from: Some(from), until, message: None, text: String::new(), by: None, at: 0 };
+        // The second replaces the first from its first piece on.
+        let versions = [version(1, 0, None, 1, Some(1)), version(2, 1, Some(1), 2, None)];
+        let last = |n: u32| store.last_reply(&thread, &versions, n, 2_000).unwrap();
+        assert_eq!(last(2), Some(LastReply { text: "shown whole".into(), from: 1_002, at: 1_003, ended: None }));
+        assert_eq!(last(1), Some(LastReply { text: "hidden ".into(), from: 1_001, at: 1_001, ended: None }));
+        assert_eq!(store.last_reply(&thread, &[], 1, 2_000).unwrap().map(|reply| reply.text), Some("hidden shown whole".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

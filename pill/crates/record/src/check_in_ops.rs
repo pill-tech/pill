@@ -1663,7 +1663,11 @@ fn free_room(ctx: &Ctx, project: &ProjectId) -> R<Vec<String>> {
 /// towards one. As it opens, only what it still sees is named or counted,
 /// the newest closes first (this one always named, first). None opens while
 /// everything ready for Hive is held back in the ledger ([`ledger_held`]):
-/// there is nothing to place.
+/// there is nothing to place. Nor does one open with nothing to do about
+/// the burst: nothing it unblocked, nothing ready for Hive, and no outcome
+/// ready to close that was not yet at the last periodic check-in
+/// ([`hub::outcome_ready_since`]). Its closes are then done with, counted
+/// towards no later burst, and this close is told as any close is.
 /// Whether a micro check-in opened, or was told, for this burst: then it is
 /// the one Hive thread the close wakes (`hub::item_done`).
 pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
@@ -1714,11 +1718,10 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
     // burst.
     let busy = hub::Busy::of(ctx, &project)?;
     let held = ledger_held(ctx, &row)?;
-    if !held.is_empty() {
-        let ready = hives_ready(ctx, &project, Some(&busy))?;
-        if !ready.is_empty() && ready.iter().all(|item| held.contains(&item.id)) {
-            return Ok(false);
-        }
+    let ready = hives_ready(ctx, &project, Some(&busy))?;
+    let to_place = ready.iter().any(|item| !held.contains(&item.id));
+    if !ready.is_empty() && !to_place {
+        return Ok(false);
     }
     let (mut unblocked, mut ready_named) = (Vec::new(), Vec::new());
     for item in hub::ready_now_with_busy(ctx, &project, Some(&busy))? {
@@ -1730,6 +1733,14 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
             }
         }
     }
+    // With neither, only an outcome come ready to close opens one, named.
+    let outcomes = if unblocked.is_empty() && !to_place { hub::outcomes_ready_since(ctx, &project, row.last_check_in_rev)? } else { Vec::new() };
+    if unblocked.is_empty() && !to_place && outcomes.is_empty() {
+        let mut row: Project = ctx.need(project.as_str())?;
+        row.micro_check_in_marks.recent_closes.clear();
+        ctx.put(&mut row)?;
+        return Ok(false);
+    }
     let (named_total, unblocked_total) = (named.len(), unblocked.len());
     let room = free_room(ctx, &project)?;
     let room_total = room.len();
@@ -1739,6 +1750,10 @@ pub(crate) fn note_closed(ctx: &mut Ctx, item: &str) -> R<bool> {
     // may be given up to fit the digest's bytes.
     lines.push(Line::of("Closed", named.into_iter().rev().take(MICRO_NAMED).collect(), named_total).with_floor(1));
     lines.push(Line::of("Newly unblocked", unblocked.into_iter().take(MICRO_NAMED).collect(), unblocked_total));
+    if !outcomes.is_empty() {
+        let named = outcomes.iter().take(MICRO_NAMED).map(|o| format!("{} `{}`", o.title, o.id)).collect();
+        lines.push(Line::of("Ready to close", named, outcomes.len()).with_floor(1));
+    }
     lines.push(Line::of("Free capacity", room, room_total));
     let fired = micro_check_in(ctx, &project, "close_burst", "close_burst", quiet_ms, micro_digest(lines), &ready_named)?;
     if fired {

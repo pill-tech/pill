@@ -4,7 +4,7 @@ use super::*;
 use crate::transcripts::PendingRecovery;
 
 /// How a turn ended, as the record says it.
-fn how_of(outcome: TurnOutcome) -> HowEnded {
+pub(crate) fn how_of(outcome: TurnOutcome) -> HowEnded {
     match outcome {
         TurnOutcome::Completed => HowEnded::Completed,
         TurnOutcome::Interrupted => HowEnded::Interrupted,

@@ -231,7 +231,7 @@ async fn a_card_goes_on_a_line_as_an_app_card_or_its_link_and_changes_in_place()
     node.applied(&turn.id).await;
     // Cards are on: he is told of them, and how to place one it makes.
     let rules = turn.opening.as_ref().map(|opening| opening.rules.join("\n")).unwrap_or_default();
-    assert!(rules.contains("Cards: show metrics") && rules.contains("make a public card (`card_create`) and send its `crd_...` id"), "{rules}");
+    assert!(rules.contains("Cards: `card_create` for metrics") && rules.contains("make a public card (`card_create`) and send its `crd_...` id"), "{rules}");
     assert!(!rules.contains("Spectrum") && !rules.contains("AppDrop"), "{rules}");
     let shown = tool(&mut node, "k0", &id, "card_create", json!({ "title": "Trend", "template": "stat", "data": { "value": 1 } })).await;
     let shown: Value = serde_json::from_str(&shown.content).unwrap();

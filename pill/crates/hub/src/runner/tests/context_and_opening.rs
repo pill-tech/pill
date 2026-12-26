@@ -1455,8 +1455,11 @@ fn a_rules_page_is_told_to_no_thread_held_from_its_projects_wiki() {
 }
 
 /// A compact `rules` page told whole that then outgrows the limit: the next
-/// turn is sent the index alone, listing the newer version and no longer
-/// the one the older copy's label holds to, with no body; then nothing.
+/// turn is sent the whole opening once more, its brief now saying to read
+/// the page (it said the page was loaded below), and its index listing the
+/// newer version and no longer the one the older copy's label holds to, with
+/// no body; then nothing. While the page stays compact an edit of it sends
+/// the index alone, the brief's words not moving.
 #[test]
 fn a_rules_page_grown_past_the_limit_outdates_the_copy_told_before() {
     let mut w = HiveWorld::new();
@@ -1467,20 +1470,28 @@ fn a_rules_page_grown_past_the_limit_outdates_the_copy_told_before() {
     assert!(!first.rules.is_empty(), "the premise: a whole opening");
     let told = first.wiki.expect("its index and rules page");
     assert!(told.contains("- rules [v1, ") && told.contains(&format!("{RULES_TOLD}1, loaded here; no `wiki_read` needed while the index lists v1):\n")), "{told}");
-    write_rules(&mut w, &"x".repeat(pill_record::RULES_INLINE_MOST_BYTES + 1));
-    let (sent, moved) = opening_to_send(opening(&w), &had, RegistryNote::WithOpening);
+    let brief = |rules: &[String]| rules.iter().find(|rule| rule.starts_with(prompt::BRIEF_HEAD)).expect("its brief").clone();
+    assert!(brief(&first.rules).contains(prompt::RULES_PAGE_INLINED_RULE) && !brief(&first.rules).contains(RULES_PAGE_RULE), "{:?}", first.rules);
+    // Edited and compact still: the index alone.
+    write_rules(&mut w, "- Ship on Fridays only.");
+    let (sent, had) = opening_to_send(opening(&w), &had, RegistryNote::WithOpening);
     let sent = sent.expect("the index, changed");
     assert!(sent.role.is_empty() && sent.rules.is_empty() && sent.registry.is_none(), "the index alone: {sent:?}");
+    assert!(sent.wiki.expect("the index").contains("Ship on Fridays only."));
+    write_rules(&mut w, &"x".repeat(pill_record::RULES_INLINE_MOST_BYTES + 1));
+    let (sent, moved) = opening_to_send(opening(&w), &had, RegistryNote::WithOpening);
+    let sent = sent.expect("the opening, changed");
+    assert_eq!(brief(&sent.rules), brief(&first.rules).replace(prompt::RULES_PAGE_INLINED_RULE, RULES_PAGE_RULE), "told to read it now, and nothing else moves");
     let index = sent.wiki.expect("the index");
-    assert!(index.contains("- rules [v2, ") && !index.contains(RULES_TOLD) && !index.contains("xxx"), "{index}");
-    assert_eq!(moved.split_once('/').unwrap().0, had.split_once('/').unwrap().0, "the role and rules' digest holds");
+    assert!(index.contains("- rules [v3, ") && !index.contains(RULES_TOLD) && !index.contains("xxx"), "{index}");
     assert_eq!(opening_to_send(opening(&w), &moved, RegistryNote::WithOpening), (None, moved.clone()), "said once");
 }
 
 /// Pinned pages sorting ahead of `rules` fill the index until it no longer
 /// lists the page: a compact one is then told no thread whole, since no
-/// later index could say its copy is outdated. A thread told it before is
-/// sent the index alone, which no longer lists the version its copy holds to.
+/// later index could say its copy is outdated, and its brief says to read
+/// it. A thread told it before is sent its opening again, whose index no
+/// longer lists the version its copy holds to.
 #[test]
 fn a_rules_page_the_index_leaves_out_is_not_told_whole() {
     let mut w = HiveWorld::new();
@@ -1501,8 +1512,9 @@ fn a_rules_page_the_index_leaves_out_is_not_told_whole() {
     assert!(last.starts_with("- and ") && last.contains(" more: call wiki_index"), "{index}");
     let now = opening(&w);
     assert_eq!(now.wiki.as_deref(), Some(index.as_str()), "the index alone");
-    let (sent, _) = opening_to_send(now, &had, RegistryNote::WithOpening);
-    assert_eq!(sent, Some(Opening { role: String::new(), rules: Vec::new(), registry: None, wiki: Some(index) }));
+    assert!(now.rules.iter().any(|rule| rule.contains(RULES_PAGE_RULE)) && !now.rules.iter().any(|rule| rule.contains(prompt::RULES_PAGE_INLINED_RULE)), "{:?}", now.rules);
+    let (sent, _) = opening_to_send(now.clone(), &had, RegistryNote::WithOpening);
+    assert_eq!(sent, Some(now));
 }
 
 /// An edit of the `rules` page between turns sends the wiki's part alone:
@@ -1880,7 +1892,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
     let every = [
         ROLES_GROW_RULE, HIVE_SEAT_RULE, WORKER_SEAT_RULE, READER_SEAT_RULE, HIVE_MIND_RULE, WIKI_RULE, SPECS_RULE, BOARD_RULE, READER_BOARD_RULE, HIVE_ROUTINES_RULE, WORKER_ROUTINES_RULE,
         PROJECT_AUTONOMY_RULE, PROACTIVE_SUGGESTIONS_RULE, HOME_AUTONOMY_RULE, HOME_ROUTINES_RULE, HOME_PROJECTS_RULE, REPLY_FORMATS_RULE, DISCUSSION_OUTCOME_RULE, RECALL_INSTRUCTION,
-        OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
+        OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, prompt::RULES_PAGE_INLINED_RULE, prompt::INTEGRATIONS_NONE_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
         prompt::ASK_CONTEXT_RULE, OWNER_CROSS_PROJECT_RULE, prompt::OUTWARD_ACTION_RULE, prompt::CHECKS_RULE, prompt::ANTIGRAVITY_SCHEDULE_RULE,
     ];
     // What the hub refuses every thread is never named (listing plugins
@@ -1899,7 +1911,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
     // Every snake_case name in backticks is a tool, or one of the
     // arguments the rules name (`job_id` being a field of a job's receipt,
     // not an argument a tool takes).
-    let arguments = ["watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock"];
+    let arguments = ["use_when", "watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock"];
     for rule in every {
         for (at, piece) in rule.split('`').enumerate() {
             let looks_like_a_tool = piece.contains('_') && piece.chars().all(|c| c.is_ascii_lowercase() || c == '_');
@@ -2282,13 +2294,15 @@ fn every_kind_of_threads_prompt_is_within_its_budget() {
 }
 
 /// B2 (itm_01MAMBZVW65FCNYG817FJH6KA1): a project's threads are told how to
-/// inform other projects, how the vault's cards and codes are used, and of
-/// other machines' files only while each applies. Each comes back whole as
-/// soon as it does (a second project, something in the vault, a second
-/// machine), goes again as it stops, moves nothing else, and with all three
-/// every seat is within its budget and [`prompt::applies_room`]. Home, the
-/// owner's assistant and a contact's conversation are told the same either
-/// way but for the list of projects.
+/// inform other projects, how the vault's cards and codes are used, how
+/// a registered integration is chosen, and of other machines' files only
+/// while each applies. Each comes back whole as soon as it does (a second
+/// project, something in the vault, a first connection, a second machine),
+/// goes again as it stops, moves nothing else, and with all of them, and a
+/// Rules page too long to be told whole, every seat is within its budget and
+/// [`prompt::applies_room`]. Home and the owner's assistant are told the
+/// same either way but for the integrations and the list of projects, a
+/// contact's conversation the same.
 #[test]
 fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
     use crate::config::{ToolSurface, ToolSurfaces};
@@ -2341,8 +2355,28 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
         assert_eq!(in_project(kind) && now.contains(part_of(kind)), in_project(kind), "{kind}: {now}");
     }
 
+    // A first connection: how one is chosen, before how one is registered.
+    let before: Vec<String> = kinds.iter().map(|(_, row)| prompt_of(&w, row, &offered(ToolSurface::Full, false))).collect();
+    w.made(w.me.clone(), sandbox_cmd("connection.make", serde_json::json!({ "name": "tracker", "runs_on": { "on": "kind", "kind": "any" }, "backend": { "type": "mcp", "server": "tracker" }, "summary": "" })));
+    for ((kind, row), before) in kinds.iter().zip(&before) {
+        let now = prompt_of(&w, row, &offered(ToolSurface::Full, false));
+        let listed = now.split("\n\n").find(|part| part.contains(INTEGRATIONS_HEAD));
+        match *kind {
+            "contact" => assert_eq!(&now, before, "{kind}"),
+            _ => {
+                let told = |text: &str| text.split("\n\n").find(|part| part.starts_with("Integrations: ")).unwrap_or_default().to_owned();
+                let (none, listed) = (told(before), listed.expect("the list"));
+                assert!(none.starts_with("Integrations: run `integration_catalog`'s CLIs") && !before.contains("registered first"), "{kind}: {before}");
+                assert!(listed.starts_with("Integrations: registered first") && prompt::INTEGRATIONS_NONE_RULE.starts_with(&none), "{kind}: {now}");
+                assert_eq!(listed.contains("`connection_make`"), none.contains("`connection_make`"), "{kind}: registers one either way or neither");
+                assert_eq!(before.replace(&none, listed), now, "{kind}: nothing else moves");
+            }
+        }
+    }
+
     // All of it at once, under either surface: within the seat's room.
     pair(&mut w, "Desk", "5c");
+    write_rules(&mut w, &"x".repeat(pill_record::RULES_INLINE_MOST_BYTES + 1));
     let mut over = Vec::new();
     for surface in [ToolSurface::Full, ToolSurface::Tiered] {
         for (kind, row) in &kinds {
@@ -2350,9 +2384,13 @@ fn rules_said_only_where_they_apply_come_back_whole_and_within_their_room() {
             if in_project(kind) {
                 assert!(prompt.contains(&files_of(kind)) && prompt.contains(part_of(kind)), "{surface:?} {kind}: {prompt}");
                 assert_eq!(prompt.contains(prompt::VAULT_RULE), *kind != "reader", "{surface:?} {kind}: {prompt}");
+                assert!(prompt.contains(RULES_PAGE_RULE), "{surface:?} {kind}: {prompt}");
             }
-            // The list of projects is bounded by itself (`OTHER_PROJECTS_CHARS`).
+            assert_eq!(prompt.contains("Integrations: registered first"), *kind != "contact", "{surface:?} {kind}: {prompt}");
+            // The lists of projects and of integrations are each bounded by
+            // itself (`OTHER_PROJECTS_CHARS`, `INTEGRATIONS_CHARS`).
             let list = prompt.split("\n\n").find(|part| part.starts_with(prompt::OTHER_PROJECTS_HEAD) || part.starts_with(prompt::WORKSPACE_PROJECTS_HEAD)).map_or(0, |list| list.chars().count() + 2);
+            let list = list + prompt.find(INTEGRATIONS_HEAD).map_or(0, |at| prompt[at..].split("\n\n").next().unwrap().chars().count() + 1);
             let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| k == kind).copied().unwrap();
             let (worst, room) = (prompt.chars().count() - list + playbooks_headroom(kind, &prompt), prompt::applies_room(kind));
             println!("PROMPT all that applies, {surface:?} {kind}: {worst} chars (ceiling {ceiling} + {room})");
@@ -2533,8 +2571,9 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
         assert_eq!(prompt.contains(prompt::TOOL_SURFACE_RULE), kind != "contact", "{kind}: {prompt}");
         // The seat's contract, whole.
         let project: &[&str] = &[
-            "Integrations: registered first, by `use_when`; if unclear ask the owner.",
-            "Run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host.",
+            // A fresh project's compact Rules page is in its opening.
+            prompt::RULES_PAGE_INLINED_RULE,
+            "Integrations: run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host.",
             "call `thread_register` when your focus shifts or to name the paths you touch.",
             "`threads_index` shows the others' work.",
             "Ask a peer directly (`thread_ask_peer`; answer with `thread_answer_peer`)",
@@ -2568,7 +2607,8 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
                 prompt::HANDOVER_RULE,
                 prompt::HIVE_ROUTINES_RULE,
                 prompt::PROJECT_AUTONOMY_RULE,
-                prompt::INTEGRATIONS_RULE,
+                // No connection is registered here, so how one is alone.
+                prompt::INTEGRATIONS_NONE_RULE,
             ]
             .iter()
             .chain(project)
@@ -2579,9 +2619,8 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
                 "Claim your item before you start (`item_claim`, renewed with `item_renew`) and close it with its proof (`item_close`).",
                 "If it is blocked, say why (`item_stuck`).",
                 "file it under its outcome first and claim it.",
-                "Read it (`wiki_read`) before acting.",
                 "a board post",
-                "Hand work that fits a role to it: file an item (`item_file` with `holder`); the hub starts it.",
+                "Hand work that fits a role to it, not your harness's subagents: file an item (`item_file` with `holder`); the hub starts it.",
                 "Autonomy: keep this project's ways of working yourself.",
                 "lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`;",
                 prompt::CHECKS_RULE,
@@ -2598,7 +2637,7 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
                     prompt::HOME_ROUTINES_RULE,
                     prompt::COMPACT_HANDOFF_RULE,
                     prompt::CHECKS_RULE,
-                    prompt::INTEGRATIONS_RULE,
+                    prompt::INTEGRATIONS_NONE_RULE,
                     REPLY_FORMATS_RULE,
                     "take over what the owner does by hand",
                     "work that will last or take many steps",
@@ -2709,6 +2748,13 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
         let caller = crate::tools::caller_in(&w.store, thread).unwrap();
         block_as(w, thread, &caller)
     };
+    // A project offered none, in the same workspace: its threads are told
+    // the rule without how one is chosen, a worker not how to register one.
+    let bare: pill_proto::ProjectId = w.made(w.me.clone(), Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Bare" })).unwrap())).parse().unwrap();
+    let bare = w.made(w.me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "project": bare, "title": "Bare work" })).unwrap())).parse().unwrap();
+    assert_eq!(block_as(&w, &bare, &crate::tools::AssistantCaller::Hive).as_deref(), Some(prompt::INTEGRATIONS_NONE_RULE));
+    let worker = block_as(&w, &bare, &crate::tools::AssistantCaller::Worker { drafts_outward: false }).expect("how the catalog's are run");
+    assert_eq!(worker, "Integrations: run `integration_catalog`'s CLIs with `integration_exec`, never raw or job_start on their host.");
 
     // The Hive: the whole rule, and its project's two, sorted by name
     // whatever their case, each with how it runs and its summary.
@@ -2731,7 +2777,7 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
 
     // Home: the rule, and none of the project's.
     let home = block(&w, &w.home).expect("Home is told of integrations");
-    assert_eq!(home, INTEGRATIONS_RULE, "nothing reaches Home: {home}");
+    assert_eq!(home, prompt::INTEGRATIONS_NONE_RULE, "nothing reaches Home: {home}");
     assert!(!home.contains("`record_rows`") && !home.contains("offer to save"), "said only where one is registered: {home}");
 
     // As the hub checks it, nothing moves: made (test) then ok, checked
@@ -2791,7 +2837,7 @@ fn the_opening_lists_the_integrations_a_thread_is_offered_and_stays_the_same() {
     assert!(!list.contains(&"s".repeat(LISTED_SUMMARY_MAX)), "a summary is cut: {list}");
     let prompt = prompt_of(&w, &w.row(&w.talk), catalog());
     let (_, ceiling) = prompt::BUDGETS.iter().find(|(k, _)| *k == "hive").copied().unwrap();
-    assert!(prompt.chars().count() <= ceiling + INTEGRATIONS_CHARS, "{} characters", prompt.chars().count());
+    assert!(prompt.chars().count() <= ceiling + prompt::applies_room("hive") + INTEGRATIONS_CHARS, "{} characters", prompt.chars().count());
 
     // A contact's conversation is told of none.
     let mut contact = w.row(&w.task);
@@ -7111,7 +7157,7 @@ fn a_wiki_review_is_seated_to_maintain_the_wiki_itself() {
     // Every rule as the record holds the review's list: the same.
     let rules = w.rules(&review).join("\n\n");
     assert!(rules.contains(prompt::WIKI_REVIEW_SEAT_RULE) && !rules.contains(prompt::HIVE_SEAT_RULE) && !rules.contains("`item_file`"), "{rules}");
-    assert_eq!(prompt::BUDGETS, &[("hive", 9850), ("workhorse", 7308), ("reader", 7020), ("home", 4975), ("owner-assistant", 8435), ("contact", 3315)], "since B2 said rules only where they apply: no seat's ceiling moves");
+    assert_eq!(prompt::BUDGETS, &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)], "since B2 said rules only where they apply: no seat's ceiling moves");
 }
 
 /// Assistant Hive Mind S2 (Review 1 P1-1): words a contact's conversation

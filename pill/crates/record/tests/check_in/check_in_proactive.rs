@@ -799,6 +799,87 @@ fn a_member_turn_under_way_is_named_once_it_ends() {
     assert!(!text.contains(MEMBERS), "not again: {text}");
 }
 
+/// A worker's run a member wrote in that settled cleanly with nothing left
+/// open opens no check-in in a project with nothing else going on, but one
+/// that opens for anything else names it: what the member asked there may
+/// be in no item. One that failed, or still holds an item, wakes one too;
+/// and so does a discussion with Hive that settled just as cleanly.
+#[test]
+fn a_worker_settled_cleanly_wakes_no_check_in_but_is_named_in_one() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Left {
+        Nothing,
+        Failed,
+        AnItem,
+        Discussion,
+    }
+    for left in [Left::Nothing, Left::Failed, Left::AnItem, Left::Discussion] {
+        // Named: a project active at every beat.
+        let mut w = World::new();
+        let (launch, workhorse) = busy(&mut w, "Spring launch");
+        w.pass(10 * MINUTE);
+        beat_settles(&mut w, &launch);
+        // Woken: one with nothing going on.
+        let quiet = w.project("Quiet");
+        let quiet_role = w.project_role(&quiet, ProjectRole::Workhorse);
+        w.hive(&quiet);
+        drain(&mut w, &quiet);
+        w.pass(MINUTE);
+        let mut threads = Vec::new();
+        for (project, role) in [(&launch, &workhorse), (&quiet, &quiet_role)] {
+            let thread = if left == Left::Discussion { w.discussion(project, "Port the crate") } else { w.thread_in(project, role, "Port the crate") };
+            if left == Left::AnItem {
+                let mut file = ItemFile { outcome: None, project: Some(project.clone()), ..held_for(&w.outcome(project, "Ports"), "The port", role) };
+                file.claim = Some(NewClaim { thread: Some(thread.clone()), lease: 50 * HOUR });
+                w.file(w.member(), file);
+            }
+            drain(&mut w, project);
+            send(&mut w, &thread, "Port it");
+            run(&mut w, &thread);
+            end(&mut w, &thread, if left == Left::Failed { HowEnded::Failed } else { HowEnded::Completed });
+            assert!(thread_row(&w, &thread).last_member_at.is_some(), "the premise: a member wrote in it");
+            drain(&mut w, project);
+            threads.push(thread);
+        }
+        w.now = START + 20 * MINUTE;
+        let events = w.tick();
+        let opened = |project: &ProjectId| checked_in(&events).into_iter().find(|e| e.row.id == project.as_str()).map(|e| serde_json::from_value::<ThreadId>(e.detail["thread"].clone()).unwrap());
+        let text = told_text(&thread_row(&w, &opened(&launch).expect("the busy one's beat")));
+        assert!(members_said(&text).is_some_and(|said| said.contains(threads[0].as_str())), "{left:?}: {text}");
+        assert_eq!(opened(&quiet).is_some(), left != Left::Nothing, "{left:?}: {events:?}");
+    }
+}
+
+/// The turn a new project opens with, the hub's on its Project setup
+/// discussion, is no member's activity: no check-in follows it. One a
+/// person has written in is their discussion, and wakes one; so does one
+/// whose opening turn failed or was cut short, for Hive to look into.
+#[test]
+fn a_setup_discussion_no_one_wrote_in_wakes_no_check_in() {
+    use HowEnded::{Completed, Failed, Interrupted};
+    for (wrote, how, wakes) in [(false, Completed, false), (true, Completed, true), (false, Failed, true), (false, Interrupted, true)] {
+        let mut w = World::new();
+        let made_project = w.ok(w.member(), Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Orchard" })).unwrap()));
+        let project: ProjectId = made(&made_project);
+        let setup = project_row(&w, &project).setup_thread.expect("its setup discussion");
+        // After the beat it is counted from.
+        w.pass(MINUTE);
+        run(&mut w, &setup);
+        end(&mut w, &setup, how);
+        if wrote {
+            send(&mut w, &setup, "Track the harvest");
+            run(&mut w, &setup);
+            end(&mut w, &setup, HowEnded::Completed);
+        }
+        drain(&mut w, &project);
+        let opened = (1..=3).any(|n| {
+            w.now = START + n * 10 * MINUTE;
+            !checked_in(&w.tick()).is_empty()
+        });
+        assert_eq!(opened, wakes, "a member wrote: {wrote}, its opening turn {how:?}");
+    }
+}
+
 /// The digest's line of member discussions, if it says one.
 fn members_said(text: &str) -> Option<&str> {
     text.lines().find(|l| l.starts_with(MEMBERS))

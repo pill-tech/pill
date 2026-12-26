@@ -885,6 +885,67 @@ fn a_burst_of_closes_opens_none_while_all_that_is_ready_is_held() {
     assert_eq!(l.burst(), ["close_burst"], "one not held");
 }
 
+/// Three items a worker closes itself, with nothing for Hive to do after:
+/// none unblocked, none ready, and no outcome ready to close (none at all,
+/// or one with work still under way). No micro check-in, and the closes are
+/// done with: they count towards no later burst. Work ready for Hive, or
+/// the outcome's last items closing, opens one as before.
+#[test]
+fn a_burst_of_closes_with_nothing_to_do_after_opens_none() {
+    let mut l = Launch::new();
+    let project = l.project.clone();
+    let member = l.w.member();
+    // Its outcome stays owed: another worker is on this one.
+    let under_way = l.item(member.clone(), "Under way");
+    let other = l.worker_on(&under_way);
+    let closing = |l: &mut Launch, under: bool, named: &str| -> Vec<Applied> {
+        let member = l.w.member();
+        let items: Vec<ItemId> = (0..3)
+            .map(|n| {
+                let mut file = item_under(&l.outcome, &format!("{named} {n}"));
+                if !under {
+                    (file.outcome, file.project) = (None, Some(l.project.clone()));
+                }
+                file.auto_dispatch = Some(false);
+                l.w.file(member.clone(), file).0
+            })
+            .collect();
+        let worker = l.worker_on(&items[0]);
+        for item in &items[1..] {
+            l.w.ok(World::agent(&worker), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: HOUR }));
+        }
+        settle(&mut l.w, &l.project);
+        l.w.pass(EVENT_COALESCE_MS);
+        let close = |item: &ItemId| Command::ItemClose(ItemClose { retention_sources: Default::default(), item: item.clone(), proof: ProofOf::Manual { note: "done".into() }, version: None, epoch: None, result: None, tags: Vec::new() });
+        items.iter().map(|item| l.w.ok(World::agent(&worker), close(item))).collect()
+    };
+    for (under, named) in [(false, "Loose"), (true, "Under it")] {
+        let closed = closing(&mut l, under, named);
+        assert!(closed.iter().all(|applied| micro(applied).is_empty()), "{named}: nothing to do after them");
+        assert!(project_row(&l.w, &project).micro_check_in_marks.recent_closes.is_empty(), "{named}: done with");
+        if !under {
+            let woken = |applied: &Applied| events_of(&applied.events, EventKind::ThreadCreated).len() + events_of(&applied.events, EventKind::HiveTold).len();
+            assert_eq!(closed.iter().map(woken).sum::<usize>(), 0, "{named}: no Hive thread of any kind opened or told");
+        }
+    }
+    // Work ready for Hive to place: one opens.
+    l.waiting(&["Ready to print"]);
+    let closed = closing(&mut l, false, "Beside it");
+    assert_eq!(closed.iter().flat_map(micro).collect::<Vec<_>>(), ["close_burst"]);
+    let said: Vec<String> = check_ins(&l.w, &l.project).iter().flat_map(|thread| told(&l.w, &thread.id)).collect();
+    assert!(!said.is_empty() && said.iter().all(|text| !text.contains("Ready to close")), "said only where it is why one opened: {said:?}");
+
+    // The outcome's last items: ready to close, so one opens.
+    let mut l = Launch::new();
+    let closed = closing(&mut l, true, "The last");
+    assert_eq!(closed.iter().flat_map(micro).collect::<Vec<_>>(), ["close_burst"], "its outcome is ready to close");
+    // Named, as nothing else in the digest says what there is to do.
+    let digest = |l: &Launch| check_ins(&l.w, &l.project).iter().flat_map(|thread| told(&l.w, &thread.id)).collect::<Vec<_>>().join("\n");
+    let said = digest(&l);
+    assert!(said.lines().any(|line| line == format!("  Ready to close: The press kit `{}`", l.outcome)), "{said}");
+    let _ = other;
+}
+
 /// With the periodic check-in off nothing counts a hold's check-ins down:
 /// each lasts the default interval instead, so it never hides work for good.
 #[test]
