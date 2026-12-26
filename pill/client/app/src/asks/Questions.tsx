@@ -15,7 +15,7 @@ import { Diff } from "../md/Code";
 import { Words } from "../md/Words";
 import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
-import { lessMotion } from "../appearance/motion";
+import { bringClear, centreShift, keyed, stripMotion } from "../hive/focusClear";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
@@ -688,25 +688,19 @@ export function nextLine(q: QState): string {
 }
 
 /** A pressed chip comes to its line's middle, its neighbours in reach. The line alone scrolls: `scrollIntoView` could move the pane too, under the jump. */
-const centreChip = (chip: HTMLElement, behavior: ScrollBehavior = lessMotion() ? "instant" : "smooth") => {
+const centreChip = (chip: HTMLElement) => {
   const line = chip.parentElement!;
-  const l = line.getBoundingClientRect();
-  const c = chip.getBoundingClientRect();
-  line.scrollBy({ left: c.left + c.width / 2 - (l.left + l.width / 2), behavior });
+  line.scrollBy({ left: centreShift(line, chip), behavior: stripMotion() });
 };
 
 /**
- * A chip the keyboard reaches stands clear of the line's faded ends. The line's `scroll-padding-inline` alone does not
- * do it: Chromium's focus scroll takes a chip with enough of it in sight as seen, and leaves its end under the fade.
- * At once, as that scroll is. A pointer's focus moves nothing, so a press lands on the chip it began on.
+ * A chip the keyboard reaches stands clear of the line's faded ends (`focusClear.ts`), as wide as the line's own
+ * `scroll-padding-inline` says. In the middle, as a pressed one; at once, as the browser's own focus scroll is.
  */
 const clearChip = (chip: HTMLElement) => {
-  if (!chip.matches(":focus-visible")) return;
+  if (!keyed(chip)) return;
   const line = chip.parentElement!;
-  const pad = parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0;
-  const l = line.getBoundingClientRect();
-  const c = chip.getBoundingClientRect();
-  if (c.left < l.left + pad || c.right > l.right - pad) centreChip(chip, "instant");
+  bringClear(line, chip, { fade: parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0, to: "centre", behavior: "instant" });
 };
 
 /** The answer bar, docked at the ask's foot. */

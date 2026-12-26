@@ -1362,7 +1362,8 @@ for (const [width, height, name] of [
           await app.run(`(document.documentElement.dir = ${J(dir)}, ${view(s.eight)}.querySelector('.akb').scrollIntoView({ block: 'end' }), true)`);
           await sleep(150);
           for (const back of [false, true]) {
-            const to = back ? 3 : 4;
+            // One the line has room to put there: the fourth, going back, takes nearly all a desktop line can scroll.
+            const to = back ? 2 : 4;
             const read = () =>
               app.run(`(() => {
                 const line = ${view(s.eight)}.querySelector('.akb-rb'), chip = line.querySelectorAll(':scope > .akb-i')[${to}], l = line.getBoundingClientRect(), c = chip.getBoundingClientRect();

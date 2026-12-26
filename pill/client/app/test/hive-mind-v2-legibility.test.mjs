@@ -603,6 +603,26 @@ test("focusClear: a keyed chip is shifted clear of the 40px fades, either way of
   assert.equal(listeners.size, 0);
 });
 
+test("bringClear: to the middle where asked, only from under a fade as wide as told, and at once where asked", () => {
+  const went = (strip, chip, how) => {
+    let by = null;
+    FC.bringClear({ ...strip, scrollBy: (o) => (by = o) }, chip, how);
+    return by;
+  };
+  const centre = { fade: 24, to: "centre", behavior: "instant" };
+  // Under the far fade, then the near one: its middle (375, then 85) to the strip's (187).
+  assert.deepEqual(went(fcStrip(), fcChip(300, 150), centre), { left: 188, behavior: "instant" });
+  assert.deepEqual(went(fcStrip({ scrollLeft: 200 }), fcChip(10, 150), centre), { left: -102, behavior: "instant" });
+  // Right to left the same physical way.
+  assert.deepEqual(went(fcStrip({ rtl: true, scrollLeft: -200 }), fcChip(10, 150), centre), { left: -102, behavior: "instant" });
+  // Just clear of a 24px fade, off the middle: left there. Under a 40px one: moved.
+  assert.equal(went(fcStrip({ scrollLeft: 200 }), fcChip(24, 150), centre), null);
+  assert.equal(went(fcStrip({ scrollLeft: 200 }), fcChip(24, 150), { ...centre, fade: 40 }).left, -88);
+  // Nothing said: just clear of the 40px fades, smoothly.
+  assert.deepEqual(went(fcStrip(), fcChip(300, 150)), { left: 116, behavior: "smooth" });
+  assert.equal(went(fcStrip({ scrollLeft: 200 }), fcChip(40, 150)), null);
+});
+
 /** Each chip as Chrome draws it: its name's direction, whether it is cut, whether its first and last letters show. */
 const CHIP_PROBE = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].map((a) => {
   const t = a.querySelector('.hv-src-t'); const n = t.querySelector('.hv-src-n'); const w = [...t.querySelectorAll('.hv-src-w')];
