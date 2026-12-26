@@ -31,7 +31,14 @@ Transistor publishes no CLI or open-source MCP server. Its REST API takes a pers
 - **Spend.** Ordering a transcript uses the account's transcription credits, one per minute of audio. Said in `tips` and `safety_notes`.
 - **Plans.** Included on every Transistor plan, the free trial too.
 - **Data.** Everything goes through Transistor's servers, as from the dashboard. Said in `tips` and `safety_notes`.
-- **No webhooks.** A remote MCP has no triggers; `permissions.public_webhook` is absent. Transistor's own webhooks stay in its dashboard and REST API, which this integration does not use.
+- **No webhooks.** Nothing listens; `permissions.public_webhook` is absent. Transistor's own webhooks stay in its dashboard and REST API, which this integration does not use.
+
+## Triggers
+
+None yet. Transistor does not name its tools.
+
+- **Looked at 2026-12-26, signed out:** its help article says what an assistant can do (list shows, draft and publish episodes, read downloads) and names no tool, argument or answer.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Known gaps
 

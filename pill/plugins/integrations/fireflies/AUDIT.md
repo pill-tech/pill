@@ -30,12 +30,19 @@ Fireflies's documentation (https://docs.fireflies.ai/getting-started/mcp-configu
 
 - **Data leaves the workspace.** Every call goes to Fireflies's servers and acts as the signed-in user. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `api.fireflies.ai` only: the server, sign-in, registration and tokens all live there.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with the vendor to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. What Pill polls is under Triggers. Nothing is registered with the vendor to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 Any Fireflies account; the free plan is enough to sign in, though the tools listed vary by plan. No sign-in was made during the audit and no client was registered, so nothing was left behind.
+
+## Triggers
+
+None yet. In what order `fireflies_get_transcripts` lists meetings, and where in its answer they are, is not documented.
+
+- **Looked at 2026-12-26, signed out:** Fireflies' tool reference documents every argument (`fromDate`, `limit` of at most 50, `format: "json"`). It gives no order, so the newest meeting may be outside the 50 read, and no example answer. One open-source client reads a plain array from it.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Re-audit
 

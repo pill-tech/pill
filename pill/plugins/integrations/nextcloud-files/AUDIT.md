@@ -215,6 +215,22 @@ Results:
    | only `CORE_LOADERS_FOR_DYNACONF=""` | none | 29 | succeed | 0 |
    | neither | `settings.local.toml`'s include | 28 (`nc_webdav_list_tags` removed) | succeed | 0 (env wins for `NEXTCLOUD_HOST`) |
 
+## Triggers
+
+Read from the source at the pinned version, 0.267.1 (`nextcloud_mcp_server/server/webdav.py`, `models/webdav.py`, and `nextcloud_client/webdav.py`), 2026-12-26. Not yet run against a live server.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `files.changed` | `nc_webdav_list_directory` `{path}` | 120 s | `files`, told apart by `path`; watches `etag` |
+| `file.comment_added` | `nc_webdav_list_comments` `{path, limit: 50}` | 60 s | `results`, newest first, each with its `id` |
+
+- **They only read** (`read_only_hint=True` in the source). A failure is raised, so it comes back `isError: true`.
+- **One folder's own list.** A folder in it carries an `etag` that moves when anything inside does, so it reads as `changed`, without saying what changed.
+- **A rename or a move** is one `removed` and one `added`: a file is known by its path.
+- **At most 1,000 entries** in a folder, Pill's limit for a watched list. In a larger one the poll fails and says so.
+- **A page can shift.** Each poll reads the 50 newest comments (`file.comment_added`) and passes on any it had not seen. With more than 50, deleting one of them brings an older one into the page, and it reads as new.
+- **No webhook.** Pill asks; nothing listens.
+
 ## Known gaps
 
 - **Setup proves the password with one read.** `auth.test_mcp_tool` is `{ "name": "nc_webdav_list_directory", "arguments": {} }` and `test_args` is left out, as for Nextcloud Talk. Upstream lists the tool with `readOnlyHint: true` and no required arguments, so Pill's MCP probe calls it (the probe refuses a test tool not listed read-only).
@@ -231,7 +247,7 @@ Results:
 ## Checks
 
 - argv only: `runtime.command` is the bare program name, and nothing runs through a shell.
-- No webhooks: no triggers, no listener (stdio only, `--transport`/`--host`/`--port` blocked), `permissions.public_webhook` absent.
+- No webhooks: no listener (stdio only, `--transport`/`--host`/`--port` blocked), `permissions.public_webhook` absent.
 - `permissions` is omitted, as for OpenBao: the server address is the member's own, so there is no fixed host list.
 - No TLS downgrades: no `*_VERIFY_SSL`, `*_INSECURE` or CA-override variable is set.
 - No artificial fences: the safety notes ask for care on deletes and overwrites, and nothing else.

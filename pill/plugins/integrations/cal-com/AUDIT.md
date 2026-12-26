@@ -43,8 +43,15 @@ The scopes Cal.com names (`EVENT_READ`, `EVENT_WRITE`, `CONTACT_READ`, `CONTACT_
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Cal.com itself. No program runs on any node.
-- **Webhooks.** None. Cal.com's MCP event polling and signed event deliveries are not used, and a remote MCP has no `triggers`.
+- **Webhooks.** None. Cal.com's MCP event polling and signed event deliveries are not used. What Pill polls is under Triggers.
 - **Telemetry.** None of Pill's.
+
+## Triggers
+
+None yet. Cal.com names its tools and not their arguments or answers.
+
+- **Looked at 2026-12-26, signed out:** its MCP page lists `get_bookings` "with optional filters", named nowhere, and shows no answer. The package it publishes (`@calcom/cal-mcp` 0.0.6) has other tools. Its MCP Events beta is not used: `events/poll` is no tool, and Cal.com says a first poll makes it create a webhook.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Open-source alternatives considered
 

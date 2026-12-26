@@ -31,7 +31,14 @@ Frame.io has no open-source CLI or MCP server of its own, and its public REST AP
 - **Feedback tool.** `report_tool_issue` sends a problem report to the Frame.io MCP team. It is never called on its own: `safety_notes` keeps it to when the member asks.
 - **MCP Apps.** The server offers Preview, Upload and Share apps. Tools whose `_meta` visibility excludes the model are hidden from agents by the hub, and `_meta` is stripped from what agents see.
 - **Data.** Whatever an agent reads, comments or uploads goes through Adobe's servers, as from Frame.io's own apps. Said in `tips` and `safety_notes`.
-- **No webhooks, no telemetry from Pill.** A remote MCP has no triggers; `permissions.public_webhook` is absent.
+- **No webhooks, no telemetry from Pill.** Nothing listens; `permissions.public_webhook` is absent.
+
+## Triggers
+
+None yet. What `read_comments` takes and answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Adobe's guide names the tool and says it shows a file's comments and replies. It gives no argument names and no answer.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Known gaps
 

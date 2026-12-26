@@ -51,8 +51,15 @@ Asana documents these tools, and says the list changes over time (https://develo
 ## Data and network
 
 - **Data leaves the workspace.** Every call goes to Asana's servers and acts as the signed-in user, within that user's Asana permissions. The `tips` and `agent_hints.safety_notes` say so.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with Asana to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. What Pill polls is under Triggers. Nothing is registered with Asana to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
+
+## Triggers
+
+None yet. Asana names its tools and not their arguments or answers.
+
+- **Looked at 2026-12-26, signed out:** its tools reference (https://developers.asana.com/docs/mcp-tools-reference) lists `get_my_tasks`, `get_task_stories` and `get_notifications`, says `tools/list` is the only source for "parameter names, types, and constraints", and shows no answer. Its older public tools (`asana_…`) are another server's.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Not checked
 

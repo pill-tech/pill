@@ -37,9 +37,16 @@ Audited 2026-12-18. The checks below are unauthenticated: no Canny account was u
 
 - **Where it runs.** `hub_direct`: the hub calls Canny itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through Canny's servers. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: Canny's webhooks aren't used, a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None: Canny's webhooks aren't used, and nothing public listens. What Pill polls is under Triggers.
 - **Telemetry.** None of Pill's. The hub only calls `api.canny.io`.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+None yet. Canny names its tools and not their arguments or answers.
+
+- **Looked at 2026-12-26, signed out:** its help article lists `list_ideas`, `list_insights` and `list_portal_comments`, and its repository (https://github.com/Canny/canny-mcp, `c0b52d3`) holds the address and no schema.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Open-source alternatives considered
 

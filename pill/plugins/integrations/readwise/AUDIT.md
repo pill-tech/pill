@@ -32,6 +32,13 @@ Readwise's metadata lists `read` and `write` as separate scopes, but its documen
 - **Network.** `permissions.network` lists only the hosts the server and its sign-in use: `mcp2.readwise.io`, `readwise.io`.
 - **Updates.** The server is hosted and changes on the vendor's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+None yet. What `readwise_list_highlights` answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** https://readwise.io/mcp says it lists highlights newest first, and Readwise's own skills (https://github.com/readwiseio/readwise-skills, `2d1ce96`) call it with `page_size`, `page`, `book_id` and `highlighted_at_gt`. None shows an answer, and Readwise's own command-line client (`8658634`) searches the answer for any list in it.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
+
 ## Known gaps
 
 - The signed-in `tools/list`, its annotations, and whether Readwise grants a `read`-only token are not verified yet; that needs a Readwise account. If Readwise refuses a sign-in without `write`, Read-only must change.

@@ -54,8 +54,15 @@ Box documents these groups (https://developer.box.com/guides/box-mcp/tools). An 
 
 - **Data leaves the workspace.** Every call goes to Box's servers and acts as the signed-in user, within that user's Box permissions. The `tips` and `agent_hints.safety_notes` say so.
 - **Cost.** Box AI tools can use the company's paid Box AI units. A safety note asks agents to read a file directly where that is enough.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with Box to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. What Pill polls is under Triggers. Nothing is registered with Box to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
+
+## Triggers
+
+None yet. What `list_folder_content_by_folder_id` answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Box's tools page names the tool, `folder_id` and `limit`, and says each item has `id`, `type`, `name` and `etag`, which is enough to watch a folder. It does not say where in the answer the items are, and neither does any capture of the server found.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Not checked
 

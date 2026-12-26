@@ -104,7 +104,14 @@ fn it_is_the_audited_stdio_server_pinned_to_files_over_basic_auth() {
     assert_eq!(runtime["capability_tiers"], serde_json::json!(["standard"]));
     assert_eq!(runtime["execution_locality"], "any_node");
     assert!(v.pointer("/permissions").is_none(), "a self-hosted server: no fixed hosts to list");
-    assert!(v.get("triggers").is_none(), "no triggers, so no webhook");
+    // It polls its own tools that read (`mcp_triggers_w3b.rs`): nothing
+    // listens, and no webhook.
+    let triggers = v["triggers"].as_array().unwrap();
+    assert_eq!((&v["triggers_policy"], triggers.len()), (&serde_json::json!("enabled"), 2));
+    for trigger in triggers {
+        assert_eq!(trigger["kind"], "mcp_poll", "{}", trigger["id"]);
+        assert!(["nc_webdav_list_directory", "nc_webdav_list_comments"].contains(&trigger["tool_name"].as_str().unwrap()), "{}: a read of the audited server's", trigger["id"]);
+    }
 }
 
 #[test]

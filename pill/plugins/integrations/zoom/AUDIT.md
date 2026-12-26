@@ -82,8 +82,15 @@ Drawn by pill.dev: a white camera on Zoom's blue. Zoom's own wordmark can't be r
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Zoom itself. No program runs on any node, and nothing listens publicly; the redirect is a loopback address.
-- **Webhooks.** None. Zoom's event subscriptions are not used, and a remote MCP has no `triggers`.
+- **Webhooks.** None. Zoom's event subscriptions are not used. What Pill polls is under Triggers.
 - **Telemetry.** None of Pill's.
+
+## Triggers
+
+None yet. What `recordings_list` and `search_meetings` answer is not documented.
+
+- **Looked at 2026-12-26, signed out:** Zoom's page for this server names both, and its own skill (https://github.com/zoom/skills, `6b69d03`) their arguments (`from`, `to`, `page_size`). Neither shows an answer or an order, and Zoom's public server card lists no tools.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Open-source alternatives considered
 

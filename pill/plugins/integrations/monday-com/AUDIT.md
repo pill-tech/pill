@@ -38,7 +38,23 @@ On Standard, the safety notes ask agents to prefer named tools to `all_monday_ap
 
 - **Data leaves the workspace.** Every call goes to monday.com; a tip and the first safety note say so.
 - **Network.** `mcp.monday.com` is the server, `auth.monday.com` the sign-in.
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
+
+## Triggers
+
+Read from monday.com's public tool source (https://github.com/mondaycom/mcp, `85b14f6`, `packages/agent-toolkit`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `items.updated` | `get_board_items_page` `{boardId, limit: 100, orderBy: [{columnId: "__last_updated__", direction: "desc"}]}` | 300 s | `items`, last changed first, known by `id` and `updated_at` together |
+| `updates.new` | `get_updates` `{objectId, objectType: "Board", includeItemUpdates: true, limit: 100}` | 300 s | `updates`, newest first, each with its `id` |
+
+- **They only read.** Both are `readOnlyHint: true` and `destructiveHint: false` in the source.
+- **`objectId`, not `objectIds`.** The source takes either. A capture of the hosted server's tools (docs.composio.dev) had `objectId` alone, so that is the one sent.
+- **An empty board** answers `updates.new` in words (`No updates found for board with id …`): `empty_text_match`.
+- **`__last_updated__`** is one of the tool's four virtual columns, on every board.
+- **A page can shift.** Each poll reads the 100 items changed last (`items.updated`) or the 100 newest updates (`updates.new`) and passes on any it had not seen. With more than 100, deleting, archiving or moving one of them away brings an older one into the page, and it reads as new.
+- **Columns are left out** of `items.updated` (the tool's default), so what an item holds is read only when an agent asks for it.
 
 ## Not checked
 

@@ -33,12 +33,19 @@ Fathom includes MCP with Premium and paid Team plans; free accounts get a 30-day
 
 - **Data leaves the workspace.** Every call goes to Fathom's servers and acts as the signed-in user. The `tips` and `agent_hints.safety_notes` say so.
 - **Network.** `api.fathom.ai` (the server, registration and tokens) and `fathom.video` (the sign-in page).
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and takes no `triggers`. Nothing is registered with the vendor to call back in.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. What Pill polls is under Triggers. Nothing is registered with the vendor to call back in.
 - **No telemetry.** The hub sends only the MCP calls an agent makes and the OAuth requests a sign-in needs.
 
 ## Accounts for a live sign-in
 
 A Fathom account on a Premium or paid Team plan, or within the free 30-day trial. No sign-in was made during the audit and no client was registered, so nothing was left behind.
+
+## Triggers
+
+None yet. What `list_meetings` answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Fathom's tools page (https://developers.fathom.ai/mcp-docs/tools) names the tool and describes its filters in words. It gives no argument names, no order and no answer.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Re-audit
 

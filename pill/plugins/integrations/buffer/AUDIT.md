@@ -42,11 +42,18 @@ Buffer's docs say: "`create_post` can publish immediately, and `delete_post` can
 
 - **Data leaves the workspace.** Posts, media and ideas go to Buffer. `tips` and a safety note say so.
 - **Network.** `mcp.buffer.com` (the server) and `auth.buffer.com` (its authorization server).
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
 
 ## Before it is announced
 
 One live check with a Buffer account must record: a Connect through Pill's Settings at each level, the `scope` each token was granted, the signed-in `tools/list` with annotations, and a Read-only profile that lists posts but refuses `create_post`.
+
+## Triggers
+
+None yet. What `list_posts` answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Buffer's MCP page documents every argument (`organizationId`, `status`, `sort`, `first`) and what a post holds, and says an answer also carries the quota that is left. It does not say where in it the posts are. Its GraphQL API wraps each one (`edges[].node`); whether this server does is not said.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Re-audit
 

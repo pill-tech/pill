@@ -50,7 +50,7 @@ Canva documents 46 tools (https://www.canva.dev/docs/apps/mcp/tools/, HTTP 200):
 - Resizing, brand kits, brand templates and autofill need Canva Pro or above. Free accounts export at standard quality, and a design with premium elements may fail to export (`license_required`).
 - Limits are per user and tool: 10 to 100 calls a minute, and 300 a minute for tools with no limit of their own. `generate-design` can take 60 seconds.
 - Edits are a draft until `commit-editing-transaction`. `autofill-design` with `update_in_place` "replaces the existing design's content and can't be undone" (https://www.canva.dev/docs/apps/mcp/tools/autofill-design/, HTTP 200). `publish-brand-template` shares a design with the member's organization. The safety notes ask for confirmation before each.
-- Canva's usage policy (https://www.canva.dev/docs/apps/mcp/usage-policy/, HTTP 200) forbids using brand kits outside Canva designs and crawling an account without the member's request; a safety note says so. The integration has no `triggers` and nothing reads Canva in the background.
+- Canva's usage policy (https://www.canva.dev/docs/apps/mcp/usage-policy/, HTTP 200) forbids using brand kits outside Canva designs and crawling an account without the member's request; a safety note says so. Nothing reads Canva in the background but a trigger the member asked for (see Triggers).
 
 ## Icon
 
@@ -61,6 +61,22 @@ Drawn by pill.dev: a white C on Canva's purple. The pinned Simple Icons release 
 - **Where it runs.** `hub_direct`: the hub calls Canva itself. No program runs on any node.
 - **Webhooks.** None.
 - **Telemetry.** None of Pill's.
+
+## Triggers
+
+Read from Canva's page for each tool, whose example answers are "exactly as returned", 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `comments.new` | `list-comments` `{design_id, limit: 100}` | 300 s | `items`, each a thread with its `id` |
+| `designs.updated` | `list-folder-items` `{folder_id, item_types: ["design"], sort_by: "modified_descending"}` | 600 s | `items`, last edited first, known by `design.id` and `design.updated_at` together |
+
+- **Canva's usage policy** (section 5.1) allows background reading only where it is "explicitly opt-in", with "clear user controls", and "not enabled by default". A trigger runs only where one is set up, reads the one design or folder it is given, never the library, and ends when it is turned off. Each description says to start it when the member asks.
+- **Order.** The page for `list-comments` gives none. With over 100 threads on one design, a new one may be outside those read.
+- **A page can shift.** Each poll reads one page and passes on any thread or design it had not seen. With more than a page of them, deleting a thread, or deleting a design or moving it out of the folder, brings an older one into the page, and it reads as new or edited.
+- **`user_intent`.** A third-party catalog's capture of the server's live `tools/list` (docs.composio.dev) lists this optional argument, for a model to say what it is doing. Canva's pages do not mention it, so it is not sent.
+- **Limits.** 100 calls a minute for each of the two.
+- **Read-only.** The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`. That list was not read: if it is not marked so, the trigger calls nothing and says so.
 
 ## Open-source alternatives considered
 

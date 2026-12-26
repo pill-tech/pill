@@ -38,7 +38,21 @@ Airtable documents tools to search and read bases, tables, records, interfaces a
 
 - **Data leaves the workspace.** Every call goes to Airtable; a tip and the first safety note say so.
 - **Network.** `mcp.airtable.com` is the server, `airtable.com` the sign-in.
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
+
+## Triggers
+
+Read from Airtable's tools reference and its own `airtable-cli` skill (https://github.com/Airtable/skills, `812ee67`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `records.new` | `list_records_for_table` `{baseId, tableId, sort: [{fieldId, direction}], pageSize: 50}` | 300 s | `records`, newest first by the field named, each with its `id` |
+
+- **What is documented.** The tool's name (tools reference); `baseId`, `tableId`, `sort` with `fieldId` and `direction`, and `pageSize` (the skill, whose command-line tool passes them to this server as they are).
+- **What is not.** Airtable publishes no shape for the answer. `records` is from a third-party catalog's capture of the server's live `tools/list` (docs.composio.dev, docs.scalekit.com, read 2026-12-26); a record's `id` is as in Airtable's REST API. If `records` is elsewhere the poll fails and says so; if a record had no `id` it would be known by its whole contents, and an edit would read as new.
+- **A page can shift.** Each poll reads the 50 records at the top and passes on any it had not seen. With more than 50, deleting one of them, or clearing the field it is sorted by, brings an older one into the page, and it reads as new.
+- **New, not changed.** No field that says when a record was edited comes with every table, and the key a record's cells sit under is not documented, so nothing watches for edits.
+- **Read-only.** The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`. That list was not read: if it is not marked so, the trigger calls nothing and says so.
 
 ## Not checked
 

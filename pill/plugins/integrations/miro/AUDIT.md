@@ -56,6 +56,13 @@ Miro's mark from Simple Icons `16.41.0` (no separate licence recorded), in Miro'
 - **Webhooks.** None.
 - **Telemetry.** None of Pill's.
 
+## Triggers
+
+None yet. What Miro's reading tools take and answer is not documented.
+
+- **Looked at 2026-12-26, signed out:** its tools page names `comment_list_comments`, `space_list_boards` and `content_search`, and gives no argument names and no answer; neither does https://github.com/miroapp/miro-ai (`a47127f`). Its limits matter too: 100 tool calls a day on Free, so one poll every 15 minutes would use nearly all of them.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
+
 ## Open-source alternatives considered
 
 Miro's public repository (https://github.com/miroapp/miro-ai) holds plugins and skills that connect to this same hosted server. A search of GitHub (2026-12-23) found small community servers over Miro's REST API, the largest `olgasafonova/miro-mcp-server` (MIT, 33 stars), none of them Miro's own. Kept as the hosted server.

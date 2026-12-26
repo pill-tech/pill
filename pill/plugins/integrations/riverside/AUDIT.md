@@ -31,7 +31,14 @@ Riverside has no CLI or open-source MCP server; its hosted MCP is the documented
 - **Access levels.** Riverside's metadata names no scopes, so Read-only is held by tool annotations: only tools marked `readOnlyHint: true` and never `destructiveHint: true` run.
 - **What it can do.** Search recordings by spoken content or title; list productions, studios, projects, recordings, edits and transcripts; make and edit edits (captions, filler-word removal, brand kits); write a studio's teleprompter script; publish or schedule clips, edits, images and captions to YouTube, TikTok, Instagram, Facebook, LinkedIn and X. Publishing is public: `safety_notes` asks for confirmation of the clip, caption, account and time.
 - **Data.** Everything goes through Riverside's servers, as from its own app. Said in `tips` and `safety_notes`.
-- **No webhooks.** A remote MCP has no triggers; `permissions.public_webhook` is absent.
+- **No webhooks.** Nothing listens; `permissions.public_webhook` is absent.
+
+## Triggers
+
+None yet. The one tool of Riverside's that is documented well enough is refused by its name.
+
+- **Looked at 2026-12-26, signed out:** its public plugin repository (https://github.com/riversidefm/riverside-mcp-public, `2a3fc0a`) names the live tools (`expected-tools.txt`). It says `social_get_upload_status(uploadId)` "only reads" and names each field it returns (`status`, `terminal`, `scheduledAt`, `reasonCode`), so a post could be followed until it is live. Pill refuses a trigger's tool whose name holds a word that changes something, and here "upload" is a noun. For `platform_list_recordings` and `exports_get_export` it sends clients to the signed-in tool list for the arguments or the shape.
+- Once that rule tells the noun from the verb (`writes_by_name` in `crates/plugin/src/integration.rs`, and its twin in `scripts/audit-integrations.mjs`), or a signed-in `tools/list` and one answer of another tool are read, one can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Known gaps
 

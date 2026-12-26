@@ -61,8 +61,21 @@ Calendly's mark from Simple Icons `16.41.0` (no separate licence recorded), in C
 ## Runtime review
 
 - **Where it runs.** `hub_direct`: the hub calls Calendly itself. No program runs on any node.
-- **Webhooks.** None. Calendly's webhook subscriptions are not used, and a remote MCP has no `triggers`.
+- **Webhooks.** None. Calendly's webhook subscriptions are not used. What Pill polls is under Triggers.
 - **Telemetry.** None of Pill's.
+
+## Triggers
+
+Read from Calendly's list of supported tools and its API reference, 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `meetings.changed` | `meetings-list_events` `{user, sort: "start_time:desc", count: "100"}` | 300 s | `collection`, told apart by `uri`; watches `status` and `invitees_counter.active` |
+
+- **What is documented.** Calendly lists the tool beside the endpoint it stands for (`GET /scheduled_events`) and says its tools are mapped to that API. The arguments and the answer are that endpoint's (https://developer.calendly.com/api-docs/calendly-api/scheduled-events/list-scheduled-events).
+- **Checked against.** A third-party catalog's capture of the server's live `tools/list` (docs.composio.dev, read 2026-12-26) gives the same argument names, and `collection` and `pagination` for the answer. It types `count` as text, as docs.scalekit.com's does, where the API reference has a whole number: the captures are of this server, so it is sent as text.
+- **At most 100 meetings**, those that start last. With more, an old one drops off as a new one comes, and reads as `removed`: filter on `change`.
+- **Read-only.** The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`. That list was not read: if it is not marked so, the trigger calls nothing and says so.
 
 ## Open-source alternatives considered
 

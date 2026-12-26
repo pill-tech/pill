@@ -34,11 +34,18 @@ Posts reach the member's public social accounts, and a published post can't be u
 
 - **Data leaves the workspace.** Drafts, media and comments go to Typefully. `tips` and a safety note say so.
 - **Network.** `mcp.typefully.com` (the server) and `api.typefully.com` (its authorization server, where the hub registers, signs in and refreshes tokens).
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
 
 ## Before it is announced
 
 One live check with a Typefully account must record: a Connect through Pill's Settings, the signed-in `tools/list` with annotations, and a Read-only profile that lists drafts but refuses to create, schedule or publish one.
+
+## Triggers
+
+None yet. Typefully does not name its tools.
+
+- **Looked at 2026-12-26, signed out:** its help article and plugin repository (https://github.com/typefully/typefully-plugin, `c265cc2`) say there are 26, that those listing drafts are marked read-only, and name none. The commands in its agent skills are its REST API's.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Re-audit
 

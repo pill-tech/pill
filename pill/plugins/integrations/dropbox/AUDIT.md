@@ -55,9 +55,16 @@ Dropbox documents 25 file tools:
 
 ## Checks
 
-- **No webhooks.** No listener, no triggers, `permissions.public_webhook` absent.
+- **No webhooks.** No listener, `permissions.public_webhook` absent.
 - **Data leaves the workspace.** Every call goes to Dropbox; the first safety note and the tier badge say so.
 - **No telemetry from Pill.** Pill sends nothing beyond the sign-in and the calls an agent makes.
+
+## Triggers
+
+None yet. Dropbox's listing tool is not confirmed by name.
+
+- **Looked at 2026-12-26, signed out:** its help page calls it `ListFolder`; a third-party catalog's capture of the live server (docs.scalekit.com) has `list_folder`. A trigger needs the exact name, and neither source gives the answer's shape.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Not checked
 

@@ -38,6 +38,13 @@ For Standard, `tips` and `setup_steps` recommend write without send, so agents p
 - **Network.** `permissions.network` lists only the hosts the server and its sign-in use: `api.fastmail.com`.
 - **Updates.** The server is hosted and changes on the vendor's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+None yet. Fastmail does not name its tools.
+
+- **Looked at 2026-12-26, signed out:** its help article says what a client may do (search and read mail, contacts and calendars) and names no tool, argument or answer.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
+
 ## Known gaps
 
 - The signed-in `tools/list` and its annotations have not been read yet; that needs a Fastmail account. `quick_examples` sends agents to the live tool list rather than naming tools.

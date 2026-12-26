@@ -40,7 +40,21 @@ Trello's tools come in pairs, one that reads and one that writes, for boards, li
 
 - **Data leaves the workspace.** Every call goes to Atlassian; a tip and the first safety note say so.
 - **Network.** `mcp.trello.com` is the server, `auth.atlassian.com` the sign-in.
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
+
+## Triggers
+
+Read from Atlassian's own `trello-use` skill (https://github.com/atlassian/trello-mcp-server, `e50668d`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `list.cards_changed` | `trelloReadCard` `{action: "list_by_list", listId, limit: 50}` | 120 s | `cards`, told apart by `id` |
+
+- **What is documented.** The tool, the action, `listId`, and that a list's id is an ARI.
+- **What is not.** The answer's shape: `{cards: [...], pageInfo}` is the tool's own description in a third-party catalog's capture of the server's live `tools/list` (docs.composio.dev, read 2026-12-26). A card's other fields are not named there, so none is watched and none can be filtered on.
+- **The first 50 cards**, the most one page holds. `limit` (1 to 50, 25 when left out) is named in the capture alone, not in Atlassian's skill. Trello adds a card at the bottom unless told otherwise, so in a list of more than 50 a new one is missed, and one pushed past the 50th reads as gone.
+- **Left out.** New comments on a card: Atlassian's skill calls that action gated, and the skill and the capture name its card argument differently.
+- **Read-only.** The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`. That list was not read: if it is not marked so, the trigger calls nothing and says so.
 
 ## Not checked
 

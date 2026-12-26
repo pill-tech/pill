@@ -40,9 +40,16 @@ Productboard documents the server as generally available since 29 October 2026, 
 
 - **Where it runs.** `hub_direct`: the hub calls Productboard itself. No program runs on any node, and nothing listens.
 - **Data.** Whatever an agent reads or writes goes through Productboard's servers. A `tips` entry and the first safety note say so.
-- **Webhooks.** None: a remote MCP has no `triggers`, and nothing public listens.
+- **Webhooks.** None, and nothing public listens. What Pill polls is under Triggers.
 - **Telemetry.** None of Pill's. The hub only calls the hosts above.
 - **Updates.** `no_auto_update: true`. There is nothing to update locally.
+
+## Triggers
+
+None yet. What `feedback_list_feedback` answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Productboard's tool reference says it lists feedback newest first, and that "Tools define no output schemas". It gives no argument names and no example answer.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Open-source alternatives considered
 

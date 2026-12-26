@@ -41,7 +41,22 @@ ClickUp documents tools for search, tasks, comments, tags, Lists and Folders, do
 
 - **Data leaves the workspace.** Every call goes to ClickUp; a tip and the first safety note say so.
 - **Network.** `mcp.clickup.com` only: it is the server and its own authorization server.
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
+
+## Triggers
+
+Read from ClickUp's supported tools page and its API reference, 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `task.comment_added` | `clickup_get_task_comments` `{task_id}` | 1800 s | `comments`, newest first, each with its `id` |
+
+- **What is documented.** The tool, that it reads, and `task_id`. The API it stands on gives the 25 newest comments, newest first.
+- **What is not.** The answer's shape: `comments`, and each one's `id` and `date`, are from a third-party catalog's capture of the server's live `tools/list`, and the tool's own description in it (docs.composio.dev, docs.scalekit.com, read 2026-12-26).
+- **Pace.** ClickUp counts every tool call toward a limit per person: 100 in 24 hours on the free plan, 300 on Unlimited. Every half hour is 48. Past the limit it answers `RATE_LIMIT_EXCEEDED`.
+- **A page can shift.** Each poll reads the 25 newest comments and passes on any it had not seen. With more than 25, deleting one of them brings an older one into the page, and it reads as new.
+- **Left out.** Tasks changing in a List (`clickup_filter_tasks`: ClickUp describes its filters and does not name the arguments) and new chat messages (`clickup_get_chat_channel_messages`: nothing read says what names a message).
+- **Read-only.** The hub calls it only if the signed-in `tools/list` marks it `readOnlyHint: true`. That list was not read: if it is not marked so, the trigger calls nothing and says so.
 
 ## Not checked
 

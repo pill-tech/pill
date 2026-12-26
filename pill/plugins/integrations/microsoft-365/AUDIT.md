@@ -133,3 +133,19 @@ Bytes are the tools as Pill keeps them. It keeps 1,048,576 for one server and re
 - `create-mail-rule` can make a rule that forwards mail to an outside address for as long as it stands.
 
 The agent notes say to ask first for each.
+
+## Triggers
+
+Read from the pinned package, `@softeria/ms-365-mcp-server` 0.207.2 (`dist/endpoints.json`, `dist/generated/client.js`, `dist/graph-tools.js`, `dist/graph-client.js`), 2026-12-26. Not yet run against a live account.
+
+| Trigger | Tool | Every | Reads |
+|---|---|---|---|
+| `mail.received` | `list-mail-folder-messages` `{mailFolderId, top: 50, filter, orderby, select}` | 60 s | `value`, newest first, each with its `id`; goes on from the newest `receivedDateTime` |
+
+- **It only reads.** It is a `GET`, and the server marks those `readOnlyHint: true`. It is there at Read-only and at Standard.
+- **The answer** is Microsoft Graph's own body (`{"value": [...]}`) as JSON text, less most `@odata.` keys. A failure comes back `isError: true`.
+- **One folder, always named.** `select` keeps a message to its headers and preview: no body, no attachment. Nothing is marked as read.
+- **Only what came since.** `filter` is `receivedDateTime ge` the newest one seen, and is left out until there is one. Without it, archiving or deleting one of the 50 newest would bring an older message into the page, and it would read as new. `ge` reads the newest one again, which its `id` tells apart.
+- **What that misses.** A message moved into the folder that was received before the newest one seen there, and all but the newest 50 of more than 50 between two polls.
+- **Left out: Teams chats and channels.** Microsoft lets an app poll them once a day ("If your app polls to see whether a resource has changed, you can only do that once per day"), and counts faster polling as a violation of the Microsoft APIs Terms of Use, for which it may throttle, suspend or end an app's use (https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview#polling-requirements, read 2026-12-26). What it offers instead is change notifications, which are webhooks, and Pill takes none.
+- **Left out: calendar changes.** `get-calendar-view` needs a start and an end, which a trigger cannot move along.

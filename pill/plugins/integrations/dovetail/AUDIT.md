@@ -108,9 +108,16 @@ unlocks; the server lists only the tools the granted scopes allow.
 - `isolation: oauth_token_set`: each profile's tokens are its own, so two workspaces are two profiles.
 - Safety notes: hosted and closed source; customer research is sensitive; changes to docs, tags and comments apply at
   once; `update_doc_permissions` changes who can see a doc and is confirmed per call.
-- No triggers: nothing listens or polls. No telemetry setting applies: nothing runs on a machine.
+- Nothing listens. What Pill polls is under Triggers. No telemetry setting applies: nothing runs on a machine.
 
 ## Still to check with a workspace
 
 Sign in once on a Dovetail workspace with CIMD apps allowed: read the token answer's `scope` and the access token's
 `aud`, the real `tools/list` and its annotations, and confirm that a Read-only profile is refused `create_doc`.
+
+## Triggers
+
+None yet. What `get_project_highlights` takes and answers is not documented.
+
+- **Looked at 2026-12-26, signed out:** Dovetail's MCP page and scope table name the tool alone. The server whose source it publishes (https://github.com/dovetail/dovetail-mcp, `88a7389`) is the self-hosted one, and has no tool for highlights.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.

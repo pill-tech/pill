@@ -35,11 +35,18 @@ Publishing (`data_publish_tool`: a site, a page branch or CMS items) makes chang
 
 - **Data leaves the workspace.** Page content, CMS items and form data go through Webflow. `tips` and a safety note say so.
 - **Network.** `mcp.webflow.com` only: it is the server and its own authorization server.
-- **No program, no triggers, no listener, no webhooks.**
+- **No program, no listener, no webhooks.** What Pill polls is under Triggers.
 
 ## Before it is announced
 
 One live check with a Webflow account must record: a Connect through Pill's Settings, the signed-in `tools/list` with annotations, and a Read-only profile that lists a site's pages but refuses `data_publish_tool` and a page write.
+
+## Triggers
+
+None yet. How Webflow's reading tools take an action, and what they answer, is not documented.
+
+- **Looked at 2026-12-26, signed out:** its data tools page (https://developers.webflow.com/mcp/tools/data-tools) names `data_forms_read_tool`, its `list_form_submissions` action and what that requires, and not how a call holds an action. The open-source server (https://github.com/webflow/mcp-server, `f995c63`) wraps them in `actions`, but Webflow says the hosted one is developed apart from it. `data_cms_tool` and `data_comments_tool` also write, so no trigger may call them.
+- Once a signed-in `tools/list` and one answer are read, it can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Re-audit
 

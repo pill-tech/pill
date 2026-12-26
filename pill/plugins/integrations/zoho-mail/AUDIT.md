@@ -70,7 +70,6 @@ So Zoho Mail stays at `["standard"]` with no Read-only level: Pill never makes R
 - **Sign-in.** `remote_mcp_oauth`, profiles `oauth_token_set`: the hub keeps each profile's tokens.
 - **Data.** Everything read or changed goes through Zoho's servers. A `tips` entry and the first safety note say so.
 - **Network.** `mail.zohomcp.<tld>` (the MCP endpoint and its metadata) and the data center's sign-in host (`mcp.zoho.<tld>`, or `mcp.zohocloud.ca` for Canada: the token, registration and revocation endpoints the hub calls), for each of the 10 data centers in Regions. The browser sign-in itself happens in the member's browser.
-- **Triggers.** None: a remote MCP has none.
 - **Access levels.** `standard` only. Zoho's directory listings for Books and CRM name four generic tools (`ZohoMCP_listTools`, `ZohoMCP_getSchema`, `ZohoMCP_getFeatures`, `ZohoMCP_executeTool`), and every read and write runs through `ZohoMCP_executeTool`. Every app's metadata asks for the same `ZohoMCP.tool.execute` scope, so the same four are expected here; the live tool list needs a signed-in session and wasn't read. The sign-in is full access (the scopes above). So neither per-level tool filtering nor a narrower sign-in can hold a Read-only grant, and Pill's Read-only is enforced or refused, never left to the agent. The integration therefore offers no Read-only level, and the last safety note says so.
 - **Path back to Read-only.** Zoho's MCP console offers a vendor-enforced "View Only" level on Progressive Zoho MCP servers (help.zoho.com, Zoho MCP help documentation). Those are servers the member builds, whose address carries an API key, not the fixed per-app addresses used here, and `remote_mcp_oauth` can't express them today. If a signed-in check shows that this app's consent screen offers View Only (or per-app read-only consent), Read-only can come back as a vendor-held sign-in. The unauthenticated part of that check ran on 2026-12-14 (UTC) and found nothing (View Only check above); the signed-in part is still open.
 - **No artificial fences.** The safety notes ask for confirmation only where the action reaches other people or can't be undone.
@@ -78,6 +77,13 @@ So Zoho Mail stays at `["standard"]` with no Read-only level: Pill never makes R
 **Messaging rule.** Standard sends, replies and forwards as the member, after they approve each send (in `tips` and `safety_notes`). Zoho's server has no read-only mode, so there is no Read-only level.
 
 **Standing routes out.** A forwarding filter or rule, once created, keeps sending mail that outsiders wrote to another address. A safety note says never to set up anything that sends the member's mail to an outside address unless the member asked for exactly that.
+
+## Triggers
+
+None yet. No page of Zoho's that was read names this server's tools, and the ones expected cannot be polled.
+
+- **Looked at 2026-12-26, signed out:** Zoho's pages describe building a server of one's own from chosen tools, not the tools of this one. From its sister servers it is expected to list four, with every read and write going through `ZohoMCP_executeTool` (Access levels, above). A trigger never calls a tool that runs whatever it is given.
+- Once a signed-in `tools/list` shows a tool that reads Mail alone, marked `readOnlyHint: true`, one can be added. Until then the manifest says nothing of triggers, and never that it has none for good.
 
 ## Open-source alternatives considered
 
