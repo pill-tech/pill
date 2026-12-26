@@ -1114,12 +1114,13 @@ pub fn shared_of_mode_path(paths: &Paths, harness: &str, mode: RunAuth, at: &std
 /// writes the disk). Gives `M`.
 pub fn prepare_mode_home(settings: &Settings, harness: &HarnessSettings, mode: RunAuth, paths: &Paths) -> Result<PathBuf, String> {
     let (tools, targets) = (Tools::of(settings), harness_tools::targets(settings));
-    write_mode_home(settings, harness, mode, &tools, &targets, paths).map(|(root, _)| root)
+    write_mode_home(settings, harness, mode, &tools, &targets, paths, &TakesSwitch::default()).map(|(root, _)| root)
 }
 
 /// [`prepare_mode_home`] with the node's tools and MCP targets as its
 /// caller already read them ([`write_files`]), saying how many of the
-/// mode's files it wrote.
+/// mode's files it wrote. `takes`: one for every mode of the harness its
+/// caller writes.
 fn write_mode_home(
     settings: &Settings,
     harness: &HarnessSettings,
@@ -1127,13 +1128,14 @@ fn write_mode_home(
     tools: &Tools,
     targets: &[(String, harness_tools::Target)],
     paths: &Paths,
+    takes: &TakesSwitch,
 ) -> Result<(PathBuf, usize), String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let kind = mode_home_kind(harness).ok_or_else(|| format!("{}: its runs have no home of each mode", harness.harness))?;
     let files: Vec<&SettingsFile> = files_of(harness, mode).into_iter().filter(|file| mode_file(harness, file)).collect();
     // Before its turn here: it may wait for the harness to say its version,
     // which no other harness's home waits for.
-    let takes_switch = switches_compaction_in(harness, &files);
+    let takes_switch = takes.in_files(harness, &files);
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = paths.harness_home(&harness.harness)?;
     paths.inside(&home)?;
@@ -2068,8 +2070,9 @@ pub fn write_files(settings: &Settings, only: Option<(&str, RunAuth)>, paths: &P
                 None => [RunAuth::Account, RunAuth::Api].into_iter().filter(|mode| mode_home(paths, &harness.harness, *mode).is_ok_and(|home| home.is_dir())).collect(),
             };
             let mut count = count;
+            let takes = TakesSwitch::default();
             for mode in modes {
-                count += write_mode_home(settings, harness, mode, &tools, &targets, paths)?.1;
+                count += write_mode_home(settings, harness, mode, &tools, &targets, paths, &takes)?.1;
             }
             Ok((count, left_out))
         });
@@ -2104,7 +2107,7 @@ pub fn write_account_files(settings: &Settings, harness: &str, paths: &Paths) ->
     if mode_home_kind(table) == Some(ModeHomeKind::OpenCode) {
         let shared: Vec<&SettingsFile> = files.into_iter().filter(|file| !mode_file(table, file)).collect();
         let (written, _) = write_harness(settings, table, &shared, true, &tools, &targets, paths)?;
-        let (_, in_mode) = write_mode_home(settings, table, RunAuth::Account, &tools, &targets, paths)?;
+        let (_, in_mode) = write_mode_home(settings, table, RunAuth::Account, &tools, &targets, paths, &TakesSwitch::default())?;
         return Ok(written + in_mode);
     }
     write_harness(settings, table, &files, true, &tools, &targets, paths).map(|(written, _)| written)
@@ -2139,7 +2142,7 @@ fn write_harness(
     let fill = file_fill(settings, harness, tools, &home, paths);
     let mut written = 0;
     let mut left_out = Vec::new();
-    let takes_switch = switches_compaction_in(harness, files);
+    let takes_switch = TakesSwitch::default().in_files(harness, files);
     for file in files {
         let one = || -> Result<bool, String> {
             let path = match paths.write_target(&harness.harness, &file.path) {
@@ -2200,7 +2203,7 @@ fn file_fill<'a>(settings: &'a Settings, harness: &'a HarnessSettings, tools: &'
 /// servers merged in where it is the file the harness reads them from,
 /// and its background compaction switched as the member says where the
 /// harness installed here knows the switch (`takes_switch`, from
-/// [`switches_compaction_in`]). The same for the shared home
+/// [`TakesSwitch::in_files`]). The same for the shared home
 /// ([`write_harness`]) and a mode's ([`write_mode_home`]), so neither reads
 /// otherwise (B126 Review 1 M1).
 fn render_file(
@@ -2346,33 +2349,60 @@ fn compaction_switch_since(harness: &str) -> Option<semver::Version> {
 /// version, or none (not installed, or it does not say), is written no
 /// switch: it compacts as its own default has it, and its settings still
 /// read. Once a newer one is installed, its next write puts the switch in.
+/// Nor is one where the engine would run an earlier one passed over here
+/// ([`engine_may_run_earlier`]).
 fn takes_compaction_switch(harness: &HarnessSettings) -> bool {
     let Some(since) = compaction_switch_since(&harness.harness) else { return true };
-    let said = harness.setup.as_ref().and_then(crate::setup::found_version);
-    let takes = said_takes_switch(said.as_deref(), &since);
+    let found = harness.setup.as_ref().and_then(crate::setup::found_version);
+    let (said, passed_over) = found.map_or((None, Vec::new()), |found| (Some(found.said), found.passed_over));
+    let takes = said_takes_switch(said.as_deref(), &since) && !engine_may_run_earlier(said.as_deref(), &passed_over, &since);
     if !takes {
-        tracing::debug!(harness = %harness.harness, said = ?said, %since, "background compaction switch left out: the version here does not know it");
+        tracing::debug!(harness = %harness.harness, ?said, ?passed_over, %since, "background compaction switch left out: the version here does not know it");
     }
     takes
 }
 
-/// Whether `files`, `harness`'s about to be written, are given its
-/// background compaction switch: never asked ([`takes_compaction_switch`])
-/// unless the file that holds the switch is one of them.
-fn switches_compaction_in(harness: &HarnessSettings, files: &[&SettingsFile]) -> bool {
-    let holds = compaction_switch(&harness.harness).is_some_and(|switch| files.iter().any(|file| switch.path() == file.path));
-    holds && takes_compaction_switch(harness)
+/// Whether one harness takes its switch ([`takes_compaction_switch`]), asked
+/// at most once however many of its homes one write goes through.
+#[derive(Default)]
+struct TakesSwitch(std::cell::OnceCell<bool>);
+
+impl TakesSwitch {
+    /// Whether `files`, `harness`'s about to be written, are given its
+    /// background compaction switch: never asked unless the file that holds
+    /// the switch is one of them.
+    fn in_files(&self, harness: &HarnessSettings, files: &[&SettingsFile]) -> bool {
+        let holds = compaction_switch(&harness.harness).is_some_and(|switch| files.iter().any(|file| switch.path() == file.path));
+        holds && *self.0.get_or_init(|| takes_compaction_switch(harness))
+    }
 }
 
 /// Whether what a harness's command said (`said`) names a version from
 /// `since` on. A build of its own source (`0.0.0-…`) is taken as its newest;
 /// a version that is not one (or nothing said) is not.
 fn said_takes_switch(said: Option<&str>, since: &semver::Version) -> bool {
-    let Some(version) = said.and_then(pill_proto::wire::UnsupportedVersions::version_in).and_then(|version| semver::Version::parse(version).ok()) else {
-        return false;
-    };
-    let own_build = (version.major, version.minor, version.patch) == (0, 0, 0) && !version.pre.is_empty();
-    own_build || version.cmp_precedence(since).is_ge()
+    said.and_then(version_in).is_some_and(|version| own_build(&version) || version.cmp_precedence(since).is_ge())
+}
+
+/// Whether the engine may run a version before `since` though the one found
+/// here (`said`) is a build of its own source. The engine picks the newest
+/// by precedence, where a `0.0.0-…` build sorts below every release, and
+/// passes over the majors before `since`'s alone: beside such a build it
+/// runs an earlier one of that major that `setup.unsupported` had
+/// `passed_over` here.
+fn engine_may_run_earlier(said: Option<&str>, passed_over: &[String], since: &semver::Version) -> bool {
+    let earlier = |version: semver::Version| version.major == since.major && version.cmp_precedence(since).is_lt();
+    said.and_then(version_in).is_some_and(|version| own_build(&version)) && passed_over.iter().filter_map(|said| version_in(said)).any(earlier)
+}
+
+/// The version in what a harness's command said, where it names one.
+fn version_in(said: &str) -> Option<semver::Version> {
+    pill_proto::wire::UnsupportedVersions::version_in(said).and_then(|version| semver::Version::parse(version).ok())
+}
+
+/// A build of a harness's own source (`0.0.0-…`), not a release.
+fn own_build(version: &semver::Version) -> bool {
+    (version.major, version.minor, version.patch) == (0, 0, 0) && !version.pre.is_empty()
 }
 
 /// `body`, the file at `path` (as `harness`'s settings name it), with the
@@ -4237,23 +4267,29 @@ mod tests {
     }
 
     /// A stand-in OpenCode in `dir` that says `said` as its version, made the
-    /// command `settings` find OpenCode by. Waits until it can run: another
-    /// test's child forked while it was open for writing holds it until it
-    /// execs ("text file busy").
+    /// command `settings` find OpenCode by.
     #[cfg(unix)]
     fn opencode_installed(settings: &mut Settings, dir: &Path, said: &str) {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join(format!("opencode-{}", uuid::Uuid::new_v4()));
         std::fs::write(&bin, format!("#!/bin/sh\necho '{said}'\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        until_it_runs(&bin);
+        let table = settings.harnesses.iter_mut().find(|table| table.harness == "opencode").unwrap();
+        table.setup.as_mut().expect("opencode's setup is shipped").command = bin.to_string_lossy().into_owned();
+    }
+
+    /// Waits until `bin`, just written, can run: another test's child forked
+    /// while it was open for writing holds it until it execs ("text file
+    /// busy").
+    #[cfg(unix)]
+    fn until_it_runs(bin: &Path) {
         for _ in 0..500 {
-            match std::process::Command::new(&bin).arg("--version").output() {
+            match std::process::Command::new(bin).output() {
                 Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
                 _ => break,
             }
         }
-        let table = settings.harnesses.iter_mut().find(|table| table.harness == "opencode").unwrap();
-        table.setup.as_mut().expect("opencode's setup is shipped").command = bin.to_string_lossy().into_owned();
     }
 
     /// OpenCode is written its `compaction.background` only where the
@@ -4307,6 +4343,72 @@ mod tests {
         opencode_installed(&mut settings, &dir, "2.2.9");
         for file in write(&settings) {
             assert!(file.get("compaction").is_none(), "older again: no switch: {file}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Beside a build of OpenCode's own source (`0.0.0-…`), an OpenCode 2
+    /// before v2.3.1 is what the engine runs, though it is passed over here:
+    /// no switch is written, which it would refuse. Alone, beside an OpenCode
+    /// 1 (the engine passes over it too) or beside one that knows it: written.
+    #[cfg(unix)]
+    #[test]
+    fn opencodes_switch_is_left_out_where_the_engine_runs_an_earlier_one_than_found_here() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("opencode-switch-engine");
+        let table = shipped().into_iter().find(|table| table.harness == "opencode").unwrap();
+        let takes = |versions: &[&str]| {
+            let mut table = table.clone();
+            let setup = table.setup.as_mut().unwrap();
+            // A name of its own: the machine's OpenCode is no part of it.
+            setup.command = format!("opencode-{}", uuid::Uuid::new_v4());
+            setup.places = Vec::new();
+            for said in versions {
+                let place = dir.join(uuid::Uuid::new_v4().to_string());
+                std::fs::create_dir_all(&place).unwrap();
+                let bin = place.join(&setup.command);
+                std::fs::write(&bin, format!("#!/bin/sh\necho '{said}'\n")).unwrap();
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                until_it_runs(&bin);
+                setup.places.push(place.to_string_lossy().into_owned());
+            }
+            takes_compaction_switch(&table)
+        };
+        for none in [&["0.0.0-dev", "2.2.9"][..], &["2.2.9", "0.0.0-dev"], &["0.0.0-dev", "v2.3.0"], &["1.18.31", "0.0.0-dev", "2.0.22"]] {
+            assert!(!takes(none), "{none:?}: no switch");
+        }
+        for switch in [&["0.0.0-dev"][..], &["0.0.0-dev", "2.5.1"], &["2.5.1", "0.0.0-dev"], &["0.0.0-dev", "1.18.31"], &["2.2.9", "2.5.1"], &["2.2.9", "0.0.0-dev", "2.3.1"]] {
+            assert!(takes(switch), "{switch:?}: the switch");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An OpenCode that hangs when asked its version is waited for once: the
+    /// next writes of its settings do not wait again, and write no switch.
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_that_hangs_on_its_version_is_not_waited_for_by_every_write() {
+        use std::time::{Duration, Instant};
+        let dir = scratch("opencode-switch-late");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.address = Some("http://hub:1".into());
+        settings.harnesses = shipped();
+        opencode_installed(&mut settings, &dir, "2.5.1");
+        let setup = settings.harnesses.iter().find(|table| table.harness == "opencode").and_then(|table| table.setup.clone()).unwrap();
+        let bin = Path::new(&setup.command);
+        std::fs::write(bin, "#!/bin/sh\n[ \"$1\" = --version ] || exit 0\nexec sleep 60\n").unwrap();
+        until_it_runs(bin);
+        assert_eq!(crate::setup::said_version_within(bin, &setup, Duration::from_millis(200), crate::setup::LATE_KEPT), None);
+        let began = Instant::now();
+        for mode in [RunAuth::Api, RunAuth::Account] {
+            write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+        }
+        write_files(&settings, None, &paths).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(10), "waited again: {:?}", began.elapsed());
+        for mode in ["api", "account"] {
+            let file: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("node/homes/opencode/.modes/{mode}/xdg/config/opencode/opencode.json"))).unwrap()).unwrap();
+            assert!(file.get("compaction").is_none(), "{mode}: no switch: {file}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -479,12 +479,21 @@ pub fn checked_version(given: &str) -> anyhow::Result<String> {
     })
 }
 
+/// The OpenCode versions its runs no longer take, as its settings name them
+/// (`setup.unsupported` in `harnesses/opencode.json`): those refused, and
+/// those taken all the same.
+const OPENCODE_UNSUPPORTED: (&[&str], &[&str]) = (&["0.*", "1.*", "2.0.*", "2.1.*", "2.2.*", "2.3.0"], &["0.0.0-*"]);
+
 /// The versions a harness's runs no longer take, refused before anything is
-/// fetched: OpenCode before 2.x (but its `0.0.0-*` pre-releases), Pi before 1.x.
+/// fetched: OpenCode before 2.3.1 (but its `0.0.0-*` pre-releases), Pi before
+/// 1.x.
 pub fn version_policy(harness: &str, version: &str) -> anyhow::Result<()> {
     match harness {
-        "opencode" if !version.starts_with("0.0.0-") && (version.starts_with("0.") || version.starts_with("1.")) => {
-            anyhow::bail!("OpenCode 2.x is required: {version} is an OpenCode 1 release")
+        "opencode" => {
+            let words = |patterns: &[&str]| patterns.iter().map(|pattern| (*pattern).to_owned()).collect();
+            let rule = pill_proto::wire::UnsupportedVersions { versions: words(OPENCODE_UNSUPPORTED.0), except: words(OPENCODE_UNSUPPORTED.1), ..Default::default() };
+            anyhow::ensure!(!rule.rules_out(version), "OpenCode 2.3.1 or later is required: {version} is an earlier release");
+            Ok(())
         }
         "pi" if version.starts_with("0.") => anyhow::bail!("Pi 1.x is required: {version} is a Pi 0 release"),
         _ => Ok(()),
@@ -1283,7 +1292,16 @@ mod tests {
         assert!(version_policy("opencode", "1.2.0").is_err());
         assert!(version_policy("opencode", "0.9.0").is_err());
         assert!(version_policy("opencode", "0.0.0-beta-1").is_ok());
-        assert!(version_policy("opencode", "2.7.0").is_ok());
+        for refused in ["2.0.22", "2.1.0", "2.2.9", "2.3.0"] {
+            assert!(version_policy("opencode", refused).unwrap_err().to_string().contains(refused), "{refused}");
+        }
+        for taken in ["2.3.1", "2.7.0", "2.10.0", "3.0.0", "beta"] {
+            assert!(version_policy("opencode", taken).is_ok(), "{taken}");
+        }
+        // As its shipped settings say: what installs, its runs take.
+        let shipped: serde_json::Value = serde_json::from_str(include_str!("../../../harnesses/opencode.json")).unwrap();
+        assert_eq!(shipped["setup"]["unsupported"]["versions"], serde_json::json!(OPENCODE_UNSUPPORTED.0));
+        assert_eq!(shipped["setup"]["unsupported"]["except"], serde_json::json!(OPENCODE_UNSUPPORTED.1));
         assert!(version_policy("pi", "0.9.0").is_err());
         assert!(version_policy("pi", "1.11.0").is_ok());
         assert!(version_policy("codex", "0.1.0").is_ok());

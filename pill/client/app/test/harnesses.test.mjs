@@ -255,11 +255,12 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
 });
 
 // Background auto-compact on a harness's page (Slice B), against the real hub: on by default where Pill can switch it
-// (Claude Code, Codex), off sent as `background_compaction: "false"` on `harness.set` and kept across a reload, two taps
-// at once one change, a refusal said under it with the switch back, no such switch for OpenCode (its Behavior is Code
-// mode alone), and a page opened again drawing Behavior from the last `harness.versions` answer before this visit's read
-// lands. The demo's hub is told to offer the switch by name (`PILL_HUB_FEATURES`), at whatever stage it is.
-test("Behavior: background auto-compact is on by default on Claude Code and Codex, off is kept across a reload, two taps send one, a refusal puts it back, OpenCode has Code mode alone, and a page opened again draws it at once", async (t) => {
+// (Claude Code, Codex, OpenCode), off sent as `background_compaction: "false"` on `harness.set` and kept across a
+// reload, two taps at once one change, a refusal said under it with the switch back, OpenCode's Behavior with both
+// switches (it and Code mode), and a page opened again drawing Behavior from the last `harness.versions` answer before
+// this visit's read lands. The demo's hub is told to offer the switch by name (`PILL_HUB_FEATURES`), at whatever stage
+// it is.
+test("Behavior: background auto-compact is on by default on Claude Code and Codex, off is kept across a reload, two taps send one, a refusal puts it back, OpenCode has it beside Code mode, and a page opened again draws it at once", async (t) => {
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "background_compaction" });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal }).finally(() => delete process.env.PILL_DEMO_HUB_ENV);
   const beh = `document.querySelector('.us-page .hx-beh')`;

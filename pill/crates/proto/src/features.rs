@@ -113,9 +113,10 @@ const fn stable(id: &'static str, summary: &'static str) -> ProductFeature {
 pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Drawn by the app now, where the hub says so.
     stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
-    // Claude Code and Codex compact in the background unless their row says
-    // otherwise (`wire::HarnessSettings::effective_background_compaction`),
-    // whatever is said here: this is only the switch that turns it off.
+    // Claude Code, Codex and OpenCode (from 2.3.1) compact in the background
+    // unless their row says otherwise
+    // (`wire::HarnessSettings::effective_background_compaction`), whatever
+    // is said here: this is only the switch that turns it off.
     stable("background_compaction", "Background auto-compact, a switch on a harness's page in Settings"),
     // A View reads and writes its slots only where this is said. The stock
     // Views load their rows through them, so elsewhere they show samples.

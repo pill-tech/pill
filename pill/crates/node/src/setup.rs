@@ -21,6 +21,9 @@ use crate::sessions::expand;
 
 /// How long a harness's version command may take.
 const VERSION_WAIT: Duration = Duration::from_secs(15);
+/// How long a command that did not say its version in time is not asked
+/// again ([`said_version`]): as the engine's own probes have it.
+pub(crate) const LATE_KEPT: Duration = Duration::from_secs(30);
 /// How much of what a probe's command writes, on each of its outputs, is
 /// kept ([`asked`]): the rest is read to nowhere.
 const PROBE_OUTPUT_MOST: usize = 64 << 10;
@@ -193,22 +196,46 @@ async fn signed_in(path: &Path, check: &SignedInCheck, home: &std::collections::
 /// found when none says one it takes (its version then says why it is not
 /// run). One that does not say its version
 /// (it failed or timed out) is never preferred. The engine's launch picks
-/// the same way (its newest candidate), so Settings shows the build a run
-/// uses: a member's newer CLI on `PATH` over an older managed build too.
+/// its newest candidate too, so Settings shows the build a run uses: a
+/// member's newer CLI on `PATH` over an older managed build too. But it
+/// does not read `setup.unsupported`: for OpenCode it passes over 1.x alone,
+/// so beside a `0.0.0-…` build it runs a 2.x this passes over
+/// ([`FoundVersion::passed_over`]).
 /// Runs each candidate's version command: from async code, [`find_async`].
 pub fn find(setup: &HarnessSetup) -> Option<PathBuf> {
-    find_in(setup, std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|dir| !dir.is_empty()).map(PathBuf::from))
+    pick(setup).map(|pick| pick.path)
 }
 
-/// [`find`], with the node's managed commands' folder (`managed`, where
+/// [`find`], with what it heard on the way.
+fn pick(setup: &HarnessSetup) -> Option<Pick> {
+    pick_in(setup, std::env::var_os(crate::harness_install::MANAGED_HARNESS_BIN_VAR).filter(|dir| !dir.is_empty()).map(PathBuf::from))
+}
+
+/// The command [`find`] finds, and what it heard finding it.
+struct Pick {
+    path: PathBuf,
+    /// What it said its version is (none: it did not say). None: found
+    /// without asking it.
+    said: Option<Option<String>>,
+    /// What each one passed over for its version said.
+    passed_over: Vec<String>,
+}
+
+impl Pick {
+    fn unasked(path: PathBuf) -> Pick {
+        Pick { path, said: None, passed_over: Vec::new() }
+    }
+}
+
+/// [`pick`], with the node's managed commands' folder (`managed`, where
 /// `pill-node install-harness` puts them) looked in before `PATH`.
-fn find_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<PathBuf> {
+fn pick_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<Pick> {
     let command = setup.command.trim();
     if command.is_empty() {
         return None;
     }
     if command.contains('/') || (cfg!(windows) && command.contains('\\')) {
-        return runnable_harness_as(expand(command));
+        return runnable_harness_as(expand(command)).map(Pick::unasked);
     }
     let mut seen = std::collections::HashSet::new();
     let found: Vec<PathBuf> = managed
@@ -223,28 +250,36 @@ fn find_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<PathBuf> {
     // One alone and no rule, or no version command to ask with (a default
     // setup's: asking would run the bare command): the first found.
     if (found.len() == 1 && setup.unsupported.is_none()) || setup.version.is_empty() {
-        return Some(first);
+        return Some(Pick::unasked(first));
     }
-    let mut best: Option<(PathBuf, Option<semver::Version>)> = None;
+    let mut first_said = None;
+    let mut passed_over = Vec::new();
+    let mut best: Option<(PathBuf, Option<semver::Version>, String)> = None;
     for candidate in found {
-        let Some(said) = said_version(&candidate, setup) else { continue };
+        let said = said_version(&candidate, setup);
+        if candidate == first {
+            first_said.clone_from(&said);
+        }
+        let Some(said) = said else { continue };
         if setup.unsupported.as_ref().is_some_and(|rule| rule.rules_out(&said)) {
+            passed_over.push(said);
             continue;
         }
         let version = pill_proto::wire::UnsupportedVersions::version_in(&said).and_then(|version| semver::Version::parse(version).ok());
         let newer = match &best {
             None => true,
-            Some((_, newest)) => match (&version, newest) {
+            Some((_, newest, _)) => match (&version, newest) {
                 (Some(version), Some(newest)) => version.cmp_precedence(newest).is_gt(),
                 (Some(_), None) => true,
                 _ => false,
             },
         };
         if newer {
-            best = Some((candidate, version));
+            best = Some((candidate, version, said));
         }
     }
-    Some(best.map_or(first, |(path, _)| path))
+    let (path, said) = best.map_or((first, first_said), |(path, _, said)| (path, Some(said)));
+    Some(Pick { path, said: Some(said), passed_over })
 }
 
 /// [`find`], off the async workers: it may wait for version commands.
@@ -369,8 +404,18 @@ const PROBE_KEPT: Duration = Duration::from_secs(600);
 /// arguments it was asked with.
 type FileKey = (PathBuf, Option<std::time::SystemTime>, u64, Vec<String>);
 
-/// What [`said_version`] heard, by file: the harness's command, and what it said.
-type SaidVersions = std::sync::Mutex<HashMap<FileKey, (String, Option<String>)>>;
+/// What [`said_version`] heard of one file.
+struct SaidVersion {
+    /// The harness's command ([`HarnessSetup::command`]).
+    command: String,
+    version: Option<String>,
+    /// When it is asked again though the file is the same: it did not say
+    /// in time ([`LATE_KEPT`]). None: it ended, whatever it said.
+    until: Option<std::time::Instant>,
+}
+
+/// What [`said_version`] heard, by file.
+type SaidVersions = std::sync::Mutex<HashMap<FileKey, SaidVersion>>;
 
 fn said_versions() -> &'static SaidVersions {
     static SAID: std::sync::OnceLock<SaidVersions> = std::sync::OnceLock::new();
@@ -397,24 +442,30 @@ fn probed_versions() -> &'static ProbedVersions {
 /// again: after an update or an install of it.
 pub fn forget_probed_version(setup: &HarnessSetup) {
     probed_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, probed| probed.command != setup.command);
-    said_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, (command, _)| command != &setup.command);
+    said_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|_, said| said.command != setup.command);
 }
 
 /// What a command says its version is, waited for here: kept for as long as
 /// the file is the same, or until [`forget_probed_version`]. Nothing when
-/// it fails or does not say it in time (then asked again next time).
+/// it fails, or does not say it in time: then not asked again for
+/// [`LATE_KEPT`], so one that hangs is not waited for by every write of its
+/// settings and every run.
 fn said_version(path: &Path, setup: &HarnessSetup) -> Option<String> {
-    said_version_within(path, setup, VERSION_WAIT)
+    said_version_within(path, setup, VERSION_WAIT, LATE_KEPT)
 }
 
-/// [`said_version`], waited for at most `wait`.
-fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration) -> Option<String> {
+/// [`said_version`], waited for at most `wait`, and not asked again for
+/// `late_kept` when it says nothing by then.
+pub(crate) fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration, late_kept: Duration) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let key = (path.to_path_buf(), meta.modified().ok(), meta.len(), setup.version.clone());
     let said = said_versions();
-    if let Some((_, known)) = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
-        return known.clone();
+    if let Some(known) = said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).filter(|known| known.until.is_none_or(|until| std::time::Instant::now() < until)) {
+        return known.version.clone();
     }
+    let keep = |version: Option<String>, until: Option<std::time::Instant>| {
+        said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, SaidVersion { command: setup.command.clone(), version, until });
+    };
     // Before the tree, so dropped after it: nothing runs in them by then.
     let folders = ProbeFolders::new();
     let spec = LaunchSpec::new(path).args(&setup.version).envs(PROBE_NO_AUTO_UPDATE_ENV.iter().copied()).envs(folders.env()).stdin(StdioSpec::Null).stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
@@ -426,8 +477,11 @@ fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration) -> Opt
         match tree.try_exit_status() {
             Ok(Some(_)) => break,
             Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(20)),
-            _ => {
+            waited => {
                 let _ = tree.terminate_after(Duration::ZERO);
+                if waited.is_ok() {
+                    keep(None, Some(std::time::Instant::now() + late_kept));
+                }
                 return None;
             }
         }
@@ -445,7 +499,7 @@ fn said_version_within(path: &Path, setup: &HarnessSetup, wait: Duration) -> Opt
     let (stdout, stderr) = (read(tree.take_stdout().map(pipe_file)), read(tree.take_stderr().map(pipe_file)));
     let first = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
     let version = status.success().then(|| first(&stdout).or_else(|| first(&stderr))).flatten();
-    said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (setup.command.clone(), version.clone()));
+    keep(version.clone(), None);
     version
 }
 
@@ -460,15 +514,27 @@ fn pipe_file(pipe: std::fs::File) -> std::fs::File {
     pipe
 }
 
+/// What [`found_version`] heard.
+pub struct FoundVersion {
+    /// What the command its settings find ([`find`]) says its version is.
+    pub said: String,
+    /// What each one passed over for its version (`setup.unsupported`) said:
+    /// the engine reads no such rule, so it may run one of these.
+    pub passed_over: Vec<String>,
+}
+
 /// What the command its settings find ([`find`]) says its version is, as
 /// [`find`] hears it and kept as long: none when its settings name no
-/// version command, it is not found, or it does not say in time. Waits for
-/// its version command the first time: from async code, off its workers.
-pub fn found_version(setup: &HarnessSetup) -> Option<String> {
+/// version command, it is not found, or it does not say in time. Asks each
+/// command at most once. Waits for its version command the first time: from
+/// async code, off its workers.
+pub fn found_version(setup: &HarnessSetup) -> Option<FoundVersion> {
     if setup.version.is_empty() {
         return None;
     }
-    find(setup).and_then(|path| said_version(&path, setup))
+    let Pick { path, said, passed_over } = pick(setup)?;
+    let said = said.unwrap_or_else(|| said_version(&path, setup))?;
+    Some(FoundVersion { said, passed_over })
 }
 
 #[cfg(unix)]
@@ -1076,6 +1142,11 @@ mod tests {
     #[cfg(unix)]
     use crate::test_files::ends;
 
+    /// [`find`], with this folder of managed commands.
+    fn find_in(setup: &HarnessSetup, managed: Option<PathBuf>) -> Option<PathBuf> {
+        pick_in(setup, managed).map(|pick| pick.path)
+    }
+
     /// A program searched for by its bare name is found as the system runs
     /// it: on Windows `git` is `git.exe`, never `git.cmd`; elsewhere only a
     /// file of that very name with a mode that runs.
@@ -1320,24 +1391,37 @@ mod tests {
     const LAUNCHER_STARTS_WITHIN: Duration = Duration::from_secs(3);
 
     /// The sync probe (as the node finds a harness's command) that times
-    /// out says nothing, ends what the launcher started, and is asked again
-    /// next time.
+    /// out says nothing, ends what the launcher started, and is not asked
+    /// again for a while, then is, or at once after an update.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_sync_version_probe_that_times_out_leaves_nothing_the_launcher_started() {
         let (dir, setup) = a_launcher_that_starts_another("late-sync", "sleep 60");
         let said = tokio::task::spawn_blocking({
             let setup = setup.clone();
-            move || said_version_within(Path::new(&setup.command), &setup, LAUNCHER_STARTS_WITHIN)
+            move || said_version_within(Path::new(&setup.command), &setup, LAUNCHER_STARTS_WITHIN, LATE_KEPT)
         })
         .await
         .unwrap();
         assert_eq!(said, None);
         assert!(ends(started(&dir)), "the launcher's child is still running");
+        // Kept: the launcher, which would write its child's pid again, is
+        // not run, and nothing is waited for.
+        std::fs::remove_file(dir.join("started")).unwrap();
         let path = Path::new(&setup.command);
-        let meta = std::fs::metadata(path).unwrap();
-        let key = (path.to_path_buf(), meta.modified().ok(), meta.len(), setup.version.clone());
-        assert!(!said_versions().lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&key), "a late answer is never kept");
+        let asked_at = std::time::Instant::now();
+        assert_eq!(said_version_within(path, &setup, LAUNCHER_STARTS_WITHIN, LATE_KEPT), None);
+        assert!(asked_at.elapsed() < LAUNCHER_STARTS_WITHIN, "waited again: {:?}", asked_at.elapsed());
+        assert!(!dir.join("started").exists(), "asked again");
+        // An update forgets it. Kept for no time: asked again next time.
+        for forgets in [true, false] {
+            if forgets {
+                forget_probed_version(&setup);
+            }
+            assert_eq!(said_version_within(path, &setup, LAUNCHER_STARTS_WITHIN, Duration::ZERO), None);
+            assert!(ends(started(&dir)), "the launcher's child is still running");
+            std::fs::remove_file(dir.join("started")).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1632,6 +1716,38 @@ mod tests {
         assert!(rule.rules_out(&said));
         assert_eq!(rule.told(&said, &old.to_string_lossy()), format!("{} is 1.18.31. brew upgrade it.", old.display()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What the command found says, beside what those passed over for their
+    /// version said; none where none says a version.
+    #[cfg(unix)]
+    #[test]
+    fn a_found_version_says_what_was_passed_over_for_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-setup-passed-over-{}", uuid::Uuid::new_v4()));
+        let name = "a-passed-over-harness";
+        for (at, script) in [("old", "echo v2.2.9"), ("dev", "echo 0.0.0-dev"), ("new", "echo 2.5.1"), ("silent", "exit 1")] {
+            let path = dir.join(at).join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            runs(&path);
+        }
+        let rule = pill_proto::wire::UnsupportedVersions { versions: vec!["0.*".into(), "2.2.*".into()], except: vec!["0.0.0-*".into()], ..Default::default() };
+        let found = |places: &[&str], rule: Option<&pill_proto::wire::UnsupportedVersions>| {
+            let places = places.iter().map(|at| dir.join(at).to_string_lossy().into_owned()).collect();
+            found_version(&HarnessSetup { command: name.into(), places, version: vec!["--version".into()], install: None, signed_in: None, unsupported: rule.cloned() }).map(|found| (found.said, found.passed_over))
+        };
+        let (said, none) = (|said: &str| said.to_owned(), Vec::<String>::new());
+        assert_eq!(found(&["old", "dev"], Some(&rule)), Some((said("0.0.0-dev"), vec![said("v2.2.9")])));
+        assert_eq!(found(&["dev", "old"], Some(&rule)), Some((said("0.0.0-dev"), vec![said("v2.2.9")])));
+        assert_eq!(found(&["dev", "old", "new"], Some(&rule)), Some((said("2.5.1"), vec![said("v2.2.9")])));
+        assert_eq!(found(&["dev", "old"], None), Some((said("v2.2.9"), none.clone())), "no rule: the newest");
+        assert_eq!(found(&["dev"], None), Some((said("0.0.0-dev"), none)), "one alone is asked here");
+        assert_eq!(found(&["old"], Some(&rule)), Some((said("v2.2.9"), vec![said("v2.2.9")])), "none taken: the first found");
+        assert_eq!(found(&["silent", "old"], Some(&rule)), None, "none taken, and the first found says none");
+        assert_eq!(found(&["silent"], None), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A harness with no setup in its settings: installed as the engine's

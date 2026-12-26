@@ -117,7 +117,10 @@ pub fn sign_in_env(settings: &Settings, harness: &str, paths: &Paths) -> anyhow:
 }
 
 async fn sign_in(node: &Arc<Node>, order: &SignInOrder) -> anyhow::Result<()> {
-    let env = sign_in_env(&node.shared.settings(), &order.harness, &node.shared.config.paths())?;
+    // Off the runtime's own threads: it writes the harness's files, and may
+    // wait for the harness to say its version.
+    let (settings, harness, paths) = (node.shared.settings(), order.harness.clone(), node.shared.config.paths());
+    let env = tokio::task::spawn_blocking(move || sign_in_env(&settings, &harness, &paths)).await??;
     let start = node.engine.call(engine::CALL_SIGN_IN, json!({ "harness": order.harness, "env": env })).await?;
     let login = start["loginId"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| anyhow::anyhow!("the engine started no sign-in"))?.to_owned();
     let mut told = false;

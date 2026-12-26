@@ -2065,13 +2065,15 @@ fn earlier_whys(name: &str) -> &'static [&'static str] {
 
 /// A harness's `setup` (JSON) with its `unsupported.why` as `shipped`
 /// (JSON) has it, where the row's is still exactly one of the `earlier`
-/// ones; the rest of the rule as it is. `None`: nothing to change.
+/// ones and it names today's versions; the rest of the rule as it is. With
+/// versions of a member's own, today's words would say others: theirs stay.
+/// `None`: nothing to change.
 fn with_unsupported_why(setup: &str, earlier: &[&str], shipped: &str) -> Option<String> {
     let mut value: serde_json::Value = serde_json::from_str(setup).ok()?;
     let shipped: serde_json::Value = serde_json::from_str(shipped).ok()?;
     let have = value["unsupported"]["why"].as_str()?;
     let now = shipped["unsupported"]["why"].as_str()?;
-    if have == now || !earlier.contains(&have) {
+    if have == now || !earlier.contains(&have) || value["unsupported"]["versions"] != shipped["unsupported"]["versions"] {
         return None;
     }
     value["unsupported"]["why"] = serde_json::Value::String(now.to_owned());
@@ -2519,6 +2521,12 @@ mod upgrade_tests {
                 setup["unsupported"]["why"] = "my own words".into();
                 row.insert("setup".into(), setup.to_string());
                 assert!(!harness_upgrades(name, &row, &now).contains_key("setup"), "{name}: a member's own why stays");
+                // Beside versions a member changed, today's words would say
+                // others than the rule does: the row's stay.
+                setup["unsupported"]["why"] = (*earlier).into();
+                setup["unsupported"]["versions"] = serde_json::json!(["0.*", "0.1.*"]);
+                row.insert("setup".into(), setup.to_string());
+                assert!(!harness_upgrades(name, &row, &now).contains_key("setup"), "{name}: a why beside a member's own versions stays");
             }
             assert_eq!(!earlier_whys(name).is_empty(), today.get("unsupported").is_some(), "{name}");
             // A member's own install is theirs, run_version and all.
