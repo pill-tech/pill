@@ -2038,9 +2038,8 @@ its tools are held to these rules, whatever the server says:
   never a secret, since a manifest is public. They go to the MCP server
   alone: finding the sign-in, registering a client and the token requests
   carry none. Where they change, an open session is ended and opened
-  again. Only packages pill ships may name one: a plugin of the owner's
-  own is refused it, since its approval does not list its fixed headers
-  yet.
+  again. A plugin of the owner's own may name them too, held to the same
+  checks.
 - **Several servers, one sign-in.** `runtime.remote_mcp_servers` names a
   bundle instead of `remote_mcp_url`: one to 16 servers, each
   `{ "id", "name"?, "url" }`, behind the profile's one sign-in (Google

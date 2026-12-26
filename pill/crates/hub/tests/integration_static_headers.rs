@@ -8,8 +8,8 @@
 //!   hub's own calls and a View's. Nothing that finds, registers, trades or
 //!   renews the sign-in carries it.
 //! - A server that signs in with an API key: the key's test carries both its
-//!   key and its fixed header. (A plugin of the owner's own may name none:
-//!   `custom_plugins`' `a_plugin_of_the_owners_never_names_fixed_headers`.)
+//!   key and its fixed header, for a package pill ships and for a plugin of
+//!   the owner's own alike.
 //!
 //! A binary of its own: it names a catalog of its own (`PILL_HUB_PLUGINS`),
 //! which a process reads once. Run with
@@ -262,9 +262,9 @@ const CHECK_TOOL: &str = "list_browser_profiles";
 
 /// This process's catalog: PostHog as shipped, and Browser Use Cloud, which
 /// signs in with an API key, given a fixed header beside it. No package
-/// pill ships has both today, and a plugin of the owner's own may not name
-/// one, so this is read as pill's own is (`PILL_HUB_PLUGINS`), once, before
-/// any hub starts.
+/// pill ships has both today, so this is read as pill's own is
+/// (`PILL_HUB_PLUGINS`), once, before any hub starts. (The same, as a plugin
+/// of the owner's own: [`add_keyed_plugin`].)
 fn catalog_with_a_keyed_header() {
     static READ: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     READ.get_or_init(|| {
@@ -309,11 +309,53 @@ impl Transport for Keyed {
     }
 }
 
+const KEYED_CUSTOM: &str = "com.example.keyed";
+
+/// Browser Use Cloud's manifest with the fixed header, as an approved
+/// plugin of the owner's own.
+fn add_keyed_plugin(hub: &pill_hub::Hub) {
+    use pill_hub::custom_plugins::{sha256_of, CustomPluginState, StoredCustomPlugin};
+    let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(KEYED).join("pill-plugin.json");
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
+    manifest["id"] = json!(KEYED_CUSTOM);
+    manifest["name"] = json!("Keyed");
+    manifest["publisher"] = json!("Example");
+    manifest["tier"] = json!("custom");
+    manifest.as_object_mut().unwrap().remove("built_in");
+    manifest["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
+    let text = manifest.to_string();
+    let plugin = StoredCustomPlugin {
+        id: KEYED_CUSTOM.into(),
+        node: NodeId::parse("nod_01JD0000000000000000000071").unwrap(),
+        file: "/home/sam/keyed/pill-plugin.json".into(),
+        state: CustomPluginState::Ok,
+        from: "file".into(),
+        written_by: None,
+        manifest_sha256: sha256_of(&text),
+        manifest_json: text,
+        icon_svg: None,
+        added_at: 1,
+        approved_at: Some(1),
+    };
+    hub.way.custom_plugins().add(plugin).unwrap_or_else(|why| panic!("{why}"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_api_keys_test_carries_the_plugins_fixed_header_beside_the_key() {
+    a_keys_test_carries_the_fixed_header(KEYED, "static-headers-key").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_of_the_owners_own_sends_its_fixed_header_as_a_shipped_one_does() {
+    a_keys_test_carries_the_fixed_header(KEYED_CUSTOM, "static-headers-custom").await;
+}
+
+/// `integration` (the shipped package, or the owner's own plugin) connected
+/// and its key tested: every request carries the key and the fixed header.
+async fn a_keys_test_carries_the_fixed_header(integration: &str, scratch: &str) {
     use pill_hub::{Config, Hub, ManualClock};
     catalog_with_a_keyed_header();
-    let scratch = Scratch::new("static-headers-key");
+    let scratch = Scratch::new(scratch);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(now_ms()));
@@ -323,11 +365,14 @@ async fn an_api_keys_test_carries_the_plugins_fixed_header_beside_the_key() {
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let server = Arc::new(Keyed::default());
     hub.way.remote_mcp_oauth_flows().set_transport(server.clone());
+    if integration == KEYED_CUSTOM {
+        add_keyed_plugin(&hub);
+    }
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
-    member.created("integration.connect", json!({ "integration_id": KEYED }));
-    let work = member.created("integration.profile_add", json!({ "integration_id": KEYED, "name": "Work", "slug": "work", "capability_tier": "read_only" }));
-    member.done("integration.profile_secret_set", json!({ "integration_id": KEYED, "profile_id": work, "secrets": { "api_key": "key-0123456789" } }));
-    let tested = member.done("integration.profile_test", json!({ "integration_id": KEYED, "profile_id": work }));
+    member.created("integration.connect", json!({ "integration_id": integration }));
+    let work = member.created("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "read_only" }));
+    member.done("integration.profile_secret_set", json!({ "integration_id": integration, "profile_id": work, "secrets": { "api_key": "key-0123456789" } }));
+    let tested = member.done("integration.profile_test", json!({ "integration_id": integration, "profile_id": work }));
     assert_eq!(tested["output"]["ok"].as_bool(), Some(true), "its check tool is listed only in the vendor's mode: {tested}");
     let seen = server.seen.lock().unwrap().clone();
     assert!(seen.iter().any(|request| said(request)["method"] == "tools/call") && seen.iter().any(|request| request.method == "DELETE"));

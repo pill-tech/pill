@@ -1165,10 +1165,6 @@ pub struct RemoteMcpEndpoint {
     pub headers: BTreeMap<String, String>,
 }
 
-/// Why a plugin of the owner's own may not name `runtime.remote_mcp_headers`
-/// ([`IntegrationManifest::check`] without `allow_built_in`).
-pub const REMOTE_MCP_HEADERS_REFUSED: &str = "runtime.remote_mcp_headers is only for packages pill ships: a plugin's approval does not list its fixed headers yet";
-
 /// The most headers one `runtime.remote_mcp_headers` names.
 pub const REMOTE_MCP_HEADERS_MOST: usize = 16;
 /// The longest name of one, in bytes.
@@ -1356,8 +1352,9 @@ pub struct IntegrationRuntime {
     /// switch, written out (`{"x-vendor-mode": "split"}`). Never a secret, a
     /// placeholder or a header Pill, HTTP or a sign-in sets
     /// ([`check_remote_mcp_header`]), and never sent to the sign-in's own
-    /// addresses (its discovery, registration and token requests). Only
-    /// packages pill ships may name one ([`REMOTE_MCP_HEADERS_REFUSED`]).
+    /// addresses (its discovery, registration and token requests). A plugin
+    /// of the owner's own may name them too, held to the same checks
+    /// ([`check_remote_mcp_headers`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote_mcp_headers: BTreeMap<String, String>,
     /// Opt-out switches forced on every run ([`check_env_override`]).
@@ -5495,11 +5492,6 @@ impl IntegrationManifest {
         // those hosts yet: only packages pill ships may name one.
         if !allow_built_in && !self.runtime.remote_mcp_servers.is_empty() {
             wrong.push(REMOTE_MCP_SERVERS_REFUSED.to_owned());
-        }
-        // Nor does it list the headers sent with every call, which can
-        // change what a server does.
-        if !allow_built_in && !self.runtime.remote_mcp_headers.is_empty() {
-            wrong.push(REMOTE_MCP_HEADERS_REFUSED.to_owned());
         }
         self.check_profiles(&mut wrong);
         self.check_auth(&mut wrong);

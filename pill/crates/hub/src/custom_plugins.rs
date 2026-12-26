@@ -1093,21 +1093,69 @@ mod tests {
         assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_SERVERS_REFUSED), "{refused}");
     }
 
-    /// A plugin of the owner's own names no fixed headers
-    /// (`runtime.remote_mcp_headers`): its approval does not list them yet.
-    /// Refused as it is checked and as it is added, nothing kept.
+    /// A hosted plugin of the owner's own may name fixed headers
+    /// (`runtime.remote_mcp_headers`): checked, added and kept over a
+    /// restart, each in `execution.remote_mcp_headers` of the row the hub
+    /// answers the owner, and in nobody else's.
     #[test]
-    fn a_plugin_of_the_owners_never_names_fixed_headers() {
+    fn a_plugin_of_the_owners_says_its_fixed_headers_to_the_owner_alone() {
+        const ID: &str = "com.example.notes";
         let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
-        let mut manifest = remote_manifest("com.example.notes");
-        assert!(custom_entry(&manifest.to_string(), &Catalog::default()).is_ok());
-        manifest["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
-        let refused = custom_entry(&manifest.to_string(), &Catalog::default()).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
+        let mut manifest = remote_manifest(ID);
+        let headers = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
+        manifest["runtime"]["remote_mcp_headers"] = headers.clone();
+        let text = manifest.to_string();
+        // What the hub's `integration.plugin_check` answers, before
+        // anything is kept.
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(serde_json::to_value(execution_of(&entry.manifest)).unwrap()["remote_mcp_headers"], headers);
         let plugins = CustomPlugins::open(&dir);
-        let refused = plugins.add(stored("com.example.notes", &manifest.to_string())).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
-        assert!(plugins.kept_as("com.example.notes").is_none() && plugins.for_owner().get("com.example.notes").is_none());
+        plugins.add(stored(ID, &text)).unwrap();
+        for plugins in [plugins, CustomPlugins::open(&dir)] {
+            let kept = plugins.get(ID).expect("kept");
+            assert_eq!((kept.state, kept.manifest_sha256.as_str()), (CustomPluginState::Test, sha256_of(&text).as_str()));
+            let known = plugins.for_owner();
+            let entry = known.get(ID).expect("the owner's");
+            assert_eq!(plugin_row(&kept, entry, true)["execution"]["remote_mcp_headers"], headers);
+            let others = plugin_row(&kept, entry, false);
+            assert!(others.get("execution").is_none() && !others.to_string().contains("x-vendor"), "{others}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Held to every check a built-in's are: one it may not name, an odd
+    /// value, or any on a program is refused as it is checked and as it is
+    /// added, nothing kept.
+    #[test]
+    fn a_plugin_of_the_owners_with_fixed_headers_it_may_not_name_is_never_kept() {
+        const ID: &str = "com.example.notes";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-refused-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        let hosted = |headers: Value| {
+            let mut manifest = remote_manifest(ID);
+            manifest["runtime"]["remote_mcp_headers"] = headers;
+            manifest
+        };
+        let mut program = manifest(ID);
+        program["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
+        for (manifest, words) in [
+            (hosted(json!({ "authorization": "Bearer x" })), "may not name"),
+            (hosted(json!({ "x-goog-api-key": "x" })), "may not name"),
+            (hosted(json!({ "mcp-session-id": "x" })), "may not name"),
+            (hosted(json!({ "x-vendor-mode": "split", "cookie": "sid=1" })), "may not name"),
+            (hosted(json!({ "X-Vendor-Mode": "split" })), "lowercase letter"),
+            (hosted(json!({ "x-vendor-mode": "{placeholder}" })), "never a placeholder"),
+            (hosted(json!({ "x-vendor-mode": "split\r\nx-b: 2" })), "printable ASCII"),
+            (hosted(json!({ "x-vendor-mode": "s\u{202e}plit" })), "printable ASCII"),
+            (program, "only for runtime.mode remote_mcp"),
+        ] {
+            let text = manifest.to_string();
+            let refused = custom_entry(&text, &Catalog::default()).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            let refused = plugins.add(stored(ID, &text)).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            assert!(plugins.kept_as(ID).is_none() && plugins.for_owner().get(ID).is_none(), "{words}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1369,14 +1417,13 @@ mod tests {
         assert!(run.local_host_only && run.proxy_allowed, "a machine's own: reached through it by default (#26009 m1)");
 
         // A hosted server's address, and the headers sent with every call,
-        // names and values: none said where it names none. (Read straight
-        // from the manifest: one of the owner's own may not name them yet.)
+        // names and values: none said where it names none.
         let mut hosted = remote_manifest("com.example.notes");
-        let run = execution_of(&IntegrationManifest::from_value(hosted.clone()).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!((run.mode.as_str(), run.remote_mcp_url.as_deref()), ("remote_mcp", Some("https://mcp.notion.com/mcp")));
         assert!(run.remote_mcp_headers.is_empty() && serde_json::to_value(&run).unwrap().get("remote_mcp_headers").is_none());
         hosted["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
-        let run = execution_of(&IntegrationManifest::from_value(hosted).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!(serde_json::to_value(&run).unwrap()["remote_mcp_headers"], json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" }));
 
         // The owner's row carries it and the hash; anyone else's neither.

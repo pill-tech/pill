@@ -1351,17 +1351,63 @@ fn a_custom_plugin_never_names_a_bundle_of_remote_mcp_servers() {
     assert!(one.as_ref().err().is_none_or(|wrong| !wrong.iter().any(|why| why == integ::REMOTE_MCP_SERVERS_REFUSED)), "{one:?}");
 }
 
-/// Nor fixed headers (`runtime.remote_mcp_headers`): its approval does not
-/// list them yet. A package pill ships may.
-#[test]
-fn a_custom_plugin_never_names_fixed_headers() {
+/// `remote_manifest`, as a plugin of the owner's own.
+fn custom_remote_manifest() -> Value {
     let mut custom = remote_manifest();
     set(&mut custom, &["tier"], json!("custom"));
-    let refuses = |manifest: &Value| parse(manifest.clone()).check(None, false).err().is_some_and(|wrong| wrong.iter().any(|why| why == integ::REMOTE_MCP_HEADERS_REFUSED));
-    assert!(!refuses(&custom), "one with none is not refused for them");
-    set(&mut custom, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
-    assert!(refuses(&custom));
-    assert_eq!(parse(custom).check(None, true), Ok(()), "a package pill ships may");
+    custom.as_object_mut().unwrap().remove("built_in");
+    custom
+}
+
+/// Its fixed headers (`runtime.remote_mcp_headers`) it may name, up to every
+/// limit. They reach its server's endpoint as a built-in's do.
+#[test]
+fn a_custom_plugin_may_name_fixed_headers() {
+    assert_eq!(parse(custom_remote_manifest()).check(None, false), Ok(()), "with none");
+    let most: BTreeMap<String, String> = (0..integ::REMOTE_MCP_HEADERS_MOST).map(|n| (format!("x-{n:0>width$}", width = integ::REMOTE_MCP_HEADER_NAME_MOST - 2), "v".repeat(integ::REMOTE_MCP_HEADER_VALUE_MOST))).collect();
+    for headers in [BTreeMap::from([("x-vendor-mode".to_owned(), "split".to_owned()), ("x-vendor-tenant".to_owned(), "acme, eu west".to_owned())]), most] {
+        let mut custom = custom_remote_manifest();
+        set(&mut custom, &["runtime", "remote_mcp_headers"], json!(headers));
+        let custom = parse(custom);
+        assert_eq!(custom.check(None, false), Ok(()), "{headers:?}");
+        assert_eq!(custom.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap()[0].headers, headers);
+    }
+}
+
+/// Held to every check a built-in's are: no name a sign-in, the connection
+/// or the MCP transport sets, no odd name or value, no placeholder, at most
+/// 16, and for a hosted server alone.
+#[test]
+fn a_custom_plugins_fixed_headers_are_held_to_every_check() {
+    let refused = |manifest: Value| parse(manifest).check(None, false).expect_err("refused");
+    let with = |headers: Value| {
+        let mut custom = custom_remote_manifest();
+        set(&mut custom, &["runtime", "remote_mcp_headers"], headers);
+        custom
+    };
+    let names = integ::REMOTE_MCP_API_KEY_HEADERS.iter().chain(integ::REMOTE_MCP_FORBIDDEN_HEADERS).map(|name| (*name).to_owned());
+    let reserved = integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().map(|prefix| format!("{prefix}anything"));
+    for name in names.chain(reserved).chain(["Authorization".to_owned(), "MCP-Session-Id".to_owned()]) {
+        says(&refused(with(json!({ name.as_str(): "x" }))), &format!("may not name {name:?}"));
+    }
+    for (name, words) in [("X-Vendor-Mode", "lowercase letter"), ("x_vendor", "lowercase letter"), ("x-vendor-", "lowercase letter"), ("1-vendor", "lowercase letter"), ("x-a\r\nx-b", "lowercase letter"), ("x-\u{202e}a", "lowercase letter"), ("", "1 to 64 bytes")] {
+        says(&refused(with(json!({ name: "x" }))), words);
+    }
+    says(&refused(with(json!({ "x".repeat(integ::REMOTE_MCP_HEADER_NAME_MOST + 1): "x" }))), "1 to 64 bytes");
+    let long = "v".repeat(integ::REMOTE_MCP_HEADER_VALUE_MOST + 1);
+    for (value, words) in [("", "1 to 256 bytes"), (long.as_str(), "1 to 256 bytes"), (" on", "no space at either end"), ("on ", "no space at either end"), ("on\r\nx-b: 2", "printable ASCII"), ("o\u{7f}n", "printable ASCII"), ("o\u{200b}n", "printable ASCII"), ("{region}", "never a placeholder"), ("on}", "never a placeholder")] {
+        says(&refused(with(json!({ "x-vendor-mode": value }))), words);
+    }
+    let many: BTreeMap<String, String> = (0..=integ::REMOTE_MCP_HEADERS_MOST).map(|n| (format!("x-vendor-{n}"), "on".to_owned())).collect();
+    says(&refused(with(json!(many))), "at most 16");
+    for mode in ["cli", "stdio_mcp"] {
+        let mut program = cli_manifest();
+        set(&mut program, &["tier"], json!("custom"));
+        program.as_object_mut().unwrap().remove("built_in");
+        set(&mut program, &["runtime", "mode"], json!(mode));
+        set(&mut program, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
+        says(&refused(program), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+    }
 }
 
 /// Each bundle server's name is carried to its endpoint, as the owner
