@@ -1367,7 +1367,7 @@ function AgentTurn(props: {
         >
           {/* Another model tagged into the thread: its own pal, small and in the turn's header, never following. */}
           <span class="hd-pal" aria-hidden="true">
-            <StaticAvatar role="model" handle={guest()!} harness={props.turn.harness ?? props.harness} size={28} facing="right" edge />
+            <StaticAvatar role="model" handle={guest() ?? undefined} harness={props.turn.harness ?? props.harness} size={28} facing="right" edge />
           </span>
         </Show>
         {props.name} <span class="role">{modelWords(props.turn.model ?? props.model, m.models())}</span>
@@ -2064,7 +2064,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
         <div class="ald" id={id}>
           <Show when={call()} fallback={<Words text={text()} />}>
             <Show when={file() && target()}>
-              {(t) => <FileBar target={t()} kind={file()!.kind} onOpen={() => void openFile()} />}
+              {(t) => <FileBar target={t()} kind={file()?.kind ?? "read"} onOpen={() => void openFile()} />}
             </Show>
             <Show when={patchTargets().length > 0}>
               <PatchFiles thread={props.thread} targets={patchTargets()} messageable={props.messageable !== false} />
@@ -2097,7 +2097,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
                 <RunClipped text={out()} most={RUN_OUT_LINES} tail={given().code || failed()} label={`the output of ${label()}`} />
               </div>
             </Show>
-            <Show when={!out() && call()!.result && !failed()}>
+            <Show when={!out() && call()?.result && !failed()}>
               <p class="ald-n">Nothing returned</p>
             </Show>
           </Show>
@@ -2123,10 +2123,17 @@ function runLineage(thread: string, row: Row | null | undefined, at: RunAt, stat
  * The run's screen inside the thread's pane: its bar and its flow. `address`: the run's own address on the route
  * (`/in/<address>`), the key its screen was drawn for.
  */
-function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
-  const top = () => props.at.path.length === 0;
-  const item = () => props.at.block.item;
-  const run = () => props.at.run;
+function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt | null; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
+  /**
+   * The run, or the last one while this screen goes: an edit of the message that started it takes it out of the thread's
+   * turns before this screen is gone, and what is drawn here may still read it in that moment (never a read of nothing,
+   * which would stop the whole app). As the file beside the thread keeps its own (`besideKey`).
+   */
+  let last = untrack(() => props.at)!;
+  const held = (): RunAt => (last = props.at ?? last);
+  const top = () => held().path.length === 0;
+  const item = () => held().block.item;
+  const run = () => held().run;
   const [detail, setDetail] = createSignal<ActionDetail | null | undefined>(undefined, { ownedWrite: true });
   const [failedRead, setFailedRead] = createSignal(false, { ownedWrite: true });
   /** The steps whose drawers Find opened, by key. */
@@ -2173,11 +2180,11 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
       })
       .catch(() => n === asked && setFailedRead(true));
   };
-  const state = (): string => (top() ? runStateOf(props.at.run, item()) : runStateOf(run()));
+  const state = (): string => (top() ? runStateOf(held().run, item()) : runStateOf(run()));
   const live = () => state() === "running";
   // Read when it opens, and again whenever its call moves on while it runs: at once when the last read is older than
   // RUN_REFRESH_MS, else once when it is.
-  const signature = createMemo(() => `${run().id ?? props.at.block.key}|${item().seq ?? ""}|${item().state ?? ""}|${state()}|${run().steps}|${run().failed}|${run().last ?? ""}|${treeWords(props.at.block.run)}`);
+  const signature = createMemo(() => `${run().id ?? held().block.key}|${item().seq ?? ""}|${item().state ?? ""}|${state()}|${run().steps}|${run().failed}|${run().last ?? ""}|${treeWords(held().block.run)}`);
   createEffect(signature, (_, was) => {
     if (!was || detail() === undefined) return void load();
     const since = Date.now() - lastLoad;
@@ -2205,7 +2212,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const mine = createMemo(() => trace().filter((x) => (x.subagentId ?? null) === target()));
   const rows = createMemo(() => traceRows(trace(), target()));
   const askedWords = createMemo(() => {
-    if (top()) return givenOf(detail()?.input, true, props.at.run.task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
+    if (top()) return givenOf(detail()?.input, true, held().run.task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
     const spawn = trace().find((x) => x.kind === "tool_call" && x.callId === target());
     return givenOf(spawn?.input, true, run().task).lead || str(mine().find((x) => x.kind === "prompt")?.text);
   });
@@ -2246,11 +2253,11 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const startLost = () => detail() !== undefined && trace().length > 0 && !askedWords() && mine()[0]?.kind !== "prompt";
   const output = createMemo(() => (top() ? shownOutput(str(detail()?.output)) : ""));
   const [stepsOpen, setStepsOpen] = createSignal(false, { ownedWrite: true });
-  const parentName = () => (top() ? str(props.row?.title) || "the thread" : props.at.path[props.at.path.length - 1]!.task || "Sub-agent");
+  const parentName = () => (top() ? str(props.row?.title) || "the thread" : held().path[held().path.length - 1]!.task || "Sub-agent");
   /** The run above it, by its address (the card's own run by its address, a nested one by its id); null under the thread. */
   const parentRun = (): string | null => {
-    const above = props.at.path[props.at.path.length - 1];
-    return top() ? null : props.at.path.length === 1 ? runAddress(props.at.block, null) : (above?.id ?? runAddress(props.at.block, null));
+    const above = held().path[held().path.length - 1];
+    return top() ? null : held().path.length === 1 ? runAddress(held().block, null) : (above?.id ?? runAddress(held().block, null));
   };
   /** The run's parent: the thread, or the run above it. */
   const parentPlace = () => parentIn(place().project, parentRun());
@@ -2425,10 +2432,10 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
             </div>
           )}
         </For>
-        <Show when={end()?.text && !end()!.failed}>
+        <Show when={end()?.text && !end()?.failed}>
           <div class="run-say">
-            <Words text={end()!.text} />
-            <Stamp at={knownAt(end()!.at) ? end()!.at : endedAt()} class="txs" />
+            <Words text={end()?.text ?? ""} />
+            <Stamp at={knownAt(end()?.at) ? end()?.at : endedAt()} class="txs" />
           </div>
         </Show>
         <Show when={output() && !said().some((r) => r.kind === "reply") && !end()?.text}>
@@ -5277,7 +5284,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       </Show>
       <Show when={runNow() && !(phone() && lineageAddr()) ? runParam() : null} keyed>
         {/* Keyed by the run's address (M4): a child's screen starts afresh, its fold and its read its own. */}
-        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()!} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
+        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
       </Show>
       {/* Two panes side by side: this pane's bar (its focus cue and its tools) above its head. */}
       <Show when={props.split}>{(sp) => sp().bar() as JSX.Element}</Show>
@@ -5311,7 +5318,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           </h1>
           {/* A settled thread says so once, as its quiet line's state word below. */}
           <Show when={!settled() && wake()}>
-            <p class="sub tst">{`Snoozed until ${wakeLabel(wake()!, now())}`}</p>
+            <p class="sub tst">{`Snoozed until ${wakeLabel(wake() ?? now(), now())}`}</p>
           </Show>
           <Show when={nameWhy()}>{(why) => <p class="sub th-mvw">{why()}</p>}</Show>
           <Show when={forkParent()}>{(parent) => <ForkedFrom parent={parent()} />}</Show>
