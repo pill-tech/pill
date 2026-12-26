@@ -462,8 +462,8 @@ fn rewrite_patterns() -> &'static Rewrite {
 /// always (the hub's are the card's), the hub's tags put in its `<head>` (or at its
 /// top), every `assets/...` link made absolute under `base` (with the
 /// capability of a guarded page), and, for an interactive card, the
-/// `window.pillCard` helper, which posts with `key` (none for a card that
-/// takes no actions).
+/// `window.pillCard` helper, which posts with `key` (and has no `action` on
+/// a card that declares none).
 pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let p = rewrite_patterns();
     let generic = card.locked() || card.og_mode == CardOgMode::Minimal;
@@ -489,8 +489,8 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
         put.push_str(&format!("<title>{LOCKED_TITLE}</title>\n"));
     }
     put.push_str(tags);
-    if matches!(card.payload, CardPayload::InteractiveHtml { .. }) {
-        put.push_str(&helper_script(base, cap, key));
+    if let CardPayload::InteractiveHtml { actions, .. } = &card.payload {
+        put.push_str(&helper_script(base, cap, key, !actions.is_empty()));
     }
     if let Some(m) = p.head.find(&page) {
         page.insert_str(m.end(), &format!("\n{put}"));
@@ -505,13 +505,19 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
 /// `window.pillCard`: `action(obj)` posts its JSON to the card's `action`,
 /// with the page's `key`, as `text/plain` with `no-cors` (a simple request:
 /// no preflight, which the relay would refuse), and `assetUrl(path)` gives
-/// an asset's link.
-fn helper_script(base: &str, cap: Option<&str>, key: Option<&str>) -> String {
+/// an asset's link. A card that `takes` none has no `action`: the hub would
+/// answer each `404`, which its page could not tell from one taken.
+fn helper_script(base: &str, cap: Option<&str>, key: Option<&str>, takes: bool) -> String {
     let query = cap_query(cap);
     let js = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()).replace("</", "<\\/");
+    let action = if takes {
+        let to = js(&format!("{base}/action{}", cap_query(key)));
+        format!("action:function(p){{return fetch({to},{{method:\"POST\",mode:\"no-cors\",headers:{{\"Content-Type\":\"text/plain;charset=UTF-8\"}},body:JSON.stringify(p)}})}},")
+    } else {
+        String::new()
+    };
     format!(
-        "<script>window.pillCard={{action:function(p){{return fetch({action},{{method:\"POST\",mode:\"no-cors\",headers:{{\"Content-Type\":\"text/plain;charset=UTF-8\"}},body:JSON.stringify(p)}})}},assetUrl:function(p){{return {assets}+String(p).replace(/^\\.?\\//,\"\").replace(/^assets\\//,\"\")+{query}}}}};</script>\n",
-        action = js(&format!("{base}/action{}", cap_query(key))),
+        "<script>window.pillCard={{{action}assetUrl:function(p){{return {assets}+String(p).replace(/^\\.?\\//,\"\").replace(/^assets\\//,\"\")+{query}}}}};</script>\n",
         assets = js(&format!("{base}/assets/")),
         query = js(&query),
     )
@@ -808,7 +814,9 @@ impl Cards {
     /// cross-site check. What that refuses is refused before the rate is
     /// taken, so it never uses the card's up; every attempt after it
     /// counts, one that does not fit too. The schema check (one compile,
-    /// one validation) runs off the runtime.
+    /// one validation) runs off the runtime. One whose thread is archived is
+    /// answered `409`, not taken and lost: the thread may be restored, so not
+    /// `410`, which is for a link that is over.
     async fn action(&self, card: &Card, req: &CardRequest, now: Millis) -> CardResponse {
         let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
             return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));
@@ -846,6 +854,14 @@ impl Cards {
         };
         if let Err(why) = fits {
             return json_answer(400, serde_json::json!({ "error": why }));
+        }
+        match self.hears(card.thread.as_ref()).await {
+            Ok(true) => {}
+            Ok(false) => return json_answer(409, serde_json::json!({ "error": "this card takes no actions now" })),
+            Err(why) => {
+                eprintln!("pill-hub: cards: an action's thread could not be read: {why}");
+                return json_answer(503, serde_json::json!({ "error": "the card's owner cannot take actions now" }));
+            }
         }
         match self.deliver_action(card, payload) {
             Ok(()) => json_answer(202, serde_json::json!({ "ok": true })),

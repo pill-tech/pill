@@ -611,7 +611,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     let none = CardPayload::InteractiveHtml { title: "Page".into(), caption: None, subcaption: None, summary: None, html: None, assets: Vec::new(), og_attachment: None, action_schema: Some(json!({ "type": "object" })), actions: Vec::new() };
     let quiet = with_page(&cards, 1, none, "index", AGENT_PAGE).await;
     let page = text(&cards.serve(get(&quiet.token, "/")).await);
-    assert!(page.contains("window.pillCard") && !page.contains("/action?t="), "it is given no key: {page}");
+    assert!(page.contains("window.pillCard={assetUrl:") && !page.contains("action:function") && !page.contains("/action"), "it is given no way to send one, nor a key: {page}");
     let key = cards.cookie_key().unwrap().sign_page(quiet.id.as_str(), &quiet.token, quiet.password_epoch);
     for refused in [
         cards.serve(post(&quiet.token, "/action", "application/json", br#"{"action":"vote"}"#)).await,
@@ -812,12 +812,31 @@ async fn an_action_past_the_rate_is_refused_before_it_is_checked() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A public interactive card that declares no actions says so as its link
+/// is made, and only then; no other card does.
+#[test]
+fn an_answer_says_that_a_public_page_sends_nothing() {
+    let said = |card: &Card, opened: bool| {
+        let answer: serde_json::Value = serde_json::from_str(&made_answer(card, Some("https://pill.link/c/hub"), NOW, None, &[Some("Kept.")], opened, true)).unwrap();
+        answer["note"].as_str().unwrap().to_owned()
+    };
+    let mut quiet = card(1, interactive());
+    assert_eq!(said(&quiet, true), "Kept.", "it declares one");
+    let CardPayload::InteractiveHtml { actions, .. } = &mut quiet.payload else { unreachable!() };
+    actions.clear();
+    assert_eq!(said(&quiet, true), format!("Kept. {NO_ACTIONS_NOTE}"));
+    assert_eq!(said(&quiet, false), "Kept.", "not at each change after");
+    quiet.visibility = CardVisibility::InAppOnly;
+    assert_eq!(said(&quiet, true), "Kept.", "in Pill a card need declare none");
+    assert_eq!(said(&card(2, stat("Weight")), true), "Kept.", "a structured card has no page to send any");
+}
+
 /// A made or changed card's answer says how to place it only with cards on:
 /// with them off nothing draws one, so no token is named (#54051 P2-1).
 #[test]
 fn an_answer_says_how_to_place_a_card_only_with_cards_on() {
     let made = card(1, stat("Weight"));
-    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, &[], on)).unwrap() };
+    let answer = |on: bool| -> serde_json::Value { serde_json::from_str(&made_answer(&made, None, NOW, None, &[], true, on)).unwrap() };
     let off = answer(false);
     assert!(off.get("show").is_none() && !off.to_string().contains("[[pill:card:"), "{off}");
     let mut on = answer(true);
@@ -947,6 +966,10 @@ fn loosening_a_public_card_is_said_so() {
     assert!(loosens(&c, &update(|_| {}), Some(Some(NOW + 30 * 86_400_000))), "later");
     assert!(!loosens(&c, &update(|_| {}), Some(Some(NOW + 86_400_000))), "sooner is tighter");
     assert!(!loosens(&c, &update(|u| u.title = Some("New".into())), None));
+    // What the page holds and sends is no term of the member's yes.
+    assert!(!loosens(&c, &update(|u| u.html = Some("<p>New</p>".into())), None));
+    assert!(!loosens(&c, &update(|u| u.actions = Some(vec!["vote".into()])), None));
+    assert!(!loosens(&c, &update(|u| u.action_schema = Some(json!({}))), None));
     c.visibility = CardVisibility::InAppOnly;
     assert!(!loosens(&c, &update(|u| u.clear_password = true), None), "an in-app card has no link to loosen");
 }

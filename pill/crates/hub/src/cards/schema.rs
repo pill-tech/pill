@@ -27,7 +27,15 @@
 //!   `unevaluatedProperties` or `unevaluatedItems` the validator walks the
 //!   parts beside it again, so one within another is walked 2.6^n times:
 //!   at most [`SCHEMA_UNEVALUATED_MOST`] within one another, and
-//!   [`SCHEMA_WORK_MOST`] with every walk counted.
+//!   [`SCHEMA_WORK_MOST`] with every walk counted. It reads the
+//!   `properties` beside one for their names alone, so an object closed
+//!   within a property of a closed object adds no walk, and is not counted
+//!   as within it.
+//! - **That is the yes or no** (`is_valid`). Saying why (`iter_errors`,
+//!   `validate`) walks the branches of an `anyOf` or `oneOf` that failed
+//!   once more at each level of them: up to `work` times how deep they
+//!   nest, so linear in the depth, and that is at most
+//!   [`SCHEMA_EXPANDED_LEVELS_MOST`].
 //! - **Linear-time patterns.** `pattern` and `patternProperties` run on
 //!   the `regex` engine, size-limited, never a backtracking one: a body a
 //!   card's visitor posts cannot make a pattern run away. A pattern only a
@@ -37,7 +45,8 @@
 //!   `ACTION_BODY_MOST`, its depth and its strings (`http.rs`).
 //! - **Paid for first, off the runtime.** A public `POST /action` takes its
 //!   card's rate limit before anything is checked, and the check (one
-//!   compile, one validation) runs on a blocking thread (`Cards::blocking`).
+//!   compile, one validation) runs on a blocking thread (`Cards::blocking`),
+//!   as do the checks when a card is made or changed.
 
 use std::collections::{HashMap, HashSet};
 
@@ -58,11 +67,14 @@ const SCHEMA_EXPANDED_MOST: usize = 64 * 1024;
 /// [`SCHEMA_DEPTH_MOST`] leaves room for without a `$ref`.
 const SCHEMA_EXPANDED_LEVELS_MOST: usize = 64;
 /// The most schemas with an `unevaluatedProperties` or `unevaluatedItems`
-/// within one another, written out so.
+/// within one another, written out so. One in the `properties` of another is
+/// not within it here ([`Expansion::written_out`]).
 const SCHEMA_UNEVALUATED_MOST: usize = 3;
-/// The most bytes walked to check one value, a part counted each time it
-/// is: three within one another alone still allow thousands of walks, with
-/// other keywords between them. Room for the largest schema 16 times over.
+/// The most bytes walked to check one value (yes or no), a part counted
+/// each time it is: three within one another alone still allow thousands of
+/// walks, with other keywords between them. Room for the largest schema 16
+/// times over. Saying why one failed may walk that once more for each level
+/// of `anyOf` and `oneOf`: linear in the depth, not held to this.
 const SCHEMA_WORK_MOST: usize = 256 * 1024;
 /// The most a refused action is explained for: its schema's bytes written
 /// out, times its values. Each value may fail each part of the schema, and
@@ -113,9 +125,11 @@ struct Extent {
     /// Schemas within schemas: how deep the validator calls itself.
     levels: usize,
     /// Schemas with an `unevaluatedProperties` or `unevaluatedItems`,
-    /// within one another.
+    /// within one another, but for one's own `properties`.
     unevaluated: usize,
-    /// Its JSON, as many times as the validator walks it for one value.
+    /// Its JSON, as many times as the validator walks it to say whether one
+    /// value fits (`is_valid`). Not what collecting the errors of one that
+    /// does not walks (`iter_errors`): see [`SCHEMA_WORK_MOST`].
     work: usize,
     /// What an `unevaluated*` over it walks, to find what it evaluates: it
     /// and the parts of it that see the same value, again. At most: each
@@ -221,7 +235,7 @@ impl<'a> Expansion<'a> {
         // On the way down, so that counting never goes deeper than this either.
         levels_ok(above + 1)?;
         let mut all = Extent { bytes: 2, work: 2, evaluates: 2, parts: 1, ..Extent::default() };
-        let (mut unevaluated, mut condition) = (0, 0);
+        let (mut unevaluated, mut condition, mut by_name) = (0, 0, 0);
         for (keyword, value) in map {
             let mut within = match (keyword.as_str(), value) {
                 ("$ref", Value::String(to)) => {
@@ -239,6 +253,15 @@ impl<'a> Expansion<'a> {
             match keyword.as_str() {
                 "unevaluatedProperties" | "unevaluatedItems" => unevaluated += 1,
                 "if" => condition = within.work,
+                // An `unevaluated*` beside these takes their names and walks
+                // none of them again, so one in here is not within it: only
+                // as deep as it is itself. What does walk them again (an
+                // `unevaluated*` further out, over an `anyOf` say) counts
+                // that depth and its own.
+                "properties" => {
+                    by_name = within.unevaluated;
+                    within = Extent { unevaluated: 0, evaluates: 0, parts: 0, ..within };
+                }
                 keyword if OF_OTHER_VALUES.contains(&keyword) => within = Extent { evaluates: 0, parts: 0, ..within },
                 _ => {}
             }
@@ -248,6 +271,7 @@ impl<'a> Expansion<'a> {
             all.unevaluated += 1;
             unevaluated_ok(all.unevaluated)?;
         }
+        all.unevaluated = all.unevaluated.max(by_name);
         // Asked for each part that holds only under it.
         all.evaluates = all.evaluates.saturating_add(condition.saturating_mul(all.parts));
         all.work = all.work.saturating_add(all.evaluates.saturating_mul(unevaluated));
@@ -280,8 +304,9 @@ const BY_NAME: [&str; 4] = ["properties", "patternProperties", "dependentSchemas
 /// As those, but only for `$ref`s to name.
 const PARTS_KEPT: [&str; 2] = ["$defs", "definitions"];
 /// Keywords whose schemas say nothing of what an `unevaluated*` beside them
-/// asks: they see another value, or evaluate none of this one.
-const OF_OTHER_VALUES: [&str; 6] = ["properties", "items", "prefixItems", "propertyNames", "contentSchema", "not"];
+/// asks: they see another value, or evaluate none of this one. As
+/// `properties` does, which is counted on its own.
+const OF_OTHER_VALUES: [&str; 5] = ["items", "prefixItems", "propertyNames", "contentSchema", "not"];
 
 fn levels_ok(levels: usize) -> Result<(), String> {
     if levels > SCHEMA_EXPANDED_LEVELS_MOST {
@@ -353,7 +378,10 @@ pub fn takes_declared(schema: &Value, actions: &[String]) -> Result<(), String> 
     for name in actions {
         let action = serde_json::json!({ "action": name });
         // Every error is made before the first is seen (`iter_errors` is not
-        // lazy): what bounds them is `checked`, so none is left unread.
+        // lazy), so none is left unread. `checked` bounds how many: by the
+        // schema's size written out. Its `work` bounds only the yes or no;
+        // these walk a failed `anyOf` or `oneOf` once more at each level, so
+        // up to that times the depth. Callers run this off the runtime.
         if validator.iter_errors(&action).any(|err| refuses_action(&err, elsewhere)) {
             return Err(format!("`action_schema` refuses `{name}`, which `actions` declares: every action carries its name as `action`, so allow that in the schema's `properties`, e.g. `\"action\": {{ \"type\": \"string\" }}`"));
         }
@@ -849,6 +877,80 @@ mod tests {
         }
         // One of each, turn about.
         refused_everywhere((0..4).fold(json!({}), |next, n| json!({ "anyOf": [next], ["unevaluatedProperties", "unevaluatedItems"][n % 2]: false })), says);
+    }
+
+    /// `levels` objects, each a property `a` of the next, all closed.
+    fn closed(levels: usize, last: Value) -> Value {
+        (0..levels).fold(last, |next, _| json!({ "type": "object", "properties": { "action": { "type": "string" }, "a": next }, "unevaluatedProperties": false }))
+    }
+
+    /// An action with `levels` objects within one another, and `last` in them.
+    fn reaching(levels: usize, last: Value) -> Value {
+        (0..levels).fold(last, |next, _| json!({ "a": next }))
+    }
+
+    #[test]
+    fn objects_closed_within_one_another_by_name_are_taken_and_enforced() {
+        let four = closed(4, json!({ "type": "integer" }));
+        assert!(serde_json::to_vec(&four).unwrap().len() < 512);
+        schema_ok(&four).unwrap();
+        takes_declared(&four, &["vote".to_owned()]).unwrap();
+        action_fits(&reaching(4, json!(1)), Some(&four)).unwrap();
+        action_fits(&reaching(4, json!("one")), Some(&four)).unwrap_err();
+        // Each of the four is closed.
+        for depth in 0..4 {
+            let more = reaching(depth, json!({ "more": 1 }));
+            assert!(action_fits(&more, Some(&four)).is_err(), "{more}");
+        }
+        // Each a shared part and more, as a form is put together.
+        let mut shared = (0..6).fold(json!({}), |next, _| json!({ "allOf": [{ "$ref": "#/$defs/named" }], "properties": { "a": next }, "unevaluatedProperties": false }));
+        shared["$defs"] = json!({ "named": { "properties": { "name": { "type": "string" } } } });
+        schema_ok(&shared).unwrap();
+        action_fits(&json!({ "name": "x", "a": { "name": "y", "a": { "name": "z" } } }), Some(&shared)).unwrap();
+        action_fits(&json!({ "name": "x", "a": { "name": "y", "a": { "nom": "z" } } }), Some(&shared)).unwrap_err();
+    }
+
+    /// The deepest such objects go costs next to nothing, made, taken or
+    /// refused: 14 written within one another, and 60 by `$ref`.
+    #[test]
+    fn objects_closed_within_one_another_by_name_are_quick_however_deep() {
+        for keyword in ["unevaluatedProperties", "unevaluatedItems"] {
+            let part = |next: Value| json!({ "properties": { "action": true, "a": next }, keyword: false });
+            let written = (0..14).fold(json!({ "required": ["choice"] }), |next, _| part(next));
+            let mut parts: serde_json::Map<String, Value> = (0..60).map(|n| (format!("d{n}"), part(json!({ "$ref": format!("#/$defs/d{}", n + 1) })))).collect();
+            parts.insert("d60".into(), json!({ "required": ["choice"] }));
+            // Two levels a part: its `$ref`, and what that names.
+            let named = |from: usize| json!({ "$ref": format!("#/$defs/d{from}"), "$defs": parts });
+            assert!(schema_ok(&named(0)).unwrap_err().contains("schemas deep"));
+            for (schema, depth) in [(written, 14), (named(30), 30)] {
+                within_seconds(&format!("{keyword}, {depth} deep"), move || {
+                    let start = std::time::Instant::now();
+                    schema_ok(&schema).unwrap();
+                    takes_declared(&schema, &["vote".to_owned()]).unwrap();
+                    action_fits(&reaching(depth, json!({ "choice": 1 })), Some(&schema)).unwrap();
+                    action_fits(&reaching(depth, json!({})), Some(&schema)).unwrap_err();
+                    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+                });
+            }
+        }
+    }
+
+    /// Only one's own `properties` add nothing: what walks them again from
+    /// further out still counts every part on the way.
+    #[test]
+    fn parts_under_a_name_still_count_for_what_walks_them_again() {
+        let says = "more than 3 `unevaluatedProperties` or `unevaluatedItems` within one another";
+        for keyword in ["unevaluatedProperties", "unevaluatedItems"] {
+            let turn = |levels: usize| (0..levels).fold(json!({}), |next, _| json!({ "anyOf": [{ "properties": { "a": next }, keyword: false }], keyword: false }));
+            schema_ok(&turn(2)).unwrap();
+            for levels in [3, 7] {
+                refused_everywhere(turn(levels), says);
+            }
+            // Three, under a name, are three still.
+            schema_ok(&closed(4, unevaluated(keyword, 3, json!({})))).unwrap();
+            refused_everywhere(closed(4, unevaluated(keyword, 4, json!({}))), says);
+            refused_everywhere(json!({ "anyOf": [closed(4, unevaluated(keyword, 3, json!({})))], keyword: false }), says);
+        }
     }
 
     #[test]

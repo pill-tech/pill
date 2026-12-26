@@ -262,6 +262,9 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
             let (c, id) = (cards.clone(), a.card.clone());
             let card = cards.blocking(move |_| found(&c, &id)).await??;
             let to = drawn_in(drawn.as_ref().map(|(t, p)| (t, p.as_ref())), &card)?;
+            if !cards.hears(to.as_ref().or(card.thread.as_ref())).await? {
+                return Err("Not sent: this card's thread is archived. Restore it first".into());
+            }
             action(&cards, &card, a.payload, now, to)?;
             Ok(json!({ "ok": true }))
         }
