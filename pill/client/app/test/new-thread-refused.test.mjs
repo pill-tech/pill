@@ -45,6 +45,7 @@ test("a new thread's refused first message leaves its draft whole, says why, and
     assert.ok(!RAW_ID.test(said), said);
     assert.equal(await app.run(onNew), true, "still on the new thread's composer");
     assert.equal(await app.run(`document.querySelectorAll('#msg .ich').length`), 1, "the chip stays");
+    assert.equal(await app.run(`document.querySelector('#msg').value`), words, "the words stay in the box");
     assert.equal(await app.run(`localStorage.getItem('pill:draft:new:home')`), words, "the draft stays whole");
     // The thread made for it goes: nothing new is left in Home.
     let left = [];

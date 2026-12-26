@@ -2416,18 +2416,26 @@ export function Composer(props: {
         rolledBack = true;
         forgetPendingCreate(id);
         if (made && !removeEmptyThread(id, refused)) return keptThread(why);
-        if (!draftOf(key).trim()) {
+        // The pastes first: the words' chips are drawn from them, here and in another tab reading the draft.
+        restorePastes(key, pasted);
+        // The composer they were written in may still be drawn (the screen waits a moment for the new thread's rows,
+        // `useShown`): its emptied field takes them back too, unless something was typed in it since.
+        const here = mounted && shownKey === key;
+        const empty = !draftOf(key).trim() && (!here || (!editing() && !(field?.value ?? "").trim()));
+        if (empty) {
           keepDraft(key, typed);
           if (spoken) keepDictated(key, true);
-          if (shownKey === key) {
-            lastKept = lastStored = typed;
-            if (spoken && mounted) setDictatedSig(true);
+          if (shownKey === key) lastKept = lastStored = typed;
+          if (here) {
+            setText(typed);
+            if (spoken) setDictatedSig(true);
+            setTagPicks(picks);
+            field?.load(typed);
           }
         }
+        // After the words: a citation goes into the field as it is given back, and loading them would drop it.
         if (citedNow.length) restoreCites(key, citedNow);
         if (x.notes.length || x.refs.length) restoreAttached(key, x.notes, x.refs);
-        restorePastes(key, pasted);
-        if (mounted) setTagPicks(picks);
         const at = place().screen;
         const back = at.kind === "thread" && at.id === id;
         if (back) go(from, { replace: true });
