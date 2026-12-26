@@ -17,7 +17,7 @@
 #            (pill/Cargo.toml: pill-hub, pill-gateway, pill, pill-watchdog,
 #            the channel and sandbox plugins) is glibc, <arch>-unknown-linux-gnu:
 #            pill-hub dlopen()s glibc libraries (its resident dictation
-#            worker). The node's (pill/crates/node: pill-node, pill-shim) is
+#            worker). The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
 #            static musl, <arch>-unknown-linux-musl (node_targets), so it runs
 #            on any Linux, a cloud sandbox's or a VPS's: both are checked to
 #            be static ELFs (no program interpreter, no NEEDED library),
@@ -280,8 +280,8 @@ case "$os" in
   windows) targets=(x86_64-pc-windows-msvc) ;;
   *) echo "build-release.sh: os is linux, macos or windows" >&2; exit 2 ;;
 esac
-# The node's workspace (pill/crates/node: pill-node, pill-shim) is built for
-# a target of its own: on Linux the static musl twin of the hub's (pill-node
+# The node's workspace (pill/crates/node: pill-node, pill-shim,
+# pill-printenv) is built for a target of its own: on Linux the static musl twin of the hub's (pill-node
 # goes into every cloud sandbox and VPS, whatever its libc), elsewhere the
 # same. node_targets[i] goes with targets[i].
 node_target_of() { # target
@@ -349,7 +349,7 @@ if [ "$os" = linux ]; then
   # Pill's own helpers the node runs for an integration too (pill-zoho-cliq,
   # pill-quickbooks),
   # built for the node's target from the hub's workspace.
-  static_bins=(pill-node pill-shim pill-zoho-cliq pill-quickbooks)
+  static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks)
 fi
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
@@ -415,7 +415,7 @@ vm_parts() { # arch
 
 exe=""
 [ "$os" = windows ] && exe=".exe"
-bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe" "cua/cua-cursor-theme$exe")
 
 # The node's Linux programs (static_bins) each a static ELF: no program
@@ -449,7 +449,7 @@ static_elf() { # file...: each a static ELF, or say which is not and fail
 # $out/bin/<arch>, each of bins found in the first folder that holds it.
 # Both workspaces build pill-shim. On Linux the node's programs
 # (static_bins) come from the musl target's folders alone: the node's
-# first (its static pill-shim wins), then the hub's (pill-zoho-cliq,
+# first (pill-printenv is its alone, and its static pill-shim wins), then the hub's (pill-zoho-cliq,
 # pill-quickbooks).
 # Never the glibc folder, where the hub's --workspace --bins leaves
 # dynamic twins of pill-shim and those helpers (pill-node is the node's

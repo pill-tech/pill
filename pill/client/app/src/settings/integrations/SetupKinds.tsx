@@ -25,11 +25,11 @@ import { Apart, FaultNote, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRedirect, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
-import { NOT_APPROVED, couldNotFinish, remoteFinishWords, remoteStartWords } from "./remoteWords";
-import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, secsLeft, useWay, waitsOn } from "./SetupFields";
+import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
+import { Inputs, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
@@ -289,6 +289,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   const way = !opts.guided ? x.way : wasConnected(x) ? madeAlready(unnoted(x.way), x.who) : underGuide(unnoted(x.way), steps);
   const first = opts.guide && (x.way.fields ?? []).filter((d) => steps.some((s) => new RegExp(`\\{${d.name}[.}]`).test(s.url ?? ""))).map((d) => d.name);
   const has = asksAnything(x.way, opts.secrets !== false);
+  /** The manifest names a key's (or an app's) permissions by level: "Can do" is drawn among the inputs. */
+  const perms = !!permissionsOf([...(opts.secrets === false ? [] : (x.way.secrets ?? [])), ...(x.way.fields ?? [])]);
   const el = () => (
     <Show when={has} fallback={opts.guide?.()}>
       <Inputs
@@ -314,8 +316,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   return {
     el,
     has,
-    /** The manifest names a key's (or an app's) permissions by level: "Can do" is among the inputs. */
-    perms: [...(opts.secrets === false ? [] : (x.way.secrets ?? [])), ...(x.way.fields ?? [])].some((d) => d.permissions && Object.keys(d.permissions).length),
+    /** "Can do" after the inputs, only where they do not draw it themselves: asked once, never twice. */
+    can: () => (perms ? null : x.Can()),
     check: () => !form || form.check(),
     secrets: () => form?.secrets() ?? {},
     clear: () => form?.clear(),
@@ -332,11 +334,11 @@ function NoneKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
   const name = x.entry.name;
   const hosted = x.entry.tier === "remote";
+  // An entry that keeps a machine for each profile (Docker, Tailscale) has one for this machine even with nothing to
+  // sign in to: the profile is what says it is on that machine. It goes by the machine's name, and is not asked.
+  const perOne = eachMachine(x.entry);
   const go = () => {
     if (!f.check()) return;
-    // An entry that keeps a machine for each profile (Docker, Tailscale) has one for this machine even with nothing to
-    // sign in to: the profile is what says it is on that machine. It goes by the machine's name, and is not asked.
-    const perOne = eachMachine(x.entry);
     // A vendor's hosted server with nothing to sign in to (CoinGecko, Kiwi) is still reached before it reads as
     // connected: a profile is made and tested (the hub's handshake: initialize, then its tools). One that does not
     // answer says so here, and what the sheet made is taken back (`run`'s `fell`): never left reading Connected.
@@ -350,7 +352,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       return;
     }
     void x.run({
-      noProfile: !f.has && !perOne,
+      noProfile: !makes,
       noTest: !f.has,
       secrets: f.secrets,
       clear: f.clear,
@@ -360,6 +362,8 @@ function NoneKind(p: { x: Setup }): JSX.Element {
     });
   };
   const f = useInputs(x, { onEnter: go });
+  /** A profile is made, and it is held to a level: the level is asked. A tool only added has neither. */
+  const makes = hosted || perOne || f.has;
   x.use({
     fail: () => (hosted ? `${name} did not answer. Check it is up, then try again.` : `${name} could not be added to ${x.hostName()}.`),
     act: () => (working(x) ? null : { label: "Add", on: go }),
@@ -394,7 +398,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
         }
       />
       {f.el()}
-      <Show when={f.has}>{x.Can()}</Show>
+      <Show when={makes}>{f.can()}</Show>
       <Show when={working(x)}>
         <Wait>{hosted ? `Reaching ${name}.` : `Adding ${name} to ${x.hostName()}.`}</Wait>
       </Show>
@@ -411,12 +415,14 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   if (pastesCode(p.x.way)) return <PasteKind x={p.x} />;
   const x = p.x;
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
-  const closedIt = "You closed the page before approving.";
+  // The program says only that it ended, or nothing plain: a page closed, turned down or never reached, or a machine or a
+  // network gone, all read alike here, so none of them is named.
+  const failSays = () => couldNotFinish(x.who);
   const go = () => {
     if (!f.check()) return;
     setFound({});
     // Live (§15.3): the page comes while the step still waits for the approval, and again for a second one.
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: () => closedIt });
+    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: setFound, fail: failSays });
   };
   const hasGuide = showsInlineSetupGuide(x.entry, x.way);
   const guided = !wasConnected(x) && hasGuide;
@@ -430,14 +436,14 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   // A page that ends on the machine it runs on is opened again only there: approved on this device it could not finish.
   const reopens = () => !!found().url && (x.here() || !endsOnItsMachine(found().url));
   x.use({
-    fail: () => closedIt,
+    fail: failSays,
     act: () => (working(x) ? null : { label: "Continue in browser", icon: "i-open", on: go }),
     alt: () => (working(x) && reopens() ? { label: "Open the page again", on: () => void openOut(found().url) } : null),
   });
   return (
     <>
       {f.el()}
-      <Show when={working(x)} fallback={<Show when={!f.perms}>{x.Can()}</Show>}>
+      <Show when={working(x)} fallback={f.can()}>
         <Wait>{`Waiting for you to approve at ${at()}.`}</Wait>
       </Show>
     </>
@@ -569,7 +575,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
       fallback={
         <Show when={!behind()} fallback={<Note>This hub cannot finish this sign-in yet. Update Pill on it, then try again.</Note>}>
           {f.el()}
-          <Show when={!f.perms}>{x.Can()}</Show>
+          {f.can()}
         </Show>
       }
     >
@@ -625,17 +631,112 @@ function PasteKind(p: { x: Setup }): JSX.Element {
 /** How long a device code works, where the step does not say: GitHub's and Microsoft's 15 minutes. */
 export const DEVICE_CODE_SECS = 900;
 
+/**
+ * The code a sign-in's page may show to a member approving anywhere but on its machine (`mayPasteCode`, Fly.io), pasted
+ * here: it finishes the sign-in that would otherwise go on waiting for that machine's own browser. Drawn once the page
+ * has come, on a hub that takes one, and never the only way on. Held as `PasteKind` holds its own: read once, and the
+ * field emptied before it is sent. One turned down is said at the field, and may be pasted again.
+ */
+function usePastedCode(x: Setup, url: () => string | undefined) {
+  const [taker, setTaker] = createSignal<{ send: (code: string) => Promise<string> } | null>(null, { ownedWrite: true });
+  const [code, setCode] = createSignal("", { ownedWrite: true });
+  const [miss, setMiss] = createSignal("", { ownedWrite: true });
+  /** The code is on its way, or taken and being checked. */
+  const [sent, setSent] = createSignal(false, { ownedWrite: true });
+  const clear = () => {
+    setTaker(null);
+    setCode("");
+    setMiss("");
+    setSent(false);
+  };
+  const asks = () => working(x) && !!url() && !!taker() && !sent();
+  const finish = async () => {
+    const t = taker();
+    if (!asks() || !t) return;
+    const given = code().trim();
+    const wrong = codeMiss(given);
+    if (wrong) return void setMiss(wrong);
+    setCode("");
+    setMiss("");
+    setSent(true);
+    const gen = x.gen();
+    x.say("Checking code");
+    const said = await t.send(given);
+    if (!said || !x.live(gen)) return;
+    setSent(false);
+    setMiss(said);
+  };
+  // A code half typed goes with the wait it was for, one that ran out included.
+  createEffect(
+    () => working(x),
+    (on) => {
+      if (!on) clear();
+    },
+  );
+  onCleanup(() => setCode(""));
+  return {
+    clear,
+    sent: () => working(x) && sent(),
+    /** What the run is given, where this way may take a code. */
+    flow: (): { code?: (send: (code: string) => Promise<string>) => void } => (mayPasteCode(x.way) && hubTakesSignInCodes() ? { code: (send) => setTaker({ send }) } : {}),
+    /** The primary while a code is typed: null leaves the kind's own. */
+    act: (): Act | null => (asks() && code().trim() ? { label: "Finish sign-in", on: () => void finish() } : null),
+    el: () => (
+      <>
+        <Show when={asks()}>
+          <div class="um-int-paste" data-k="code">
+            {/* Enter finishes, as the primary does. Never a form: a browser offers to keep what one submits. */}
+            <div
+              onKeyDown={(ev: KeyboardEvent) => {
+                if (ev.key !== "Enter" || ev.isComposing) return;
+                ev.preventDefault();
+                void finish();
+              }}
+            >
+              <Field
+                label={`If ${x.vendor} shows a code, paste it here`}
+                value={code()}
+                onInput={(v) => {
+                  setCode(v);
+                  setMiss("");
+                }}
+                mono
+                error={miss() || undefined}
+              />
+            </div>
+          </div>
+        </Show>
+        <Show when={working(x) && sent()}>
+          <Wait label="Checking">Checking code</Wait>
+        </Show>
+      </>
+    ),
+  };
+}
+
 function DeviceKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
   const who = x.vendor;
   // Stripe Link signs in with a short phrase approved in the Link app: its words, not a code's.
   const link = x.entry.id === LINK_ID;
+  // Fly.io, Netlify and Heroku give a page to approve on and no code to type there: the link's words, not a code's.
+  const page = x.way.login_url_only === true;
+  // Heroku takes the approval only from the network its machine is on: said to a member who may not be on it.
+  const away = () => x.way.login_same_network === true && !x.here();
   const opens = (again: boolean) => (link ? (again ? "Open in Link again" : "Open in Link") : again ? `Open ${who} again` : `Open ${who}`);
-  const out = link ? "This verification phrase expired." : "This code ran out.";
-  const word = link ? "phrase" : "code";
-  /** What the member does with it: a Link phrase is approved, a code entered. */
-  const does = link ? "approve" : "enter";
+  const word = link ? "phrase" : page ? "sign-in link" : "code";
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
+  /** The page's address has the code in it already (Railway's `?user_code=`): the member only checks it there. */
+  const filled = () => !!found().code && (found().url ?? "").toUpperCase().includes(found().code!.toUpperCase());
+  /** What the member does with it: a Link phrase is approved, a link opened, a code entered, or confirmed where filled in. */
+  const does = () => (link ? "approve" : page ? "open" : filled() ? "confirm" : "enter");
+  /** The code its page may show instead (Fly.io's), pasted here. */
+  const paste = usePastedCode(x, () => found().url);
+  /** What the member needs has come: a code, or a page alone. */
+  const ready = () => !!(found().code || found().url);
+  /** A page came with no code beside it, whatever the way said it would give. */
+  const linkOnly = () => page || (!!found().url && !found().code);
+  const out = () => (link ? "This verification phrase expired." : linkOnly() ? "This sign-in link expired." : "This code ran out.");
   const [seen, setSeen] = createSignal(0, { ownedWrite: true });
   /** The page was opened for this code: only then is it opened "again". */
   const [went, setWent] = createSignal(false, { ownedWrite: true });
@@ -645,15 +746,22 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
   const left = () => (seen() ? secsLeft(seen(), secs(), x.now()) : secs());
   // Live (§15.3): the code comes while the step still waits; a new code starts its own time.
   const take = (f: Found) => {
-    const was = found().code;
-    setFound(f);
-    if (f.code && f.code !== was) {
+    const was = found();
+    // A way that gives a page alone has no code: a word of its output that reads as one is never shown.
+    const now = page ? { ...f, code: undefined } : f;
+    setFound(now);
+    if (now.code && now.code !== was.code) {
       setSeen(Date.now());
       setWent(false);
       x.say(link ? "Phrase ready" : "Code ready");
+    } else if (now.url && !now.code && now.url !== was.url) {
+      setSeen(Date.now());
+      setWent(false);
+      x.say("Sign-in link ready");
     }
   };
-  const waits = useStoppable(x, () => !!found().code);
+  const waits = useStoppable(x, ready);
+  const failSays = () => (link ? `${who} turned the request down.` : "The sign-in was not approved.");
   const open = () => {
     // A way that asks for something first (AWS IAM Identity Center's portal, region, account and role): checked, and
     // saved on the profile before the sign-in starts.
@@ -662,7 +770,8 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     setSeen(0);
     // A page this run gives before its code is one not opened yet.
     setWent(false);
-    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: take, fail: () => `${who} turned the request down.` });
+    paste.clear();
+    void x.run({ step: "login", stream: true, secrets: f.secrets, clear: f.clear, account: f.account, found: take, ...paste.flow(), fail: failSays });
     // After the run's own move to "working", whose stop ends every timer of the stage before it.
     waits.begin();
   };
@@ -671,7 +780,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     () => !!seen() && left() === 0 && x.stage() !== "expired" && x.stage() !== "done",
     (ran) => {
       if (!ran) return;
-      x.to("expired", out);
+      x.to("expired", out());
       // Ran out before it was approved: a first sign-in's rows go with it (Setup.fall).
       x.fall();
     },
@@ -696,31 +805,41 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
       x.say(link ? "Could not copy. Select the phrase, then copy it." : "The code could not be copied. Select it, then copy it.");
     }
   };
+  const copyLink = async () => {
+    const u = found().url;
+    if (!u) return;
+    try {
+      await navigator.clipboard.writeText(u);
+      toast("Link copied");
+    } catch {
+      x.say("Could not copy. Select the link, then copy it.");
+    }
+  };
   x.use({
-    fail: () => `${who} turned the request down.`,
-    expired: () => out,
+    fail: failSays,
+    expired: out,
     act: () =>
       x.stage() === "expired"
         ? {
-            label: link ? "Get a new phrase" : "Get a new code",
+            label: link ? "Get a new phrase" : linkOnly() ? "Get a new link" : "Get a new code",
             on: open,
           }
         : working(x)
-          ? found().url
-            ? { label: opens(went()), icon: "i-open", on: visit }
-            : null
+          ? paste.sent() || !found().url
+            ? null
+            : (paste.act() ?? { label: opens(went()), icon: "i-open", on: visit })
           : x.stage() === "failed"
             ? { label: "Try again", on: open }
-            : { label: link ? "Get a phrase" : "Get a code", on: open },
+            : { label: link ? "Get a phrase" : page ? "Get sign-in link" : "Get a code", on: open },
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
     replacesCancel: () => working(x),
-    // As a QR's sheet does: once the code is shown, what it waits on sits at the foot's start (desktop and iPad),
+    // As a QR's sheet does: once the code or the link is shown, what it waits on sits at the foot's start (desktop and iPad),
     // across from Stop waiting; a phone says it under the code.
     // Short there: it shares the line with Stop waiting and Open again, and never wraps or is cut.
-    status: () => (working(x) && !!found().code && !phone() ? <span class="um-int-foot-status">{waiting("Waiting…")}</span> : null),
+    status: () => (working(x) && ready() && !paste.sent() && !phone() ? <span class="um-int-foot-status">{waiting("Waiting…")}</span> : null),
   });
-  /** What the sheet waits on once the code is shown: the member, at the vendor's page. */
+  /** What the sheet waits on once the code or the link is shown: the member, at the vendor's page. */
   const waiting = (words = "Waiting for approval…") => (
     <>
       <Spin label="Waiting for approval" />
@@ -729,12 +848,20 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
   );
   /** The page to enter the code on, as a link: it opens outside Pill, `https` alone. */
   const site = () => siteOf(found().url);
+  /** How long it lasts, on the end edge of the line under it: only where the sign-in said, never a guess (Heroku's is 10 minutes). */
+  const lasts = () => (
+    <Show when={found().expiresIn !== undefined}>
+      <p class="um-int-say">
+        Expires in <span class="um-int-clock">{clock(left())}</span>
+      </p>
+    </Show>
+  );
   return (
     <Show when={x.stage() !== "expired"} fallback={x.Can()}>
-      {/* What the way asks for, until its code is shown: then the code is the one thing to look at. */}
-      <Show when={!found().code}>{f.el()}</Show>
+      {/* What the way asks for, until its code or link is shown: then that is the one thing to look at. */}
+      <Show when={!ready()}>{f.el()}</Show>
       <Show when={waits.long()}>
-        <Note>{`${cap(x.hostName())} has not handed the ${word} over yet. If ${who} shows it on ${x.hostName()}'s own screen, ${does} it there, or stop waiting and try again.`}</Note>
+        <Note>{`${cap(x.hostName())} has not handed the ${word} over yet. If ${who} shows it on ${x.hostName()}'s own screen, ${does()} it there, or stop waiting and try again.`}</Note>
       </Show>
       <Show when={found().code}>
         {(c) => (
@@ -748,8 +875,8 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
             {/* Where it goes on the start edge, how long it lasts on the end edge: two facts, never one sentence. */}
             <div class="um-int-code-m">
               <p class="um-int-say">
-                <Show when={site()} fallback={`${cap(does)} it on ${x.entry.name}'s sign-in page`}>
-                  {cap(does)} it at{" "}
+                <Show when={site()} fallback={`${cap(does())} it on ${x.entry.name}'s sign-in page`}>
+                  {cap(does())} it at{" "}
                   <a
                     class="um-int-link"
                     href={found().url}
@@ -764,17 +891,57 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
                   </a>
                 </Show>
               </p>
-              <p class="um-int-say">
-                Expires in <span class="um-int-clock">{clock(left())}</span>
-              </p>
+              {lasts()}
             </div>
           </>
         )}
       </Show>
-      <Show when={working(x)} fallback={<>{!found().code && x.stage() !== "failed" ? <p class="um-int-say">{link ? `Pill asks ${who} for a verification phrase, which you approve on its sign-in page.` : `Sign in at ${who} with a one-time code.`}</p> : null}{x.Can()}</>}>
-        {/* Until the code comes, the wait is the stage's one object; once it is shown, the foot says it (a phone: here). */}
-        <Show when={found().code} fallback={<Wait>{link ? `Getting a verification phrase from ${who}.` : `Getting a code from ${who}.`}</Wait>}>
-          <Show when={phone()}>
+      {/* A page and no code: its address where a code would be, whose site it is told whole and the rest cut to fit. */}
+      <Show when={linkOnly() && found().url}>
+        {(u) => (
+          <>
+            <div class="um-int-code" role="group" aria-label={`Sign-in link for ${x.entry.name}`}>
+              <a
+                class="um-int-link um-int-approve"
+                href={u()}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  visit();
+                }}
+              >
+                <span class="um-int-link-t" dir="ltr">
+                  <span class="um-int-link-h">{linkLabel(u()).host}</span>
+                  <span class="um-int-link-p">{linkLabel(u()).path}</span>
+                </span>
+              </a>
+              <Btn icon="i-copy" onClick={() => void copyLink()}>
+                Copy link
+              </Btn>
+            </div>
+            <div class="um-int-code-m">
+              <p class="um-int-say">{away() ? `Approve access on ${x.hostName()}'s network` : "Approve access in your browser"}</p>
+              {lasts()}
+            </div>
+          </>
+        )}
+      </Show>
+      {paste.el()}
+      <Show
+        when={working(x)}
+        fallback={
+          <>
+            <Show when={!ready() && (away() || (link && x.stage() !== "failed"))}>
+              <p class="um-int-say">{link ? `Pill asks ${who} for a verification phrase, which you approve on its sign-in page.` : `${who} only accepts approval from the same network as ${x.hostName()}.`}</p>
+            </Show>
+            {f.can()}
+          </>
+        }
+      >
+        {/* Until it comes, the wait is the stage's one object; once it is shown, the foot says it (a phone: here). */}
+        <Show when={ready()} fallback={<Wait>{link ? `Getting a verification phrase from ${who}.` : page ? `Getting a sign-in link from ${who}.` : `Getting a code from ${who}.`}</Wait>}>
+          <Show when={phone() && !paste.sent()}>
             <p class="um-int-qr-wait">{waiting()}</p>
           </Show>
         </Show>
@@ -795,12 +962,11 @@ function KeyKind(p: { x: Setup }): JSX.Element {
   x.use({
     fail: f.failSays,
     act: () => (working(x) ? null : { label: f.has ? "Test and connect" : "Connect", on: test }),
-    ownLevel: () => f.perms,
   });
   return (
     <>
       {f.el()}
-      <Show when={working(x)} fallback={<Show when={!f.perms}>{x.Can()}</Show>}>
+      <Show when={working(x)} fallback={f.can()}>
         <Wait label="Testing">{f.testSays()}</Wait>
       </Show>
     </>
@@ -949,7 +1115,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
         <Show when={offered()} fallback={<Note>{vaultCannot(x.entry.name, word)}</Note>}>
           <Facts facts={[{ k: VAULT_UNLOCKS.k, v: VAULT_UNLOCKS.v }]} />
         </Show>
-        {x.Can()}
+        {f.can()}
       </div>
       <Show when={working(x)}>
         <Wait label="Testing">{f.testSays()}</Wait>
@@ -1081,7 +1247,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (end.state === "expired" || end.state === "failed") {
         if (end.state === "expired") x.to("expired");
         else {
-          const said = end.away ? lost : remoteFinishWords(end.reason, who);
+          const said = end.away ? lost : remoteFinishWords(end.reason, who, membersApp(x.way));
           // Their own no needs no Details: the hub's words only say it again.
           x.to("failed", end.away || said === NOT_APPROVED ? said : x.saidAs(end.reason, said));
         }
@@ -1125,7 +1291,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // again meanwhile: this answer is not the new try's.
     if (!said || !x.live(gen)) return;
     setSending(false);
-    setMiss(asSentence(x.words(said, said)));
+    setMiss(asSentence(pasteMissWords(said, who, membersApp(x.way))));
     // The field was held while the address was out, which drops a caret in it: given back, never taken from a control
     // the member has moved to.
     requestAnimationFrame(() => {
@@ -1258,7 +1424,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             <Redirects />
           </Show>
           <div class="um-int-can-wrap">
-            <Show when={!f.perms}>{x.Can()}</Show>
+            {f.can()}
             {/* A profile signed in again draws no Can do row, so nothing here for the line to qualify. */}
             <Show when={!cli && !x.again && toolAnnotationsReadOnly(x.way) && x.level() === "read_only"}>
               <p class="u-field-h um-int-ro-note">Sign-in may ask for write access. Pill blocks writes.</p>
@@ -1395,7 +1561,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
       </Show>
       {f.el()}
       <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
-      {x.Can()}
+      {f.can()}
     </Show>
   );
 }

@@ -2,7 +2,7 @@
 // Pill tells its agents, where a hill-climb could otherwise "pass" a
 // scenario by quoting it. It reuses WayBench's lint (../way/overfit-lint.mjs
 // `lintOverfit`, `unescapeRust`: distinctive word 6-grams, Rust string
-// escapes undone) over every text the fourteen scenarios seed or send
+// escapes undone) over every text the fifteen scenarios seed or send
 // (member turns, the worker's task, wiki pages, decisions, the open ask),
 // against the sources an ask is told from: the system prompt and tool docs
 // (`hub/src/prompt.rs`, `tools.rs`), the command and read descriptions
@@ -42,7 +42,7 @@ export const ASK_TARGETS = [
   join(REPO, "pill", "crates", "proto", "src", "rows.rs"),
 ];
 
-/** Every text AskBench seeds or sends, as `[{ id, text }]` (`scenarios` defaults to all fourteen). */
+/** Every text AskBench seeds or sends, as `[{ id, text }]` (`scenarios` defaults to all fifteen). */
 export function askTexts(scenarios = SCENARIOS) {
   return scenarios.flatMap((s) => seedTexts(s).map((text) => ({ id: s.id, text })));
 }

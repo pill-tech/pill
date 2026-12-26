@@ -117,7 +117,7 @@ fn held_too_long(w: &mut World, routine: &RoutineId) -> (Ask, u64) {
 }
 
 fn withdraw(ask: &AskId) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed".into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "No longer needed".into() })
 }
 
 /// `by` is refused the ask word for word as one that is not there.

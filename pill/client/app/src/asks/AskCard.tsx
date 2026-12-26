@@ -16,7 +16,7 @@ import { send, status, useRow } from "../sync";
 import { ago, cap, Ic, str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { CopyIdButton } from "../CopyId";
-import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
+import { AskMoreMenu, Dismissed, askerName, dismissAbout, dismissOpenIn, dismissedHere, inTurn, isDismissal, isSettledAskThread, openDismiss, stateWord } from "./DismissAsk";
 import { DraftEditor, isSending, sendDraft } from "./Draft";
 import { withOnce } from "./ShownOnce";
 import { answering, fetchAsk, onAnswerTaken } from "./askRow";
@@ -1800,7 +1800,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
     // Its question open here, or a part to answer late, its record not read yet: the card as it was.
     if (!h) return k;
     // Taken by the hub, its record not read yet: as the hub keeps it, from what was sent.
-    if (h.done) return { ...k, state: "withdrawn", withdrawn: { by: { kind: "member", member: str(status()?.member) }, at: h.at, note: h.note, explicit: true } };
+    if (h.done) return { ...k, state: "withdrawn", withdrawn: { by: { kind: "member", member: str(status()?.member) }, at: h.at, note: h.note, explicit: true, ...h.carried } };
     // On its way: the card as it was.
     return k;
   });
@@ -2064,7 +2064,10 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
             when={a().state !== "withdrawn"}
             fallback={
               <>
-                <p class="q">{stateWord(a())}</p>
+                {/* Dismissed by a member, the block says it, and who. */}
+                <Show when={!isDismissal(a().withdrawn as Row | undefined)}>
+                  <p class="q">{stateWord(a())}</p>
+                </Show>
                 <Dismissed ask={a()} id={`ask-${props.id}-wd`} ref={(el) => (wdEl = el)} />
               </>
             }

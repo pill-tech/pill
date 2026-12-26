@@ -157,8 +157,11 @@ test("the disabled pager press: an inset hairline round its painted pill, never 
   assert.match(ghost, /box-shadow: inset 0 0 0 1px var\(--u-rule\);/);
   assert.doesNotMatch(ghost, /border-color: var\(--u-rule\)/, "a coloured border is what #19458's clear border-block cut to \"( < )\"");
   assert.doesNotMatch(s2, /\.us-page \.ppg \.ppn \{\s*border: 1px solid transparent;\s*\}/, "no 1px border left to colour");
-  // Forced colours drop shadows: the system's disabled ink outlines it instead (#26945 M1).
-  assert.match(s2, /@media \(forced-colors: active\) \{\s*\.us-page \.ppg \.ppn:is\(\[aria-disabled="true"\], \[data-disabled\], :disabled\) \{\s*outline: 1px solid GrayText;\s*outline-offset: -1px;/);
+  // In forced colours it is an older button like any other (forms.css `.btn`: opted out, its hairline GrayText). An outline
+  // of its own (#26945 M1) stood round the whole 44 under a finger, a second line outside the pill's.
+  assert.match(read("settings/Overlay.tsx"), /<PaginationPrevious class="btn ton ppn">/);
+  assert.match(read("design/forms.css"), /\.btn\.btn:is\(:disabled, \[aria-disabled="true"\]\) \{\s*--_edge: GrayText;/);
+  assert.doesNotMatch(s2, /outline: 1px solid GrayText/);
 });
 
 test("Warm bases' and the Active list's search: no wider than Settings' own, 36 in 44 under a finger, the row on the phone", () => {

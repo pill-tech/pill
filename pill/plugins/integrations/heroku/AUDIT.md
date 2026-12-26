@@ -9,7 +9,7 @@
 | Program | `heroku` |
 | Pinned | `11.15.0` via `npm` (`heroku`) |
 | Catalog | `software_cloud` · `app_hosting` · tier `open_source_cli` |
-| Sign-in | `api_key_guided` (`HEROKU_API_KEY`) |
+| Sign-in | `device_code` in the browser (default), or `api_key_guided` (`HEROKU_API_KEY`) |
 | Runs | `any_node` on macos, linux; proxied through the hub |
 
 Paths below are inside the installed npm tree: `H/` is `node_modules/heroku/`, `C/` is `node_modules/@heroku-cli/command/lib/`, and `O/` is `node_modules/@oclif/`. Every check ran in clean cloud sandboxes, with `npm install --ignore-scripts heroku@11.15.0` and strace.
@@ -192,3 +192,15 @@ The verdicts above were written when an integration was reached from other machi
 
 - **Closed now: explicit credential, key and outside-post printers.** Blocked in every colon, space and mixed form oclif accepts: `pg:credentials:url`, `data:pg:credentials:url`, `redis:credentials`, `pg:fdwsql`, `pg:backups:url`, `pg:diagnose` (it posts the database URL to an outside host), `spaces:vpn:config`, `spaces:vpn:info`, `spaces:vpn:wait`, `spaces:vpn:connections` and `telemetry:info`. None is an everyday agent call.
 - **Still open (trade-off).** `config`, `config:get` and `releases:info` print `DATABASE_URL` and other config values with their passwords, and `run:detached env` followed by `logs` reads the same values through ordinary account powers. They stay open because reading config is everyday use, local and from elsewhere alike. A granted project on another machine can read an app's config through them. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
+
+## Browser sign-in (2026-12-23)
+
+Two ways in: `browser` (first) and `api_token`, the pasted authorization as before (same secret name, variable and page). A profile made before this keeps signing in with its token (`legacy_provider`). This section supersedes what is said above of the host's `~/.netrc`, Keychain and Secret Service.
+
+- **Sign-in.** `heroku login` refuses to run without a terminal (`HEROKU_NONINTERACTIVE_LOGIN`), so the node gives the owner's sign-in one of its own (`login_terminal`). It prints `Press any key to open up the browser to login or q to exit` on standard error and waits; the node types one line end, once (`login_terminal_enter_on`), and nothing else. It then prints `Opening browser to https://cli-auth.heroku.com/auth/cli/browser/<id>?requestor=...` and polls for up to 10 minutes; it shows no code (`login_url_only`). The terms-of-service address it may print first is never taken for the sign-in page.
+- **The same network.** Heroku takes the approval only from the IP address `heroku login` ran from: the page's `requestor` carries it, and a browser anywhere else is told "IP address mismatch" ([Heroku Help](https://help.heroku.com/CBF0T4AJ/can-t-login-to-heroku-using-cli-getting-ip-address-mismatch), [changelog 1873](https://devcenter.heroku.com/changelog-items/1873)). So a member who is not at the profile's machine is told to approve from its network (`login_same_network`). A profile kept on a cloud machine is better given a token.
+- **Where it is kept.** `HEROKU_NETRC_WRITE=true` selects the netrc alone: `getStorageConfig()` then names no native store, so neither macOS's Keychain nor Linux's Secret Service is read or written. The netrc is `$HOME/.netrc` and the account's name `$XDG_DATA_HOME/heroku/login.json`. `profiles.isolate_home` makes `HOME` the profile's own folder on macOS as it always is on Linux, so the person's own `~/.netrc` is never read or written, with a token or without.
+- **The token wins.** `heroku login` refuses to run with `HEROKU_API_KEY` set, so a profile keeps the one way in it was made with: the hub refuses to move it to the other.
+- **No sign-out command.** The way has no `logout_args`. `heroku auth:logout` also looks up the account in the native store and clears it, whatever `HEROKU_NETRC_WRITE` says, so on a Mac it could end the person's own Heroku sign-in. Removing the profile deletes its netrc and `login.json`; the session itself is ended at Heroku, under Account settings, Applications. Agents are refused every login and logout.
+
+Checked in a clean Linux cloud sandbox with the pinned build; the sign-in was read up to its page, never approved.

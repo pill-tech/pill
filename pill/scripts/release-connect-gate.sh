@@ -5,7 +5,7 @@
 # the release is compiled again for it, and says whether a gate.json is about
 # those bytes. pill-redpill-release and .github/workflows/release.yml call it.
 #
-#   scope --from <commit> --to <commit> [--repo <dir>]
+#   scope --from <commit> --to <commit> [--track redpill|stable] [--repo <dir>]
 #       What the gate must try of a release of --to after one of --from:
 #       prints `skip` (nothing it covers changed), `all`, or the built-ins'
 #       ids (a,b); why, on stderr. Whatever cannot be told (no --from, a
@@ -63,8 +63,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pill="$(cd "$here/.." && pwd)"
 gate="$pill/e2e/scripts/release-connect-matrix-gate.sh"
 matrix="$pill/e2e/lib/integration-matrix"
-# What the gate runs of a release (the helpers are the node's BUILT_IN_HELPERS).
-programs=(pill-hub pill-node pill-quickbooks pill-zoho-cliq)
+# What the gate runs of a release (the helpers are the node's
+# BUILT_IN_HELPERS, and pill-printenv, which hands a config its secret).
+programs=(pill-hub pill-node pill-quickbooks pill-zoho-cliq pill-printenv)
 
 die() { echo "release-connect-gate: $*" >&2; exit 2; }
 say() { echo "release-connect-gate: $*" >&2; }
@@ -105,7 +106,7 @@ if [ "$cmd" = scope ]; then
     git -C "$repo" rev-parse --verify --quiet "$c^{commit}" >/dev/null 2>&1 || all "this checkout has no commit $c"
   done
   command -v node >/dev/null 2>&1 || all "no node here to read what changed"
-  decision="$(node "$matrix/gate-paths.mjs" --changed-paths "$from..$to" --repo "$repo")" || all "what changed since $from could not be read"
+  decision="$(node "$matrix/gate-paths.mjs" --changed-paths "$from..$to" --repo "$repo" ${track:+--track "$track"})" || all "what changed since $from could not be read"
   # skip, all or ids, a tab, and why.
   read_it='const j = JSON.parse(process.argv[1]); const ids = j.scope === "manifests" ? j.slugs.join(",") : "";
     console.log(`${j.run === false ? "skip" : ids || "all"}\t${j.reason}${j.run ? `; ${j.scope_reason}` : ""}`);
@@ -188,7 +189,7 @@ fi
 
 # What the built-ins in scope install with, each run once: exit 3 on one that
 # does not, before anything is built.
-needs="$(node "$matrix/gate-verdict.mjs" --installers "$scope")" || exit 3
+needs="$(node "$matrix/gate-verdict.mjs" --installers "$scope" --track "$track")" || exit 3
 for t in $needs; do
   "$t" --version >/dev/null 2>&1 || { say "$t does not run here, and built-ins to try install with it: they would pass untried"; exit 3; }
 done

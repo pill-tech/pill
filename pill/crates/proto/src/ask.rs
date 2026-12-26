@@ -3014,6 +3014,24 @@ pub struct Withdrawn {
     /// withdrawal recorded before this was kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explicit: bool,
+    /// Files attached to the note, by their ids, in the order given.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_files: Vec<AttachmentId>,
+    /// What shows each of `note_files` (never where the hub keeps it), in
+    /// their order: filled by the hub alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_stored: Vec<StoredFile>,
+    /// Things in Pill attached to the note, as the asking thread may see
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_refs: Vec<crate::attach::Resolved>,
+}
+
+impl Withdrawn {
+    /// Whether anything was attached to the note: files or references.
+    pub fn note_attached(&self) -> bool {
+        !self.note_files.is_empty() || !self.note_refs.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -69,6 +69,16 @@ html { accent-color: var(--u-text); caret-color: var(--u-text); scrollbar-width:
 /* Native: no focus ring, from the keyboard or not. A field shows its focus by its caret and its line,
    drawn only then; a control, by the tone it takes under the pointer. */
 :focus, :focus-visible, :focus::before, :focus::after, :focus-visible::before, :focus-visible::after { outline: none !important; }
+/* Windows' High Contrast alone shows where the keyboard is, as the app does there (design/no-focus-outline.css): the tones
+   that say it everywhere else are painted one colour. `:focus-visible` alone, never a press; what is pressed or typed in,
+   never what only holds it. A row, and a choice in a track that scrolls, have it inside their own edge; a field has no
+   ring, its line 2px of the selection's colour instead (its border, and an outline 1px inside it: nothing moves). */
+@media (forced-colors: active) {
+  :where(a[href], button, summary, select, input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]), [role="button"], [role="link"], [role="tab"], [role="radio"], [role="checkbox"], [role="switch"], [role="slider"], [role="separator"], [role="treeitem"], [role="menuitem"], [role="option"], .u-row, .u-vt-row, .u-table tbody tr):focus-visible { outline: 2px solid CanvasText !important; outline-offset: 2px !important; }
+  :is(.u-row, .u-vt-row, .u-diff-row, .u-insp-link, .u-filterbar-tab, .u-table tbody tr, .u-seg > *):focus-visible { outline-offset: -2px !important; }
+  .u-seg > :is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-on="true"]):focus-visible { outline-color: HighlightText !important; outline-offset: -4px !important; }
+  :is(.u-input, .u-select):focus-visible { --u-text-2: GrayText; forced-color-adjust: none; border-color: Highlight !important; background: Field !important; color: FieldText; outline: 1px solid Highlight !important; outline-offset: -2px !important; }
+}
 a { color: var(--u-text); text-decoration: underline; text-decoration-color: var(--u-text-2); text-underline-offset: 2px; }
 a:hover { text-decoration-color: var(--u-text); }
 a:visited, a:active { color: var(--u-text); }

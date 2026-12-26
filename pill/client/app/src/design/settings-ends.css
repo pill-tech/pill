@@ -31,6 +31,32 @@ html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
     margin-block: 4px;
   }
 }
+/* Windows' High Contrast drops that pill's fill: there it has the edge the choices beside it have (forms.css). A row that is
+   shut is grey whole. */
+@media (forced-colors: active) {
+  html:not([data-u-at="phone"]) .us-row.us-long > .us-row-e {
+    --_edge: ButtonBorder;
+    --u-control: ButtonFace;
+    --u-control-g: ButtonFace;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    --u-fault: ButtonText;
+    forced-color-adjust: none;
+    color: ButtonText;
+    box-shadow: inset 0 0 0 1px var(--_edge);
+  }
+  html:not([data-u-at="phone"]) .us-row.us-long:is(:disabled, [aria-disabled="true"]) > .us-row-e {
+    --_edge: GrayText;
+    --u-text: GrayText;
+    --u-text-2: GrayText;
+    --u-fault: GrayText;
+    color: GrayText;
+  }
+  .us-row.us-long:is(:disabled, [aria-disabled="true"]) {
+    color: GrayText;
+    opacity: 1;
+  }
+}
 /* A page's first section head has no action's height over it: its name starts where every page's does. */
 html[data-u-at="desk"] .us-page .u-set-col {
   padding-top: 0;

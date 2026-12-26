@@ -222,7 +222,7 @@ impl Routines {
                 Arc::new(move || {
                     let _ = woken.send(Msg::SubscriptionsChanged);
                 }),
-                Arc::new(move |node, run| host_state(nodes.connected_now().iter().find(|(id, _)| id == node).map(|(_, now)| now), run, true)),
+                Arc::new(move |node, os, run| host_state(nodes.connected_now().iter().find(|(id, _)| id == node).map(|(_, now)| now), os, run, true)),
             );
             worker.fans.seats = subscriptions.seats().unwrap_or_else(|err| {
                 eprintln!("pill-hub: routines: which watchers were shared could not be read: {err}");
@@ -391,25 +391,31 @@ fn trigger_not_held(now: &NodeNow, run: &pill_proto::wire::IntegrationTriggerRun
 /// `integration_secret_config_file` (an older machine would drop it, and
 /// the tool would read its owner's own config in its place); a held run's
 /// address ranges need `integration_egress_cidrs` (an older machine would
-/// run it with no network). One held in its machine's sandbox that names a
+/// run it with no network); a `HOME` of the profile's own needs
+/// `integration_isolate_home` (an older Mac would run the tool in its
+/// owner's own), but on a system that gives every run one (`os`, as the
+/// machine said it). One held in its machine's sandbox that names a
 /// port no call may (its profile's mail server on 25) is never sent,
 /// whatever the machine says: only its profile can put that right.
-fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<String> {
+fn trigger_update_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, os: &str, says: impl Fn(&str) -> bool) -> Option<String> {
     if run.needs_egress_ports_feature() {
         if let Err(why) = pill_proto::integrations_exec::egress_ports_check(&run.egress_ports) {
             return Some(format!("this trigger runs held in its machine's sandbox, and {why}: use another port in its profile"));
         }
     }
-    trigger_feature_wait(run, says).map(str::to_owned)
+    trigger_feature_wait(run, os, says).map(str::to_owned)
 }
 
 /// [`trigger_update_wait`]'s features alone.
-fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, says: impl Fn(&str) -> bool) -> Option<&'static str> {
+fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec, os: &str, says: impl Fn(&str) -> bool) -> Option<&'static str> {
     if run.needs_runtime_v3_feature() && !says(pill_proto::integrations_exec::INTEGRATION_RUNTIME_V3_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before its session files and output redaction: update it");
     }
     if run.needs_secret_config_file_feature() && !says(pill_proto::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations' private config files: update it");
+    }
+    if run.needs_isolate_home_feature() && !pill_proto::integrations_exec::home_is_the_profiles(os) && !says(pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE) {
+        return Some("the machine that keeps its integration runs a pill.dev from before integrations' own home folders: update it");
     }
     if run.needs_egress_cidrs_feature() && !says(pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before integrations could reach a service by its addresses: update it");
@@ -430,17 +436,18 @@ fn trigger_feature_wait(run: &pill_proto::integrations_exec::IntegrationRunSpec,
 /// machine from before `integration_trigger_v2` would drop a filter, a
 /// parameter's check or a poll for a change of state without a word, and
 /// wake the routine for everything.
-fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, says: impl Fn(&str) -> bool) -> Option<String> {
+fn trigger_wait(run: &pill_proto::wire::IntegrationTriggerRun, os: &str, says: impl Fn(&str) -> bool) -> Option<String> {
     if run.needs_trigger_v2_feature() && !says(INTEGRATION_TRIGGER_V2_FEATURE) {
         return Some("the machine that keeps its integration runs a pill.dev from before triggers' parameters, filters and state changes: update it".into());
     }
-    trigger_update_wait(&run.run, says)
+    trigger_update_wait(&run.run, os, says)
 }
 
 /// How the machine that keeps an integration stands for a trigger's run:
-/// `now` is its connection, none while it is away. `subscribed`: a thread's
+/// `now` is its connection, none while it is away, and `os` its system, as it
+/// said it when it was paired. `subscribed`: a thread's
 /// subscription listens, which only a machine that shares a trigger runs.
-fn host_state(now: Option<&NodeNow>, run: &IntegrationTriggerRun, subscribed: bool) -> HostState {
+fn host_state(now: Option<&NodeNow>, os: &str, run: &IntegrationTriggerRun, subscribed: bool) -> HostState {
     let Some(now) = now else { return HostState::Away("the machine that keeps its integration is away".into()) };
     let says = |feature: &str| now.capabilities.iter().chain(&now.features).any(|c| c == feature);
     let why = if !runs_triggers(now) {
@@ -456,7 +463,7 @@ fn host_state(now: Option<&NodeNow>, run: &IntegrationTriggerRun, subscribed: bo
     if let Some(why) = why {
         return HostState::Unable(why.into());
     }
-    if let Some(why) = trigger_wait(run, says) {
+    if let Some(why) = trigger_wait(run, os, says) {
         return HostState::Unable(why);
     }
     if subscribed && !says(INTEGRATION_TRIGGER_SHARED_FEATURE) {
@@ -1985,6 +1992,7 @@ impl Worker {
                 continue;
             }
             let mut watches = want.remove(node).unwrap_or_default();
+            lower_for(&mut watches, now);
             watches.sort_by(|a, b| a.routine.cmp(&b.routine));
             let digest = sync_digest(&watches);
             if sync_due(&self.synced, node, now.welcomes, &digest) {
@@ -2121,7 +2129,8 @@ impl Worker {
                         Ok((host, _)) if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) => Some((SubscriptionStatus::AccessLost, "the machine that keeps its integration is no longer paired".to_owned())),
                         Ok((host, run)) => {
                             let key = watch_key(&host, &run, used.profile.as_ref());
-                            match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &run, true) {
+                            let os = rows.nodes.iter().find(|n| n.id == host).map_or("", |n| n.os.as_str());
+                            match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), os, &run, true) {
                                 HostState::Ready => {
                                     // It runs from here: what it waited for is over.
                                     let listens = self.fans.running.values().any(|fan| fan.listeners.iter().any(|l| l.subscription() == Some(&sub.id)));
@@ -2325,7 +2334,7 @@ impl Worker {
                 }
                 // On its machine's own system: a drive-relative `C:x` or a
                 // bare `%NAME%` where it is Windows.
-                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_wait(&run, |feature| says(node_now, feature)).is_some() {
+                if crate::integrations::proxied_path_check_for_os(&run.run, Some(hosting.os.as_str())).is_err() || trigger_wait(&run, &hosting.os, |feature| says(node_now, feature)).is_some() {
                     continue;
                 }
                 let spec = RoutineWatchSpec {
@@ -2974,11 +2983,11 @@ impl Worker {
             Ok(planned) => planned,
             Err(why) => return TriggerPlaced::Refused(why),
         };
-        if !rows.nodes.iter().any(|n| n.id == host && !n.revoked) {
+        let Some(paired) = rows.nodes.iter().find(|n| n.id == host && !n.revoked) else {
             return TriggerPlaced::Refused("the machine that keeps its integration is no longer paired".into());
-        }
+        };
         let key = watch_key(&host, &run, used.profile.as_ref());
-        match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &run, false) {
+        match host_state(connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), &paired.os, &run, false) {
             HostState::Ready => {}
             HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
         }
@@ -3397,6 +3406,22 @@ fn sync_due(synced: &HashMap<NodeId, (u64, String)>, node: &NodeId, welcomes: u6
     synced.get(node).is_none_or(|(told, said)| *told != welcomes || said != digest)
 }
 
+/// What `now`'s node is to run, as it can read it: one without Pill's own
+/// secret helper
+/// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`])
+/// is told of the system's in its place, and could read none of its watchers
+/// otherwise. The last thing before they are sent: their fingerprints stay
+/// those of the trigger as it was planned, so a machine's update never takes
+/// one for another trigger.
+fn lower_for(watches: &mut [RoutineWatchSpec], now: &NodeNow) {
+    if now.capabilities.iter().chain(&now.features).any(|c| c == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE) {
+        return;
+    }
+    for run in watches.iter_mut().filter_map(|watch| watch.integration.as_mut()) {
+        run.lower_secret_env_helper();
+    }
+}
+
 /// A digest of a node's watchers, values and all: kept in memory only, to
 /// tell whether a sync is new.
 fn sync_digest(watches: &[RoutineWatchSpec]) -> String {
@@ -3482,7 +3507,7 @@ mod tests {
         use pill_proto::integrations_exec::{EgressPort, EgressPortSecurity, IntegrationRunSpec, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS};
         let own = IntegrationRunSpec { exec_helpers: vec!["printenv".into()], egress_ports: vec![EgressPort { port: 993, security: EgressPortSecurity::Tls }], ..IntegrationRunSpec::default() };
         let held = IntegrationRunSpec { proxied: true, ..own.clone() };
-        let wait = |run: &IntegrationRunSpec, features: &[&str]| trigger_update_wait(run, |feature| features.contains(&feature));
+        let wait = |run: &IntegrationRunSpec, features: &[&str]| trigger_update_wait(run, "Ubuntu 24.04", |feature| features.contains(&feature));
         assert!(wait(&held, &[PORTS]).unwrap().contains("helper programs"));
         assert!(wait(&held, &[HELPERS]).unwrap().contains("network ports"));
         assert_eq!(wait(&held, &[HELPERS, PORTS]), None);
@@ -3495,6 +3520,43 @@ mod tests {
             assert!(why.contains("port 25 is not one") && why.contains("its profile") && !why.contains("update"), "{why}");
         }
         assert_eq!(wait(&on_25(false), &[]), None);
+    }
+
+    /// A trigger that names Pill's own secret helper is told as it is to a
+    /// machine that has it and as the system's to one from before it, which
+    /// could read none of its watchers otherwise; under the same fingerprint,
+    /// so a machine's update never starts it as another trigger.
+    #[test]
+    fn a_trigger_names_the_secret_helper_only_to_a_machine_that_has_it() {
+        use pill_proto::integrations_exec::{INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SECRET_ENV_HELPER_FEATURE as SECRET};
+        let run = |part: serde_json::Value, helper: &str| -> IntegrationTriggerRun {
+            serde_json::from_value(serde_json::json!({
+                "run": { "integration_id": "emails", "profile": "me", "program": "himalaya", "proxied": true, "exec_helpers": [helper], "seed_files": [{ "path": "c.toml", "parts": [{ "text": "[\"" }, part, { "text": "\"]" }] }] },
+                "integration_id": "emails", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"
+            }))
+            .unwrap()
+        };
+        let watch = |integration: Option<IntegrationTriggerRun>| RoutineWatchSpec {
+            routine: "rtn_01J00000000000000000000001".parse().unwrap(),
+            script: RoutineWatchSpec::trigger_placeholder(),
+            fingerprint: "as planned".into(),
+            content_sha256: None,
+            debounce_ms: 1_000,
+            coalesce: true,
+            env: BTreeMap::new(),
+            restart_nonce: 0,
+            integration,
+        };
+        let planned = run(serde_json::json!("secret_env_helper"), "pill-printenv");
+        let lowered = run(serde_json::json!({ "text": "printenv" }), "printenv");
+        let told = |features: &[&str]| {
+            let mut watches = vec![watch(None), watch(Some(planned.clone()))];
+            let now = NodeNow { features: features.iter().map(|f| (*f).to_owned()).collect(), ..NodeNow::default() };
+            lower_for(&mut watches, &now);
+            watches
+        };
+        assert_eq!(told(&[HELPERS, SECRET]), [watch(None), watch(Some(planned.clone()))]);
+        assert_eq!(told(&[HELPERS]), [watch(None), watch(Some(lowered))]);
     }
 
     /// Wave AMN-1b (Review 1 M5): a trigger whose run carries a secret
@@ -3511,12 +3573,34 @@ mod tests {
             move |feature| features.contains(&feature)
         }
         for older in [&[][..], &[INTEGRATION_RUNTIME_V3_FEATURE]] {
-            let why = trigger_update_wait(&filed, saying(older)).expect("it waits");
+            let why = trigger_update_wait(&filed, "macOS 27", saying(older)).expect("it waits");
             assert!(why.contains("private config files") && why.ends_with("update it"), "{why}");
         }
-        assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "placed");
-        assert_eq!(trigger_update_wait(&filed, saying(&[INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "it needs nothing of runtime_v3's");
-        assert_eq!(trigger_update_wait(&plain, saying(&[])), None, "a run with no file waits for nothing new");
+        assert_eq!(trigger_update_wait(&filed, "macOS 27", saying(&[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "placed");
+        assert_eq!(trigger_update_wait(&filed, "macOS 27", saying(&[INTEGRATION_SECRET_CONFIG_FILE_FEATURE])), None, "it needs nothing of runtime_v3's");
+        assert_eq!(trigger_update_wait(&plain, "macOS 27", saying(&[])), None, "a run with no file waits for nothing new");
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a trigger whose run has a `HOME` of
+    /// the profile's own waits for a machine that says
+    /// `integration_isolate_home`, one that writes secret config files
+    /// included, and is placed on one that does.
+    #[test]
+    fn trigger_update_wait_holds_an_isolate_home_run_for_a_machine_that_moves_it() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE};
+        let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "work".into(), program: "cntb".into(), ..IntegrationRunSpec::default() };
+        let homed = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        fn saying(features: &'static [&'static str]) -> impl Fn(&str) -> bool {
+            move |feature| features.contains(&feature)
+        }
+        for older in [&[][..], &[INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE]] {
+            let why = trigger_update_wait(&homed, "macOS 27", saying(older)).expect("it waits");
+            assert!(why.contains("own home folders") && why.ends_with("update it"), "{why}");
+        }
+        assert_eq!(trigger_update_wait(&homed, "macOS 27", saying(&[INTEGRATION_ISOLATE_HOME_FEATURE])), None, "placed");
+        assert_eq!(trigger_update_wait(&homed, "Ubuntu 24.04", saying(&[])), None, "an older Linux machine gives every run one");
+        assert!(trigger_update_wait(&homed, "", saying(&[])).is_some(), "a machine of unknown system is never taken to");
+        assert_eq!(trigger_update_wait(&plain, "macOS 27", saying(&[])), None, "a run that asks for none waits for nothing new");
     }
 
     /// A held trigger whose run names address ranges waits for a machine that
@@ -3529,11 +3613,11 @@ mod tests {
         fn saying(features: &'static [&'static str]) -> impl Fn(&str) -> bool {
             move |feature| features.contains(&feature)
         }
-        let why = trigger_update_wait(&held, saying(&[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE])).expect("it waits");
+        let why = trigger_update_wait(&held, "Ubuntu 24.04", saying(&[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE])).expect("it waits");
         assert!(why.contains("by its addresses") && why.ends_with("update it"), "{why}");
-        assert_eq!(trigger_update_wait(&held, saying(&[INTEGRATION_EGRESS_CIDRS_FEATURE])), None, "placed");
-        assert_eq!(trigger_update_wait(&IntegrationRunSpec { proxied: false, ..held.clone() }, saying(&[])), None, "its host's own run is not held");
-        assert_eq!(trigger_update_wait(&IntegrationRunSpec { allowed_cidrs: Vec::new(), ..held }, saying(&[])), None, "it names none");
+        assert_eq!(trigger_update_wait(&held, "Ubuntu 24.04", saying(&[INTEGRATION_EGRESS_CIDRS_FEATURE])), None, "placed");
+        assert_eq!(trigger_update_wait(&IntegrationRunSpec { proxied: false, ..held.clone() }, "Ubuntu 24.04", saying(&[])), None, "its host's own run is not held");
+        assert_eq!(trigger_update_wait(&IntegrationRunSpec { allowed_cidrs: Vec::new(), ..held }, "Ubuntu 24.04", saying(&[])), None, "it names none");
     }
 
     /// Its command ids carry this process's nonce, never its process id.
@@ -3692,19 +3776,24 @@ mod tests {
         // for a machine that shares a trigger besides.
         let (poll, stream) = (run(Poll, &["api.example.com"], true), run(Stream, &["api.example.com"], true));
         let windows = [CAP_ROUTINE_SCRIPTS, INTEGRATION_TRIGGERS_FEATURE, INTEGRATION_TRIGGER_SHARED_FEATURE, SANDBOX, EGRESS, CONTAINER, PROXIED];
-        let unable = |said: &[&str], run: &IntegrationTriggerRun, subscribed: bool| match host_state(Some(&now(said)), run, subscribed) {
+        let unable = |said: &[&str], run: &IntegrationTriggerRun, subscribed: bool| match host_state(Some(&now(said)), "Windows 11", run, subscribed) {
             HostState::Unable(why) => why,
             stands => panic!("{stands:?}"),
         };
         for subscribed in [false, true] {
-            assert_eq!(host_state(Some(&now(&windows)), &poll, subscribed), HostState::Ready);
+            assert_eq!(host_state(Some(&now(&windows)), "Windows 11", &poll, subscribed), HostState::Ready);
             assert!(unable(&windows, &stream, subscribed).contains("cannot hold a trigger that streams"));
             assert!(unable(&windows[..6], &poll, subscribed).contains("setup-windows-confinement"));
             assert!(unable(&windows[2..], &poll, subscribed).contains("from before integration triggers"));
-            assert!(matches!(host_state(None, &poll, subscribed), HostState::Away(_)));
+            assert!(matches!(host_state(None, "Windows 11", &poll, subscribed), HostState::Away(_)));
+            // One with a home of its profile's own waits for a Mac that gives
+            // it one: never run in its owner's.
+            let homed = IntegrationTriggerRun { run: pill_proto::integrations_exec::IntegrationRunSpec { isolate_home: true, ..poll.run.clone() }, ..poll.clone() };
+            assert!(matches!(host_state(Some(&now(&windows)), "macOS 27", &homed, subscribed), HostState::Unable(why) if why.contains("own home folders")));
+            assert_eq!(host_state(Some(&now(&windows)), "Ubuntu 24.04", &homed, subscribed), HostState::Ready);
         }
         let unshared: Vec<&str> = windows.into_iter().filter(|said| *said != INTEGRATION_TRIGGER_SHARED_FEATURE).collect();
-        assert_eq!(host_state(Some(&now(&unshared)), &poll, false), HostState::Ready);
+        assert_eq!(host_state(Some(&now(&unshared)), "Windows 11", &poll, false), HostState::Ready);
         assert!(unable(&unshared, &poll, true).contains("from before live subscriptions"));
     }
 

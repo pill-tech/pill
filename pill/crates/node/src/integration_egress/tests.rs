@@ -21,6 +21,38 @@ fn scratch(name: &str) -> PathBuf {
     std::fs::canonicalize(dir).unwrap()
 }
 
+/// A new folder beside this test program, as an install is: never a
+/// temporary one, from which no helper runs.
+#[cfg(unix)]
+fn beside(name: &str) -> PathBuf {
+    let dir = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap().parent().unwrap().join(format!("pill-{name}-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The real `pill-printenv`: the one Cargo built beside these tests' folder
+/// (`CARGO_BIN_EXE_pill-printenv`, which a library's own tests are not
+/// told), else, where only the library's tests were built, its one source
+/// file compiled now.
+#[cfg(unix)]
+fn pill_printenv() -> PathBuf {
+    static BUILT: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+        // Cargo leaves it in `target/<profile>`, some folders above this test
+        // program (how many is Cargo's to change).
+        let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        if let Some(built) = exe.ancestors().skip(2).take(5).map(|dir| dir.join("pill-printenv")).find(|built| built.is_file()) {
+            return built;
+        }
+        let made = exe.parent().unwrap().join(format!("pill-built-{}", std::process::id())).join("pill-printenv");
+        std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let done = std::process::Command::new(rustc).args(["--edition", "2024", concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/pill-printenv.rs"), "-o"]).arg(&made).status().expect("rustc, or `cargo build --bin pill-printenv` first");
+        assert!(done.success(), "pill-printenv was not built: {done}");
+        made
+    });
+    BUILT.clone()
+}
+
 /// A test network: `rebind.example.com` answers a public address once and
 /// this machine after; `mixed.example.com` both at once;
 /// `inside.example.com` a private one; any other name a public one. Every
@@ -893,7 +925,7 @@ async fn live_under_seatbelt_a_two_hop_link_through_a_denied_folder_runs() {
     let path = OsString::from("/usr/bin:/bin");
     let exec = exec_allow(&program, &[], &path, &dir, None, std::slice::from_ref(&run));
     let read: Vec<PathBuf> = exe.parent().into_iter().map(Path::to_path_buf).collect();
-    let confine = crate::integrations::Confine { write: vec![run.clone()], read, private: vec![private.clone()], exec_files: exec.files, exec_dirs: exec.dirs, no_read: Vec::new(), proxy_port: None, install: PathBuf::new() };
+    let confine = crate::integrations::Confine { write: vec![run.clone()], read, private: vec![private.clone()], exec_files: exec.files, exec_dirs: exec.dirs, ..Default::default() };
     let sibling = format!("read:{}", private.join("sibling").display());
     let out = tokio::process::Command::new("/usr/bin/sandbox-exec")
         .arg("-p")
@@ -957,18 +989,21 @@ fn a_package_is_run_from_its_own_folder_and_never_a_shared_or_written_one() {
 #[test]
 fn a_runs_helpers_are_found_checked_and_held_as_its_program_is() {
     let dir = scratch("helpers");
-    let path = OsString::from("/usr/bin:/bin");
+    // A tool of its own on the `PATH`: the system's `cat` may be one file with
+    // `env` (Ubuntu since 25.10).
+    let tools = beside("helper-tools");
+    crate::test_files::write_executable(&tools.join("cat"), "a program");
+    let path = std::env::join_paths([&tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let own = dir.join("no-own-bin");
-    // A system helper: found, as named.
-    let cat = helpers_found(&hosts(&["cat", "cat"]), &own, &path, &[], &[]).unwrap();
-    assert_eq!(cat.len(), 1, "each once: {cat:?}");
-    assert!(cat[0].ends_with("cat") && cat[0].is_absolute(), "{cat:?}");
+    // Found, as named.
+    let cat = helpers_found(&hosts(&["cat", "cat"]), &own, &path, &[], &[], None).unwrap();
+    assert_eq!(cat, [tools.join("cat")], "each once");
     // Checked again here, whatever the hub said.
     for bad in ["sh", "bash", "/usr/bin/cat", "../cat", "env", "ssh", "curl", "security", "xcrun", "npm", ""] {
-        assert!(helpers_found(&hosts(&[bad]), &own, &path, &[], &[]).is_err(), "{bad}");
+        assert!(helpers_found(&hosts(&[bad]), &own, &path, &[], &[], None).is_err(), "{bad}");
     }
-    assert!(helpers_found(&hosts(&["pill-no-such-helper"]), &own, &path, &[], &[]).unwrap_err().contains("not installed"));
-    assert!(helpers_found(&vec!["cat".to_owned(); 9], &own, &path, &[], &[]).is_err(), "at most eight");
+    assert!(helpers_found(&hosts(&["pill-no-such-helper"]), &own, &path, &[], &[], None).unwrap_err().contains("not installed"));
+    assert!(helpers_found(&vec!["cat".to_owned(); 9], &own, &path, &[], &[], None).is_err(), "at most eight");
     // A helper's name linked to a shell: its real name is refused.
     let linked = dir.join("linked");
     std::fs::create_dir_all(&linked).unwrap();
@@ -976,15 +1011,15 @@ fn a_runs_helpers_are_found_checked_and_held_as_its_program_is() {
     let real_shell = std::fs::canonicalize(&shell).unwrap();
     std::os::unix::fs::symlink(&real_shell, linked.join("node")).unwrap();
     let linked_path = OsString::from(linked.as_os_str());
-    let why = helpers_found(&hosts(&["node"]), &own, &linked_path, &[], &[]).unwrap_err();
+    let why = helpers_found(&hosts(&["node"]), &own, &linked_path, &[], &[], None).unwrap_err();
     assert!(why.contains("never a helper") || why.contains("folder"), "{why}");
     // Found in a folder the run writes, or a temporary one: refused.
     let written = dir.join("written");
     std::fs::create_dir_all(&written).unwrap();
     crate::test_files::write_executable(&written.join("pill-helper"), "#!/bin/sh\n");
     let written_path = OsString::from(written.as_os_str());
-    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, std::slice::from_ref(&written), &[]).unwrap_err().contains("folder a run writes"));
-    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, &[], &[]).unwrap_err().contains("temporary"), "scratch is under the temporary folder");
+    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, std::slice::from_ref(&written), &[], None).unwrap_err().contains("folder a run writes"));
+    assert!(helpers_found(&hosts(&["pill-helper"]), &own, &written_path, &[], &[], None).unwrap_err().contains("temporary"), "scratch is under the temporary folder");
 
     // Held as the program is: the helper file, its interpreter, its
     // package's folder; never its shared `bin` whole.
@@ -995,43 +1030,200 @@ fn a_runs_helpers_are_found_checked_and_held_as_its_program_is() {
     std::fs::write(&program, "").unwrap();
     let allowed = exec_allow(&program, &cat, &path, &data, None, &[]);
     assert!(allowed.files.contains(&cat[0]) && allowed.files.contains(&program), "{allowed:?}");
-    assert!(!allowed.dirs.iter().any(|d| d == Path::new("/usr/bin") || d == Path::new("/bin")), "never a shared bin whole: {allowed:?}");
+    assert!(!allowed.dirs.iter().any(|d| d == Path::new("/usr/bin") || d == Path::new("/bin") || *d == tools), "never a shared bin whole: {allowed:?}");
     let without = exec_allow(&program, &[], &path, &data, None, &[]);
     assert!(!without.files.iter().any(|f| f.file_name().is_some_and(|n| n == "cat")), "named only when the manifest names it: {without:?}");
     assert_eq!(package_dir(&package.join("bin/helper.js"), &data.join("integrations/installs")), Some(package));
+    let _ = std::fs::remove_dir_all(tools);
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A secret read through `printenv` (Email's and vdirsyncer's configs):
+/// A secret read through a program (Email's and vdirsyncer's configs, by
+/// Pill's own `pill-printenv` or, on a machine from before it, `printenv`):
 /// Seatbelt's rules and the exec allowlist name it only when the manifest
-/// does, and never another program of its shared `bin`.
+/// does, and never another program of the folder it is in.
 #[cfg(unix)]
 #[test]
 fn printenv_is_let_run_only_when_the_manifest_names_it() {
     let dir = scratch("printenv");
-    let path = OsString::from("/usr/bin:/bin");
+    // Files of their own: the system's `printenv` may be one with `env`.
+    let tools = beside("printenv-tools");
+    for name in ["printenv", "pill-printenv"] {
+        crate::test_files::write_executable(&tools.join(name), "a program");
+    }
+    let path = std::env::join_paths([&tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let program = dir.join("integrations/bin/tool");
     std::fs::create_dir_all(program.parent().unwrap()).unwrap();
     std::fs::write(&program, "").unwrap();
-    let found = helpers_found(&hosts(&["printenv"]), &dir.join("no-own-bin"), &path, &[], &[]).unwrap();
-    let [printenv] = found.as_slice() else { panic!("{found:?}") };
-    let named = exec_allow(&program, &found, &path, &dir, None, &[]);
-    let without = exec_allow(&program, &[], &path, &dir, None, &[]);
-    assert!(named.files.contains(printenv) && !without.files.contains(printenv), "{named:?} {without:?}");
-    assert!(!named.dirs.iter().any(|d| printenv.starts_with(d)), "its file alone: {named:?}");
-    let literal = format!("(literal {})", quoted(printenv));
-    assert!(seatbelt_rules(Some(41234), &named).contains(&literal) && !seatbelt_rules(Some(41234), &without).contains(&literal));
-    for other in ["/bin/sh", "/usr/bin/env", "/bin/cat"] {
-        assert!(!seatbelt_rules(Some(41234), &named).contains(&format!("\"{other}\"")), "{other}");
+    for name in ["printenv", "pill-printenv"] {
+        let found = helpers_found(&hosts(&[name]), &dir.join("no-own-bin"), &path, &[], &[], Some(&tools.join("pill-printenv"))).unwrap();
+        let [printenv] = found.as_slice() else { panic!("{found:?}") };
+        assert_eq!(*printenv, tools.join(name));
+        let named = exec_allow(&program, &found, &path, &dir, None, &[]);
+        let without = exec_allow(&program, &[], &path, &dir, None, &[]);
+        assert!(named.files.contains(printenv) && !without.files.contains(printenv), "{named:?} {without:?}");
+        assert!(!named.dirs.iter().any(|d| printenv.starts_with(d)), "its file alone: {named:?}");
+        let literal = format!("(literal {})", quoted(printenv));
+        assert!(seatbelt_rules(Some(41234), &named).contains(&literal) && !seatbelt_rules(Some(41234), &without).contains(&literal));
+        for other in ["/bin/sh", "/usr/bin/env", "/bin/cat"] {
+            assert!(!seatbelt_rules(Some(41234), &named).contains(&format!("\"{other}\"")), "{other}");
+        }
     }
+    let _ = std::fs::remove_dir_all(tools);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Pill's own `pill-printenv` is the one beside `pill-node` alone: never one
+/// on the `PATH` or among the node's installs, whatever case it is named in,
+/// and refused as any helper is where it is a link to `env` or a shell, one
+/// file with `env`, a script, or in a folder the run writes or pill keeps. In
+/// a temporary folder it still runs, as `pill-node` does there (an AppImage's
+/// mount): that file alone, and no other helper.
+#[cfg(unix)]
+#[test]
+fn pills_own_printenv_is_the_one_beside_the_node_alone() {
+    let dir = beside("own-printenv");
+    let folder = |name: &str| {
+        let made = dir.join(name);
+        std::fs::create_dir_all(&made).unwrap();
+        made
+    };
+    let program = |file: &Path| crate::test_files::write_executable(file, "a program");
+    let (node, planted, tools) = (folder("node"), folder("planted"), folder("tools"));
+    let own = node.join("pill-printenv");
+    program(&own);
+    program(&planted.join("pill-printenv"));
+    program(&tools.join("env"));
+    let path = std::env::join_paths([&planted, &tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    let found = |name: &str, given: Option<&Path>, write: &[PathBuf]| helpers_found(&hosts(&[name]), &planted, &path, write, &[], given);
+    for name in ["pill-printenv", "PILL-PRINTENV", "pill-printenv.exe"] {
+        assert_eq!(found(name, Some(&own), &[]), Ok(vec![own.clone()]), "{name}");
+        let none = found(name, None, &[]).unwrap_err();
+        assert!(none.contains("not installed beside pill-node"), "one on the PATH and among the installs is never taken: {none}");
+    }
+    assert!(found("pill-printenv", Some(&own), std::slice::from_ref(&node)).unwrap_err().contains("folder a run writes"));
+    let temporary = scratch("own-printenv");
+    let mounted = temporary.join("pill-printenv");
+    for name in ["pill-printenv", "other"] {
+        program(&temporary.join(name));
+    }
+    assert!(TEMPORARY.iter().any(|folder| mounted.starts_with(folder)), "{mounted:?}");
+    assert_eq!(found("pill-printenv", Some(&mounted), &[]), Ok(vec![mounted.clone()]));
+    assert!(found("pill-printenv", Some(&mounted), std::slice::from_ref(&temporary)).unwrap_err().contains("folder a run writes"));
+    let guarded = |given: &Path, folder: &Path| helpers_found(&hosts(&["pill-printenv"]), &planted, &path, &[], &[folder.to_path_buf()], Some(given));
+    for (given, folder) in [(&mounted, &temporary), (&own, &node)] {
+        assert!(guarded(given, folder).unwrap_err().contains("pill's own"), "{given:?}");
+    }
+    let from = |name: &str, folder: &Path| helpers_found(&hosts(&[name]), &planted, &OsString::from(folder.as_os_str()), &[], &[], Some(&own));
+    assert!(from("other", &temporary).unwrap_err().contains("a temporary one"), "any other helper there is refused");
+    let shell = std::fs::canonicalize("/bin/sh").unwrap();
+    for (at, target) in [("to-env", tools.join("env")), ("to-shell", shell)] {
+        let link = folder(at).join("pill-printenv");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        assert!(found("pill-printenv", Some(&link), &[]).unwrap_err().contains("never a helper"), "{at}");
+    }
+    let one_file = folder("one-file").join("pill-printenv");
+    std::fs::hard_link(tools.join("env"), &one_file).unwrap();
+    assert!(found("pill-printenv", Some(&one_file), &[]).unwrap_err().contains("the same file as env"));
+    let script = folder("script").join("pill-printenv");
+    crate::test_files::write_executable(&script, "#!/bin/sh\nexit 0\n");
+    assert!(found("pill-printenv", Some(&script), &[]).unwrap_err().contains("is a script run by"));
+
+    // Its file alone runs, even where Pill is a package of its own, whose
+    // folder any other helper's would open.
+    let keg = folder("Cellar/pill/1.0/bin");
+    for name in ["pill-printenv", "other"] {
+        program(&keg.join(name));
+    }
+    let tool = dir.join("tool");
+    program(&tool);
+    let allowed = |helper: &str| exec_allow(&tool, &[keg.join(helper)], &path, &dir.join("data"), None, &[]);
+    assert!(allowed("pill-printenv").files.contains(&keg.join("pill-printenv")) && allowed("pill-printenv").dirs.is_empty(), "{:?}", allowed("pill-printenv"));
+    assert_eq!(allowed("other").dirs, [dir.join("Cellar/pill/1.0")], "as any other helper's is");
+    // In a temporary folder: that very file, unless the run writes there.
+    let runs = |program: &Path, helpers: &[&PathBuf], write: &[PathBuf]| exec_allow(program, &helpers.iter().map(|helper| (*helper).clone()).collect::<Vec<_>>(), &path, &dir.join("data"), None, write);
+    let held = runs(&tool, &[&mounted, &temporary.join("other")], &[]);
+    assert!(held.files.contains(&mounted) && !held.files.contains(&temporary.join("other")) && held.dirs.is_empty(), "{held:?}");
+    assert!(!runs(&tool, &[&mounted], std::slice::from_ref(&temporary)).files.contains(&mounted));
+    // One of its name that a script's `#!` line runs is not it.
+    let script = dir.join("script-tool");
+    crate::test_files::write_executable(&script, format!("#!{}\n", mounted.display()));
+    for helpers in [&[][..], &[&own]] {
+        assert!(!runs(&script, helpers, &[]).files.contains(&mounted), "{helpers:?}");
+    }
+    let _ = std::fs::remove_dir_all(temporary);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A Mac app opened from its download runs from `/private/var/folders`, which
+/// no call from elsewhere reads: `pill-printenv` there is looked up, read and
+/// run by rules after the ones that deny it (the last that matches wins), and
+/// nothing beside it is.
+#[cfg(unix)]
+#[test]
+fn seatbelt_reads_and_runs_pills_own_printenv_from_a_translocated_app() {
+    let folder = Path::new("/private/var/folders/ab/cdef/T/AppTranslocation/0E5C/d/PillNode.app/Contents/MacOS");
+    let own = folder.join("pill-printenv");
+    let private: Vec<PathBuf> = ["/Users/a", "/private/tmp", "/private/var/folders", "/Library/Keychains"].map(PathBuf::from).into();
+    let profile = crate::integrations::seatbelt_profile(&crate::integrations::Confine { write: vec![PathBuf::from("/srv/pill/runs/r1")], private, read_files: vec![own.clone()], exec_files: vec![own.clone()], ..Default::default() });
+    let at = |start: &str| {
+        let lines: Vec<&str> = profile.lines().filter(|line| line.trim_start().starts_with(start)).collect();
+        assert_eq!(lines.len(), 1, "{start}: {profile}");
+        (profile.find(lines[0]).unwrap(), lines[0].to_owned())
+    };
+    let ((denied, deny), (looked_up, metadata), (read, reads)) = (at("(deny file-read* "), at("(allow file-read-metadata "), at("(allow file-read* "));
+    let ((no_run, _), (run, runs)) = (at("(deny process-exec*)"), at("(allow process-exec* "));
+    assert!(deny.contains("(subpath \"/private/var/folders\")"), "{profile}");
+    assert!(denied < looked_up && denied < read && no_run < run, "each allowed after what denies it: {profile}");
+    assert!(!profile[read + 1..].contains("(deny file-read"), "nothing denies a read again: {profile}");
+    let literal = format!("(literal {})", quoted(&own));
+    assert!(reads.contains(&literal) && runs.contains(&literal), "{profile}");
+    for above in own.ancestors().skip(1) {
+        assert!(metadata.contains(&format!("(literal {})", quoted(above))), "{above:?} is looked up: {profile}");
+        assert!(!reads.contains(&format!("{})", quoted(above))) && !runs.contains(&format!("{})", quoted(above))), "{above:?} is never read or run from: {profile}");
+    }
+}
+
+/// Read under Seatbelt as one file: the folders above it are looked up,
+/// never read, so a sibling in the same private folder stays unread; and a
+/// profile that names none is as it was.
+#[cfg(unix)]
+#[test]
+fn seatbelt_reads_pills_own_printenv_and_nothing_beside_it() {
+    let home = beside("seatbelt-home");
+    let bin = home.join(".pill/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(home.join("app")).unwrap();
+    let own = bin.join("pill-printenv");
+    crate::test_files::write_executable(&own, "a program");
+    // As it is given, and where it really is.
+    std::os::unix::fs::symlink(&bin, home.join("linked")).unwrap();
+    let given = home.join("linked/pill-printenv");
+    let base = crate::integrations::Confine { write: vec![PathBuf::from("/srv/pill/runs/r1")], private: vec![home.clone()], exec_files: vec![given.clone()], ..Default::default() };
+    let with = crate::integrations::seatbelt_profile(&crate::integrations::Confine { read_files: vec![given.clone()], ..base.clone() });
+    let without = crate::integrations::seatbelt_profile(&base);
+    let line = |profile: &str, start: &str| profile.lines().find(|line| line.trim_start().starts_with(start)).unwrap_or_default().to_owned();
+    let (deny, looked_up, read, run) = (line(&with, "(deny file-read*"), line(&with, "(allow file-read-metadata"), line(&with, "(allow file-read* "), line(&with, "(allow process-exec*"));
+    assert!(with.find(&deny).unwrap() < with.find(&read).unwrap(), "the last rule that matches wins: {with}");
+    for file in [&given, &own] {
+        let literal = format!("(literal {})", quoted(file));
+        assert!(read.contains(&literal) && run.contains(&literal), "{file:?}: {with}");
+    }
+    for above in [home.as_path(), &home.join(".pill"), &bin, &home.join("linked")] {
+        let name = quoted(above);
+        assert!(looked_up.contains(&format!("(literal {name})")), "{above:?} is looked up: {with}");
+        assert!(!read.contains(&format!("{name})")) && !run.contains(&format!("{name})")), "{above:?} is never read or run from: {with}");
+    }
+    assert!(!with.contains(&format!("(subpath {})", quoted(&bin))), "{with}");
+    assert!(!line(&without, "(allow file-read* ").contains("(literal "), "{without}");
+    let _ = std::fs::remove_dir_all(home);
 }
 
 /// `#72401` P2-1: a `printenv` that is one file with `env` (`coreutils`,
 /// BusyBox) would let the run start anything through it: refused by the
 /// name its link leads to, and by the file itself when a hard link gives it
-/// a harmless one, as a script's interpreter too. The system's own, a file
-/// apart, still passes.
+/// a harmless one, as a script's interpreter too. A file apart still
+/// passes, as the system's own does where it is one.
 #[cfg(unix)]
 #[test]
 fn a_helper_that_is_one_file_with_env_refuses_the_run() {
@@ -1045,29 +1237,43 @@ fn a_helper_that_is_one_file_with_env_refuses_the_run() {
     let (linked, renamed, apart, tools) = (folder("linked"), folder("renamed"), folder("apart"), folder("tools"));
     // No `#!` line: a program, as far as a helper's check reads it.
     let program = |file: &Path| crate::test_files::write_executable(file, "multicall");
-    // Ubuntu's way: `printenv` a link to `coreutils`.
+    // BusyBox's way (Alpine): `printenv` a link to the one program, by its own
+    // name.
     program(&tools.join("coreutils"));
     std::os::unix::fs::symlink(tools.join("coreutils"), linked.join("printenv")).unwrap();
-    // One file, its links named for each program and none for the whole.
+    // Ubuntu's way since 25.10: hard links to one file, each named for its
+    // program and none for the whole (`/usr/bin/printenv` leads to
+    // `/usr/lib/cargo/bin/coreutils/printenv`, one file with `.../env`).
     program(&tools.join("env"));
     std::fs::hard_link(tools.join("env"), renamed.join("printenv")).unwrap();
     crate::test_files::write_executable(&renamed.join("pill-script"), format!("#!{}\n", renamed.join("printenv").display()));
     program(&apart.join("printenv"));
+    program(&apart.join("pill-printenv"));
     let search = |first: &Path| std::env::join_paths([first, &tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-    let found = |name: &str, first: &Path| helpers_found(&hosts(&[name]), &dir.join("no-own-bin"), &search(first), &[], &[]);
+    let found = |name: &str, first: &Path| helpers_found(&hosts(&[name]), &dir.join("no-own-bin"), &search(first), &[], &[], None);
     let by_name = found("printenv", &linked);
     let own_name = found("coreutils", &linked);
     let by_file = found("printenv", &renamed);
     let script = found("pill-script", &renamed);
     let passes = found("printenv", &apart);
-    let systems = helpers_found(&hosts(&["printenv"]), &dir.join("no-own-bin"), &OsString::from("/usr/bin:/bin"), &[], &[]);
+    // Pill's own, on a machine whose `printenv` is one file with `env`.
+    let pills = helpers_found(&hosts(&["pill-printenv"]), &dir.join("no-own-bin"), &search(&renamed), &[], &[], Some(&apart.join("pill-printenv")));
+    let systems = helpers_found(&hosts(&["printenv"]), &dir.join("no-own-bin"), &OsString::from("/usr/bin:/bin"), &[], &[], None);
+    // Whether this machine's own is, told apart from the check itself.
+    let file = |name: &str| ["/usr/bin", "/bin"].iter().find_map(|at| std::fs::metadata(Path::new(at).join(name)).ok()).map(|meta| std::os::unix::fs::MetadataExt::dev(&meta).to_string() + ":" + &std::os::unix::fs::MetadataExt::ino(&meta).to_string());
+    let host_printenv_is_its_own = file("printenv").is_some() && file("printenv") != file("env");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(by_name.as_ref().is_err_and(|why| why.contains("coreutils") && why.contains("never a helper")), "{by_name:?}");
     assert!(own_name.as_ref().is_err_and(|why| why.contains("never a helper")), "{own_name:?}");
     assert!(by_file.as_ref().is_err_and(|why| why.contains("the same file as env")), "{by_file:?}");
+    for system in [&by_name, &by_file] {
+        assert!(system.as_ref().is_err_and(|why| why.contains("Update pill.dev on this machine once more, or reinstall it")), "what to do next: {system:?}");
+    }
+    assert!(own_name.as_ref().is_err_and(|why| !why.contains("once more")), "of printenv alone: {own_name:?}");
     assert!(script.as_ref().is_err_and(|why| why.contains("a script run by") && why.contains("the same file as env")), "{script:?}");
     assert_eq!(passes, Ok(vec![apart.join("printenv")]), "a file of its own");
-    assert_eq!(systems.map(|found| found.len()), Ok(1), "the system's own");
+    assert_eq!(pills, Ok(vec![apart.join("pill-printenv")]), "Pill's own, whatever the system's is");
+    assert_eq!(systems.is_ok(), host_printenv_is_its_own, "the system's own passes just where it is a file apart: {systems:?}");
 }
 
 /// `#18273` R1 P2-1: a helper that is a script is held by what its `#!`
@@ -1085,18 +1291,19 @@ fn a_helper_script_whose_interpreter_is_a_shell_refuses_the_run() {
     };
     script("pill-sh-helper", "#!/bin/sh");
     script("pill-env-bash-helper", "#!/usr/bin/env bash");
-    script("pill-env-cat-helper", "#!/usr/bin/env cat");
+    script("pill-env-tool-helper", "#!/usr/bin/env pill-tool");
+    crate::test_files::write_executable(&dir.join("pill-tool"), "a program");
     script("pill-env-missing-helper", "#!/usr/bin/env pill-no-such-program");
     let path = std::env::join_paths([dir.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
     let own = dir.join("no-own-bin");
     for refused in ["pill-sh-helper", "pill-env-bash-helper"] {
-        let why = helpers_found(&hosts(&[refused]), &own, &path, &[], &[]).unwrap_err();
+        let why = helpers_found(&hosts(&[refused]), &own, &path, &[], &[], None).unwrap_err();
         assert!(why.contains("is a script run by") && why.contains("never a helper"), "{refused}: {why}");
     }
-    let why = helpers_found(&hosts(&["pill-env-missing-helper"]), &own, &path, &[], &[]).unwrap_err();
+    let why = helpers_found(&hosts(&["pill-env-missing-helper"]), &own, &path, &[], &[], None).unwrap_err();
     assert!(why.contains("/usr/bin/env without a program"), "{why}");
-    let found = helpers_found(&hosts(&["pill-env-cat-helper"]), &own, &path, &[], &[]).unwrap();
-    assert_eq!(found, vec![dir.join("pill-env-cat-helper")], "a script run by a helper's own kind passes");
+    let found = helpers_found(&hosts(&["pill-env-tool-helper"]), &own, &path, &[], &[], None).unwrap();
+    assert_eq!(found, vec![dir.join("pill-env-tool-helper")], "a script run by a helper's own kind passes");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1385,10 +1592,12 @@ fn probe_child() {
             "bind" => std::net::TcpListener::bind(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "unix" => std::os::unix::net::UnixStream::connect(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "exec" => std::process::Command::new(target).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
-            // As a CLI's config reads its secret: the value handed back.
-            "printenv" => std::process::Command::new("printenv").arg(target).stderr(std::process::Stdio::null()).output().map_err(|e| format!("denied:{e}")).map_or_else(|why| why, |out| {
+            // As a CLI's config reads its secret: the value handed back, by the
+            // `printenv` on the `PATH` or by the program at a path.
+            "printenv" | "hands_over" => std::process::Command::new(if kind == "printenv" { "printenv" } else { target }).arg("PILL_EGRESS_MARKER").stderr(std::process::Stdio::null()).output().map_err(|e| format!("denied:{e}")).map_or_else(|why| why, |out| {
                 if out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == marker { "ok".to_owned() } else { format!("printed something else ({})", out.status) }
             }),
+            "list" => std::fs::read_dir(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "read" => std::fs::read(target).map(|_| "ok".to_owned()).unwrap_or_else(|e| format!("denied:{e}")),
             "dns" => {
                 use std::net::ToSocketAddrs;
@@ -1563,7 +1772,7 @@ fn probe_said(stdout: &str) -> std::collections::BTreeMap<String, String> {
 /// written, its program and loader run, its network held by `egress`.
 /// What it said, and whether the host's own listeners were ever reached.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn live(egress: Egress, actions: &[String], dir: &Path, helpers: &[PathBuf], host_tcp: tokio::net::TcpListener, host_unix: std::os::unix::net::UnixListener) -> (std::collections::BTreeMap<String, String>, bool) {
+async fn live(egress: Egress, actions: &[String], dir: &Path, helpers: &[PathBuf], (path, home): (&OsString, Option<&Path>), host_tcp: tokio::net::TcpListener, host_unix: std::os::unix::net::UnixListener) -> (std::collections::BTreeMap<String, String>, bool) {
     let exe = std::env::current_exe().unwrap();
     // The host's own TCP listener counts a connection as reached only when
     // it carries this run's marker: a prober elsewhere on this machine's
@@ -1596,11 +1805,13 @@ async fn live(egress: Egress, actions: &[String], dir: &Path, helpers: &[PathBuf
             }
         })
     };
-    let path = OsString::from("/usr/bin:/bin");
     let write = vec![dir.join("run")];
     std::fs::create_dir_all(&write[0]).unwrap();
-    let exec = exec_allow(&exe, helpers, &path, dir, None, &write);
-    let confine = crate::integrations::Confine { write, read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(dir, &path, None), proxy_port: egress.port(), install: PathBuf::new() };
+    let exec = exec_allow(&exe, helpers, path, dir, home, &write);
+    // As `Runner::prepare` holds it.
+    let read_files = helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned().collect();
+    let private = home.map(Path::to_path_buf).into_iter().chain([dir.join("private")]).collect();
+    let confine = crate::integrations::Confine { write, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(dir, path, home), proxy_port: egress.port(), ..Default::default() };
     #[cfg(target_os = "linux")]
     let mut command = linux::command(&exe, &["--exact".into(), "integration_egress::tests::probe_child".into(), "--nocapture".into(), "--test-threads=1".into()], &confine, &egress).unwrap();
     #[cfg(target_os = "macos")]
@@ -1609,7 +1820,7 @@ async fn live(egress: Egress, actions: &[String], dir: &Path, helpers: &[PathBuf
         command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(&exe).args(["--exact", "integration_egress::tests::probe_child", "--nocapture", "--test-threads=1"]);
         command
     };
-    command.env_clear().env("PILL_EGRESS_PROBE", actions.join(";")).env("PILL_EGRESS_MARKER", &marker).env("PATH", &path).envs(egress.env()).current_dir(dir.join("run")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    command.env_clear().env("PILL_EGRESS_PROBE", actions.join(";")).env("PILL_EGRESS_MARKER", &marker).env("PATH", path).envs(egress.env()).current_dir(dir.join("run")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let child = command.spawn().unwrap();
     egress.started().unwrap();
     host_unix.set_nonblocking(true).unwrap();
@@ -1705,13 +1916,22 @@ async fn live_case(net: Net, allowed: &[&str]) {
 
 /// A live run whose manifest names `helpers` (`runtime.exec_helpers`):
 /// each found on the probe's `PATH` runs; every other program, shared
-/// `bin` and connection is refused as ever.
+/// `bin` and connection is refused as ever. On Linux each is a copy of the
+/// system's own, first on that `PATH`: the system's may be one file with
+/// `env`, which no run is let run.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
     let dir = scratch("live");
-    let path = OsString::from("/usr/bin:/bin");
+    let tools = beside("live-tools");
+    if cfg!(target_os = "linux") {
+        for name in helper_names {
+            let system = ["/usr/bin", "/bin"].iter().map(|at| Path::new(at).join(name)).find(|file| file.exists()).unwrap();
+            crate::test_files::write_executable(&tools.join(name), std::fs::read(system).unwrap());
+        }
+    }
+    let path = std::env::join_paths([&tools, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
     let names: Vec<String> = helper_names.iter().map(|name| (*name).to_owned()).collect();
-    let helpers = helpers_found(&names, &dir.join("no-own-bin"), &path, &[dir.join("run")], &[]).unwrap();
+    let helpers = helpers_found(&names, &dir.join("no-own-bin"), &path, &[dir.join("run")], &[], None).unwrap();
     let echo = echo_upstream().await;
     let host_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let host_addr = host_tcp.local_addr().unwrap();
@@ -1731,9 +1951,9 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
             actions.push(action.clone());
         }
     }
-    // A secret read as Email's config reads its own: only with `printenv`
-    // named (or another name of the same file).
-    let reads_secret = ["/usr/bin/printenv", "/bin/printenv"].iter().find_map(|file| std::fs::canonicalize(file).ok()).is_some_and(|real| real_helpers.contains(&real));
+    // A secret read as Email's config read its own: only with `printenv`
+    // named.
+    let reads_secret = helper_names.contains(&"printenv");
     actions.push("printenv:PILL_EGRESS_MARKER".into());
     actions.push("read:/etc/passwd".into());
     actions.push("socketpair_stream:-".into());
@@ -1746,7 +1966,7 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
         actions.push("proxy:127.0.0.1".into());
     }
     let egress = Egress::plan_with(&hosts(allowed), &[], &[], net).unwrap().with_test_net(test_net(echo));
-    let (said, reached) = live(egress, &actions, &dir, &helpers, host_tcp, host_unix).await;
+    let (said, reached) = live(egress, &actions, &dir, &helpers, (&path, None), host_tcp, host_unix).await;
     assert_denied(&said, &denied);
     for action in &helped {
         assert_eq!(said.get(action).map(String::as_str), Some("ok"), "a declared helper runs: {action} ({said:?})");
@@ -1776,7 +1996,69 @@ async fn live_case_with(net: Net, allowed: &[&str], helper_names: &[&str]) {
         assert_eq!(said["proxy:evil.example.com"], "403", "{said:?}");
         assert_eq!(said["proxy:127.0.0.1"], "403", "{said:?}");
     }
+    let _ = std::fs::remove_dir_all(tools);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The real `pill-printenv` in a person's `~/.pill/bin`, a folder on the
+/// `PATH` no call from elsewhere reads: it runs and hands the run's secret
+/// over, while nothing beside it is read or run, a copy of the same program
+/// under another name included, nor is the folder listed. Unnamed, it is
+/// refused too. The same where Pill runs from a temporary folder (an
+/// AppImage's mount).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn live_secret_helper(net: Net) {
+    for home in [beside("live-home"), scratch(".mount_Pill")] {
+        live_secret_helper_in(net, home).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn live_secret_helper_in(net: Net, home: PathBuf) {
+    let bin = home.join(".pill/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = std::fs::read(pill_printenv()).unwrap();
+    let (own, sibling, text) = (bin.join("pill-printenv"), bin.join("pill-sibling"), bin.join("sibling.txt"));
+    for file in [&own, &sibling] {
+        crate::test_files::write_executable(file, &program);
+    }
+    std::fs::write(&text, "not for a call from elsewhere").unwrap();
+    // Each runs and is read where nothing holds it: what is refused below is
+    // refused by the sandbox.
+    for file in [&own, &sibling] {
+        let out = std::process::Command::new(file).arg("PILL_EGRESS_MARKER").env("PILL_EGRESS_MARKER", "here").output().unwrap();
+        assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(0), &b"here\n"[..]), "{file:?}");
+    }
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 3, "listed where nothing holds it");
+    let path = std::env::join_paths([&bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+    for named in [true, false] {
+        let dir = scratch("live-secret");
+        let names = if named { hosts(&["pill-printenv"]) } else { Vec::new() };
+        let helpers = helpers_found(&names, &dir.join("no-own-bin"), &path, &[dir.join("run")], &[], Some(&own)).unwrap();
+        assert!(shared_bin_dirs(&dir, &path, Some(&home)).contains(&bin), "a folder never read");
+        let host_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = Unlinked(PathBuf::from(format!("/tmp/ps-{}.sock", &uuid::Uuid::new_v4().simple().to_string()[..8])));
+        let host_unix = std::os::unix::net::UnixListener::bind(&socket.0).unwrap();
+        let hands_over = |file: &Path| format!("hands_over:{}", file.display());
+        let reads = |file: &Path| format!("read:{}", file.display());
+        let actions = [hands_over(&own), hands_over(&sibling), reads(&sibling), reads(&text), format!("list:{}", bin.display()), "exec:/usr/bin/env".into(), "exec:/bin/sh".into()];
+        let egress = Egress::plan_with(&[], &[], &[], net).unwrap();
+        let (said, reached) = live(egress, &actions, &dir, &helpers, (&path, Some(&home)), host_tcp, host_unix).await;
+        assert!(!reached);
+        assert_denied(&said, &actions[1..]);
+        if cfg!(target_os = "linux") {
+            for action in &actions[2..5] {
+                assert!(said[action].contains("(os error 13)"), "{action}: EACCES ({net:?}): {said:?}");
+            }
+        }
+        if named {
+            assert_eq!(said[&actions[0]], "ok", "{net:?}: {said:?}");
+        } else {
+            assert_denied(&said, &actions[..1]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let _ = std::fs::remove_dir_all(home);
 }
 
 /// Linux, in a namespace of its own: no interface but its loopback, the
@@ -1793,6 +2075,7 @@ async fn live_in_its_own_network_namespace_only_the_proxy_is_reached() {
     live_case(Net::UserNetns, &[]).await;
     live_case_with(Net::UserNetns, &["api.example.com"], &["cat"]).await;
     live_case_with(Net::UserNetns, &["api.example.com"], &["printenv"]).await;
+    live_secret_helper(Net::UserNetns).await;
 }
 
 /// Linux without namespaces: Landlock's TCP rules let it connect to its
@@ -1808,6 +2091,7 @@ async fn live_under_landlocks_tcp_rules_only_the_proxys_port_is_reached() {
     live_case(Net::LandlockTcp, &[]).await;
     live_case_with(Net::LandlockTcp, &["api.example.com"], &["cat"]).await;
     live_case_with(Net::LandlockTcp, &["api.example.com"], &["printenv"]).await;
+    live_secret_helper(Net::LandlockTcp).await;
 }
 
 /// Email's own CLI as its manifest has it run, held as a call from elsewhere
@@ -1937,6 +2221,7 @@ mod live_himalaya {
         offers: bool,
         imap_port: u16,
         smtp_port: u16,
+        path: &'a OsString,
     }
 
     async fn ran(net: Net, himalaya: &Path, case: Case<'_>) -> (Option<i32>, String, Seen, Vec<SocketAddr>) {
@@ -1962,6 +2247,10 @@ mod live_himalaya {
         for (name, value) in &preset {
             config = config.replace(&format!("{{{{preset.{name}}}}}"), value.as_str().unwrap());
         }
+        // As the node fills it: where Pill's own program is.
+        let own = pill_printenv();
+        assert_eq!(config.matches("[\"{{secret_env_helper}}\", \"HIMALAYA_PASSWORD\"]").count(), 2, "{config}");
+        config = config.replace("{{secret_env_helper}}", own.to_str().unwrap());
         assert!(!config.contains("{{") && !config.contains(PASSWORD), "{config}");
 
         let dir = scratch("himalaya");
@@ -1977,17 +2266,17 @@ mod live_himalaya {
         let test = Arc::new(TestNet { resolve: Box::new(|_| vec![PUBLIC]), dial: Box::new(move |to| if to.port() == imap_port { imap } else { smtp }), lookups: AtomicUsize::new(0), dialed: Mutex::default() });
         let egress = Egress::plan_with(&hosts(&["imap.example.com", "smtp.example.com"]), &[], if case.ports { &ports } else { &[] }, net).unwrap().with_test_net(test.clone());
 
-        let path = OsString::from("/usr/bin:/bin");
+        let path = case.path;
         let write = vec![run.clone()];
         let named = if case.helpers { list(&runtime["exec_helpers"]) } else { Vec::new() };
-        let helpers = helpers_found(&named, &dir.join("no-own-bin"), &path, &write, &[]).unwrap();
-        let exec = exec_allow(himalaya, &helpers, &path, &dir, None, &write);
-        let confine = crate::integrations::Confine { write, read: vec![trust.clone()], private: Vec::new(), exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: egress.port(), install: PathBuf::new() };
+        let helpers = helpers_found(&named, &dir.join("no-own-bin"), path, &write, &[], Some(&own)).unwrap();
+        let exec = exec_allow(himalaya, &helpers, path, &dir, None, &write);
+        let confine = crate::integrations::Confine { write, read: vec![trust.clone()], read_files: helpers.clone(), exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, path, None), proxy_port: egress.port(), ..Default::default() };
         let args: Vec<String> = list(&runtime["args"]).into_iter().chain(case.args.iter().map(|word| (*word).to_owned())).collect();
         let mut command = linux::command(himalaya, &args, &confine, &egress).unwrap();
         command
             .env_clear()
-            .env("PATH", &path)
+            .env("PATH", path)
             .env("HOME", &run)
             .env("XDG_CONFIG_HOME", run.join("config"))
             .env("XDG_DATA_HOME", run.join("data"))
@@ -2017,10 +2306,25 @@ mod live_himalaya {
         let nets: Vec<Net> = [(linux::abi() >= 1 && linux::userns_works(), Net::UserNetns), (linux::abi() >= 4, Net::LandlockTcp)].into_iter().filter(|(held, _)| *held).map(|(_, net)| net).collect();
         assert!(!nets.is_empty(), "this machine holds no call from elsewhere: nothing would be proven");
         let check = &["account", "check"][..];
+        let system = OsString::from("/usr/bin:/bin");
+        // A machine like Ubuntu 25.10 and later, whose `printenv` is one file
+        // with `env`, and one with no `printenv` at all.
+        let tools = beside("live-coreutils");
+        let (one_file, bare) = (tools.join("one-file"), tools.join("bare"));
+        std::fs::create_dir_all(&one_file).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        crate::test_files::write_executable(&one_file.join("env"), std::fs::read("/usr/bin/env").unwrap());
+        std::fs::hard_link(one_file.join("env"), one_file.join("printenv")).unwrap();
+        let uutils = std::env::join_paths([&one_file, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let refused = helpers_found(&hosts(&["printenv"]), &bare, &uutils, &[], &[], None).unwrap_err();
+        assert!(refused.contains("the same file as env"), "the system's own is refused there: {refused}");
+        let none = bare.clone().into_os_string();
+        assert!(helpers_found(&hosts(&["printenv"]), &bare, &none, &[], &[], None).is_err());
         for net in nets {
-            // The known providers' ports, then a member's own server's.
-            for (imap_port, smtp_port) in [(993, 587), (1993, 2525)] {
-                let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: true, imap_port, smtp_port }).await;
+            // The known providers' ports, then a member's own server's; then
+            // each of those other machines.
+            for (imap_port, smtp_port, path) in [(993, 587, &system), (1993, 2525, &system), (993, 587, &uutils), (993, 587, &none)] {
+                let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: true, imap_port, smtp_port, path }).await;
                 assert_eq!(code, Some(0), "{said}");
                 assert_eq!(seen.clear, ["EHLO [127.0.0.1]", "STARTTLS"], "all SMTP says before TLS");
                 for signed in ["imap LOGIN with the password", "smtp AUTH with the password"] {
@@ -2028,23 +2332,24 @@ mod live_himalaya {
                 }
                 assert_eq!(dialed, [SocketAddr::new(PUBLIC, imap_port), SocketAddr::new(PUBLIC, smtp_port)]);
             }
-            let (code, said, ..) = ran(net, &himalaya, Case { args: &["mailbox", "list"], helpers: true, ports: true, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            let (code, said, ..) = ran(net, &himalaya, Case { args: &["mailbox", "list"], helpers: true, ports: true, offers: true, imap_port: 993, smtp_port: 587, path: &system }).await;
             assert!(code == Some(0) && said.to_lowercase().contains("inbox"), "{said}");
 
-            // As it was reported: `printenv` not named, no secret read.
-            let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: false, ports: true, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            // As it was reported: its helper not named, no secret read.
+            let (code, said, seen, dialed) = ran(net, &himalaya, Case { args: check, helpers: false, ports: true, offers: true, imap_port: 993, smtp_port: 587, path: &system }).await;
             assert!(code != Some(0) && (said.contains("Permission denied") || said.contains("Operation not permitted")), "{said}");
             assert!(seen.inside.is_empty() && seen.clear.is_empty() && dialed.is_empty(), "{:?} {:?} {dialed:?}", seen.clear, seen.inside);
-            // `printenv` alone: neither port is reached.
-            let (code, said, _, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: false, offers: true, imap_port: 993, smtp_port: 587 }).await;
+            // The helper alone: neither port is reached.
+            let (code, said, _, dialed) = ran(net, &himalaya, Case { args: check, helpers: true, ports: false, offers: true, imap_port: 993, smtp_port: 587, path: &system }).await;
             assert!(code != Some(0) && dialed.is_empty(), "{said} {dialed:?}");
             // A server (or one between) that offers no STARTTLS: SMTP ends
             // before any sign-in, IMAP still signs in.
-            let (code, said, seen, _) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: false, imap_port: 993, smtp_port: 587 }).await;
+            let (code, said, seen, _) = ran(net, &himalaya, Case { args: check, helpers: true, ports: true, offers: false, imap_port: 993, smtp_port: 587, path: &system }).await;
             assert_ne!(code, Some(0), "{said}");
             assert_eq!(seen.clear, ["EHLO [127.0.0.1]"]);
             assert!(seen.inside.iter().all(|line| line.starts_with("imap")) && seen.inside.iter().any(|line| line == "imap LOGIN with the password"), "{:?}", seen.inside);
         }
+        let _ = std::fs::remove_dir_all(tools);
     }
 }
 
@@ -2069,6 +2374,7 @@ async fn live_under_seatbelt_only_the_proxy_is_reached() {
     live_case(Net::Seatbelt, &[]).await;
     live_case_with(Net::Seatbelt, &["api.example.com"], &["cat"]).await;
     live_case_with(Net::Seatbelt, &["api.example.com"], &["printenv"]).await;
+    live_secret_helper(Net::Seatbelt).await;
 }
 
 /// `#17876` m2: macOS's `/usr/bin/python3`, an Xcode shim, run as a call
@@ -2091,7 +2397,7 @@ async fn live_under_seatbelt_the_xcode_python3_shim_runs_its_own_tool_alone() {
     let path = OsString::from("/usr/bin:/bin");
     let run = |program: &'static str, code: &'static str| {
         let exec = exec_allow(Path::new(program), &[], &path, &dir, None, &write);
-        let confine = crate::integrations::Confine { write: write.clone(), read: Vec::new(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), proxy_port: None, install: dir.clone() };
+        let confine = crate::integrations::Confine { write: write.clone(), private: vec![dir.join("private")], exec_files: exec.files, exec_dirs: exec.dirs, no_read: shared_bin_dirs(&dir, &path, None), install: dir.clone(), ..Default::default() };
         let flag = if program.ends_with("python3") { "-c" } else { "-e" };
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
         command.arg("-p").arg(crate::integrations::seatbelt_profile(&confine)).arg(program).args([flag, code]);
@@ -2685,6 +2991,17 @@ fn w0_grants_widen_a_read_and_never_run_what_a_run_writes() {
     let (run, profile, tool, shared) = (PathBuf::from("/d/runs/r1"), PathBuf::from("/d/profiles/gh"), PathBuf::from("/opt/tool"), PathBuf::from("/opt/tool/bin/tool.exe"));
     let confine = crate::integrations::Confine { write: vec![run.clone(), profile.clone()], read: vec![tool.clone(), run.clone()], exec_dirs: vec![tool.clone(), profile.clone()], exec_files: vec![shared.clone()], ..Default::default() };
     assert_eq!(w0::grants_of(&confine), vec![(run, w0::Grant::ReadWrite), (profile, w0::Grant::ReadWrite), (tool, w0::Grant::ReadExecute), (shared, w0::Grant::ReadExecute)]);
+}
+
+/// Pill's own `pill-printenv` is granted as one file, read and run: nothing
+/// of the folder it is in.
+#[test]
+fn pills_own_printenv_is_a_w0_grant_of_its_one_file() {
+    let own = PathBuf::from("/d/pill/bin/pill-printenv.exe");
+    assert!(is_secret_env_helper(&own));
+    let run = PathBuf::from("/d/runs/r1");
+    let confine = crate::integrations::Confine { write: vec![run.clone()], read_files: vec![own.clone()], exec_files: vec![own.clone()], ..Default::default() };
+    assert_eq!(w0::grants_of(&confine), vec![(run, w0::Grant::ReadWrite), (own, w0::Grant::ReadExecute)]);
 }
 
 /// Step 3 audit P2-2: one folder spelled two ways is one grant, so a

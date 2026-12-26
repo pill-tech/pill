@@ -261,12 +261,13 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSe
 /// name, among [`PluginExecution::secret_envs`] already).
 ///
 /// The way's flow alone decides which is read. An `auth.oauth` is said only
-/// where the hub signs in with it ([`AuthWay::hub_pkce`]): one beside a
-/// hosted sign-in, a device code or a program's own `login_args` is never
-/// used, and saying it would show the owner addresses and scopes that are
-/// not the sign-in's. `device_url` and `revoke_url` are left out too:
-/// nothing calls them. A level offered that names no scopes is said with
-/// none, never passed over.
+/// where Pill signs in with it: the hub ([`AuthWay::hub_pkce`]), or the
+/// hosting machine with a device code ([`AuthWay::oauth_device_run`]), as
+/// that machine is sent it. One beside a hosted sign-in or a program's own
+/// `login_args` is never used, and saying it would show the owner addresses
+/// and scopes that are not the sign-in's. `device_url` and `revoke_url` are
+/// a device sign-in's alone: nothing else calls them. A level offered that
+/// names no scopes is said with none, never passed over.
 fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
         None => vec![PluginSignInScopes::default()],
@@ -299,6 +300,15 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
                 extra_params: oauth.extra_params.clone(),
                 scopes: scopes_of(Some(&oauth.scopes)),
                 client_id: oauth.client_id.clone(),
+                ..PluginSignIn::default()
+            }
+        } else if let Some(run) = way.oauth_device_run() {
+            PluginSignIn {
+                device_url: Some(run.device_url),
+                token_url: Some(run.token_url),
+                revoke_url: run.revoke_url,
+                scopes: vec![PluginSignInScopes { level: None, scopes: run.scopes }],
+                client_id: Some(run.client_id),
                 ..PluginSignIn::default()
             }
         } else {
@@ -1083,21 +1093,69 @@ mod tests {
         assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_SERVERS_REFUSED), "{refused}");
     }
 
-    /// A plugin of the owner's own names no fixed headers
-    /// (`runtime.remote_mcp_headers`): its approval does not list them yet.
-    /// Refused as it is checked and as it is added, nothing kept.
+    /// A hosted plugin of the owner's own may name fixed headers
+    /// (`runtime.remote_mcp_headers`): checked, added and kept over a
+    /// restart, each in `execution.remote_mcp_headers` of the row the hub
+    /// answers the owner, and in nobody else's.
     #[test]
-    fn a_plugin_of_the_owners_never_names_fixed_headers() {
+    fn a_plugin_of_the_owners_says_its_fixed_headers_to_the_owner_alone() {
+        const ID: &str = "com.example.notes";
         let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
-        let mut manifest = remote_manifest("com.example.notes");
-        assert!(custom_entry(&manifest.to_string(), &Catalog::default()).is_ok());
-        manifest["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
-        let refused = custom_entry(&manifest.to_string(), &Catalog::default()).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
+        let mut manifest = remote_manifest(ID);
+        let headers = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
+        manifest["runtime"]["remote_mcp_headers"] = headers.clone();
+        let text = manifest.to_string();
+        // What the hub's `integration.plugin_check` answers, before
+        // anything is kept.
+        let entry = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(serde_json::to_value(execution_of(&entry.manifest)).unwrap()["remote_mcp_headers"], headers);
         let plugins = CustomPlugins::open(&dir);
-        let refused = plugins.add(stored("com.example.notes", &manifest.to_string())).unwrap_err();
-        assert!(refused.contains(pill_plugin::integration::REMOTE_MCP_HEADERS_REFUSED), "{refused}");
-        assert!(plugins.kept_as("com.example.notes").is_none() && plugins.for_owner().get("com.example.notes").is_none());
+        plugins.add(stored(ID, &text)).unwrap();
+        for plugins in [plugins, CustomPlugins::open(&dir)] {
+            let kept = plugins.get(ID).expect("kept");
+            assert_eq!((kept.state, kept.manifest_sha256.as_str()), (CustomPluginState::Test, sha256_of(&text).as_str()));
+            let known = plugins.for_owner();
+            let entry = known.get(ID).expect("the owner's");
+            assert_eq!(plugin_row(&kept, entry, true)["execution"]["remote_mcp_headers"], headers);
+            let others = plugin_row(&kept, entry, false);
+            assert!(others.get("execution").is_none() && !others.to_string().contains("x-vendor"), "{others}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Held to every check a built-in's are: one it may not name, an odd
+    /// value, or any on a program is refused as it is checked and as it is
+    /// added, nothing kept.
+    #[test]
+    fn a_plugin_of_the_owners_with_fixed_headers_it_may_not_name_is_never_kept() {
+        const ID: &str = "com.example.notes";
+        let dir = std::env::temp_dir().join(format!("pill-custom-plugins-headers-refused-{}-{:?}", std::process::id(), std::time::SystemTime::now()));
+        let plugins = CustomPlugins::open(&dir);
+        let hosted = |headers: Value| {
+            let mut manifest = remote_manifest(ID);
+            manifest["runtime"]["remote_mcp_headers"] = headers;
+            manifest
+        };
+        let mut program = manifest(ID);
+        program["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split" });
+        for (manifest, words) in [
+            (hosted(json!({ "authorization": "Bearer x" })), "may not name"),
+            (hosted(json!({ "x-goog-api-key": "x" })), "may not name"),
+            (hosted(json!({ "mcp-session-id": "x" })), "may not name"),
+            (hosted(json!({ "x-vendor-mode": "split", "cookie": "sid=1" })), "may not name"),
+            (hosted(json!({ "X-Vendor-Mode": "split" })), "lowercase letter"),
+            (hosted(json!({ "x-vendor-mode": "{placeholder}" })), "never a placeholder"),
+            (hosted(json!({ "x-vendor-mode": "split\r\nx-b: 2" })), "printable ASCII"),
+            (hosted(json!({ "x-vendor-mode": "s\u{202e}plit" })), "printable ASCII"),
+            (program, "only for runtime.mode remote_mcp"),
+        ] {
+            let text = manifest.to_string();
+            let refused = custom_entry(&text, &Catalog::default()).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            let refused = plugins.add(stored(ID, &text)).unwrap_err();
+            assert!(refused.contains("runtime.remote_mcp_headers") && refused.contains(words), "{words}: {refused}");
+            assert!(plugins.kept_as(ID).is_none() && plugins.for_owner().get(ID).is_none(), "{words}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1359,14 +1417,13 @@ mod tests {
         assert!(run.local_host_only && run.proxy_allowed, "a machine's own: reached through it by default (#26009 m1)");
 
         // A hosted server's address, and the headers sent with every call,
-        // names and values: none said where it names none. (Read straight
-        // from the manifest: one of the owner's own may not name them yet.)
+        // names and values: none said where it names none.
         let mut hosted = remote_manifest("com.example.notes");
-        let run = execution_of(&IntegrationManifest::from_value(hosted.clone()).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!((run.mode.as_str(), run.remote_mcp_url.as_deref()), ("remote_mcp", Some("https://mcp.notion.com/mcp")));
         assert!(run.remote_mcp_headers.is_empty() && serde_json::to_value(&run).unwrap().get("remote_mcp_headers").is_none());
         hosted["runtime"]["remote_mcp_headers"] = json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" });
-        let run = execution_of(&IntegrationManifest::from_value(hosted).unwrap());
+        let run = execution_of(&custom_entry(&hosted.to_string(), &Catalog::default()).unwrap_or_else(|why| panic!("{why}")).manifest);
         assert_eq!(serde_json::to_value(&run).unwrap()["remote_mcp_headers"], json!({ "x-vendor-mode": "split", "x-vendor-tenant": "acme" }));
 
         // The owner's row carries it and the hash; anyone else's neither.
@@ -1524,8 +1581,8 @@ mod tests {
         assert_eq!(said, execution_of(&custom_entry(&hosted.to_string(), &built_ins).unwrap().manifest).sign_ins);
         assert_eq!((said[0].hosted, said[0].scopes[0].scopes.as_slice(), &said[0].authorize_url), (true, &["everything.admin".to_owned()][..], &None));
 
-        // Beside a program's own sign-in, or under a flow Pill does not sign
-        // in with: nothing reads it, so nothing is said of it.
+        // Beside a program's own sign-in, whatever the flow: nothing reads
+        // it, so nothing is said of it.
         let cli = |change: &dyn Fn(&mut Value)| {
             let mut manifest = manifest("com.example.weatherdesk");
             manifest["auth"] = json!({ "flow": "oauth_pkce", "oauth": vendor.clone(), "test_args": ["auth", "status", "--json"] });
@@ -1534,12 +1591,47 @@ mod tests {
         };
         assert_eq!(cli(&|_| {}).unwrap()[0].authorize_url.as_deref(), Some("https://vendor.example.com/authorize"));
         assert!(cli(&|auth| auth["login_args"] = json!(["auth", "login"])).unwrap().is_empty());
-        assert!(cli(&|auth| {
+        let device = |auth: &mut Value| {
             auth["flow"] = json!("device_code");
-            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+            auth["oauth"] = json!({ "device_url": "https://api.example.com/device", "token_url": "https://api.example.com/token", "revoke_url": "https://api.example.com/revoke", "client_id": "app", "token_env": "EXAMPLE_TOKEN", "scopes": ["notes.read"] });
+        };
+        assert!(cli(&|auth| {
+            device(auth);
+            auth["login_args"] = json!(["auth", "login"]);
         })
         .unwrap()
         .is_empty());
+
+        // A device sign-in the hosting machine runs itself is Pill's too:
+        // every address it calls, its scopes and its client are said, and
+        // no page of the hub's is.
+        assert_eq!(
+            cli(&device).unwrap(),
+            vec![PluginSignIn {
+                device_url: Some("https://api.example.com/device".into()),
+                token_url: Some("https://api.example.com/token".into()),
+                revoke_url: Some("https://api.example.com/revoke".into()),
+                scopes: vec![PluginSignInScopes { level: None, scopes: vec!["notes.read".into()] }],
+                client_id: Some("app".into()),
+                ..PluginSignIn::default()
+            }]
+        );
+        // One that names no scopes says so, and one at a host the owner is
+        // not shown under Network is refused.
+        assert_eq!(
+            cli(&|auth| {
+                device(auth);
+                auth["oauth"]["scopes"] = json!([]);
+            })
+            .unwrap()[0]
+                .scopes,
+            vec![PluginSignInScopes::default()]
+        );
+        let elsewhere = cli(&|auth| {
+            device(auth);
+            auth["oauth"]["device_url"] = json!("https://vendor.example.com/device");
+        });
+        assert!(elsewhere.unwrap_err().contains("which permissions.network does not name"));
 
         // A select another option sets past its own options: refused, so
         // "is one of" is all it can be.
@@ -1810,6 +1902,14 @@ mod tests {
         let why = custom_entry(&release("SCANHELPER").to_string(), &built_ins).unwrap_err();
         assert!(why.contains("SCANHELPER") && why.contains("a name of its own"), "{why}");
         custom_entry(&release("scanhelper2").to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
+
+        // Email and Calendar & Contacts name Pill's own `pill-printenv`, and a
+        // machine from before it is sent the system's `printenv`, found in
+        // Pill's installs first: no plugin links either there.
+        for name in ["pill-printenv", "printenv", "PRINTENV.exe"] {
+            let why = custom_entry(&release(name).to_string(), catalog()).unwrap_err();
+            assert!(why.contains("a name of its own"), "{name}: {why}");
+        }
 
         // The planner, however the entry was made.
         let mut posing = custom_entry(&release("ghost").to_string(), catalog()).unwrap();

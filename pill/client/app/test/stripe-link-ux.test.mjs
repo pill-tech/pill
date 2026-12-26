@@ -73,16 +73,17 @@ test("Link's sign-in says phrase on every line it draws, never code: the guidanc
   // Each Link line, as the sheet draws it with `link` true.
   for (const w of [
     "`Pill asks ${who} for a verification phrase, which you approve on its sign-in page.`",
-    'const word = link ? "phrase" : "code";',
-    'const does = link ? "approve" : "enter";',
+    'const word = link ? "phrase" : page ? "sign-in link" : "code";',
+    'const does = () => (link ? "approve" : page ? "open" : filled() ? "confirm" : "enter");',
     "has not handed the ${word} over yet",
-    "${does} it there",
+    "${does()} it there",
     "aria-label={link ? `Phrase for ${x.entry.name}` : `Code for ${x.entry.name}`}",
-    "${cap(does)} it on ${x.entry.name}'s sign-in page",
+    "${cap(does())} it on ${x.entry.name}'s sign-in page",
     'x.say(link ? "Phrase ready" : "Code ready")',
     '"This verification phrase expired."',
-    'link ? "Get a new phrase" : "Get a new code"',
-    'link ? "Get a phrase" : "Get a code"',
+    'link ? "Get a new phrase" : linkOnly() ? "Get a new link" : "Get a new code"',
+    'link ? "Get a phrase" : page ? "Get sign-in link" : "Get a code"',
+    'const failSays = () => (link ? `${who} turned the request down.` : "The sign-in was not approved.");',
   ])
     assert.ok(device.includes(w), w);
   // No string DeviceKind draws says "code" unless it is the plain (non-Link) arm of a `link ?` choice.

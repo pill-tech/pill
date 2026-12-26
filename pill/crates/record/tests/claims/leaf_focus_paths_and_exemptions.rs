@@ -1112,7 +1112,7 @@ fn a_writing_helper_something_under_way_brings_back_holds_the_leads_claim() {
     idle(&w, &writer);
     assert_eq!(conflict(&w, &project, &beside).as_deref(), Some(held.as_str()), "blocked on its own ask, it writes again once answered: at work");
     assert!(!hub_starts(&mut w, &outcome, &workhorse, RUNNER), "the hub starts nothing beside it");
-    w.ok(World::agent(&writer), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+    w.ok(World::agent(&writer), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     assert_ne!(w.ask(&ask).state, AskState::Open, "the premise: withdrawn");
     idle(&w, &writer);
     assert_eq!(conflict(&w, &project, &beside), None, "its ask withdrawn, nothing else under way: nothing written");

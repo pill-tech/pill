@@ -65,7 +65,7 @@ fn raise(w: &mut World, asker: &ThreadId, item: Option<&ItemId>, title: &str) ->
 }
 
 fn withdraw(ask: &AskId, note: &str) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
 }
 
 fn wake_on(w: &mut World, target: WakeTarget, event: &str) -> WakeId {

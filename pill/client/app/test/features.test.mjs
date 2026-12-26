@@ -31,7 +31,7 @@ test("the ids are the hub's own, one for one and in its order", () => {
   assert.equal(F.FEATURE_PREFIX, /pub const FEATURE_PREFIX: &str = "([^"]+)";/.exec(FEATURES_RS)?.[1]);
 });
 
-test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations and Routines' new parts are lived with on Redpill; every other part is unfinished", () => {
+test("Inbox History, Background auto-compact (on by default there, so its off switch must be), a View's Data sources, capsules, a project's folders by machine, a Mac's permissions, sign-in with a pasted code, Telegram's sign-in in the app, media renders, folder access, the whole Deliverables list, secret leases, the pull request card, the composer's superpowers and the rebuilt setup guide are on every hub; limits on cloud sandboxes, pill.link cards, the Views' switcher, data age, preview and shapes, password manager sync, the Vault password, the hosting CLIs' browser sign-in, outward drafts, a machine's disk cleanup, a Settings search handed to an agent, a picture's Compare slider, the stepper through a thread's files, live subscriptions to integrations, Routines' new parts and what a dismissal's note carries are lived with on Redpill; every other part is unfinished", () => {
   const table = hubTable();
   assert.deepEqual(table.filter((f) => f.stage !== "Hidden"), [
     { id: "inbox_history", stage: "Stable" },
@@ -51,6 +51,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "disk_retention_ui", stage: "Redpill" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
+    { id: "integration_dev_clis_native_login", stage: "Redpill" },
     { id: "telegram_in_app_login", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
     { id: "outward_email_cal_drafts", stage: "Redpill" },
@@ -61,6 +62,7 @@ test("Inbox History, Background auto-compact (on by default there, so its off sw
     { id: "settings_search_ask_agent", stage: "Redpill" },
     { id: "deliverable_image_compare_slider", stage: "Redpill" },
     { id: "deliverable_thread_stepper", stage: "Redpill" },
+    { id: "ask_dismiss_attachments", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -208,7 +210,8 @@ test("sign-in with a pasted code waits for both the hub's words, and Settings as
 
   const api = source("settings/integrations/api.ts");
   assert.match(api, /const takesCodes = createMemo\(\(\) => hubTakesSignInCodes\(\)\);/);
-  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes\)/);
+  assert.match(api, /entries: catalogOf\(BUNDLED_MANIFESTS, m, login, codes, clis\)/);
+  assert.match(api, /const devClis = createMemo\(\(\) => hasFeature\("integration_dev_clis_native_login"\)\);/);
   assert.match(api, /return codes \? ways : ways\.flatMap\(\(m\) => withoutCodeWays\(m\) \?\? \[\]\);/, "the catalog leaves out what has no other way in");
   const kinds = source("settings/integrations/SetupKinds.tsx");
   assert.match(kinds, /if \(!hubTakesSignInCodes\(\) \|\| !f\.check\(\)\) return;/, "and the sheet still sends nothing");

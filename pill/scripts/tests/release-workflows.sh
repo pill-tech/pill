@@ -14,6 +14,11 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - secrets: what the programs are built with is the release-build
+#     environment's, given to the four jobs that compile and to no other, each
+#     of which first checks that it is there; prepare, whose environment is a
+#     reviewer's alone, is given none; and the live harness smoke's key is the
+#     harness-smoke environment's;
 #   - what is released is on the default branch or on the one release/vX.Y.Z
 #     named as its tag, and the maintainers' keys are the default branch's, in
 #     release.yml, mirror.yml and deploy-app-pages.yml alike;
@@ -34,6 +39,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 workflow="$repo/.github/workflows/release.yml"
 vm_workflow="$repo/.github/workflows/vm-image.yml"
+smoke_workflow="$repo/.github/workflows/harness-smoke.yml"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-release-workflows-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -339,6 +345,60 @@ for dry in ("true", "false"):
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
 PY
 
+exits "release.yml, harness-smoke.yml: each secret is its environment's, and only the jobs that need it have it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" "$smoke_workflow" <<'PY'
+import re, sys
+from graph import read
+jobs, text = read(sys.argv[1])
+built_with = ("PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET", "PILL_TELEGRAM_API_ID", "PILL_TELEGRAM_API_HASH")
+compiles = {"build", "build-macos", "rebuild", "rebuild-macos"}
+environments = lambda text: re.findall(r"^    environment:(.*)$", text, re.M)
+secrets = lambda text: set(re.findall(r"\bsecrets\b[^\s}]*", text))
+named = lambda j: environments(j.text)
+secret = lambda j: secrets(j.text)
+
+# No secret above the jobs, where every one of them would have it.
+assert not re.search(r"\bsecrets\b", text.split("\njobs:\n", 1)[0])
+# prepare waits for the reviewer of a release started by hand, and has no secret.
+assert named(jobs["prepare"]) == [" ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release' && 'release-trigger' || '' }}"], named(jobs["prepare"])
+assert not secret(jobs["prepare"]), secret(jobs["prepare"])
+for name, j in jobs.items():
+    if name in compiles:
+        assert named(j) == [" release-build"], (name, named(j))
+        assert secret(j) == {f"secrets.{s}" for s in built_with}, (name, secret(j))
+        continue
+    for word in ("release-build", *built_with):
+        assert word not in j.text, f"{name}: {word}"
+assert compiles | {"sign-macos-tarballs", "desktop", "harness-smoke"} == {n for n, j in jobs.items() if secret(j)}
+assert {n for n, j in jobs.items() if named(j)} == compiles | {"prepare", "sign-macos-tarballs", "desktop"}
+
+# The four check both before anything else, alike, and whatever the leg.
+checks = {}
+for name in compiles:
+    steps = re.split(r"^      - ", jobs[name].text.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+    first, rest = steps[:2], "".join(steps[2:])
+    assert [s.split("\n", 1)[0] for s in first] == ["name: Antigravity's client secret is set", "name: Pill's Telegram app is set"], (name, first)
+    for step in first:
+        assert not re.search(r"^        (if|uses|shell|continue-on-error):", step, re.M), (name, step)
+        assert "          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}\n" in step and "the release-build environment" in step, (name, step)
+    assert "prepare" in jobs[name].needs
+    assert re.findall(r"secrets\.(\w+)", "".join(first)) == list(built_with), name
+    assert "actions/checkout@" in rest and "setup-rust.sh" in rest and "build-release.sh" in rest, name
+    checks[name] = first
+assert all(c == checks["build"] for c in checks.values()), "the four jobs' checks differ"
+
+# The live harness smoke: its one job's key, asked of whoever calls it.
+smoke = "".join(l for l in open(sys.argv[2], encoding="utf-8") if not l.lstrip().startswith("#"))
+top, body = smoke.split("\njobs:\n", 1)
+assert re.findall(r"^  (\S.*)$", body, re.M) == ["smoke:"], "more than one job"
+assert environments(body) == [" harness-smoke"], environments(body)
+assert secrets(body) == {"secrets.OPENROUTER_API_KEY"} and "secrets." not in top
+called = top.split("\n  workflow_call:\n", 1)[1].split("\n  workflow_dispatch:\n", 1)[0]
+assert called.endswith("\n    secrets:\n      OPENROUTER_API_KEY:\n        required: true"), called
+caller = jobs["harness-smoke"].text
+assert "    uses: ./.github/workflows/harness-smoke.yml\n" in caller
+assert caller.split("\n    secrets:\n", 1)[1].strip() == "OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}", caller
+PY
+
 exits "release.yml: the provenance attested is the provenance released" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
 import re, sys
 from graph import read
@@ -479,6 +539,33 @@ sides; rm -rf "$rt/second"
 exits "reproduce: no second side" 1 compare
 sides; for s in first second; do mv "$rt/$s/pill-v1.2.3-macos-universal.tar.gz" "$rt/$s/pill-v1.2.2-macos-universal.tar.gz"; done
 exits "reproduce: another version's on both sides" 1 compare
+
+# The secrets' checks, run as each compiling job does, with no program on PATH:
+# in the bare container they come before any is installed.
+for j in build build-macos rebuild rebuild-macos; do
+  step "$workflow" "$j" "Antigravity's client secret is set" >"$tmp/check-ag.sh"
+  step "$workflow" "$j" "Pill's Telegram app is set" >"$tmp/check-tg.sh"
+  if [ -s "$tmp/check-ag.sh" ] && [ -s "$tmp/check-tg.sh" ]; then ok "$j: its secrets' checks are found"; else bad "$j: its secrets' checks are found"; fi
+  check() { # <ag|tg> <dry run> <env...>
+    local which="$1" dry="$2"; shift 2
+    env -i PATH=/nonexistent DRY_RUN="$dry" "$@" "$BASH" --noprofile --norc -exo pipefail "$tmp/check-$which.sh"
+  }
+  says() { if grep -q "^::$1::.*the release-build environment" "$tmp/out"; then ok "  ... with ${1/#error/an error}"; else bad "  ... with $1: $(cat "$tmp/out")"; fi; }
+  for dry in true false; do
+    exits "$j: Antigravity's secret set (dry run: $dry)" 0 check ag "$dry" AG_SECRET=sentinel-value
+    cat "$tmp/out" "$tmp/err" >"$tmp/said"
+    exits "$j: Telegram's app set (dry run: $dry)" 0 check tg "$dry" TG_ID=sentinel-value TG_HASH=sentinel-value
+    cat "$tmp/out" "$tmp/err" >>"$tmp/said"
+    want=1 how=error; [ "$dry" = false ] || want=0 how=warning
+    exits "$j: no Antigravity secret (dry run: $dry)" "$want" check ag "$dry" AG_SECRET=; says "$how"
+    for given in "TG_ID= TG_HASH=" "TG_ID=sentinel-value TG_HASH=" "TG_ID= TG_HASH=sentinel-value"; do
+      # shellcheck disable=SC2086
+      exits "$j: Telegram's app with ${given//sentinel-value/x} (dry run: $dry)" "$want" check tg "$dry" $given; says "$how"
+      cat "$tmp/out" "$tmp/err" >>"$tmp/said"
+    done
+    if grep -q sentinel-value "$tmp/said"; then bad "  ... no value printed: $(cat "$tmp/said")"; else ok "  ... no value printed, under bash -x too"; fi
+  done
+done
 
 # attest's bundle step, on bundles made here: one, of every file there is.
 step "$workflow" attest "The provenance bundle" >"$tmp/bundle.sh"

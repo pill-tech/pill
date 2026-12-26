@@ -4629,7 +4629,12 @@ fn kept_whole(value: &AnswerValue, noted: &[StoredFile], kept: &[AttachmentMeta]
         AnswerValue::Files { stored, .. } => stored.as_slice(),
         _ => &[],
     };
-    for file in uploaded.iter().chain(noted) {
+    kept_each(uploaded.iter().chain(noted), kept)
+}
+
+/// Each of `files` is one the hub gave its whole record of (`kept`).
+fn kept_each<'a>(files: impl IntoIterator<Item = &'a StoredFile>, kept: &[AttachmentMeta]) -> R<()> {
+    for file in files {
         if !kept.iter().any(|meta| StoredFile::from(meta) == *file) {
             return invalid(format!("no file `{}` is kept on the hub: upload it with `attachment.upload` and name the id it gives", file.id));
         }
@@ -4882,45 +4887,90 @@ pub(crate) fn withdraw(ctx: &mut Ctx, a: &AskWithdraw) -> R<Output> {
     }
     // Trimmed once: what is held, kept and told is the same note.
     let note = a.note.trim();
+    // What is attached to it, held to all an answer's is (`answer_part`).
+    // The actor is the caller itself here (the owner's assistant thread is
+    // never made the member), so each reference is one the sender reads.
+    let noted = hub::WithdrawnNoted {
+        files: a.note_files.clone(),
+        stored: noted_files(&a.note_files, &a.note_stored)?,
+        refs: noted_refs(ctx, ask.thread.as_ref(), ask.project.as_ref(), &a.note_refs)?,
+    };
+    kept_each(&noted.stored, &a.kept_files)?;
     // Withdrawn by its own command: a member's is a dismissal, said so on
     // screen; the record's own withdrawals (a thread settled or removed, a
     // rule, an edit) leave it unmarked. What waits on its answer is let go
     // with it, however quiet: each wake on `ask.answered:<ask>` cancelled,
     // each item's wait on it resolved `withdrawn`, and a thread that did not
     // ask it, whose wake was cancelled, told so; the threads that asked are
-    // never told there (`hub::withdraw_ask_as`), only by the note below.
-    hub::withdraw_ask_as(ctx, &mut ask, note, None, true)?;
+    // never told there (`hub::withdraw_ask_explicit`), only by the note below.
+    hub::withdraw_ask_explicit(ctx, &mut ask, note, noted)?;
     // A member's dismissal (or the owner's assistant's, for the owner) with
     // a note wakes each thread that asked, with the note: it is what to do
-    // instead. With no note it goes quietly. A thread's own cleanup (the
+    // instead. Files or references alone are a note. With none it goes
+    // quietly. A thread's own cleanup (the
     // asker, a starter, its Hive) and the hub's never wake a thread that
-    // asked. What `hub::withdraw_ask_as` lets go may still tell others: a
+    // asked. What `hub::withdraw_ask_explicit` lets go may still tell others: a
     // thread that did not ask, whose wake on the answer was cancelled, and
     // the project's Hive, of an item whose wait on it resolved or that
     // comes back from a park on it (as any resolved wait or fired park
     // tells it; that may be the asking check-in itself). Told after the ask
     // is withdrawn, so a blocking ask no longer holds it.
     // The note first: a quiet withdrawal reads nothing more.
-    if !note.is_empty()
+    let attached = ask.withdrawn.as_ref().is_some_and(|w| w.note_attached());
+    if (!note.is_empty() || attached)
         && (matches!(ctx.actor, Actor::Member { .. }) || owners_assistant_member(ctx, Some(&ask))?.is_some())
     {
-        let why = format!(
-            "The member dismissed your ask \u{201c}{}\u{201d} ({}) with a note:\n  {}\n  Dismissing is not an answer; do not treat it as approval. Act on the note above, or raise a new ask if you still need a decision.",
-            ask.title.trim(),
-            ask.id,
-            note.replace('\n', "\n  "),
-        );
         let mut threads: Vec<&ThreadId> = Vec::new();
         for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
             if !threads.contains(&thread) {
                 threads.push(thread);
             }
         }
+        // The files whole, as the hub keeps them, in the order named.
+        let files: Vec<AttachmentMeta> = a.note_files.iter().filter_map(|id| a.kept_files.iter().find(|meta| meta.id == *id)).cloned().collect();
         for thread in threads {
-            hub::tell_ask_thread(ctx, thread, &[&why], &[], DISMISSED_CAME, false)?;
+            // The references were resolved for the thread that asked: a
+            // merged draft's thread is told only those it may see itself.
+            let mut refs = ask.withdrawn.as_ref().map(|w| w.note_refs.clone()).unwrap_or_default();
+            if ask.thread.as_ref() != Some(thread) {
+                refs.clear();
+                for r in &a.note_refs {
+                    match super::attach::resolve_noted(ctx, Some(thread), ask.project.as_ref(), r) {
+                        Ok(seen) => refs.push(seen),
+                        Err(crate::ctx::Stop::No(_)) => {}
+                        Err(stop) => return Err(stop),
+                    }
+                }
+            }
+            if note.is_empty() && files.is_empty() && refs.is_empty() {
+                continue;
+            }
+            hub::tell_ask_thread(ctx, thread, &[&dismissed_line(&ask, note, &a.note_files, &a.note_stored, &refs)], &files, DISMISSED_CAME, false)?;
         }
     }
     Ok(Output::Done)
+}
+
+/// What a thread that asked is told of a dismissal: the note, then what
+/// came attached to it, a line each as under an answer's note
+/// ([`attached_items`]). Attachments alone are what to act on. With words
+/// alone it is what the client draws ahead of it, word for word
+/// (`client/sync/src/predict.ts`); with more, its start is.
+fn dismissed_line(ask: &Ask, note: &str, files: &[AttachmentId], stored: &[StoredFile], refs: &[pill_proto::attach::Resolved]) -> String {
+    let (said, lead, act) = if note.is_empty() {
+        (":".to_owned(), "Attached:", "what is attached")
+    } else {
+        (format!(" a note:\n  {}", note.replace('\n', "\n  ")), "Attached to the note:", "the note above")
+    };
+    let mut line = format!("The member dismissed your ask \u{201c}{}\u{201d} ({}) with{said}", ask.title.trim(), ask.id);
+    for item in attached_items(files, stored, refs, true) {
+        line.push_str(&format!("\n  {lead} {item}"));
+    }
+    if !files.is_empty() {
+        line.push_str("\n  The files uploaded come with this message.");
+    }
+    line.push_str(&format!("\n  Dismissing is not an answer; do not treat it as approval. Act on {act}, or raise a new ask if you still need a decision."));
+    line
 }
 
 /// How a dismissal's note for a hidden worker archived since it asked is
@@ -6092,7 +6142,7 @@ pub(crate) fn reroute_unseen(ctx: &mut Ctx) -> R<()> {
 /// lets that thread name it, rather than refusing it as no ask (or the
 /// thread as gone).
 fn thread_sees_ask(ctx: &mut Ctx, thread: &ThreadId, ask: &AskId) -> R<bool> {
-    thread_may_name(ctx, thread, &Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))
+    thread_may_name(ctx, thread, &Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }))
 }
 
 /// Whether `thread` sees `notice`: the record's guard (by
@@ -6753,13 +6803,18 @@ fn noted_lines(given: &PartAnswer, start: bool) -> Vec<String> {
 /// someone else wrote is told on one line (`attach::one_line`), so none
 /// reads as a line of the message of its own.
 pub(crate) fn noted_items(given: &PartAnswer, read: bool) -> Vec<String> {
+    attached_items(&given.note_files, &given.note_stored, &given.note_refs, read)
+}
+
+/// [`noted_items`], of any note's: an answer's, or a dismissal's.
+fn attached_items(files: &[AttachmentId], stored: &[StoredFile], refs: &[pill_proto::attach::Resolved], read: bool) -> Vec<String> {
     let one_line = outside_words;
     let mut items = Vec::new();
-    if !given.note_files.is_empty() {
-        let files = uploaded_line(&given.note_files, &given.note_stored);
+    if !files.is_empty() {
+        let files = uploaded_line(files, stored);
         items.push(files.strip_prefix("uploaded ").unwrap_or(&files).to_owned());
     }
-    for r in &given.note_refs {
+    for r in refs {
         let within = match (&r.project, &r.project_name) {
             (Some(id), Some(name)) if r.kind != "project" => format!(", in the project \u{201c}{}\u{201d} ({id})", one_line(name)),
             (Some(id), None) if r.kind != "project" => format!(", in the project {id}"),

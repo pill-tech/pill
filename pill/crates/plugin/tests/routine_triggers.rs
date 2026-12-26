@@ -458,7 +458,7 @@ fn triggers_policy_says_what_triggers_does() {
         let refused = with(policy.clone(), reason.clone(), triggers).expect_err(words);
         assert!(refused.contains(words), "{policy} {reason}: {refused}");
     }
-    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare", "vercel", "railway", "firebase", "planetscale", "circleci", "replicate", "comfyui", "elevenlabs", "bigcapital", "quickbooks", "stripe-link", "zendesk"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
+    for id in ["wacli", "imessage", "zoho-cliq", "github", "uber", "emails", "forgejo", "apple-calendar", "apple-reminders", "cloudflare", "vercel", "railway", "firebase", "planetscale", "circleci", "replicate", "comfyui", "bigcapital", "quickbooks", "stripe-link", "zendesk"].into_iter().chain(CLOUD_CALLS.iter().map(|call| call.0)) {
         assert_eq!(bundled(id)["triggers_policy"], "enabled", "{id}");
     }
     // Neither can be read from the machine that keeps it: each AUDIT.md says why.
@@ -503,7 +503,6 @@ const CALLS: &[Call] = &[
     ("replicate", "prediction.status_changed", 10, &[("prediction", "gm3qorzdhgbfurvjtvhg6dckhu")], &["prediction", "show", "gm3qorzdhgbfurvjtvhg6dckhu", "--json"]),
     ("replicate", "predictions.status_changed", 30, &[], &["prediction", "list", "--json"]),
     ("comfyui", "jobs.status_changed", 10, &[], &["jobs", "ls", "--limit", "100"]),
-    ("elevenlabs", "conversations.new", 120, &[("agent", "agent_3701k3tt")], &["agents", "conversations", "list", "--agent-id", "agent_3701k3tt", "--exclude-statuses", "initiated", "--exclude-statuses", "in-progress", "--exclude-statuses", "processing", "--page-size", "100", "--format", "json"]),
     ("bigcapital", "invoices.changed", 600, &[], &["invoices", "list", "--page-size", "50"]),
     ("quickbooks", "invoices.changed", 600, &[], &["invoices", "list", "--order-by", "MetaData.LastUpdatedTime DESC", "--limit", "100"]),
     ("stripe-link", "spend_request.status_changed", 10, &[("request", "lsrq_1A2b3C")], &["spend-request", "retrieve", "lsrq_1A2b3C", "--filter-output", "id,status,merchant_name,amount,currency,expires_at,updated_at", "--format", "json"]),
@@ -515,10 +514,6 @@ const CALLS: &[Call] = &[
 /// What Zendesk's two ticket lists print of a ticket: never its text.
 const TICKET_FIELDS: &str = "id,subject,status,priority,type,requester_id,assignee_id,group_id,organization_id,tags,via.channel,created_at,updated_at";
 
-/// Those that name no Read-only commands: a Read-only sign-in is held by the
-/// vendor's own token, and these are the lists they read by.
-const NO_READ_ONLY_LIST: &[(&str, &[&str])] = &[("planetscale", &["deploy-request", "list"]), ("railway", &["deployment", "list"])];
-
 #[test]
 fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
     use pill_proto::integrations_exec::{escapes_with, EscapeOptions};
@@ -529,9 +524,7 @@ fn the_connected_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!((trigger.kind, trigger.poll_interval_secs, trigger.subscription_only), (TriggerKind::Poll, Some(*every), false), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        let reads = NO_READ_ONLY_LIST.iter().find(|(of, _)| of == folder).map(|(_, words)| json!([words]));
-        assert!(reads.is_none() || raw["runtime"]["tier_subcommands"].is_null(), "{folder} names its Read-only commands now: hold it to them");
-        let listed = reads.unwrap_or_else(|| raw["runtime"]["tier_subcommands"]["read_only"].clone());
+        let listed = raw["runtime"]["tier_subcommands"]["read_only"].clone();
         let allowed = listed.as_array().unwrap_or_else(|| panic!("{folder} says what Read-only may run"));
         assert!(allowed.iter().any(|sub| sub.as_array().unwrap().iter().zip(argv.iter()).all(|(want, have)| want == have) && sub.as_array().unwrap().len() <= argv.len()), "{folder} {id}: Read-only may run it");
         for word in *argv {
@@ -574,7 +567,6 @@ fn a_connected_clis_parameter_is_never_a_flag_a_path_or_another_query() {
         ("circleci", "runs.status_changed", "project", &["repo", "gh/repo", "gh/o/r/x", "gh/../r", "-c/o/r", "https://x/y", ""]),
         ("circleci", "runs.status_changed", "branch", &["-c", "../x", "a b", "$X", ""]),
         ("replicate", "prediction.status_changed", "prediction", &["--web", "a/b", "A1", "a b", ""]),
-        ("elevenlabs", "conversations.new", "agent", &["--api-key", "a/b", "@file", "a b", ""]),
         ("stripe-link", "spend_request.status_changed", "request", &["--include", "csmrpd_1", "lsrq_1/../x", "lsrq_1?include=card", "lsrq_1 --include", ""]),
         ("zendesk", "ticket.commented", "ticket", &["-1", "042", "12/x", "12?x=1", "all", ""]),
     ] {
@@ -686,7 +678,8 @@ fn the_cloud_clis_triggers_run_read_only_words_of_their_own() {
         assert_eq!((trigger.kind, trigger.poll_interval_secs), (TriggerKind::Poll, Some(*every)), "{folder} {id}");
         assert!(trigger.dedupe_key.is_some(), "{folder} {id}: its items are told apart");
         assert_eq!(of.trigger_args(trigger, &params(given), None).unwrap_or_else(|why| panic!("{folder}: {why}")), words(argv), "{folder} {id}");
-        // Azure's and Heroku's lists name these; the others keep no list.
+        // Azure's, Fly.io's and Heroku's lists name these; the others keep
+        // no list.
         assert!(of.runtime.tier_allows(CapabilityTier::ReadOnly, &words(argv)), "{folder} {id}: Read-only may run it");
         // It runs confined to the hosts its manifest names, so it names some.
         assert!(of.permissions.files.is_empty() && !of.permissions.network.is_empty(), "{folder}: confined, with its vendor's hosts to reach");

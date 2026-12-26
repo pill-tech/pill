@@ -129,6 +129,7 @@ pub mod systemd_scope;
 pub(crate) mod tasks;
 pub mod terminals;
 pub mod threads;
+pub mod tool_keys;
 pub mod tools;
 pub mod update;
 pub mod usage;

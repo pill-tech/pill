@@ -1760,6 +1760,19 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
   min-width: 0;
   font: var(--u-t-title);
 }
+/* The way back to the step before (`Sheet`'s `back`): its arrow over the body's own edge and close to the title, its
+   press reaching past both. */
+.u-sheet-h > .u-sheet-bk {
+  margin-inline: -12px -8px;
+}
+@media (pointer: coarse) {
+  .u-sheet-h > .u-sheet-bk {
+    margin-inline: -16px -12px;
+  }
+}
+html[data-u-at="phone"] .u-sheet-h > .u-sheet-bk {
+  margin-inline: -16px -12px;
+}
 .u-sheet-b {
   grid-row: 3;
   min-height: 0;

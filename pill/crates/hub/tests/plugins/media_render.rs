@@ -337,7 +337,7 @@ async fn media_render_cli_output_on_another_machine_is_refused_before_it_runs() 
     let writer = w.writer.clone();
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     pill_hub::integrations::media_render::set_exec_for_tests(&w.hub.way, fake(true, runs.clone(), || Box::pin(async { Ok(json!({ "exit_code": 0, "duration_ms": 1 })) })));
-    let refused = w.call(&writer, "media_render_start", json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 1, "label": "Whoosh", "command": ["sfx", "whoosh"], "output_file_path": "/w/out/whoosh.mp3" })).await.unwrap_err();
+    let refused = w.call(&writer, "media_render_start", json!({ "provider": "replicate", "operation": "predict", "model": "black-forest-labs/flux-schnell", "label": "Poster", "command": ["run", "black-forest-labs/flux-schnell"], "output_file_path": "/w/out/poster.png" })).await.unwrap_err();
     assert!(refused.contains("another machine") && refused.contains("nothing ran"), "{refused}");
     assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
     let all = w.call(&writer, "media_render_status", json!({})).await.unwrap();
@@ -348,6 +348,39 @@ async fn media_render_cli_output_on_another_machine_is_refused_before_it_runs() 
     // Over the threshold and approved by the thread itself: said so.
     let agent = w.call(&writer, "media_render_start", json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 10, "batch_count": 3, "label": "Teaser", "approved": true })).await.unwrap();
     assert_eq!((agent["render"]["state"].as_str(), agent["render"]["approved_by"].as_str()), (Some("queued"), Some("agent")), "{agent}");
+}
+
+/// Runway and ElevenLabs are hosted: a `command` is refused with the way to
+/// their MCP tools, nothing run or kept; without one the thread drives the
+/// task itself and reports it to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_hosted_providers_take_no_command_and_are_driven_by_their_thread() {
+    let mut w = world("niw7-hosted").await;
+    let writer = w.writer.clone();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    pill_hub::integrations::media_render::set_exec_for_tests(&w.hub.way, fake(false, runs.clone(), || Box::pin(async { Ok(json!({ "exit_code": 0, "duration_ms": 1 })) })));
+    for (name, start) in [
+        ("ElevenLabs", json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 1, "label": "Whoosh", "deliverable_name": "Whoosh.wav", "media_type": "audio/wav" })),
+        ("Runway", json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 5, "label": "Teaser", "deliverable_name": "Teaser.mp4", "media_type": "video/mp4" })),
+    ] {
+        let before = w.call(&writer, "media_render_status", json!({})).await.unwrap()["count"].clone();
+        let mut with_command = start.clone();
+        with_command["command"] = json!(["say", "hello"]);
+        let refused = w.call(&writer, "media_render_start", with_command).await.unwrap_err();
+        assert!(refused.contains(&format!("{name} renders run through its MCP tools")) && refused.contains("media_render_update"), "{name}: {refused}");
+        assert_eq!(w.call(&writer, "media_render_status", json!({})).await.unwrap()["count"], before, "{name}: nothing kept");
+
+        let started = w.call(&writer, "media_render_start", start).await.unwrap_or_else(|why| panic!("{name}: {why}"));
+        let (id, state) = render_of(&started);
+        assert_eq!(state, "queued", "{name}: {started}");
+        let running = w.call(&writer, "media_render_update", json!({ "render": id, "state": "running", "progress": { "stage": "rendering", "percent": 50 } })).await.unwrap();
+        assert_eq!(render_of(&running).1, "running", "{name}");
+        let bytes = base64::engine::general_purpose::STANDARD.encode(b"RIFF....WAVEfmt ");
+        let done = w.call(&writer, "media_render_update", json!({ "render": id, "state": "succeeded", "actual_credits": 40, "output_bytes_base64": bytes })).await.unwrap();
+        assert_eq!((render_of(&done).1.as_str(), done["render"]["actual_credits"].as_f64()), ("succeeded", Some(40.0)), "{name}: {done}");
+        assert!(done["render"]["deliverable_id"].is_string(), "{name}: its output is registered: {done}");
+    }
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "no program is ever run for them");
 }
 
 /// Render sight holds the record's walls: a thread that straddles a sealed
@@ -547,7 +580,7 @@ async fn a_hub_that_offers_renders_answers_their_tools_and_keeps_working_assets(
 /// Every program the studio was sent, as `<integration> <arguments>`.
 type Ran = Arc<std::sync::Mutex<Vec<String>>>;
 
-/// A studio that keeps ElevenLabs, Replicate and Blender, each signed in and
+/// A studio that keeps Replicate and Blender, each signed in and
 /// given to the Studio project, and a thread that runs on it: the thread,
 /// and every program it was sent (each answered as done).
 async fn on_a_studio(w: &mut World) -> (ThreadId, Ran) {
@@ -572,7 +605,7 @@ async fn on_a_studio(w: &mut World) -> (ThreadId, Ran) {
         }
     });
     let project = w.studio.clone();
-    for integration in ["elevenlabs", "replicate", "blender"] {
+    for integration in ["replicate", "blender"] {
         w.done(&member, "integration.connect", json!({ "integration_id": integration, "default_node": id })).await;
         let profile = w.created("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "account_label": "studio", "capability_tier": "standard" })).await;
         signed_in(&w.hub, &profile).await;
@@ -588,14 +621,13 @@ fn exec_of(line: &str) -> Value {
     json!({ "integration": words.next().unwrap(), "args": words.collect::<Vec<_>>() })
 }
 
-const METERED: [&str; 8] = [
-    "elevenlabs say hello --output /w/a.mp3",
-    "elevenlabs text-to-speech convert --voice-id x --text hello",
-    "elevenlabs text-to-sound-effects convert --text thunder",
-    "elevenlabs music compose --json {}",
+const METERED: [&str; 7] = [
     "replicate run black-forest-labs/flux-schnell prompt=x",
+    "replicate stream meta/llama prompt=x",
     "replicate prediction create black-forest-labs/flux-schnell prompt=x",
+    "replicate model run black-forest-labs/flux-schnell prompt=x",
     "blender --session s1 render.frame",
+    "blender render.frame --out a.png",
     "blender render.animation",
 ];
 
@@ -614,28 +646,19 @@ async fn a_direct_metered_render_is_refused_before_it_runs_and_the_rest_pass() {
         }
     }
     // One that only prints its result is sent the way that keeps it whole.
-    let prints = w.call(&thread, "integration_exec", exec_of("elevenlabs speech-to-text convert --file /w/a.mp3")).await.unwrap_err();
+    let prints = w.call(&thread, "integration_exec", exec_of("replicate run a/b prompt=x")).await.unwrap_err();
     for said in ["only prints its result", "leave out `command`", "queued or running, not while it waits for approval", "`integration_exec` and `output_file`", "media_render_update", "at most 4 KiB", "do not run it yourself"] {
         assert!(prints.contains(said), "{said}: {prints}");
     }
     // Past `--` it is text, not a flag: still a render.
-    let text = w.call(&thread, "integration_exec", exec_of("elevenlabs text-to-speech convert --voice-id x --text hello -- --schema")).await.unwrap_err();
+    let text = w.call(&thread, "integration_exec", exec_of("replicate run a/b prompt=x -- --help")).await.unwrap_err();
     assert!(text.contains("media_render_start"), "{text}");
-    // `say` ignores a dry run and would spend: blocked by its manifest.
-    let dry = w.call(&thread, "integration_exec", exec_of("elevenlabs say hello --dry-run")).await.unwrap_err();
-    assert!(dry.contains("--dry-run") && !dry.contains("media_render_start"), "{dry}");
     assert!(ran.lock().unwrap().is_empty(), "the studio was never asked: {ran:?}");
 
     let passes = [
-        "elevenlabs user get",
-        "elevenlabs voices search --search say",
-        "elevenlabs say --help",
-        "elevenlabs text-to-speech convert --voice-id x --text hello --dry-run",
-        "elevenlabs text-to-speech convert_with_timestamps --schema",
-        "elevenlabs text-to-speech convert_with_timestamps --spec",
-        "elevenlabs say --schema",
         "replicate account current",
         "replicate prediction list",
+        "replicate run --help",
         "blender --session s1 session.ping",
         "blender describe render.frame",
     ];
@@ -782,8 +805,8 @@ async fn a_succeeded_render_with_no_output_file_tells_what_it_printed() {
 async fn a_started_render_runs_the_command_a_direct_call_is_refused() {
     let mut w = world("niw7-tracked").await;
     let (thread, ran) = on_a_studio(&mut w).await;
-    let command = ["say", "hello", "--output", "/w/a.mp3"];
-    let started = w.call(&thread, "media_render_start", json!({ "provider": "elevenlabs", "operation": "text_to_speech", "character_count": 5, "label": "Greeting", "command": command })).await.unwrap();
+    let command = ["run", "black-forest-labs/flux-schnell", "prompt=x"];
+    let started = w.call(&thread, "media_render_start", json!({ "provider": "replicate", "operation": "predict", "model": "black-forest-labs/flux-schnell", "label": "Poster", "command": command })).await.unwrap();
     let (id, state) = render_of(&started);
     assert_eq!(state, "running", "{started}");
     state_within(&mut w, &thread, &id, "succeeded").await;
@@ -805,11 +828,13 @@ async fn the_catalog_marks_metered_integrations_and_a_narrow_lookup_says_how_to_
         assert!(!found.is_empty() && found.len() <= 3, "{name}: {narrow}");
         let eleven = found.iter().find(|i| i["id"] == "elevenlabs").unwrap_or_else(|| panic!("{name}: {narrow}"));
         assert_eq!(eleven["media_render"], marker("elevenlabs"), "{name}");
-        // Over the inline cap by itself, and the only match: it is all
-        // there, so it is never said to be cut, nor to ask again.
-        assert!(serde_json::to_vec(&narrow).unwrap().len() > pill_hub::projection::AGENT_READ_BYTE_CAP && narrow["total"] == 1, "{name}: the premise: {narrow}");
+        // The only match, and with its note on the render tools over the
+        // inline cap by itself: it is all there, so it is never said to be
+        // cut, nor to ask again.
+        assert_eq!(narrow["total"], 1, "{name}: {narrow}");
+        assert!(!offered || serde_json::to_vec(&narrow).unwrap().len() > pill_hub::projection::AGENT_READ_BYTE_CAP, "{name}: the premise: {narrow}");
         assert!(narrow.get("truncated").is_none() && narrow.get("note").is_none(), "{name}: {narrow}");
-        assert!(eleven["safety_notes"].to_string().contains("Every generation spends credits") && eleven["quick_examples"].to_string().contains("elevenlabs say"), "{name}: {eleven}");
+        assert!(eleven["safety_notes"].to_string().contains("Every generation spends credits") && eleven["quick_examples"].to_string().contains("creative_generate_speech"), "{name}: {eleven}");
         // The render tools are named only by a hub that has them, suggested too.
         assert_eq!(narrow.to_string().contains("media_render_"), offered, "{name}: {narrow}");
         let suggested = w.call(&thread, "integration_suggest", json!({ "task": "elevenlabs voiceover" })).await.unwrap();
@@ -823,7 +848,7 @@ async fn the_catalog_marks_metered_integrations_and_a_narrow_lookup_says_how_to_
         let broad = w.call(&thread, "integration_catalog", json!({})).await.unwrap();
         let listed = broad["integrations"].as_array().unwrap();
         assert!(listed.len() > 3 && listed.iter().all(|i| i.get("safety_notes").is_none() && i.get("quick_examples").is_none()), "{name}: a broad listing is compact");
-        for provider in ["elevenlabs", "replicate", "blender"] {
+        for provider in ["replicate", "blender"] {
             let one = listed.iter().find(|i| i["id"] == provider).unwrap_or_else(|| panic!("{name}: {provider} is connected, so listed first"));
             assert_eq!(one["media_render"], marker(provider), "{name}");
         }

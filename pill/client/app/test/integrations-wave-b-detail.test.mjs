@@ -326,7 +326,7 @@ test("Can do says what the level lets it do: the way's words, else the level's p
   assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
   assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
   assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
-  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Also changes settings and members"]);
+  assert.deepEqual(canDo("hetzner-cloud", "admin")().says, ["Full access"]);
   // A level no longer offered lets it do nothing until it is raised.
   assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
   assert.deepEqual(canDo("quarto", "read_only")().says, []);
@@ -1068,6 +1068,11 @@ test("N1: what a plugin runs, on its page and in Approve's confirm, read from th
   assert.equal(W.scopeCounts({ hosted: false, scopes: [{ level: "read_only", scopes: ["a"] }, { level: "admin", scopes: [] }] }), "Read-only\u00a01, Admin:\u00a0server\u00a0default");
   assert.deepEqual(keys(signs([{ ...signIn, client_id: "{client_id}" }])), ["Sign-in client"]);
   assert.deepEqual(keys(signs([signIn])), [], "nothing set, nothing said");
+  // A device sign-in opens no address of the manifest's, and every one its machine calls is said, in the confirm too.
+  const device = { ...signIn, device_url: "https://x.example/d", token_url: "https://x.example/t", revoke_url: "https://x.example/r", scopes: [{ scopes: ["a.read"] }], client_id: "app" };
+  assert.deepEqual(keys(signs([device])), ["Sign-in addresses", "Scopes", "Sign-in client"]);
+  assert.deepEqual(keys(signs([device], true)), ["Sign-in addresses", "Scopes"]);
+  for (const k of ["device_url", "revoke_url"]) assert.deepEqual(keys(signs([{ ...signIn, [k]: device[k] }], true)), ["Sign-in addresses"], k);
   assert.deepEqual(keys(signs(undefined)), [], "a hub that does not say it");
   assert.deepEqual(keys(signs([{ ...signIn, scopes: [{ scopes: [] }] }])), ["Scopes"], "none specified is said, never passed over");
   const src = W2src();
@@ -1218,7 +1223,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   assert.equal(a.ok, true);
   assert.equal(a.output.plugin_kind, "mcp", "the answer's own kind is its tag");
   // N1: what it runs, read from the owner's row; nothing said, nothing read.
-  const execution = { mode: "stdio_mcp", command: "askdesk-mcp", args: ["serve"], env_overrides: { DO_NOT_TRACK: 1 }, proxy_allowed: true, install: { strategy: "npm", version: "1.0.0", package: "askdesk-mcp", downloads: [{ platform: "x" }] }, triggers: [{ id: "a.b", kind: "poll", args: ["x"], every_secs: 60 }, { name: "no id" }], setup: [{ step: "test", mcp_tool: "ask" }, { args: ["no step"] }], seed_files: ["c/s.json"], extra_envs: ["A_DIR", ""], secret_envs: ["A_TOKEN", ""], sign_ins: [{ provider: "work", hosted: "yes", authorize_url: "https://{r.s}/a", token_url: "https://{r.s}/t", setup_values: [{ name: "r.s", chosen: true, values: ["x.example", ""] }, { name: "", values: ["y"] }, { name: "z", values: [] }], extra_params: { prompt: "consent" }, scopes: [{ level: "read_only", scopes: ["a.read", ""] }, { level: "standard", scopes: [] }], registration: "dcr", require_granted_scope: true }, {}] };
+  const execution = { mode: "stdio_mcp", command: "askdesk-mcp", args: ["serve"], env_overrides: { DO_NOT_TRACK: 1 }, proxy_allowed: true, install: { strategy: "npm", version: "1.0.0", package: "askdesk-mcp", downloads: [{ platform: "x" }] }, triggers: [{ id: "a.b", kind: "poll", args: ["x"], every_secs: 60 }, { name: "no id" }], setup: [{ step: "test", mcp_tool: "ask" }, { args: ["no step"] }], seed_files: ["c/s.json"], extra_envs: ["A_DIR", ""], secret_envs: ["A_TOKEN", ""], sign_ins: [{ provider: "work", hosted: "yes", authorize_url: "https://{r.s}/a", token_url: "https://{r.s}/t", setup_values: [{ name: "r.s", chosen: true, values: ["x.example", ""] }, { name: "", values: ["y"] }, { name: "z", values: [] }], extra_params: { prompt: "consent" }, scopes: [{ level: "read_only", scopes: ["a.read", ""] }, { level: "standard", scopes: [] }], registration: "dcr", require_granted_scope: true }, { device_url: "https://x.example/d", token_url: "https://x.example/t", revoke_url: "https://x.example/r", client_id: "app" }, {}] };
   const own = API.readCatalogAnswer({ plugins: [{ id: "x.y", name: "Y", state: "test", manifest_sha256: "sha256:ab", execution }] }).plugins[0];
   assert.equal(own.manifest_sha256, "sha256:ab");
   assert.deepEqual(own.runs, {
@@ -1237,6 +1242,7 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     secret_envs: ["A_TOKEN"],
     sign_ins: [
       { provider: "work", hosted: false, authorize_url: "https://{r.s}/a", token_url: "https://{r.s}/t", setup_values: [{ name: "r.s", chosen: true, values: ["x.example"] }], extra_params: { prompt: "consent" }, scopes: [{ level: "read_only", scopes: ["a.read"] }, { level: "standard", scopes: [] }], registration: "dcr", require_granted_scope: true, token_audiences: [] },
+      { hosted: false, device_url: "https://x.example/d", token_url: "https://x.example/t", revoke_url: "https://x.example/r", setup_values: [], extra_params: {}, scopes: [], client_id: "app", require_granted_scope: false, token_audiences: [] },
       { hosted: false, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] },
     ],
   });
@@ -1314,7 +1320,7 @@ test("AWS: a profile from before its ways in reads as its access key; an IAM Ide
   const device = kinds.slice(at, kinds.indexOf("\nfunction ", at + 10));
   assert.match(device, /const f = useInputs\(x, \{ onEnter: /);
   assert.match(device, /const open = \(\) => \{\n[^]*?if \(!f\.check\(\)\) return;\n[^]*?void x\.run\(\{ step: "login", stream: true, secrets: f\.secrets, clear: f\.clear, account: f\.account,/);
-  assert.match(device, /<Show when=\{!found\(\)\.code\}>\{f\.el\(\)\}<\/Show>/);
+  assert.match(device, /<Show when=\{!ready\(\)\}>\{f\.el\(\)\}<\/Show>/);
 });
 
 test("Shopify's device-code sheet asks for what it needs before its sign-in (Review 2 P2-1)", () => {

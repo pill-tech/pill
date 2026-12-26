@@ -1390,9 +1390,11 @@ mod ceilings {
     // ceiling rises by 2_000 B: worker 229_000 -> 231_000, writer 235_500 ->
     // 237_500, Hive 386_000 -> 388_000, home 560_000 -> 562_000, owner
     // 604_500 -> 606_500.
-    pub const WORKER_BYTES: usize = 231_000;
+    // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`,
+    // #65003): adds ~1_500 B across all 5 tiers.
+    pub const WORKER_BYTES: usize = 232_500;
     pub const WRITER_TOOLS: usize = 231;
-    pub const WRITER_BYTES: usize = 237_500;
+    pub const WRITER_BYTES: usize = 239_000;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1443,8 +1445,9 @@ mod ceilings {
     // rises to the next 500 B (383_500 -> 384_000).
     // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1): Hive 351.
     // Live subscriptions (+3, see the worker's note): Hive 354.
+    // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`, #65003): +1_500 B.
     pub const HIVE_TOOLS: usize = 354;
-    pub const HIVE_BYTES: usize = 388_000;
+    pub const HIVE_BYTES: usize = 389_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1600,10 +1603,11 @@ mod ceilings {
     // home and owner byte ceilings raised by +3_000 B over AVW-1 + NI-W5.
     // Measured with it at main `229f891e1e`: home 557_294 B, owner 601_599 B.
     // Live subscriptions (+3, see the worker's note): home 556, owner 599.
+    // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`, #65003): +1_500 B.
     pub const HOME_TOOLS: usize = 556;
-    pub const HOME_BYTES: usize = 562_000;
+    pub const HOME_BYTES: usize = 563_500;
     pub const OWNER_TOOLS: usize = 599;
-    pub const OWNER_BYTES: usize = 606_500;
+    pub const OWNER_BYTES: usize = 608_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

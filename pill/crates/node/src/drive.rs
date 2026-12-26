@@ -3126,6 +3126,9 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         } else {
             let ended = node.engine.end_processes(&held.chat).await?;
             crate::grants::forget_started(&held.chat);
+            // The key it was given goes with it: the new harness's run is
+            // given its own.
+            node.shared.tools.revoke_key_of(node.store(), &row.thread)?;
             tracing::info!(thread = %row.thread, from = %held.harness, to = %row.harness, ended, handoff = handoff.is_some(), "the thread runs in another harness from this turn");
             // Nothing left to drain: the hub's draining lease of it goes.
             if handoff.is_some_and(|handoff| handoff.drains) {
@@ -3408,6 +3411,9 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             crate::checkpoints::rewind_settled(&row.thread);
             node.engine.end_processes(&row.chat).await?;
             crate::grants::forget_started(&row.chat);
+            // Its key goes with the session, as in a rotation: the hub counts
+            // this turn as the rotation, if one was due.
+            node.shared.tools.revoke_key_of(node.store(), &row.thread)?;
             node.engine.start_fresh(&row.chat, &row.folder, &row.harness)?;
             // The opening first, as a handoff's: what follows the earlier
             // conversation is said to be the member's edited message, so
@@ -3444,6 +3450,9 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             if !harness_changed {
                 node.engine.end_processes(&row.chat).await?;
                 crate::grants::forget_started(&row.chat);
+                // Its key goes with the session, as in a rotation: the hub
+                // counts this turn as the rotation, if one was due.
+                node.shared.tools.revoke_key_of(node.store(), &row.thread)?;
             }
             let resumed = match &handoff.delta {
                 Some(delta) => {
@@ -3980,6 +3989,10 @@ pub(crate) async fn rotate_session(node: &Arc<Node>, row: &ThreadRow, message: &
         tracing::warn!(thread = %row.thread, "a session rotation waits for a deferred retention purge it could not do now: not rotated");
         return Ok(false);
     }
+    // The key the old session was given goes with it, wherever it was
+    // copied to: the fresh session's run is given another. Not before here:
+    // a session kept above still runs on it.
+    node.shared.tools.revoke_key_of(node.store(), &row.thread)?;
     node.engine.start_fresh(&row.chat, &row.folder, &row.harness)?;
     tracing::info!(thread = %row.thread, ended, "the thread's harness session rotates: its next run starts a fresh session");
     threads::note(

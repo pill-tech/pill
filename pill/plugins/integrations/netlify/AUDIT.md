@@ -133,7 +133,7 @@ Named in `safety_notes`: production deploys and deploy restore/rollback, `sites:
 
 | Blocked | Why |
 |---|---|
-| `login`, `logout`, `switch` | With the token in `NETLIFY_AUTH_TOKEN`, `login` exits early, but `login --new` and `switch` still write the global config, which on macOS is the shared `~/Library/Preferences/netlify/config.json`; `logout` clears it. Blocked for parity with Railway, pscale and Docker; the safety note already told agents not to run them. |
+| `login`, `logout`, `switch` | With the token in `NETLIFY_AUTH_TOKEN`, `login` exits early, but `login --new` and `switch` still write the global config; `logout` clears it. Blocked for parity with Railway, pscale and Docker; the safety note already told agents not to run them. |
 - Verification in a clean cloud sandbox (manifest schema and checks at `39ef832b1`): Draft 2020-12 13/13 (python-jsonschema, ajv strict); `check(None, true)` 13/13 pass and `check(None, false)` 13/13 refused; 1,708 blocked-entry forms and 117 attack commands refused, including `go-migrate`, `sandbox cp`, `migrations squash` and Netlify `login`/`logout`/`switch`; normal calls and `test_args` run; `PLANETSCALE_ORG` no longer declared.
 
 ## Sign-in sheet (2026-12-14)
@@ -188,3 +188,31 @@ The verdicts above were written when an integration was reached from other machi
 
 - **No manifest change.** `deploy` builds locally by default and runs Build Plugins as JavaScript in `node`. That is everyday use and stays open; from elsewhere a call starts in an empty scratch folder and may run only Netlify's own programs.
 - **Still open (trade-off).** What a call may change is bounded by the token's own access and the grant's level. Give the profile's credential the narrowest scope the granted projects need, or turn the switch off.
+
+## Browser sign-in (2026-12-23)
+
+Two ways in: `browser` (first) and `api_token`, the pasted personal access token as before (same secret name, variable and page). A profile made before this keeps signing in with its token (`legacy_provider`). This section supersedes what is said above of a global config shared on macOS.
+
+- **Sign-in.** `netlify login --new` at a terminal: without one the CLI prints a ticket to check later and exits (`isInteractive()`, `dist/commands/base-command.js`), so the node gives the owner's sign-in a terminal of its own (`login_terminal`). It prints `https://app.netlify.com/authorize?response_type=ticket&ticket=<id>` and polls; it shows no code (`login_url_only`) and nothing is typed into it.
+- **Where it is kept.** `NETLIFY_USE_LEGACY_AUTH_STORAGE=1` keeps the token in `netlify/config.json` and never in a keychain. That file is under `XDG_CONFIG_HOME` on Linux and `$HOME/Library/Preferences` on macOS, which no variable moves; `profiles.isolate_home` makes `HOME` the profile's own folder there too, so profiles never share a sign-in.
+- **Sign-out.** `netlify logout`, run for the owner. Agents are refused `login`, `logout` and `switch`.
+
+Checked in a clean Linux cloud sandbox with the pinned build; the sign-in was read up to its page, never approved.
+
+## Read-only (2026-12-23)
+
+A browser sign-in is the member's own, with all they may do, so it cannot hold a Read-only profile to reading; nor did a pasted token unless it was made read-only. `runtime.tier_subcommands.read_only` now does: a Read-only call runs one of these 9 commands and nothing else, whichever way the profile signs in. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+`status`, `sites:list`, `sites:search`, `teams:list`, `logs`, `api getCurrentUser`, `api listSiteDeploys`, `api getSiteDeploy`, `api getDeploy`.
+
+`--json` is blocked at Read-only on `sites:list` and `sites:search`: it prints each site's whole record (less its build environment), which holds its deploy hook, an address that starts a build for whoever has it. Their plain lists stay. `api` is listed by method, never alone.
+
+Each is named by the pinned build's own `--help`; the `api` methods are the API's own names (`netlify api --list`).
+
+Left to Standard on purpose:
+
+- `env:list`, `env:get`: print values.
+- `api getSite`, `api listSites`: the whole site record, build environment too.
+- `status:hooks`: addresses that act on their own.
+- `blobs:get`, `agents:*`, `database *`: a site's own data, or work started on it.
+- Every other `api` method: a new one could change something.

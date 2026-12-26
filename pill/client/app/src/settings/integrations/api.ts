@@ -29,7 +29,7 @@ import { onHubSwitch } from "../../shell/hubSwitch";
 import { shared } from "../areaPage";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -313,7 +313,9 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("provider"),
     hosted: s.hosted === true,
     ...text("authorize_url"),
+    ...text("device_url"),
     ...text("token_url"),
+    ...text("revoke_url"),
     setup_values: arr(s.setup_values)
       .map(obj)
       .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
@@ -399,14 +401,16 @@ export function catalogWaits(id: string): boolean {
 /**
  * The catalog of `hub`'s manifests over the bundled ones (none: the bundled alone), as a hub that offers Telegram's
  * sign-in in the app, or does not, is drawn; and one that takes pasted sign-in codes, or does not: there an integration
- * with no other way in is left out (`withoutCodeWays`).
+ * with no other way in is left out (`withoutCodeWays`). `devClis`: it offers the hosting CLIs signed in through the
+ * browser; elsewhere they are left out (`withoutStaged`), whatever its answer or the bundled roster holds.
  */
-export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean): Entry[] {
+export function catalogOf(bundled: readonly RawManifest[], hub: readonly RawManifest[] | null, inAppLogin: boolean, codes: boolean, devClis: boolean): Entry[] {
   const drawn = (list: readonly RawManifest[]) => {
     const ways = inAppLogin ? list : list.map(beforeInAppLogin);
     return codes ? ways : ways.flatMap((m) => withoutCodeWays(m) ?? []);
   };
-  return hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  const all = hub?.length ? buildCatalog(drawn(bundled), drawn(mergeManifests(bundled, hub))) : buildCatalog(drawn(bundled));
+  return devClis ? all : withoutStaged(all);
 }
 
 /** Each machine the workspace's health names, and whether it is up now. */
@@ -605,13 +609,16 @@ const catalogState = shared(() => {
   const inAppLogin = createMemo(() => hasFeature("telegram_in_app_login"));
   /** Whether it takes pasted sign-in codes: until it has said so, what signs in no other way is not listed. */
   const takesCodes = createMemo(() => hubTakesSignInCodes());
-  // Built again only when the manifests change, or either word: a machine's word alone leaves the catalog as it is.
-  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; entries: Entry[] } | null = null;
+  /** Whether it offers Fly.io, Railway, Netlify, Heroku and PlanetScale: until it has said so, none is listed. */
+  const devClis = createMemo(() => hasFeature("integration_dev_clis_native_login"));
+  // Built again only when the manifests change, or one of these words: a machine's word alone leaves the catalog as it is.
+  let last: { from: RawManifest[] | null; login: boolean; codes: boolean; clis: boolean; entries: Entry[] } | null = null;
   const list = () => {
     const m = answer()?.manifests ?? null;
     const login = !!m?.length && inAppLogin();
     const codes = takesCodes();
-    if (!last || last.from !== m || last.login !== login || last.codes !== codes) last = { from: m, login, codes, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes) };
+    const clis = devClis();
+    if (!last || last.from !== m || last.login !== login || last.codes !== codes || last.clis !== clis) last = { from: m, login, codes, clis, entries: catalogOf(BUNDLED_MANIFESTS, m, login, codes, clis) };
     return last.entries;
   };
   const entries: CatalogList = Object.assign(list, { loaded: whole, failed: () => fullFailed() && !whole(), reload: retry });
@@ -1751,7 +1758,7 @@ export interface RemoteMcpOauthWait {
   /**
    * Finishes with a pasted address: "" once taken (or one is being finished already), else what is wrong with it. A
    * pasted address that is not this sign-in's return is refused by the hub with the sign-in still waiting, so it can be
-   * corrected in place.
+   * corrected in place. One whose refusal ended the sign-in is "" too: `done` says why.
    */
   finish: (returned: string) => Promise<string>;
   cancel: () => void;
@@ -1805,9 +1812,17 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void poll(), everyMs);
   };
-  const poll = async (): Promise<void> => {
-    if (ended) return;
-    if (busy) return void (more = true);
+  /** The poll on its way, and the one asked for during it: over once both are. */
+  let asking: Promise<void> = Promise.resolve();
+  const poll = (): Promise<void> => {
+    if (ended) return Promise.resolve();
+    if (busy) {
+      more = true;
+      return asking;
+    }
+    return (asking = ask());
+  };
+  const ask = async (): Promise<void> => {
     busy = true;
     if (timer) clearTimeout(timer);
     const a = await remoteMcpOauthPoll(flow);
@@ -1826,11 +1841,12 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     finishing++;
     const a = await remoteMcpOauthFinish(flow, returned).finally(() => finishing--);
     if (ended) return taken;
-    // Refused: what is wrong with the address. The sign-in still waits (a code the hub did trade and fail on is said by
-    // the next poll, which ends the wait).
+    // Refused: what is wrong with the address, the sign-in still waiting; or a code the hub did trade and fail on, the
+    // sign-in over. The poll tells them apart, and is waited for: nothing is said of the address of one that has ended.
     if (!a.ok) {
-      void poll();
-      return { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
+      const asked = poll();
+      if (a.reason) await asked;
+      return ended ? taken : { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.

@@ -10,7 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MISSING, SURFACES, busy, closeSheet, openOn, openSheet, seen, sleep, toSettings } from "./sheet-paint-lib.mjs";
+import { DRAWN, MISSING, SPOILED, SURFACES, busy, closeSheet, look, openOn, openSheet, painted, picture, seen, sleep, toSettings } from "./sheet-paint-lib.mjs";
 
 const N = Number(process.env.SHEET_PAINT_N) || 3;
 const J = JSON.stringify;
@@ -70,10 +70,20 @@ for (const surface of Object.keys(SURFACES))
         await openSheet(app);
         await sleep(500);
         const { missing, share, drawn, at } = await seen(app);
-        assert.ok(drawn >= 80, `opening ${n}: the check itself sees the sheet once drawn again (${drawn}%)`);
+        assert.ok(drawn >= DRAWN, `opening ${n}: the check itself sees the sheet once drawn again (${drawn}%)`);
         if (missing > MISSING) missed.push({ n, missing, share, held: at.held });
       }
       assert.deepEqual(missed, [], "openings whose sheet was not on the screen");
+
+      // The check itself: the same sheet spoiled on purpose is told from one that is drawn.
+      const { at } = await look(app);
+      for (const [how, css] of Object.entries(SPOILED)) {
+        await app.run(`(document.head.append(Object.assign(document.createElement('style'), { id: 'spoiled', textContent: ${J(css)} })), true)`);
+        await sleep(300);
+        const share = painted(await picture(app), at);
+        assert.ok(share < DRAWN, `${how}: the check tells it from a drawn sheet (${share}%)`);
+        await app.run("(document.getElementById('spoiled').remove(), true)");
+      }
     } finally {
       rest();
       await app.close();

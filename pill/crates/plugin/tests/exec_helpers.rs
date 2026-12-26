@@ -96,9 +96,61 @@ fn only_a_cli_names_helpers() {
     assert!(problems(remote).iter().any(|p| p.contains("runtime.exec_helpers is for runtime.mode cli alone")));
 }
 
+/// A template names Pill's own secret helper only where `runtime.exec_helpers`
+/// names the program, as it is written: so a CLI that forgets it is told
+/// before a call from elsewhere is refused, and a `stdio_mcp` server, which
+/// names no helper, never sends an older machine a placeholder it cannot read.
+#[test]
+fn a_template_names_the_secret_helper_only_where_the_cli_does() {
+    let seeded = |helpers: Value, content: &str| {
+        let mut raw = helped(helpers);
+        // Whole, so that one taken passes every check there is.
+        raw["binary_name"] = json!("analytics-cli");
+        raw["install"] = json!({
+            "strategy": "github_release",
+            "version": "1.0.0",
+            "sha256": { "linux_x86_64": "a".repeat(64), "darwin_arm64": "a".repeat(64) },
+            "download_urls": {
+                "linux_x86_64": "https://github.com/example/analytics/releases/download/v1.0.0/analytics_linux_x86_64.tar.gz",
+                "darwin_arm64": "https://github.com/example/analytics/releases/download/v1.0.0/analytics_darwin_arm64.tar.gz"
+            },
+            "asset_pattern": "analytics-cli"
+        });
+        raw["profiles"]["seed_files"] = json!([{ "path": "config/ex.toml", "mode": "template", "content": content }]);
+        raw
+    };
+    let wrong = |raw: Value| IntegrationManifest::from_value(raw).expect("parses").check(None, false).err().unwrap_or_default();
+    let names = "command = [\"{{secret_env_helper}}\", \"EX_TOKEN\"]\n";
+    assert_eq!(wrong(seeded(json!(["pill-printenv"]), names)), Vec::<String>::new());
+    assert_eq!(wrong(seeded(json!(["node", "pill-printenv"]), names)), Vec::<String>::new());
+    for (helpers, content) in [(json!([]), names), (json!(["node"]), names), (json!(["printenv"]), names), (json!([]), "a = \"{{ secret_env_helper }}\"")] {
+        let said = wrong(seeded(helpers.clone(), content));
+        assert!(said.iter().any(|why| why.contains("{{secret_env_helper}} is pill-printenv, which runtime.exec_helpers does not name")), "{helpers} {content}: {said:?}");
+    }
+    // Written one way alone, though a machine takes any case.
+    for spelled in ["PILL-PRINTENV", "Pill-Printenv", "pill-printenv.exe"] {
+        let said = wrong(seeded(json!([spelled]), names));
+        assert!(said.iter().any(|why| why.contains("write it \"pill-printenv\"")) && said.iter().any(|why| why.contains("does not name")), "{spelled}: {said:?}");
+    }
+    // An MCP server's: refused with no helper named, and with it named.
+    for (helpers, why) in [(json!([]), "does not name"), (json!(["pill-printenv"]), "runtime.exec_helpers is for runtime.mode cli alone")] {
+        let mut server = seeded(helpers.clone(), names);
+        server["runtime"]["mode"] = json!("stdio_mcp");
+        let said = wrong(server);
+        assert!(said.iter().any(|wrong| wrong.contains(why)), "{helpers}: {said:?}");
+    }
+    // A plan of it is refused too, whoever checked the manifest; a static
+    // file, in which nothing is read, needs none.
+    let unnamed = IntegrationManifest::from_value(seeded(json!([]), names)).unwrap();
+    assert!(unnamed.render_seed_files(None, &Default::default(), "default").unwrap_err().contains("does not name"));
+    let mut fixed = seeded(json!([]), "{{secret_env_helper}}");
+    fixed["profiles"]["seed_files"][0]["mode"] = json!("static");
+    assert_eq!(wrong(fixed), Vec::<String>::new());
+}
+
 /// As shipped: AppDrop names `node` and is opted in for calls from
-/// elsewhere, Prowler names `trivy`, Email and vdirsyncer the `printenv`
-/// their configs read a secret through; every built-in that names helpers is a
+/// elsewhere, Prowler names `trivy`, Email and vdirsyncer the
+/// `pill-printenv` their configs read a secret through; every built-in that names helpers is a
 /// CLI whose helpers pass. (PostHog, which named `node` first, is a hosted
 /// server now and runs no program.)
 #[test]
@@ -141,12 +193,12 @@ fn the_built_ins_that_name_helpers_are_clis_naming_bare_ones() {
     assert_eq!(shipped("prowler").runtime.exec_helpers, vec!["trivy".to_owned()]);
     for folder in ["emails", "vdirsyncer"] {
         let manifest = shipped(folder);
-        assert_eq!(manifest.runtime.exec_helpers, vec!["printenv".to_owned()], "{folder}");
+        assert_eq!(manifest.runtime.exec_helpers, vec!["pill-printenv".to_owned()], "{folder}");
         // It names the one program its seeded config runs, and only that.
         let seeds = manifest.profile_spec().seed_files;
-        assert!(!seeds.is_empty() && seeds.iter().all(|seed| seed.content.contains("\"printenv\"")), "{folder}");
+        assert!(!seeds.is_empty() && seeds.iter().all(|seed| seed.content.contains("\"{{secret_env_helper}}\"") && !seed.content.contains("\"printenv\"")), "{folder}");
     }
-    assert_eq!(pill_proto::integrations_exec::exec_helper_check("printenv"), Ok(()));
-    assert!(pill_proto::integrations_exec::exec_helper_check("env").is_err(), "env starts programs, printenv none");
+    assert_eq!(pill_proto::integrations_exec::exec_helper_check("pill-printenv"), Ok(()));
+    assert!(pill_proto::integrations_exec::exec_helper_check("env").is_err(), "env starts programs, pill-printenv none");
     assert!(shipped("posthog").runtime.exec_helpers.is_empty(), "a hosted server names none");
 }

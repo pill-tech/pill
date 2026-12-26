@@ -452,6 +452,26 @@ textarea.vf-in.u-input {
 .vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:last-child {
   display: block;
 }
+/* In Windows' High Contrast the page is the system's dark or light, not the form's: so is the lockup (as sidebar-ux.css's,
+   which the standalone form does not load). */
+@media (forced-colors: active) {
+  @media (prefers-color-scheme: dark) {
+    .vf-page .vf-foot.vf-foot .vf-wmk.vf-wmk svg:first-child {
+      display: block;
+    }
+    .vf-page .vf-foot.vf-foot .vf-wmk.vf-wmk svg:last-child {
+      display: none;
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    .vf-page .vf-foot.vf-foot .vf-wmk.vf-wmk svg:first-child {
+      display: none;
+    }
+    .vf-page .vf-foot.vf-foot .vf-wmk.vf-wmk svg:last-child {
+      display: block;
+    }
+  }
+}
 @media (pointer: coarse) {
   .vf-acts > .u-btn {
     min-height: 44px;

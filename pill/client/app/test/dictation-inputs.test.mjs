@@ -121,7 +121,7 @@ test("source: one shared takeover, the bar's own Escape, no mic on a secret", ()
   const css = SRC("design/dictation-wave.css");
   assert.match(css, /\n\.vcb \{[^}]*display: flex;/);
   assert.match(css, /\n\.vcb > \.vcb-mid \{[^}]*overflow: hidden;/);
-  assert.match(css, /:is\(\.anote, \.slr, \.akf-r, \.comp-t\)\.vcb-rec\.vcb-rec > :not\(\.vcb\)/, "outweighs a field's own display (.ask .nt .comp input)");
+  assert.match(css, /:is\(\.anote, \.slr, \.akf-r, \.comp-t, \.akd-r\)\.vcb-rec\.vcb-rec > :not\(\.vcb\)/, "outweighs a field's own display (.ask .nt .comp input)");
   assert.match(css, /form\.cmb\.vcb-rec > :is\(textarea, \.cma\)/);
   assert.match(css, /\.nc-box\.vcb-rec > :is\(textarea, \.nc-row\)/);
   assert.match(css, /@media \(pointer: coarse\) \{\s*\.vcb,\s*\.vcb > \.vcb-mid \{\s*min-height: 44px;\s*height: 44px;/);

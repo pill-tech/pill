@@ -73,16 +73,16 @@ test("the hub's welcome alone says it is offered", () => {
 
 test("without it Telegram has the one way in from before, whichever hub answers; with it, both", () => {
   for (const [where, hub] of [["no answer yet", null], ["an older hub", hubs(OLD)], ["a hub told to leave it out that gives both ways", hubs(NEW)]]) {
-    const list = A.catalogOf(R.BUNDLED_MANIFESTS, hub, false, true);
+    const list = A.catalogOf(R.BUNDLED_MANIFESTS, hub, false, true, true);
     asBefore(telegram(list).setup, where);
     // No other integration's ways are touched.
     if (!hub) for (const e of C.buildCatalog(R.BUNDLED_MANIFESTS)) if (e.id !== "telegram") assert.deepEqual(list.find((x) => x.id === e.id).setup, e.setup, e.id);
   }
-  const both = telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(NEW), true, true)).setup;
+  const both = telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(NEW), true, true, true)).setup;
   assert.deepEqual(both.providers.map((w) => w.id), ["telegram_login", "session_string"]);
   assert.deepEqual([both.legacy_provider, both.providers[0].telegram_auth], ["session_string", { modes: ["qr", "phone"] }]);
   // Said to be offered by a hub whose own entry has one way all the same: that hub's word on its ways stands.
-  asBefore(telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(OLD), true, true)).setup, "one way, whatever is said");
+  asBefore(telegram(A.catalogOf(R.BUNDLED_MANIFESTS, hubs(OLD), true, true, true)).setup, "one way, whatever is said");
 });
 
 test("what the screens read waits for the welcome and for the catalog, both", async () => {

@@ -13,14 +13,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
-import { HUB, PLUGIN, WOKEN, cmd, offerNetlify, rows, seedPlugin, seedUnlisted, triggerRoutine } from "./integrations-unlisted-seed.mjs";
+import { HUB, PLUGIN, WOKEN, cmd, offerQuickBooks, rows, seedPlugin, seedUnlisted, triggerRoutine } from "./integrations-unlisted-seed.mjs";
 
 const STAND_IN = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/examples/stand_in_node");
 const J = JSON.stringify;
 const why = !process.env.CHROME ? "CHROME is not set" : !existsSync(HUB) || !existsSync(STAND_IN) ? "no release pill-hub and stand-in node (npm -C ../sync run stand-in)" : "";
 
 const LIST = `[...document.querySelectorAll('.um-int-conn tbody tr, .um-int-conn-rows > li')]`;
-const BTN = `document.querySelector('button[aria-label="Disconnect Netlify"]')`;
+const BTN = `document.querySelector('button[aria-label="Disconnect QuickBooks"]')`;
 const ROW = `${BTN}?.closest('tr, li')`;
 const DIALOG = `document.querySelector('[role="alertdialog"]')`;
 const inDialog = (word) => `[...${DIALOG}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${J(word)})`;
@@ -31,7 +31,7 @@ const type = (q) => `(() => { const i = document.querySelector('.um-int-top inpu
 
 for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]])
   test(`a held-back built-in connected before is Unlisted and disconnected from its row; confirms name the routines triggers set off (${view})`, { skip: why || false }, async (t) => {
-    offerNetlify();
+    offerQuickBooks();
     const app = await openApp({ width, height, plugins: true, signal: t.signal });
     try {
       const { project } = seedUnlisted(app.hub);
@@ -50,9 +50,9 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       assert.ok(await app.run("document.scrollingElement.scrollWidth <= innerWidth"), "nothing scrolls sideways");
 
       // Found by the search as that row, and by no other.
-      await app.run(type("netlify"));
-      await app.until(`/Netlify\\s+Unlisted/.test(document.querySelector('.um-int-found .us-rows')?.innerText ?? "")`, 5_000);
-      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'Netlify').length`), 1);
+      await app.run(type("quickbooks"));
+      await app.until(`/QuickBooks\\s+Unlisted/.test(document.querySelector('.um-int-found .us-rows')?.innerText ?? "")`, 5_000);
+      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'QuickBooks').length`), 1);
       await app.run(type(""));
 
       // Its confirm: what goes and what stops, never that it left the catalog.
@@ -60,24 +60,24 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
       await app.run(`(${BTN}.focus(), ${BTN}.click(), true)`);
       await app.until(`!!${DIALOG}`, 10_000);
       const says = await app.run(`${DIALOG}.innerText`);
-      assert.match(says, /Disconnect Netlify\?/);
+      assert.match(says, /Disconnect QuickBooks\?/);
       assert.match(says, /The Product sign-in is removed from Studio server\./);
       assert.doesNotMatch(says, /retired|catalog|unlisted/i);
       assert.ok(!(await app.run(stops("Routines"))), "it has no trigger, so no routine stops with it");
       assert.deepEqual(await app.run(stops("Places")), [`Access removed: ${project.name}`, "1"]);
       await app.run(`(${inDialog("Cancel")}.click(), true)`);
       await app.until(`!${DIALOG} && document.activeElement === ${BTN}`, 10_000);
-      assert.equal(of("integration_connection", "netlify").length, 1);
+      assert.equal(of("integration_connection", "quickbooks").length, 1);
 
       // Then it goes, with its profile and its access, and nothing here offers it again.
       await app.run(`(${BTN}.click(), true)`);
       await app.until(`!!${DIALOG}`, 10_000);
       await app.run(`(${inDialog("Disconnect")}.click(), true)`);
-      await app.until(`!${DIALOG} && !(${ROW}) && document.body.innerText.includes('Netlify disconnected')`, 15_000);
-      assert.deepEqual(["integration_connection", "integration_profile", "integration_access"].map((k) => of(k, "netlify").length), [0, 0, 0]);
-      await app.run(type("netlify"));
-      await app.until(`document.querySelector('.um-int-top input').value === 'netlify' && !document.querySelector('.um-int-browse')`, 5_000);
-      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'Netlify').length`), 0, "gone, it is not offered");
+      await app.until(`!${DIALOG} && !(${ROW}) && document.body.innerText.includes('QuickBooks disconnected')`, 15_000);
+      assert.deepEqual(["integration_connection", "integration_profile", "integration_access"].map((k) => of(k, "quickbooks").length), [0, 0, 0]);
+      await app.run(type("quickbooks"));
+      await app.until(`document.querySelector('.um-int-top input').value === 'quickbooks' && !document.querySelector('.um-int-browse')`, 5_000);
+      assert.equal(await app.run(`[...document.querySelectorAll('.um-int-found .um-int-name')].filter((n) => n.textContent.trim() === 'QuickBooks').length`), 0, "gone, it is not offered");
       await app.run(type(""));
 
       // A shipped built-in's own page: its confirm names its routines too.
@@ -100,7 +100,7 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
   });
 
 test("a profile's Remove names the routines that watch it alone, a routine that is off none, and a custom plugin's Remove its own", { skip: why || false }, async (t) => {
-  offerNetlify();
+  offerQuickBooks();
   const app = await openApp({ width: 1440, height: 900, plugins: true, restartable: true, signal: t.signal });
   try {
     const { node, project } = seedUnlisted(app.hub);

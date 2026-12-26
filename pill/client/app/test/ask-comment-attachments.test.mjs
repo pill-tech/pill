@@ -210,3 +210,27 @@ test("a row of Needs you: no tick while the comment's file goes up, and its own 
   const priv = { id: "ask_priv", parts: [{ id: "v", required: true, spec: { kind: "private", what: "PIN" } }] };
   assert.equal(R.rowAnswer(priv, held({ noteFiles: [{ id: "att_1" }] })).ok, false);
 });
+
+test("a dismissal refused for what its note carries says which, never the connection", async () => {
+  const R = await load("asks/refusal");
+  const ASK = "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const said = (reason, refs = true) => R.dismissRefusal(reason, { ask: ASK, refs });
+  const file = "no file `att_01ARZ3NDEKTSV4RRFFQ69G5FAV` is kept on the hub: upload it with `attachment.upload` and name the id it gives";
+  assert.deepEqual(said(file), { closed: false, words: R.DISMISS_FILE_GONE });
+  assert.deepEqual(said("this hub keeps no files"), { closed: false, words: R.DISMISS_NO_FILES });
+  for (const gone of ["thread thr_01ARZ3NDEKTSV4RRFFQ69G5FAV", "project prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", "ask ask_01ARZ3NDEKTSV4RRFFQ69G5FA0"]) {
+    assert.deepEqual(said(`${gone} does not exist`), { closed: false, words: R.DISMISS_REF_REFUSED }, gone);
+  }
+  assert.deepEqual(said("a thread is not a reference of its own"), { closed: false, words: R.DISMISS_REF_REFUSED });
+  // A note with no reference is never told one was refused, whatever row the hub names.
+  for (const other of ["ask ask_01ARZ3NDEKTSV4RRFFQ69G5FA0 does not exist", "thread thr_01ARZ3NDEKTSV4RRFFQ69G5FAV does not exist"]) {
+    assert.deepEqual(said(other, false), { closed: false, words: R.NOT_DISMISSED }, other);
+  }
+  // The ask itself gone, or nothing the hub said: as before.
+  assert.equal(said(`ask ${ASK} does not exist`).words, R.NOT_DISMISSED);
+  assert.equal(said("connection lost").words, R.NOT_DISMISSED);
+  for (const words of [R.DISMISS_FILE_GONE, R.DISMISS_REF_REFUSED, R.DISMISS_NO_FILES]) {
+    assert.ok(!/connection|_01/.test(words), words);
+    assert.equal(R.faultKindOf(words), "refused");
+  }
+});

@@ -141,8 +141,21 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
 }
 /* Windows' High Contrast gives every tab one ink: there the tab shown is the system's selection, 44px tall in the dock as a
    hover fill is (the tab's own clip). Its count is a bare number, as every other tab's is there: a chip stood past the
-   fill's edge and cut a notch in it. Its dot has no ring, which would show past that edge too. */
+   fill's edge and cut a notch in it; it stands further in, or the fill's curve would leave its last figure on the page's
+   colour, its own. Its dot has no ring, which would show past that edge too. New keeps its filled circle,
+   as the kit's primary button does, and More's dot is solid shown or not (left to the browser it was a hollow ring). */
 @media (forced-colors: active) {
+  .u-dock-new > i {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .u-dock-dot {
+    --u-step: Canvas;
+    forced-color-adjust: none;
+    border-color: Canvas;
+    background: CanvasText;
+  }
   .u-dock-b[aria-current="page"] {
     --u-text: HighlightText;
     --u-ground: Highlight;
@@ -153,11 +166,14 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
     background-color: Highlight;
   }
   .u-dock-b[aria-current="page"] > .u-dock-n {
+    top: 7px;
+    left: calc(50% + 3px);
     background: none;
     color: HighlightText;
   }
   .u-dock-b[aria-current="page"] > .u-dock-dot {
     border-color: transparent;
+    background: HighlightText;
     background-clip: padding-box;
   }
 }

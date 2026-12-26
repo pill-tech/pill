@@ -27,7 +27,7 @@ Every SHA-256 below was computed from the downloaded file and matches both upstr
 
 ## Telemetry and updates
 
-None. The source at `v1.7` sends its credentials only to the OAuth token URL (`https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token`) and its bearer token only to the API base URL (`https://api.contabo.com`), both `cmd/root.go` defaults, both blocked from callers as flags. The bucket and object commands (`cmd/buckets/`, `cmd/objects/`) also open a minio S3 client against the object storage's own endpoint, the `s3Url` the API returns for it (`ObjectStorageResponse.s3Url`, a host per region), with the S3 keys fetched from the API; that host is not in `permissions.network`, so those commands fail when called from elsewhere (which is off by default anyway), and the two that read and write this machine's files are blocked (below). No update check. `no_auto_update` is `true`; pill's baseline also sets `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1` and `DISABLE_TELEMETRY=1`.
+None. The source at `v1.7` sends its credentials only to the OAuth token URL (`https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token`) and its bearer token only to the API base URL (`https://api.contabo.com`), both `cmd/root.go` defaults, both blocked from callers as flags. The bucket and object commands (`cmd/buckets/`, `cmd/objects/`) also open a minio S3 client against the object storage's own endpoint, the `s3Url` the API returns for it (`ObjectStorageResponse.s3Url`, a host per region), with the S3 keys fetched from the API; that host is not in `permissions.network`, so those commands fail when called from another machine or a sandbox (reachable by default, until the owner's switch turns it off), and the two that read and write this machine's files are blocked (below). No update check. `no_auto_update` is `true`; pill's baseline also sets `DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1` and `DISABLE_TELEMETRY=1`.
 
 ## Credentials: why a config file
 
@@ -65,9 +65,17 @@ Allowed and why: `--output`/`-o` (format only), `--file`/`-f` on `create`/`updat
 
 ## Token cache
 
-`oauth2Client/cacheToken.go` caches the OAuth token set at `$HOME/.cache/cntb/token` (`go-homedir`, so `$HOME`), reused while the refresh token is valid and its `preferred_username` is the profile's API user. On Linux `$HOME` is the profile's own folder (`0700`), so each profile has its own cache. On macOS `$HOME` stays the person's: the cache is shared by every profile on that Mac with the same API user, written with the default umask (`0644` under a `0755` folder). Residual, noted for the owner: it holds a short-lived access token and a refresh token, never the password. For the same reason a call from elsewhere on a macOS host (where the sandbox denies writes to `~/.cache`) fails at `Could not ensure cache folder` until a profile variable can move it; calls from elsewhere stay off by default (`proxy_allowed` left out).
+`oauth2Client/cacheToken.go` caches the OAuth token set at `$HOME/.cache/cntb/token` (`go-homedir`, so `$HOME`; `XDG_CACHE_HOME` is never read), reused while the refresh token is valid and its `preferred_username` is the profile's API user. It holds a short-lived access token and a refresh token, never the password, and is written with the default umask (`0644` under a `0755` folder).
 
-The cache can also make a sign-in check pass that should not: `BearerHttpClient` only checks that the four credentials are non-empty before it reuses a cached token whose `preferred_username` is the profile's API user, so `test_args` (`get instances`) succeeds with a wrong client secret or password while that token is still valid: on macOS after the owner's own manual `cntb` session, on Linux after a profile's credentials change. The check proves the credentials once the cache has expired (the refresh token's lifetime). Per-integration `HOME` or cache isolation on macOS is a follow-up.
+`$HOME` is the profile's own `0700` folder (`<pill data>/integrations/profiles/contabo/<profile>/home`) on Linux and, by `profiles.isolate_home`, on macOS too, for an agent's call, a call from elsewhere and the owner's own sign-in check alike. `cntb` needs neither the login Keychain nor `~/Library`, so nothing it uses is lost. What that settles on macOS, where `$HOME` was the person's own before:
+
+- The cache is no longer shared by every profile on that Mac with the same API user, nor with the owner's own `cntb`: no profile reads or overwrites `~/.cache/cntb/token`, and a token left there by the owner's manual session no longer makes a profile's sign-in check pass.
+- A call from elsewhere no longer fails at `Could not ensure cache folder`: Seatbelt denies writes to the person's `~/.cache` and allows the profile's folder, where the cache now is.
+- A machine whose pill is from before this (no `integration_isolate_home`) is never sent a run; the hub says to update it.
+
+A `~/.cache/cntb/token` that pill's runs wrote on a Mac before this is left where it is: it may be the owner's own `cntb`'s, and it lapses with its refresh token.
+
+Residual, on macOS and Linux alike: within one profile the cache can still make a sign-in check pass that should not. `BearerHttpClient` only checks that the four credentials are non-empty before it reuses a cached token whose `preferred_username` is the profile's API user, so after that profile's credentials change to a wrong client secret or password, `test_args` (`get instances`) succeeds while its own earlier token is still valid. The check proves the credentials once the cache has expired (the refresh token's lifetime) or is wiped (removing the profile removes its folder, the cache in it).
 
 ## Webhooks and listeners
 

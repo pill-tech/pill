@@ -1100,10 +1100,19 @@ pub struct PluginSignIn {
     /// name setup fields in braces ([`Self::setup_values`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorize_url: Option<String>,
+    /// Where the hosting machine asks for the code the member approves
+    /// (`auth.oauth.device_url`): a device sign-in's, which has no
+    /// [`Self::authorize_url`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_url: Option<String>,
     /// Where the sign-in's code, and the client's secret where it has one,
     /// are sent for the tokens (`auth.oauth.token_url`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_url: Option<String>,
+    /// Where a device sign-in's token is sent as it is signed out
+    /// (`auth.oauth.revoke_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_url: Option<String>,
     /// What the manifest gives each setup field the values here name in
     /// braces. A field it gives nothing is left out: the member's to type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

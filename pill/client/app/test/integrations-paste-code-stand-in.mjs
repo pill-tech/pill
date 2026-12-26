@@ -10,6 +10,11 @@
 // Google Cloud's program as one whose machine lost its network, with a reason of its own. With `OLD_HUB` in the tab's
 // session storage as the page loads, the hub's welcome is read as one from before the command
 // (`integration_owner_step_input` not said).
+//
+// The device sign-ins of `DEVICE` (Fly.io, Railway, Netlify, Heroku, PlanetScale and, beside them, GitHub) show what
+// each one's program prints and wait, until `__deviceEnd` says how they ended (`done`, `failed`, `expired`). Fly.io's
+// second step takes `GOOD`, whether or not its first was stopped, and turns any other code down in flyctl's own words;
+// it answers after `__pasteSlow` ms where that is set, for a picture of the wait.
 
 const J = JSON.stringify;
 
@@ -23,8 +28,21 @@ export const PAGES = {
   firebase: "https://auth.firebase.tools/login?code_challenge=e2e&session=9f3a1c2d-1111-4222-8333-444455556666",
 };
 
+/** What each device sign-in shows, as its program prints it (their ids and tokens made up, at their real length). */
+export const DEVICE = {
+  flyctl: { verification_uri: "https://fly.io/app/auth/cli/6f747376746e34757462706c6c7034773471746972367575616b776e78726877" },
+  railway: { device_code: "LDDV-TBWG", verification_uri: "https://railway.com/activate?user_code=LDDV-TBWG" },
+  netlify: { verification_uri: "https://app.netlify.com/authorize?response_type=ticket&ticket=0f3f245f4edaecfad1eff8b4c140baf6&utm_source=cli&utm_campaign=integrations" },
+  heroku: { verification_uri: "https://cli-auth.heroku.com/auth/cli/browser/628b4b24-aa81-4ba2-a132-bb8f2fb90dff?requestor=SFMyNTY.g2gDbQAAAA41Ny4xMjguMjM4LjEyN24GAPiMrKKiAWIAAVGA.VnGD8Uz0NFuyOktyqsGgCLkvBKja9z1VdjrWirOOPTI" },
+  planetscale: { device_code: "PWBGK9MF", verification_uri: "https://auth.planetscale.com/oauth/device?user_code=PWBGK9MF", expires_in_secs: 300 },
+  github: { device_code: "E2E7-C0DE", verification_uri: "https://github.com/login/device", expires_in_secs: 899 },
+};
+export const FLY_NO = "Error: this login hasn't been approved yet. Approve it in the browser, then use the code the page shows";
+
 export const PASTE = `(() => {
   const PAGES = ${J(PAGES)};
+  const DEVICE = ${J(DEVICE)};
+  globalThis.__deviceEnd = "";
   const sent = (globalThis.__pasteSent = []);
   const opened = (globalThis.__pasteOpened = []);
   globalThis.__pasteRefuse = "";
@@ -43,6 +61,12 @@ export const PASTE = `(() => {
         const run = runs.get(args.session_id);
         if (!run) return { ok: false, reason: "that sign-in session is not running: start it again" };
         if (run.integration === "firebase") return events(args.session_id, "done", 1, { verification_uri: PAGES.firebase, session_hint: ${J(SESSION)} }, { exit_code: 0 });
+        const device = DEVICE[run.integration];
+        if (device) {
+          const end = globalThis.__deviceEnd;
+          if (!end) return { ...events(args.session_id, "running", 1, device), delay: args.after_seq ? 250 : 40 };
+          return events(args.session_id, end, 2, device, end === "failed" ? { exit_code: 1, error: run.integration + " ended with exit code 1" } : end === "done" ? { exit_code: 0 } : {});
+        }
         const page = { verification_uri: PAGES.gcp };
         if (run.code === null) return { ...events(args.session_id, "running", 1, page), delay: args.after_seq ? 250 : 40 };
         if (run.code === ${J(OFFLINE)}) return events(args.session_id, "failed", 2, page, { exit_code: 1, error: ${J(OFFLINE_SAYS)} });
@@ -61,7 +85,7 @@ export const PASTE = `(() => {
       case "integration.owner_step": {
         if (args.step !== "login_complete") return null;
         const ok = args.code === ${J(GOOD)};
-        return { ok: true, output: { kind: "integration_owner_step", ok, stdout: "", stderr: ok ? "" : "Error: Login failed", exit_code: ok ? 0 : 1 }, delay: 300 };
+        return { ok: true, output: { kind: "integration_owner_step", ok, stdout: "", stderr: ok ? "" : args.integration_id === "flyctl" ? ${J(FLY_NO)} : "Error: Login failed", exit_code: ok ? 0 : 1 }, delay: globalThis.__pasteSlow || 300 };
       }
     }
     return null;

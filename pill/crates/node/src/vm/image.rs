@@ -474,8 +474,15 @@ pub fn prepare_instance(data: &Path, id: &str) -> std::io::Result<PathBuf> {
 /// As [`prepare_instance`]; a new overlay is taken from `pool` (formatted
 /// already, so the guest skips formatting it) when one is ready there, else
 /// made blank and sparse. Whether it came from the pool.
+///
+/// The folder is this user's alone: what a run is given is in its `tmp`, whose
+/// own files the guest's user must read, whoever that is there.
 pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::OverlayPool>) -> std::io::Result<(PathBuf, bool)> {
     let dir = instances_dir(data).join(id);
+    // (On Windows it takes the access list of the folder it is in, which is so
+    // already, and to which a running VM's helper is let in.)
+    #[cfg(unix)]
+    super::af_unix::private_dir(&dir)?;
     std::fs::create_dir_all(dir.join("state"))?;
     std::fs::create_dir_all(dir.join("tmp"))?;
     let overlay = dir.join("overlay.img");
@@ -821,6 +828,16 @@ mod tests {
         {
             use pill_platform::storage::{OsStorage, PrivateStorage};
             OsStorage.check_private(&dir.join("overlay.img")).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = || std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o700);
+            // One there already is made so too.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            prepare_instance(&data, "vm-1").unwrap();
+            assert_eq!(mode(), 0o700);
         }
         remove_instance(&data, "vm-1").unwrap();
         assert!(!dir.exists());

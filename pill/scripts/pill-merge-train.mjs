@@ -73,7 +73,9 @@
 //      boat-warm: in one kept, TTL-bounded boat.dev sandbox per lane, see
 //      makeBoatWarmVerifier), scoped to the paths it changed (see
 //      planVerification): tsc + vite build + touched/related node tests for
-//      `pill/client/*`, the offline integrations audit and roster check, the
+//      `pill/client/*`, pill/agent-skill's `npm test` when what its
+//      committed pill-agent.mjs is built from changed (touchesAgentSkill),
+//      the offline integrations audit and roster check, the
 //      scripts' own tests, pill/e2e/test/pill-deploy.test.mjs when a file in
 //      PILL_DEPLOY_SURFACE changed (the train gates it before main moves; CI
 //      runs it after), the prebuilt Office and PDF WASMs' SHA256SUMS + SOURCES
@@ -1324,6 +1326,9 @@ function rosterGuardMain(opts, repo) {
 /** The mobile shell's package: its static checks run on any change under it (planVerification). */
 export const MOBILE_PKG = "pill/mobile";
 
+/** The external agents' skill: its one built file is committed, so what it is built from plans its check (touchesAgentSkill). */
+export const AGENT_SKILL_PKG = "pill/agent-skill";
+
 /**
  * A client package's test of every frame its scripts make (pill/client/app's: none may ask for the microphone or the
  * camera, and each file that makes one is listed in it). It scans all of src/, so a change to any script there that it
@@ -1337,7 +1342,7 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  *   exists(path), readJson(path), listDir(path), readText(path)
  * Returns [{ name, cwd, cmd, keys, pkg?, forceCi? }] (cwd repository-relative).
  * `keys` name what a step covers, to tell whether two changes need the same
- * checks: `js:<pkg>`, `mobile:pill/mobile`, `integrations`, `scripts:*`,
+ * checks: `js:<pkg>` (pill/agent-skill's too), `mobile:pill/mobile`, `integrations`, `scripts:*`,
  * `e2e:pill-deploy`, `rust:<workspace>` (a whole workspace, since a crate is
  * checked against its dependencies). A JS step's install is the verifier's (prepareNodeModules);
  * `forceCi` asks for a fresh one. A crate is touched by any file inside it
@@ -1440,6 +1445,13 @@ export function planVerification(files, fs, plan = {}) {
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
     const forceCi = files.includes(`${MOBILE_PKG}/package.json`) || files.includes(`${MOBILE_PKG}/package-lock.json`);
     if (cmd) add({ name: `${MOBILE_PKG}: static checks`, cwd: MOBILE_PKG, cmd, pkg: MOBILE_PKG, forceCi, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
+  }
+
+  // pill/agent-skill: `npm test` (typecheck, the committed pill-agent.mjs is what the sources build, its tests), as CI
+  // runs it. It takes in client/sync's sources but none of its packages, so only its own node_modules are prepared.
+  if (files.some(touchesAgentSkill) && (fs.readJson(`${AGENT_SKILL_PKG}/package.json`) || {}).scripts?.test) {
+    const forceCi = files.includes(`${AGENT_SKILL_PKG}/package.json`) || files.includes(`${AGENT_SKILL_PKG}/package-lock.json`);
+    add({ name: `${AGENT_SKILL_PKG}: check`, cwd: AGENT_SKILL_PKG, cmd: "npm test", pkg: AGENT_SKILL_PKG, forceCi, prepPkgs: [AGENT_SKILL_PKG], keys: [`js:${AGENT_SKILL_PKG}`] });
   }
 
   // Integrations: offline audit + roster agrees with the manifests.
@@ -1900,6 +1912,16 @@ export function mobileTestReads(file, fs) {
     const text = fs.readText(`${MOBILE_PKG}/scripts/${n}`) || "";
     return quoted.some((q) => text.includes(q));
   });
+}
+
+/**
+ * Whether pill/agent-skill's check reads `file`: anything in the package but Markdown other than SKILL.md, which is
+ * bundled into pill-agent.mjs; and client/sync's sources, which are too, with the tsconfig.json and package.json
+ * esbuild and tsc read for them (a compiler option there changes the built file).
+ */
+export function touchesAgentSkill(file) {
+  if (file.startsWith(`${AGENT_SKILL_PKG}/`)) return !file.endsWith(".md") || file === `${AGENT_SKILL_PKG}/SKILL.md`;
+  return file.startsWith("pill/client/sync/src/") || file === "pill/client/sync/tsconfig.json" || file === "pill/client/sync/package.json";
 }
 
 /** The reader sources whose tests read `file` at run time (`table`: RUNTIME_READS, but for tests), sorted. */

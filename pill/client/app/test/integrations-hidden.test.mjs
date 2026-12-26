@@ -17,14 +17,14 @@ const { BUNDLED_MANIFESTS } = await load("settings/integrations/roster.gen");
 const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const items = CAT.map(C.findableEntry);
 
-const HELD = ["flyctl", "heroku", "microsoft-sentinel", "netlify", "planetscale", "quickbooks", "railway", "vdirsyncer"];
+const HELD = ["microsoft-sentinel", "quickbooks", "vdirsyncer"];
 /** Held back until they signed in on their vendors' hosted servers, and offered again since. */
 const BACK = ["confluence", "datadog", "jira", "linear", "neon", "posthog", "sentry", "stripe", "supabase", "todoist"];
 
-test("the eight held back, each by its catalog id and its manifest's, and no other", () => {
-  assert.equal(HELD.length, 8);
+test("the three held back, each by its catalog id and its manifest's, and no other", () => {
+  assert.equal(HELD.length, 3);
   assert.deepEqual([...C.HIDDEN_CATALOG_IDS].sort(), HELD.flatMap((id) => [id, `dev.pill.${id}`]).sort());
-  for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "stripe-link", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
+  for (const id of ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "stripe-link", "flyctl", "railway", "netlify", "heroku", "planetscale", "dev.pill.flyctl", "dev.pill.figma-code-connect", "dev.pill.stripe-link", ...BACK.flatMap((id) => [id, `dev.pill.${id}`])]) assert.equal(C.hidden(id), false, id);
 });
 
 test("the app and the hub hold back the same ones (HIDDEN_BUILT_IN_INTEGRATIONS)", () => {
@@ -34,6 +34,49 @@ test("the app and the hub hold back the same ones (HIDDEN_BUILT_IN_INTEGRATIONS)
   const hub = [...body.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(hub, [...hub].sort(), "sorted");
   assert.deepEqual(hub.flatMap((id) => [id, `dev.pill.${id}`]).sort(), [...C.HIDDEN_CATALOG_IDS].sort());
+});
+
+test("five more are offered only where the hub says so: the same ones as the hub's (STAGED_BUILT_IN_INTEGRATIONS)", async () => {
+  const STAGED = ["flyctl", "heroku", "netlify", "planetscale", "railway"];
+  const rust = readFileSync(resolve(here, "../../../crates/hub/src/integrations.rs"), "utf8");
+  const hub = [.../pub const STAGED_BUILT_IN_INTEGRATIONS: &\[&str\] = &\[([^\]]*)\];/.exec(rust)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(hub, STAGED);
+  assert.deepEqual([...C.STAGED_CATALOG_IDS].sort(), STAGED.flatMap((id) => [id, `dev.pill.${id}`]).sort());
+  assert.ok(STAGED.every((id) => !HELD.includes(id)), "each on one list");
+  const A = await load("settings/integrations/api", {
+    "../../sync": "const status = () => null, hubTakesSignInCodes = () => true, link = () => 0, send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }), read = async () => ({}), useHealth = () => () => null, useRow = () => () => null, useRows = () => () => [], useRowsLoaded = () => () => true;",
+    "./sync": "const status = () => null;",
+    "../areaPage": "const shared = (f) => f;",
+    "@pill/sync": "const keptOffDevice = () => true;",
+  });
+  const answer = BUNDLED_MANIFESTS.filter((m) => STAGED.includes(m.folder) || m.folder === "github");
+  // An older hub, or one on Stable, answers without them, or (one from before they were held back) with them; before
+  // any answer the bundled roster is drawn. None of these draws one, and an app ahead of its hub never offers a sheet
+  // that hub refuses.
+  for (const [where, said] of [["no answer yet", null], ["a hub that leaves them out", answer.filter((m) => m.folder === "github")], ["a hub that lists them", answer]]) {
+    const off = A.catalogOf(BUNDLED_MANIFESTS, said, true, true, false);
+    for (const id of STAGED) for (const by of [id, `dev.pill.${id}`]) assert.equal(C.entryOf(off, by), undefined, `${where}: ${by}`);
+    assert.ok(C.entryOf(off, "github"), where);
+    const on = A.catalogOf(BUNDLED_MANIFESTS, said, true, true, true);
+    assert.ok(STAGED.every((id) => C.entryOf(on, id)), `${where}, offered`);
+    assert.deepEqual(on.filter((e) => !STAGED.includes(e.id)).map((e) => e.id), off.map((e) => e.id), "nothing else moves");
+  }
+  // One connected before is still named by what asks for it, and links to no page there; offered, it has its page.
+  const off = A.catalogOf(BUNDLED_MANIFESTS, null, true, true, false);
+  const named = C.namedEntry(off, "flyctl");
+  assert.deepEqual([named?.name, C.settingsPathOf(named)], ["Fly.io", []]);
+  assert.equal(C.namedEntry(off, "dev.pill.flyctl")?.id, "flyctl");
+  assert.deepEqual(C.settingsPathOf(C.namedEntry(CAT, "flyctl")), ["flyctl"]);
+  // Nor is it said to be retired: it ships, and only is not offered here.
+  assert.deepEqual(C.removedOf(STAGED.map((id) => ({ id: `icn_${id}`, integration_id: id, tier: "standard" })), C.shippedIds(BUNDLED_MANIFESTS)), []);
+  // It is listed Unlisted, with its Disconnect, only once the hub has said what it offers and that is not among it: never
+  // while that is not known, nor where it has its page.
+  const kept = STAGED.flatMap((id) => [id, `dev.pill.${id}`]).map((id) => ({ id: `icn_${id}`, integration_id: id, tier: "standard" }));
+  assert.deepEqual(C.unlistedOf(kept, off).map(({ k, e }) => [k.id, e.id]), kept.map((k) => [k.id, k.integration_id.replace("dev.pill.", "")]));
+  assert.deepEqual([C.unlistedOf(kept), C.unlistedOf(kept, CAT), C.unlistedOf([{ id: "k", integration_id: "railway", tier: "custom" }], off)], [[], [], []]);
+  assert.deepEqual(C.unlistedOf([{ id: "k", integration_id: "quickbooks" }], CAT).map((x) => x.e.id), ["quickbooks"], "one held back everywhere is, whatever the catalog");
+  // Settings' own search is one list for every hub: it names none of them.
+  assert.match(readFileSync(resolve(here, "../src/settings/find.ts"), "utf8"), /withoutStaged\(buildCatalog\(BUNDLED_MANIFESTS\)\)/);
 });
 
 test("each still ships, and none is in the catalog, by either id, bundled or as a hub answers it", () => {
@@ -46,7 +89,7 @@ test("each still ships, and none is in the catalog, by either id, bundled or as 
     for (const cat of [CAT, answered]) for (const by of [id, m.id]) assert.equal(C.entryOf(cat, by), undefined, by);
   }
   assert.equal(CAT.length, BUNDLED_MANIFESTS.length - HELD.length);
-  for (const id of ["cloudflare", "figma", "google-analytics", "google-search-console", "figma-code-connect", "stripe-link", ...BACK]) assert.ok(C.entryOf(CAT, id), `${id} is offered`);
+  for (const id of ["cloudflare", "figma", "google-analytics", "google-search-console", "figma-code-connect", "stripe-link", "flyctl", "railway", "netlify", "heroku", "planetscale", ...BACK]) assert.ok(C.entryOf(CAT, id), `${id} is offered`);
 });
 
 test("no search finds one, by its name, its tool or another name", () => {
@@ -120,7 +163,7 @@ const cardFor = (id) =>
   });
 
 test("a request for one connected before it was held back names it, on its card and in the phone's Inbox (Review 1 P2-1)", async () => {
-  for (const [id, name] of [["netlify", "Netlify"], ["heroku", "Heroku"], ["github", "GitHub"]]) {
+  for (const [id, name] of [["quickbooks", "QuickBooks"], ["vdirsyncer", "Calendar & Contacts"], ["github", "GitHub"]]) {
     assert.equal(!!C.entryOf(CAT, id), id === "github", `${id}: the catalog itself is unchanged`);
     const card = await cardFor(id);
     const q = card.__useRequest(() => "irq_1");
@@ -137,7 +180,7 @@ test("a request for one connected before it was held back names it, on its card 
 });
 
 test("one held back has no page in Settings, so its card links to none; one offered keeps its links", async () => {
-  const card = await cardFor("netlify");
+  const card = await cardFor("quickbooks");
   const parts = (id) => {
     const entry = C.namedEntry(CAT, id);
     return {
@@ -145,13 +188,13 @@ test("one held back has no page in Settings, so its card links to none; one offe
       only: card.__OnlyOn({ says: "Only on Mac Studio", entry, on: false, busy: false, cannot: "", onChange() {} }),
     };
   };
-  const held = parts("netlify");
+  const held = parts("quickbooks");
   assert.deepEqual(held.made, []);
   assert.ok(!held.only.join(" ").includes("Open"), JSON.stringify(held.only));
   const offered = parts("github");
   assert.ok(offered.made.includes("href:#integrations/github"), JSON.stringify(offered.made));
   assert.ok(offered.only.join(" ").includes("GitHub"), JSON.stringify(offered.only));
-  assert.deepEqual([C.settingsPathOf(C.namedEntry(CAT, "heroku"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(C.namedEntry(CAT, "github"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(undefined)], [[], ["github", "work"], []]);
+  assert.deepEqual([C.settingsPathOf(C.namedEntry(CAT, "vdirsyncer"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(C.namedEntry(CAT, "github"), { id: "ipf_1", slug: "work" }), C.settingsPathOf(undefined)], [[], ["github", "work"], []]);
 });
 
 test("one held back is listed as connected only where a connection of it is kept, and stays out of the catalog then too", () => {

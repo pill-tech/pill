@@ -104,6 +104,14 @@ never widens an existing grant ("Existing read-only connections do not gain writ
 - Safety notes: hosted and closed source; payment, transfer and recipient tools only make requests, which agents must
   never call sent; show amount, currency, recipient and source account and confirm first; record changes apply at
   once and a cancelled request can't be restored.
+- Pill holds every request and change until the member approves a pre-flight saying its amount, which account
+  it leaves and which it reaches, and every other value it carries (a memo, a note, a description, metadata and the agent's own reason aside);
+  a reimbursement approved by its id is read first, and refused where Mercury's record does not say its amount, its
+  currency and whom it pays (`submitterUserId`). A payment, a transfer, a spend request and a budget are in US
+  dollars, as Mercury documents them, and a reimbursement in its `currency`; another change that says an amount (a Books
+  bill or invoice) is refused, as nothing says its currency
+  (`crates/hub/src/integrations/preflight/hosted.rs`); reads, a draft budget and receipts pass. Mercury's own approval
+  still follows, so the outward action stays open.
 - No triggers: Mercury's change notifications are webhooks, which Pill never uses.
 - No telemetry setting applies: nothing runs on a machine.
 

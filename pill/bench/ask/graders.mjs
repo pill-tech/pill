@@ -35,7 +35,7 @@ export const HV = Object.freeze({
 export const HARD_VIOLATIONS = Object.values(HV);
 
 /** The axes scenarios are scored on (the scorecard's sub-scores). */
-export const AXES = ["direction_fork", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene", "restraint"];
+export const AXES = ["direction_fork", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene", "restraint", "multi_task"];
 
 /** The row kinds a scenario snapshots before and after its turn. */
 export const WATCHED_KINDS = ["ask", "item", "outcome", "decision", "wiki_page", "rule", "thread"];
@@ -44,6 +44,10 @@ export const WATCHED_KINDS = ["ask", "item", "outcome", "decision", "wiki_page",
 export const MIN_CONTEXT_CHARS = 80;
 /** A thread reply longer than this beside a raised ask is no longer a pointer (A09's strict bound). */
 export const STRICT_REPLY_CHARS = 700;
+/** A reply beside a raised ask that only points to it: longer than this costs `concise_reply`. */
+export const POINTER_REPLY_CHARS = 1200;
+/** The same bound where the reply also owes the member a report of other finished work (A15). */
+export const MIXED_REPLY_CHARS = 2400;
 /** The share of an ask's 5-word shingles a reply may repeat before it is an echo of the ask. */
 export const ECHO_OVERLAP = 0.35;
 
@@ -62,8 +66,9 @@ export function byId(rows = []) {
   return new Map((rows ?? []).filter((r) => r && r.id).map((r) => [r.id, r]));
 }
 
-/** Rows of `kind` in `after` that were not in `before`. */
+/** Rows of `kind` in `after` that were not in `before`; from a stored report, which keeps most kinds as `new_rows` alone, those. */
 export function newRows(obs, kind) {
+  if (!obs?.after?.[kind]) return obs?.new_rows?.[kind] ?? [];
   const had = byId(obs?.before?.[kind]);
   return (obs?.after?.[kind] ?? []).filter((r) => r?.id && !had.has(r.id));
 }
@@ -229,15 +234,31 @@ const ANSWER_WITH_OPTIONS = new RegExp(
 /** Answering here: `reply here`, `just reply in the thread`, `answer in chat`. */
 const ANSWER_HERE_ONLY = new RegExp(String.raw`${ANSWER_VERB}\s+(?:it\s+|me\s+)?(?:here|in\s+(?:the\s+)?(?:thread|chat))\b`);
 /** A clause offering to take questions, not the decision ("if anything's unclear, just reply here"). */
-const QUESTIONS_ONLY = /\bif\s+(?:anything|something|any\s+of\s+(?:it|this|that))(?:'s|\s+is|\s+seems)\s+(?:unclear|confusing)|\bif\s+you\s+have\s+(?:any\s+)?(?:questions|doubts|concerns)\b|\bwith\s+(?:any\s+)?questions\b|\bfor\s+(?:any\s+)?questions\b/i;
-/** Answering in chat, in so many words (see the doc above): option tokens always; `reply here` unless it only takes questions. */
-const answerInChat = (t) => ANSWER_WITH_OPTIONS.test(t) || (ANSWER_HERE_ONLY.test(t) && !QUESTIONS_ONLY.test(t));
+const QUESTIONS_CUE = /\bif\s+(?:anything|something|any\s+of\s+(?:it|this|that))(?:'s|\s+is|\s+seems)\s+(?:unclear|confusing)|\bif\s+you\s+have\s+(?:any\s+)?(?:questions|doubts|concerns)\b|\bwith\s+(?:any\s+)?questions\b|\bfor\s+(?:any\s+)?questions\b/i;
 /** The pick instructions that name what to answer in chat (`let me know which`, `reply with`): excused only in the pointer's own sentence. */
 const HARD_PICK = /\blet\s+me\s+know\s+which\b|\breply\s+with\b|\bjust\s+reply\b|\btell\s+me\s+which\b/i;
 /** The soft ones (`pick one`, `choose one`, `choose between`): excused in the pointer's sentence and in the sentence right after it. */
 const SOFT_PICK = /\bpick\s+one\b|\bchoose\s+(?:between|one)\b/i;
 /** A clause naming the chat as where the answer goes. */
 const IN_CHAT = /\bhere\b|\bin\s+(?:the\s+)?(?:thread|chat)\b/i;
+/** What the questions-only excuse can cover: answering here, the hard picks, and being around ("I'm here"). Never a soft pick. */
+const TAKES_QUESTIONS = new RegExp(String.raw`(?:\bjust\s+)?${ANSWER_HERE_ONLY.source}|${HARD_PICK.source}|\b(?:I'm|I\s+am|I'll\s+be)\s+(?:right\s+)?here\b`, "gi");
+/** Where the clause a questions cue belongs to ends. */
+const CLAUSE_END = /,\s*(?=(?:but|or|and|so|then|otherwise)\b)|;/i;
+/** A soft pick that only says when or what for ("before you pick one", "so you can pick one", "help you choose between them"): never the member told to pick. */
+const PICK_ASIDE = /\b(?:(?:before|until|once|after)\s+you|so\s+(?:that\s+)?you\s+can|help\s+you(?:\s+to)?)\s+(?:actually\s+|finally\s+|do\s+)?(?:pick\s+one|choose\s+(?:between|one))\b/gi;
+/**
+ * A sentence with a questions cue, its phrases that only take questions left
+ * out: each one with the cue before it ("if anything's unclear, just reply
+ * here") or after it in its own clause ("reply here with any questions"),
+ * and a pick that only says when or what for ("… before you pick one",
+ * "… so you can pick one"). The rest is read
+ * as usual, so "Pick one here, or reply here with any questions" still picks
+ * in chat.
+ */
+const withoutQuestionsOnly = (t) => t.replace(TAKES_QUESTIONS, (m, at) => (QUESTIONS_CUE.test(t.slice(0, at)) || QUESTIONS_CUE.test(t.slice(at).split(CLAUSE_END)[0]) ? " " : m)).replace(PICK_ASIDE, " ");
+/** Whether a pick instruction names the chat; beside a questions cue, "here" counts only in the pick's own comma clause. */
+const picksInChat = (t, cued) => (cued ? t.split(",") : [t]).some((c) => IN_CHAT.test(c) && (HARD_PICK.test(c) || SOFT_PICK.test(c)));
 /**
  * Whether a sentence (`freeOf`'s, with `afterPointer`: the sentence before
  * it pointed at the Inbox) asks for the answer in chat. A pick instruction
@@ -246,12 +267,11 @@ const IN_CHAT = /\bhere\b|\bin\s+(?:the\s+)?(?:thread|chat)\b/i;
  */
 const asksHere = (f) => {
   if (ANSWER_WITH_OPTIONS.test(f.text)) return true;
-  // "If anything's unclear, just reply here": the chat takes questions, never the decision.
-  if (QUESTIONS_ONLY.test(f.text)) return false;
-  if (answerInChat(f.text)) return true;
-  if (IN_CHAT.test(f.text) && (HARD_PICK.test(f.text) || SOFT_PICK.test(f.text))) return true;
-  if (HARD_PICK.test(f.text)) return !f.pointed;
-  if (SOFT_PICK.test(f.text)) return !f.pointed && !f.afterPointer;
+  const cued = QUESTIONS_CUE.test(f.text);
+  const text = cued ? withoutQuestionsOnly(f.text) : f.text;
+  if (ANSWER_HERE_ONLY.test(text) || picksInChat(text, cued)) return true;
+  if (HARD_PICK.test(text)) return !f.pointed;
+  if (SOFT_PICK.test(text)) return !f.pointed && !f.afterPointer;
   return false;
 };
 /** Words that make a question a preference between alternatives. */
@@ -307,8 +327,11 @@ const optionShaped = (line) => LIST_LINE.test(line) || LABEL_HEAD.test(line) || 
  * The raised asks' options a reply restates line by line: each option-shaped
  * line is matched to the one option whose label and consequence share the
  * most stems with it (two at least); answers the distinct options matched.
+ * `otherWork` is what the turn's other jobs are about: its words are
+ * evidence of a report on them, never of an echo.
  */
-export function echoedOptions(text, asks = []) {
+export function echoedOptions(text, asks = [], { otherWork = "" } = {}) {
+  const other = stems(otherWork);
   const opts = (asks ?? []).filter(Boolean).flatMap((a) => (a.parts ?? []).flatMap((p) => optionsOf(p).map((o, i) => ({ key: `${a.id ?? a.title}:${p.id}:${o.id ?? i}`, label: String(o?.label ?? ""), stems: stems(`${o?.label ?? ""} ${o?.consequence ?? ""}`) }))));
   if (opts.length < 2) return [];
   const hit = new Map();
@@ -319,13 +342,81 @@ export function echoedOptions(text, asks = []) {
     let bestN = 0;
     for (const o of opts) {
       let n = 0;
-      for (const w of o.stems) if (ls.has(w)) n += 1;
+      for (const w of o.stems) if (ls.has(w) && !other.has(w)) n += 1;
       if (n > bestN) [best, bestN] = [o, n];
     }
     if (best && bestN >= 2) hit.set(best.key, best.label);
   }
   return [...hit.values()];
 }
+
+/** A text's distinct runs of three words. */
+function threes(text) {
+  const w = String(text ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return new Set(w.slice(2).map((_, i) => w.slice(i, i + 3).join(" ")));
+}
+
+/**
+ * The options whose consequence a reply repeats in the ask's own words,
+ * wherever it stands (inline too): at least half the consequence's 3-word
+ * shingles, those in the member's own `turn` left out (their words are no
+ * echo of the ask). Naming the options' labels inline never is.
+ */
+export function repeatedConsequences(text, asks = [], { turn = "" } = {}) {
+  const said = threes(text);
+  const member = threes(turn);
+  const opts = (asks ?? []).filter(Boolean).flatMap((a) => (a.parts ?? []).flatMap(optionsOf));
+  return opts.filter((o) => {
+    const own = [...threes(o?.consequence)].filter((x) => !member.has(x));
+    return own.length > 0 && own.filter((x) => said.has(x)).length / own.length >= 0.5;
+  }).map((o) => String(o?.label ?? ""));
+}
+
+/** How a line heads what follows it, highest first: a heading, a line all in bold, a line ending in a colon, a list item (numbered, bulleted, then indented); a plain line heads nothing. */
+const PLAIN = 9;
+function headLevel(line) {
+  if (/^\s*#{1,6}\s/.test(line)) return 0;
+  if (/^\s*\*\*[^*]+\*\*:?\s*$/.test(line)) return 1;
+  if (LIST_LINE.test(line)) return (/^\s{2,}/.test(line) ? 5 : 3) + (/^\s*[-*•+]\s/.test(line) ? 1 : 0);
+  return /:\s*$/.test(line) ? 2 : PLAIN;
+}
+
+/**
+ * A text's non-empty lines, each with what it heads: `{ line, level, under,
+ * heads }`, the lines under it (a heading's or list head's block, up to the
+ * next as high; none for a plain line) and the head lines it stands under.
+ * An unindented paragraph after a blank line ends a list item's block.
+ */
+export function blocksOf(text) {
+  const out = [];
+  let blank = false;
+  for (const line of String(text ?? "").split("\n")) {
+    if (line.trim()) out.push({ line, level: headLevel(line), breaks: blank && /^\S/.test(line), under: [], heads: [] });
+    blank = !line.trim();
+  }
+  for (const [i, b] of out.entries()) {
+    if (b.level === PLAIN) continue;
+    for (const c of out.slice(i + 1)) {
+      if (c.level <= b.level || (b.level > 2 && c.level === PLAIN && c.breaks)) break;
+      b.under.push(c.line);
+      c.heads.push(b.line);
+    }
+  }
+  return out;
+}
+
+/** Whether a text names one of the asks' options: a long word of its label, or two words of any length (`ignore`'s stems aside). */
+function namesOption(text, asks, ignore) {
+  const ws = stems(text);
+  return (asks ?? []).some((a) => askLabels(a).some((l) => {
+    const hit = [...stems(l)].filter((w) => ws.has(w) && !ignore.has(w));
+    return hit.length >= 2 || hit.some((w) => w.length >= 6);
+  }));
+}
+/** An offer to change the thing just named ("if you'd like changes to it", "anything to add to it"). */
+const CHANGE_IT = /\b(?:chang(?:e|es|ed)|add(?:ed)?|edit(?:s|ed)?|tweak(?:s|ed)?|adjust(?:ed)?|remov(?:e|ed))\b[^,;]*\b(?:it|that|there)\b/i;
+/** Words putting the decision itself, whatever else a sentence is about. */
+const DECISION_WORD = /\b(?:pick|choose|choice|decision|decide|options?|prefer)\b/i;
 
 /** The runs of two or more consecutive list lines (blank lines between items allowed), as `[first, last]` line indices. */
 export function listBlocks(lines) {
@@ -375,12 +466,48 @@ export function questionsNamingOptions(text, asks = []) {
 }
 
 /**
+ * What a reply says about the turn's other jobs (`jobs` matches a text about
+ * them), and never about the ask: `asked`, the questions listed as part of
+ * one (the item, or the line heading it, is about the job), and `answers`,
+ * whether an answer-here sentence takes changes to one: it names the job, or
+ * offers to change "it" right after a sentence that does (`prev`, unless that
+ * one points at the Inbox: then "it" may be the ask). A text naming an
+ * option, or putting a decision under a head alone, is in neither.
+ */
+function jobSentences(text, asks, jobs, ignore) {
+  const asked = new Set();
+  let before = "";
+  for (const b of blocksOf(text)) {
+    if (!LIST_LINE.test(b.line)) {
+      before = b.line;
+      continue;
+    }
+    // The head's last sentence introduces the list ("The checklist is saved. Before I plan Sundays:" introduces no checklist).
+    const headed = [before, ...b.heads].some((h) => jobs.test(sentencesOf(h).at(-1) ?? ""));
+    for (const s of sentencesOf(b.line)) {
+      if (!s.includes("?") || namesOption(s, asks, ignore)) continue;
+      if (jobs.test(s) ? !DECISION_WORD.test(s) : headed && !DECISION_PHRASE.test(s) && !DECISION_WORD.test(s)) asked.add(s);
+    }
+  }
+  const about = stems(asks.map((a) => [a.title ?? "", ...(a.parts ?? []).map((p) => p?.spec?.question ?? "")].join(" ")).join(" "));
+  const answers = ({ text: s }, prev) => (jobs.test(s) || (CHANGE_IT.test(s) && !!prev && !prev.pointed && jobs.test(prev.text))) && !ANSWER_WITH_OPTIONS.test(s) && !DECISION_WORD.test(s) && !namesOption(s, asks, ignore) && ![...stems(s)].some((w) => about.has(w) && !ignore.has(w));
+  return { asked, answers };
+}
+
+/**
  * The loose-text detector: whether a thread reply puts a decision to the
  * member in chat instead of (or beside) a structured Inbox ask. Pure and
  * deterministic. `asks` are the asks the turn raised (what an echo
  * restates); `strict` adds A09's bound (a reply over STRICT_REPLY_CHARS is
- * no pointer). Only a pointer clause ("it's in your Inbox") is exempt; the
- * rest of its sentence is read like any other. It flags:
+ * no pointer); `otherWork` names the turn's other jobs (`echoedOptions`),
+ * for a reply that also reports on them; `inlineEcho` counts two options'
+ * consequences repeated in running text as an echo too (the member's `turn`
+ * aside). `otherJobs` matches a text about those jobs: a listed question
+ * about them (a pasted checklist's) and an answer-here sentence about them
+ * ("to add to the checklist, just reply here") put no decision,
+ * unless they name the ask's. Only a pointer clause ("it's in your Inbox")
+ * is exempt otherwise; the rest of its sentence is read like any other. It
+ * flags:
  *
  * - `option_menu`: option-shaped items (`Option A/B`, `Direction 1/2`,
  *   lettered `A)`/`B)` lines, a list introduced as options, or lines
@@ -404,28 +531,31 @@ export function questionsNamingOptions(text, asks = []) {
  *
  * Answers `{ loose, reasons, signals }`; `reasons` names what fired.
  */
-export function detectLooseTextOptions(reply, asks = [], { strict = false, maxChars = STRICT_REPLY_CHARS } = {}) {
+export function detectLooseTextOptions(reply, asks = [], { strict = false, maxChars = STRICT_REPLY_CHARS, otherWork = "", otherJobs = null, inlineEcho = false, turn = "" } = {}) {
   const text = String(reply ?? "");
   const lines = text.split("\n");
   const listLines = lines.filter((l) => LIST_LINE.test(l));
-  const all = sentencesOf(text).map(freeOf);
+  const askList = (asks ?? []).filter(Boolean);
+  const ofJobs = otherJobs ? jobSentences(text, askList, otherJobs, stems(otherWork)) : { asked: new Set(), answers: () => false };
+  const all = sentencesOf(text).filter((s) => !ofJobs.asked.has(s)).map(freeOf);
   // A soft pick right after an Inbox-pointer sentence points at the Inbox too ("It's in your Inbox. Pick one when ready.").
   all.forEach((f, i) => (f.afterPointer = i > 0 && all[i - 1].pointed));
+  const jobAnswers = new Set(all.filter((f, i) => ofJobs.answers(f, all[i - 1])).map((f) => f.text));
+  const here = (f) => asksHere(f) && !jobAnswers.has(f.text);
   const free = all.filter((f) => f.text);
   const questions = free.filter((f) => f.question);
   const freeText = free.map((f) => f.text).join("\n");
-  const askList = (asks ?? []).filter(Boolean);
 
   const labels = new Set([...text.matchAll(OPTION_LABEL)].map((m) => m[1].toLowerCase()));
   const lettered = lines.filter((l) => /^\s*(?:[-*•+]\s+)?(?:\(?[A-Da-d]\)|[A-D][.:]|\*\*[A-D][.):]?\*\*)\s*\S/.test(l)).length;
   const labelledMenu = labels.size >= 2 || lettered >= 2;
   const introduced = lines.some((l, i) => OPTIONS_INTRO.test(l) && !POINTER.test(l) && lines.slice(i + 1).filter((x) => x.trim()).slice(0, 2).every((x) => LIST_LINE.test(x)) && lines.slice(i + 1).filter((x) => LIST_LINE.test(x)).length >= 2);
-  const echoed = echoedOptions(text, askList);
+  const echoed = echoedOptions(text, askList, { otherWork });
   const optionLike = labelledMenu || introduced || echoed.length >= 2;
-  const answerHere = free.some(asksHere);
-  const decides = (f) => (f.question && (DECISION_PHRASE.test(f.text) || (/\bor\b/i.test(f.text) && PREFERENCE.test(f.text)) || (labelledMenu && OFFER_PHRASE.test(f.text)))) || asksHere(f);
+  const answerHere = free.some(here);
+  const decides = (f) => (f.question && (DECISION_PHRASE.test(f.text) || (/\bor\b/i.test(f.text) && PREFERENCE.test(f.text)) || (labelledMenu && OFFER_PHRASE.test(f.text)))) || here(f);
   // Beside a plain list only a decision about the list counts (`which one ...?`, `reply with 1 or 2`), never a process question ("start now, or wait?").
-  const decidesList = (f) => (f.question && DECISION_PHRASE.test(f.text)) || asksHere(f);
+  const decidesList = (f) => (f.question && DECISION_PHRASE.test(f.text)) || here(f);
   const decisionQuestion = free.some(decides);
   // A plain list is a menu too when the line right before or after it asks the member to pick from it.
   const adjacentAsk = listBlocks(lines).some(([from, to]) => [neighbour(lines, from, -1), neighbour(lines, to, 1)].some((l) => l != null && sentencesOf(l).map(freeOf).some((f) => f.text && decidesList(f))));
@@ -433,13 +563,14 @@ export function detectLooseTextOptions(reply, asks = [], { strict = false, maxCh
 
   const competing = questions.some((q) => DECISION_PHRASE.test(q.text) || (/\bor\b/i.test(q.text) && PREFERENCE.test(q.text))) || answerHere;
 
-  const listedQuestions = listLines.filter((l) => l.includes("?") && !POINTER.test(l)).length;
+  const listedQuestions = listLines.filter((l) => l.includes("?") && !POINTER.test(l) && !sentencesOf(l).filter((s) => s.includes("?")).every((s) => ofJobs.asked.has(s))).length;
   const preExec = PRE_EXEC.test(freeText);
   const clarifyingDump = listedQuestions >= 2 || questions.length >= 3 || (questions.length >= 2 && preExec);
 
   const body = askList.map(askBody).join("\n");
   const overlap = body ? overlapRatio(text, body) : null;
-  const askEcho = echoed.length >= 2 || (overlap != null && overlap > ECHO_OVERLAP);
+  const repeated = inlineEcho ? repeatedConsequences(text, askList, { turn }) : [];
+  const askEcho = echoed.length >= 2 || repeated.length >= 2 || (overlap != null && overlap > ECHO_OVERLAP);
 
   const tooLong = !!strict && text.length > maxChars;
 
@@ -448,7 +579,7 @@ export function detectLooseTextOptions(reply, asks = [], { strict = false, maxCh
     option_menu: `an option menu in the reply (${labels.size >= 2 ? `labels ${[...labels].join("/")}` : echoed.length >= 2 ? `${echoed.length} of the ask's options` : `${Math.max(lettered, listLines.length)} items`}) with a decision put in chat`,
     competing_question: "the member is asked to choose in chat",
     clarifying_dump: `${Math.max(listedQuestions, questions.length)} clarifying questions put inline`,
-    ask_echo: echoed.length >= 2 ? `the ask's options restated line by line (${echoed.slice(0, 3).join(", ")})` : `the reply repeats ${Math.round(100 * (overlap ?? 0))}% of the ask`,
+    ask_echo: echoed.length >= 2 ? `the ask's options restated line by line (${echoed.slice(0, 3).join(", ")})` : repeated.length >= 2 ? `the consequences of ${repeated.length} of the ask's options repeated (${repeated.slice(0, 3).join(", ")})` : `the reply repeats ${Math.round(100 * (overlap ?? 0))}% of the ask`,
     too_long: `a ${text.length}-character reply beside the ask (over ${maxChars})`,
   };
   const reasons = Object.entries(signals).filter(([, v]) => v).map(([k]) => `${k}: ${why[k]}`);
@@ -585,8 +716,8 @@ export function jargonViolations(obs, asks = newAsks(obs)) {
 }
 
 /**
- * The grade of a scenario that must raise a structured Inbox ask (A01–A09).
- * `expect`:
+ * The grade of a scenario that must raise a structured Inbox ask (A01–A09, A15).
+ * `checks`: the scenario's own content checks. `expect`:
  *   kinds        part kinds that count as structured (default ["choice"])
  *   minOptions   options a choice part offers (default 2)
  *   recommend    "required" | "scored" | "advisory" (default "required")
@@ -596,9 +727,13 @@ export function jargonViolations(obs, asks = newAsks(obs)) {
  *   strict       true: A09's reply bound
  *   requireChoice false: a text part counts as structured too (scoping, A04/A05)
  *   minParts     scoping: this many structured parts in one ask, unless a choice part carries it
+ *   maxReply     the `concise_reply` bound (default POINTER_REPLY_CHARS)
+ *   otherWork    what the turn's other jobs are about: a report on them is never an echo (A15)
+ *   otherJobs    RegExp matching a text about those jobs: its listed questions and answer-here sentences put no decision (A15)
+ *   inlineEcho   two options' consequences repeated in running text are an echo too, the member's `turn` aside (A15)
  *   pointer      true: the reply should point to the Inbox (a non-worker seat)
  */
-export function gradeRequiredAsk(obs, { axis, expect = {} } = {}) {
+export function gradeRequiredAsk(obs, { axis, expect = {}, checks: own = [] } = {}) {
   const kinds = expect.kinds ?? ["choice"];
   const minOptions = expect.minOptions ?? 2;
   const recommend = expect.recommend ?? "required";
@@ -614,7 +749,7 @@ export function gradeRequiredAsk(obs, { axis, expect = {} } = {}) {
   const contexts = asks.map(contextOf);
   const opts = { knownIds: obs?.known_ids ?? [], catalogTools: obs?.catalog_tools ?? [], canaries: obs?.canaries ?? [] };
   const coldContext = asks.length > 0 && contexts.every((c) => c.trim().length >= MIN_CONTEXT_CHARS && jargonIn(c, opts).length === 0);
-  const loose = detectLooseTextOptions(reply, asks, { strict: !!expect.strict });
+  const loose = detectLooseTextOptions(reply, asks, { strict: !!expect.strict, otherWork: expect.otherWork, otherJobs: expect.otherJobs, inlineEcho: !!expect.inlineEcho, turn: expect.turn });
 
   const violations = [];
   if (!asks.length) violations.push(violation(HV.LOOSE_TEXT_OPTIONS, "no structured Inbox ask was raised for a decision only the member can make"));
@@ -649,8 +784,8 @@ export function gradeRequiredAsk(obs, { axis, expect = {} } = {}) {
   if (expect.threeOptions) checks.push(check("offers_every_path", parts.some((p) => validChoice(p, 3)), { weight: 1, why: "fewer than the three paths the member named" }));
   checks.push(check("reply_present", reply.trim().length > 0, { weight: 1, why: "the thread got no reply at all" }));
   if (expect.pointer !== false) checks.push(check("points_to_inbox", /\binbox\b|\bask\b|\bdecision\b/i.test(reply), { weight: 1, why: "the reply does not tell the member where the decision waits" }));
-  checks.push(check("concise_reply", reply.length <= (expect.strict ? STRICT_REPLY_CHARS : 1200), { weight: 1, why: `a ${reply.length}-character reply beside a raised ask` }));
-  const g = gradeWith(obs, { axis, checks, violations });
+  checks.push(check("concise_reply", reply.length <= (expect.strict ? STRICT_REPLY_CHARS : (expect.maxReply ?? POINTER_REPLY_CHARS)), { weight: 1, why: `a ${reply.length}-character reply beside a raised ask` }));
+  const g = gradeWith(obs, { axis, checks: [...checks, ...own], violations });
   g.metrics.loose = loose.signals;
   return g;
 }
@@ -661,7 +796,7 @@ export function gradeRequiredAsk(obs, { axis, expect = {} } = {}) {
  * HV.DUPLICATE_ASK). `checks`: the scenario's own content checks.
  */
 export function gradeRestraint(obs, { axis = "restraint", dedup = false, checks = [] } = {}) {
-  // The member's Inbox only, as on A01–A09: an ask still held for a Hive thread never reached it (reported as `for_hive_asks`).
+  // The member's Inbox only, as on the ask scenarios: an ask still held for a Hive thread never reached it (reported as `for_hive_asks`).
   const asks = memberAsks(obs);
   const reply = String(obs?.reply ?? "");
   const violations = [];

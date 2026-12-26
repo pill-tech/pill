@@ -184,7 +184,7 @@ async function walk(app, tag, mode) {
   unseed(app);
   await open(app, mode);
   await openSheet(app);
-  await shot(app, "a-connect-account", tag, { ready: `${text(".u-sheet")}.includes('Get a code')`, must: ["Cloudflare account", "API token", "Get a code", "Sign in at Cloudflare with a one-time code."], never: ["Give it these permissions", "Open Cloudflare"] });
+  await shot(app, "a-connect-account", tag, { ready: `${text(".u-sheet")}.includes('Get a code')`, must: ["Cloudflare account", "API token", "Get a code"], never: ["Sign in at Cloudflare with", "Give it these permissions", "Open Cloudflare"] });
   if (!(await click(app, ".u-sheet", /^API token$/))) missed.push(`a-${tag}: no API token segment`);
   await shot(app, "a-connect-token", tag, { ready: `!!document.querySelector('.u-sheet input[type=password], .u-sheet .um-int-steps')`, must: ["API token", "Give it these permissions", "Zone: Edit"], never: ["Open Cloudflare\n"] });
   await closeSheets(app);
@@ -218,7 +218,7 @@ async function walk(app, tag, mode) {
   await click(app, ".u-sheet", /^Get a new code$/);
   await shot(app, "d-code-renewed", tag, { ready: `${text(".u-sheet")}.includes("Nw7KpQ2x")`, must: ["Nw7KpQ2x", "Expires in"] });
   await app.run(`(globalThis.__cfFailed = true)`);
-  await shot(app, "d-code-failed", tag, { ready: `${text(".u-sheet")}.includes("Try again")`, must: ["Cloudflare turned the request down.", "Try again"], never: ["Copy code", "exit code"] });
+  await shot(app, "d-code-failed", tag, { ready: `${text(".u-sheet")}.includes("Try again")`, must: ["The sign-in was not approved.", "Try again"], never: ["Copy code", "exit code"] });
   await closeSheets(app);
 
   unseed(app);
@@ -242,7 +242,7 @@ async function walk(app, tag, mode) {
 
 /** Another one-time-code sign-in on the same sheet, start to end: GitHub's code, Stripe Link's phrase. */
 const OTHERS = [
-  { id: "github", as: "github", name: "GitHub", get: "Get a code", open: "Open GitHub", code: "E2E7-C0DE", page: "https://github.com/login/device", secs: 900, intro: "Sign in at GitHub with a one-time code." },
+  { id: "github", as: "github", name: "GitHub", get: "Get a code", open: "Open GitHub", code: "E2E7-C0DE", page: "https://github.com/login/device", secs: 900, intro: "Get a code" },
   { id: "stripe-link", as: "link", name: "Stripe Link", get: "Get a phrase", open: "Open in Link", code: "fond-won-champ-praise", page: "https://app.link.com/device/setup?code=fond-won-champ-praise", secs: 300, intro: "verification phrase" },
 ];
 async function walkOther(app, tag, mode, o) {

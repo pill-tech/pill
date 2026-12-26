@@ -2059,7 +2059,7 @@ fn an_open_ask_for_hive_wakes_the_check_in_until_it_is_answered() {
     assert!(w.ask(&again).for_hive.is_some(), "raised to Hive");
     drain(&mut w, &asks);
     checked_in_once(&mut w, &asks);
-    w.ok(World::agent(&worker), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: again.clone(), note: String::new() }));
+    w.ok(World::agent(&worker), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: again.clone(), note: String::new() }));
     assert_eq!(w.ask(&again).state, AskState::Withdrawn);
     drain(&mut w, &asks);
     stays_quiet(&mut w, &asks, 3);

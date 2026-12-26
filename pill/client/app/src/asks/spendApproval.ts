@@ -3,6 +3,8 @@
 // request and settles the part itself once Link says approved, denied, expired or cancelled (the asking thread wakes
 // then). Here, the pure reading of such a part: whether it is one, its facts, its status and its step-up. Pure.
 
+import { minorWords } from "./currency";
+
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 const o = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -181,15 +183,5 @@ export function answeredStatus(part: unknown, spec: LinkSpend): string {
   return v === "yes" ? "approved" : v === "no" ? "denied" : spec.status;
 }
 
-/** An amount in minor units, in its currency: `$25.00` (`Questions.spendAmount`, kept here so this module stays pure). */
-export function amountWords(amount: number | null, currency: string): string {
-  if (amount === null) return "";
-  const code = currency.trim().toUpperCase();
-  try {
-    const f = new Intl.NumberFormat(undefined, { style: "currency", currency: code || "USD" });
-    const digits = f.resolvedOptions().maximumFractionDigits ?? 2;
-    return code ? f.format(amount / 10 ** digits) : (amount / 100).toFixed(2);
-  } catch {
-    return `${(amount / 100).toFixed(2)} ${code}`.trim();
-  }
-}
+/** An amount in minor units, in its currency: `$25.00`; "" for none. */
+export const amountWords = (amount: number | null, currency: string): string => (amount === null ? "" : minorWords(amount, currency));

@@ -43,9 +43,9 @@
    included, and goes with its animation. */
 .u-tx-ghost.u-tx-file{z-index:61;border-radius:0}
 
-/* A phone's pop: the screen left slides out over all it goes back to, a dock (`.u-dock`, z 4) only that one has
-   included, its dimmed room under it and over that dock too. A push's room stays under the pane coming in (no z of its
-   own). */
+/* A phone's pop: the screen left slides out, a dock only it has on it, over all it goes back to, a dock (`.u-dock`, z 4)
+   only that one has included, its dimmed room under it and over that dock too. A push's room stays under the pane coming
+   in (no z of its own). */
 .u-tx-scrim.u-tx-pop{z-index:5}
 .u-tx-ghost.u-tx-pane{z-index:6}
 /* The dock both screens have stands still over the sheet. */
@@ -82,6 +82,9 @@
 .bd .app.r27.phn[data-tx-peek=side]>.sh>.tn{display:none}
 /* The dock as it stood over that list, where the screen pushed in has none (a thread): a still copy, under the pane. */
 .u-tx-dock{position:fixed;inset:0;z-index:0;pointer-events:none;contain:strict}
+/* The dock only the screen pushed in has: not drawn until its pane is, then in on it, out of reach until it is home. */
+.bd .app.r27.phn[data-tx-dock=wait]>.u-dock{visibility:hidden}
+.bd .app.r27.phn[data-tx-dock]>.u-dock{pointer-events:none}
 
 /* A right-to-left page: the pane comes in from the left and the sheet leaves by it (spatialTransition.ts reads the
    direction and mirrors each move); its edge's light is on the other side (`--_tx-side`). */

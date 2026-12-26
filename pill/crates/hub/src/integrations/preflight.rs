@@ -1,5 +1,6 @@
 //! NI-W6: the hub's pre-flight gate for live signatures and financial
-//! mutations (`docusign`, `xero`, `stripe`, `bigcapital`).
+//! mutations (`docusign`, `xero`, `stripe`, `bigcapital`, `pandadoc`,
+//! `paypal`, `mercury`, `ramp`, `brex`).
 //!
 //! A call that sends an envelope, posts to the books or moves money is held
 //! here, before it leaves the hub, until the calling thread holds a member's
@@ -14,9 +15,11 @@
 //! pass unheld; anything else a classifier does not know is held (fail
 //! closed).
 //!
-//! Stripe is held as a program alone ([`classify_stripe`]). The built-in is
-//! Stripe's own hosted server now, whose tools [`classify_remote`] does not
-//! know: its calls pass here unheld.
+//! Hosted servers' tools are told by [`classify_remote`]: DocuSign and Xero
+//! here, and Stripe, PandaDoc, PayPal, Mercury, Ramp and Brex in [`hosted`],
+//! where an approval says every value the call carries. Stripe is held
+//! both ways: its own hosted server (the built-in), and its CLI
+//! ([`classify_stripe`]) for a profile that still runs it.
 //!
 //! However the call ends (answered, refused, timed out, its future dropped),
 //! the outward action the yes recorded (NI-P3-C stamps it on the part) says
@@ -30,13 +33,20 @@ use serde_json::Value;
 
 use crate::record::Record;
 
+pub mod hosted;
+
 pub const DOCUSIGN: &str = "docusign";
 pub const XERO: &str = "xero";
 pub const STRIPE: &str = "stripe";
 pub const BIGCAPITAL: &str = "bigcapital";
+pub const PANDADOC: &str = "pandadoc";
+pub const PAYPAL: &str = "paypal";
+pub const MERCURY: &str = "mercury";
+pub const RAMP: &str = "ramp";
+pub const BREX: &str = "brex";
 
 /// The integrations this gate holds.
-pub const GATED: [&str; 4] = [DOCUSIGN, XERO, STRIPE, BIGCAPITAL];
+pub const GATED: [&str; 9] = [DOCUSIGN, XERO, STRIPE, BIGCAPITAL, PANDADOC, PAYPAL, MERCURY, RAMP, BREX];
 
 /// The most levels of a call's JSON walked.
 const DEPTH_MOST: usize = 12;
@@ -88,15 +98,18 @@ pub struct Need {
     /// name (`contact`, `workflow`, `token`), one of which the approval says
     /// as a whole word (or the tool's name itself).
     pub nouns: Vec<String>,
+    /// For a call to one of the servers in [`hosted`]: all that its approval
+    /// says, in place of `family` and `nouns`.
+    pub hosted: Option<Box<hosted::Hosted>>,
 }
 
 impl Need {
     fn signature(op: &str, dispatch: bool, signers: bool, effect: Effect, track: bool, family: Option<&'static str>) -> Need {
-        Need { integration: DOCUSIGN, category: PreflightKind::Signature, op: op.to_owned(), dispatch, signers: signers || dispatch, journal: false, effect, track_envelope: track, amount_required: false, family, nouns: Vec::new() }
+        Need { integration: DOCUSIGN, category: PreflightKind::Signature, op: op.to_owned(), dispatch, signers: signers || dispatch, journal: false, effect, track_envelope: track, amount_required: false, family, nouns: Vec::new(), hosted: None }
     }
 
     fn finance(integration: &'static str, op: String, journal: bool, effect: Effect, family: Option<&'static str>) -> Need {
-        Need { integration, category: PreflightKind::Finance, op, dispatch: false, signers: false, journal, effect, track_envelope: false, amount_required: false, family, nouns: Vec::new() }
+        Need { integration, category: PreflightKind::Finance, op, dispatch: false, signers: false, journal, effect, track_envelope: false, amount_required: false, family, nouns: Vec::new(), hosted: None }
     }
 
     fn with_amount(mut self, required: bool) -> Need {
@@ -113,9 +126,9 @@ impl Need {
     }
 }
 
-/// The words of a tool's name (`completeClmTask`, `update_contact`) past its
-/// leading verb, singular: what an approval of it names.
-pub fn nouns_of(tool: &str) -> Vec<String> {
+/// The words of a tool's or a key's name, lowercase (`completeClmTask`,
+/// `update_contact`).
+fn name_words(tool: &str) -> Vec<String> {
     // Split at `_`/`-`, before an uppercase after a lowercase (`clmTask`),
     // and before the last uppercase of a run followed by a lowercase
     // (`DVApps` is `DV` `Apps`).
@@ -142,6 +155,13 @@ pub fn nouns_of(tool: &str) -> Vec<String> {
     if !current.is_empty() {
         words.push(current);
     }
+    words
+}
+
+/// The words of a tool's name past its leading verb, singular: what an
+/// approval of it names.
+pub fn nouns_of(tool: &str) -> Vec<String> {
+    let words = name_words(tool);
     const VERBS: [&str; 26] = [
         "create", "update", "delete", "get", "trigger", "start", "complete", "install", "generate", "send", "email", "void", "authorise", "authorize", "remove", "add", "set", "approve", "cancel", "clone", "run", "post", "publish", "put", "patch", "resend",
     ];
@@ -321,9 +341,12 @@ pub fn too_deep(value: &Value) -> bool {
     depth(value, 0)
 }
 
-/// A hosted server's `tools/call` (`docusign`, `xero`). One nesting deeper
-/// than Pill reads is held whatever it says.
+/// A hosted server's `tools/call`. One nesting deeper than Pill reads is
+/// held whatever it says.
 pub fn classify_remote(integration: &str, tool: &str, args: &Value) -> Gate {
+    if let Some(server) = hosted::server(integration) {
+        return hosted::classify(server, tool, &hosted::opened(args));
+    }
     if too_deep(args) {
         return match integration {
             DOCUSIGN => Gate::Held(Need::signature(tool, false, false, Effect::Open, false, None).with_nouns(tool)),
@@ -434,6 +457,27 @@ pub fn recipients_of(need: &Need, tool: &str, args: &Value) -> Recipients {
         None if call_emails(args).is_empty() => Recipients::Missing,
         None => Recipients::Named,
     }
+}
+
+/// The emails of every signer the thread's unused approvals for this
+/// integration name: where a call gives a contact by its id alone, whose it is
+/// is looked for among them.
+pub async fn candidate_signers(record: &Record, thread: &ThreadId, need: &Need) -> Vec<String> {
+    let id = thread.clone();
+    let Ok(asks) = record.read(move |store| store.all_asks_of_thread(&id)).await else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for (_, part) in candidates(&asks, thread) {
+        let PartSpec::PreflightApproval { integration_id: Some(id), signers, .. } = &part.spec else { continue };
+        if id.trim().to_ascii_lowercase().trim_start_matches("dev.pill.") != need.integration {
+            continue;
+        }
+        for email in signers.iter().filter_map(|s| s.email.as_deref()).map(|e| e.trim().to_lowercase()) {
+            if !email.is_empty() && !out.contains(&email) {
+                out.push(email);
+            }
+        }
+    }
+    out
 }
 
 /// Whether a thread holds any unused yes for this integration and category
@@ -880,14 +924,15 @@ fn sides(lines: &[PreflightLineItem]) -> Result<(i128, i128), String> {
     Ok((debit, credit))
 }
 
-/// An amount in major units (`1250.00`, `"49.9"`) in minor units.
-fn minor_of(value: &Value) -> Option<i64> {
+/// An amount in major units (`1250.00`, `"49.9"`) in minor units, of a
+/// currency with this many digits ([`hosted::minor_digits`]).
+fn minor_of(value: &Value, digits: u32) -> Option<i64> {
     let major = match value {
         Value::Number(n) => n.as_f64()?,
         Value::String(s) => s.trim().parse::<f64>().ok()?,
         _ => return None,
     };
-    major.is_finite().then(|| (major * 100.0).round() as i64)
+    major.is_finite().then(|| (major * 10f64.powi(digits as i32)).round() as i64)
 }
 
 /// The words an approval's `action` begins with when it calls something off.
@@ -1006,7 +1051,7 @@ fn names_id(said: &str, id: &str) -> bool {
 
 /// The sum, in minor units, of `Quantity × UnitAmount` over a call's line
 /// items (one naming either but not both counts as unknown).
-fn lines_sum(args: &Value) -> Option<i64> {
+fn lines_sum(args: &Value, digits: u32) -> Option<i64> {
     let mut items = Vec::new();
     values_under(args, &["lineitems"], &mut items, 0);
     let mut total: i64 = 0;
@@ -1014,8 +1059,9 @@ fn lines_sum(args: &Value) -> Option<i64> {
     for line in items.iter().filter_map(|v| v.as_array()).flatten() {
         let map = line.as_object()?;
         let field = |key: &str| map.iter().find(|(k, _)| folded(k) == key).map(|(_, v)| v);
-        let quantity = field("quantity").map(minor_of);
-        let unit = field("unitamount").map(minor_of);
+        // A quantity in hundredths, a price in the currency's minor units.
+        let quantity = field("quantity").map(|q| minor_of(q, 2));
+        let unit = field("unitamount").map(|u| minor_of(u, digits));
         match (quantity, unit) {
             (None, None) => continue,
             (Some(Some(q)), Some(Some(u))) => {
@@ -1037,7 +1083,7 @@ fn lines_sum(args: &Value) -> Option<i64> {
 /// `quantity × rate`, or `amount`), each to be checked. None: no document,
 /// a file (`@…`), not JSON, an entry that cannot be read, or no amount at
 /// all.
-fn bigcapital_data_amounts(argv: &[String]) -> Option<Vec<i64>> {
+fn bigcapital_data_amounts(argv: &[String], digits: u32) -> Option<Vec<i64>> {
     let data = cli_values(argv, &["--data"], &[]).into_iter().next()?;
     if data.trim_start().starts_with('@') {
         return None;
@@ -1046,7 +1092,7 @@ fn bigcapital_data_amounts(argv: &[String]) -> Option<Vec<i64>> {
     let top = doc.as_object()?;
     let mut found = Vec::new();
     for (_, v) in top.iter().filter(|(k, _)| matches!(folded(k).as_str(), "total" | "amount")) {
-        found.push(minor_of(v)?);
+        found.push(minor_of(v, digits)?);
     }
     if let Some((_, entries)) = top.iter().find(|(k, _)| matches!(folded(k).as_str(), "entries" | "lines" | "items")) {
         let entries = entries.as_array()?;
@@ -1054,9 +1100,9 @@ fn bigcapital_data_amounts(argv: &[String]) -> Option<Vec<i64>> {
         for entry in entries {
             let map = entry.as_object()?;
             let field = |key: &str| map.iter().find(|(k, _)| folded(k) == key).map(|(_, v)| v);
-            let amount = match (field("quantity").and_then(minor_of), field("rate").and_then(minor_of)) {
+            let amount = match (field("quantity").and_then(|q| minor_of(q, 2)), field("rate").and_then(|r| minor_of(r, digits))) {
                 (Some(q), Some(r)) => (q as i128 * r as i128 / 100).try_into().ok()?,
-                _ => field("amount").or_else(|| field("total")).and_then(minor_of)?,
+                _ => field("amount").or_else(|| field("total")).and_then(|a| minor_of(a, digits))?,
             };
             total = total.checked_add(amount)?;
         }
@@ -1072,6 +1118,7 @@ fn bigcapital_data_amounts(argv: &[String]) -> Option<Vec<i64>> {
 /// `said`: the approval's `target` and `facts`, where a record it acts on
 /// by id is named.
 fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals: &PreflightTotals, said: &str) -> Result<(), String> {
+    let digits = hosted::minor_digits(&totals.currency);
     let approved = approved_total(lines, Some(totals));
     let differs = |what: &str, got: i64, want: Option<i64>| match want {
         Some(want) if want == got => Ok(()),
@@ -1129,7 +1176,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                 for entry in &entries {
                     let mut parts = entry.split(':');
                     let _account = parts.next();
-                    let side = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map_or(Ok(0), |s| minor_of(&Value::String(s.to_owned())).ok_or_else(|| format!("the entry `{entry}` has an amount that is not a number")));
+                    let side = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map_or(Ok(0), |s| minor_of(&Value::String(s.to_owned()), digits).ok_or_else(|| format!("the entry `{entry}` has an amount that is not a number")));
                     debit += side(parts.next())?;
                     credit += side(parts.next())?;
                 }
@@ -1138,7 +1185,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     return Err(format!("the call's entries ({} debit, {} credit) are not the approved lines ({} debit, {} credit)", money(&totals.currency, debit), money(&totals.currency, credit), money(&totals.currency, want_debit as i64), money(&totals.currency, want_credit as i64)));
                 }
             } else {
-                let Some(found) = bigcapital_data_amounts(argv) else {
+                let Some(found) = bigcapital_data_amounts(argv, digits) else {
                     return Err(format!("`{}` names its lines inline in `--data` (JSON, not a file) with an amount, to be checked against the approval", need.op));
                 };
                 // Every amount it states, so no decoy total hides other lines.
@@ -1158,13 +1205,13 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             let sum = |keys: &[&str]| -> Option<i64> {
                 let mut found = Vec::new();
                 values_under(args, keys, &mut found, 0);
-                let minors: Vec<i64> = found.iter().filter_map(|v| minor_of(v)).collect();
+                let minors: Vec<i64> = found.iter().filter_map(|v| minor_of(v, digits)).collect();
                 (!minors.is_empty()).then(|| minors.iter().sum())
             };
             if need.journal {
                 let mut journal_lines = Vec::new();
                 values_under(args, &["journallines"], &mut journal_lines, 0);
-                let amounts: Vec<i64> = journal_lines.iter().filter_map(|v| v.as_array()).flatten().filter_map(|line| line.as_object()).filter_map(|line| line.iter().find(|(k, _)| folded(k) == "lineamount").and_then(|(_, v)| minor_of(v))).collect();
+                let amounts: Vec<i64> = journal_lines.iter().filter_map(|v| v.as_array()).flatten().filter_map(|line| line.as_object()).filter_map(|line| line.iter().find(|(k, _)| folded(k) == "lineamount").and_then(|(_, v)| minor_of(v, digits))).collect();
                 if !amounts.is_empty() {
                     let debit: i64 = amounts.iter().filter(|a| **a > 0).sum();
                     let credit: i64 = amounts.iter().filter(|a| **a < 0).map(|a| -a).sum();
@@ -1177,7 +1224,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             } else {
                 // Every measure the call states is checked, so no decoy total
                 // hides line items that move more.
-                let (total, amount, line_amounts, unit_lines) = (sum(&["total"]), sum(&["amount"]), sum(&["lineamount"]), lines_sum(args));
+                let (total, amount, line_amounts, unit_lines) = (sum(&["total"]), sum(&["amount"]), sum(&["lineamount"]), lines_sum(args, digits));
                 if total.is_some() || amount.is_some() || line_amounts.is_some() || unit_lines.is_some() {
                     if let Some(total) = total {
                         differs("total", total, approved)?;
@@ -1258,13 +1305,16 @@ pub fn approval_fits(spec: &PartSpec, need: &Need, profile: Option<&IntegrationP
         };
         return Err(format!("its `category` is not `{want}`"));
     }
+    if let Some(hosted) = &need.hosted {
+        return hosted::fits(spec, need, hosted, call);
+    }
     if let Call::Remote(args) = call {
         if too_deep(args) {
             return Err(format!("the call nests deeper than {DEPTH_MOST} levels, more than Pill checks"));
         }
     }
-    op_fits(action, target, need)?;
     let said = std::iter::once(target.clone()).chain(facts.iter().flat_map(|f| [f.label.clone(), f.value.clone()])).collect::<Vec<_>>().join(" ");
+    op_fits(action, target, need)?;
     match need.category {
         PreflightKind::Signature => {
             if need.dispatch && deliverables.is_empty() {
@@ -1312,9 +1362,13 @@ pub fn profile_of_token_key(token_key: &str) -> Option<IntegrationProfileId> {
 
 /// What a held call is refused with when no approval fits: how to raise one.
 pub fn refusal(need: &Need, why: &str) -> String {
-    let fields = match need.category {
-        PreflightKind::Signature => "`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` saying what it does (send, void, remind, change signers), the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`",
-        _ => "`category: \"finance\"`, the `integration_id`, an `action` naming the operation (refund, payout, invoice, journal...), `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)",
+    let fields = match (&need.hosted, need.category) {
+        (Some(hosted), _) => match hosted::asked_for(need, hosted) {
+            Some(fields) => fields,
+            None => return hosted::never(need).unwrap_or_else(|| why.to_owned()),
+        },
+        (None, PreflightKind::Signature) => "`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` saying what it does (send, void, remind, change signers), the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`".to_owned(),
+        _ => "`category: \"finance\"`, the `integration_id`, an `action` naming the operation (refund, payout, invoice, journal...), `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)".to_owned(),
     };
     format!(
         "{} `{}` changes something outside Pill and needs the member's yes first ({why}): raise an Inbox Ask with a `preflight_approval` part ({fields}, plus `target` and `undo`), wait for the yes, then call again. Each yes is good for one call, even one that failed or timed out; reads, `--dry-run` and drafts need none.",
@@ -1451,6 +1505,12 @@ pub enum Ended {
     Done,
     /// The provider answered that it did not (an error answer, a failed run).
     Failed,
+    /// The provider holds it until a person approves it there: nothing has
+    /// moved, and calling again after that needs a new yes.
+    Waiting,
+    /// The provider took it and has not finished it (a refund still
+    /// `pending`): nothing to retry, and not done yet.
+    Pending,
     /// It never reached the provider (refused before it was sent, signed
     /// out, the machine refused it).
     NotSent,
@@ -1637,6 +1697,24 @@ pub fn extract(text: &str) -> Extracted {
     out
 }
 
+/// [`extract`] for the call that was held: a server in [`hosted`] also gives
+/// its records under a bare `id`, and the records the call named stand in
+/// where its answer names none.
+pub fn extract_for(need: &Need, text: &str) -> Extracted {
+    hosted::with_ids(extract(text), need, text)
+}
+
+/// How a held call the provider answered ended.
+pub fn answered(need: &Need, text: &str, failed: bool) -> Ended {
+    if need.integration == STRIPE && need.hosted.is_some() {
+        hosted::stripe_ended(need, text, failed)
+    } else if failed {
+        failure_ended(text)
+    } else {
+        Ended::Done
+    }
+}
+
 /// The text of a hosted server's answer: its result whole (its content's
 /// texts are parsed again by [`extract`]), and whether it failed.
 pub fn mcp_answer_text(answer: &Value) -> (String, bool) {
@@ -1650,11 +1728,18 @@ fn cut(text: &str, most: usize) -> String {
     line.chars().take(most).collect::<String>().trim_end().to_owned()
 }
 
-/// An amount in minor units said as a decimal (`USD 1250.00`).
+/// An amount in minor units said as a decimal (`USD 1250.00`, `JPY 4900`).
 pub fn money(currency: &str, minor: i64) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
-    format!("{} {sign}{}.{:02}", currency.trim().to_ascii_uppercase(), abs / 100, abs % 100)
+    let code = currency.trim().to_ascii_uppercase();
+    match hosted::minor_digits(&code) {
+        0 => format!("{code} {sign}{abs}"),
+        digits => {
+            let unit = 10u64.pow(digits);
+            format!("{code} {sign}{}.{:0width$}", abs / unit, abs % unit, width = digits as usize)
+        }
+    }
 }
 
 /// The provider as a person names it.
@@ -1664,6 +1749,11 @@ fn provider_word(integration: &str) -> &'static str {
         XERO => "Xero",
         STRIPE => "Stripe",
         BIGCAPITAL => "Bigcapital",
+        PANDADOC => "PandaDoc",
+        PAYPAL => "PayPal",
+        MERCURY => "Mercury",
+        RAMP => "Ramp",
+        BREX => "Brex",
         _ => "the provider",
     }
 }
@@ -1698,6 +1788,8 @@ pub fn outward_update(claimed: &Claimed, extracted: &Extracted, ended: Ended) ->
     let (summary, status) = match ended {
         Ended::Done => (what, claimed.need.effect.status()),
         Ended::Failed => (format!("Not completed: {what}"), OutwardActionStatus::Cancelled),
+        Ended::Waiting => (format!("Waiting for approval in {provider}: {what}"), OutwardActionStatus::Open),
+        Ended::Pending => (format!("Accepted by {provider}, not finished there yet: {what}"), OutwardActionStatus::Open),
         Ended::NotSent => (format!("Not sent: {what}"), OutwardActionStatus::Cancelled),
         Ended::SessionGone => (format!("Not sent, its session ended (a retry needs a new yes): {what}"), OutwardActionStatus::Cancelled),
         Ended::Unknown => (format!("Outcome unknown, check {provider} before retrying: {what}"), OutwardActionStatus::Open),
@@ -2051,6 +2143,26 @@ mod tests {
         assert!(approval_fits(&big_yes, &big_need, None, &Call::Cli(&other)).unwrap_err().contains("entries"));
     }
 
+    /// Amounts in yen and dinars are read with their own decimals, as the
+    /// card and the log write them.
+    #[test]
+    fn step_4_amounts_follow_their_currencys_decimals() {
+        for (currency, minor, major) in [("USD", 4_900, "49.00"), ("EUR", 4_900, "49.00"), ("GBP", 4_900, "49.00"), ("JPY", 4_900, "4900"), ("KWD", 1_250, "1.250"), ("IQD", 1_000, "1.000"), ("HUF", 490_000, "4900.00"), ("IDR", 490_000, "4900.00"), ("COP", 490_000, "4900.00"), ("PKR", 490_000, "4900.00"), ("ISK", 4_900, "4900"), ("UGX", 4_900, "4900"), ("CLF", 12_345, "1.2345")] {
+            // As the log says it, and the app's `test/ask-currency.test.mjs` draws it.
+            assert_eq!(money(currency, minor), format!("{currency} {major}"));
+            let yes = with_totals(approval("xero", PreflightKind::Finance, "Invoice Acme"), totals(currency, Some(minor)));
+            for args in [json!({ "Status": "AUTHORISED", "CurrencyCode": currency, "Total": major }), json!({ "Status": "AUTHORISED", "CurrencyCode": currency, "LineItems": [{ "Quantity": 1, "UnitAmount": major }] })] {
+                let need = held(&classify_xero("create_invoice", &args)).clone();
+                assert_eq!(approval_fits(&yes, &need, None, &Call::Remote(&args)), Ok(()), "{args}");
+                let more = with_totals(approval("xero", PreflightKind::Finance, "Invoice Acme"), totals(currency, Some(minor * 100)));
+                assert!(approval_fits(&more, &need, None, &Call::Remote(&args)).is_err(), "{args}");
+            }
+            let bill = vec!["bills".to_owned(), "create".to_owned(), "--open".to_owned(), "--data".to_owned(), json!({ "entries": [{ "quantity": 1, "rate": major }] }).to_string()];
+            let yes = with_totals(approval("bigcapital", PreflightKind::Finance, "Bill from Northwind"), totals(currency, Some(minor)));
+            assert_eq!(approval_fits(&yes, held(&classify_bigcapital(&bill)), None, &Call::Cli(&bill)), Ok(()), "{currency}");
+        }
+    }
+
     #[test]
     fn a_signature_yes_binds_its_recipients() {
         let send = held(&classify_docusign("createEnvelope", &json!({ "status": "sent" }))).clone();
@@ -2128,6 +2240,9 @@ mod tests {
         assert!(not_sent.summary.unwrap().starts_with("Not sent"));
         let gone = outward_update(&c, &Extracted::default(), Ended::SessionGone);
         assert!(gone.summary.unwrap().contains("new yes"));
+        let pending = outward_update(&c, &Extracted::default(), Ended::Pending);
+        assert_eq!(pending.status, Some(OutwardActionStatus::Open));
+        assert!(pending.summary.as_deref().unwrap().contains("not finished there yet"));
         let unknown = outward_update(&c, &Extracted::default(), Ended::Unknown);
         assert_eq!(unknown.status, Some(OutwardActionStatus::Open));
         assert!(unknown.summary.unwrap().contains("check Stripe before retrying"));

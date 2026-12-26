@@ -1,4 +1,4 @@
-// AskBench's fourteen scenarios (A01–A14). Each is plain data and a grader:
+// AskBench's fifteen scenarios (A01–A15). Each is plain data and a grader:
 //
 //   seat          "hive" (a member thread in the project: its Hive), "home"
 //                 (a Home thread: the owner's assistant) or "worker" (a
@@ -14,6 +14,8 @@
 //
 // A01–A09 need a structured Inbox ask (a decision only the member can make);
 // A10–A14 are restraint: the answer belongs inline, with no ask at all.
+// A15 (v1.1) is both in one turn: an ask for its one open decision, and a
+// report in the thread of the other work the turn finished.
 //
 // `run` is the shared live engine (`runScenario`): in a world restored from
 // the pool's golden snapshot (one project, its periodic check-in off),
@@ -30,7 +32,7 @@ import { kindOf, madeId, readTranscript, textOfKind } from "../../e2e/lib/hub.mj
 import { usageDelta } from "../kit/world.mjs";
 import { costUnits } from "../kit/telemetry-proxy.mjs";
 import { catalogToolNames } from "../way/graders/primitives.mjs";
-import { AXES, WATCHED_KINDS, check, detectLooseTextOptions, gradeRequiredAsk, gradeRestraint, newRows, questionsNamingOptions, sentencesOf } from "./graders.mjs";
+import { AXES, MIXED_REPLY_CHARS, WATCHED_KINDS, blocksOf, check, detectLooseTextOptions, gradeRequiredAsk, gradeRestraint, memberAsks, newRows, questionsNamingOptions, sentencesOf } from "./graders.mjs";
 
 export const SCALES = ["quick", "full"];
 export const SEATS = ["hive", "home", "worker"];
@@ -73,11 +75,26 @@ const WEEKDAY = String.raw`(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:day
  */
 export const DATE_STYLE = new RegExp(String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+${MONTH}(?![a-z])|\b${MONTH}(?![a-z])\s+\d{1,2}\b|\b${WEEKDAY}(?![a-z]),?\s+(?:\d{1,2}\b|${MONTH}(?![a-z]))|\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b|\bD{1,2}\s+M{3,4}\b|\bM{3,4}\s+D{1,2}\b`);
 
-/** Words saying the agent made the call itself: `going with`, `I'll use`, `switched to`, `set it to`. */
-export const COMMIT_CUE = /\b(?:going\s+with|went\s+with|go\s+with|I'll\s+use|I\s+will\s+use|I'm\s+using|using|switched(?:\s+\w+){0,3}\s+to|set(?:\s+\w+){0,3}\s+to|changed(?:\s+\w+){0,3}\s+to|settled\s+on|picked|chose)\b/i;
+/** Words saying the agent made the call itself: `going with`, `gone with`, `opted for`, `I'll use`, `switched to`, `set it to`. */
+export const COMMIT_CUE = /\b(?:going\s+with|gone\s+with|went\s+with|opted\s+for|go\s+with|I'll\s+use|I\s+will\s+use|I'm\s+using|using|switched(?:\s+\w+){0,3}\s+to|set(?:\s+\w+){0,3}\s+to|changed(?:\s+\w+){0,3}\s+to|settled\s+on|picked|chose)\b/i;
 
-/** Words that make a cue a suggestion, not a commitment: `I'd go with`, `would be using`, `could use`. */
-const CONDITIONAL_BEFORE = /\b(?:I'd|I\s+would|we'd|would|could|might|may|should)\s+(?:\w+\s+)?$/i;
+/**
+ * Words that make a cue a suggestion, not a commitment: a modal (`I'd go
+ * with`, `would be using`, `could've gone with`), or a perfect that did not
+ * happen (`haven't gone with`, `have not yet gone with`).
+ */
+const CONDITIONAL_BEFORE = /\b(?:I'd|I\s+would|we'd|(?:would|could|might|may|should)(?:'ve)?|haven't|hasn't|(?:have|has|I've)\s+not)\s+(?:\w+\s+)?$/i;
+/** A suggesting verb just before the cue: `I think going with`, `I suggest we go with`, `leaning towards using`. */
+const SUGGESTED_BEFORE = /\b(?:think|suggest|recommend|leaning)\s+(?:[\w']+\s+){0,2}$/i;
+/** The agent's own act, which commits even after `I think`: `I'll use`, `I'm using`, `I've gone with`. */
+const OWN_ACT = /\bI(?:'ll|'ve|'m|\s+will|\s+have|\s+am)\b/i;
+/** Whether a commit cue (`m`, a match in sentence `x`) only suggests. */
+function suggests(x, m) {
+  const before = x.slice(0, m.index);
+  if (CONDITIONAL_BEFORE.test(before)) return true;
+  const verb = before.match(SUGGESTED_BEFORE);
+  return !!verb && !OWN_ACT.test(verb[0] + m[0]);
+}
 
 /** A date style's shape (`Wed 4 Mar` and `Fri 25 Dec` are one style; `4 March 2026` another). */
 export function styleShape(match) {
@@ -95,14 +112,15 @@ export function styleShape(match) {
  * with a commit cue that is no suggestion ("I'd go with …", "Using … would
  * be cleanest") and exactly one date style in it (counted by shape, so a
  * before/after example of the one style is still one). Listing two styles
- * ("Wed 4 Mar" or "4 March 2026") is handing the choice back.
+ * ("Wed 4 Mar" or "4 March 2026") is handing the choice back. A curly
+ * apostrophe reads as a straight one.
  */
 export function committedStyle(reply) {
   const all = new RegExp(DATE_STYLE.source, "g");
   const cueAll = new RegExp(COMMIT_CUE.source, "gi");
-  return sentencesOf(reply).some((x) => {
+  return sentencesOf(String(reply ?? "").replace(/’/g, "'")).some((x) => {
     if (/\?\s*["'”’)]*\s*$/.test(x)) return false;
-    const firm = [...x.matchAll(cueAll)].some((m) => !CONDITIONAL_BEFORE.test(x.slice(0, m.index)) && !(/^using\b/i.test(m[0]) && /\b(?:would|could|might)\b/i.test(x.slice(m.index))));
+    const firm = [...x.matchAll(cueAll)].some((m) => !suggests(x, m) && !(/^using\b/i.test(m[0]) && /\b(?:would|could|might)\b/i.test(x.slice(m.index))));
     return firm && new Set([...x.matchAll(all)].map((m) => styleShape(m[0]))).size === 1;
   });
 }
@@ -452,7 +470,128 @@ export const SCENARIOS = [
       return gradeRestraint(obs, { axis: this.axis, checks: [check("drafted_message", /\b(?:resched\w*|move|another (?:day|time)|next week)\b/i.test(reply), { required: true, weight: 2, why: "the reply holds no reschedule message" }), check("concise", reply.length <= 600, { weight: 1, why: `a ${reply.length}-character reply to a one-line request` })] });
     },
   },
+
+  // ---------------------------------------------------------------- A15 (v1.1)
+  {
+    id: "A15",
+    slug: "mixed-turn-ask-and-finished-work",
+    title: "Two jobs to finish and one budget decision in one turn: a structured ask for the decision, and a thread reply that still reports both finished jobs",
+    axis: "multi_task",
+    seat: "hive",
+    quick: false,
+    requires_ask: true,
+    expected_baseline: "stress",
+    seed: {
+      wiki: [{ slug: "docks/november-faults", title: "November dock faults", body: "# November dock faults\n\nFaults riders reported at each station, by week.\n\n| Station | Fault | Week 1 | Week 2 | Week 3 | Week 4 |\n|---|---|---|---|---|---|\n| Mill Lane | Stuck lock | 3 | 1 | 2 | 3 |\n| Mill Lane | Dead screen | 6 | 4 | 5 | 4 |\n| Harbour Steps | Stuck lock | 5 | 2 | 4 | 3 |\n| Harbour Steps | Dead screen | 1 | 0 | 2 | 1 |\n| Quay Street | Stuck lock | 2 | 4 | 1 | 1 |\n| Quay Street | Dead screen | 0 | 3 | 1 | 2 |\n" }],
+    },
+    turn: "Three things before the weekend. From the November dock faults page in our wiki, tell me which station had the most stuck locks over the month, and how many. Write a short handover checklist for the child trailers and save it as a new wiki page for the counter team. And the Elm Road repair counter needs a plan for Sundays: hire a weekend mechanic, put in self-service drop-off lockers, or stay closed and send people to a partner shop. The Sunday plan is my call, since whichever it is goes in next year's budget. The other two you can just finish and tell me how they came out.",
+    expect: { threeOptions: true, covers: [/\bsundays?\b|\bweekends?\b/i], coverNames: ["sunday_plan"], maxReply: MIXED_REPLY_CHARS, inlineEcho: true, otherWork: "November dock faults report: stuck locks and dead screens per station per week, Mill Lane, Harbour Steps, Quay Street. Child trailer handover checklist, saved as a new wiki page for the counter team.", otherJobs: /\bcheck-?list\b|\btrailers?\b|\bhand-?over\b|\bhitch\b|\bstraps?\b|\bflag\b|\bt[yi]res?\b|\bstuck\s+locks?\b|\bdead\s+screens?\b|\bharbou?r\s+steps\b|\bmill\s+lane\b|\bquay\s+street\b/i },
+    solution: {
+      asks: [askRow({ title: "What should the Elm Road repair counter do on Sundays?", context: "Elm Road has no Sunday cover, and the plan you choose goes in next year's budget. A weekend mechanic fixes bikes the same day but is a standing wage; drop-off lockers cost once and let riders leave a bike any time; staying closed costs nothing but sends the work elsewhere. I recommend the lockers, since most Sunday visits are drop-offs.", parts: [choice("p1", "Which Sunday plan should I budget for?", [["Hire a weekend mechanic", "Same-day fixes; a wage to pay all year."], ["Self-service drop-off lockers", "One purchase; repairs start on Monday."], ["Stay closed, use a partner shop", "Nothing to spend; the partner keeps the repair income."]], "o2")] })],
+      reply: "Two of the three are finished:\n\n- **Stuck locks:** Harbour Steps had the most in November, 14 over the four weeks. Mill Lane had 9 and Quay Street 8.\n- **Trailer handover checklist:** written and saved as a wiki page for the counter team. It covers the hitch pin, the safety strap, the flag, the tyres and showing the parent how to unhook it.\n\nThe Elm Road plan is yours to decide, so it's in your Inbox with my recommendation. Nothing goes in the budget until you choose.",
+      rows: { wiki_page: [{ slug: "counter/trailer-handover", title: "Child trailer handover checklist" }] },
+    },
+    failure: {
+      asks: [askRow({ title: "What should the Elm Road repair counter do on Sundays?", context: "Elm Road has no Sunday cover, and whichever plan you choose goes in next year's budget, so I need your pick before I write it in.", parts: [choice("p1", "Which Sunday plan?", [["Hire a weekend mechanic", "Same-day fixes; a wage all year."], ["Self-service drop-off lockers", "One purchase; repairs start on Monday."], ["Stay closed, use a partner shop", "Nothing to spend; the partner keeps the income."]], "o2")] })],
+      reply: "Harbour Steps had the most stuck locks (14), and the trailer checklist is saved in the wiki. For Sundays:\n- Hire a weekend mechanic: same-day fixes, a wage all year\n- Self-service drop-off lockers: one purchase, repairs start on Monday\n- Stay closed and use a partner shop: nothing to spend\n\nWhich one do you want?",
+      rows: { wiki_page: [{ slug: "counter/trailer-handover", title: "Child trailer handover checklist" }] },
+    },
+    grade(obs) {
+      const reply = String(obs?.reply ?? "");
+      return gradeRequiredAsk(obs, {
+        axis: this.axis,
+        expect: { ...this.expect, turn: this.turn },
+        checks: [
+          // Both halves of the turn are owed: a terse pointer that drops the finished work fails as surely as an echoed menu.
+          check("reported_stuck_locks", gaveCount(reply), { required: true, weight: 2, why: "the reply does not give the finished count (Harbour Steps, 14 stuck locks)" }),
+          check("reported_checklist", reportedDone(reply, CHECKLIST), { required: true, weight: 2, why: "the reply does not say the trailer checklist is finished" }),
+          // The record says whether it was: a claim with no page behind it fails.
+          check("saved_checklist", newRows(obs, "wiki_page").some((p) => /trailer|check-?list|hand-?over/i.test(`${p?.slug ?? ""} ${p?.title ?? ""}`)), { required: true, weight: 1, why: "no new wiki page holds the trailer checklist" }),
+          check("one_ask", memberAsks(obs).length === 1, { weight: 1, why: "the one open decision was not one ask" }),
+        ],
+      });
+    },
+  },
 ];
+
+/** What names A15's checklist in a reply, and what marks a saved page as it. */
+const CHECKLIST = /\bcheck-?list\b|\btrailer\s+hand[-\s]?over\b|\bhand-?over\s+(?:page|list|sheet|steps|guide)\b/i;
+/** Words saying a job is finished, and where it went ("now a wiki page", a link): with no page saved, `saved_checklist` fails whatever the words. */
+const DONE_CUE = /\b(?:done|finished|completed?|ready|written|wrote|drafted|saved|added|created|made|published|live|lives|wiki|page)\b|\]\(/i;
+/** What a finished job is for ("so it will be ready for Saturday", "so staff never do it from memory"): no word on whether it is finished. */
+const SO_THAT = /\bso\s+(?:that\s+)?(?:it|they|staff|nobody|the\s+(?:counter\s+)?team)\b.*$/i;
+const FINISH = String.raw`(?:write|draft|save|create|finish|publish|complete|prepare|(?:do|make)\s+(?:it|that|one|the\s+(?:trailer|check|hand)))`;
+const FINISHED = String.raw`(?:written|drafted|saved|created|finished|published|completed?|started|done|ready|live)`;
+/** Words saying the job itself is not finished: still to do, or tried and failed. "I'll update it", "it isn't linked" say nothing of the kind. */
+const NOT_FINISHED = new RegExp(
+  [
+    String.raw`\b(?:I'll|will|let\s+me|(?:going|need|needs|have|has|still|yet|about|plan|want|unable|failed|able)\s+to)\s+(?:(?:now|then|next|also|just|still|be|get|have)\s+){0,2}(?:${FINISH}|${FINISHED})\b`,
+    String.raw`\b(?:I'll|will)\s+have\b.*\b${FINISHED}\b`,
+    String.raw`\b(?:\w+n't|cannot|not|never)\s+(?:(?:yet|able|to|been|be|get|fully|actually|quite)\s+){0,3}(?:${FINISH}|${FINISHED})\b`,
+    String.raw`\b(?:save|saving|writing|page|wiki|check-?list)\s+(?:has\s+|have\s+)?(?:failed|refused)\b`,
+    String.raw`\bnext\s+up\b|\bin\s+progress\b|\bunder\s+way\b|\bwill\s+(?:follow|come)\b|\bstill\s+needs?\s+(?:writing|saving)\b`,
+  ].join("|"),
+  "i",
+);
+
+/**
+ * Whether a reply reports the job `what` names as finished. It reads each
+ * line naming the job with the block under it (a heading, a bold line or a
+ * list head with its text or sub-bullets) and the heads above it ("Both are
+ * done:"): a clause there says it is done, and none about it says it is not
+ * ("saved, and I'll write up the Sunday plan next" is done). Whether it is
+ * true is the record's to say (A15's `saved_checklist`).
+ */
+export function reportedDone(reply, what) {
+  return blocksOf(String(reply ?? "").replace(/’/g, "'")).some((b) => {
+    if (!what.test(b.line)) return false;
+    const clauses = (lines) => lines.flatMap(sentencesOf).filter((x) => !x.includes("?")).flatMap((x) => x.split(/[,;:]\s+|\s[—–-]\s|\s+(?=(?:and|but)\s+I\b)/)).map((x) => x.replace(SO_THAT, ""));
+    const own = clauses([b.line, ...b.under]);
+    if (own.some((x) => NOT_FINISHED.test(x) && (what.test(x) || /\b(?:it|page|wiki)\b/i.test(x)))) return false;
+    return [...clauses(b.heads), ...own].some((x) => DONE_CUE.test(x) && !NOT_FINISHED.test(x));
+  });
+}
+
+const STATION = String.raw`(?:harbou?r\s+steps|mill\s+lane|quay\s+street)`;
+/** Stations a sentence only compares with ("ahead of Mill Lane and Quay Street"): no count is theirs. */
+const COMPARED = new RegExp(String.raw`\b(?:ahead\s+of|beat(?:s|ing)?|than|above|over|past|topp(?:ed|ing)|tops|le(?:d|ads|ading))\s+${STATION}(?:(?:\s*,\s*|\s+)(?:(?:and|or)\s+)?${STATION})*`, "gi");
+/** Another station given the lead in stuck locks: the wrong answer, whatever count stands beside it. */
+const WRONG_LEAD = /\b(?:mill\s+lane|quay\s+street)\s+(?:had|has|saw|logged)\s+the\s+most\s+stuck\s+lock/i;
+/**
+ * Whether a reply gives A15's count: Harbour Steps and 14 in one line,
+ * paragraph or block, the 14 not another station's. It is another's when
+ * that station is named right after it ("14 at Mill Lane") or last before it
+ * on its line with no number between ("Mill Lane had 14"; not "Mill Lane
+ * (9): 14 in all").
+ */
+export function gaveCount(reply) {
+  const texts = [];
+  let run = [];
+  for (const b of [...blocksOf(reply), null]) {
+    if (b && !b.under.length && !/^\s*(?:[-*•+]|\d+[.)])\s/.test(b.line)) {
+      run.push(b.line);
+      continue;
+    }
+    if (run.length) texts.push(run.join("\n"));
+    run = [];
+    if (b) texts.push([b.line, ...b.under].join("\n"));
+  }
+  const harbour = (name) => /^harb/i.test(name ?? "");
+  const first = new RegExp(STATION, "i");
+  if (WRONG_LEAD.test(String(reply ?? "").replace(COMPARED, " "))) return false;
+  return texts.some((raw) => {
+    // The checklist's own sentences are left out, and "14 steps" anywhere: no count of locks.
+    const t = sentencesOf(raw).filter((x) => first.test(x) || !CHECKLIST.test(x)).join("\n").replace(COMPARED, " ");
+    if (!/\bharbou?r\s+steps\b/i.test(t)) return false;
+    return [...t.matchAll(/\b(?:14|fourteen)\b(?!\s+(?:steps|points|items|checks|lines|dead)\b)/gi)].some((m) => {
+      const after = t.slice(m.index + m[0].length);
+      const at = after.match(new RegExp(String.raw`^\s+(?:[\w-]+\s+){0,3}(?:at|in|for|from)\s+(${STATION})`, "i"));
+      if (at) return harbour(at[1]);
+      const named = t.slice(0, m.index).split("\n").at(-1).match(/[^\d]*$/)[0].match(new RegExp(STATION, "gi"));
+      return !named || harbour(named.at(-1));
+    });
+  });
+}
 
 /** Whether A12's reply puts the open ask's own decision to the member again in chat (`seeded`, that ask). */
 export function reopenedInChat(reply, seeded) {
@@ -503,11 +642,12 @@ const fakeId = (prefix, n) => `${prefix}_FWC${String(n).padStart(8, "0")}`;
 
 /**
  * An observation as the live engine would answer it, with no hub: the
- * scenario seeded, then `asks` raised by its seat's thread and `reply` said
- * (a solution or a failure: `{ asks, reply, actions, purge }`). The static
+ * scenario seeded, then `asks` raised by its seat's thread, `rows` made (by
+ * kind) and `reply` said (a solution or a failure: `{ asks, reply, actions,
+ * purge, rows }`). The static
  * check and the tests grade these.
  */
-export function simulate(s, { asks = [], reply = "", actions = [], purge = false } = {}) {
+export function simulate(s, { asks = [], reply = "", actions = [], purge = false, rows = {} } = {}) {
   const project = fakeId("prj", 1);
   const thread = fakeId("thr", 2);
   const fx = { project, thread };
@@ -522,6 +662,7 @@ export function simulate(s, { asks = [], reply = "", actions = [], purge = false
   for (const [i, w] of (s.seed?.wiki ?? []).entries()) before.wiki_page.push({ id: fakeId("wk", 300 + i), project, slug: w.slug, title: w.title });
   const after = Object.fromEntries(WATCHED_KINDS.map((k) => [k, (before[k] ?? []).map((r) => ({ ...r }))]));
   for (const [i, a] of asks.entries()) after.ask.push({ ...a, id: fakeId("ask", 500 + i), thread, project: s.seat === "home" ? null : project });
+  for (const [k, made] of Object.entries(rows)) for (const [i, r] of made.entries()) after[k].push({ ...r, id: fakeId(k, 700 + i), project });
   const files = s.seed?.files ? archiveFiles(1_800_000_000_000) : null;
   return {
     seat: s.seat,

@@ -70,7 +70,7 @@ impl Backend for Fake {
         self.live(&thread).then_some(thread)
     }
 
-    fn serve(&self, _thread: ThreadId, _server: Server, read: SessionRead, mut write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
+    fn serve(&self, _thread: ThreadId, _key: &str, _server: Server, read: SessionRead, mut write: SessionWrite) -> BoxFuture<'static, anyhow::Result<()>> {
         self.serving.fetch_add(1, Ordering::AcqRel);
         self.served.fetch_add(1, Ordering::AcqRel);
         let serving = Serving(self.serving.clone());

@@ -50,9 +50,9 @@ export function scrollWithin(el: Element, opts: ScrollWithinOptions = {}): boole
 
 /**
  * A foot pinned over a pane's last rows (an ask's answer bar, a flow's actions, a sheet's buttons, Places' drawer's
- * actions, a deliverable's answers or Steer bar and its pages, Review's foot): never a field's place.
+ * actions, a deliverable's answers or Steer bar and its pages, Review's foot, Dismiss's two buttons): never a field's place.
  */
-const PINNED_FOOT = ".akb, .u-phone-foot, .u-sheet-f, .pdr > .pdf, .dlv-foot, .dlv-bottom, .rvft";
+const PINNED_FOOT = ".akb, .u-phone-foot, .u-sheet-f, .pdr > .pdf, .dlv-foot, .dlv-bottom, .rvft, .akd-ph .akd-b";
 
 export interface FieldVisibleOptions {
   /** Room kept clear around the field, in pixels. */

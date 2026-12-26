@@ -17,6 +17,7 @@ const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "shots/n9d2-nav-motion");
 const pick = (i) => (process.argv[i] && process.argv[i] !== "all" ? process.argv[i] : null);
 const [onlyDevice, onlyScene, onlyMode] = [pick(3), pick(4), pick(5)];
+// (A name on two lines, close to, at one and one and a quarter device pixels to one too: there words are smoothed in colour.)
 mkdirSync(join(out, "strips"), { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const checks = [];
@@ -25,14 +26,16 @@ const missed = [];
 
 // `pad`: the tablet again with its keyboard's trackpad, in a Chrome of its own (both pointers are said as it starts), for
 // the one scene a finger never sees.
-for (const [device, width, height, finger, pad] of [
+for (const [device, width, height, finger, pad, scale] of [
   ["desktop", 1440, 900, false],
+  ["desktop", 1440, 900, false, false, 1],
+  ["desktop", 1440, 900, false, false, 1.25],
   ["tablet", 834, 1194, true],
   ["tablet", 834, 1194, false, true],
   ["phone", 390, 844, true],
 ]) {
   if (onlyDevice && onlyDevice !== device) continue;
-  const app = await openApp({ width, height, hover: !finger && !pad, realistic: true, ...(pad ? { chrome: TRACKPAD_FLAGS } : {}) });
+  const app = await openApp({ width, height, hover: !finger && !pad, realistic: true, ...(scale ? { scale } : {}), ...(pad ? { chrome: TRACKPAD_FLAGS } : {}) });
   const check = (what, ok, got) => checks.push(`${ok ? "PASS" : "FAIL"} ${what}${ok ? "" : ` (got ${J(got)})`}`);
   try {
     if (finger) {
@@ -48,7 +51,7 @@ for (const [device, width, height, finger, pad] of [
     for (const mode of ["ink", "paper"]) {
       if (onlyMode && onlyMode !== mode) continue;
       const theme = mode === "ink" ? "dark" : "light";
-      const tag = `${device}-${width}x${height}-${theme}`;
+      const tag = `${device}-${width}x${height}${scale ? `@${scale}x` : ""}-${theme}`;
       const load = async () => {
         await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
         await app.until(`document.documentElement.dataset.mode === ${J(mode)} && typeof __pill !== 'undefined' && !!window.__hold && !!document.querySelector('.app.r27')`, 30_000);
@@ -103,7 +106,7 @@ for (const [device, width, height, finger, pad] of [
       };
       const TWO = "thread, a name on two lines";
       const scene = async (what, fn) => {
-        if ((onlyScene && !what.includes(onlyScene)) || (what === TWO ? finger : pad)) return;
+        if ((onlyScene && !what.includes(onlyScene)) || (what === TWO ? finger : pad || scale)) return;
         try {
           await fn();
         } catch (e) {
@@ -159,8 +162,8 @@ for (const [device, width, height, finger, pad] of [
           const [w, v] = [await boxOf(two, 0), await boxOf(from, 0)];
           const top = Math.max(0, Math.min(w.y, v.y) - 16);
           await strip("thread-row-two-lines", two, { x: w.x - 8, y: top, width: w.width + 16, height: Math.max(w.y + w.height, v.y + v.height) - top + 16 }, { rest: false, cols: 2, shares: [0, 0.06, 0.12, 0.25, 0.5, 0.8, 1] });
-          const over = await app.run(`(() => { const r = ${two}.getBoundingClientRect(), a = ${two}.parentElement.querySelector(':scope > .ra').getBoundingClientRect(); return [Math.round(a.height), a.width > 40, r.height > a.height + 4]; })()`);
-          check(`${tag} thread-row-two-lines: its actions are on it, over its first line`, J(over) === J([pad ? 44 : 32, true, true]), over);
+          const over = await app.run(`(() => { const r = ${two}.getBoundingClientRect(), a = ${two}.parentElement.querySelector(':scope > .ra').getBoundingClientRect(); return [Math.round(a.height), a.width > 40, r.height > a.height + 4, a.left >= r.left && a.right <= r.right]; })()`);
+          check(`${tag} thread-row-two-lines: its actions are on it, over its first line, inside its end`, J(over) === J([pad ? 44 : 32, true, true, true]), over);
           for (const id of made) cmd(app.hub, "thread.archive", { thread: id });
           await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
         });

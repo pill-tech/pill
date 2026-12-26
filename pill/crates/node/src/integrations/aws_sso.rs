@@ -224,7 +224,7 @@ fn error_code(status: u16, header: Option<&str>, body: &Value) -> String {
 }
 
 /// A code as it is said back: 1 to 64 of letters, digits and `_`.
-fn clean_code(code: &str) -> String {
+pub(super) fn clean_code(code: &str) -> String {
     let kept: String = code.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(64).collect();
     if kept.is_empty() {
         "error".into()
@@ -275,7 +275,7 @@ fn text(json: &Value, key: &str, what: &str) -> Result<String, Failure> {
     json.get(key).and_then(Value::as_str).filter(|value| !value.is_empty() && value.len() <= 16 * 1024 && !value.contains(['\0', '\n', '\r'])).map(str::to_owned).ok_or_else(|| Failure::Unreached(format!("{what} gave no {key}")))
 }
 
-fn number(json: &Value, key: &str) -> Option<i64> {
+pub(super) fn number(json: &Value, key: &str) -> Option<i64> {
     json.get(key).and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|f| f as i64)))
 }
 
@@ -623,7 +623,7 @@ fn not_registered(failure: &Failure) -> String {
 /// A live sign-in's session, ended as [`OwnerStepSessionState::Failed`]
 /// when its task stops without saying how (a panic): ending one that has
 /// ended already does nothing.
-struct Ending(Arc<NativeSession>);
+pub(super) struct Ending(pub(super) Arc<NativeSession>);
 
 impl Drop for Ending {
     fn drop(&mut self) {

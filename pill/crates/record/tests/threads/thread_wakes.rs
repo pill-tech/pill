@@ -1205,7 +1205,7 @@ fn answer_ask(ask: &AskId) -> Command {
 }
 
 fn withdraw_ask(ask: &AskId, note: &str) -> Command {
-    Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.into() })
 }
 
 /// The asker, told the answer itself, hears no second message of its

@@ -42,6 +42,7 @@ export const PRODUCT_FEATURE_IDS = [
   "multi_source_harnesses",
   "git_forges_pr_card",
   "integration_code_sign_in",
+  "integration_dev_clis_native_login",
   "telegram_in_app_login",
   "media_renders",
   "outward_email_cal_drafts",
@@ -63,6 +64,7 @@ export const PRODUCT_FEATURE_IDS = [
   "deliverable_image_compare_slider",
   "deliverable_thread_stepper",
   "appearance_customization",
+  "ask_dismiss_attachments",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

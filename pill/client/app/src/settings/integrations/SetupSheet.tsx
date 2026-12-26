@@ -32,7 +32,7 @@ import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { copyAs, failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
-import { closeSetup, openIntegrations, setupRequest } from "./launch";
+import { closeSetup, openIntegrations, openSetup, setupRequest } from "./launch";
 import type { SetupRequest } from "./launch";
 import {
   connect as connectCall,
@@ -65,7 +65,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, needs, offeredLevels, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, signsInWith, slug, vendorOf } from "./catalog";
 import { WayLine, WaysChoice, WaysList, quietWay, waysMode } from "./SetupFields";
 import { LinkScopes } from "./StripeLinkWallet";
 import { isLinkScoped } from "./stripeLink";
@@ -79,7 +79,7 @@ import { madeRows } from "./madeRows";
 import { goneAlready, mendMade, providerSwitchForbidden, sameValues, swapsAccount, valuesSent, writeAgain } from "./profileWrites";
 import type { ProfileWrites, Written } from "./profileWrites";
 import { accountWords, againWays, importRefusal, importsLocally, wayForMachine, waysByMachine } from "./localImport";
-import type { Answer, CatalogList, HostBlocked, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
+import type { Answer, CatalogList, HostBlocked, OwnerStepEnd, OwnerStepRun, PromptKind, StepFound, TelegramMode } from "./api";
 import type { AuthKind, ConnectionRow, Entry, Level, Machine, ProfileRow, RawWay, Stage } from "./types";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
@@ -111,8 +111,6 @@ export interface KindParts {
   kept?: () => string;
   /** What the kind says under "Runs on", where it turns on the machine chosen. */
   last?: () => JSX.Element;
-  /** The kind draws the level itself (a key's "Give it these permissions"). */
-  ownLevel?: () => boolean;
   /** The member closed the sheet before it was done. A promise where its step names what the sheet made: that is taken back after it. */
   cancel?: () => void | Promise<unknown>;
   /** While true, the kind's own `alt` ("Stop waiting") stands in for the foot's Cancel; ×, Escape and the backdrop still close. */
@@ -156,7 +154,8 @@ export interface Flow {
   /**
    * The sign-in's page shows a code the member pastes back (`pastesCode`): called once the sign-in can take it, with
    * how to hand it over. That answers "" where it was taken, else why not, and the code may be pasted again; what
-   * comes of a code taken is the run's own end. With `stream` alone.
+   * comes of a code taken is the run's own end. With `stream` alone. A sign-in that may also finish by itself
+   * (`mayPasteCode`) goes on doing so until a code is given.
    */
   code?: (send: (code: string) => Promise<string>) => void;
   /** No profile: a tool with nothing to sign in to is only added. */
@@ -896,12 +895,14 @@ function Frame(props: FrameProps): JSX.Element {
   };
   /** What is typed now, as it is sent. */
   const valuesNow = (): Record<string, string> => valuesSent({ ways, again, way: wayOf(provider()) }, values());
-  /** The way in, name and values the profile this sheet made was last given. */
+  /** The way in, name, level and values the profile this sheet made was last given. */
   let madeAs: Written = { way: "", name: "", fields: {} };
   /** A new profile's own name, before the member gives one: its way in's, but where that says how it is read or signed in. */
   const ownName = (id: string): string => {
     const way = wayOf(id);
     const taken = profiles().flatMap((p) => (p.id === ours.profile ? [] : [p.name]));
+    // Ways that say how to connect ("Browser sign-in", "API token") name no account of the member's.
+    if (e.setup.providers_label === "How to connect") return profileNameFor({ taken });
     // A one-click way's name says where it reads ("Flighty app on this Mac"), and Telegram's how it signs in ("QR code
     // or phone"), never a profile's: Personal, Work.
     return profileNameFor({ way: ways && !importsLocally(way) && !way.telegram_auth ? (way.name ?? "") : "", taken });
@@ -923,14 +924,14 @@ function Frame(props: FrameProps): JSX.Element {
     }
     /** Adds a profile written as `w`: the sheet's own from then on. */
     const add = async (w: Written): Promise<Answer<{ id: string }>> => {
-      const { way, name, fields } = w;
+      const { way, name, level: lv, fields } = w;
       const a = await inFlight.track(profileAdd({
         integration_id: e.id,
         name,
         slug: slug(name, profiles().map((p) => p.slug)),
         ...(o.account ? { account_label: o.account } : {}),
         ...(each() ? { node: o.node ?? host() } : {}),
-        ...(level() ? { capability_tier: level() } : {}),
+        ...(lv ? { capability_tier: lv } : {}),
         ...(way ? { provider: way } : {}),
         ...(Object.keys(fields).length ? { fields } : {}),
       }));
@@ -946,12 +947,13 @@ function Frame(props: FrameProps): JSX.Element {
       return a;
     };
     const way = provider();
-    const now: Written = { way, name: o.name ?? ownName(way), fields };
+    const now: Written = { way, name: o.name ?? ownName(way), level: level(), fields };
     if (ours.profile) {
-      // Kept from a try that failed once its secrets were handed over: this one signs in the way chosen now, with what
-      // is typed now. What the hub never changes in place, a way no profile moves to or files written for another account
-      // (a mistyped address, put right), is a new profile: the old one goes first, its secrets with it, and not gone,
-      // nothing is made beside it. The form has asked for the secrets again: the sealed fields were emptied as sent.
+      // Kept from a try that failed once its secrets were handed over: this one signs in the way and at the level
+      // chosen now, with what is typed now. What the hub never changes in place, a way no profile moves to or files
+      // written for another account (a mistyped address, put right), is a new profile: the old one goes first, its
+      // secrets with it, and not gone, nothing is made beside it. The form has asked for the secrets again: the sealed
+      // fields were emptied as sent.
       const id = ours.profile;
       const remakes = {
         remove: async (old: string): Promise<Answer<unknown>> => {
@@ -1055,8 +1057,33 @@ function Frame(props: FrameProps): JSX.Element {
             return a.ok || !live(my) ? "" : words(a.reason, "The code was not sent. Paste it again.");
           });
         }
-        const end = await session.done;
-        if (endStream === session.cancel) endStream = answerStream = undefined;
+        // Its program finishes by itself once approved on its machine, or takes the code its page shows anywhere else:
+        // whichever comes first ends the wait. A code given ends the waiting program first (the machine keeps its
+        // pending sign-in for the second step); one turned down leaves that sign-in as it was, so it may be pasted again.
+        let given = false;
+        let over = false;
+        let endsIt = session.cancel;
+        const byCode =
+          f.code && mayPasteCode(wayOf(provider()))
+            ? new Promise<OwnerStepEnd>((finished) =>
+                f.code!(async (code) => {
+                  given = true;
+                  session.cancel();
+                  // The wait goes on without its program: whatever ends the stage ends it as it would have the program.
+                  if (endStream === endsIt) endStream = endsIt = () => finished({ state: "cancelled", found: {}, reason: "" });
+                  const s = await ownerStepComplete({ ...args, code });
+                  if (over || !live(my)) return "";
+                  if (!s.ok) return words(bareExit(s.reason) ? "" : s.reason, "That code did not work. Check it, then paste it again.");
+                  finished({ state: "done", found: {}, reason: "" });
+                  return "";
+                }),
+              )
+            : undefined;
+        // Ended by the code given, it says nothing of how the sign-in went: that is the code's to say.
+        const byItself = session.done.then((it) => (given && it.state === "cancelled" ? new Promise<OwnerStepEnd>(() => {}) : it));
+        const end = await (byCode ? Promise.race([byCode, byItself]) : session.done);
+        over = true;
+        if (endStream === endsIt) endStream = answerStream = undefined;
         if (!live(my)) {
           session.cancel();
           // Stopped or run out while it streamed (the sheet still open): nothing it made is left behind the next
@@ -1071,13 +1098,11 @@ function Frame(props: FrameProps): JSX.Element {
         if (end.legacy) oneShot = true;
         else if (end.state === "expired") return fell(() => to("expired"));
         else if (end.state === "cancelled") return fell(() => (end.reason ? no(end.reason) : to("idle")));
-        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`, a sign-in turned
-        // down on its page): the kind's own sentence is the plainer one. A reason that says more (the network was gone)
-        // is said, never blamed on the member or on a code.
-        else if (end.state === "failed" && end.exitCode !== undefined) return fell(() => no(bareExit(end.reason) ? "" : end.reason));
-        else if (end.state !== "done") return fell(() => no(end.reason));
+        // A program that ended by itself mostly says only its exit code (`cf ended with exit code 1`): the kind's own sentence is the plainer one. A
+        // reason that says more (the network was gone) is said.
+        else if (end.state !== "done") return fell(() => no(bareExit(end.reason) ? "" : end.reason));
         // The program printed its page and ended: its second step takes the code, once the member pastes it.
-        else if (f.code && wayOf(provider()).login_complete_args?.length) {
+        else if (f.code && pastesCode(wayOf(provider())) && wayOf(provider()).login_complete_args?.length) {
           if (!end.found.url) return fell(() => no(""));
           const code = await new Promise<string>((given) => f.code!(async (c) => (given(c), "")));
           if (!live(my)) return;
@@ -1212,8 +1237,8 @@ function Frame(props: FrameProps): JSX.Element {
   const fall = () => {
     if (!again) ours.fall();
   };
-  /** Called off before it was done: the kind ends what it began, and what was made is taken back. */
-  const callOff = () => {
+  /** The kind ends what it began, and what was made is taken back, a row a call still in flight makes included. */
+  const letGo = () => {
     cancelled = true;
     gen++;
     stopStream();
@@ -1221,6 +1246,10 @@ function Frame(props: FrameProps): JSX.Element {
     const ending = (parts.cancel ?? kindCancel)?.();
     if (ending instanceof Promise) void ending.catch(() => undefined).finally(undo);
     else undo();
+  };
+  /** Called off before it was done: let go, and whoever opened it hears so. */
+  const callOff = () => {
+    letGo();
     req.onCancel?.();
   };
   /** Ends the sheet. Before it is done, what it made is taken back and the kind ends what it began. */
@@ -1240,6 +1269,20 @@ function Frame(props: FrameProps): JSX.Element {
   const goTo = (id: string) => {
     close();
     openIntegrations(id);
+  };
+  /**
+   * The integration recommended over this way in, set up in this sheet's stead. Let go as a close lets go, but said
+   * done first and never cancelled: `onCancel` goes on to the new sheet, which gives the focus back when it is closed.
+   * The page behind follows only where it is this integration's own; a thread or Inbox stays where it is. `onDone` is
+   * left out (a thread's card binds it to this integration), as are the way, the level and the stage, all this one's.
+   */
+  const switchTo = (id: string) => {
+    if (ends.closed) return;
+    letGo();
+    stop();
+    ends.done();
+    if (hashOf(place()) === hashOf(settingsAt("integrations", e.id))) openIntegrations(id);
+    openSetup({ integration: id, project: req.project, thread: req.thread, remote: req.remote, node: req.node, onCancel: req.onCancel });
   };
   /** Closes, then brings the page's Runs on into view with the focus on its first control (Move's choice). */
   const showRunsOn = () => {
@@ -1304,7 +1347,7 @@ function Frame(props: FrameProps): JSX.Element {
             </div>
           }
         >
-          <div class="um-int-f" data-k="can" data-row="inline">
+          <div class="um-int-f" data-k="can" data-row="inline" data-stack={levels.length > 2 && !again ? "" : undefined}>
             <div class="um-int-row-l">
               <span class="um-int-k" id={kid}>
                 Can do
@@ -1454,6 +1497,16 @@ function Frame(props: FrameProps): JSX.Element {
   const idle = () => stage() !== "working" && stage() !== "done" && raiseSettled();
   const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
   const listing = () => mode === "list" && !provider() && !again;
+  /**
+   * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
+   * sign-in begins or once a try ended: none where the catalog does not show it, nor for a profile signed in again.
+   */
+  const wayInstead = createMemo((): { target: Entry; says: string } | null => {
+    if (again || !idle() || listing() || gone() || nowhere()) return null;
+    const ins = wayOf(provider()).instead;
+    const target = ins && entryOf(props.catalog(), ins.id);
+    return target ? { target, says: ins.says } : null;
+  });
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
   const kept = () => {
     ver();
@@ -1461,6 +1514,7 @@ function Frame(props: FrameProps): JSX.Element {
     return parts.kept?.() ?? "";
   };
   const runsKid = `um-int-on-${++canSeq}`;
+  const insteadKid = `um-int-instead-${++canSeq}`;
   const last = () => {
     ver();
     return parts.last?.() ?? null;
@@ -1899,6 +1953,19 @@ function Frame(props: FrameProps): JSX.Element {
               </Show>
               <Show when={needsRaise()}>
                 <Raise />
+              </Show>
+              {/* Over the way's own fields, which stay as usable as without it. */}
+              <Show when={wayInstead()}>
+                {(i) => (
+                  <div class="um-int-instead" role="group" aria-labelledby={insteadKid}>
+                    <IntegrationIcon id={i().target.id} size={20} />
+                    <p class="um-int-instead-t" id={insteadKid}>{`Use ${i().target.name} instead`}</p>
+                    <p class="um-int-instead-s">{i().says}</p>
+                    <Btn aria-label={`Set up ${i().target.name}`} onClick={() => switchTo(i().target.id)}>
+                      Set up
+                    </Btn>
+                  </div>
+                )}
               </Show>
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>

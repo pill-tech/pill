@@ -2198,7 +2198,10 @@ fn threads_dir(data: &std::path::Path) -> Option<String> {
 /// confinement, helper programs and the one tier it holds the network in;
 /// on Windows without its administrator setup, the last two alone
 /// ([`crate::integration_egress::Holds::features`]).
-fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integration_egress::Holds>) -> Vec<String> {
+/// `integration_secret_env_helper` where `pill-printenv` is beside it, at a
+/// path a config can name (`secret_env_helper`,
+/// [`crate::integrations::has_pill_printenv`]), whatever it confines.
+fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integration_egress::Holds>, secret_env_helper: bool) -> Vec<String> {
     let mut features: Vec<String> = WIRE_FEATURES.iter().map(|feature| (*feature).to_owned()).collect();
     if can_reveal && !sandbox {
         features.push(pill_proto::wire::FILES_REVEAL_FEATURE.to_owned());
@@ -2229,10 +2232,17 @@ fn hello_features(sandbox: bool, can_reveal: bool, confines: Option<crate::integ
     // An owner's sign-in at a terminal: wherever one can be opened.
     if cfg!(unix) {
         features.push(pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE.to_owned());
+        features.push(pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE.to_owned());
     }
     // Pill's own Telegram app: only where this node holds one.
     if crate::integrations::holds_telegram_app() {
         features.push(pill_proto::integrations_exec::INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE.to_owned());
+    }
+    // Pill's own `pill-printenv`, which a seeded config names: only where it
+    // is beside this node, for its own machine's calls and one from
+    // elsewhere alike. The hub names the system's to any other.
+    if secret_env_helper {
+        features.push(pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE.to_owned());
     }
     // Only a machine that can hold a call from elsewhere in the OS's own
     // sandbox, its network included, says so (`sandbox-exec` on macOS;
@@ -2318,7 +2328,7 @@ where
         max_version: Some(WIRE_VERSION),
         // A sandbox server's link, or any node a sandbox provider started
         // (`PILL_SANDBOX_PROVIDER`): its desktop is no one's to show on.
-        features: hello_features(session.sandbox || node.shared.in_sandbox(), pill_files::reveal::can_reveal_on_this_host(), holds),
+        features: hello_features(session.sandbox || node.shared.in_sandbox(), pill_files::reveal::can_reveal_on_this_host(), holds, crate::integrations::has_pill_printenv()),
         node: node.shared.node.clone(),
         key: config.key.clone(),
         engine: engine::version(),
@@ -3647,25 +3657,28 @@ mod tests {
         // Review 1 (r3) M2: a sign-in at a terminal, said wherever one can be
         // opened, never by every machine; said after the vault's features.
         let terminal = pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE.to_owned();
-        assert!(!wire.contains(&terminal));
+        // With it, the one key such a sign-in may wait for.
+        let enter = pill_proto::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE.to_owned();
+        assert!(!wire.contains(&terminal) && !wire.contains(&enter));
         let with_terminal = |mut features: Vec<String>| {
             if cfg!(unix) {
                 features.push(terminal.clone());
+                features.push(enter.clone());
             }
             features
         };
         let always = with_terminal(wire.clone());
         // A desktop also says `vault_card_fill` (VC-4).
-        assert_eq!(hello_features(true, false, None), always);
-        assert_eq!(hello_features(true, true, None), always);
+        assert_eq!(hello_features(true, false, None, false), always);
+        assert_eq!(hello_features(true, true, None, false), always);
         // Any machine that is no sandbox says `vault_sync` (VS-1); a desktop
         // `vault_login_fill` too.
         // And `vault_sync_jit` beside it (VS-1R3).
         let sync = pill_proto::vault::VAULT_SYNC_FEATURE.to_owned();
         let jit = pill_proto::vault::VAULT_SYNC_JIT_FEATURE.to_owned();
         let headless = with_terminal([wire, vec![sync.clone(), jit.clone()]].concat());
-        assert_eq!(hello_features(false, false, None), headless);
-        let desktop = hello_features(false, true, None);
+        assert_eq!(hello_features(false, false, None, false), headless);
+        let desktop = hello_features(false, true, None, false);
         assert_eq!(desktop.len(), always.len() + 7);
         assert!(desktop.contains(&jit));
         assert!(desktop.contains(&sync) && desktop.iter().any(|f| f == pill_proto::vault::VAULT_LOGIN_FILL_FEATURE));
@@ -3684,9 +3697,9 @@ mod tests {
         for feature in [vault, frame_host] {
             assert!(!WIRE_FEATURES.contains(&feature), "{feature}: never said by every machine");
             for confines in [None, whole(crate::integration_egress::Net::Seatbelt)] {
-                assert!(hello_features(false, true, confines).iter().any(|f| f == feature), "a desktop: {feature} {confines:?}");
-                assert!(!hello_features(false, false, confines).iter().any(|f| f == feature), "a headless server: {feature} {confines:?}");
-                assert!(!hello_features(true, true, confines).iter().any(|f| f == feature), "a sandbox: {feature} {confines:?}");
+                assert!(hello_features(false, true, confines, false).iter().any(|f| f == feature), "a desktop: {feature} {confines:?}");
+                assert!(!hello_features(false, false, confines, false).iter().any(|f| f == feature), "a headless server: {feature} {confines:?}");
+                assert!(!hello_features(true, true, confines, false).iter().any(|f| f == feature), "a sandbox: {feature} {confines:?}");
             }
         }
     }
@@ -3697,7 +3710,7 @@ mod tests {
     fn oauth_capture_is_said_only_by_a_desktop_that_is_no_sandbox() {
         let capture = pill_proto::wire::OAUTH_CAPTURE_FEATURE;
         assert!(!WIRE_FEATURES.contains(&capture), "never said by every machine");
-        let says = |sandbox, reveal| hello_features(sandbox, reveal, None).iter().any(|f| f == capture);
+        let says = |sandbox, reveal| hello_features(sandbox, reveal, None, false).iter().any(|f| f == capture);
         assert!(says(false, true) && !says(false, false) && !says(true, true) && !says(true, false));
     }
 
@@ -3708,7 +3721,7 @@ mod tests {
     fn vault_login_fill_and_sync_are_said_only_by_the_owners_machines() {
         let (login, sync) = (pill_proto::vault::VAULT_LOGIN_FILL_FEATURE, pill_proto::vault::VAULT_SYNC_FEATURE);
         assert!(!WIRE_FEATURES.contains(&login) && !WIRE_FEATURES.contains(&sync));
-        let says = |sandbox, reveal, feature: &str| hello_features(sandbox, reveal, None).iter().any(|f| f == feature);
+        let says = |sandbox, reveal, feature: &str| hello_features(sandbox, reveal, None, false).iter().any(|f| f == feature);
         assert!(says(false, true, login) && !says(false, false, login) && !says(true, true, login));
         assert!(says(false, true, sync) && says(false, false, sync) && !says(true, true, sync) && !says(true, false, sync));
         // A live fetch (VS-1R3) wherever a sync runs, never in a sandbox.
@@ -3729,7 +3742,7 @@ mod tests {
         for sandbox in [false, true] {
             for reveal in [false, true] {
                 for confines in [None, whole(Net::UserNetns), whole(Net::LandlockTcp), whole(Net::Seatbelt), whole(Net::AppContainer), OFFLINE_ALONE] {
-                    for feature in hello_features(sandbox, reveal, confines) {
+                    for feature in hello_features(sandbox, reveal, confines, true) {
                         assert!(known.contains(&feature.as_str()), "{feature} is said ({sandbox} {reveal} {confines:?}) but the hub drops it: add it to WIRE_FEATURES or HOST_FEATURES");
                     }
                 }
@@ -3745,12 +3758,12 @@ mod tests {
         assert!(!WIRE_FEATURES.contains(&sandboxing.as_str()), "never said by every machine");
         use crate::integration_egress::Net;
         let seatbelt = whole(Net::Seatbelt);
-        assert!(!hello_features(false, true, None).contains(&sandboxing));
-        assert!(hello_features(false, true, seatbelt).contains(&sandboxing));
-        assert!(hello_features(true, false, whole(Net::UserNetns)).contains(&sandboxing));
+        assert!(!hello_features(false, true, None, false).contains(&sandboxing));
+        assert!(hello_features(false, true, seatbelt, false).contains(&sandboxing));
+        assert!(hello_features(true, false, whole(Net::UserNetns), false).contains(&sandboxing));
         // No setup is made for this folder: on Windows, an offline call alone.
         let here = crate::integrations::confinement(std::path::Path::new("/no-such-node-data"));
-        assert_eq!(hello_features(false, false, here).contains(&sandboxing), crate::integrations::can_confine() && !cfg!(windows), "said as this machine can");
+        assert_eq!(hello_features(false, false, here, false).contains(&sandboxing), crate::integrations::can_confine() && !cfg!(windows), "said as this machine can");
         assert_eq!(here.is_some(), crate::integrations::can_confine());
         // `#17089`: egress confinement is said with the sandbox, never alone
         // and never by every machine; `#18273`: so are helper programs and
@@ -3761,20 +3774,41 @@ mod tests {
         assert!(!WIRE_FEATURES.contains(&egress.as_str()) && !WIRE_FEATURES.contains(&helpers.as_str()));
         let tiers: Vec<String> = pill_proto::integrations_exec::INTEGRATION_EGRESS_TIER_FEATURES.iter().map(|(feature, _)| (*feature).to_owned()).collect();
         for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, whole(Net::LandlockTcp)), (true, true, None), (false, false, whole(Net::UserNetns)), (false, true, whole(Net::AppContainer))] {
-            let said = hello_features(sandbox, reveal, confines);
+            let said = hello_features(sandbox, reveal, confines, false);
             let on = confines.is_some();
             assert_eq!((said.contains(&sandboxing), said.contains(&egress), said.contains(&cidrs), said.contains(&helpers)), (on, on, on, on), "{sandbox} {reveal} {confines:?}");
             let tier: Vec<&String> = tiers.iter().filter(|tier| said.contains(tier)).collect();
             assert_eq!(tier, confines.map(|holds| holds.net.feature().to_owned()).iter().collect::<Vec<_>>(), "the one tier it holds, or none: {confines:?}");
         }
-        assert!(hello_features(false, false, whole(Net::UserNetns)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE.to_owned()));
-        assert!(hello_features(false, false, whole(Net::LandlockTcp)).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE.to_owned()));
-        assert!(hello_features(false, false, seatbelt).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE.to_owned()));
+        assert!(hello_features(false, false, whole(Net::UserNetns), false).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_USER_NETNS_FEATURE.to_owned()));
+        assert!(hello_features(false, false, whole(Net::LandlockTcp), false).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_LANDLOCK_TCP_FEATURE.to_owned()));
+        assert!(hello_features(false, false, seatbelt, false).contains(&pill_proto::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE.to_owned()));
         // A3b-2 Review 2 P2-1: what a profile adds to a run is said by
         // every machine, one that cannot confine included.
         let profiles = pill_proto::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE.to_owned();
         for (sandbox, reveal, confines) in [(false, false, None), (false, true, seatbelt), (true, false, None)] {
-            assert!(hello_features(sandbox, reveal, confines).contains(&profiles), "{sandbox} {reveal} {confines:?}");
+            assert!(hello_features(sandbox, reveal, confines, false).contains(&profiles), "{sandbox} {reveal} {confines:?}");
+        }
+    }
+
+    /// `integration_secret_env_helper` is said exactly where `pill-printenv` is
+    /// beside the node, whatever the machine confines or is: the hub names it
+    /// to no other.
+    #[test]
+    fn the_secret_env_helper_is_said_exactly_where_it_is_beside_the_node() {
+        use crate::integration_egress::Net;
+        let secret = pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&secret), "never said by every machine");
+        assert!(pill_proto::wire::known_features().contains(&secret), "one the hub takes");
+        for sandbox in [false, true] {
+            for reveal in [false, true] {
+                for confines in [None, whole(Net::UserNetns), whole(Net::LandlockTcp), whole(Net::Seatbelt), whole(Net::AppContainer), OFFLINE_ALONE] {
+                    let (with, without) = (hello_features(sandbox, reveal, confines, true), hello_features(sandbox, reveal, confines, false));
+                    assert!(!without.iter().any(|f| f == secret), "{sandbox} {reveal} {confines:?}");
+                    assert_eq!(with.into_iter().filter(|f| f != secret).collect::<Vec<_>>(), without, "and nothing else with it: {sandbox} {reveal} {confines:?}");
+                    assert_eq!(hello_features(sandbox, reveal, confines, true).iter().filter(|f| *f == secret).count(), 1);
+                }
+            }
         }
     }
 
@@ -3790,8 +3824,8 @@ mod tests {
             INTEGRATION_EGRESS_CONFINEMENT_FEATURE as EGRESS, INTEGRATION_EGRESS_PORTS_FEATURE as PORTS, INTEGRATION_EXEC_HELPERS_FEATURE as HELPERS, INTEGRATION_SANDBOX_FEATURE as SANDBOX,
         };
         let said = |confines| {
-            let without = hello_features(false, true, None);
-            hello_features(false, true, confines).into_iter().filter(|feature| !without.contains(feature)).collect::<Vec<_>>()
+            let without = hello_features(false, true, None, false);
+            hello_features(false, true, confines, false).into_iter().filter(|feature| !without.contains(feature)).collect::<Vec<_>>()
         };
         let read = |confines| {
             let said = said(confines);

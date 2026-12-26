@@ -10,7 +10,7 @@
 //! The programs are the app's sidecars, beside its own executable (Tauri
 //! `externalBin`): `pill-hub`, `pill-node`, `pill-gateway`, `pill-watchdog`,
 //! and the programs they start themselves, found beside them: `pill-shim`
-//! (the node's) and the built-in channel plugins' (`pill-sendblue`,
+//! and `pill-printenv` (the node's) and the built-in channel plugins' (`pill-sendblue`,
 //! `pill-linq` and `pill-photon` for iMessage, `pill-whatsapp`,
 //! `pill-telegram`). The web app the hub serves
 //! and its built-in plugins are the app's resources (Tauri

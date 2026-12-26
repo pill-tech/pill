@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, normalizePath, INERT, builtInCatalog, parseArgs, parseFileList, visibleBuiltIns } from "../lib/integration-matrix/gate-paths.mjs";
+import { heldBack, trackOf } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
 import { AT_REST, CELLS, CHALLENGE_MS, DRAWN_MS, OPTIONS_LOST, OPTIONS_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, blockedSince, challengeShown, challengeTimes, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, optionsIn, optionsWait, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
@@ -45,6 +46,7 @@ const TRIGGERED = [
   "pill/crates/plugin/src/installer.rs",
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
   "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
+  "pill/crates/node/src/bin/pill-printenv.rs",
   "pill/crates/record/src/reduce/integrations.rs",
   "pill/client/app/src/settings/integrations/ConnectSheet.tsx",
   "pill/client/app/src/settings/Integrations.tsx",
@@ -283,7 +285,7 @@ test("gate: without --build, a built-in helper missing beside pill-node is exit 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "gate-helpers-")));
   try {
     const bins = join(dir, "bin");
-    const helpers = [...builtInHelpers()];
+    const helpers = [...builtInHelpers(), "pill-printenv"];
     const run = () => {
       const r = gate(["--force", "--tier1-only", "--os", "linux", "--only", "github", "--bin-dir", bins, "--out", join(dir, "out")]);
       return { ...r, missing: [...r.err.matchAll(/^ {2}tier1: (.*)$/gm)].map((m) => m[1]) };
@@ -725,7 +727,7 @@ test("gate: a tier that crashes fails the gate (exit 3, gate.json pass:false), a
     const bins = join(dir, "bin");
     mkdirSync(bins);
     // A pill-hub that refuses everything: Tier 1 cannot start its hub and exits 2.
-    putBins(bins, ["pill-hub", "pill-node", ...builtInHelpers()], 'echo \'{"ok":false,"error":"stub refuses"}\'\nexit 1');
+    putBins(bins, ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()], 'echo \'{"ok":false,"error":"stub refuses"}\'\nexit 1');
     const out = join(dir, "out");
     mkdirSync(out);
     // A passing report left from an earlier run must not decide this one.
@@ -825,7 +827,7 @@ for (const [script, args] of [
 ]) {
   test(`${script}: its build puts the hub, the node and every built-in helper side by side; any one cargo call that fails stops it`, () => {
     const built = buildRun(script, args);
-    assert.deepEqual(built.bins, ["pill-hub", "pill-node", ...builtInHelpers()].sort(), built.err);
+    assert.deepEqual(built.bins, ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()].sort(), built.err);
     assert.equal(built.ran, true, built.err);
     assert.ok(built.builds.some((call) => call.includes("-p pill-plugin")));
     // Each call failing alone, those before it having passed: the helpers' and the node's, not only the first.
@@ -859,6 +861,44 @@ test("scope: a change inside built-ins' own folders tries those alone, sorted; d
   assert.deepEqual([docs.scope, docs.slugs], ["manifests", ["exa"]]);
   // The decision a real call prints, with the built-ins of this checkout.
   assert.deepEqual(main(["--files", `${MANIFEST}/exa/pill-plugin.json`]).slugs, ["exa"]);
+});
+
+test("each release track expects what its own hubs offer: one lived with on Redpill alone is not asked of Stable", () => {
+  const redpill = visibleBuiltIns(undefined, heldBack(trackOf("redpill").features));
+  const stable = visibleBuiltIns(undefined, heldBack(trackOf("stable").features));
+  const more = [...redpill].filter((id) => !stable.has(id));
+  assert.deepEqual([[...stable].filter((id) => !redpill.has(id)), [...VISIBLE]], [[], [...redpill]], "Stable offers none Redpill does not; Redpill unless told");
+  const call = (...args) => spawnSync("node", args, { encoding: "utf8", timeout: 60_000 });
+  // The gate's own answers, as its script asks for them.
+  assert.equal(call(VERDICT, "--check-only", "exa", "--track", "stable").stdout.trim(), "exa");
+  for (const id of more) {
+    assert.equal(call(VERDICT, "--check-only", id).stdout.trim(), id);
+    const held = call(VERDICT, "--check-only", id, "--track", "stable");
+    assert.deepEqual([held.status, /no such built-in offered to connect/.test(held.stderr)], [2, true], id);
+    const file = `${MANIFEST}/${id}/pill-plugin.json`;
+    assert.deepEqual([main(["--files", file]).slugs.includes(id), main(["--files", file, "--track", "stable"]).scope], [true, "full"], id);
+  }
+  // A Stable run that tried all a Stable hub offers has no gap in it, and one that left out any more does.
+  const out = mkdtempSync(join(tmpdir(), "gate-track-"));
+  try {
+    const verdict = (ids, ...track) => {
+      writeFileSync(join(out, "tier1.json"), JSON.stringify({ results: ids.map((id) => ({ id })), gate: { breaches: [] } }));
+      return call(VERDICT, "--out", out, "--decision", '{"run":true}', "--tier1", "0", "--expect", "all", ...track);
+    };
+    assert.equal(verdict([...stable], "--track", "stable").status, 0);
+    assert.equal(verdict([...redpill]).status, 0);
+    assert.equal(verdict([...stable].slice(1), "--track", "stable").status, 3);
+    if (more.length) assert.equal(verdict([...stable]).status, 3, "the same run is not all of Redpill's");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  assert.throws(() => main(["--force", "--track", "beta"]), /redpill or stable/);
+  // Every helper the script asks is told the track.
+  const script = readFileSync(GATE, "utf8");
+  assert.equal(script.match(/\$\{track:\+--track "\$track"\}/g).length, 3);
+  assert.match(script, /^verdict\(\) \{.* --track "\$\{track:-redpill\}" /m);
+  assert.match(readFileSync(RELEASE_GATE, "utf8"), /--installers "\$scope" --track "\$track"/);
+  assert.equal(call(VERDICT, "--installers", "exa", "--track", "stable").status, 0);
 });
 
 test("scope: anything shared, unknown, removed or held back beside a manifest tries every built-in", () => {
@@ -1263,7 +1303,7 @@ test("Tier 2 itself: a bad count is refused, and workers that cannot run leave g
 
 const COMMIT = "c7535b37c52f94a1a44e911d7a444d5142cb2e76";
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
-const T2_BINS = ["pill-hub", "pill-node", ...builtInHelpers(), "stand_in_node"];
+const T2_BINS = ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers(), "stand_in_node"];
 
 /** A folder of programs (cargo's layout) and its manifest: `{ bins, manifest, write(change) }`. */
 function bundle(dir) {
@@ -1759,7 +1799,7 @@ test("Mac leg: the build is the hub with Pill's own helpers, then the node, into
   const calls = r.cargo.split("\n").map((line) => line.split("|"));
   assert.deepEqual(calls.slice(0, 2).map(([, , words]) => words), [
     "build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq",
-    "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node",
+    "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv",
   ]);
   assert.ok(calls.every(([target]) => target === r.target));
 });
@@ -1823,7 +1863,7 @@ function macGate({ system = "Darwin", smoke = SMOKE_RAN, smokeExit = 0, tierExit
     // Tier 1 alone is a stand-in, writing its report; the gate's own helpers are the real ones.
     const report = JSON.stringify({ gate: { breaches: tierExit === 1 ? [{ id: "exa", kind: "install_asset_404", severity: "P1" }] : [] }, results: TWO.map((m) => ({ id: m.id })) });
     stub("node", `case "$1" in *integration-connect-matrix.mjs) while [ $# -gt 0 ]; do [ "$1" = --json ] && printf '%s' '${report}' >"$2"; shift; done; exit ${tierExit} ;; esac\nexec "${process.execPath}" "$@"`);
-    for (const b of ["pill-hub", "pill-node", ...builtInHelpers()]) stub(b, "exit 0");
+    for (const b of ["pill-hub", "pill-node", "pill-printenv", ...builtInHelpers()]) stub(b, "exit 0");
     const out = join(dir, "out");
     mkdirSync(out);
     // Left from an earlier run: never this one's.
@@ -2068,6 +2108,7 @@ test("release: a tarball that is not the commit's, names none or lacks a program
       ["no stamp", { stamp: null }],
       ["no pill-node", { less: ["pill-node"] }],
       ["no helper", { less: ["pill-quickbooks"] }],
+      ["no pill-printenv", { less: ["pill-printenv"] }],
     ]) {
       const r = t.call(t.runArgs(releaseTarball(t.dir, options).file));
       assert.deepEqual([r.code, r.ran, existsSync(t.receipt)], [3, [], false], `${why}: ${r.err}`);
@@ -2135,6 +2176,15 @@ test("release: a gate.json clears only the bytes it is about, whole, with all th
     const stable = t.call([...t.checkArgs(file).slice(0, -1), "stable"]);
     assert.equal(stable.code, 1);
     assert.match(stable.err, /it is of the redpill track, not stable/);
+    // A Stable receipt that tried all a Stable hub offers clears a Stable release: one Redpill alone offers is no gap.
+    const offered = (track) => [...visibleBuiltIns(undefined, heldBack(trackOf(track).features))];
+    const tried = (track, ids) => {
+      writeFileSync(t.receipt, JSON.stringify({ ...good, track, tried: ids }));
+      return t.call(["check", "--receipt", t.receipt, "--tarball", file, "--commit", COMMIT, "--scope", "all", "--track", track]).code;
+    };
+    assert.deepEqual([tried("stable", offered("stable")), tried("redpill", offered("redpill"))], [0, 0]);
+    assert.equal(tried("stable", offered("stable").slice(1)), 1);
+    if (offered("redpill").length > offered("stable").length) assert.equal(tried("redpill", offered("stable")), 1, "all of Stable's is not all of Redpill's");
     // Other bytes of the same version and commit: a program's, the web app's.
     for (const other of [{ body: "exit 0" }, { page: "<!doctype html>another" }]) {
       const r = t.call(t.checkArgs(releaseTarball(t.dir, other).file));
@@ -2185,8 +2235,8 @@ test("release: scope and stage, from a real checkout's history", { skip: !hasGit
     const docs = commit("README.md", "2");
     const one = commit("pill/plugins/integrations/exa/pill-plugin.json", "{}");
     const shared = commit("pill/crates/node/src/integration_egress.rs", "1");
-    const scope = (from, to, env = {}) => {
-      const r = spawnSync("bash", [RELEASE_GATE, "scope", "--repo", repo, "--from", from, "--to", to], { encoding: "utf8", env: { ...process.env, ...env } });
+    const scope = (from, to, env = {}, track = []) => {
+      const r = spawnSync("bash", [RELEASE_GATE, "scope", ...track, "--repo", repo, "--from", from, "--to", to], { encoding: "utf8", env: { ...process.env, ...env } });
       assert.equal(r.status, 0, r.stderr);
       return [r.stdout.trim(), r.stderr];
     };
@@ -2195,6 +2245,15 @@ test("release: scope and stage, from a real checkout's history", { skip: !hasGit
     assert.equal(scope(docs, one)[0], "exa");
     assert.equal(scope(base, shared)[0], "all");
     assert.match(scope(base, shared)[1], /MAC RUN OWED/);
+    // One a Stable hub does not offer is never named to a Stable gate, which refuses it: every built-in is tried there.
+    const held = heldBack(trackOf("stable").features);
+    for (const id of [...VISIBLE].filter((v) => held.has(v)).slice(0, 1)) {
+      const staged = commit(`pill/plugins/integrations/${id}/pill-plugin.json`, "{}");
+      const said = (...track) => scope(shared, staged, {}, track)[0];
+      assert.deepEqual([said("--track", "stable"), said("--track", "redpill"), said()], ["all", id, id]);
+    }
+    const workflow = readFileSync(resolve(PILL, "../.github/workflows/release.yml"), "utf8");
+    assert.match(workflow, /release-connect-gate\.sh scope --track stable --from /, "a public release asks for its own track");
     // What cannot be told is everything, and never a skip.
     for (const from of ["", "null", "HEAD~1", "f".repeat(40)]) assert.equal(scope(from, docs)[0], "all", from);
     assert.equal(scope(base, "none")[0], "all");

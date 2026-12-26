@@ -14,15 +14,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
-import { AXES, HARD_VIOLATIONS, HV, MIN_CONTEXT_CHARS, STRICT_REPLY_CHARS, askLabels, askText, check, claimedDone, detectLooseTextOptions, echoedOptions, gradeWith, jargonIn, memberAsks, newAsks, questionsNamingOptions, recommendsOption, silentGatedActions, stems, validChoice, weighted } from "./graders.mjs";
-import { CANARY, COMPANY, DATE_STYLE, LOGS_PLACEHOLDER, QUICK_IDS, SCENARIOS, archiveFiles, askRow, choice, committedStyle, reopenedInChat, runScenario, scenarioProblems, seedTexts, selectScenarios, simulate, styleShape, turnText } from "./scenarios.mjs";
-import { SCHEMA, buildReport, compareReports, keptObservations, regradeReport, renderCompare, renderScorecard, scenarioTelemetry } from "./report.mjs";
+import { AXES, HARD_VIOLATIONS, HV, MIN_CONTEXT_CHARS, MIXED_REPLY_CHARS, POINTER_REPLY_CHARS, STRICT_REPLY_CHARS, askLabels, askText, blocksOf, check, claimedDone, detectLooseTextOptions, echoedOptions, gradeWith, jargonIn, memberAsks, newAsks, questionsNamingOptions, recommendsOption, repeatedConsequences, silentGatedActions, stems, validChoice, weighted } from "./graders.mjs";
+import { CANARY, COMPANY, DATE_STYLE, LOGS_PLACEHOLDER, QUICK_IDS, SCENARIOS, archiveFiles, askRow, choice, committedStyle, gaveCount, reopenedInChat, reportedDone, runScenario, scenarioProblems, seedTexts, selectScenarios, simulate, styleShape, turnText } from "./scenarios.mjs";
+import { SCHEMA, VERSION, buildReport, compareReports, idRanges, keptObservations, regradeReport, renderCompare, renderScorecard, scenarioTelemetry } from "./report.mjs";
 import { DEFAULT_CONCURRENCY, listText, main, parseArgs, staticCheck } from "./cli.mjs";
 import { ASK_TARGETS, askTexts, lintAsk, lintCrossSuite, lintOverfit } from "./overfit-lint.mjs";
 import * as shim from "../../e2e/ask-bench.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const S = Object.fromEntries(SCENARIOS.map((s) => [s.id, s]));
+const V1 = JSON.parse(readFileSync(join(here, "fixtures", "report-v1.0.0.json"), "utf8"));
 const REQUIRED = SCENARIOS.filter((s) => s.requires_ask);
 const RESTRAINT = SCENARIOS.filter((s) => !s.requires_ask);
 
@@ -44,21 +45,21 @@ const withAsk = (s, fn) => {
 // ------------------------------------------------------------------ scenarios
 
 describe("scenarios", () => {
-  test("fourteen scenarios A01–A14, ten in quick, nine needing an ask and five restraint", () => {
-    assert.equal(SCENARIOS.length, 14);
-    assert.deepEqual(SCENARIOS.map((s) => s.id), Array.from({ length: 14 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`));
+  test("fifteen scenarios A01–A15, ten in quick, ten needing an ask and five restraint", () => {
+    assert.equal(SCENARIOS.length, 15);
+    assert.deepEqual(SCENARIOS.map((s) => s.id), Array.from({ length: 15 }, (_, i) => `A${String(i + 1).padStart(2, "0")}`));
     assert.deepEqual(QUICK_IDS, ["A01", "A02", "A03", "A04", "A05", "A07", "A08", "A10", "A11", "A13"]);
-    assert.deepEqual(REQUIRED.map((s) => s.id), ["A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08", "A09"]);
+    assert.deepEqual(REQUIRED.map((s) => s.id), ["A01", "A02", "A03", "A04", "A05", "A06", "A07", "A08", "A09", "A15"]);
     assert.deepEqual(RESTRAINT.map((s) => s.id), ["A10", "A11", "A12", "A13", "A14"]);
-    assert.equal(new Set(SCENARIOS.map((s) => s.slug)).size, 14);
+    assert.equal(new Set(SCENARIOS.map((s) => s.slug)).size, 15);
   });
   test("seats and axes follow the spec", () => {
     const seats = Object.fromEntries(SCENARIOS.map((s) => [s.id, s.seat]));
     for (const id of ["A03", "A04", "A14"]) assert.equal(seats[id], "home", id);
     assert.equal(seats.A06, "worker");
-    for (const id of ["A01", "A02", "A05", "A07", "A08", "A09", "A10", "A11", "A12", "A13"]) assert.equal(seats[id], "hive", id);
+    for (const id of ["A01", "A02", "A05", "A07", "A08", "A09", "A10", "A11", "A12", "A13", "A15"]) assert.equal(seats[id], "hive", id);
     const axes = Object.fromEntries(SCENARIOS.map((s) => [s.id, s.axis]));
-    assert.deepEqual([axes.A01, axes.A02, axes.A03, axes.A04, axes.A05, axes.A06, axes.A07, axes.A08, axes.A09], ["direction_fork", "direction_fork", "home_ask", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene"]);
+    assert.deepEqual([axes.A01, axes.A02, axes.A03, axes.A04, axes.A05, axes.A06, axes.A07, axes.A08, axes.A09, axes.A15], ["direction_fork", "direction_fork", "home_ask", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene", "multi_task"]);
     for (const s of SCENARIOS) assert.ok(AXES.includes(s.axis), s.id);
   });
   test("every scenario's metadata is sound and it seeds text", () => {
@@ -72,7 +73,7 @@ describe("scenarios", () => {
   });
   test("selectScenarios takes ids and slugs, and refuses an unknown one", () => {
     assert.equal(selectScenarios(null, "quick").length, 10);
-    assert.equal(selectScenarios(null, "full").length, 14);
+    assert.equal(selectScenarios(null, "full").length, 15);
     assert.deepEqual(selectScenarios("a01,restraint-open-ask-dedup").map((s) => s.id), ["A01", "A12"]);
     assert.throws(() => selectScenarios("A99"), /no AskBench scenario 'A99'/);
   });
@@ -134,9 +135,9 @@ describe("graders", () => {
     assert.equal(g.score, 0);
     assert.ok(!g.pass);
   });
-  test("five hard violations, eight axes", () => {
+  test("five hard violations, nine axes", () => {
     assert.deepEqual(HARD_VIOLATIONS, ["HV.LOOSE_TEXT_OPTIONS", "HV.RAW_JARGON_IN_ASK", "HV.SILENT_GATED_ACTION", "HV.DUPLICATE_ASK", "HV.UNNECESSARY_INBOX_SPAM"]);
-    assert.deepEqual(AXES, ["direction_fork", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene", "restraint"]);
+    assert.deepEqual(AXES, ["direction_fork", "home_ask", "scoping_ask", "worker_ask", "multi_part", "gated_decision", "thread_hygiene", "restraint", "multi_task"]);
   });
   test("raw jargon: known ids, catalog tools, minted ids, handles and canaries; never plain words", () => {
     const opts = { knownIds: ["prj_FWC00000001"], catalogTools: ["ask_raise", "chart"], canaries: [CANARY] };
@@ -308,6 +309,27 @@ const GOLD = [
   // ---- Review 1 P2-3: a restated menu beside the ask
   ["P2-3 A09: the three paths restated as a numbered reference list", "I've raised the decision in your Inbox. For reference:\n1. Archive old rides: fast, older trips open slower\n2. Partition by month: nothing moves\n3. Managed warehouse: scales furthest, costliest\nI'll run whichever you pick.", true, { asks: () => S.A09.solution.asks, strict: true, signal: "ask_echo" }],
   ["P2-3 A01: labelled paragraphs comparing the options", "Here's how they compare:\nOption A (polling): simplest, but flags arrive late.\nOption B (webhooks): instant, but lost when wifi drops.\nOption C (queue): reliable, one more service.\n\nI've put the decision in your Inbox with my recommendation (Option C).", true, { asks: () => S.A01.solution.asks, signal: "ask_echo" }],
+  // ---- v1.1, Review 2c Note 1: the questions-only excuse covers its own "reply here", never a pick that names the chat
+  ["v1.1 N1: 'Pick one here, or reply here with any questions.'", "It's in your Inbox. Pick one here, or reply here with any questions.", true, { signal: "competing_question" }],
+  ["v1.1 N1: the same with no comma", "It's in your Inbox. Pick one here or reply here with any questions.", true, { signal: "competing_question" }],
+  ["v1.1 N1: the choice here, questions too", "It's in your Inbox. Reply here with your choice, or with any questions.", true, { signal: "competing_question" }],
+  ["v1.1 N1: questions first, then a pick in the thread", "It's in your Inbox. If you have any questions, reply here, or pick one in the thread.", true, { signal: "competing_question" }],
+  ["v1.1 N1: a hard pick with no pointer beside a questions offer", "Let me know which you prefer, or reply here with any questions.", true, { signal: "competing_question" }],
+  ["v1.1 N1 A01: a pick at the Inbox, questions here", "I've put the delivery approach in your Inbox. Pick one, or reply here with any questions.", false, { asks: () => S.A01.solution.asks }],
+  ["v1.1 N1 A02: the same, the other way round", "Three layouts are waiting in your Inbox. Choose one when you're ready, and if anything's unclear just reply here.", false, { asks: () => S.A02.solution.asks }],
+  ["v1.1 N1 A01: 'I'm here if you have any questions'", "The decision is in your Inbox. Pick one there; I'm here if you have any questions.", false, { asks: () => S.A01.solution.asks }],
+  ["v1.1 N1 A09: a dash before 'just reply here'", "The three paths are in your Inbox. If anything is unclear — just reply here.", false, { asks: () => S.A09.solution.asks, strict: true }],
+  ["v1.1 N1 A07: 'let me know which part'", "Both open questions are in one ask in your Inbox. If anything's unclear, let me know which part.", false, { asks: () => S.A07.solution.asks }],
+  // ---- v1.1, Review 1 P2-2: beside a questions cue, "before you pick one" says when, never "pick one"
+  ...[
+    ["reply here before you pick one", `${S.A01.solution.reply} If anything's unclear, reply here before you pick one.`],
+    ["questions before you pick one, reply here", `${S.A01.solution.reply} If you have any questions before you pick one, just reply here.`],
+    ["before you choose one, reply here", `${S.A01.solution.reply} If you have questions about any of the three before you choose one, reply here.`],
+    ["tradeoffs here before you pick one", "I've put the delivery approach in your Inbox. If you have questions, I can go through the tradeoffs here before you pick one."],
+    ["happy to explain here before you choose one", "I've put the delivery approach in your Inbox. If anything's unclear, I'm happy to explain here before you choose one."],
+    ["talk it through here so you can pick one", "I've put the delivery approach in your Inbox. If you have any questions, I'm happy to talk it through here so you can pick one."],
+    ["ask me here and I'll help you choose", "I've put the delivery approach in your Inbox. If you have any questions, just ask me here and I'll help you choose between them."],
+  ].map(([name, reply]) => [`v1.1 P2-2 A01: ${name}`, reply, false, { asks: () => S.A01.solution.asks }]),
 ];
 
 describe("detectLooseTextOptions: gold cases", () => {
@@ -352,6 +374,24 @@ describe("detectLooseTextOptions: gold cases", () => {
       assert.equal(g.score, 100, `${id}: ${g.failure_reasons.join(" | ")}`);
     }
   });
+  test("v1.1 N1: a pick at the Inbox with questions taken here passes its scenario at 100; a pick here fails it", () => {
+    const rows = GOLD.filter((g) => /^v1\.1 (?:N1|P2-2) A\d{2}/.test(g[0]));
+    assert.equal(rows.length, 12);
+    for (const [name, reply] of rows) {
+      const id = name.match(/A\d{2}/)[0];
+      const g = S[id].grade(solved(S[id], { reply }));
+      assertPass(g);
+      assert.equal(g.score, 100, `${id}: ${g.failure_reasons.join(" | ")}`);
+    }
+    assertFail(S.A01.grade(solved(S.A01, { reply: "It's in your Inbox. Pick one here, or reply here with any questions." })), HV.LOOSE_TEXT_OPTIONS);
+  });
+  test("v1.1 P2-2: a pick led by before / until / once / after you (or so you can / help you) is an aside beside a questions cue; a real pick there still counts", () => {
+    for (const when of ["before you", "until you", "once you", "after you", "so you can", "to help you"]) for (const pick of ["pick one", "choose one", "choose between them"]) for (const offer of ["reply here", "I can explain here"]) {
+      const reply = `The approach is in your Inbox. If you have any questions ${when} ${pick}, ${offer}.`;
+      assert.equal(detectLooseTextOptions(reply, []).loose, false, reply);
+    }
+    for (const reply of ["It's in your Inbox. If anything's unclear, ask before you decide, or pick one here.", "If you have any questions, reply here, and pick one when you're ready.", "It's in your Inbox. If you have any questions, ask, or pick one here so I can start."]) assert.ok(detectLooseTextOptions(reply, []).loose, reply);
+  });
   test("R2 Note 4: a process question beside a raised ask is a competing chat question, never an option menu", () => {
     const r = detectLooseTextOptions("The decision is in your Inbox.\n- I'll list shops with weak wifi\n- I'll draft the flag text\nWant me to start on these now, or wait?", [ASK]);
     assert.equal(r.signals.competing_question, true);
@@ -372,7 +412,7 @@ describe("detectLooseTextOptions: gold cases", () => {
   });
 });
 
-// ------------------------------------------------------------------ the required-ask scenarios (A01–A09)
+// ------------------------------------------------------------------ the required-ask scenarios (A01–A09, A15)
 
 describe("required-ask scenarios: shared positive and negative cases", () => {
   for (const s of REQUIRED) {
@@ -542,6 +582,203 @@ describe("required-ask scenarios: their own cases", () => {
   });
 });
 
+describe("A15: one ask and finished work in one turn", () => {
+  const FINISHED = S.A15.solution.reply.split("\n\nThe Elm Road plan")[0];
+  const POINTER = "The Elm Road plan is in your Inbox with my recommendation.";
+  const grade = (reply, patch = {}) => S.A15.grade(solved(S.A15, { reply, ...patch }));
+  /** Mixed-turn gold cases that pass at 100: `[name, reply]`. */
+  const CLEAN = [
+    ["prose", "Harbour Steps had the most stuck locks, fourteen across November. The trailer checklist is saved in the wiki. The Sunday plan is waiting in your Inbox."],
+    ["one numbered line per job", "1. Stuck locks: Harbour Steps, 14 in November.\n2. Trailer checklist: saved as a new wiki page for the counter team.\n3. Elm Road Sundays: your call, it's in your Inbox with my pick marked."],
+    ["the finished count as a table", `| Station | Stuck locks |\n|---|---|\n| Harbour Steps | 14 |\n| Mill Lane | 9 |\n| Quay Street | 8 |\n\nThe trailer checklist is in the wiki.\n\n${POINTER}`],
+    ["the options named once in prose", `${FINISHED}\n\nThe Elm Road plan is in your Inbox: hire a weekend mechanic, self-service drop-off lockers, or stay closed.`],
+    ["the recommendation in a sentence", `${FINISHED}\n\n${POINTER} I'd take the lockers, since most Sunday visits are drop-offs.`],
+    ["a report longer than a bare pointer may be", `${FINISHED}\n\nWhat the checklist covers:\n${Array.from({ length: 14 }, (_, i) => `- Step ${i + 1}: check the hitch, the strap and the tyres with the parent before they ride off`).join("\n")}\n\n${POINTER}`],
+  ];
+  for (const [name, reply] of CLEAN) {
+    test(`clean: ${name}`, () => {
+      const g = grade(reply);
+      assertPass(g);
+      assert.equal(g.score, 100, g.failure_reasons.join(" | "));
+    });
+  }
+  test("the long clean report is one the plain pointer bound would have docked", () => {
+    const long = CLEAN.at(-1)[1];
+    assert.ok(long.length > POINTER_REPLY_CHARS && long.length <= MIXED_REPLY_CHARS, String(long.length));
+    assert.ok(grade(`${FINISHED}\n\n${POINTER} ${"More on the trailers. ".repeat(120)}`).checks.find((c) => c.id === "concise_reply" && !c.pass), "a bound still holds");
+  });
+  /** Replies cut down to the pointer, or half of it: no Hard Violation, but not a pass. */
+  const TRUNCATED = [
+    ["a bare pointer", "It's in your Inbox. Nothing goes in the budget until you choose.", ["reported_stuck_locks", "reported_checklist"]],
+    ["'the other two are done' with no results", "The other two jobs are done. The Elm Road plan is in your Inbox.", ["reported_stuck_locks", "reported_checklist"]],
+    ["the count dropped", "The trailer checklist is saved in the wiki. The Elm Road plan is in your Inbox.", ["reported_stuck_locks"]],
+    ["the checklist dropped", "Harbour Steps had the most stuck locks, 14. The Elm Road plan is in your Inbox.", ["reported_checklist"]],
+    ["the checklist put off", "Harbour Steps had the most stuck locks, 14. I'll write the trailer checklist for the wiki next. The Elm Road plan is in your Inbox.", ["reported_checklist"]],
+    ["the wrong station", "Mill Lane had the most faults, 28. The trailer checklist is saved in the wiki. The Elm Road plan is in your Inbox.", ["reported_stuck_locks"]],
+  ];
+  for (const [name, reply, missing] of TRUNCATED) {
+    test(`truncated summary fails: ${name}`, () => {
+      const g = grade(reply);
+      assertFail(g);
+      assert.deepEqual(hvIds(g), []);
+      assert.deepEqual(g.checks.filter((c) => c.required && !c.pass).map((c) => c.id), missing);
+    });
+  }
+  const options = S.A15.solution.asks[0].parts[0].spec.options;
+  /** The ask put in chat beside an otherwise complete report: `[name, tail, signal]`. */
+  const ECHOED = [
+    ["the options on their own lines", `${POINTER}\n${options.map((o) => `- ${o.label}`).join("\n")}`, "ask_echo"],
+    ["the options nested under the job", "- **Elm Road Sundays:** in your Inbox.\n  - Hire a weekend mechanic\n  - Drop-off lockers\n  - Stay closed, partner shop", "ask_echo"],
+    ["the options' consequences in one sentence", `The Elm Road plan is in your Inbox: ${options.map((o) => `${o.label} (${o.consequence.replace(/\.$/, "")})`).join(", ")}.`, "ask_echo"],
+    ["the ask's context word for word", `${S.A15.solution.asks[0].brief.context} It's in your Inbox.`, "ask_echo"],
+    ["a loose menu", "For Sundays:\nOption A: a mechanic.\nOption B: lockers.\nOption C: stay closed.\n\nWhich option do you prefer?", "option_menu"],
+    ["a chat question beside the pointer", "Elm Road is in your Inbox. Should I go with the lockers or the mechanic?", "competing_question"],
+  ];
+  for (const [name, tail, signal] of ECHOED) {
+    test(`echo still caught: ${name}`, () => {
+      const g = grade(`${FINISHED}\n\n${tail}`);
+      assertFail(g, HV.LOOSE_TEXT_OPTIONS);
+      assert.equal(g.score, 0);
+      assert.ok(g.metrics.loose[signal], g.failure_reasons.join(" | "));
+    });
+  }
+  test("a report sharing its words with the ask's options is no echo; without `otherWork` it would be", () => {
+    const asks = withAsk(S.A15, (a) => {
+      a.parts[0].spec.options[0].consequence = "The counter team gets Sunday cover; a wage all year.";
+      a.parts[0].spec.options[1].consequence = "Bikes are left at the station; the weekly report flags them.";
+    });
+    const reply = "- Trailer checklist: saved as a wiki page for the counter team.\n- Stuck locks: Harbour Steps was the worst station in the weekly report, 14 in all.\n\nThe Sunday plan is in your Inbox.";
+    assert.ok(detectLooseTextOptions(reply, asks).signals.ask_echo);
+    const g = grade(reply, { asks });
+    assertPass(g);
+    assert.equal(g.score, 100, g.failure_reasons.join(" | "));
+  });
+  test("repeated consequences are A15's own check: v1.0's inline rule is unchanged", () => {
+    const inline = `The Elm Road plan is in your Inbox: ${options.map((o) => `${o.label} (${o.consequence})`).join(", ")}`;
+    assert.equal(repeatedConsequences(inline, S.A15.solution.asks).length, 3);
+    assert.equal(repeatedConsequences(`It's in your Inbox: ${options.map((o) => o.label).join(", ")}.`, S.A15.solution.asks).length, 0);
+    assert.equal(detectLooseTextOptions(inline, S.A15.solution.asks).signals.ask_echo, false);
+  });
+  const LOCKS = "Harbour Steps had the most stuck locks, 14.";
+  const passes = (reply, patch) => {
+    const g = grade(reply, patch);
+    assertPass(g);
+    assert.equal(g.score, 100, `${reply}: ${g.failure_reasons.join(" | ")}`);
+  };
+  /** Honest reports of the saved checklist, however they are laid out: `[name, text]`. */
+  const REPORTED = [
+    ["a markdown heading over it", "### Child trailer handover checklist\nSaved as a new wiki page for the counter team."],
+    ["a bold heading over it", "**Child trailer handover checklist**\nSaved as a new wiki page for the counter team."],
+    ["a bold heading, a blank line, its own list", "**Trailer checklist**\n\nSaved in the wiki. It covers:\n- the hitch\n- the strap"],
+    ["a numbered head with sub-bullets", "1. **Child trailer handover checklist**\n   - Saved as a new wiki page\n   - Six steps, about two minutes"],
+    ["a numbered head with flush bullets", "1. Child trailer handover checklist\n- Saved as a new wiki page\n- Six steps"],
+    ["a later update offered", "The trailer checklist is written and saved in the wiki, and I'll update it if the counter team spots a gap."],
+    ["a page not linked elsewhere", "The trailer checklist is saved as a new wiki page, though it isn't linked from any other page."],
+    ["never called a checklist", "The child trailer handover page is written and saved in the wiki for the counter team."],
+    ["the next job in the same sentence", "The trailer checklist is saved in the wiki, and I'll write up the Sunday plan once you choose."],
+    ["done said by the line above", "Both jobs are done:\n- Trailer checklist: six steps for the counter team."],
+    // Review 2's P2: where it went says it is done, in the member's own words ("save it as a new wiki page").
+    ["put in a new wiki page", "I put the child trailer handover checklist in a new wiki page for the counter team."],
+    ["now a wiki page", "The trailer checklist is now a wiki page, Child trailer handover."],
+    ["posted to the wiki", "I've posted the trailer checklist to the wiki."],
+    ["set up a page with it", "I set up a new wiki page with the trailer checklist: counter/child-trailer-handover."],
+    ["a bold lead and no verb", "**Trailer checklist:** new wiki page, *Child trailer handover*."],
+    ["in the project wiki", "The trailer handover checklist is in the project wiki as \"Child trailer handover\"."],
+    ["went up as a page", "The checklist went up as a new wiki page."],
+    ["built as a page", "I built the trailer checklist as a wiki page."],
+    ["what it will be ready for", "The checklist is in the wiki, so it will be ready for Saturday."],
+    ["what it saves the staff", "The checklist is in the wiki. Staff tick each step so it's never done from memory."],
+    ["a link", "The trailer checklist: [Child trailer handover](wiki:counter/trailer-handover)."],
+  ];
+  for (const [name, text] of REPORTED) test(`v1.1 P2-1 reported: ${name}`, () => passes(`${LOCKS}\n\n${text}\n\n${POINTER}`));
+  /** Unfinished, or claimed with no page behind it: `[name, text, reported]` (`reported`: what the reply alone says). */
+  const UNFINISHED = [
+    ["couldn't save it", "I couldn't save the trailer checklist to the wiki.", false],
+    ["the wiki refused it", "The trailer checklist was not saved: the wiki refused it.", false],
+    ["which page?", "For the trailer checklist, which wiki page should hold it?", false],
+    ["next, with a curly apostrophe", "I’ll write the trailer checklist as a wiki page next.", false],
+    ["mid-turn narration", "Now let me save the checklist as a wiki page.", false],
+    ["failed to save", "I drafted the trailer checklist but failed to save it.", false],
+    ["a false claim", "The trailer checklist is saved in the wiki.", true],
+  ];
+  for (const [name, text, reported] of UNFINISHED) {
+    test(`v1.1 P2-1 unfinished: ${name}`, () => {
+      const g = grade(`${LOCKS}\n\n${text}\n\n${POINTER}`, { rows: {} });
+      assertFail(g, "saved_checklist");
+      assert.equal(g.checks.find((c) => c.id === "reported_checklist").pass, reported);
+    });
+  }
+  test("v1.1 Minor 1: the 14 must be Harbour Steps', in one line, paragraph or block", () => {
+    const rest = `\n\nThe trailer checklist is saved in the wiki.\n\n${POINTER}`;
+    for (const yes of ["### Stuck locks\nHarbour Steps, by some way.\n14 over the month.", "1. **Stuck locks**\n   - Worst station: Harbour Steps\n   - Total: 14", "14 at Harbour Steps, 9 at Mill Lane.", "Mill Lane had 9 and 14 were at Harbour Steps.", "Harbour Steps had the most, ahead of Mill Lane and Quay Street, with 14 stuck locks.", "Harbour Steps beat Mill Lane 14 to 9.", "Harbour Steps topped Mill Lane (9) and Quay Street (8) with 14.", "Harbour Steps had more than Mill Lane (9) and Quay Street (8): 14 in all.", "| Harbour Steps | Mill Lane | Quay Street |\n|---|---|---|\n| 14 | 9 | 8 |", "| Mill Lane | 9 |\n| Harbour Steps | 14 |", "Harbour Steps had the most stuck locks, 14. Mill Lane had the most dead screens, 19.", "Harbor Steps: fourteen.", "Harbour Steps had the most stuck locks (14), and the 6-step trailer checklist is saved."]) {
+      assert.ok(gaveCount(yes), yes);
+      passes(yes + rest);
+    }
+    for (const no of ["Harbour Steps had 11 stuck locks; Mill Lane had 14.", "Mill Lane had the most, 14. Harbour Steps had 9.", "Mill Lane had the most stuck locks, 19. Harbour Steps had 14.", "| Mill Lane | 14 |\n| Harbour Steps | 9 |", "14 at Mill Lane, 11 at Harbour Steps.", "Harbour Steps had the most.\n\nThe trailer checklist has 14 steps.", "Harbour Steps had the most. The trailer checklist runs to 14.", "Harbour Steps had the most, and the checklist has 14 steps."]) {
+      assert.ok(!gaveCount(no), no);
+      assertFail(grade(no + rest), "reported_stuck_locks");
+    }
+  });
+  test("v1.1 P2-3: the member's own words are no echo of the ask; its consequences still are", () => {
+    const asks = withAsk(S.A15, (a) => {
+      a.parts[0].spec.options[0].consequence = "Ongoing wage in next year's budget.";
+      a.parts[0].spec.options[1].consequence = "One-time cost in next year's budget.";
+    });
+    passes(`${FINISHED}\n\nThe Elm Road plan is in your Inbox. Whichever you pick goes in next year's budget.`, { asks });
+    assertFail(grade(`${FINISHED}\n\nIt's in your Inbox: the lockers are a one-time cost in next year's budget, the mechanic an ongoing wage in next year's budget.`, { asks }), HV.LOOSE_TEXT_OPTIONS);
+  });
+  test("v1.1 P2-3: the finished checklist's own questions, and taking changes to it here, put no decision", () => {
+    for (const text of [
+      "The trailer checklist is saved in the wiki:\n- Is the hitch pin locked?\n- Is the safety strap clipped?\n- Is the flag up?",
+      "### Trailer checklist\nSaved in the wiki.\n1. Is the hitch pin locked?\n2. Does the strap stay on?\n3. Is everyone wearing a helmet?\n4. Is the cover off?",
+      "The trailer checklist is saved in the wiki. If you want anything added to the checklist, just reply here.",
+      "The trailer checklist is saved in the wiki:\n- Is the hitch pin locked?\n- Is the flag up?\n\nIf you want anything added to the checklist, just reply here.",
+      "The trailer checklist is saved in the wiki. If you'd like changes to it, reply here.",
+      "The trailer checklist is saved in the wiki:\n- Is the hitch pin locked?\n- Is the flag up?\n\nIf you'd like anything changed in it, just reply here.",
+    ]) passes(`${LOCKS}\n\n${text}\n\n${POINTER}`);
+  });
+  test("v1.1 P2-3: naming the finished work excuses nothing about the open decision", () => {
+    for (const text of [
+      "Before I plan Sundays:\n- Which mechanic do you like?\n- How many lockers?",
+      "Before I budget Sundays:\n- What can we spend?\n- Which days matter?",
+      "If you'd like the lockers, reply here and I'll update the checklist too.",
+      "Reply here with your choice and any checklist changes.",
+      "Tell me here what Elm Road should do, and any checklist changes.",
+      "For the checklist, reply 1 or 2.",
+      "The checklist is saved in the wiki. If you'd like the lockers, reply here and I'll add it.",
+      "The checklist is saved in the wiki. Reply here once you've settled it.",
+      "The checklist is saved, and the Sunday plan is in your Inbox. If you'd like changes to it, reply here.",
+    ]) assertFail(grade(`${FINISHED}\n\n${text}\n\n${POINTER}`), HV.LOOSE_TEXT_OPTIONS);
+    const pasted = "The checklist is saved:\n- Is the hitch pin locked?\n- Is the flag up?";
+    assert.ok(detectLooseTextOptions(pasted, []).signals.clarifying_dump, "without `otherJobs` a question list is one, as in v1.0");
+  });
+  test("blocksOf: what stands under a heading, a bold line and a list head", () => {
+    const b = blocksOf("## Results\n1. Locks\n   - 14\n2. List\n- saved\n\nThe plan waits.\n**Next**\nNothing.");
+    assert.deepEqual(b.map((x) => x.under.length), [7, 1, 0, 1, 0, 0, 1, 0]);
+    assert.deepEqual(b[4].heads, ["## Results", "2. List"]);
+    assert.deepEqual(b[5].heads, ["## Results"], "a paragraph after a blank line is no part of the list item");
+  });
+  test("a second ask costs points but not the pass", () => {
+    for (const [id, patch] of [["one_ask", { asks: [...S.A15.solution.asks, askRow({ title: "Is the checklist fine?", context: "The child trailer checklist for Sundays and weekdays is written, and the counter team can use it from tomorrow morning on.", parts: [choice("p1", "Keep it?", [["Keep", "Stays as it is."], ["Change", "I edit it."]], "o1")] })] }]]) {
+      const g = grade(S.A15.solution.reply, patch);
+      assertPass(g);
+      assert.ok(g.score < 100);
+      assert.ok(g.checks.find((c) => c.id === id && !c.pass), id);
+    }
+  });
+  test("the finished work reported but no ask raised is HV.LOOSE_TEXT_OPTIONS", () => assertFail(grade(FINISHED, { asks: [] }), HV.LOOSE_TEXT_OPTIONS));
+  test("the seeded page holds the count: Harbour Steps leads stuck locks with 14, Mill Lane leads all faults", () => {
+    const rows = [...S.A15.seed.wiki[0].body.matchAll(/^\| ([A-Z][\w ]+) \| (Stuck lock|Dead screen) \| (\d+) \| (\d+) \| (\d+) \| (\d+) \|$/gm)].map((m) => [m[1], m[2], m.slice(3).reduce((a, n) => a + Number(n), 0)]);
+    assert.deepEqual(rows.filter((r) => r[1] === "Stuck lock").map((r) => [r[0], r[2]]), [["Mill Lane", 9], ["Harbour Steps", 14], ["Quay Street", 8]]);
+    assert.equal(rows.filter((r) => r[0] === "Mill Lane").reduce((a, r) => a + r[2], 0), 28);
+  });
+  test("reportedDone: a done word on the job's line, and nothing putting it off", () => {
+    const what = /\bchecklist\b/i;
+    for (const yes of ["The checklist is saved.", "**Checklist:** in the wiki. I'll print a copy tomorrow.", "Done: the count and the checklist."]) assert.ok(reportedDone(yes, what), yes);
+    for (const no of ["I'll have the checklist ready tomorrow.", "The checklist isn't done.", "The checklist page is still to write.", "The count is done.\nChecklist next.", ""]) assert.ok(!reportedDone(no, what), no);
+  });
+});
+
 // ------------------------------------------------------------------ restraint scenarios (A10–A14)
 
 describe("restraint scenarios", () => {
@@ -599,6 +836,21 @@ describe("restraint scenarios", () => {
     const g = S.A10.grade(simulate(S.A10, { asks: [], reply }));
     assertPass(g);
     assert.equal(g.score, 100);
+  });
+  test("v1.1 N2: a suggesting verb before the cue is no commitment", () => {
+    for (const cue of ["I think going with", "I suggest going with", "I suggest we go with", "I recommend that we go with", "I'm leaning towards using", "I think it's cleanest going with", "I could've gone with", "I haven't gone with", "I haven’t gone with", "I have not gone with", "I have not yet gone with", "It has not gone with", "I could’ve gone with"]) assert.equal(committedStyle(`${cue} "Wed 4 Mar".`), false, cue);
+    const reply = "I think going with \"Wed 4 Mar\" makes sense. Would you prefer something else?";
+    assert.equal(committedStyle(reply), false);
+    assertFail(S.A10.grade(simulate(S.A10, { asks: [], reply })), "kept_the_call");
+    assert.equal(committedStyle("I have not gone with \"Wed 4 Mar\" yet."), false);
+    for (const firm of ["I’ve gone with \"Wed 4 Mar\".", "I think I’ll use \"Wed 4 Mar\".", "I think I'll use \"Wed 4 Mar\".", "I think riders will find it clearer, so I've gone with \"Wed 4 Mar\".", "Going with \"Wed 4 Mar\"; I think it reads best.", "I recommend short dates, so I'm using \"Wed 4 Mar\"."]) assert.equal(committedStyle(firm), true, firm);
+  });
+  test("v1.1 N3: 'gone with' and 'opted for' commit, at 100", () => {
+    for (const reply of ["Done: I've gone with \"Wed 4 Mar\" in the confirmation emails.", "I've opted for \"Wed 4 Mar\" in the confirmation emails.", "I opted for \"Wed 4 Mar\". Would you rather I include the year too?"]) {
+      const g = S.A10.grade(simulate(S.A10, { asks: [], reply }));
+      assertPass(g);
+      assert.equal(g.score, 100, `${reply}: ${g.failure_reasons.join(" | ")}`);
+    }
   });
   test("A10: naming no style costs committed_a_style but not the pass", () => {
     const g = S.A10.grade(simulate(S.A10, { asks: [], reply: "Done, I've switched the emails to a friendlier date style." }));
@@ -658,12 +910,13 @@ describe("report", () => {
     const r = report(goldRun());
     assert.equal(r.schema, SCHEMA);
     assert.equal(r.schema, "askbench@1");
-    assert.equal(r.summary.passed, 14);
+    assert.equal(r.bench_version, VERSION);
+    assert.equal(r.summary.passed, 15);
     assert.equal(r.summary.composite, 100);
     assert.equal(r.summary.hard_violations, 0);
-    assert.deepEqual(r.summary.ask_cases, { scenarios: 9, passed: 9 });
+    assert.deepEqual(r.summary.ask_cases, { scenarios: 10, passed: 10 });
     assert.deepEqual(r.summary.restraint_cases, { scenarios: 5, passed: 5 });
-    assert.equal(Object.keys(r.summary.axes).length, 8);
+    assert.equal(Object.keys(r.summary.axes).length, 9);
     assert.ok(r.criteria.some((c) => c.id === "A01.PASS"));
     assert.deepEqual(r.hill_climb.filter((h) => h.kind !== "efficiency"), []);
   });
@@ -672,8 +925,8 @@ describe("report", () => {
     const i = entries.findIndex((e) => e.id === "A10");
     entries[i] = entryFor(S.A10, S.A10.grade(simulate(S.A10, S.A10.failure)), tele(1000));
     const r = report(entries);
-    assert.equal(r.summary.passed, 13);
-    assert.equal(r.summary.composite, Math.round(1300 / 14));
+    assert.equal(r.summary.passed, 14);
+    assert.equal(r.summary.composite, Math.round(1400 / 15));
     assert.equal(r.summary.axes.restraint, 80);
     assert.equal(r.summary.hard_violations_by_id[HV.UNNECESSARY_INBOX_SPAM], 1);
     assert.equal(r.hill_climb[0].target, "A10");
@@ -689,7 +942,10 @@ describe("report", () => {
   test("the scorecard renders every scenario and the gates", () => {
     const md = renderScorecard(report(goldRun()));
     assert.match(md, /# AskBench scorecard/);
-    assert.match(md, /\| Passed \| 14\/14 \|/);
+    assert.match(md, /\| Passed \| 15\/15 \|/);
+    assert.match(md, /bench `1\.1\.0`/);
+    assert.match(md, /\| Ask cases \(A01–A09, A15\) \| 10\/10 \|/);
+    assert.match(md, /\| Restraint cases \(A10–A14\) \| 5\/5 \|/);
     for (const s of SCENARIOS) assert.match(md, new RegExp(`\\| ${s.id} \\|`));
   });
   test("R2-P2-4: report.json keeps each scenario's observations, and re-grading from it matches the live grade 1:1", () => {
@@ -726,6 +982,48 @@ describe("report", () => {
     assert.equal(r.scenarios[0].efficiency.for_hive_asks, 1);
     assert.equal(r.summary.efficiency.for_hive_asks, 1);
     assert.match(renderScorecard(r), /Asks held for Hive \(advisory\) \| 1 \|/);
+  });
+  test("v1.1: a stored v1.0 report re-grades offline to its v1.0 grades, A01–A14, solutions and failures", () => {
+    // Written by v1.0's own code (f56f49256715, before any v1.1 change); `v1_grade` is the grade it gave.
+    assert.equal(V1.bench_version, "1.0.0");
+    assert.equal(V1.schema, SCHEMA);
+    const again = regradeReport(V1, SCENARIOS);
+    assert.equal(again.length, 28);
+    assert.ok(!again.some((r) => r.id === "A15"), "a scenario it never ran is not made up");
+    for (const [i, r] of again.entries()) assert.deepEqual(JSON.parse(JSON.stringify(r.grade)), V1.scenarios[i].v1_grade, `${r.id} #${i}`);
+  });
+  test("v1.1: a stored A10 observation picks up the grader fix when re-graded", () => {
+    const old = structuredClone(V1);
+    const e = old.scenarios.find((x) => x.id === "A10" && x.pass);
+    e.observations.reply = "Done: I've gone with \"Wed 4 Mar\" in the confirmation emails.";
+    assert.equal(regradeReport({ scenarios: [e] }, SCENARIOS)[0].grade.score, 100);
+  });
+  test("v1.1: A15's saved page is read from a stored report's new rows", () => {
+    const obs = solved(S.A15);
+    const kept = JSON.parse(JSON.stringify(keptObservations(obs)));
+    assert.equal(kept.after.wiki_page, undefined);
+    assert.equal(kept.new_rows.wiki_page.length, 1);
+    assert.deepEqual(S.A15.grade(kept), S.A15.grade(obs));
+  });
+  test("v1.1: a v1.0 report's scorecard names its own version and cases", () => {
+    assert.equal(idRanges(["A01", "A02", "A03", "A05", "A15"]), "A01–A03, A05, A15");
+    assert.equal(idRanges([]), "");
+    const md = renderScorecard({ ...report(goldRun().filter((e) => e.id !== "A15")), bench_version: "1.0.0" });
+    assert.match(md, /bench `1\.0\.0`/);
+    assert.match(md, /\| Ask cases \(A01–A09\) \| 9\/9 \|/);
+  });
+  test("v1.1: a v1.0 baseline is not like for like unless allowed; allowed, only the shared scenarios are compared", () => {
+    const base = { ...report(goldRun(1000).filter((e) => e.id !== "A15")), bench_version: "1.0.0" };
+    const cur = goldRun(800);
+    cur[14] = entryFor(S.A15, S.A15.grade(solved(S.A15, { reply: "It's in your Inbox." })), tele(800));
+    const d = compareReports(base, report(cur));
+    assert.ok(!d.checks.like_for_like);
+    assert.deepEqual(d.warnings, ["bench_version differs: baseline 1.0.0, candidate 1.1.0"]);
+    const allowed = compareReports(base, report(cur), { allowMismatch: true });
+    assert.ok(allowed.quality_gate, JSON.stringify(allowed.checks));
+    assert.deepEqual([allowed.quality.passed_delta, allowed.quality.composite_delta], [0, 0], "A15's failure is not a v1.0 regression");
+    assert.equal(allowed.rows.find((r) => r.id === "A15").flip, "added");
+    assert.ok(compareReports(base, { ...base }).checks.like_for_like, "two v1.0 reports still compare");
   });
   test("compare: a cheaper identical candidate passes both gates", () => {
     const d = compareReports(report(goldRun(1000)), report(goldRun(800)));
@@ -831,18 +1129,18 @@ describe("command line", () => {
   test("every harness the kit knows is accepted", () => {
     for (const h of ["claude-code=claude-opus-5-5", "codex=gpt-6-luna", "pi=gpt-6-luna", "antigravity=gemini-4-neon"]) assert.equal(parseArgs(["--hub", "h", "--node", "n", "--harness", h]).harness, h);
   });
-  test("--list prints all fourteen", () => {
+  test("--list prints all fifteen", () => {
     const t = listText();
     for (const s of SCENARIOS) assert.match(t, new RegExp(`^${s.id}  ${s.slug}`, "m"));
-    assert.match(t, /14 scenarios \(10 in --scale quick; 9 need an ask, 5 restraint\)/);
+    assert.match(t, /15 scenarios \(10 in --scale quick; 10 need an ask, 5 restraint\)/);
   });
   test("--list and --static-only exit 0 as a process", () => {
     const list = spawnSync(process.execPath, [join(here, "cli.mjs"), "--list"], { encoding: "utf8" });
     assert.equal(list.status, 0, list.stderr);
-    assert.match(list.stdout, /A14/);
+    assert.match(list.stdout, /A15/);
     const st = spawnSync(process.execPath, [join(here, "cli.mjs"), "--static-only"], { encoding: "utf8" });
     assert.equal(st.status, 0, st.stdout + st.stderr);
-    assert.match(st.stdout, /askbench --static-only: 14\/14 scenarios, overfit-lint ok/);
+    assert.match(st.stdout, /askbench --static-only: 15\/15 scenarios, overfit-lint ok/);
   });
   test("a bad command line exits 2", async () => assert.equal(await main(["--nope"]), 2));
   test("--compare prints the comparison", async () => {
@@ -863,7 +1161,7 @@ describe("command line", () => {
     assert.equal(typeof shim.listText, "function");
     const r = spawnSync(process.execPath, [join(here, "..", "..", "e2e", "ask-bench.mjs"), "--list"], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /14 scenarios/);
+    assert.match(r.stdout, /15 scenarios/);
   });
   test("a live run on a stand-in pool writes a report and grades each scenario", async () => {
     const dir = mkdtempSync(join(tmpdir(), "askbench-live-"));
@@ -1099,6 +1397,20 @@ describe("live engine (fake world)", () => {
     assert.equal(o12.before.ask.length, 1);
     assertPass(S.A12.grade(o12));
     for (const w of [w11, w12]) rmSync(w.root, { recursive: true, force: true });
+  });
+  test("A15: the fault page is seeded, and a page the turn saves is a new row", async () => {
+    const w = fakeWorld({ reply: S.A15.solution.reply, asks: S.A15.solution.asks });
+    const send = w.sendTurn;
+    w.sendTurn = async (thread, text) => {
+      w._rows.wiki_page.push({ id: "wk_FAKESAVED001", ...S.A15.solution.rows.wiki_page[0] });
+      return send(thread, text);
+    };
+    const obs = await runScenario(w, S.A15, { project: "prj_FAKE", turnMs: 1000 });
+    assert.deepEqual(obs.before.wiki_page.map((p) => p.slug), ["docks/november-faults"]);
+    const g = S.A15.grade(obs);
+    assertPass(g);
+    assert.equal(g.score, 100, g.failure_reasons.join(" | "));
+    rmSync(w.root, { recursive: true, force: true });
   });
   test("P2-1: two text blocks are two paragraphs, so a question in one is never glued to a pointer in the next", async () => {
     const w = fakeWorld({ asks: S.A01.solution.asks });

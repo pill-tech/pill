@@ -224,6 +224,18 @@ html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);tr
 .slb,.slc{display:flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel,var(--surf));box-shadow:0 6px 24px rgb(0 0 0 / .12)}
 .slb .btn{display:inline-flex;align-items:center;gap:6px}
 .slb .q{padding:0 8px}
+/* A finger's selection has the system's Copy and Paste menu beside the words and handles at their ends: the toolbar
+   stands in the place of the composer's last row or a channel chat's foot; with neither drawn, at the screen's foot. One
+   capsule on the tone of what floats, its buttons bare. */
+.slm.slm-dock{bottom:calc(max(var(--kb,0px),var(--u-safe-b,env(safe-area-inset-bottom,0px))) + 8px);transform:translateX(-50%)}
+/* Drawn 36px, as the chip it stands in for; still 44px to a finger (tablet-touch.css). Its fill is `background-color`:
+   the shorthand would undo the clip. */
+.slm-dock>.slb,.slm-dock>.slb .btn{box-sizing:border-box;height:44px;border:0;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+.slm-dock>.slb{gap:0;padding:0;background-color:var(--u-float);box-shadow:none;-webkit-user-select:none;user-select:none}
+.slm-dock>.slb .btn{min-height:44px;margin-block:-4px;padding-inline:12px;background-color:transparent;color:var(--u-text);white-space:nowrap}
+.slm-dock>.slb .btn:active{background-color:var(--u-float-step)}
+/* The row it stands in for is hidden meanwhile (SelectionMenu.tsx sets `data-sel-dock`), keeping its room: nothing moves. */
+.th[data-sel-dock]>.cmp>.comp>.comp-r,.cctr[data-sel-dock]>.ccfoot>*{visibility:hidden}
 .slc{flex-direction:column;align-items:stretch;gap:8px;width:100%;padding:10px}
 .slc .ctq{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
 .slr{display:flex;align-items:center;gap:4px}

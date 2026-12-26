@@ -2068,3 +2068,25 @@ test("N6 M9 + M10: a paused In-app chat says its files weren't added; only the r
   assert.match(mic, /if \(props\.handoff === "in-app"\) return at\.screen\.kind === "in-app" \? \{ kind: "in-app" \} : null;/, "In-app only for the In-app chat's own mic");
   assert.match(mic, /if \(at\.screen\.kind === "new"\) return \{ kind: "new", project: at\.project \?\? null \};\n\s+return null;/, "anywhere else (the In-app screen included): none");
 });
+
+test("the system's edit menu: said and heard through the app, refused by one from before it, and left out elsewhere", async () => {
+  for (const kind of ["ios", "android"]) {
+    const { plugin, calls, listeners, removed } = mockPlugin({ setSelectionActions: { supported: true } });
+    const { selectionMenu } = native.createNativeBridge(kind, plugin);
+    assert.equal(await selectionMenu.setActions({ cite: true, vocab: false }), true);
+    assert.equal(await selectionMenu.setActions({ cite: "yes" }), true);
+    assert.deepEqual(calls, [["setSelectionActions", { cite: true, vocab: false }], ["setSelectionActions", { cite: false, vocab: false }]]);
+    const heard = [];
+    const stop = selectionMenu.onAction((a) => heard.push(a));
+    for (const d of [{ action: "cite" }, { action: "vocab" }, { action: "copy" }, {}, null]) listeners.get("selectionAction")(d);
+    assert.deepEqual(heard, ["cite", "vocab"]);
+    await null;
+    stop();
+    listeners.get("selectionAction")({ action: "cite" });
+    assert.equal(heard.length, 2);
+    assert.deepEqual(removed, ["selectionAction"]);
+  }
+  const unimplemented = Object.assign(new Error("not implemented on ios"), { code: "UNIMPLEMENTED" });
+  for (const answer of [unimplemented, {}, { supported: "true" }]) assert.equal(await native.createNativeBridge("ios", mockPlugin({ setSelectionActions: answer }).plugin).selectionMenu.setActions({ cite: true, vocab: true }), false);
+  for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
+});

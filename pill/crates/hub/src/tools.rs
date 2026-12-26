@@ -7076,7 +7076,7 @@ impl Tools {
         };
         let mut withdrawn = 0;
         for ask in open.into_iter().filter(crate::scope::hub_integration_ask) {
-            let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id.clone(), note: "automatic per-thread integration asks retired".into() });
+            let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id.clone(), note: "automatic per-thread integration asks retired".into() });
             match self.way.record.hub(format!("retire-integration-ask:{}", ask.id), withdraw).await {
                 Ok(_) => withdrawn += 1,
                 // Answered or withdrawn since it was read: nothing to do.
@@ -7120,7 +7120,7 @@ impl Tools {
             let answer = old_ask.parts.iter().find(|part| part.id == crate::scope::WHICH).and_then(|part| part.answer.as_ref());
             let Some(chosen) = crate::scope::chosen_in(&old_ask) else {
                 if old_ask.state == AskState::Open {
-                    let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "automatic per-thread integration asks retired".into() });
+                    let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "automatic per-thread integration asks retired".into() });
                     match self.way.record.hub(format!("integration-ask-moved:{ask}"), withdraw).await {
                         // Answered or withdrawn since it was read: nothing to do.
                         Ok(_) | Err(Rejected::Conflict { .. }) => {}

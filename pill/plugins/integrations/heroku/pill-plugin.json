@@ -2,7 +2,7 @@
   "spec": 1,
   "id": "dev.pill.heroku",
   "name": "Heroku",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -25,7 +25,7 @@
     "scaling"
   ],
   "setup_url": "https://dashboard.heroku.com/account/applications",
-  "setup_note": "Create an authorization for Pill under Applications, then paste its token into Pill.",
+  "setup_note": "Browser sign-in and an API token both act as your Heroku account.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",
@@ -45,6 +45,7 @@
     "env_overrides": {
       "DISABLE_TELEMETRY": "true",
       "HEROKU_DISABLE_AUTOUPDATE": "1",
+      "HEROKU_NETRC_WRITE": "true",
       "HEROKU_SKIP_NEW_VERSION_CHECK": "true"
     },
     "blocked_subcommands": [
@@ -688,26 +689,52 @@
   "profiles": {
     "multi_profile": true,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default",
     "extra_dir_envs": {
       "HEROKU_CACHE_DIR": "cache/heroku"
     }
   },
   "auth": {
-    "flow": "api_key_guided",
-    "secrets": [
+    "providers_label": "How to connect",
+    "legacy_provider": "api_token",
+    "providers": [
       {
-        "name": "api_key",
-        "env": "HEROKU_API_KEY",
-        "label": "Authorization token",
-        "create_url": "https://dashboard.heroku.com/account/applications",
-        "create_label": "Create an authorization",
-        "create_note": "Under Authorizations, choose Create authorization, describe it as Pill, then copy its token.",
-        "placeholder": "HRKU-..."
+        "id": "browser",
+        "name": "Browser sign-in",
+        "note": "Approve the Heroku CLI in your browser",
+        "flow": "device_code",
+        "login_url_only": true,
+        "login_same_network": true,
+        "login_terminal": true,
+        "login_terminal_enter_on": "Press any key",
+        "login_args": [
+          "login"
+        ],
+        "test_args": [
+          "auth:whoami"
+        ]
+      },
+      {
+        "id": "api_token",
+        "name": "API token",
+        "note": "The token of an authorization you make",
+        "flow": "api_key_guided",
+        "secrets": [
+          {
+            "name": "api_key",
+            "env": "HEROKU_API_KEY",
+            "label": "Authorization token",
+            "create_url": "https://dashboard.heroku.com/account/applications",
+            "create_label": "Create an authorization",
+            "create_note": "Under Authorizations, choose Create authorization, describe it as Pill, then copy its token.",
+            "placeholder": "HRKU-..."
+          }
+        ],
+        "test_args": [
+          "auth:whoami"
+        ]
       }
-    ],
-    "test_args": [
-      "auth:whoami"
     ]
   },
   "triggers_policy": "enabled",

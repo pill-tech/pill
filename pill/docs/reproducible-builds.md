@@ -225,7 +225,7 @@ What makes that hold:
 
 - **One toolchain.** Rust is the version `rust-toolchain.toml` pins; Node and the Tauri CLI are pinned in
   [`.github/workflows/release.yml`](../../.github/workflows/release.yml); on Linux, the Zig toolchain that
-  compiles and links the static musl `pill-node` and `pill-shim` binaries is pinned by `ZIG_VERSION` and a
+  compiles and links the static musl `pill-node`, `pill-shim` and `pill-printenv` binaries is pinned by `ZIG_VERSION` and a
   per-host SHA-256 in [`pill/scripts/ci/setup-musl.sh`](../scripts/ci/setup-musl.sh). Cargo runs with
   `--locked` and npm with `npm ci --ignore-scripts`.
 - **Fixed time and paths.** `SOURCE_DATE_EPOCH` is the commit's time. The checkout, `CARGO_HOME` and
@@ -237,7 +237,7 @@ What makes that hold:
   every mtime to `SOURCE_DATE_EPOCH`, owner and group to 0, and fixed modes, and compresses with `gzip -n`.
   `sign-macos-tarballs.sh` packs the signed macOS files the same way.
 - **A pinned build image on Linux.** Linux x86_64 is built inside the `ubuntu:22.04` image pinned by digest
-  in `release.yml` (glibc 2.35 for the hub workspace; `pill-node` and `pill-shim` are static musl), and
+  in `release.yml` (glibc 2.35 for the hub workspace; `pill-node`, `pill-shim` and `pill-printenv` are static musl), and
   Linux aarch64 on Ubuntu 22.04. Build in the same image to get the same bytes.
 
 **Antigravity's client secret.** Official builds bake Antigravity's installed-app OAuth client secret into

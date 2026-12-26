@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { HUB, cmd, createdId, liveNode, missing, rows, sleep } from "./integrations-live-node.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
-import { offerNetlify } from "./integrations-unlisted-seed.mjs";
+import { offerQuickBooks } from "./integrations-unlisted-seed.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -140,9 +140,9 @@ async function faultMany(app, w) {
   const legal = cmd(hub, "integration.profile_add", { integration_id: "docusign", name: "Legal", slug: "legal", capability_tier: "read_only" });
   if (!createdId(legal)) note(`docusign: ${J(legal).slice(0, 300)}`);
   // And one made before its built-in was held back from the catalog: Unlisted, the other row with no page.
-  cmd(hub, "integration.connect", { integration_id: "netlify", default_node: w.studio.id });
-  const product = cmd(hub, "integration.profile_add", { integration_id: "netlify", name: "Product", slug: "product", capability_tier: "read_only" });
-  if (!createdId(product)) note(`netlify: ${J(product).slice(0, 300)}`);
+  cmd(hub, "integration.connect", { integration_id: "quickbooks", default_node: w.studio.id });
+  const product = cmd(hub, "integration.profile_add", { integration_id: "quickbooks", name: "Product", slug: "product", capability_tier: "read_only" });
+  if (!createdId(product)) note(`quickbooks: ${J(product).slice(0, 300)}`);
 }
 
 /**
@@ -192,7 +192,7 @@ const STATUS = `(() => { const li = [...document.querySelectorAll('.us-page .us-
 const LOOK = `(() => ({ overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, coarse: matchMedia('(pointer: coarse)').matches, mode: document.documentElement.dataset.mode, small: matchMedia('(pointer: coarse)').matches ? [...document.querySelectorAll('.us-page :is(button.us-row, button.us-table-b, .us-sec button.u-btn)')].filter((b) => { const r = (b.closest('tr') ?? b).getBoundingClientRect(); return r.height && r.height < 44; }).map((b) => b.textContent.trim().slice(0, 40)) : [] }))()`;
 const listed = `[...document.querySelectorAll('.us-side .us-side-row, .us-root button.us-row')].filter((b) => b.getClientRects().length && /^Integrations/.test(b.textContent.trim())).map((b) => b.textContent.trim().replace(/^Integrations/, '').trim())`;
 
-offerNetlify();
+offerQuickBooks();
 for (const [view, width, height, finger] of VIEWS) {
   const app = await openApp({ width, height, plugins: true, hover: !finger });
   let node = null;
@@ -293,7 +293,7 @@ for (const [view, width, height, finger] of VIEWS) {
         check(`${view} ${theme}: grouped by state`, order.every((n, i) => !i || order[i - 1] <= n), all);
         const retired = await app.run(RETIRED);
         report.retired ??= retired;
-        check(`${view} ${theme}: the two rows with no page say Unlisted and Retired, after them all`, J(retired) === J([{ name: "Netlify", says: "Unlisted", after: 1 }, { name: "Docusign", says: "Retired", after: 0 }]), retired);
+        check(`${view} ${theme}: the two rows with no page say Unlisted and Retired, after them all`, J(retired) === J([{ name: "QuickBooks", says: "Unlisted", after: 1 }, { name: "Docusign", says: "Retired", after: 0 }]), retired);
         const tab = await app.run(`document.querySelector('#um-int-tab-connected .um-int-tab-t')?.textContent.trim() ?? ''`);
         check(`${view} ${theme}: its tab says Added`, tab === "Added", tab);
         for (const kind of ["int:", "plugin:", "con:", "git:"]) check(`${view} ${theme}: a ${kind} row`, all.some((r) => r.key.startsWith(kind)), all);

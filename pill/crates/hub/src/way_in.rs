@@ -5312,7 +5312,7 @@ impl WayIn {
     /// or the sender may not send (a thread of work sends the owner's
     /// files alone), is refused, the same way either way.
     async fn fill_stored(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
-        if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_)) {
+        if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) | Command::AskWithdraw(_)) {
             return self.fill_answer_files(actor, command).await;
         }
         if let Command::ChannelInAppSend(send) = command {
@@ -5467,6 +5467,9 @@ impl WayIn {
     /// asks answered before (by an earlier command), which the asker is
     /// handed when this one finishes the ask; one the hub no longer keeps
     /// is left out.
+    ///
+    /// A dismissal's note (`ask.withdraw`) is held to all the same, but
+    /// carries its own files alone: it finishes no answer.
     async fn fill_answer_files(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
         use std::collections::{HashMap, HashSet};
         // Only a member, or the owner's own assistant thread acting for him,
@@ -5479,6 +5482,7 @@ impl WayIn {
         // held below to what it may use for that ask's thread.
         let by_ask: Vec<(pill_proto::AskId, Vec<pill_proto::AttachmentId>)> = match (actor, &*command) {
             (Actor::Thread { .. }, Command::AskAnswer(a)) => vec![(a.ask.clone(), answer_files(&a.value, &a.note_files))],
+            (Actor::Thread { .. }, Command::AskWithdraw(a)) => vec![(a.ask.clone(), noted_files(&a.note_files))],
             (Actor::Thread { .. }, Command::AskAnswerMany(a)) => a.answers.iter().map(|one| (one.ask.clone(), answer_files(&one.value, &one.note_files))).collect(),
             _ => Vec::new(),
         };
@@ -5515,6 +5519,10 @@ impl WayIn {
                 (values, notes, &mut a.kept_files)
             }
             Command::ThreadRespond(a) => (Vec::new(), Vec::new(), &mut a.kept_files),
+            Command::AskWithdraw(a) => {
+                let pill_proto::command::AskWithdraw { note_files, note_stored, kept_files, .. } = a;
+                (Vec::new(), vec![(&*note_files, note_stored)], kept_files)
+            }
             _ => return Ok(()),
         };
         values.iter_mut().for_each(|value| value.clear_stored());
@@ -10022,6 +10030,8 @@ fn carried_by(command: &Command) -> Vec<(Carried, Vec<pill_proto::AttachmentId>)
         }
         Command::AskAnswer(a) => answered(&a.ask, &a.value, &a.note_stored).into_iter().collect(),
         Command::AskAnswerMany(a) => a.answers.iter().filter_map(|one| answered(&one.ask, &one.value, &one.note_stored)).collect(),
+        // A dismissal's note's files, to the thread that asked.
+        Command::AskWithdraw(a) if !a.note_stored.is_empty() => vec![(Carried::Ask(a.ask.clone()), a.note_stored.iter().map(|file| file.id.clone()).collect())],
         // A note's or a reply's files, into the deliverable's project: the
         // threads of work there read them when they are told of it.
         Command::DeliverableNoteAdd(a) if !a.stored.is_empty() => vec![(Carried::Deliverable(a.deliverable.clone()), a.stored.iter().map(|file| file.id.clone()).collect())],
@@ -10426,11 +10436,24 @@ fn answer_files(value: &pill_proto::AnswerValue, note_files: &[pill_proto::Attac
         pill_proto::AnswerValue::Files { files, .. } if files.len() <= pill_proto::ask::FILE_PART_MOST => files,
         _ => &[],
     };
-    let noted: &[pill_proto::AttachmentId] = if note_files.len() <= pill_proto::ask::FILE_PART_MOST { note_files } else { &[] };
     let mut ids: Vec<pill_proto::AttachmentId> = Vec::new();
-    for id in uploaded.iter().chain(noted) {
+    for id in uploaded.iter().chain(&noted_files(note_files)) {
         if !ids.contains(id) {
             ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+/// The files a note names, each once: a note naming more than it takes is
+/// the record's to refuse, and named none here.
+fn noted_files(note_files: &[pill_proto::AttachmentId]) -> Vec<pill_proto::AttachmentId> {
+    let mut ids: Vec<pill_proto::AttachmentId> = Vec::new();
+    if note_files.len() <= pill_proto::ask::FILE_PART_MOST {
+        for id in note_files {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
         }
     }
     ids
@@ -13667,7 +13690,7 @@ mod staged_sweeps {
         };
         let applied = |events: Vec<pill_proto::Event>| Applied { revision: pill_proto::Revision(1), events, output: pill_proto::Output::Done, replayed: false };
         let (named, other) = ("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "ask_01ARZ3NDEKTSV4RRFFQ69G5FA2");
-        let withdraw = Command::AskWithdraw(pill_proto::command::AskWithdraw { retention_sources: Default::default(), ask: named.parse().unwrap(), note: String::new() });
+        let withdraw = Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: named.parse().unwrap(), note: String::new() });
         let archive = Command::ThreadArchive(pill_proto::command::OnThread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() });
         assert!(!withdrew_another_ask(&withdraw, &applied(vec![event(pill_proto::EventKind::AskWithdrawn, named)])), "the ask it names");
         assert!(withdrew_another_ask(&withdraw, &applied(vec![event(pill_proto::EventKind::AskWithdrawn, named), event(pill_proto::EventKind::AskWithdrawn, other)])));

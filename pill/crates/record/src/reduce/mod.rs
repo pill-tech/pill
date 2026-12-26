@@ -378,7 +378,10 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
             retention::tag_asks_if(ctx, &out, true, worded, &a.retention_sources).map(|()| out)
         }),
         C::AskTakeBack(a) => ask::take_back(ctx, a),
-        C::AskWithdraw(a) => ask::withdraw(ctx, a).and_then(|out| retention::tag_asks_if(ctx, &out, retention::worded(&a.note), [&a.ask], &a.retention_sources).map(|()| out)),
+        C::AskWithdraw(a) => ask::withdraw(ctx, a).and_then(|out| {
+            let worded = retention::worded(&a.note) || !a.note_files.is_empty() || !a.note_refs.is_empty() || !a.kept_files.is_empty();
+            retention::tag_asks_if(ctx, &out, worded, [&a.ask], &a.retention_sources).map(|()| out)
+        }),
         C::HubAskSpendStatus(a) => ask::spend_status(ctx, a),
         C::HubAskSecretLeaseStatus(a) => ask::secret_lease_status(ctx, a),
         C::NoticePost(a) => ask::notice_post(ctx, a),

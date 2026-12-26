@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pill_git_handoff::{
-    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgePlan, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
+    bundle_header, check_lease, is_protected_branch, is_protected_tag, named_branch, origin_branch, parse_ls_remote, rewritable_branch, sha256_file, unique_name, ApplyRequest, BaseCheck, BridgeFiles, BridgePlan, BundleImport, Deleted, ExportRequest, Git, PushOptions, Pushed, Remote, TagDeleted, BRIDGE_COMMITS_MOST,
     DELETE_BATCH_MOST, UNSHALLOW_COMMITS_MOST, ZERO_OID,
 };
 use pill_proto::wire::{GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST};
@@ -4956,4 +4956,143 @@ fn a_default_branch_that_cannot_be_read_refuses_rather_than_skips_the_history_ch
         let why = git.check_shares_history_with_default(&broken, default, &b0).unwrap_err();
         assert!(why.contains("for-each-ref"), "{why}");
     }
+}
+
+// --------------------------------------- handoffs stacked on unpushed ones
+
+/// `branch`, checked out in `repo`, bundled past `base`.
+fn bundled(git: &Git, tmp: &Dir, repo: &Path, base: &str) -> (pill_proto::wire::GitExportInfo, PathBuf) {
+    let out = tmp.at(&unique_name("stacked-"));
+    let info = git.export(&ExportRequest { folder: repo, branch: None, commit: None, base: Some(base), max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false, out: &out }).unwrap();
+    assert_eq!(info.base_commit, base);
+    (info, out)
+}
+
+fn part<'a>(info: &'a pill_proto::wire::GitExportInfo, bundle: &'a Path) -> BundleImport<'a> {
+    BundleImport { bundle, branch: &info.branch, commit: &info.commit }
+}
+
+/// What the cache's folder holds, and its refs: neither changes in a join.
+fn beside(cache: &Path) -> (Vec<String>, String) {
+    let mut names: Vec<String> = std::fs::read_dir(cache.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    (names, sh(cache, &["for-each-ref"]))
+}
+
+/// A bridge to a handoff built on one never pushed is cut from the cache
+/// with that one joined to it, for a shallow checkout and a full one; the
+/// cache is given nothing, the joined repository is private and gone after,
+/// and no git but its own runs in it.
+#[test]
+fn a_handoff_on_an_unpushed_one_is_bridged_from_a_joined_cache_left_as_it_was() {
+    let tmp = Dir::new("joined");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let a = sandbox(&tmp, "a", &bare);
+    sh(&a, &["checkout", "-q", "-b", "feat/x"]);
+    let mid = commit_file(&a, "lib.txt", "ONE\ntwo\nthree\n", "C1");
+    let c2 = commit_file(&a, "new.txt", "new\n", "C2");
+    let (first, first_bundle) = bundled(&git, &tmp, &a, &b0);
+    let c3 = commit_file(&a, "new.txt", "new\nmore\n", "C3");
+    let (second, second_bundle) = bundled(&git, &tmp, &a, &c2);
+    let b1 = commit_file(&dev, "other.txt", "b1\n", "B1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    let cache = tmp.at("hub/cache.git");
+    git.sync_cache(&cache, &local(&bare)).unwrap();
+    let before = beside(&cache);
+
+    for (name, repo) in [("shallow", sandbox(&tmp, "shallow", &bare)), ("full", full_clone(&tmp, "full", &bare))] {
+        let checked = git.check_prerequisites(&repo, &c2, std::slice::from_ref(&c2)).unwrap();
+        let pack = tmp.at(&unique_name("bridge-"));
+        assert!(git.build_bridge(&cache, &c2, &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap_err().contains("not on origin"));
+        let plan = {
+            let joined = git.join_bundles(&cache, &[part(&first, &first_bundle)]).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(joined.path()).unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            assert!(joined.git().has_commit(joined.path(), &c2) && joined.git().is_on_origin(joined.path(), &b1).unwrap() && !joined.git().is_on_origin(joined.path(), &c2).unwrap());
+            assert!(!git.has_commit(joined.path(), &c2), "still refused by a git it is not the own repository of");
+            joined.git().build_bridge(joined.path(), &c2, &checked, BRIDGE_COMMITS_MOST, GIT_HANDOFF_BRIDGE_MOST, &pack).unwrap()
+        };
+        assert_eq!(beside(&cache), before, "{name}: nothing left beside the cache, nor a ref in it");
+        let bridge = BridgeFiles { pack: &pack, sha256: &plan.sha256, new_shallow_roots: &plan.new_shallow_roots, drop_shallow_roots: &plan.drop_shallow_roots };
+        git.apply(&ApplyRequest { folder: &repo, branch: "feat/x", bundle: &second_bundle, bundle_sha256: &second.bundle_sha256, bridge: Some(bridge), target_ref: "refs/pill/handoffs/feat/x", expected_commit: &c3, checkout: false, reads_only: true }).unwrap();
+        assert_eq!(sh(&repo, &["merge-base", "HEAD", "refs/pill/handoffs/feat/x"]), b0, "{name}");
+        assert_eq!(sh(&repo, &["diff", "--name-only", &format!("{c2}..{c3}")]), "new.txt", "{name}");
+        assert!(whole(&repo), "{name}");
+    }
+    // What each carries, over what it is built on.
+    assert_eq!(git.bundle_commits(&cache, &[], &part(&first, &first_bundle)).unwrap(), [mid, c2.clone()].into());
+    assert_eq!(git.bundle_commits(&cache, &[part(&first, &first_bundle)], &part(&second, &second_bundle)).unwrap(), [c3.clone()].into());
+    // Out of order, or without the one under it: refused.
+    assert!(git.join_bundles(&cache, &[part(&second, &second_bundle)]).is_err());
+    assert!(!git.has_commit(&cache, &c2) && !git.has_commit(&cache, &c3), "the cache never held either");
+    assert_eq!(beside(&cache), before);
+}
+
+/// A stack is taken in to push only while all of it stands on origin, or on
+/// itself: one whose lowest base origin dropped, or that says nothing of a
+/// commit the cache alone holds, is refused, the cache given none of it.
+#[test]
+fn a_stack_is_taken_in_whole_only_while_it_stands_on_origin() {
+    let tmp = Dir::new("stack-import");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let taken = "refs/pill/handoffs/s";
+    let stale = commit_file(&dev, "stale.txt", "stale\n", "stale");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    git.sync_cache(&cache, &remote).unwrap();
+
+    sh(&dev, &["checkout", "-q", "-b", "feat/s"]);
+    let c1 = commit_file(&dev, "one.txt", "1\n", "C1");
+    let (first, first_bundle) = bundled(&git, &tmp, &dev, &stale);
+    let c2 = commit_file(&dev, "two.txt", "2\n", "C2");
+    let (second, second_bundle) = bundled(&git, &tmp, &dev, &c1);
+    let before = beside(&cache);
+    let chain = [part(&first, &first_bundle), part(&second, &second_bundle)];
+    assert!(git.import_bundle(&cache, &second_bundle, "feat/s", taken, &c2).unwrap_err().contains("not on origin"));
+    assert!(git.import_bundle_chain(&cache, &[], taken).is_err());
+
+    // Origin's main taken back: the lowest base is the cache's alone.
+    sh(&dev, &["push", "-q", "--force", "origin", &format!("{b0}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    let why = git.import_bundle_chain(&cache, &chain, taken).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains(&stale[..12]), "{why}");
+    // The same, its header saying nothing of that base.
+    let bytes = std::fs::read(&first_bundle).unwrap();
+    let line = bytes.windows(41).position(|at| at == format!("-{stale}").as_bytes()).unwrap();
+    let end = line + bytes[line..].iter().position(|b| *b == b'\n').unwrap() + 1;
+    let unsaid = tmp.at("unsaid.bundle");
+    std::fs::write(&unsaid, [&bytes[..line], &bytes[end..]].concat()).unwrap();
+    let why = git.import_bundle_chain(&cache, &[part(&first, &unsaid), chain[1]], taken).unwrap_err();
+    assert!(why.contains(&stale[..12]) && why.contains("does not carry") && why.contains("not on origin"), "{why}");
+    assert!(!git.has_commit(&cache, &c1) && !git.has_commit(&cache, &c2), "the cache was given none of it");
+    assert_eq!(git.resolve(&cache, taken), None);
+
+    // On origin again: taken in whole, the last on its ref, and pushed.
+    sh(&dev, &["push", "-q", "origin", &format!("{stale}:refs/heads/main")]);
+    git.sync_cache(&cache, &remote).unwrap();
+    git.import_bundle_chain(&cache, &chain, taken).unwrap();
+    assert_eq!(git.resolve(&cache, taken).as_deref(), Some(c2.as_str()));
+    git.delete_ref(&cache, taken).unwrap();
+    assert_eq!(beside(&cache), before);
+    assert!(git.push_fast_forward(&cache, &remote, &c2, "wip/s").unwrap().pushed);
+    assert_eq!(sh(&bare, &["rev-list", &format!("{stale}..wip/s")]), format!("{c2}\n{c1}"));
+
+    // Dropped from origin since, the lowest base still there: the lower
+    // handoff is not put back for the one on it, only when it is itself
+    // taken in. One that carries it all itself is no stack.
+    sh(&dev, &["push", "-q", "origin", "--delete", "wip/s"]);
+    git.sync_cache(&cache, &remote).unwrap();
+    assert!(git.is_on_origin(&cache, &stale).unwrap() && git.has_commit(&cache, &c1));
+    let why = git.import_bundle_chain(&cache, &chain, taken).unwrap_err();
+    assert!(why.contains("not on origin") && why.contains("dropped or rewritten there") && why.contains(&c1[..12]), "{why}");
+    assert_eq!(git.resolve(&cache, taken), None);
+    git.import_bundle(&cache, &first_bundle, "feat/s", taken, &c1).unwrap();
+    let (whole, whole_bundle) = bundled(&git, &tmp, &dev, &stale);
+    git.import_bundle_chain(&cache, &[chain[0], part(&whole, &whole_bundle)], taken).unwrap();
 }

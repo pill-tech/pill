@@ -128,7 +128,7 @@ test("a device code shows while the step waits; Stop waiting ends its whole grou
     node.approve("decline");
     assert.ok(await until(async () => /Try again/.test(await sheetText(app))), `it offers another try: ${await sheetText(app)}`);
     const declined = await sheetText(app);
-    assert.match(declined, /GitHub turned the request down\./);
+    assert.match(declined, /The sign-in was not approved\./);
     assert.doesNotMatch(declined, /exit code|E2E7-C0DE|Copy code/);
 
     step("again, then approved: the step ends, the check passes on the machine, the sheet closes");

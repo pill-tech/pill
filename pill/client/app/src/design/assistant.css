@@ -689,3 +689,92 @@ html[data-u-at="phone"] :is(.u-phone-foot.arqf,.awel-go)>.btn{box-sizing:border-
 .asx.aphn.adet .adp>.adh .arn[data-editing]~.ameta{grid-area:1/2;visibility:hidden}
 .asx.aphn.adet .adp>.adh .arn>.arn-in{flex-basis:120px}
 .ads[data-sec=name] .afld{max-width:420px}
+
+/* Windows' High Contrast, the rest of the Assistant's own controls. The tab shown and the choice made were told by weight
+   alone: each is the system's selection there, a track with the edge the kit's has (`.u-seg`, unified.css; `!important`
+   as there: the Pre-approve sheet's and Hive mind's own weigh more). Opted out, the clear border a finger's tab and icon
+   button have in the bar (tablet-touch.css) stays clear: it was drawn as arcs over a tab and a ring round the +. */
+@media (forced-colors: active) {
+  .atabs [data-slot=tabs-tab] {
+    --control-g: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    color: ButtonText !important;
+  }
+  .atabs [data-slot=tabs-tab][aria-selected=true] {
+    --text-2: HighlightText;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+  .asx .amh > .ib,
+  .rlp .rla > .ib {
+    --step: ButtonFace;
+    --control: ButtonFace;
+    --control-g: ButtonFace;
+    --u-step: ButtonFace;
+    --rl-tint: ButtonFace;
+    --rl-tint-2: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    forced-color-adjust: none;
+    color: ButtonText !important;
+  }
+  @media (hover: hover) {
+    :is(.asx .amh, .rlp .rla) > .ib:hover {
+      box-shadow: inset 0 0 0 1px ButtonBorder;
+    }
+  }
+  /* How it writes: a button that opens a list, drawn as the older buttons are (forms.css). */
+  .asx .chip.styc {
+    --step: ButtonFace;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    forced-color-adjust: none;
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aseg {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]) {
+    color: ButtonText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is([aria-pressed=true], [aria-checked=true]) {
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is(:disabled, [aria-disabled=true], [data-disabled]) {
+    color: GrayText !important;
+  }
+  .aseg > :is(button, [data-slot=segmented-control-item]):is([aria-pressed=true], [aria-checked=true]):is(:disabled, [aria-disabled=true], [data-disabled]) {
+    background: GrayText !important;
+    color: Canvas !important;
+  }
+  .aopt:has(input:checked) {
+    --line: Highlight;
+    --step: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    forced-color-adjust: none;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  .ainp {
+    --step: Field;
+    --panel: Field;
+    --text: FieldText;
+    --text-2: GrayText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  /* A sheet's mixes its ink into its fill under the pointer and the focus: there its line says it. */
+  .apd .ainp.ainp:is(:hover, :focus-visible) {
+    background-color: Field;
+  }
+}

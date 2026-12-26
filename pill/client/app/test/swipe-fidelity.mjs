@@ -68,7 +68,7 @@ const PAGE = String.raw`window.__f = {
   sampled() { window.__fs.stop = true; return window.__fs.seen; },
 };`;
 
-export const SIZES = { phone: { w: 390, h: 844, touch: true }, tablet: { w: 834, h: 1194, touch: true }, desktop: { w: 1440, h: 900, touch: false } };
+export const SIZES = { phone: { w: 390, h: 844, touch: true }, landscape: { w: 844, h: 390, touch: true }, tablet: { w: 834, h: 1194, touch: true }, desktop: { w: 1440, h: 900, touch: false } };
 
 /** The app at a size, its demo at rest: a finger's `drag` and `press`, and `load` (the page again, in a mode). `reduced`: less motion asked. */
 export async function fidelityApp(size, { threads = 0, reduced = false, signal = null } = {}) {

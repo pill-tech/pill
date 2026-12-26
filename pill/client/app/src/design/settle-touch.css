@@ -163,12 +163,13 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
 /* A row and its actions are one surface (the column's rows, Home's). The row keeps its hover's tone for as long as its
    actions show: the pointer on one of them (beside the row's face, not in it), focus in the row, its `···` menu open;
    never a capsule left on a bare row. Behind the actions the title's end fades into that same tone (the open row's, its
-   own), never a plate of another. The one pointed at, on the keyboard, or whose menu is open takes the next step up, a
+   own), never a plate of another; down to the first line's foot and no further (`--ra-foot`, sidebar-ux.css), for a
+   title on two lines runs on under them. The one pointed at, on the keyboard, or whose menu is open takes the next step up, a
    circle: on the row's own tone its hover (`--step`) could not be seen. */
 .bd .app .col li.trw{--row-tone:color-mix(in srgb,var(--control-g) 50%,var(--ground))}
 .bd .app .col li.trw>.row[aria-current]~.ra{--row-tone:var(--control-g)}
-.bd .app .col li.trw:not([data-sw])>.ra{background:linear-gradient(90deg,transparent,var(--row-tone) 12px)}
-.bd .app .col li.trw:not([data-sw])>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--row-tone) 12px)}
+.bd .app .col li.trw:not([data-sw])>.ra{background:linear-gradient(90deg,transparent,var(--row-tone) 12px) 0 0/100% var(--ra-foot,100%) no-repeat}
+.bd .app .col li.trw:not([data-sw])>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--row-tone) 12px) 0 0/100% var(--ra-foot,100%) no-repeat}
 .bd .app :is(.col li.trw,.htl li.swr):not([data-sw])>.ra>.ib:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--control)}
 @media (any-hover:hover){
   .bd .app .col li.trw:not([data-sw],.swept):is(:hover,:focus-within,:has(>.ra [aria-expanded=true]))>.row:not([aria-current]){background:var(--row-tone)}

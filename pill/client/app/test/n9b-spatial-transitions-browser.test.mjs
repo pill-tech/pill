@@ -51,10 +51,10 @@ const RECORD = `(() => {
 const SEEN = `JSON.parse(JSON.stringify(window.__n9b))`;
 /** Nothing of a transition left: no layer, no mark, nothing moving, nothing set on what stays. */
 const CLEAN = `(() => {
-  const left = [...document.querySelectorAll('.u-tx-scrim, .u-tx-ghost, .u-tx-dock, .u-tx-plate, .u-tx-still, .u-swb-plate, [data-tx-in], [data-tx-grow], [data-tx-peek], [data-tx-left]')].map((e) => e.className || e.tagName);
+  const left = [...document.querySelectorAll('.u-tx-scrim, .u-tx-ghost, .u-tx-dock, .u-tx-plate, .u-tx-still, .u-swb-plate, [data-tx-in], [data-tx-grow], [data-tx-peek], [data-tx-left], [data-tx-dock]')].map((e) => e.className || e.tagName);
   const moving = document.getAnimations().filter((a) => a.id === 'n9b' && a.playState === 'running').length;
   // What stays: nothing set on it by a move (inline), and the panes and rows a move played on stand where laid out.
-  const set = [...document.querySelectorAll('.app.r27 > :is(.main, .th, .sh, .rail, .col), .dlv, .dlo, [data-reflow] > li')].filter((e) => e.style.transform || e.style.clipPath || e.style.willChange || e.dataset.txIn != null || e.dataset.txGrow != null).map((e) => e.className);
+  const set = [...document.querySelectorAll('.app.r27 > :is(.main, .th, .sh, .rail, .col, .u-dock), .dlv, .dlo, [data-reflow] > li')].filter((e) => e.style.transform || e.style.clipPath || e.style.willChange || e.dataset.txIn != null || e.dataset.txGrow != null).map((e) => e.className);
   return { left, moving, set, ok: !left.length && !moving && !set.length };
 })()`;
 
@@ -1423,6 +1423,240 @@ test("phone: under the browser's own Forward the list, a root, shows no Back (Mi
       await sided(app);
       await settled(app);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ the dock, and a bare sheet (#58817)
+
+/**
+ * The phone's docks as seen now: the pane in front (how far aside, whether it is sliding in), the sheet going, and every
+ * dock drawn, the live one (`live`) and any copy on a layer (`copies`), each by how far aside it stands.
+ */
+const DOCKS = `(() => {
+  const app = document.querySelector('.app.r27.phn');
+  const at = (e) => Math.round(e.getBoundingClientRect().left * 10) / 10;
+  const drawn = (e) => e.checkVisibility({ visibilityProperty: true });
+  const pane = [...app.querySelectorAll(':scope > :is(.main, .th)')].find(drawn);
+  const sheet = document.querySelector('.u-tx-ghost.u-tx-pane');
+  const live = [...app.querySelectorAll(':scope > .u-dock')].filter(drawn);
+  return {
+    pane: pane ? at(pane) : null, kind: pane?.className.split(' ')[0] ?? null, sliding: pane?.dataset.txIn != null, sheet: sheet ? at(sheet) : null,
+    live: live.map(at), taps: live.map((e) => getComputedStyle(e).pointerEvents).join(),
+    copies: [...document.querySelectorAll(':is(.u-tx-ghost, .u-tx-still, .u-tx-dock) .u-dock')].filter(drawn).map(at),
+  };
+})()`;
+/** `act`, then the docks on every frame until its move is over. */
+const RIDE = (act) => `(async () => {
+  const out = [];
+  ${act};
+  const t0 = performance.now();
+  for (;;) {
+    await new Promise((done) => requestAnimationFrame(done));
+    out.push(${DOCKS});
+    const t = performance.now() - t0;
+    if (t > 15000 || (t > 700 && !document.getAnimations().some((a) => a.id === 'n9b' && a.playState === 'running'))) return out;
+  }
+})()`;
+
+test("phone: a dock only the screen in front has rides with it on every frame, pushed in or going Back, right to left too; one both have never moves (#58817 Minor 1)", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const project = app.world.projects[0];
+    const thread = { project, screen: { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id } };
+    const outcome = { project, screen: { kind: "outcome", id: rows(app.hub, "outcome").find((o) => o.project === project && !o.parent).id } };
+    const wiki = { project, screen: { kind: "wiki", slug: "architecture" } };
+    const go = (to) => `__pill.go(${J(to)})`;
+    const at = (to) => app.until(`document.querySelector('.app.r27.phn')?.dataset.screen === __pillRoute.hashOf(${J(to)})`, 15_000);
+    /** The dock's own place on a screen at rest. */
+    const HOME = 12;
+    for (const dir of ["ltr", "rtl"]) {
+      const way = dir === "rtl" ? -1 : 1;
+      await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+      for (const to of [wiki, outcome]) {
+        const what = `${dir}, ${to.screen.kind}`;
+        await app.run(`(${go({ project, screen: { kind: "none" } })}, true)`);
+        await sided(app);
+        await settled(app);
+        await app.run(`(${go(thread)}, true)`);
+        await at(thread);
+        await settled(app);
+        await sleep(400);
+        assert.deepEqual((await app.run(DOCKS)).live, [], `${what}: a thread has no dock`);
+
+        await app.run(RECORD);
+        await app.run(SLOW(0.4));
+        const pushed = await app.run(RIDE(go(to)));
+        assert.ok(pushed.filter((f) => f.sliding && way * f.pane > 1).length > 3, `${what}: seen part way: ${J(pushed)}`);
+        for (const f of pushed) {
+          if (f.kind === "th") assert.deepEqual(f.live, [], `${what}: never up over the thread: ${J(f)}`);
+          if (!f.sliding || !f.live.length) continue;
+          assert.ok(Math.abs(f.live[0] - HOME - f.pane) <= 1, `${what}: in on its pane: ${J(f)}`);
+          assert.equal(f.taps, "none", `${what}: out of reach on its way`);
+        }
+        assert.ok(pushed.filter((f) => f.sliding).every((f) => f.live.length === 1), `${what}: with it all the way: ${J(pushed)}`);
+        await settled(app);
+        assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).taps], [[HOME], "auto"], `${what}: home, and in reach`);
+        const times = (await app.run(SEEN)).anims.filter((a) => /u-dock|u-tx-plate|\bmain\b/.test(a.on));
+        assert.equal(times.length, 3, J(times));
+        assert.equal(new Set(times.map((a) => `${a.kf} ${a.ms} ${a.fill}`)).size, 1, `${what}: one move, one time: ${J(times)}`);
+
+        const back = await app.run(RIDE("__pill.nav.back()"));
+        const going = back.filter((f) => f.sheet !== null);
+        assert.ok(going.filter((f) => way * f.sheet > 1 && way * f.sheet < 389).length > 3, `${what}: seen part way: ${J(back)}`);
+        for (const f of going) {
+          assert.deepEqual([f.live.length, f.copies.length], [0, 1], `${what}: one dock, the sheet's: ${J(f)}`);
+          assert.ok(Math.abs(f.copies[0] - HOME - f.sheet) <= 1, `${what}: out on it: ${J(f)}`);
+        }
+        await at(thread);
+        await settled(app);
+        assert.deepEqual([(await app.run(DOCKS)).live, (await app.run(DOCKS)).copies], [[], []]);
+
+        // Back pressed part way in: the dock goes out from where it was, never first home.
+        await sleep(300);
+        await app.run(SLOW(0.1));
+        await app.run(`(${go(to)}, true)`);
+        await app.until(`(() => { const d = ${DOCKS}; return d.sliding && Math.abs(d.pane) < 260; })()`, 8000);
+        const cut = await app.run(`(() => { const was = ${DOCKS}; __pill.nav.back(); return { was, now: ${DOCKS} }; })()`);
+        assert.ok(cut.was.live.length === 1 && Math.abs(cut.was.pane) > 2, J(cut));
+        await app.until(`document.querySelector('.u-tx-ghost.u-tx-pane') !== null`, 2000);
+        const out = await app.run(DOCKS);
+        assert.ok(out.sheet !== null && way * out.sheet >= way * cut.was.pane - 1, `${what}: from where it was: ${J({ cut, out })}`);
+        assert.equal(out.live.length, 0, `${what}: the live one gone with its screen: ${J(out)}`);
+        assert.ok(out.copies.length === 1 && Math.abs(out.copies[0] - HOME - out.sheet) <= 1, `${what}: the dock with it: ${J(out)}`);
+        await app.run(SLOW(1));
+        await at(thread);
+        await settled(app);
+      }
+
+      // The list has the dock as an outcome has: one dock, in its place, on every frame of both moves.
+      await app.run(`(${go({ project, screen: { kind: "none" } })}, true)`);
+      await sided(app);
+      await settled(app);
+      await sleep(400);
+      await app.run(SLOW(0.4));
+      for (const act of [go(outcome), "__pill.nav.back()"]) {
+        const seen = await app.run(RIDE(act));
+        assert.ok(seen.some((f) => f.sliding || f.sheet !== null), J(seen));
+        for (const f of seen) assert.deepEqual([f.live, f.copies], [[HOME], []], `${dir}, ${act}: ${J(f)}`);
+        await settled(app);
+      }
+      await app.run(SLOW(1));
+    }
+
+    // Less motion: the dock is there with its screen, at once.
+    await app.run(`(document.documentElement.dir = '', ${go(thread)}, true)`);
+    await at(thread);
+    await settled(app);
+    await media(app, true);
+    await sleep(200);
+    const still = await app.run(RIDE(go(wiki)));
+    for (const f of still) assert.ok(f.kind === "th" ? !f.live.length : f.pane === 0 && J(f.live) === J([HOME]) && !f.copies.length, J(f));
+    assert.ok(await app.run(`${CLEAN}.ok`));
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: a dock back late, the keyboard closing as its screen slides in, is on its page on every frame it is drawn, and rests in its place (#58817 polish)", { skip }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  const app = await phoneApp(t, openApp);
+  try {
+    const project = app.world.projects[0];
+    const thread = { project, screen: { kind: "thread", id: rows(app.hub, "thread").find((t) => t.project === project).id } };
+    const wiki = { project, screen: { kind: "wiki", slug: "architecture" } };
+    const at = (to) => app.until(`document.querySelector('.app.r27.phn')?.dataset.screen === __pillRoute.hashOf(${J(to)})`, 15_000);
+    const HOME = 12;
+    await app.run(RECORD);
+    for (const dir of ["ltr", "rtl"]) {
+      await app.run(`(document.documentElement.dir = ${J(dir)}, __pill.go(${J({ project, screen: { kind: "none" } })}), true)`);
+      await sided(app);
+      await settled(app);
+      // At its own speed, then slowed: frames enough part way on a machine that draws few.
+      for (const rate of [1, 0.2]) {
+        for (const off of [0, 33, 120]) {
+          const what = `${dir}, keyboard gone after ${off}ms, speed ${rate}`;
+          await app.run(`(__pill.go(${J(thread)}), true)`);
+          await at(thread);
+          await settled(app);
+          await sleep(300);
+          await app.run(SLOW(rate));
+          // The keyboard up as the native app says it, its closing said part way through the push (`viewport.ts`).
+          await app.run(`(document.documentElement.dataset.uKb = 'native', true)`);
+          await sleep(120);
+          const seen = await app.run(RIDE(`setTimeout(() => delete document.documentElement.dataset.uKb, ${off}); __pill.go(${J(wiki)})`));
+          for (const f of seen) {
+            if (f.kind === "th") assert.deepEqual(f.live, [], `${what}: never up over the thread: ${J(f)}`);
+            else if (f.live.length) assert.ok(Math.abs(f.live[0] - HOME - f.pane) <= 1, `${what}: on its page: ${J(f)}`);
+          }
+          if (rate < 1) assert.ok(seen.filter((f) => f.sliding && f.live.length && Math.abs(f.pane) > 1).length > 3, `${what}: on it part way, never only once it is home: ${J(seen)}`);
+          await settled(app);
+          const rest = await app.run(DOCKS);
+          assert.deepEqual([rest.pane, rest.live, rest.taps], [0, [HOME], "auto"], `${what}: at rest in its place, and in reach`);
+          await app.run(SLOW(1));
+          await app.run(`(__pill.nav.back(), true)`);
+          await at(thread);
+          await settled(app);
+        }
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("phone: Back with no picture of the screen left slides away a whole sheet: its ground, its lift and its dock, in Dark and Light, right to left too (#58817 Minor 3)", { skip }, async (t) => {
+  const { readFileSync } = await import("node:fs");
+  const ts = (await import("typescript")).default;
+  const { openApp } = await import("./browser.mjs");
+  const { rows } = await import("./deliverables-seed.mjs");
+  // The app always gives a picture (`frameStill`): the engine itself (it imports nothing) is played on the live frame without one.
+  const engine = ts.transpileModule(readFileSync(resolve(here, "../src/shell/spatialTransition.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const app = await phoneApp(t, openApp);
+  try {
+    const project = app.world.projects[0];
+    const outcome = { project, screen: { kind: "outcome", id: rows(app.hub, "outcome").find((o) => o.project === project && !o.parent).id } };
+    const lifts = {};
+    for (const mode of ["ink", "paper"]) {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+      await app.until(`document.querySelector('.app.r27.phn')?.dataset.mode === ${J(mode)} && typeof __pill !== 'undefined' && !!__pill.nav`, 30_000);
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, __pill.go(${J(outcome)}), true)`);
+        await app.until(`!!document.querySelector('.app.r27.phn > .main.s10e') && !!document.querySelector('.app.r27.phn > .u-dock')`, 15_000);
+        await sleep(400);
+        const got = await app.run(`(() => {
+          const exports = {};
+          ${engine}
+          globalThis.__PILL_MOTION__ = true;
+          const app = document.querySelector('.app.r27.phn');
+          const box = (e) => { const r = e.getBoundingClientRect(); return [r.top, r.left, r.width, r.height].map(Math.round); };
+          const dock = box(app.querySelector(':scope > .u-dock'));
+          exports.playPhoneTransition('pop', app, {});
+          const frame = document.querySelector('.u-tx-ghost.u-tx-pane > .u-tx-frame');
+          const s = getComputedStyle(frame);
+          const out = { box: box(frame), ground: s.backgroundColor, app: getComputedStyle(app).backgroundColor, lift: s.boxShadow, mode: frame.dataset.mode, named: ['id', 'data-screen', 'inert'].filter((a) => frame.hasAttribute(a)), dock, copy: box(frame.querySelector(':scope > .u-dock')), ink: [...document.querySelectorAll('.u-tx-frame > .u-dock, .app > .u-dock')].map((e) => getComputedStyle(e).backgroundColor) };
+          exports.cancelPhoneTransition();
+          out.left = document.querySelectorAll('.u-tx-ghost, .u-tx-scrim').length;
+          return out;
+        })()`);
+        const what = `${mode}, ${dir}`;
+        assert.deepEqual(got.box, [0, 0, 390, 844], `${what}: the size of the window`);
+        assert.ok(/^rgb\(/.test(got.ground) && got.ground === got.app, `${what}: opaque, the app's own ground: ${J(got)}`);
+        assert.notEqual(got.lift, "none", what);
+        assert.equal(got.mode, mode);
+        assert.deepEqual(got.named, []);
+        assert.deepEqual(got.copy, got.dock, `${what}: the dock where it stood`);
+        assert.equal(new Set(got.ink).size, 1, `${what}: in its own tone: ${J(got.ink)}`);
+        assert.equal(got.left, 0);
+        lifts[what] = got.lift;
+      }
+    }
+    assert.notEqual(lifts["ink, ltr"], lifts["paper, ltr"], "each mode's own lift");
+    assert.notEqual(lifts["ink, ltr"], lifts["ink, rtl"], "its light on the leading edge");
   } finally {
     await app.close();
   }

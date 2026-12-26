@@ -392,6 +392,26 @@ fn blob(n: u8) -> String {
     format!("sha256:{}", format!("{n:02x}").repeat(32))
 }
 
+/// A file as the hub keeps it.
+fn kept_log() -> AttachmentMeta {
+    let id: AttachmentId = format!("att_{}", ulid::Ulid::new()).parse().unwrap();
+    AttachmentMeta {
+        pages: None,
+        encrypted: false,
+        id: id.clone(),
+        sha256: "cd".repeat(32),
+        size: 1_000,
+        mime: "image/png".into(),
+        declared_mime: None,
+        name: "log.png".into(),
+        class: AttachmentClass::Image,
+        dims: None,
+        runs_at: None,
+        path: format!("attachments/{id}/log.png"),
+        derivatives: Vec::new(),
+    }
+}
+
 fn text_part(id: &str, question: &str) -> NewPart {
     let mut part: NewPart = serde_json::from_value(PartKind::Text.example()).expect("an example is a part");
     part.id = Some(id.into());
@@ -463,8 +483,22 @@ fn an_asks_words_go_and_an_open_one_is_withdrawn() {
         }),
     );
     // Raised clean, withdrawn by its thread after it called the integration.
+    let named = w.thread(Some(&p), "Kestrel notes");
     let dismissed = raised(&w.ok(agent.clone(), raise(&worker, "Plover rollout", "The plover rollout needs a yes before the launch next week.", Vec::new())));
-    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: vec![source(t0)], ask: dismissed.id.clone(), note: "zephyrine changed it".into() }));
+    let log = AttachmentMeta { name: "zephyrine-log.png".into(), ..kept_log() };
+    w.ok(
+        agent.clone(),
+        Command::AskWithdraw(AskWithdraw {
+            note_files: vec![log.id.clone()],
+            note_stored: vec![StoredFile::from(&log)],
+            note_refs: vec![pill_proto::attach::Reference { kind: pill_proto::attach::RefKind::Thread, id: named.to_string() }],
+            kept_files: vec![log],
+            retention_sources: vec![source(t0)],
+            ask: dismissed.id.clone(),
+            note: "zephyrine changed it".into(),
+        }),
+    );
+    assert!(w.ask(&dismissed.id).withdrawn.unwrap().note_attached(), "kept with what it carried");
     assert_eq!(w.ask(&dismissed.id).retention_sources, vec![source(t0)], "tagged by the write that withdrew it");
     let clean = raised(&w.ok(agent.clone(), raise(&worker, "Kestrel copy", "The kestrel copy needs a yes before it is posted on the blog.", Vec::new())));
     assert!(memory_found(&w, "zephyrine") >= 1, "found before");
@@ -487,7 +521,7 @@ fn an_asks_words_go_and_an_open_one_is_withdrawn() {
     assert_eq!(answered.state, AskState::Answered);
     let given = answered.parts[0].answer.as_ref().expect("still answered");
     assert_eq!((&given.value, given.note.as_str()), (&AnswerValue::Text { text: REDACTED_RECORD_TEXT.into() }, REDACTED_RECORD_TEXT));
-    assert_eq!(w.ask(&dismissed.id).withdrawn.as_ref().map(|w| w.note.as_str()), Some(RETENTION_REMOVED_LINE));
+    assert_eq!(w.ask(&dismissed.id).withdrawn.as_ref().map(|w| (w.note.as_str(), w.note_attached(), w.note_stored.len())), Some((RETENTION_REMOVED_LINE, false, 0)));
     assert_eq!(w.ask(&clean.id).title, "Kestrel copy", "a clean ask stays");
     assert_eq!(memory_found(&w, "zephyrine"), 0);
     assert!(skipped(&w.hub(purge(None, None)).unwrap()), "nothing left to do");
@@ -770,8 +804,12 @@ fn only_a_write_with_words_tags_its_row_and_a_close_notes_event_is_scrubbed() {
     w.ok(World::agent(&hive), yes(""));
     assert!(w.ask(&yes_ask.id).retention_sources.is_empty(), "a bare yes writes no words");
     let quiet = raised(&w.ok(agent.clone(), raise(&worker, "Plover post", "The plover post needs a yes before it is posted on the blog.", Vec::new())));
-    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: vec![source(t0)], ask: quiet.id.clone(), note: "  ".into() }));
+    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: vec![source(t0)], ask: quiet.id.clone(), note: "  ".into() }));
     assert!(w.ask(&quiet.id).retention_sources.is_empty(), "a withdrawal with no note writes no words");
+    let filed = raised(&w.ok(agent.clone(), raise(&worker, "Grebe post", "The grebe post needs a yes before it is posted on the blog.", Vec::new())));
+    let log = kept_log();
+    w.ok(agent.clone(), Command::AskWithdraw(AskWithdraw { note_files: vec![log.id.clone()], note_stored: vec![StoredFile::from(&log)], note_refs: Vec::new(), kept_files: vec![log], retention_sources: vec![source(t0)], ask: filed.id.clone(), note: String::new() }));
+    assert_eq!(w.ask(&filed.id).retention_sources, vec![source(t0)], "a file alone is kept from the integration too");
     // Items: a hold with no note, a drop, a manual close with a note.
     let (held, _) = w.file(agent.clone(), item_under(&outcome, "Kestrel hold"));
     w.ok(w.member(), Command::ItemHold(ItemHold { retention_sources: vec![source(t0)], item: held.clone(), holder: Holder::Agent { role: None }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));

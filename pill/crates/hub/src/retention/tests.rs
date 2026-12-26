@@ -164,7 +164,7 @@ fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
     let tag = vec![RetentionSource { integration_id: "dev.pill.google-workspace".into(), profile_id: None, at: 5 }];
     let mut ids = pill_proto::IdGen::new();
     let writes = [
-        Command::AskWithdraw(pill_proto::command::AskWithdraw { retention_sources: tag.clone(), ask: ids.id(1), note: String::new() }),
+        Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: tag.clone(), ask: ids.id(1), note: String::new() }),
         Command::AskUpdate(pill_proto::command::AskUpdate { retention_sources: tag.clone(), kept_media: Vec::new(), ask: ids.id(6), reason: "changed".into(), title: None, brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() }),
         Command::ItemDrop(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(2), note: "moot".into() }),
         Command::ItemReopen(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(3), note: "again".into() }),

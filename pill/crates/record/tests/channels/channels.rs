@@ -5051,7 +5051,7 @@ fn the_owners_assistant_answers_for_him_with_his_whole_say() {
 
     // Withdrawn by it.
     let question = raised_ask(&w.hub(asking(&helper, vec![spend_part()])).unwrap());
-    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: question.id.clone(), note: "not needed".into() }));
+    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: question.id.clone(), note: "not needed".into() }));
     assert_eq!(w.ask(&question.id).state, AskState::Withdrawn);
 
     // Its own ask, answered by itself: never told back to it.
@@ -5103,7 +5103,7 @@ fn no_other_thread_acts_for_the_owner_and_sealed_asks_are_not_found() {
         owners_say_only(w.refused(actor.clone(), Command::AskEdit(AskEdit { retention_sources: Default::default(), ask: spend.id.clone(), part: "pay".into(), messages: vec!["x".into()], patch: None, expect_rev: None })), "ask.edit");
         owners_say_only(w.refused(actor.clone(), Command::AskSplit(AskSplit { ask: spend.id.clone(), part: None })), "ask.split");
         if thread != &helper {
-            let withdrew = w.refused(actor, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: spend.id.clone(), note: String::new() }));
+            let withdrew = w.refused(actor, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: spend.id.clone(), note: String::new() }));
             if sees {
                 assert!(matches!(withdrew, Rejected::NotAllowed { .. }), "{thread} withdrew: {withdrew:?}");
             } else {
@@ -5125,7 +5125,7 @@ fn no_other_thread_acts_for_the_owner_and_sealed_asks_are_not_found() {
     for command in [
         answering(&sealed.id, "pay", AnswerValue::Yes),
         Command::AskAnswerMany(AskAnswerMany { retention_sources: Default::default(), kept_files: Vec::new(), answers: vec![one], through: String::new() }),
-        Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed.id.clone(), note: String::new() }),
+        Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed.id.clone(), note: String::new() }),
         Command::AskTakeBack(AskTakeBack { ask: sealed.id.clone(), part: "pay".into() }),
     ] {
         let refused = w.refused(actor.clone(), command);
@@ -5567,7 +5567,7 @@ fn the_assistant_acts_only_as_the_owner() {
     assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
     let many = Command::AskAnswerMany(AskAnswerMany { retention_sources: Default::default(), kept_files: Vec::new(), answers: vec![OneAnswer { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), ask: theirs.id.clone(), part: "pay".into(), value: AnswerValue::Yes, note: String::new(), expect_rev: None }], through: String::new() });
     assert!(matches!(w.refused(World::agent(&assistant), many), Rejected::NotAllowed { .. }));
-    assert!(matches!(w.refused(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: theirs.id.clone(), note: String::new() })), Rejected::NotAllowed { .. }));
+    assert!(matches!(w.refused(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: theirs.id.clone(), note: String::new() })), Rejected::NotAllowed { .. }));
     assert_eq!(w.ask(&theirs.id).state, AskState::Open);
     // Settling the helper withdraws only what it may withdraw: the owner's
     // ask goes with it, the other member's stays open, theirs to answer.
@@ -5787,7 +5787,7 @@ fn asks_of_sealed_work_by_reach_or_named_thread_or_resource_are_not_found() {
     let childs = raised_ask(&w.hub(asking(&child, vec![spend_part()])).unwrap());
     assert_eq!(w.ask(&childs.id).project, None, "the premise: in no project");
     not_found(&mut w, answering(&childs.id, "pay", AnswerValue::Yes), &childs.id);
-    not_found(&mut w, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }), &childs.id);
+    not_found(&mut w, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }), &childs.id);
     assert_eq!(w.ask(&childs.id).state, AskState::Open);
 
     // Asks in no project whose setting names a thread or a resource.
@@ -5822,7 +5822,7 @@ fn asks_of_sealed_work_by_reach_or_named_thread_or_resource_are_not_found() {
         assert_eq!(w.ask(&ask).state, AskState::Answered);
     }
     // Inside the compartment, the sealed thread sees its helper's ask.
-    w.ok(World::agent(&inside), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }));
+    w.ok(World::agent(&inside), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: childs.id.clone(), note: String::new() }));
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5947,7 +5947,7 @@ fn drafts_are_never_merged_across_a_sealed_wall() {
     assert_eq!(open_again.id, open_after.id, "the premise: the assistant's own drafts merge");
     // The other way round: the sealed one settled first, so the
     // assistant's draft is the only one open to merge into.
-    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed_first.id.clone(), note: String::new() }));
+    w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed_first.id.clone(), note: String::new() }));
     assert_eq!(w.ask(&sealed_first.id).state, AskState::Withdrawn);
     let open: Vec<AskId> = w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open).map(|a| a.id).collect();
     assert_eq!(open, vec![open_after.id.clone()], "the premise: only the assistant's draft is open");
@@ -5993,9 +5993,9 @@ fn drafts_are_never_merged_across_a_sealed_wall() {
         ask.id
     };
     let sealed = signing_in(&mut w, "Client key");
-    not_found(&mut w, Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: sealed.clone(), note: String::new() }), &sealed);
+    not_found(&mut w, Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: sealed.clone(), note: String::new() }), &sealed);
     let open = signing_in(&mut w, "Shared key");
-    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: open.clone(), note: String::new() }));
+    w.ok(World::agent(&assistant), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: open.clone(), note: String::new() }));
     assert_eq!(w.ask(&open).state, AskState::Withdrawn);
     drop(raw);
     let _ = std::fs::remove_dir_all(&dir);
@@ -6022,7 +6022,7 @@ fn a_straddlers_drafts_never_merge_with_a_sealed_threads() {
     let inside = w.thread(Some(&client), "Client work");
     let draft = || vec![new_part("d", PartKind::Draft.example())];
     let withdraw = |w: &mut World, ask: &AskId| {
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     };
 
     // The sealed thread's first, then the straddler's.
@@ -6086,7 +6086,7 @@ fn a_draft_on_a_sealed_helpers_item_outside_projects_never_merges_with_open_work
         raised_ask(&w.ok(w.member(), Command::AskRaise(raise)))
     };
     let withdraw = |w: &mut World, ask: &AskId| {
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: String::new() }));
     };
 
     // The open thread's first, then the member's on the sealed item.
@@ -6145,7 +6145,7 @@ fn the_members_threadless_drafts_merge_with_open_work() {
     };
     let withdraw_open = |w: &mut World| {
         for ask in w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open) {
-            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id, note: String::new() }));
+            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id, note: String::new() }));
         }
     };
 
@@ -6194,7 +6194,7 @@ fn the_members_threadless_draft_never_merges_with_the_assistants_or_a_sealed_hel
     };
     let withdraw_open = |w: &mut World| {
         for ask in w.store.all::<Ask>().unwrap().into_iter().filter(|a| a.state == AskState::Open) {
-            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.id, note: String::new() }));
+            w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.id, note: String::new() }));
         }
     };
 

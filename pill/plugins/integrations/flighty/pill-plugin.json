@@ -25,7 +25,7 @@
     "boarding"
   ],
   "setup_url": "https://github.com/swiftyspiffy/flighty-mcp/blob/71e6c258e9485599c93b424d909f5642b1d7aee0/README.md#1-get-your-flighty-token",
-  "setup_note": "On a Mac with Flighty signed in, connect from the Flighty app in one click. Otherwise paste your account token from Flighty on an iPhone. Setup proves the sign-in with a read-only sync of your account.",
+  "setup_note": "Needs Flighty signed in on your Mac or iPhone.",
   "category": "everyday_personal",
   "subcategory": "health_rides",
   "tier": "open_source_mcp",
@@ -135,7 +135,7 @@
             "env": "FLIGHTY_TOKEN",
             "placeholder": "eyJ...",
             "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
-            "create_note": "Flighty has no web sign-in or official API, so the token comes from the app. In Flighty on your iPhone, open a flight and press and hold the standalone Report Data Issue button (not the flight menu). In the Mail draft that opens, save CloudKit-Debug-Log.txt privately to Files, then discard the draft: never send it to Flighty support. Copy only the value after Current token: without spaces or quotes."
+            "create_note": "Flighty has no web sign-in or official API. On your iPhone, open a flight and press and hold its Report Data Issue button, not the one in the flight menu. In the Mail draft, save CloudKit-Debug-Log.txt to Files, then discard the draft: never send it to Flighty support. Paste the value after Current token, without spaces or quotes."
           }
         ],
         "test_mcp_tool": {

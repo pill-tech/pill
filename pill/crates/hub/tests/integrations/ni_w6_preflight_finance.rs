@@ -1,4 +1,5 @@
-//! NI-W6 on the hub: live signatures and financial changes held behind a
+//! NI-W6 on the hub: live signatures and financial changes (through a program
+//! or a provider's own hosted server) held behind a
 //! member's pre-flight yes, used once (never replayed, even by a call made
 //! at the same moment), journals balanced or refused, and the outward
 //! action the yes recorded brought up to date with the provider's ids; a
@@ -236,6 +237,67 @@ async fn xero_drafts_pass_and_a_void_cancels_its_outward_action() {
     assert!(row.references.iter().any(|r| r == "INV-0042"), "{:?}", row.references);
     let (_, failed) = preflight::mcp_answer_text(&json!({ "result": { "isError": true, "content": [] } }));
     assert!(failed);
+}
+
+/// Stripe's, PandaDoc's, PayPal's, Mercury's, Ramp's and Brex's own hosted
+/// servers: a read, and a draft where the server keeps one, pass; a tool Pill
+/// does not know is held; a change is held until a yes that fits it, two at
+/// the same moment ride one yes once, and its outward action is brought up to
+/// date with the provider's id, the amount and who it was for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_hosted_finance_and_signature_server_waits_on_a_yes_used_once() {
+    let w = world("ni-w6-hosted").await;
+    let finance = |integration: &str, action: &str, facts: Value, total: Option<i64>| json!({ "kind": "preflight_approval", "action": action, "target": "Acme Corp", "undo": "Ask the provider to reverse it", "category": "finance", "integration_id": integration,
+        "facts": facts, "totals": { "currency": "USD", "total": total }, "outward_kind": "payment" });
+    let registered = w.send(w.as_member(), "deliverable.register", json!({ "name": "NDA.pdf", "media_type": "application/pdf", "source": { "kind": "provider", "provider": "pandadoc", "external_id": "nda-1" } })).await.expect("registered");
+    let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: nda, .. } } = registered.output else { panic!("{:?}", registered.output) };
+    let signature = json!({ "kind": "preflight_approval", "action": "Send the NDA for signature", "target": "Acme Corp", "undo": "Void the document", "category": "signature", "integration_id": "dev.pill.pandadoc",
+        "facts": [{ "label": "Document ID", "value": "doc-1" }, { "label": "Content date modified", "value": "2026-12-25T10:00:00Z" }], "deliverables": [{ "deliverable": nda.to_string(), "title": "NDA.pdf" }], "signers": [{ "name": "Dana", "email": "dana@example.com", "order": 1 }], "outward_kind": "signature" });
+    // (server, a read, what passes as a draft, the change, its arguments, its
+    // approval, the provider's answer, its id, the outward action after)
+    let rows = [
+        ("stripe", "stripe_api_search", Some(("stripe_api_write", json!({ "stripe_api_operation_id": "PostInvoices", "parameters": { "auto_advance": false } }))), "stripe_api_write", json!({ "stripe_api_operation_id": "PostPayouts", "parameters": { "amount": 250_000, "currency": "usd" } }), finance("stripe", "Pay out December revenue", json!([]), Some(250_000)), json!({ "id": "po_1PabcdEFGH12345678", "object": "payout", "status": "pending" }), "po_1PabcdEFGH12345678", OutwardActionStatus::Open),
+        ("paypal", "get_order", Some(("create_invoice", json!({ "currency_code": "USD" }))), "cancel_sent_invoice", json!({ "invoice_id": "INV2-AAAA-BBBB" }), finance("paypal", "Cancel invoice 12", json!([{ "label": "Invoice ID", "value": "INV2-AAAA-BBBB" }]), None), json!({}), "INV2-AAAA-BBBB", OutwardActionStatus::Cancelled),
+        ("mercury", "getAccounts", Some(("createBudget", json!({ "name": "Lunches" }))), "requestTransferMoney", json!({ "sourceAccountId": "acc-1", "destinationAccountId": "acc-2", "amount": 1000 }), finance("mercury", "Transfer to savings", json!([{ "label": "Source account ID", "value": "Checking (acc-1)" }, { "label": "Destination account ID", "value": "Savings (acc-2)" }]), Some(100_000)), json!({ "requestId": "req-5", "status": "pendingApproval" }), "req-5", OutwardActionStatus::Open),
+        ("ramp", "ramp_search_bills", Some(("ramp_create_draft_bill", json!({ "draft_bill": {} }))), "ramp_issue_from_spend_program", json!({ "spend_intent_uuid": "Offsite", "spend_amount": "5000.00", "spend_currency": "USD", "user_ids": ["u-1"] }), finance("ramp", "Issue the offsite fund", json!([{ "label": "Spend intent UUID", "value": "Offsite" }, { "label": "User IDs", "value": "u-1" }]), Some(500_000)), json!({ "id": "fund-7" }), "fund-7", OutwardActionStatus::Resolved),
+        ("brex", "list_expenses", Some(("create_reimbursement_draft", json!({ "amount": 12.5 }))), "reject_reimbursement", json!({ "expense_id": "exp-1" }), finance("brex", "Reject Dana's reimbursement", json!([{ "label": "Expense ID", "value": "exp-1" }]), None), json!({ "expense_id": "exp-1" }), "exp-1", OutwardActionStatus::Resolved),
+        ("pandadoc", "documents_status_get", Some(("documents_create", json!({ "request": { "source": "template" } }))), "documents_send", json!({ "document_id": "doc-1" }), signature, json!({ "id": "doc-1", "status": "document.sent" }), "doc-1", OutwardActionStatus::Open),
+    ];
+    for (integration, read, draft, tool, args, part, answer, id, stands) in rows {
+        assert!(preflight::GATED.contains(&integration));
+        assert_eq!(preflight::classify_remote(integration, read, &json!({})), Gate::Pass, "{integration}");
+        if let Some((tool, args)) = &draft {
+            assert_eq!(preflight::classify_remote(integration, tool, args), Gate::Pass, "{integration}: a draft");
+        }
+        held(preflight::classify_remote(integration, "a_tool_from_next_year", &json!({})));
+        let mut need = held(preflight::classify_remote(integration, tool, &args));
+        // Who a document reaches is read before its yes is spent.
+        for read in preflight::hosted::first_reads(&need, &args, &[]).unwrap() {
+            assert_eq!((integration, read.tool), ("pandadoc", "documents_details_get"));
+            preflight::hosted::learn(&mut need, &read, &json!({ "id": "doc-1", "content_date_modified": "2026-12-25T10:00:00Z", "recipients": [{ "email": "dana@example.com", "recipient_type": "signer", "signing_order": 1 }] })).unwrap();
+        }
+        let call = preflight::Call::Remote(&args);
+        let refused = preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call).await.unwrap_err();
+        assert!(refused.contains("preflight_approval") && refused.contains(&format!("`integration_id: \"{integration}\"`")), "{refused}");
+
+        // An agent pins only a Deliverable it sees; this one is the member's.
+        let by = if integration == "pandadoc" { w.as_member() } else { w.agent() };
+        let ask = w.approved(by, part).await;
+        let oac = stamped(&w.ask(&ask).await).expect("the yes recorded an outward action");
+        let (a, b) = tokio::join!(preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call), preflight::claim(&w.hub.record, &w.thread, need.clone(), None, call));
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{integration}: {a:?} / {b:?}");
+        let claimed = a.or(b).unwrap();
+        assert!(w.ask(&ask).await.parts[0].answer.as_ref().unwrap().used.is_some(), "{integration}");
+        assert!(preflight::claim(&w.hub.record, &w.thread, need, None, call).await.unwrap_err().contains("already used"), "{integration}");
+
+        let (text, failed) = preflight::mcp_answer_text(&json!({ "result": { "content": [{ "type": "text", "text": answer.to_string() }] } }));
+        let ended = preflight::answered(&claimed.need, &text, failed);
+        assert_eq!(preflight::enrich(&w.hub.record, &claimed, &preflight::extract_for(&claimed.need, &text), ended).await, Some(oac.clone()));
+        let row = w.outward(&oac).await;
+        assert_eq!(row.status, stands, "{integration}: {row:?}");
+        assert!(row.references.iter().any(|r| r == id), "{integration}: {:?}", row.references);
+        assert_eq!(row.counterparty, if integration == "pandadoc" { "Dana" } else { "Acme Corp" });
+    }
 }
 
 /// A fake DocuSign: each read answers the next status (the last repeated).
@@ -497,7 +559,7 @@ async fn a_bigcapital_run_through_integration_exec_goes_once_on_its_fitting_yes(
     common::said_gone(&w.hub, &node).await;
     let (_, refused) = exec(journal.clone()).await;
     let refused = refused.expect("its machine is away");
-    assert!(refused.contains("the laptop is away"), "{refused}");
+    assert_eq!(refused, "the laptop is away: nothing was run and no approval was used. Retry once it is back.");
     assert!(!used(&w).await, "a call to a machine that is away never spends its yes");
 
     // Back, on a pill.dev from before integrations: refused, the yes kept.

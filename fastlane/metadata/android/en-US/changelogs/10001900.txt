@@ -1,0 +1,5 @@
+- Rebuilt Setup Guide and single-capsule mobile pairing
+- Composer slash commands (/), @ mentions, Prompt Library, and Smart Paste
+- Redesigned Pull Request cards and full Deliverables library with agent Pages
+- Unlimited voice dictation, Folder access controls, and Bitwarden/OpenBao secret leases
+- Refreshed Settings, smoother swipe-back, and new integrations (Microsoft 365, Jira, Confluence, Canva, Miro, Zoom, and more)

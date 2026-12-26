@@ -760,7 +760,7 @@ fn a_cut_turn_kept_for_its_carry_on_outlasts_a_blocking_ask() {
     // Withdrawn, the ask frees the thread but starts nothing of itself: it
     // waits in no queue (a blocked thread is put in none), and the hub asks
     // for its turn again.
-    let withdrawn = w.ok(World::agent(&home), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask, note: String::new() }));
+    let withdrawn = w.ok(World::agent(&home), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
     assert!(events_of(&withdrawn.events, EventKind::TurnStarted).is_empty());
     let freed = row(&w, &home);
     assert_eq!(freed.state, ThreadState::Warm);

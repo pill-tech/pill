@@ -622,7 +622,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
         assert_eq!(refused.status, 404, "{}", text(&refused));
         assert!(text(&refused).contains("takes no actions"));
     }
-    assert!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).unwrap_err().contains("no actions"), "nor from the app's frame");
+    assert!(app::action(&cards, &quiet, json!({ "action": "vote" }), NOW, None).await.unwrap_err().contains("no actions"), "nor from the app's frame");
     // Declared: that name, and no other.
     let c = with_page(&cards, 2, interactive_page(AGENT_PAGE), "index", AGENT_PAGE).await;
     for bad in [&br#"{"action":"pay"}"#[..], br#"{"choice":"yes"}"#, br#"{"action":["vote"]}"#, br#"{"action":{"vote":1}}"#] {
@@ -634,7 +634,7 @@ async fn a_public_card_wakes_its_thread_only_with_an_action_it_declares() {
     // Kept in Pill, where only the member presses, a card need declare none.
     let mut inside = quiet.clone();
     inside.visibility = CardVisibility::InAppOnly;
-    app::action(&cards, &inside, json!({ "choice": "yes" }), NOW, None).unwrap();
+    app::action(&cards, &inside, json!({ "choice": "yes" }), NOW, None).await.unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1443,12 +1443,12 @@ async fn an_action_from_the_chat_is_held_to_its_schema_and_reaches_its_thread() 
     let mut actions = cards.take_actions().unwrap();
     let c = card(1, interactive());
     cards.store.put(&c, Some(&[])).unwrap();
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
-    assert!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).is_err());
-    assert!(app::action(&cards, &c, json!([1]), NOW, None).is_err());
+    assert!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).await.is_err());
+    assert!(app::action(&cards, &c, json!([1]), NOW, None).await.is_err());
     let s = card(2, stat("Weight"));
-    assert!(app::action(&cards, &s, json!({}), NOW, None).unwrap_err().contains("no actions"));
+    assert!(app::action(&cards, &s, json!({}), NOW, None).await.unwrap_err().contains("no actions"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1463,21 +1463,83 @@ async fn an_action_from_the_chat_is_held_to_the_pages_own_limits() {
     cards.store.put(&loose, Some(&[])).unwrap();
     let words = |n: usize| (0..n).map(|i| (format!("k{i}"), json!("x".repeat(1000)))).collect::<serde_json::Map<_, _>>();
     let big = serde_json::Value::Object(words(http::ACTION_BODY_MOST / 1000 + 1));
-    assert!(app::action(&cards, &loose, big, NOW, None).unwrap_err().contains("at most 8 KiB"));
+    assert!(app::action(&cards, &loose, big, NOW, None).await.unwrap_err().contains("at most 8 KiB"));
     let long = json!({ "action": "vote", "choice": "x".repeat(http::ACTION_STRING_MOST + 1) });
-    assert!(app::action(&cards, &loose, long, NOW, None).unwrap_err().contains("a string in an action"));
+    assert!(app::action(&cards, &loose, long, NOW, None).await.unwrap_err().contains("a string in an action"));
     let mut deep = json!(1);
     for _ in 0..=http::ACTION_DEPTH_MOST {
         deep = json!([deep]);
     }
-    assert!(app::action(&cards, &loose, json!({ "n": deep }), NOW, None).unwrap_err().contains("nests"));
-    assert!(app::action(&cards, &loose, json!("yes"), NOW, None).unwrap_err().contains("JSON object"));
-    // A minute's worth, then refused; the page's own press counts in the same minute.
-    for _ in 0..http::ACTIONS_PER_MINUTE - 1 {
-        app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap();
+    assert!(app::action(&cards, &loose, json!({ "n": deep }), NOW, None).await.unwrap_err().contains("nests"));
+    assert!(app::action(&cards, &loose, json!("yes"), NOW, None).await.unwrap_err().contains("JSON object"));
+    // A minute's worth, then refused; the four refused above and the page's
+    // own press count in the same minute.
+    for _ in 0..http::ACTIONS_PER_MINUTE - 5 {
+        app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap();
     }
     assert_eq!(cards.serve(post(&loose.token, "/action", "application/json", br#"{"action":"vote","choice":"yes"}"#)).await.status, 202);
-    assert!(app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).unwrap_err().contains("try again in a minute"));
+    assert!(app::action(&cards, &loose, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap_err().contains("try again in a minute"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// As on the page, every attempt from the chat takes the card's rate first,
+/// one that does not fit too, and a card past it checks nothing. A card of
+/// another kind, or a revoked one, says so and takes none.
+#[tokio::test]
+async fn an_action_from_the_chat_past_the_rate_is_refused_before_it_is_checked() {
+    let (cards, _, dir) = open();
+    let mut actions = cards.take_actions().unwrap();
+    let c = card(1, interactive());
+    let mut revoked = c.clone();
+    revoked.revoked_at = Some(NOW);
+    for _ in 0..http::ACTIONS_PER_MINUTE {
+        assert_eq!(app::action(&cards, &revoked, json!({ "action": "vote", "choice": "yes" }), NOW, None).await.unwrap_err(), "this card was revoked");
+    }
+    for _ in 0..http::ACTIONS_PER_MINUTE {
+        let refused = app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None).await.unwrap_err();
+        assert!(refused.contains("/choice"), "held to its schema, and the revoked one's took none of its rate: {refused}");
+    }
+    // Whatever is wrong with the next, or nothing: its rate is all it hears of.
+    let held = cards.io.clone().acquire_many_owned(IO_AT_ONCE as u32).await.unwrap();
+    for next in [json!({ "action": "vote", "choice": 1 }), json!({ "action": "pay" }), json!([1]), json!("x".repeat(http::ACTION_BODY_MOST)), json!({ "action": "vote", "choice": "yes" })] {
+        let refused = tokio::time::timeout(std::time::Duration::from_secs(20), app::action(&cards, &c, next, NOW, None)).await.expect("no check is waited for");
+        assert!(refused.unwrap_err().contains("try again in a minute"));
+    }
+    drop(held);
+    assert!(actions.try_recv().is_err(), "nothing woke a thread");
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW + 61_000, None).await.unwrap();
+    assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The schema check of an action from the chat is card I/O's to run, off the
+/// runtime: with every slot of it taken it waits, good or bad, and the
+/// runtime goes on.
+#[tokio::test]
+async fn an_action_from_the_chat_is_checked_off_the_runtime() {
+    let (cards, _, dir) = open();
+    let mut actions = cards.take_actions().unwrap();
+    let c = card(1, interactive());
+    let held = cards.io.clone().acquire_many_owned(IO_AT_ONCE as u32).await.unwrap();
+    let (good, bad) = {
+        let mut good = std::pin::pin!(app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, None));
+        let mut bad = std::pin::pin!(app::action(&cards, &c, json!({ "action": "vote", "choice": 1 }), NOW, None));
+        for _ in 0..3 {
+            tokio::select! {
+                biased;
+                done = &mut good => panic!("checked on the runtime: {done:?}"),
+                done = &mut bad => panic!("checked on the runtime: {done:?}"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+        assert!(actions.try_recv().is_err(), "not handed on before it is checked");
+        drop(held);
+        tokio::join!(good, bad)
+    };
+    good.unwrap();
+    assert!(bad.unwrap_err().contains("/choice"));
+    assert_eq!(actions.try_recv().unwrap().payload, json!({ "action": "vote", "choice": "yes" }));
+    assert!(actions.try_recv().is_err(), "the bad one woke nothing");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1763,11 +1825,11 @@ async fn an_action_goes_to_the_thread_the_card_is_drawn_in() {
     let discussion = ThreadId::parse("thr_01JD0000000000000000000009").unwrap();
     let to = app::drawn_in(Some((&discussion, Some(&project(1)))), &c).unwrap();
     assert_eq!(to.as_ref(), Some(&discussion));
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, to).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, to).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().thread, discussion, "the discussion it is drawn in hears it");
     assert!(app::drawn_in(Some((&discussion, Some(&project(2)))), &c).unwrap_err().contains("no card of this thread"), "never another project's");
     assert!(app::drawn_in(Some((&other_thread(), None)), &c).is_err(), "nor a thread of no project");
-    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, app::drawn_in(None, &c).unwrap()).unwrap();
+    app::action(&cards, &c, json!({ "action": "vote", "choice": "yes" }), NOW, app::drawn_in(None, &c).unwrap()).await.unwrap();
     assert_eq!(actions.try_recv().unwrap().thread, thread(), "drawn nowhere: its own thread");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -3,7 +3,7 @@
   "mainBinaryName": "Pill",
   "bundle": {
     "targets": ["nsis", "msi"],
-    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-quickbooks", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/pill-vm-krun", "binaries/pill-vm-net", "binaries/cua-driver", "binaries/cua-cursor-theme"],
+    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-quickbooks", "binaries/pill-printenv", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/pill-vm-krun", "binaries/pill-vm-net", "binaries/cua-driver", "binaries/cua-cursor-theme"],
     "resources": {
       "resources/app/": "app/",
       "resources/plugins/": "plugins/",

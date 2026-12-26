@@ -31,7 +31,7 @@
 // Build first (on a cloud sandbox, never a laptop), into pill/target/release, where this looks:
 //   cd pill && unset CARGO_TARGET_DIR && \
 //     cargo build --release -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq && \
-//     cargo build --release --manifest-path crates/node/Cargo.toml --bin pill-node --target-dir target
+//     cargo build --release --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv --target-dir target
 // (or scripts/integration-matrix-boat.sh, which builds them all and runs this)
 
 import { execFileSync } from "node:child_process";
@@ -333,7 +333,7 @@ export async function main(argv = process.argv.slice(2)) {
   // A typo in --only is an empty plan that passes: refused, as Tier 2 does.
   if (unknown.length) throw new Error(`--only: no such built-in: ${unknown.join(", ")}`);
   // The built-ins the hub holds back have no way in to try: it refuses to connect them.
-  const held = heldBack();
+  const held = heldBack(trackOf(opts.track).features);
   const asked = (opts.only ?? []).filter((id) => held.has(id));
   if (asked.length) throw new Error(`--only: held back, not offered to connect: ${asked.join(", ")}`);
   const catalog = full.filter((m) => !opts.skip.includes(m.id) && !held.has(m.id));

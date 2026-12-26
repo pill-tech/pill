@@ -245,6 +245,16 @@ fn seed_files_are_the_profiles_own_and_never_hold_a_secret() {
         ]
     );
     assert_eq!(rendered[2].render("/p").unwrap(), "site = \"https://wp.example.com\"\nregion = \"eu\"\ncache = \"/p/cache/ex\"\nprofile = \"work\"\n");
+    // Pill's own secret helper is the hosting machine's to name too, escaped
+    // as a quoted string holds it, and never written where there is none.
+    let mut helped = seeded.clone();
+    helped["runtime"]["exec_helpers"] = json!(["pill-printenv"]);
+    helped["profiles"]["seed_files"] = json!([{ "path": "config/ex/config.toml", "mode": "template", "content": "command = [\"{{ secret_env_helper }}\", \"EX_TOKEN\"]\n" }, { "path": "config/raw.txt", "content": "{{secret_env_helper}}" }]);
+    let helped = ok(helped).render_seed_files(Some("site"), &fields(&[("site", "https://wp.example.com"), ("region", "eu")]), "work").unwrap();
+    assert_eq!(helped[0].parts, [SeedPart::Text("command = [\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\", \"EX_TOKEN\"]\n".into())]);
+    assert_eq!(helped[0].render_with("/p", Some("/a \"b\"/pill-printenv")).unwrap(), "command = [\"/a \\\"b\\\"/pill-printenv\", \"EX_TOKEN\"]\n");
+    assert!(helped[0].render("/p").is_err());
+    assert_eq!(helped[1].render("/p").unwrap(), "{{secret_env_helper}}", "a static file as it is");
     // A static file is written as it is: nothing in it read (A3b-2 Minor 7).
     assert_eq!((rendered[3].content.as_str(), rendered[3].parts.is_empty()), ("{{field.site}} {profile_dir}", true));
     // A value holding braces is never read again.

@@ -523,7 +523,7 @@ yubikey-web-backup release-sign.pill.dev 1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo
   $says = try { (& $staged --version 2>$null | Select-Object -First 1) } catch { '' }
   if ($says -ne "pill $version") { Fail "the downloaded pill does not say it is $version" }
   New-Item -ItemType Directory -Force -Path $installDir, $pillHome | Out-Null
-  foreach ($bin in 'pill', 'pill-hub', 'pill-node', 'pill-gateway', 'pill-watchdog', 'pill-shim', 'pill-sendblue', 'pill-linq', 'pill-photon', 'pill-whatsapp', 'pill-telegram', 'pill-sandbox-boat', 'pill-sandbox-instabox', 'pill-sandbox-daytona', 'pill-sandbox-e2b', 'pill-sandbox-boxd', 'pill-sandbox-sprites', 'pill-sandbox-modal', 'pill-sandbox-blaxel', 'pill-sandbox-morph') {
+  foreach ($bin in 'pill', 'pill-hub', 'pill-node', 'pill-gateway', 'pill-watchdog', 'pill-shim', 'pill-printenv', 'pill-sendblue', 'pill-linq', 'pill-photon', 'pill-whatsapp', 'pill-telegram', 'pill-sandbox-boat', 'pill-sandbox-instabox', 'pill-sandbox-daytona', 'pill-sandbox-e2b', 'pill-sandbox-boxd', 'pill-sandbox-sprites', 'pill-sandbox-modal', 'pill-sandbox-blaxel', 'pill-sandbox-morph') {
     $from = Join-Path $src "$bin$exe"
     if (-not (Test-Path -LiteralPath $from)) { continue }
     $next = Join-Path $installDir ".$bin$exe.new.$PID"

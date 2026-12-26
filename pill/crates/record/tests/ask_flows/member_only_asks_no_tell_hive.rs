@@ -300,7 +300,7 @@ fn every_member_only_ask_tells_no_hive() {
         let draft = members_untold(&mut w, &p, World::agent(by), Command::AskRaise(question(by, "To send", vec![draft("p1", &format!("From {who}."))])), via, &format!("a draft, by {who}"));
         let refused = w.refused(World::agent(&hive), answer(&draft, AnswerValue::Yes));
         assert!(matches!(refused, Rejected::NotAllowed { .. }), "a draft, by {who}: {refused}");
-        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: draft.id.clone(), note: String::new() }));
+        w.ok(w.member(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: draft.id.clone(), note: String::new() }));
     }
 }
 

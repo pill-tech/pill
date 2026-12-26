@@ -654,6 +654,19 @@ EOF
 /// never see.
 const MACHINES_KEY: &str = "sk-pill-vm-check-on-the-machine-only";
 
+/// Takes out of the stand-in's run what this machine's own runs have: their
+/// credentials, and the collector they send what is said to
+/// ([`zeron_harness::claude::collector_env`]), whose address and headers are no
+/// business of a check's, and by which its arguments would be others.
+fn without_the_machines_own(command: &mut tokio::process::Command) {
+    for var in super::egress::credential_vars() {
+        command.env_remove(var);
+    }
+    for (var, _) in zeron_harness::claude::collector_env(&Default::default(), |_| String::new()).0 {
+        command.env_remove(var);
+    }
+}
+
 /// A run of the stand-in as the engine starts an isolated thread's harness.
 fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, folder: &Path, model: &str, args: &[&str]) -> anyhow::Result<tokio::process::Command> {
     let env = manager.env_for(key).ok_or_else(|| anyhow::anyhow!("the thread has no VM"))?;
@@ -670,9 +683,7 @@ fn stand_in_run(manager: &VmManager, program: &Path, data: &Path, key: &str, fol
         command.args(["vm-exec", "--socket", &env["PILL_VM_SOCKET"], "--vm", &env["PILL_VM"], "--harness", "--egress", &env["PILL_VM_EGRESS"], "--mode-file", &env["PILL_VM_MODE_FILE"], "--", "claude"]);
         command
     };
-    for var in super::egress::credential_vars() {
-        command.env_remove(var);
-    }
+    without_the_machines_own(&mut command);
     command.args(args).envs(env).env("ANTHROPIC_BASE_URL", model).env("ANTHROPIC_API_KEY", MACHINES_KEY).current_dir(folder);
     command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     Ok(command)
@@ -903,6 +914,18 @@ mod tests {
         assert!(too_few_lines(VmDriverKind::Libkrun, all - 1) && !too_few_lines(VmDriverKind::Libkrun, all));
         for (whole, few) in [(0, true), (BOTH_LINES, true), (BOTH_LINES + 1, false), (313, false), (all, false)] {
             assert_eq!(too_few_lines(VmDriverKind::VirtualizationFramework, whole), few, "{whole}");
+        }
+    }
+
+    #[test]
+    fn the_stand_ins_run_is_given_no_credential_and_no_collector_of_this_machines() {
+        let mut command = tokio::process::Command::new("true");
+        let own = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_ENABLE_TELEMETRY", "ENABLE_ENHANCED_TELEMETRY_BETA", "BETA_TRACING_ENDPOINT", "OTEL_LOG_RAW_API_BODIES", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"];
+        command.envs(own.map(|name| (name, "the-machines")));
+        without_the_machines_own(&mut command);
+        let given: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
+        for name in own {
+            assert_eq!(given.get(std::ffi::OsStr::new(name)), Some(&None), "{name}");
         }
     }
 

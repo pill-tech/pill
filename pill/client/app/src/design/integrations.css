@@ -99,6 +99,16 @@ html[data-mode="paper"] .um-int-ic {
   width: 20px;
   height: 20px;
 }
+/* The mark alone, on the line of a name. */
+html[data-mode] .um-int-ic[data-size="20"] {
+  width: 20px;
+  height: 20px;
+  background: none;
+}
+.um-int-ic[data-size="20"] > svg {
+  width: 20px;
+  height: 20px;
+}
 /* A checked plugin's icon among its facts (Add plugin): the tile, then "Default" where it brings none of its own. */
 .um-int-add-ic {
   display: inline-flex;
@@ -736,6 +746,53 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   margin-top: 2px;
   color: var(--u-text-2);
 }
+/* The integration recommended over the way chosen (Google Workspace for Gmail): one row on a plate a tone step up from the
+   sheet. Its mark stands on the name's line, its words beside it, its button at the end edge, a tint of the text over the
+   plate as the toasts' buttons are, so it reads as raised in Dark and Light alike and never as the sheet's primary. */
+.um-int-instead {
+  --u-surf: var(--u-control);
+  --u-step: color-mix(in srgb, var(--u-text) 10%, transparent);
+  --u-hover: color-mix(in srgb, var(--u-text) 17%, transparent);
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 0;
+  border-radius: var(--u-r-panel);
+  background: var(--u-control);
+  box-shadow: none;
+}
+.um-int-instead > :is(.um-int-instead-t, .um-int-instead-s) {
+  grid-column: 2;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.um-int-instead-t {
+  color: var(--u-text);
+  font: var(--u-t-name);
+}
+.um-int-instead-s {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  text-wrap: pretty;
+}
+.um-int-instead > .u-btn {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+  margin-inline-start: 6px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+}
+/* Under the pointer its fill steps on and its words keep their ink: the kit's fade would read as a button going out. */
+@media (hover: hover) {
+  .um-int-instead > .u-btn:hover:not(:disabled) {
+    background-color: var(--u-hover);
+    opacity: 1;
+  }
+}
 /* A sentence of the sheet's own; what it turns on (an account, a time left) is in the text colour. */
 .um-int-say {
   max-width: 60ch;
@@ -743,6 +800,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   color: var(--u-text-2);
   font: var(--u-t-ui);
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 /* Code in the sheet (a server's name) is in the face its links are in. `:where`: the large device code
    (`.um-int-code-v`) keeps its own size. */
@@ -1131,6 +1189,15 @@ html[data-u-at="phone"] .um-int-setup .um-secret-box {
   flex: none;
   border-radius: var(--u-r-pill);
 }
+/* A sign-in link where a code would be (a page to approve on, no code to type): it takes the room beside its copy
+   button and is cut there, so the two stay on one line; the host is never cut (`.um-int-link-h`). */
+.um-int-code > .um-int-approve {
+  flex: 1 1 16ch;
+  min-width: 0;
+}
+.um-int-approve > .um-int-link-t {
+  flex: 1 1 auto;
+}
 
 /* Any finger: 44px targets for the controls this sheet adds (its choices are the kit's, a finger's already); 16px in the
    fields on a phone (no zoom). */
@@ -1177,6 +1244,15 @@ html[data-u-at="phone"] .um-int-sheet .u-sheet-h {
 html:not([data-u-at="phone"]) .um-int-setup-sheet.u-sheet-in {
   width: min(440px, calc(100% - 32px));
   max-height: min(800px, calc(100% - 64px));
+}
+/* As `.apd` (assistant.css): ui-sdk's hidden inputs, beside every segment, stay in the body that scrolls, and the frame
+   itself never scrolls: its head would slide away and leave a gap under its foot. */
+.um-int-setup-sheet.u-sheet-in {
+  overflow: hidden;
+  overflow: clip;
+}
+.um-int-setup-sheet > .u-sheet-b {
+  position: relative;
 }
 .um-int-setup-sheet > .u-sheet-h {
   min-height: 56px;
@@ -1463,6 +1539,13 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-way {
   align-items: center;
   justify-content: space-between;
   gap: 6px 16px;
+}
+/* Three levels: the choice always stands under its line, so it never moves as a longer line comes with another level. */
+.um-int-f[data-k="can"][data-row="inline"][data-stack] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
 }
 .um-int-row-l {
   display: grid;
@@ -2136,7 +2219,7 @@ html[data-u-at="phone"] .us-sec > .um-int-setup-guide {
   max-width: 76ch;
 }
 /* Over the sheet's form, a step further off than the form's own parts are (as a fault's note stands). */
-.um-int-setup-held > .um-int-setup-guide:not(:last-child) {
+.um-int-setup-held > :is(.um-int-setup-guide, .um-int-instead):not(:last-child) {
   margin-block-end: 8px;
 }
 .um-int-setup-guide-n {
@@ -2266,4 +2349,29 @@ html[data-u-at="phone"] .um-int-setup-sheet .um-int-setup-held > .us-rows {
   padding: 0;
   border-radius: 0;
   background: none;
+}
+
+/* The recommendation's button paints 36 inside the 44 box that takes the tap wherever the sheet opens: a Settings page
+   gives its buttons that already (settings2.css), a thread or the Inbox does not. */
+@media (pointer: coarse) {
+  :root .um-int-instead > .u-btn {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    min-width: 56px;
+    padding-inline: 14px;
+    border-block: 4px solid transparent;
+    border-radius: 18px / 22px;
+    background-clip: padding-box;
+  }
+}
+html[data-u-at="phone"] .um-int-instead > .u-btn {
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  min-width: 56px;
+  padding-inline: 14px;
+  border-block: 4px solid transparent;
+  border-radius: 18px / 22px;
+  background-clip: padding-box;
 }

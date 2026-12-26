@@ -133,6 +133,38 @@ async fn a_turn_in_another_harness_runs_there_and_moves_the_thread_with_it() {
     node.stop();
 }
 
+/// Moved to another harness with nothing left draining, the key the last
+/// one was given goes with it: what it had opened ends, nothing opens with
+/// it again, and the new harness's run is given another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_in_another_harness_retires_the_last_ones_tools_key() {
+    let scratch = Scratch::new("harness-switch-key");
+    let missing = scratch.dir.join("no-devin-here");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5"), ("DEVIN_EXECUTABLE", missing.to_str().unwrap())]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Moves on", STAND_IN).await;
+    assert!(turn_in(&hub, &thread, "Here first", Some(STAND_IN)).await.ok);
+    hub.turns_ended(&thread, 1, SOON).await;
+    let (at, old) = tool_server_of(&node, &thread).expect("its key");
+    let mut relay = ToolClient::start_with(&at, &old).await.unwrap();
+    let (_, session) = http_tool_request(&at, &old, None, "initialize").await;
+    let session = session.expect("a session");
+
+    turn_in(&hub, &thread, "Now in Devin", Some("devin")).await;
+    hub.turns_ended(&thread, 2, SOON).await;
+    until("the relay it had open ended", SOON, || relay.ended()).await;
+    assert!(ToolClient::start_with(&at, &old).await.is_err(), "no relay opens with it");
+    assert_eq!(http_tool_request(&at, &old, Some(&session), "tools/list").await.0, 401);
+
+    turn_in(&hub, &thread, "And back", Some(STAND_IN)).await;
+    hub.turns_ended(&thread, 3, SOON).await;
+    let (at, new) = tool_server_of(&node, &thread).expect("another key");
+    assert_ne!(new, old);
+    ToolClient::start_with(&at, &new).await.unwrap();
+    node.stop();
+}
+
 /// An older hub's turn (no harness said) on a thread made in Devin runs in
 /// Devin, as before: the node never guesses a harness.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

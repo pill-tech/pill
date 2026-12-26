@@ -8,9 +8,11 @@
 //! standard input and output; its standard error stays a pipe, so what it
 //! says went wrong is still read apart.
 //!
-//! - **Nothing is typed into it.** The near end is only read: a step that
-//!   waits for input waits until its time runs out, as it would with no
-//!   input at all.
+//! - **Nothing is typed into it**, but for one line end, once, where the
+//!   manifest says what the step prints before it waits for a key
+//!   ([`Keys`], [`pill_proto::integrations_exec::IntegrationRunSpec::terminal_enter_on`]):
+//!   any other step that waits for input waits until its time runs out, as
+//!   it would with no input at all.
 //! - **Never the node's own terminal.** The far end is opened without
 //!   becoming anyone's controlling terminal, and the step runs in its own
 //!   process group, so it gets no terminal signals from it.
@@ -36,6 +38,39 @@ const ROWS: u16 = 40;
 /// output, read here.
 pub(super) struct Terminal {
     near: AsyncFd<OwnedFd>,
+}
+
+/// The near end again, to type the one line end a step waits for: a handle
+/// of its own beside [`Terminal`]'s, let go of once it has. While it is
+/// held the near end stays open, so it never outlives the reading.
+#[derive(Debug)]
+pub(super) struct Keys {
+    near: OwnedFd,
+}
+
+impl Keys {
+    /// Types one line end, and nothing else. A step already gone reads
+    /// nothing: that is no failure of the sign-in's.
+    pub(super) fn enter(self) -> io::Result<()> {
+        loop {
+            // SAFETY: writes one byte from a live buffer to a descriptor we own.
+            let wrote = unsafe { libc::write(self.near.as_raw_fd(), b"\n".as_ptr().cast(), 1) };
+            if wrote == 1 {
+                return Ok(());
+            }
+            let why = io::Error::last_os_error();
+            if why.kind() != io::ErrorKind::Interrupted {
+                return Err(why);
+            }
+        }
+    }
+}
+
+impl Terminal {
+    /// Its [`Keys`].
+    pub(super) fn keys(&self) -> io::Result<Keys> {
+        Ok(Keys { near: self.near.get_ref().try_clone()? })
+    }
 }
 
 /// Puts `command`'s standard input and output on a new terminal's far end,
@@ -225,5 +260,23 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(read, "in\nout\nerr-is-a-pipe\na\nb\n", "stdout: {read:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    }
+
+    /// One line end typed reaches the step's standard input as one empty
+    /// line, never shown back; with the keys let go of, the end still reads
+    /// as the end.
+    #[tokio::test]
+    async fn one_line_end_typed_reaches_the_step_and_is_not_echoed() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "printf 'Press any key'; read -r line; printf '\\n[%s]\\n' \"$line\""]).stderr(Stdio::null()).kill_on_drop(true);
+        let mut terminal = attach(&mut command).expect("a terminal");
+        let keys = terminal.keys().expect("its keys");
+        let mut child = command.spawn().expect("it starts");
+        drop(command);
+        keys.enter().expect("typed");
+        let mut read = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), terminal.read_to_string(&mut read)).await.expect("the end comes").expect("read");
+        assert!(child.wait().await.expect("it ends").success());
+        assert_eq!(read, "Press any key\n[]\n");
     }
 }

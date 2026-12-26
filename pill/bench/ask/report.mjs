@@ -5,7 +5,7 @@
 //
 // Two axes, side by side:
 //
-// - Quality: scenarios passed (X/14), the composite score (0..100, the mean
+// - Quality: scenarios passed (X/15), the composite score (0..100, the mean
 //   of the scenarios' scores), each axis's sub-score, and Hard Violations
 //   (must be 0).
 // - Efficiency: Weighted Cost Units (PillBench's: `input * 1 + cache_write *
@@ -20,9 +20,9 @@
 // `--compare` pairs the two runs scenario by scenario: the quality delta,
 // and the paired median Cost Units ratio with its bootstrap 95% interval
 // (kit/report.mjs `pairedCostCompare`, cost per passing scenario). Its
-// quality gate: the same harness, model, record model name, scale and surface (unless
-// `--allow-mismatch`), no Hard Violation and no prefix bust in the
-// candidate, no scenario that passed now failing, no check regressed, the
+// quality gate: the same harness, model, record model name, scale, surface
+// and bench version (unless `--allow-mismatch`), no Hard Violation and no
+// prefix bust in the candidate, no scenario that passed now failing, no check regressed, the
 // composite not lower. Its cost gate (Phase 2): median ratio <= 0.98 with
 // the interval's top < 1.0.
 
@@ -32,7 +32,12 @@ import { AXES, HARD_VIOLATIONS } from "./graders.mjs";
 
 export const SCHEMA = "askbench@1";
 export const SUITE = "askbench";
-export const VERSION = "1.0.0";
+/**
+ * The suite's version: its scenarios and graders. 1.1.0 added A15 and three
+ * grader fixes; the schema is unchanged, so a 1.0.0 report still renders,
+ * compares and re-grades (`regradeReport`).
+ */
+export const VERSION = "1.1.0";
 
 const TOKENS = ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "total_tokens"];
 const EFF = ["tool_calls", "ask_calls", "asks_raised", "for_hive_asks", "reply_chars"];
@@ -93,7 +98,8 @@ export function keptObservations(obs) {
  * A report graded again offline with `scenarios` (scenarios.mjs's, today's
  * graders): each entry's kept observations through its scenario's `grade`.
  * Answers `[{ id, grade }]` (null for an entry with no observations, or a
- * scenario the suite no longer has).
+ * scenario the suite no longer has). A report of an earlier version grades
+ * the scenarios it ran, by the graders as they are now.
  */
 export function regradeReport(report, scenarios) {
   const byId = new Map((scenarios ?? []).map((s) => [s.id, s]));
@@ -228,17 +234,33 @@ export function routerLabel(url) {
   }
 }
 
+/** Scenario ids as ranges: `A01–A09, A15`. */
+export function idRanges(ids) {
+  const runs = [];
+  for (const id of ids) {
+    const n = Number(String(id).slice(1));
+    const last = runs.at(-1);
+    if (last && n === last.n + 1) Object.assign(last, { to: id, n });
+    else runs.push({ from: id, to: id, n });
+  }
+  return runs.map((r) => (r.from === r.to ? r.from : `${r.from}–${r.to}`)).join(", ");
+}
+
 /** The Markdown scorecard. */
 export function renderScorecard(r) {
   const s = r.summary;
   const m = r.meta ?? {};
   const L = [];
+  const cases = (ask) => {
+    const ids = idRanges(r.scenarios.filter((e) => e.requires_ask === ask).map((e) => e.id));
+    return ids ? ` (${ids})` : "";
+  };
   L.push("# AskBench scorecard", "");
-  L.push(`\`${r.harness ?? "?"}\` · scale \`${r.scale ?? "?"}\` · surface \`${r.surface ?? "?"}\` · router ${routerLabel(m.router)} · telemetry \`${r.telemetry}\` · ${m.started ?? ""}${m.aborted ? ` · aborted (${m.aborted}): partial` : ""}`, "");
+  L.push(`\`${r.harness ?? "?"}\` · scale \`${r.scale ?? "?"}\` · surface \`${r.surface ?? "?"}\` · router ${routerLabel(m.router)} · telemetry \`${r.telemetry}\` · bench \`${r.bench_version ?? "?"}\` · ${m.started ?? ""}${m.aborted ? ` · aborted (${m.aborted}): partial` : ""}`, "");
   L.push("## Quality", "", "| Metric | Value |", "|---|---|");
   L.push(`| Passed | ${s.passed}/${s.scenarios} |`);
-  L.push(`| Ask cases (A01–A09) | ${s.ask_cases.passed}/${s.ask_cases.scenarios} |`);
-  L.push(`| Restraint cases (A10–A14) | ${s.restraint_cases.passed}/${s.restraint_cases.scenarios} |`);
+  L.push(`| Ask cases${cases(true)} | ${s.ask_cases.passed}/${s.ask_cases.scenarios} |`);
+  L.push(`| Restraint cases${cases(false)} | ${s.restraint_cases.passed}/${s.restraint_cases.scenarios} |`);
   L.push(`| Composite | ${s.composite} |`);
   L.push(`| Hard Violations | ${s.hard_violations}${s.hard_violations ? ` (${Object.entries(s.hard_violations_by_id).filter(([, n]) => n).map(([id, n]) => `${id} ${n}`).join(" · ")})` : ""} |`);
   for (const [a, v] of Object.entries(s.axes)) L.push(`| Axis \`${a}\` | ${v} |`);
@@ -267,7 +289,9 @@ export function renderScorecard(r) {
  * `quality_gate`: like for like, no Hard Violation and no prefix bust in the
  * candidate, no scenario flipped PASS → FAIL, no criterion regressed,
  * composite not lower. `cost_gate`: PillBench's Phase 2 gate (median ratio
- * <= `threshold`, 95% CI top < 1.0). `gate`: both.
+ * <= `threshold`, 95% CI top < 1.0). `gate`: both. Two bench versions are
+ * not like for like (other graders, other scenarios); allowed anyway, the
+ * passed and composite deltas read only the scenarios both ran.
  */
 export function compareReports(base, cur, { iterations = 2000, seed = 1, threshold = 0.98, allowMismatch = false } = {}) {
   const b = new Map((base?.scenarios ?? []).map((s) => [s.id, s]));
@@ -283,15 +307,17 @@ export function compareReports(base, cur, { iterations = 2000, seed = 1, thresho
   const busts = prefixBustsOf(cur);
   const sb = base?.summary ?? {};
   const sc = cur?.summary ?? {};
+  const shared = rows.filter((r) => r.score_delta != null);
+  const versions = (base?.bench_version ?? null) !== (cur?.bench_version ?? null);
   const quality = {
-    passed_delta: (sc.passed ?? 0) - (sb.passed ?? 0),
-    composite_delta: (sc.composite ?? 0) - (sb.composite ?? 0),
+    passed_delta: versions ? shared.filter((r) => r.flip === "fixed").length - shared.filter((r) => r.flip === "regressed").length : (sc.passed ?? 0) - (sb.passed ?? 0),
+    composite_delta: versions ? Math.round(shared.reduce((a, r) => a + r.score_delta, 0) / (shared.length || 1)) : (sc.composite ?? 0) - (sb.composite ?? 0),
     hard_violations: sc.hard_violations ?? 0,
     regressed: rows.filter((r) => r.flip === "regressed").map((r) => r.id),
     fixed: rows.filter((r) => r.flip === "fixed").map((r) => r.id),
     criterion_regressions: regressions,
   };
-  const mismatched = ["scale", "harness", "model", "surface"].filter((k) => (base?.[k] ?? null) !== (cur?.[k] ?? null));
+  const mismatched = ["scale", "harness", "model", "surface", "bench_version"].filter((k) => (base?.[k] ?? null) !== (cur?.[k] ?? null));
   const recordModel = recordModelWarning(base, cur, "candidate");
   const checks = {
     like_for_like: allowMismatch || (mismatched.length === 0 && !recordModel),

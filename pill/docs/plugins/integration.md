@@ -54,7 +54,7 @@ webhook setting can never slip through. Shared fields:
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
-| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. |
+| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in with no `setup_note` and no `setup_steps` draws no setup guide: every built-in names a page, so the page alone says nothing. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -508,6 +508,11 @@ keeps the defaults.
   `#!/usr/bin/env bash`) refuses the call, and so does one that is the same
   file as `env` (`coreutils` or BusyBox under another name); a machine from
   before it is told to update, never sent the call.
+  `pill-printenv` is Pill's own: it prints the one variable it is given,
+  and is found beside `pill-node` alone, never on the `PATH`. Name it when a
+  seed template reads a secret through `{{secret_env_helper}}`
+  (`profiles.seed_files`, below); the run is let that one file, never the
+  folder it is in.
   See [what a call from elsewhere runs](#where-it-runs-nodes-sandboxes-and-the-hub).
 - `egress_ports` (a `cli` only) names the ports a call from elsewhere may
   connect to besides 443, for a tool that speaks a protocol of its own over
@@ -652,7 +657,9 @@ Each variable is set by the first of these that names it:
 3. **`env_overrides`**: the tool's own telemetry and update-check opt-outs.
 4. **A short safe list inherited from the node**: `PATH`, `HOME`, `USER`,
    `LANG`, `TZ`, `TMPDIR` and the TLS certificate variables. Nothing else
-   from the node's environment reaches the program.
+   from the node's environment reaches the program. (`HOME` is the
+   profile's own folder on Linux, and on macOS too with
+   `profiles.isolate_home`.)
 
 So an override can never move a profile's folders, replace a secret or turn
 telemetry back on.
@@ -769,6 +776,33 @@ keeps Microsoft 365's list of tools within what the hub keeps of one.
 A flag that ends in `=` takes its value in the same word
 (`--config-dir=<folder>`). `default_profile` names the first profile set up.
 
+`isolate_home` (`true` or `false`, left out `false`) gives each profile a
+`HOME` of its own on macOS too: its own `0700` `home` folder, as every
+profile has on Linux. Left out, macOS keeps the person's `HOME`, where it
+finds `~/Library` and the login Keychain. Ask for it for a tool that keeps
+state under `~` whatever its XDG folders say (Contabo's `cntb` caches its
+token in `~/.cache/cntb`), which on a Mac would be shared by every profile
+and the person's own use of it, and which the sandbox a call from elsewhere
+runs in would not let it write:
+
+```jsonc
+"profiles": { "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }
+```
+
+It is for a `cli` alone: a manifest with `stdio_mcp` or `remote_mcp` is
+refused. So is one that also has any of these:
+
+- `profiles.isolation` `keychain_namespace`
+- `profiles.config_dir_scope` `per_machine`
+- `runtime.execution_locality` `macos_node_only`
+- `permissions.os_permissions` that names any
+- `os_permissions` of a way in (`auth.os_permissions`,
+  `auth.providers[].os_permissions`)
+
+Nothing else is checked: leave it out for any other tool that needs the
+login Keychain or `~/Library`. It needs a node that says
+`integration_isolate_home`; an older one is never sent the run.
+
 `config_dir_scope` says whose that config folder is: each profile's own
 (`per_profile`, left out), or one per machine that every profile there
 shares (`per_machine`, which needs `runtime.per_machine`). The second is
@@ -838,7 +872,8 @@ the profile's own values.
 `mode` is `static` (left out: written as it is, nothing read in it) or
 `template`, whose `{{...}}` placeholders are filled first: `{{profile}}`,
 `{{profile_dir}}`, `{{config_dir}}`, `{{data_dir}}`, `{{cache_dir}}`,
-`{{state_dir}}`, `{{field.<key>}}` and `{{preset.<key>}}`, each once, in
+`{{state_dir}}`, `{{secret_env_helper}}`, `{{field.<key>}}` and
+`{{preset.<key>}}`, each once, in
 one pass (a value holding `{...}` is never read again). A field or preset
 may end `|trim_end_slash`, which drops the `/` at its value's end, so
 `{{field.server|trim_end_slash}}/remote.php/dav/` never holds `//`; no
@@ -847,6 +882,23 @@ holds only where that field's value is not blank (an optional address's
 own section); blocks do not nest, and one not closed is refused. A
 placeholder naming a secret, or one not listed, is refused, and so is a
 value holding a control character: a seeded file never holds a secret.
+
+**A config that reads its secret from a program.** Many tools take a command
+in place of a password (`password.command = [...]`). Write
+`{{secret_env_helper}}` as that program and the secret's variable as its one
+argument:
+
+```toml
+password.command = ["{{secret_env_helper}}", "EXAMPLE_PASSWORD"]
+```
+
+The hosting machine fills in the absolute path of Pill's own `pill-printenv`,
+which prints that variable and starts nothing. Keep it inside double quotes,
+in a TOML or JSON string: `\` and `"` in the path are escaped for one. Use it
+only where the tool runs a list of words, never a shell line, and name
+`pill-printenv` in `runtime.exec_helpers`, written just so: a manifest that
+does not is refused, and so is a `stdio_mcp` one, which names no helpers. On a machine whose Pill has no `pill-printenv` yet the hub writes the
+system's `printenv` in both places.
 
 **A template quotes nothing.** Each value is written exactly as the member
 typed it, whatever the file's syntax, so `"` or a bracket in one could end
@@ -935,11 +987,14 @@ runs `cntb --config <file> get instances -o json`, the file reading:
 - `flag` is `--name`, `--name=` (the path joined in one word) or `-c`. It
   must be in `runtime.blocked_flags` for every subcommand and level (no
   `subcommand`, no `tier`), and is never `config_dir_flag`, `profile_flag`,
-  an `arg_bindings` flag, a word of `runtime.args` or a word of any way's
-  `login_args`, `test_args`, `test_cleanup_args`, `logout_args` or
-  `extension_pair` steps (the tool keeps the last value it is given). The
-  node refuses a caller's own pass of it too, however it is spelt, and a
-  run whose own words pass it.
+  an `arg_bindings` flag, a word of `runtime.args` or of a level's
+  `runtime.tier_runtime` `args`, or a word of any way's
+  `login_args`, `test_args`, `test_cleanup_args`, `logout_args`,
+  `vault.unlock_args` or `extension_pair` steps (the tool keeps the last
+  value it is given), by another spelling neither under
+  `runtime.normalize_blocked_flags`. The node refuses a caller's own pass
+  of it too, however it is spelt, and a run whose own words pass it, an
+  owner's step's included.
 - The file is `config.<format>` in a `0700` folder made for that run
   alone (never the profile's), `0600`, made new and never through a link,
   and overwritten with zeros and removed when the run ends. It is written
@@ -949,8 +1004,9 @@ runs `cntb --config <file> get instances -o json`, the file reading:
 - A secret's value never leaves its machine: the hub sends its variable's
   name alone, the node withholds it from the program's environment, and
   every run's output is scrubbed of it, as kept and as the file writes it.
-- Never for `remote_mcp`. It needs a node that says
-  `integration_secret_config_file`; an older one is never sent the run.
+- Only for a `cli`, never `stdio_mcp` or `remote_mcp`. It needs a node
+  that says `integration_secret_config_file`; an older one is never sent
+  the run.
 
 ### `agent_hints`
 
@@ -1533,7 +1589,7 @@ sheet.
 | `flow` | What the member sees | Needs |
 |---|---|---|
 | `oauth_pkce` | Sign in with the service in the browser; pill keeps the tokens. | `oauth` with `authorize_url` (or `discovery_url`), `token_url` and `client_id` or `broker_url` (and `scopes`), or the tool's own sign-in finished with a pasted code: `login_args` with `login_stdin_code` or `login_complete_args` |
-| `device_code` | A code to enter on the service's page. | `oauth` with `device_url` and `token_url`, or `login_args` (the tool's own `auth login`) |
+| `device_code` | A code to enter on the service's page, or a page alone to approve on. | `login_args` (the tool's own `auth login`), or `oauth` with `device_url` and `token_url` ([Device sign-ins](#device-sign-ins)) |
 | `qr_code` | A live QR code from the tool, scanned on the phone (WhatsApp). | `login_args`, or, for the built-in Telegram alone, `telegram_auth` |
 | `api_key_guided` | A button that opens the exact page to make a key, pill's native secret prompt, then a test call. | `secrets` (one at least) and `test_args`, or, for a `stdio_mcp` server, `test_mcp_tool`; a `remote_mcp` server needs `test_mcp_tool` and takes `auth.remote_mcp_api_key` (optional, [hosted MCP servers](#hosted-mcp-servers)) |
 | `local_permission` | Which OS permission is needed, whether it is granted, and how to grant it. | `os_permissions`: `full_disk_access`, `automation`, `accessibility`, `contacts`, `calendars`, `reminders` |
@@ -1725,8 +1781,9 @@ screen, and runs at a terminal: its standard input and output are a
 pseudo-terminal on the profile's machine, its standard error a pipe (so
 uber-cli's `uber login`, which opens its window only when `stdin` and
 `stdout` are terminals, opens it there rather than asking for `--phone`).
-Nothing is typed into that terminal, output processing is off, and it is
-never the node's own. The setup sheet runs it as a live sign-in
+Nothing is typed into that terminal (but for a `device_code` way's one key,
+[`login_terminal_enter_on`](#device-sign-ins)), output processing is off, and
+it is never the node's own. The setup sheet runs it as a live sign-in
 (`integration.owner_step_start`, ended when the sheet closes). The
 session's 15 minutes is Pill's ceiling, not the CLI's wait: `uber login`
 gives up after its own `--wait`, 5 minutes (`300` s) unless the way's
@@ -1762,6 +1819,55 @@ argument before it is `--`. A way like this needs no `oauth`: the tool
 brings its own client. Only a machine whose Pill says
 `integration_owner_step_input` is sent one; an older one is told to update
 first.
+
+#### Device sign-ins
+
+A `device_code` way signs in with the tool's own command or, where the
+tool's own would not keep each profile's sign-in apart, with none.
+
+**The tool's own (`login_args`).** What it prints is read as it comes: the
+code, the page to enter it on and how long it works, from its JSON or its
+words. An address in words is taken for the page only if nothing says it is
+something else (terms, a privacy policy, documentation, a changelog,
+releases), and one the tool says it opens, or whose path is a sign-in's,
+replaces one that is not. Five keys, each optional and only beside
+`login_args`:
+
+| key | |
+|---|---|
+| `login_url_only` | `true`: the tool prints a page to approve on and no code (`flyctl auth login`), so setup shows the page alone. |
+| `login_complete_args` | With `login_url_only`, never with `login_terminal`: the page may show a code instead, to a member approving anywhere but on the profile's machine (`["auth", "login", "--code", "{code}"]`). `login_args` keep running and finish by themselves once approved on that machine; setup also shows a field for the code, and a code given there finishes the sign-in in this second step. One the tool turns down can be pasted again. `{code}` is as above, and needs `integration_owner_step_input`. |
+| `login_same_network` | `true`: the service takes the approval only from the network the profile's machine is on (`heroku login` compares addresses), so setup says so unless the member is at that machine. |
+| `login_terminal` | `true`: the tool refuses to sign in without a terminal (`netlify login`), so it gets one, as a `browser_session` way's does. Needs `integration_owner_step_terminal`. |
+| `login_terminal_enter_on` | With `login_terminal`: what the tool prints before it waits for a key (`"Press any key"`, `heroku login`), 1 to 64 printable ASCII characters. Once either of its outputs holds these words the machine types one line end into the terminal, once; nothing else is ever typed. Needs `integration_owner_step_terminal_enter`. |
+
+**The machine's own (`oauth`).** With `device_url`, `token_url`, `client_id`
+and `token_env`, and no `login_args`, the profile's machine runs OAuth's
+device grant (RFC 8628) itself and no program: PlanetScale's `pscale auth
+login` keeps one Keychain entry for every profile, and reads
+`PLANETSCALE_API_TOKEN` instead where it is set.
+
+```json
+"oauth": {
+  "device_url": "https://auth.example.com/oauth/authorize_device",
+  "token_url": "https://auth.example.com/oauth/token",
+  "revoke_url": "https://auth.example.com/oauth/revoke",
+  "client_id": "a-public-client-id",
+  "scopes": ["read_user"],
+  "token_env": "EXAMPLE_API_TOKEN"
+}
+```
+
+The access token is kept with the profile's secrets on that machine, under
+`token_env`, and never reaches the hub or a screen; every run, and
+`test_args`, need it. A sign-out posts it to `revoke_url`, if there is one,
+and forgets it. It must be a bearer token, and is not renewed: once the
+service ends it, the check fails and the owner signs in again. It is for a
+`cli` alone, needs `test_args`, and takes no `secrets`, `logout_args` or
+`aws_sso`; its addresses, client id and scopes (one list) are written out,
+each address `https` on a host `permissions.network` names. Such a profile
+keeps this way in: another is added to sign in another way. It needs a node
+that says `integration_oauth_device`.
 
 **A stdio MCP server's own check.** Many `stdio_mcp` servers ignore their
 arguments, read their key only when a tool is called, and exit `0` once
@@ -1932,9 +2038,8 @@ its tools are held to these rules, whatever the server says:
   never a secret, since a manifest is public. They go to the MCP server
   alone: finding the sign-in, registering a client and the token requests
   carry none. Where they change, an open session is ended and opened
-  again. Only packages pill ships may name one: a plugin of the owner's
-  own is refused it, since its approval does not list its fixed headers
-  yet.
+  again. A plugin of the owner's own may name them too, held to the same
+  checks.
 - **Several servers, one sign-in.** `runtime.remote_mcp_servers` names a
   bundle instead of `remote_mcp_url`: one to 16 servers, each
   `{ "id", "name"?, "url" }`, behind the profile's one sign-in (Google
@@ -2144,6 +2249,13 @@ whole sign-in of its own flow, with the keys above:
   or, for a `stdio_mcp` server, `test_mcp_tool`. Every `api_key_guided`
   way of a `remote_mcp` server gives `test_mcp_tool`, and never
   `test_args` (see **A hosted MCP server's key check** above).
+- `instead` recommends another integration over that one way, as
+  `{ id, says }`: Email's Gmail way recommends Google Workspace. The sheet
+  names it above the way's own fields, which stay usable, with a button that
+  sets it up. Unlike the manifest's own `instead`, `says` is one whole
+  sentence, of at most 180 characters and ending in a stop. `id` is another
+  integration, never this one; where the catalog does not show it, nothing
+  is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
 
 ### Browser extensions
@@ -2681,8 +2793,8 @@ notes that only what the script prints goes on.
   node it runs in an empty folder of its own, and the OS holds it there:
   `sandbox-exec` on macOS (writes only to its own run and profile folders;
   no reads of pill's data or the person's private folders such as `~/.ssh`,
-  `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is never moved
-  there), Landlock on Linux (reads only the system's folders, the
+  `~/.aws`, `~/Documents` or `~/Library/Keychains`; `HOME` is moved there
+  only by `profiles.isolate_home`), Landlock on Linux (reads only the system's folders, the
   program's own and its run's; writes only its run and profile folders).
   A node that cannot apply it (no `sandbox-exec`, a kernel without
   Landlock) refuses the call rather than run it unconfined.
@@ -2731,7 +2843,8 @@ notes that only what the script prints goes on.
   names one is refused. And it may run only its
   program, that program's interpreter and loader, the folder the package
   was installed in, and the helpers `runtime.exec_helpers` names, found the
-  same way (a helper whose `#!` line runs a shell is refused). A shell,
+  same way (a helper whose `#!` line runs a shell is refused; Pill's own
+  `pill-printenv` is one file beside `pill-node`, let in without its folder). A shell,
   `ssh`, `git` or `curl` from a shared `bin` is refused.
 - **Everything is reached from elsewhere by default.** Every connected
   integration is reached through the hub from other nodes and sandboxes
@@ -3206,7 +3319,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `auth.oauth.token_env`, by name alone; their values stay in the
   keystore), what each browser sign-in sets (**Sign-in addresses**: the
   page `auth.oauth` opens and where it gets tokens from, with what the
-  manifest gives any setup field an address names; **Sign-in
+  manifest gives any setup field an address names, or for a device
+  sign-in its machine runs where it gets a code and tokens from and where
+  it signs out; **Sign-in
   parameters**: the `extra_params` of `auth.oauth` or
   `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
   are specified there, so the server grants its default or, for a hosted

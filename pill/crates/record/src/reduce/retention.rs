@@ -416,6 +416,9 @@ pub(crate) fn scrub_ask(ask: &mut Ask) {
         if !withdrawn.note.is_empty() {
             withdrawn.note = RETENTION_REMOVED_LINE.to_owned();
         }
+        withdrawn.note_files.clear();
+        withdrawn.note_stored.clear();
+        withdrawn.note_refs.clear();
     }
     let mut renamed = std::collections::HashMap::new();
     for part in &mut ask.parts {

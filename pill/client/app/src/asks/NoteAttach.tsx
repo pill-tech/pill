@@ -9,13 +9,15 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { useRow } from "../sync";
+import { the, useRow } from "../sync";
+import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { RefPicker } from "../attach/Chips";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { refIcon } from "../attach/format";
 import type { PendingRef } from "../attach/format";
 import { openEntity, rememberTitle, titleNow } from "../attach/entities";
+import { heldFromNote } from "../attach/refScope";
 import { filesOf, pastedFiles } from "../attach/pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "../attach/webkitImagePaste";
 import { heldOf } from "./held";
@@ -45,6 +47,19 @@ const KIND_WORDS: Record<string, string> = {
 
 const refTitle = (r: { kind: string; id: string; title: string }) => r.title || titleNow(r.id) || KIND_WORDS[r.kind] || "A reference";
 
+/** Said when a note cannot carry one of the assistant's conversations (`heldFromNote`): the asker may not read it. */
+const HELD_THREAD = "The thread that asked can't read assistant conversations. Attach something else.";
+
+/**
+ * Adds a reference to a part's comment as `addNoteRef` does, but one of the assistant's conversations its asker may not
+ * read. `asker`: the thread that asked, by its id and its row as watched; `own`: the owner's assistant thread. The
+ * thread referred to is read once, as it is picked or dropped.
+ */
+function addRefTo(ask: string, part: string, r: PendingRef, asker: { id: string | null; row: Row | null | undefined }, own: string | null): string {
+  if (r.kind === "thread" && heldFromNote(the().row("thread", r.id), asker.row, own, r.id)) return HELD_THREAD;
+  return addNoteRef(ask, part, r, asker.id);
+}
+
 /**
  * Where files and references are dropped or pasted onto a part's comment: its handlers, put on the element that holds
  * the comment, and whether something is dragged over it (its `data-drag`). `said`: what was not taken, in a few words.
@@ -53,6 +68,9 @@ export function noteZone(o: { ask: () => string; part: () => string; disabled?: 
   const [over, setOver] = createSignal(false, { ownedWrite: true });
   // The thread that asked, so a reference the hub would refuse is said, never taken (`refRefused`).
   const askRow = useRow("ask", () => o.ask());
+  const askerId = () => str(askRow()?.thread) || null;
+  const asker = useRow("thread", askerId);
+  const m = useModel();
   // Entering a child of the zone is a new dragenter before the old dragleave: counted, the outline never flickers.
   let depth = 0;
   let gone = false;
@@ -68,7 +86,7 @@ export function noteZone(o: { ask: () => string; part: () => string; disabled?: 
   const addRef = (r: PendingRef) => {
     if (off()) return;
     rememberTitle(r.id, r.title);
-    say(addNoteRef(o.ask(), o.part(), r, str(askRow()?.thread) || null));
+    say(addRefTo(o.ask(), o.part(), r, { id: askerId(), row: asker() }, str(m.workspace()?.assistant_thread) || null));
   };
   return {
     over,
@@ -166,8 +184,10 @@ export function NotePicker(props: { ask: string; part: string; open: boolean; on
   const ask = useRow("ask", () => props.ask);
   const asker = () => str(ask()?.thread) || null;
   const thread = useRow("thread", () => asker());
+  const m = useModel();
   return (
     <RefPicker
+      note
       draft={`ask-note:${props.ask}:${props.part}`}
       open={props.open}
       onOpenChange={props.onOpenChange}
@@ -176,7 +196,7 @@ export function NotePicker(props: { ask: string; part: string; open: boolean; on
       threadRow={thread() ?? null}
       onPick={(r) => {
         rememberTitle(r.id, r.title);
-        props.said?.(addNoteRef(props.ask, props.part, r, asker()));
+        props.said?.(addRefTo(props.ask, props.part, r, { id: asker(), row: thread() }, str(m.workspace()?.assistant_thread) || null));
       }}
       onFiles={(files) => props.said?.(addNoteFiles(props.ask, props.part, files))}
     />
@@ -185,9 +205,10 @@ export function NotePicker(props: { ask: string; part: string; open: boolean; on
 
 /**
  * The comment's chips: files uploaded, on their way or failed, and references. A Remove or Stop pressed moves the focus
- * to the chip that took its place, else to `back` (the comment's field), never lost to the page.
+ * to the chip that took its place, else to `back` (the comment's field), never lost to the page. `still`: a reference's
+ * title opens nothing, where the chips stand in a window the screen behind must not change under (Dismiss ask).
  */
-export function NoteChips(props: { ask: string; part: string; disabled?: boolean; said?: string; back?: () => HTMLElement | undefined; class?: string }): JSX.Element {
+export function NoteChips(props: { ask: string; part: string; disabled?: boolean; said?: string; back?: () => HTMLElement | undefined; class?: string; label?: string; still?: boolean }): JSX.Element {
   const files = () => heldOf(props.ask, props.part).noteFiles ?? [];
   const refs = () => heldOf(props.ask, props.part).noteRefs ?? [];
   const going = () => uploadsOf(props.ask, props.part, "note");
@@ -253,7 +274,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
           </p>
         </Show>
         <Show when={files().length || going().length || refs().length}>
-          <ul class="akfu-l" aria-label="Attached to your comment">
+          <ul class="akfu-l" aria-label={props.label ?? "Attached to your comment"}>
             <For each={files()} keyed={(f) => f.id}>
               {(f) => (
                 <li class="akfu-f" data-state="done" data-file={f().id}>
@@ -346,10 +367,20 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
             <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
               {(r) => (
                 <li class="akfu-f akna-ref" data-ref={r().id}>
-                  <button type="button" class="akna-o" title={refTitle(r())} onClick={() => void openEntity(openKind(r().kind), r().id)}>
-                    <Ic i={refIcon(r().kind)} class="ic akfu-k" />
-                    <span class="akfu-nm">{refTitle(r())}</span>
-                  </button>
+                  <Show
+                    when={!props.still}
+                    fallback={
+                      <span class="akna-o akna-still" title={refTitle(r())}>
+                        <Ic i={refIcon(r().kind)} class="ic akfu-k" />
+                        <span class="akfu-nm">{refTitle(r())}</span>
+                      </span>
+                    }
+                  >
+                    <button type="button" class="akna-o" title={refTitle(r())} onClick={() => void openEntity(openKind(r().kind), r().id)}>
+                      <Ic i={refIcon(r().kind)} class="ic akfu-k" />
+                      <span class="akfu-nm">{refTitle(r())}</span>
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="ib akfu-x"
@@ -372,16 +403,24 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
   );
 }
 
-/** What an answered part's comment carried: its files, each downloading from the hub, and its references, each opening. */
+/** What an answered part's comment carried (`SavedCarried`). */
 export function SavedAttached(props: { part: Row; id: string }): JSX.Element {
-  const answer = () => (props.part.answer ?? {}) as Row;
-  const files = createMemo(() => savedNoteFiles(answer()));
-  const refs = createMemo(() => savedRefs(answer()));
+  return <SavedCarried of={props.part.answer as Row | undefined} id={props.id} />;
+}
+
+/**
+ * What a comment kept with an answer (`PartAnswer`), or the note an ask was dismissed with (`Withdrawn`), carried: its
+ * files, each downloading from the hub, and its references, each opening. `what`: which of the two it is.
+ */
+export function SavedCarried(props: { of: Row | null | undefined; id: string; what?: string }): JSX.Element {
+  const files = createMemo(() => savedNoteFiles(props.of));
+  const refs = createMemo(() => savedRefs(props.of));
+  const what = () => props.what ?? "comment";
   return (
     <>
-      <Show when={files()}>{(v) => <AnsweredFiles value={v() as unknown as Row} id={`${props.id}-f`} label="Files with the comment" />}</Show>
+      <Show when={files()}>{(v) => <AnsweredFiles value={v() as unknown as Row} id={`${props.id}-f`} label={`Files with the ${what()}`} />}</Show>
       <Show when={refs().length}>
-        <ul class="akfu-l akfu-sent akna-sent" id={`${props.id}-r`} aria-label="References with the comment">
+        <ul class="akfu-l akfu-sent akna-sent" id={`${props.id}-r`} aria-label={`References with the ${what()}`}>
           <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
             {(r) => (
               <li class="akfu-f" data-state="sent">

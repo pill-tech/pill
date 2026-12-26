@@ -87,6 +87,14 @@ scopes that unlock it ("any one of them works") and marks write tools **Write**.
 - Safety notes: hosted and closed source; approvals and rejections act as the reviewer (a rejected card expense asks
   the cardholder to repay); issuing and cancelling cards and spend limits is real and confirmed per call; no card
   numbers are ever asked for.
+- Pill holds every tool Brex marks **Write** until the member approves a pre-flight saying its operation, its amount and
+  every other value the call carries (a memo, a note, a description, metadata and the agent's own reason aside)
+  (`crates/hub/src/integrations/preflight/hosted.rs`), but `create_reimbursement_draft`, receipts and
+  `update_expense_memo`. Amounts over this server are in whole units (`base_limit_amount` 10000 is $10,000), unlike
+  Brex's REST API, and an amount whose currency
+  the call does not name in `currency` is refused (Brex does not publish its tools' arguments). A new amount for a card or a spend limit is refused too: it is in the currency that
+  one already has, which the call does not say. `approve_reimbursement` and
+  `submit_reimbursement` are refused until a signed-in session shows how `get_expense_by_id` writes an amount.
 - No triggers: Brex's notifications are webhooks, which Pill never uses. No telemetry setting applies.
 
 ## Still to check with an account

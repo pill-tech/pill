@@ -36,7 +36,6 @@
     "google-workspace"
   ],
   "setup_url": "https://github.com/pimalaya/himalaya",
-  "setup_note": "Choose where your mail lives. Sign in with Google or Microsoft through your own OAuth app, or make an app password there. The profile's config is written from what you enter and reads the password or the short-lived sign-in token from the environment, never from the file.",
   "category": "everyday_personal",
   "subcategory": "mail_calendar",
   "tier": "open_source_cli",
@@ -200,7 +199,7 @@
     "block_bare_env_vars": true,
     "blocked_arg_substrings": ["${", "$HIMALAYA_", "$NO_PROXY"],
     "exec_helpers": [
-      "printenv"
+      "pill-printenv"
     ],
     "egress_ports": [
       {
@@ -275,7 +274,7 @@
         "path": "config/himalaya/config.toml",
         "mode": "template",
         "overwrite": true,
-        "content": "# Written by pill.dev from this profile's sign-in, again before every run.\n# No password or token is ever in this file: printenv hands it over from the run's own environment.\n[accounts.main]\ndefault = true\nemail = \"{{field.email}}\"\ndownloads-dir = \"$XDG_DATA_HOME/himalaya/downloads\"\nimap.server = \"imaps://{{field.imap_host}}:{{field.imap_port}}\"\nimap.sasl.{{preset.imap_sasl}}.username = \"{{field.email}}\"\nimap.sasl.{{preset.imap_sasl}}.{{preset.sasl_secret}}.command = [\"printenv\", \"{{preset.sasl_env}}\"]\nsmtp.server = \"smtp://{{field.smtp_host}}:{{field.smtp_port}}\"\nsmtp.starttls = true\nsmtp.sasl.{{preset.smtp_sasl}}.username = \"{{field.email}}\"\nsmtp.sasl.{{preset.smtp_sasl}}.{{preset.sasl_secret}}.command = [\"printenv\", \"{{preset.sasl_env}}\"]\n"
+        "content": "# Written by pill.dev from this profile's sign-in, again before every run.\n# No password or token is ever in this file: Pill's own pill-printenv hands it over from the run's own environment.\n[accounts.main]\ndefault = true\nemail = \"{{field.email}}\"\ndownloads-dir = \"$XDG_DATA_HOME/himalaya/downloads\"\nimap.server = \"imaps://{{field.imap_host}}:{{field.imap_port}}\"\nimap.sasl.{{preset.imap_sasl}}.username = \"{{field.email}}\"\nimap.sasl.{{preset.imap_sasl}}.{{preset.sasl_secret}}.command = [\"{{secret_env_helper}}\", \"{{preset.sasl_env}}\"]\nsmtp.server = \"smtp://{{field.smtp_host}}:{{field.smtp_port}}\"\nsmtp.starttls = true\nsmtp.sasl.{{preset.smtp_sasl}}.username = \"{{field.email}}\"\nsmtp.sasl.{{preset.smtp_sasl}}.{{preset.sasl_secret}}.command = [\"{{secret_env_helper}}\", \"{{preset.sasl_env}}\"]\n"
       }
     ]
   },
@@ -287,6 +286,10 @@
         "name": "Gmail",
         "note": "With an app password",
         "flow": "api_key_guided",
+        "instead": {
+          "id": "dev.pill.google-workspace",
+          "says": "Covers Gmail, Calendar and Drive, but takes longer to set up."
+        },
         "fields": [
           {
             "name": "email",
@@ -329,6 +332,10 @@
         "permissions": {
           "read_only": ["Read and search your mail", "See your mailboxes and attachments"],
           "standard": ["Read and search your mail, and download attachments", "Send, reply and forward as you", "File, flag and delete mail"]
+        },
+        "instead": {
+          "id": "dev.pill.google-workspace",
+          "says": "Covers Gmail, Calendar and Drive with one Google OAuth client."
         },
         "fields": [
           {
@@ -397,6 +404,10 @@
         "permissions": {
           "read_only": ["Read and search your mail", "See your mailboxes and attachments"],
           "standard": ["Read and search your mail, and download attachments", "Send, reply and forward as you", "File, flag and delete mail"]
+        },
+        "instead": {
+          "id": "dev.pill.microsoft-365",
+          "says": "Covers Outlook mail, calendar and OneDrive, with no app to register."
         },
         "fields": [
           {
@@ -467,6 +478,10 @@
         "name": "Outlook (app password)",
         "note": "With an app password",
         "flow": "api_key_guided",
+        "instead": {
+          "id": "dev.pill.microsoft-365",
+          "says": "Covers Outlook mail, calendar and OneDrive, with no app password."
+        },
         "fields": [
           {
             "name": "email",

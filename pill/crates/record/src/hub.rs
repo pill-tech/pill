@@ -124,7 +124,7 @@ pub(crate) fn cancel_item_wakes(ctx: &mut Ctx, item: &ItemId) -> R<()> {
 
 /// What still waits on the answer of `ask`, withdrawn, let go
 /// ([`let_go_of_event`], its waits resolved as `withdrawn`): it will never
-/// be answered. Run by every withdrawal ([`withdraw_ask_as`]), once. Who is
+/// be answered. Run by every withdrawal ([`withdrawn`]), once. Who is
 /// told, once each, is [`tell_ask_withdrawn`]'s to say. A wake or wait the
 /// answer would never have reached is left as it was, as the answer leaves
 /// it ([`fire_ask_answered`]).
@@ -1289,14 +1289,14 @@ pub(crate) fn withdraw_ask(
     note: &str,
     rule: Option<RuleId>,
 ) -> R<()> {
-    withdraw_ask_as(ctx, ask, note, rule, false)
+    withdrawn(ctx, ask, note, rule, None, false, false)
 }
 
 /// [`withdraw_ask`], its asking thread told even with no wake on it: for a
 /// withdrawal the record makes as the ask's item goes (dropped, skipped) or
 /// a held routine's ask is taken back, which says nothing else to it.
 pub(crate) fn withdraw_ask_telling_asker(ctx: &mut Ctx, ask: &mut Ask, note: &str) -> R<()> {
-    withdrawn(ctx, ask, note, None, false, true, false)
+    withdrawn(ctx, ask, note, None, None, true, false)
 }
 
 /// [`withdraw_ask`] for a turn cut short (`run::turn_cut`) whose item is
@@ -1304,36 +1304,42 @@ pub(crate) fn withdraw_ask_telling_asker(ctx: &mut Ctx, ask: &mut Ask, note: &st
 /// so (`cut`), so the withdrawal is no "no" on that item
 /// ([`declined_or_withdrawn`] leaves its `auto_dispatch` on).
 pub(crate) fn withdraw_ask_for_cut(ctx: &mut Ctx, ask: &mut Ask, note: &str) -> R<()> {
-    withdrawn(ctx, ask, note, None, false, false, true)
+    withdrawn(ctx, ask, note, None, None, false, true)
 }
 
-/// [`withdraw_ask`], marked `explicit` when the ask's own command
-/// (`ask.withdraw`) withdrew it rather than the record as a side effect.
-/// Every withdrawal lets go of what waited on its answer
-/// ([`cancel_ask_wakes`]): telling only the threads whose wake on it was
-/// cancelled, so a quiet withdrawal stays quiet and a caller that tells
-/// the asker in its own words is not doubled.
-pub(crate) fn withdraw_ask_as(
-    ctx: &mut Ctx,
-    ask: &mut Ask,
-    note: &str,
-    rule: Option<RuleId>,
-    explicit: bool,
-) -> R<()> {
-    withdrawn(ctx, ask, note, rule, explicit, false, false)
+/// What is attached to a withdrawal's note, checked and resolved by its
+/// caller (`ask.withdraw`): nothing on the record's own withdrawals.
+#[derive(Default)]
+pub(crate) struct WithdrawnNoted {
+    pub files: Vec<AttachmentId>,
+    pub stored: Vec<StoredFile>,
+    pub refs: Vec<pill_proto::attach::Resolved>,
+}
+
+/// [`withdraw_ask`] by the ask's own command (`ask.withdraw`), marked
+/// `explicit` and kept with what is attached to its note, rather than by
+/// the record as a side effect. Every withdrawal lets go of what waited on
+/// its answer ([`cancel_ask_wakes`]): telling only the threads whose wake
+/// on it was cancelled, so a quiet withdrawal stays quiet and a caller that
+/// tells the asker in its own words is not doubled.
+pub(crate) fn withdraw_ask_explicit(ctx: &mut Ctx, ask: &mut Ask, note: &str, noted: WithdrawnNoted) -> R<()> {
+    withdrawn(ctx, ask, note, None, Some(noted), false, false)
 }
 
 /// `cut`: withdrawn as the turn it was raised in was cut short, said on its
-/// event alone ([`withdraw_ask_for_cut`]).
+/// event alone ([`withdraw_ask_for_cut`]). `noted`: withdrawn by its own
+/// command, with what is attached to its note ([`withdraw_ask_explicit`]).
 fn withdrawn(
     ctx: &mut Ctx,
     ask: &mut Ask,
     note: &str,
     rule: Option<RuleId>,
-    explicit: bool,
+    noted: Option<WithdrawnNoted>,
     tell_asker: bool,
     cut: bool,
 ) -> R<()> {
+    let explicit = noted.is_some();
+    let noted = noted.unwrap_or_default();
     ask.state = AskState::Withdrawn;
     // A lease lent on it ends with it: never left live on an ask withdrawn
     // (the hub's lease registry hears `ask.withdrawn` and drops its
@@ -1351,6 +1357,9 @@ fn withdrawn(
         note: note.to_owned(),
         rule: rule.clone(),
         explicit,
+        note_files: noted.files,
+        note_stored: noted.stored,
+        note_refs: noted.refs,
     });
     ctx.put(ask)?;
     let mut detail = json!({ "rule": rule, "note": note });
@@ -9779,8 +9788,8 @@ pub(crate) fn drop_told_attachments(ctx: &mut Ctx, thread: &ThreadId, ids: &[Att
     strip_told_attachments(ctx, row, ids, &standing)
 }
 
-/// The files the answers of some asks (`which`, one `?` for `key`) still
-/// hand their threads.
+/// The files the answers of some asks (`which`, one `?` for `key`), or the
+/// notes they were dismissed with, still hand their threads.
 fn standing_files(ctx: &Ctx, which: &str, key: &str) -> R<BTreeSet<AttachmentId>> {
     let mut standing: BTreeSet<AttachmentId> = BTreeSet::new();
     for ask in ctx.list::<Ask>(which, &[Sql::Text(key.to_owned())])? {
@@ -9790,6 +9799,8 @@ fn standing_files(ctx: &Ctx, which: &str, key: &str) -> R<BTreeSet<AttachmentId>
             }
             standing.extend(given.note_files.iter().cloned());
         }
+        // A dismissal's note is never taken back: its files stand.
+        standing.extend(ask.withdrawn.iter().flat_map(|w| w.note_files.iter().cloned()));
     }
     Ok(standing)
 }

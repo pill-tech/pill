@@ -91,7 +91,7 @@ One poll every 60 s: `deploys.status_changed`, `railway deployment list --projec
 - **Why it changed.** The `deploys.failed` poll this file once had knew a deployment by `id` alone, so one first seen `BUILDING` never came back as `FAILED`. Watching `status` passes on each step.
 - **Project and environment are both needed**: `--project` without `--environment` is refused (`src/controllers/project.rs`, `resolve_service_context`), and a run's folder is never linked to a project. The service may be left out only when the project has one.
 - **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
-- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), but this manifest names none, so it is refused too. Either runs with a Standard grant, or on a profile that is itself Read-only.
+- **Read-only.** A routine's trigger is not held to the commands a level names (`plan_trigger` in `crates/hub/src/integrations.rs` checks it against no list), so a Read-only grant on a profile that can write is refused, here as for every integration. A live subscription may go by the manifest's own Read-only commands (`plan_subscription_trigger`), and this manifest names `deployment list`, so it runs with a Read-only grant. A routine's trigger needs a Standard grant, or a profile that is itself Read-only.
 - **Run as Pill runs a trigger.** A trigger always runs in the node's own sandbox, which reaches only the hosts named here and starts only the program's own files. Run so on Linux x86_64 with a made-up sign-in (2026-12-26), it started and Railway answered `Unauthorized`. Not run on a Mac.
 
 ## Agent safety
@@ -100,7 +100,7 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
 
 ## Known gaps
 
-- **Profile isolation is token-based only.** `~/.railway/config.json` lives under the real `HOME`. If a profile signs in with the CLI's own `railway login` instead of the hub passing `RAILWAY_API_TOKEN`, the tokens land in the shared file.
+- **Closed (see "Browser sign-in").** `~/.railway/config.json` was once under the real `HOME` on macOS, shared by every profile. Each profile now has a home of its own there too.
 - The PKCE redirect is a loopback `http://127.0.0.1:<port>/callback` registered for the CLI's client id. Pill's hub must use a loopback redirect of the same form, and whether other redirect URIs are accepted is not verified.
 - An OAuth access token passed as `RAILWAY_API_TOKEN` is not refreshed by the CLI (refresh only runs for tokens saved in the config file, https://github.com/railwayapp/cli/blob/v5.81.1/src/client.rs#L360-L370): the hub must refresh it with the `offline_access` refresh token.
 - `CI=true` in a node's environment would also disable updates, but Pill does not pass `CI` through; `RAILWAY_NO_AUTO_UPDATE=1` covers it.
@@ -109,7 +109,7 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
 
 | Blocked | Why |
 |---|---|
-| `login`, `logout` | Write or erase the shared `~/.railway/config.json` (`src/commands/logout.rs`, `configs.reset()`), which is outside the profile. |
+| `login`, `logout` | Write or erase the profile's own sign-in (`src/commands/logout.rs`, `configs.reset()`): its owner's to run in setup, never an agent's (see "Browser sign-in"). |
 
 - Sign-in: `api_key_guided`, secret `api_token` in `RAILWAY_API_TOKEN`, an account token made at
   https://railway.com/account/tokens with no workspace selected. railwayapp/cli v5.81.1 reads it in
@@ -122,3 +122,30 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
 ## Sign-in sheet (2026-12-14)
 
 The key keeps its keystore name, variable and page. It gains the sheet's own words from Pill's sign-in catalog where it has them: the vendor's name for the key, the step title and where to look on the page (`create_label`, `create_note`), and the vendor's own permission names per level (`permissions`).
+
+## Browser sign-in (2026-12-23)
+
+Two ways in: `browser` (first) and `api_token`, the pasted account token as before (same secret name, variable and page). A profile made before this keeps signing in with its token (`legacy_provider`). This section supersedes what is said above of the shared `~/.railway/config.json`.
+
+- **Sign-in.** `railway login --browserless`, a device code (`/oauth/device/auth`, `src/oauth.rs`). With no terminal it prints `https://railway.com/activate?user_code=XXXX-XXXX` and the code on standard output, and polls until it is approved.
+- **Where it is kept.** `$HOME/.railway/config.json` (`src/config.rs`), access and refresh token both; no variable moves it, and Railway uses no keychain. `profiles.isolate_home` makes `HOME` the profile's own folder on macOS as it always is on Linux, so profiles never share a sign-in and the person's own `~/.railway` is never read or written. The CLI refreshes a saved sign-in itself.
+- **Sign-out.** `railway logout`, run for the owner. Agents are refused both.
+
+Checked in a clean Linux cloud sandbox with the pinned build; the sign-in was read up to its page, never approved.
+
+## Read-only (2026-12-23)
+
+A browser sign-in is the member's own, with all they may do, so it cannot hold a Read-only profile to reading; nor did a pasted token unless it was made read-only. `runtime.tier_subcommands.read_only` now does: a Read-only call runs one of these 19 commands and nothing else, whichever way the profile signs in. It is matched word for word from the call's first word, so flags go after the subcommand.
+
+`whoami`, `status`, `list`, `project list`, `service list`, `service status`, `service logs`, `environment list`, `deployment list`, `logs`, `metrics`, `domain list`, `domain status`, `tcp-proxy list`, `volume list`, `bucket list`, `bucket info`, `cron list`, `usage projects`.
+
+`list` is `project list`'s own shorthand.
+
+Each is named by the pinned build's own `--help`.
+
+Left to Standard on purpose:
+
+- `variable list`, `environment config`, `bucket credentials`: print values and keys.
+- `domain`, `volume`, `usage`, `environment` alone: with no subcommand `domain` makes one, so only their reads are listed.
+- `api`, `observability query`: any query, and for `api` any change.
+- `docs`, `open`: open a browser on the machine.

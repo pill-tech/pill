@@ -139,7 +139,7 @@ async fn a_client_some_revisions_behind_gets_only_the_changes() {
     hub.record.close(&filled.items[5]);
     hub.record.ok(
         hub.record.owner(),
-        Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: filled.asks[0].clone(), note: "no longer needed".into() }),
+        Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: filled.asks[0].clone(), note: "no longer needed".into() }),
     );
     let wholes_before = hub.feed.stats().wholes;
 

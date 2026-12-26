@@ -21,7 +21,13 @@
 #      type, never by head.repo.fork, which is null (so "not a fork") once the
 #      fork is deleted, and lets a bot through;
 #  10. another repository's workflow is given secrets by name, never all of
-#      them (`secrets: inherit`, or the whole `secrets` context).
+#      them (`secrets: inherit`, or the whole `secrets` context);
+#  11. a job that names a secret other than GITHUB_TOKEN, or has one from its
+#      workflow's top, names the environment it is kept in: a repository's
+#      secret is any branch's to read, an environment's only those it lets in.
+#      (A job that calls a workflow can name none. The jobs of one of this
+#      repository's are held to this rule where they are; another
+#      repository's are not read here, and rule 10 says what it is given.)
 # The rules are then broken one at a time in a small repository of its own,
 # and each break must be refused.
 #
@@ -84,6 +90,7 @@ KEYS = {
     "defaults": "run",
     "defaults' run": "shell working-directory",
     "step": "id if name uses run working-directory shell with env continue-on-error timeout-minutes",
+    "job's environment": "name url deployment",
     "action": "name author description inputs outputs runs branding",
     "runs": "using steps main pre pre-if post post-if image entrypoint pre-entrypoint post-entrypoint args env",
 }
@@ -290,6 +297,15 @@ def secrets_named(text):
         yield m.group(0), (m.group(1) or m.group(2) or "").upper()
 
 
+def secret_in(node):
+    """The words that name a secret other than GITHUB_TOKEN in `node`, if any do."""
+    for text in scalars(node):
+        for said, name in secrets_named(text):
+            if name != "GITHUB_TOKEN":
+                return said
+    return None
+
+
 def main_push_or_empty(value):
     """setup-node's `cache:`, which has no save-if and takes empty for none: a
     chain of && with both conditions in it, then `&& 'npm' || ''`."""
@@ -341,10 +357,8 @@ class Checks:
 
     def holds(self, flow):
         """What a workflow has that a cache must not reach, if anything."""
-        for text in scalars(flow):
-            for said, name in secrets_named(text):
-                if name != "GITHUB_TOKEN":
-                    return f"it names a secret: {said}"
+        if said := secret_in(flow):
+            return f"it names a secret: {said}"
         on = flow.get("on")
         if isinstance(on, dict) and isinstance(on.get("workflow_call"), dict) and "secrets" in on["workflow_call"]:
             return "it is called with secrets"
@@ -399,6 +413,8 @@ class Checks:
         if not jobs or not isinstance(jobs, dict):
             bad("has no jobs")
             jobs = {}
+        # A secret in the workflow's own env: is given to every job.
+        shared = secret_in({key: value for key, value in flow.items() if key != "jobs"})
         for job_name, job in jobs.items():
             at = f"{name}: {job_name}"
             bad = lambda why, at=at: self.found.append(f"{at}: {why}")
@@ -425,8 +441,21 @@ class Checks:
                 continue
             if not re.fullmatch(r"[1-9][0-9]*", str(job.get("timeout-minutes"))):
                 bad("has no timeout-minutes")
+            self.environment(at, job, secret_in(job) or shared)
             self.steps(at, job.get("steps"), strict)
         self.texts(name, flow)
+
+    def environment(self, at, job, secret):
+        """A job's `environment:`, which one that has a secret must name. An
+        expression passes as a name: only the run knows what it comes to."""
+        named = job.get("environment")
+        if isinstance(named, dict):
+            self.known(at, "job's environment", named)
+            named = named.get("name")
+        # The reader has every scalar as a string: YAML's nulls name nothing.
+        named = named.strip() if isinstance(named, str) else ""
+        if secret and (not named or named == "~" or named.lower() == "null"):
+            self.found.append(f"{at}: names a secret ({secret}) and no environment: keep it in one, and name that")
 
     def defaults(self, at, node):
         """A workflow's or a job's `defaults:`, whose shell every `run:` goes through."""
@@ -873,6 +902,77 @@ for name, new in (
 ):
     got = found({**FILES, ".github/workflows/release.yml": RELEASE.replace("    uses: ./.github/workflows/called.yml\n", new)})
     assert new in RELEASE.replace("    uses: ./.github/workflows/called.yml\n", new) and not got, f"{name} is refused: {got}"
+# 11. A job's secret is an environment's. called.yml, which keeps no cache, so
+# that nothing but this rule is broken.
+said = "and no environment: keep it in one"
+echo = "      - run: echo plain\n"
+limit = "    timeout-minutes: 5\n"
+key = "        env:\n          KEY: ${{ secrets.DEPLOY_KEY }}\n"
+
+
+def job_with(environment, given=key, top=""):
+    return PLAIN.replace("jobs:\n", top + "jobs:\n").replace(limit, limit + environment).replace(echo, echo + given)
+
+
+def called(text):
+    return found({**FILES, ".github/workflows/called.yml": text})
+
+
+def lone(name, want, text):
+    """Refused by `want`, and by nothing else."""
+    global failed, passed
+    got = called(text)
+    if len(got) == 1 and want in got[0]:
+        passed += 1
+        print(f"ok   refused: {name}")
+    else:
+        failed += 1
+        print(f"FAIL not refused, or not by that alone: {name} (wanted '{want}', got {got})", file=sys.stderr)
+
+
+for expression in ("secrets.DEPLOY_KEY", "SECRETS.deploy_key", "secrets['DEPLOY_KEY']", "secrets[matrix.key]", "toJSON(secrets)", "secrets.GITHUB_TOKEN || secrets.PAT", "secrets.GITHUB_TOKEN_2"):
+    given = f"        env:\n          KEY: ${{{{ {expression} }}}}\n"
+    lone(f"{expression} with no environment", said, job_with("", given))
+    got = called(job_with("    environment: releases\n", given))
+    assert not got, f"{expression} in an environment is refused: {got}"
+for environment in ("environment:", 'environment: ""', "environment: ''", 'environment: "  "', 'environment: "\\u00a0"', "environment: |\n\n", "environment: []", "environment: [releases]", "environment: {}",
+                    'environment: { name: "" }', 'environment: { name: " " }', "environment:\n      name:", "environment: { name: [releases] }", "environment:\n      url: https://example.com",
+                    "environment: null", "environment: ~", "environment: Null", "environment: NULL", "environment: null # none",
+                    "environment: { name: null }", "environment: { name: ~ }", "environment:\n      name: null", "environment:\n      name: ~"):
+    lone(f"a secret with {' '.join(environment.split())}", said, job_with(f"    {environment}\n"))
+for environment in ("Environment: releases", "ENVIRONMENT: releases"):
+    refused(f"a secret with {environment}", said, limit, limit + f"    {environment}\n    env:\n      KEY: ${{{{ secrets.DEPLOY_KEY }}}}\n", "called.yml")
+    refused(f"a key's case: {environment}", "is no key of a job", limit, limit + f"    {environment}\n", "called.yml")
+refused("a secret with environment: { Name: releases }", said, limit, limit + "    environment: { Name: releases }\n    env:\n      KEY: ${{ secrets.DEPLOY_KEY }}\n", "called.yml")
+lone("a key's case: Name, in an environment", "Name: is no key of a job's environment", job_with("    environment: { name: releases, Name: other }\n"))
+lone("a key's case: Name, in an environment with no secret", "Name: is no key of a job's environment", job_with("    environment: { Name: releases }\n", ""))
+# Wherever in the job it is, or above it.
+for where, text in (
+    ("a job's env", job_with("    env:\n      KEY: ${{ secrets.DEPLOY_KEY }}\n", "")),
+    ("an action's with", job_with("", step(f"actions/upload-artifact@{SHA}", "name: ${{ secrets.DEPLOY_KEY }}"))),
+    ("a container's credentials", job_with("    container:\n      image: x\n      credentials:\n        password: ${{ secrets.DEPLOY_KEY }}\n", "")),
+    ("the workflow's env", job_with("", "", "env:\n  KEY: ${{ secrets.DEPLOY_KEY }}\n")),
+):
+    lone(f"a secret in {where} with no environment", said, text)
+two = "  two:\n" + PLAIN.split("  one:\n", 1)[1]
+lone("a secret in one job, the environment in another", "called.yml: two: names a secret", job_with("    environment: releases\n", "") + two.replace(echo, echo + key))
+for name, text in (
+    ("secrets.GITHUB_TOKEN with no environment", job_with("", key.replace("DEPLOY_KEY", "GITHUB_TOKEN"))),
+    ("secrets['github_token'] with no environment", job_with("", key.replace(".DEPLOY_KEY", "['github_token']"))),
+    ("a secret in environment: { name: releases }", job_with("    environment: { name: releases }\n")),
+    ("a secret in environment: { name: releases, deployment: false }", job_with("    environment: { name: releases, deployment: false }\n")),
+    ("a secret in an environment whose name starts as a null does", job_with("    environment: nullable\n")),
+    ("a secret in an environment with an address", job_with("    environment:\n      name: releases\n      url: https://example.com\n")),
+    ("a secret in an environment by an expression", job_with("    environment: ${{ matrix.key == 'macos' && 'releases' || '' }}\n")),
+    ("the workflow's secret in an environment", job_with("    environment: releases\n", "", "env:\n  KEY: ${{ secrets.DEPLOY_KEY }}\n")),
+    ("an environment with no secret", job_with("    environment: releases\n", "")),
+    ("no secret and no environment", PLAIN),
+):
+    got = called(text)
+    assert not got, f"{name} is refused: {got}"
+for given in ("secrets:\n      KEY: ${{ secrets.DEPLOY_KEY }}", "secrets: inherit"):
+    got = found({**FILES, ".github/workflows/release.yml": RELEASE + f"    {given}\n"})
+    assert not got, f"a job that calls a workflow with {given} is refused: {got}"
 # An action of this repository's keeps the rules: one a workflow uses, and one
 # none does, however deep and under either name.
 COMPOSITE = "name: x\nruns:\n  using: composite\n  steps:\n"

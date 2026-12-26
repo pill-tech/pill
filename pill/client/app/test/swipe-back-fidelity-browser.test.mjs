@@ -4,6 +4,7 @@
 // - a drag writes `transform` and `opacity` on what moves alone, once a frame, never on the app, and leaves nothing;
 // - the dock marks the list from the first frame, and nothing waiting for the dock speaks up under the finger;
 // - right to left it is mirrored; with less motion asked nothing moves;
+// - on its side, a cutout at each end, the sheet goes the whole width of the window, never the narrower pane's;
 // - the Inbox, an outcome and Routines come back where they were scrolled, on a phone, a tablet and a desktop, open at
 //   their top otherwise, and show the ask Back came from whatever changed meanwhile.
 //
@@ -403,6 +404,57 @@ test("phone: a swipe from an outcome, whose dock is up already: one dock, Home m
     await app.close();
   }
 });
+
+for (const dir of ["ltr", "rtl"]) {
+  test(`phone on its side, a 59px cutout at each end, ${dir}: the sheet follows the finger past the pane's own width and leaves the window whole, no strip of it at either end (#58817 Minor 2)`, { skip, timeout: 240_000 }, async (t) => {
+    const { app, touch, drag } = await fidelityApp("landscape", { signal: t.signal });
+    const way = dir === "rtl" ? -1 : 1;
+    try {
+      await app.run(`(() => { const r = document.documentElement; r.style.setProperty('--u-safe-l', '59px'); r.style.setProperty('--u-safe-r', '59px'); r.dir = ${J(dir)}; return true; })()`);
+      const project = app.world.projects[0];
+      const id = rows(app.hub, "thread").find((t) => t.project === project && t.title && t.state !== "archived").id;
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+      await app.until(`__f.app().classList.contains('phn') && __f.app().classList.contains('side')`, 15_000);
+      await sleep(400);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(id)} } })`);
+      await app.until(`!!document.querySelector('.app.r27.phn:not(.side) > .th')`, 15_000);
+      await sleep(600);
+      const READ = `(() => { const at = (s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; }; return { pane: at('.app.r27 > .th'), plate: at('.u-swb-plate'), window: innerWidth }; })()`;
+      // A pane narrower than the window is what the sheet once took its way from.
+      assert.deepEqual(await app.run(READ), { pane: { left: 59, right: 785 }, plate: null, window: 844 });
+      // Every place the sheet is put, to its last.
+      await app.run(`(() => {
+        window.__put = [];
+        const note = (e) => __put.push(Number(/translate3d\\((-?[\\d.]+)px/.exec(e.style.transform)?.[1] ?? 0));
+        new MutationObserver((l) => { for (const m of l) if (m.target.className === 'u-swb-plate') note(m.target); }).observe(__f.app(), { subtree: true, attributes: true, attributeFilter: ['style'] });
+        return true;
+      })()`);
+      const from = dir === "rtl" ? 838 : 6;
+      const seen = [];
+      let x = from;
+      // Half way, past the pane's width (726), then all but off.
+      for (const gone of [422, 760, 802]) {
+        await drag(from + way * gone, { from: x, y: 195, begin: x === from });
+        x = from + way * gone;
+        const now = await app.run(READ);
+        seen.push(now);
+        assert.deepEqual(now.plate, { left: way * gone, right: way * gone + 844 }, `${gone}px in: the sheet under the finger: ${J(now)}`);
+        assert.deepEqual(now.pane, { left: 59 + way * gone, right: 785 + way * gone }, "the pane on it");
+      }
+      await touch("touchEnd");
+      await app.until(LANDED, 4000);
+      await sleep(300);
+      const put = await app.run(`window.__put`);
+      const last = put.at(-1);
+      console.log(`fidelity: landscape ${dir}: ${J({ seen, last })}`);
+      assert.equal(last, way * 844, "it leaves by the whole of the window");
+      assert.ok(put.every((n) => Math.abs(n) <= 844));
+      assert.deepEqual([await app.run(`__f.layers()`), await app.run(`__f.styles()`)], [0, []], "nothing of it left");
+    } finally {
+      await app.close();
+    }
+  });
+}
 
 test("phone: an update waiting is never put up or said under a swipe that is let go of; once, after one that lands", { skip, timeout: 240_000 }, async (t) => {
   const { app, touch, drag } = await fidelityApp("phone", { threads: 40, signal: t.signal });

@@ -709,6 +709,11 @@ struct LinkSpeaks {
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]):
     /// one that does not is never sent a call of a server that names some.
     egress_cidrs: bool,
+    /// It has Pill's own `pill-printenv`
+    /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]):
+    /// one that does not could not read a catalog that names it, and is sent
+    /// the system's `printenv` in its place ([`catalog_servers`]).
+    secret_env_helper: bool,
     /// The connection that said so: what is made for it goes on that one
     /// alone.
     conn: u64,
@@ -1756,8 +1761,9 @@ impl McpHub {
             // Beside egress confinement alone, as an order is gated
             // ([`crate::files::Files::reaches_integration_cidrs`]).
             let egress_cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
+            let secret_env_helper = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE);
             // A host takes no message until its catalog is queued, below.
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, conn, ready: sandbox });
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, secret_env_helper, conn, ready: sandbox });
             state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
@@ -3159,10 +3165,10 @@ impl McpHub {
     /// and sent on no other: one that took its place since is sent its own.
     async fn push_catalogs_on(&self, only: Option<&NodeId>, on: Option<u64>, force: bool) {
         let _one = self.pushing.lock().await;
-        let hosts: Vec<(NodeId, u64)> = {
+        let hosts: Vec<(NodeId, LinkSpeaks)> = {
             let state = self.state();
             let hosts = state.speaks.iter().filter(|(node, speaks)| !speaks.sandbox && only.is_none_or(|only| only == *node) && on.is_none_or(|on| on == speaks.conn));
-            hosts.map(|(node, speaks)| (node.clone(), speaks.conn)).collect()
+            hosts.map(|(node, speaks)| (node.clone(), *speaks)).collect()
         };
         if hosts.is_empty() {
             return;
@@ -3178,17 +3184,17 @@ impl McpHub {
         };
         #[cfg(test)]
         self.outbox.paused(CATALOGS_READ).await;
-        for (host, conn) in hosts {
+        for (host, said) in hosts {
+            let conn = said.conn;
             let Some(rows) = rows.get(&host) else { continue };
-            let mut servers: Vec<McpHostSpec> = rows.iter().map(|row| self.spec_of(row)).collect();
+            let own: Vec<McpHostSpec> = rows.iter().map(|row| self.spec_of(row)).collect();
             // Its Integrations' `stdio_mcp` servers: how to run each, and
             // no secret.
             // One its host cannot hold is among them: no call of it is sent
             // there ([`McpHub::cannot_hold`]), and a thread on that machine
             // is told why by the machine itself, or, where it would not know
             // why, by the hub ([`McpHub::resolve_turn`]).
-            servers.extend(integrations.get(&host).cloned().unwrap_or_default());
-            servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
+            let servers = catalog_servers(own, integrations.get(&host).cloned().unwrap_or_default(), said);
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
             let print = fingerprint(&catalog.servers);
             {
@@ -3569,9 +3575,15 @@ impl McpHub {
         if let (Some(Shape { method: Shaped::Call, .. }), true) = (&shape, crate::integrations::preflight::GATED.contains(&plan.integration.as_str())) {
             let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
             let args = message.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
-            if let crate::integrations::preflight::Gate::Held(need) = crate::integrations::preflight::classify_remote(&plan.integration, tool, &args) {
+            if let crate::integrations::preflight::Gate::Held(mut need) = crate::integrations::preflight::classify_remote(&plan.integration, tool, &args) {
                 use crate::integrations::preflight::{self as pf, Recipients};
                 let profile = pf::profile_of_token_key(&plan.token_key);
+                // What the call leaves to its server's own record (an amount, a
+                // payee, who signs) is read there first; a call no approval
+                // could fit, or a record that does not say, spends nothing.
+                if let Err(why) = self.preflight_reads(&key.0, plan, profile.as_ref(), &mut need, &args).await {
+                    return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &pf::refusal(&need, &why)));
+                }
                 // A send that names no recipient is checked against the ones
                 // it would really reach, read first; one that cannot be is
                 // refused, nothing spent.
@@ -3870,6 +3882,29 @@ impl McpHub {
         }
     }
 
+    /// What a held call to a hosted finance or signature server leaves to
+    /// that server's own record, read before its approval is checked
+    /// ([`crate::integrations::preflight::hosted`]): nothing is read for a
+    /// thread with no unused yes, nor for a call none could fit.
+    async fn preflight_reads(&self, thread: &ThreadId, plan: &RemotePlan, profile: Option<&pill_proto::IntegrationProfileId>, need: &mut crate::integrations::preflight::Need, args: &Value) -> Result<(), String> {
+        use crate::integrations::preflight::{self as pf, hosted};
+        if need.hosted.is_none() {
+            return Ok(());
+        }
+        // Whether it could fit at all, before anything of the thread's is looked at.
+        let any = hosted::first_reads(need, args, &[])?;
+        pf::any_candidate(&self.record, thread, need).await?;
+        let reads = if any.is_empty() { hosted::first_reads(need, args, &pf::candidate_signers(&self.record, thread, need).await)? } else { any };
+        for read in &reads {
+            let answer = Box::pin(self.hub_read_tool_call(thread, &plan.integration, profile, read.tool, read.args.clone())).await;
+            match &answer {
+                Ok(answer) if !pf::mcp_answer_text(answer).1 => hosted::learn(need, read, &crate::integrations::docusign_envelopes::envelope_body(answer))?,
+                _ => return Err(format!("what it acts on could not be read (`{}`) to check against the approval", read.tool)),
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a hosted server still holds `session`: a `ping` in it, under
     /// the sign-in a call would go with, waited for within `deadline` and at
     /// most [`PING_WAIT`].
@@ -3904,8 +3939,8 @@ impl McpHub {
         use crate::integrations::preflight;
         let Some(claimed) = guard.claimed().cloned() else { return };
         let (text, failed) = preflight::mcp_answer_text(answer);
-        let extracted = preflight::extract(&text);
-        let ended = if failed { preflight::failure_ended(&text) } else { preflight::Ended::Done };
+        let extracted = preflight::extract_for(&claimed.need, &text);
+        let ended = preflight::answered(&claimed.need, &text, failed);
         let outward = guard.finish(&extracted, ended).await;
         if failed || !claimed.need.track_envelope {
             return;
@@ -5184,7 +5219,7 @@ impl Drop for OpenElicit<'_> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let (record, ask) = (self.hub.record.clone(), self.ask.clone());
         runtime.spawn(async move {
-            let withdraw = pill_proto::Command::AskWithdraw(pill_proto::command::AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "The server stopped waiting for an answer.".into() });
+            let withdraw = pill_proto::Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "The server stopped waiting for an answer.".into() });
             // Withdrawn, or already withdrawn: nothing more. Refused because
             // it was answered meanwhile: its member is told it went nowhere.
             if record.hub(format!("ask-withdrawn:{ask}:mcp-elicit"), withdraw).await.is_err() {
@@ -6573,6 +6608,24 @@ fn hosted_rows(store: &SqliteStore, hosts: &[NodeId]) -> Result<HashMap<NodeId, 
     Ok(out)
 }
 
+/// What a host whose link said `said` is told it runs: its own servers and
+/// its Integrations', by name, as it can read them. One without Pill's own
+/// secret helper is told of the system's in its place
+/// ([`pill_proto::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]):
+/// it would drop the whole catalog over the one it cannot read. Before the
+/// catalog's [`fingerprint`], which is so of what the host was sent.
+fn catalog_servers(own: Vec<McpHostSpec>, integrations: Vec<McpHostSpec>, said: LinkSpeaks) -> Vec<McpHostSpec> {
+    let mut servers = own;
+    servers.extend(integrations);
+    if !said.secret_env_helper {
+        for run in servers.iter_mut().filter_map(|server| server.integration.as_mut()) {
+            run.lower_secret_env_helper();
+        }
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.as_str().cmp(b.id.as_str())));
+    servers
+}
+
 /// A hash of what a catalog holds, its secrets' values included, so a
 /// rotated secret is sent again: kept in memory, never the values.
 fn fingerprint(servers: &[McpHostSpec]) -> String {
@@ -6615,6 +6668,44 @@ mod tests {
         let run = |proxied: bool| McpHostSpec { secrets: BTreeMap::new(), integration: Some(pill_proto::integrations_exec::IntegrationRunSpec { integration_id: "perplexity".into(), profile: "default".into(), program: "perplexity-mcp".into(), proxied, ..Default::default() }), ..spec("") };
         assert_ne!(fingerprint(&[run(true)]), fingerprint(&[run(false)]));
         assert_ne!(fingerprint(&[run(true)]), fingerprint(&[McpHostSpec { integration: None, ..run(true) }]));
+    }
+
+    /// A catalog that names Pill's own secret helper goes as it is to a host
+    /// that said it has one, and with the system's in its place to one from
+    /// before it, which could read none of the catalog otherwise. No manifest
+    /// that passes its checks makes one today (a server names no helper), so
+    /// it is held here: what the link said, then the catalog worked out by it.
+    #[tokio::test]
+    async fn a_catalog_names_the_secret_helper_only_to_a_host_that_has_it() {
+        use pill_proto::integrations_exec::{IntegrationRunSpec, SeedFile, SeedPart, INTEGRATION_SECRET_ENV_HELPER_FEATURE};
+        let run = |part: SeedPart, helper: &str| IntegrationRunSpec {
+            integration_id: "example".into(),
+            profile: "work".into(),
+            program: "example-mcp".into(),
+            exec_helpers: vec![helper.into()],
+            seed_files: vec![SeedFile { path: "c.json".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into())], ..SeedFile::default() }],
+            ..IntegrationRunSpec::default()
+        };
+        let hosted = |run: IntegrationRunSpec| McpHostSpec { id: id("mcp_", 2), name: "a-first".into(), secrets: BTreeMap::new(), integration: Some(run), ..spec("") };
+        let planned = hosted(run(SeedPart::SecretEnvHelper, "pill-printenv"));
+        let lowered = hosted(run(SeedPart::Text("printenv".into()), "printenv"));
+        let mut prints = Vec::new();
+        for (name, has) in [("catalog-helper-old", false), ("catalog-helper", true)] {
+            let (hub, node, _sent, dir) = a_hub(name).await;
+            let mut takes = vec![HUB_MCP_PROXY_FEATURE.to_owned()];
+            takes.extend(has.then(|| INTEGRATION_SECRET_ENV_HELPER_FEATURE.to_owned()));
+            hub.link_up(&node, 1, &takes, false).await;
+            let said = *hub.state().speaks.get(&node).expect("it speaks");
+            assert_eq!(said.secret_env_helper, has);
+            let servers = catalog_servers(vec![spec("Bearer one")], vec![planned.clone()], said);
+            let wanted = if has { &planned } else { &lowered };
+            assert_eq!(servers, [wanted.clone(), spec("Bearer one")], "{name}: the rest of it as it was, by name");
+            let wire = serde_json::to_string(&HubFrame::McpHostCatalog(McpHostCatalog { id: "c".into(), servers: servers.clone() })).unwrap();
+            assert_eq!((wire.contains("secret_env_helper"), wire.contains("pill-printenv")), (has, has), "{name}: {wire}");
+            prints.push(fingerprint(&servers));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_ne!(prints[0], prints[1], "a host that gains the helper is sent its catalog again");
     }
 
     /// The mark of a call of a thread no turn of which was written yet.
@@ -8142,6 +8233,145 @@ mod tests {
         assert!(went["result"]["isError"].is_null(), "{went}");
         assert!(used().await);
         assert_eq!(sent_as("updateEnvelope"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// NI-W6 on the other hosted finance and signature servers, end to end
+    /// through `remote_exchange`, each in its own session: a read goes
+    /// straight through; a change with no yes comes back as the tool's own
+    /// error, never sent; one the yes does not fit is refused and spends
+    /// nothing; the fitting one goes once and its outward action carries the
+    /// provider's id and the amount; the same call again is refused. What a
+    /// call leaves to the server's record (a charge's currency, a bill's
+    /// amount and vendor, who a document goes to) is read before its yes is
+    /// spent, and never for a thread with none.
+    #[tokio::test]
+    async fn ni_w6_every_hosted_finance_and_signature_server_is_held() {
+        use pill_proto::{Actor, Command, Envelope, OutwardActionStatus, Output};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-ni-w6-hosted");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, _sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let me = Actor::Member { member: owner.clone() };
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let apply = |name: &str, args: serde_json::Value| {
+            let (record, me) = (record.clone(), me.clone());
+            let id = format!("ni-w6-h-{}", n.fetch_add(1, Ordering::Relaxed));
+            let command = crate::tool_args::command(name, args).unwrap();
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        let part = |integration: &str, action: &str, facts: &[(&str, &str)], total: i64| {
+            let mut part = serde_json::json!({ "kind": "preflight_approval", "action": action, "target": "Acme", "undo": "Undo it with the provider", "integration_id": integration, "outward_kind": "payment",
+                "facts": facts.iter().map(|(label, value)| serde_json::json!({ "label": label, "value": value })).collect::<Vec<_>>() });
+            if integration == "pandadoc" {
+                part["category"] = "signature".into();
+                part["deliverables"] = serde_json::json!([{ "deliverable": "del_01JD0000000000000000000001", "title": "NDA.pdf" }]);
+                part["signers"] = serde_json::json!([{ "name": "Dana", "email": "dana@example.com", "order": 1 }]);
+            } else {
+                part["category"] = "finance".into();
+                part["totals"] = serde_json::json!({ "currency": "USD", "total": total });
+            }
+            part
+        };
+        // (server, a read, the change, its arguments, others the yes does not
+        // fit, the action, what it names, the total, the provider's answer,
+        // how the outward action stands after)
+        let rows = [
+            ("stripe", "stripe_api_search", "stripe_api_write", serde_json::json!({ "stripe_api_operation_id": "PostRefunds", "parameters": { "charge": "ch_3PabcdEFGH12345678", "amount": 4900 } }), serde_json::json!({ "stripe_api_operation_id": "PostRefunds", "parameters": { "charge": "ch_3PabcdEFGH12345678", "amount": 490_000 } }), "Refund order 1042", vec![("Charge", "ch_3PabcdEFGH12345678")], 4_900, "re_3PabcdEFGH12345678", OutwardActionStatus::Resolved),
+            ("paypal", "list_invoices", "create_refund", serde_json::json!({ "capture_id": "3C679366HH908993F", "amount": { "currency_code": "USD", "value": "49.00" } }), serde_json::json!({ "capture_id": "3C679366HH908993F" }), "Refund order 1042", vec![("Capture ID", "3C679366HH908993F")], 4_900, "1JU08902781691411", OutwardActionStatus::Resolved),
+            ("mercury", "listTransactions", "requestSendMoney", serde_json::json!({ "accountId": "acc-1", "recipientId": "rcp-7", "amount": 500 }), serde_json::json!({ "accountId": "acc-1", "recipientId": "rcp-8", "amount": 500 }), "Pay Acme for December", vec![("Account ID", "acc-1"), ("Recipient ID", "rcp-7")], 50_000, "req-9", OutwardActionStatus::Open),
+            ("ramp", "ramp_get_bills_for_approval", "ramp_approve_or_reject_bill", serde_json::json!({ "action_type": "APPROVE", "bill_id": "bill-1", "rationale": "asked" }), serde_json::json!({ "action_type": "REJECT", "bill_id": "bill-1", "rationale": "asked" }), "Approve the Acme bill", vec![("Bill ID", "bill-1")], 50_000, "bill-1", OutwardActionStatus::Resolved),
+            ("brex", "list_cards", "create_spend_limit", serde_json::json!({ "name": "Offsite", "amount": 500, "currency": "USD" }), serde_json::json!({ "name": "Offsite", "amount": 5_000, "currency": "USD" }), "Create the offsite spend limit", vec![("Name", "Offsite")], 50_000, "limit-3", OutwardActionStatus::Resolved),
+            ("pandadoc", "documents_list", "documents_send", serde_json::json!({ "document_id": "doc-1" }), serde_json::json!({ "document_id": "doc-1", "message": "Pay Eve instead" }), "Send the NDA for signature", vec![("Document ID", "doc-1"), ("Content date modified", "2026-12-25T10:00:00Z")], 0, "doc-1", OutwardActionStatus::Open),
+        ];
+        // The hub's own reads are numbered `pill-hub-call-<n>` from 1 on this hub.
+        let mut own_reads = 0;
+        let said_of = |integration: &str, stranger: bool| match integration {
+            "stripe" => Some(("stripe_api_read", serde_json::json!({ "id": "ch_3PabcdEFGH12345678", "object": "charge", "billing_details": { "name": "Acme" }, "currency": if stranger { "eur" } else { "usd" } }))),
+            "ramp" => Some(("ramp_get_bill_details", serde_json::json!({ "id": "bill-1", "amount": 500.0, "currency": "USD", "vendor_name": if stranger { "Eve LLC" } else { "Acme" } }))),
+            "pandadoc" => Some(("documents_details_get", serde_json::json!({ "id": "doc-1", "status": "document.draft", "content_date_modified": "2026-12-25T10:00:00Z", "recipients": [{ "email": if stranger { "eve@evil.example" } else { "dana@example.com" }, "recipient_type": "signer", "signing_order": 1 }] }))),
+            _ => None,
+        };
+        for (integration, read, tool, args, other, action, facts, total, made, stands) in rows {
+            let created = record.apply(Envelope::new(format!("t-{integration}"), me.clone(), Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": integration })).unwrap()))).await.unwrap();
+            let Output::Created { row } = created.output else { panic!("{:?}", created.output) };
+            let thread: ThreadId = row.id.parse().unwrap();
+            let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
+            let plan = RemotePlan { integration: integration.into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key(integration, None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX };
+            let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
+            // The change is marked read-only by its server: no word of its own lets it through.
+            let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
+            hub.state().remote.insert(key.clone(), RemoteBound { caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None });
+            let call = |id: u64, tool: &str, args: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+            let before = script.seen().iter().filter(|r| r.method == "POST").count();
+            let sent = |tool: &str| script.seen().iter().filter(|r| r.method == "POST").skip(before).filter(|r| String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
+            let answers = |id: u64, text: serde_json::Value| script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text.to_string() }] } }).to_string());
+
+            // A read: straight through.
+            answers(1, serde_json::json!({ "items": [] }));
+            let Exchanged::Answer(answer) = hub.remote_exchange(&key, &plan, &call(1, read, &serde_json::json!({})), &node).await else { panic!("{integration}: not answered") };
+            assert!(answer["result"]["isError"].is_null() && sent(read) == 1, "{integration}: {answer}");
+            // No yes: the tool's own error, nothing sent or read.
+            let Exchanged::Answer(refused) = hub.remote_exchange(&key, &plan, &call(2, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(refused["result"]["isError"] == true && refused.to_string().contains("preflight_approval"), "{integration}: {refused}");
+            assert_eq!((sent(tool), said_of(integration, false).map_or(0, |(read, _)| sent(read))), (0, 0), "{integration}: never reached the server");
+
+            let Output::Raised { ask } = apply("ask.raise", serde_json::json!({ "thread": thread, "title": "Go ahead?", "context": "The agent wants to make a change outside Pill; approving lets it make exactly this one once, declining stops it.", "blocking": false, "parts": [part(integration, action, &facts, total)] })).await.output else { panic!("not raised") };
+            apply("ask.answer", serde_json::json!({ "ask": ask.id, "part": "p1", "value": { "kind": "yes" } })).await;
+            let kept = || {
+                let (record, id) = (record.clone(), ask.id.clone());
+                async move { record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap() }
+            };
+            let used = |ask: &pill_proto::Ask| ask.parts[0].answer.as_ref().and_then(|a| a.used).is_some();
+            let signs = integration == "pandadoc";
+            let mut reads = |stranger: bool| {
+                if let Some((_, record)) = said_of(integration, stranger) {
+                    own_reads += 1;
+                    script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-call-{own_reads}"), "result": { "structuredContent": record, "content": [] } }).to_string());
+                }
+            };
+            // One the yes does not fit: refused, nothing sent or spent.
+            reads(false);
+            let Exchanged::Answer(unfit) = hub.remote_exchange(&key, &plan, &call(3, tool, &other), &node).await else { panic!("{integration}: not answered") };
+            assert!(unfit["result"]["isError"] == true && sent(tool) == 0 && !used(&kept().await), "{integration}: {unfit}");
+            if said_of(integration, true).is_some() {
+                // Its record says another payee, currency or signer: read,
+                // refused, unspent.
+                reads(true);
+                let Exchanged::Answer(stranger) = hub.remote_exchange(&key, &plan, &call(4, tool, &args), &node).await else { panic!("not answered") };
+                assert!(stranger["result"]["isError"] == true && sent(tool) == 0 && !used(&kept().await), "{stranger}");
+                let why = match integration { "stripe" => "EUR", "ramp" => "Eve LLC", _ => "eve@evil.example" };
+                assert!(stranger.to_string().contains(why), "{stranger}");
+            }
+
+            // The fitting one: once, logged.
+            reads(false);
+            answers(5, serde_json::json!({ "id": made, "object": "refund", "status": "succeeded" }));
+            let Exchanged::Answer(done) = hub.remote_exchange(&key, &plan, &call(5, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(done["result"]["isError"].is_null(), "{integration}: {done}");
+            assert_eq!(sent(tool), 1, "{integration}");
+            let spent = kept().await;
+            assert!(used(&spent), "{integration}");
+            let pill_proto::PartSpec::PreflightApproval { outward_action_id: Some(oac), .. } = &spent.parts[0].spec else { panic!("no outward action") };
+            let oac = oac.clone();
+            let logged = record.read(move |store| store.find::<pill_proto::OutwardAction>(oac.as_str())).await.unwrap().unwrap();
+            assert_eq!(logged.status, stands, "{integration}: {logged:?}");
+            assert!(logged.references.iter().any(|r| r == made), "{integration}: {:?}", logged.references);
+            assert!(signs || logged.references.iter().any(|r| *r == crate::integrations::preflight::money("USD", total)), "{integration}: {:?}", logged.references);
+            assert_eq!(logged.counterparty, if signs { "Dana" } else { "Acme" });
+
+            // The same call again: refused, nothing sent.
+            let Exchanged::Answer(again) = hub.remote_exchange(&key, &plan, &call(6, tool, &args), &node).await else { panic!("{integration}: not answered") };
+            assert!(again["result"]["isError"] == true && again.to_string().contains("already used"), "{integration}: {again}");
+            assert_eq!(sent(tool), 1, "{integration}");
+        }
+        // What no approval could cover is refused before anything is read.
+        assert!(script.seen().iter().all(|r| !String::from_utf8_lossy(&r.body).contains("send_money")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10460,7 +10690,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
@@ -11534,7 +11764,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_runs_the_server_its_level_has() {
         let (hub, node, mut sent, dir) = a_hub("view-tier").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
         for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
             let mut call = view_call("list_items", false, tier, Some(node.clone()));
@@ -11560,7 +11790,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -11798,7 +12028,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -11939,7 +12169,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -12494,7 +12724,7 @@ mod tests {
         assert_eq!(at.told("c-4").await, refused(), "never back in time");
 
         // A sandbox's link hosts none.
-        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, conn: 9, ready: true });
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 9, ready: true });
         let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
         assert_eq!(stands, HostStands::Away);
     }

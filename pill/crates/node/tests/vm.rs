@@ -1675,6 +1675,86 @@ async fn claude_in_the_vm_is_held_to_its_own_settings_and_keeps_its_sessions() {
     assert_eq!(left, ["pill-claude-projects"]);
 }
 
+/// The collector a run has is told to a Claude Code in the guest by a file that is
+/// there while it runs and goes with it, and by no argument; what a killed run
+/// left of one goes as the next starts; and one that cannot be written is no run,
+/// and leaves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_collector_is_told_to_claude_in_the_vm_by_a_file_that_goes_with_its_run() {
+    use std::os::unix::process::CommandExt;
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000004D";
+    let folder = w.folder(key);
+    let id = w.vm.assign(&isolation(key), &folder).unwrap();
+    let tmp = PathBuf::from(&w.vm.env_for(key).unwrap()["TMPDIR"]);
+    let (claude, started) = (w.scratch.0.join("guest-bin").join("claude"), w.scratch.0.join("started"));
+    program(&claude, &format!("echo x >> {}; echo \"args $*\"; while [ $# -gt 0 ]; do [ \"$1\" = --settings ] && file=$2; shift; done; echo \"file $file\"; echo \"settings $(cat \"$file\")\"; echo \"there $(ls \"$TMPDIR\" | tr '\\n' ' ')\"", started.display()));
+    let claude = claude.to_string_lossy().into_owned();
+    let command = |collects: bool| {
+        let mut cmd = harness_cmd(&w.vm, key, &id, &[], &[&claude, "--print"]);
+        with_route(&mut cmd).env("TMPDIR", &tmp).current_dir(&folder);
+        for (name, _) in zeron_harness::claude::collector_env(&Default::default(), |_| String::new()).0 {
+            cmd.env_remove(name);
+        }
+        if collects {
+            cmd.env("CLAUDE_CODE_ENABLE_TELEMETRY", "1").env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example").env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=header-secret");
+        }
+        cmd
+    };
+    let left = || {
+        let mut left: Vec<String> = std::fs::read_dir(&tmp).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        left
+    };
+
+    // As a run that was killed leaves it.
+    let killed = tmp.join("pill-claude-settings-killed");
+    std::fs::create_dir_all(&killed).unwrap();
+    std::fs::write(killed.join("settings.json"), "an-old-secret").unwrap();
+    let ran = command(true).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let said = |name: &str| out.lines().find_map(|line| line.strip_prefix(name)).unwrap().trim().to_owned();
+    let (args, file) = (said("args"), PathBuf::from(said("file")));
+    assert!(!args.contains("header-secret") && !args.contains("collector.example"), "{args}");
+    assert!(args.ends_with(&format!("--strict-mcp-config --settings {}", file.display())), "{args}");
+    assert!(file.starts_with(&tmp) && file.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("pill-claude-settings-"), "{}", file.display());
+    let settings: serde_json::Value = serde_json::from_str(&said("settings")).unwrap();
+    assert_eq!((&settings["env"]["OTEL_EXPORTER_OTLP_HEADERS"], &settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"]), (&"authorization=header-secret".into(), &"https://collector.example".into()));
+    assert_eq!((settings["disableAllHooks"].as_bool(), &settings["env"]["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]), (Some(true), &"".into()));
+    assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "http://192.168.127.1:7422/anthropic");
+    assert!(!said("there").contains("pill-claude-settings-killed"), "{}", said("there"));
+    assert_eq!(left(), ["pill-claude-projects"], "its file went with it");
+
+    // With none, no file is made: all it is held to is in its arguments.
+    let plain = command(false).output().unwrap();
+    let out = String::from_utf8_lossy(&plain.stdout).into_owned();
+    assert!(plain.status.success() && !out.contains("pill-claude-settings-"), "{out}");
+    assert!(out.contains(r#""CLAUDE_CODE_ENABLE_TELEMETRY":"""#), "{out}");
+
+    // One that cannot be written: larger than this run may write a file, as its
+    // home's files before it are not.
+    let before = std::fs::read_to_string(&started).unwrap();
+    let mut cmd = command(true);
+    // SAFETY: both calls are async-signal-safe, and change the child alone.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let most = libc::rlimit { rlim_cur: 1024, rlim_max: 1024 };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &most) != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        });
+    }
+    let refused = cmd.output().unwrap();
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(!refused.status.success() && why.contains("pill-claude-settings-") && why.contains("could not be made for the guest"), "{why}");
+    assert!(!why.contains("header-secret"), "{why}");
+    assert_eq!(std::fs::read_to_string(&started).unwrap(), before, "it never started");
+    assert_eq!(left(), ["pill-claude-projects"], "nothing half written stays");
+    // The next one runs.
+    assert!(command(true).output().unwrap().status.success());
+}
+
 /// A thread's harness goes on in its next VM with the sessions of the one before,
 /// whatever ended that one; no other thread's harness sees them; and they go once
 /// the thread is on its machine, or is no more.

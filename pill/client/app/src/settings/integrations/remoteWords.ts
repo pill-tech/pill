@@ -7,6 +7,7 @@
 import { plainWords } from "../../shell/refusals";
 import { failureCopy } from "./failureCopy";
 import { checkFailedAfterSignIn } from "./setupEnd";
+import type { RawWay } from "./types";
 
 /** Who the sign-in is with, and whether its way has a client ID field to type an OAuth app of the member's own into. */
 export interface StartFor {
@@ -22,6 +23,14 @@ const ownApp = (f: StartFor) => (f.ownClient ? ` Make an OAuth app in ${f.who}'s
 
 type Said<F> = ReadonlyArray<readonly [RegExp, (f: F, m: RegExpExecArray) => string]>;
 type Who = Pick<StartFor, "who">;
+/** Who a sign-in is with once the vendor sent the member back, and whether the app it signed in with is the member's. */
+type FinishFor = Who & { membersApp: boolean };
+
+/**
+ * Whether a hosted server's way signs in with an OAuth app of the member's own: its client ID is a setup field, whole
+ * (`{client_id}`: Zoom, Slack). Not where the manifest fixes one (ShipHero's), or the hub gets its own (Linear).
+ */
+export const membersApp = (way: RawWay | undefined): boolean => /^\{[^{}]+\}$/.test(way?.remote_mcp_oauth?.client_id ?? "");
 
 /** What the first cause that `raw` names, and that has something to say of it here, says; else "". */
 function causeOf<F>(causes: Said<F>, raw: string, f: F): string {
@@ -86,7 +95,7 @@ const TURNED_DOWN = /server refused the sign-in: (?:access_denied|user_denied|\w
 export const couldNotFinish = (who: string): string => `${who}'s sign-in could not finish. Try again.`;
 
 /** What stopped a sign-in once the vendor sent the member back, in the order they are checked. */
-const FINISH_CAUSES: Said<Who> = [
+const FINISH_CAUSES: Said<FinishFor> = [
   [TURNED_DOWN, () => NOT_APPROVED],
   // The server's answer to its check (its list of tools) is past what the hub reads (`remote_mcp.rs`
   // `failure::TOO_LONG`; "or it was longer than" from an older hub). A token endpoint's is no sign-in yet.
@@ -100,6 +109,20 @@ const FINISH_CAUSES: Said<Who> = [
   [/did not take the new sign-in/i, (f) => checkFailedAfterSignIn(f.who)],
   // Zoho's account is kept in another region than the way's Data center (`oauth_pkce.rs` `wrong_region`).
   [/data center \(([a-z0-9.-]+)\), not the one this profile names/i, (_, m) => `Your account is in another data center. Set Data center to ${m[1]}, then try again.`],
+  // A hosted server's Read-only held by scopes: more was granted, or nothing said of it (`remote_mcp_oauth.rs`
+  // `held_to_level`). What mends it turns on whose app it is. The member's own gives what it holds, or was ever granted
+  // (Zoom's scopes, Slack's, Xero's): the same app may be refused every time, so another one is used. Pill's adds what it
+  // was given there before, so that goes first; "If asked", since some vendors' page has the member choose (ShipHero,
+  // Dovetail) and most do not. Never "pick another level": some offer Read-only alone, and a profile signed in again
+  // keeps its own.
+  [
+    /the server granted more than reading, or did not say what it granted/i,
+    (f) =>
+      `${f.who} did not confirm Read-only access, so Pill did not keep the sign-in. ` +
+      (f.membersApp ? "Use an app that has never had write access, then try again." : `Remove Pill's access in ${f.who}, then try again. If asked, choose read-only.`),
+  ],
+  // A program's, at any level: its server named no access (`oauth_pkce.rs` `Breach::Unclear`).
+  [/the sign-in server did not say what it granted/i, (f) => `${f.who} did not say what access it gave, so Pill did not keep the sign-in. Try again.`],
   // Any other word on the servers' talk, or on the address the vendor sent back: the hub's own stay under Details. Not
   // where it says what the member must do first (approve offline access, remove the app at the provider: `keep` in
   // `oauth_pkce.rs`), which trying again alone would not mend: that is said as it is.
@@ -107,9 +130,36 @@ const FINISH_CAUSES: Said<Who> = [
 ];
 
 /**
+ * An address, a part of its query (`code=…`), or an id: a sign-in's own (`rmo_…`, `opk_…`, `oac_…`), or any run as long as
+ * one with an underscore and a digit in it. Never in a line said. A machine's name (`Build_01`) is none of them; a code's
+ * (`invalid_grant`) is `plainWords`' to refuse.
+ */
+const RAW = /:\/\/|\w=\S|\b(?:rmo|opk|oac)_[\w-]|\b(?=[\w-]{20})(?=[\w-]*\d)[\w-]*_/i;
+
+/**
  * Why a sign-in the hub runs (a hosted MCP server's, or a program's own) could not finish, in words: `NOT_APPROVED`
  * only where the member turned it down at the vendor; else what stopped it after (`who`'s server down or not reached,
- * its answer too long, its check not passed, another data center), the hub's own sentence where it is plain, or that it
- * could not finish. Never the raw text, and never that the member did not approve what they did.
+ * its answer too long, its check not passed, more access than asked for, another data center), the hub's own sentence
+ * where it is plain, or that it could not finish. Never the raw text, and never that the member did not approve what
+ * they did. `own`: it signed in with an OAuth app of the member's own (`membersApp`).
  */
-export const remoteFinishWords = (reason: string, who: string): string => causeOf(FINISH_CAUSES, reason, { who }) || failureCopy(reason, couldNotFinish(who), "hub").summary;
+export function remoteFinishWords(reason: string, who: string, own = false): string {
+  const cause = causeOf(FINISH_CAUSES, reason, { who, membersApp: own });
+  if (cause) return cause;
+  const said = failureCopy(reason, couldNotFinish(who), "hub").summary;
+  return RAW.test(said) ? couldNotFinish(who) : said;
+}
+
+/**
+ * The hub's word on a pasted address that is not this sign-in's return, the sign-in still waiting so it can be put right
+ * in the field (`remote_mcp_oauth.rs` `pasted_return`, `oauth_pkce.rs` `checked_return`): fixed sentences with nothing
+ * of the address in them, said as they are. Any other word on an address comes once the sign-in has ended.
+ */
+const PASTE_MISSED = /^that (?:address (?:carries no sign-in code|is from another sign-in:|is too long)|is not the address this sign-in)/i;
+
+/**
+ * Why a pasted address did not finish the sign-in, for the line under its field: what is wrong with the address, where
+ * that is it; else as `remoteFinishWords` says it. A refusal that ended the sign-in is the sheet's own failure, not this
+ * field's (`waitRemoteMcpOauth`'s `finish` waits for the poll that says so): only one the poll did not end comes here.
+ */
+export const pasteMissWords = (reason: string, who: string, own = false): string => (PASTE_MISSED.test(reason) ? plainWords(reason, couldNotFinish(who)) : remoteFinishWords(reason, who, own));

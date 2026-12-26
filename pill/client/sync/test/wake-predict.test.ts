@@ -229,6 +229,37 @@ test("a dismissal without a note goes quietly; with one, each thread that asked 
   assert.ok(String(queued[queued.length - 1]?.text).includes("Paragraph 799: what to do instead."));
 });
 
+test("a dismissal with files or references wakes each thread that asked, with a note's words or none", () => {
+  const ask = textAsk({ id: "ask_f", title: " Deploy? ", merged: [{ thread: T2 }] });
+  const rows: Rows = { ask: { ask_f: ask }, thread: { [T]: thread("asleep"), [T2]: { ...thread("warm"), id: T2 } } };
+  const ends = (what: string) => `\n  Dismissing is not an answer; do not treat it as approval. Act on ${what}, or raise a new ask if you still need a decision.`;
+  const bare = "The member dismissed your ask \u201cDeploy?\u201d (ask_f) with:";
+  const noted = "The member dismissed your ask \u201cDeploy?\u201d (ask_f) with a note:\n  Use this.\n  Then ask.";
+  const files = { note_files: ["att_1"] };
+  const refs = { note_refs: [{ kind: "project", id: "prj_1" }] };
+  for (const [args, head, what] of [
+    [files, bare, "what is attached"],
+    [{ note: " \n ", ...refs }, bare, "what is attached"],
+    [{ note: " Use this.\nThen ask. ", ...files, ...refs }, noted, "the note above"],
+  ] as Array<[Row, string, string]>) {
+    const id = cmd();
+    const out = run("ask.withdraw", { ask: "ask_f", ...args }, rows, id);
+    assert.deepEqual(out.map((e) => [e.kind, e.key]), [["ask", "ask_f"], ["thread", T], ["thread", T2]]);
+    for (const key of [T, T2]) {
+      const row = threadEdit(out, key)!;
+      assert.equal(row.state, "running");
+      assert.deepEqual(queuedOf(row), [{ id: `${id}:${key}`, text: `What happened:\n- ${head}${ends(what)}`, by: { kind: "hub" }, at: 5_000, local: true, cmd: id, heads: [head], woke: true }]);
+    }
+    // The hub's own copy names what was attached between the two: known by its start, nothing more is drawn.
+    const hubs = { id: "told:0f", text: `What happened:\n- ${head}\n  Attached: 1 file: shot.png (image/png, 2 KB)\n  The files uploaded come with this message.${ends(what)}`, by: { kind: "hub" }, at: 1 };
+    assert.deepEqual(run("ask.withdraw", { ask: "ask_f", ...args }, { ...rows, thread: { [T]: thread("asleep", { queued: [hubs] }) } }), [{ kind: "ask", key: "ask_f", row: null }]);
+  }
+  // Named with nothing in them, they are no note.
+  for (const none of [{ note_files: [], note_refs: [] }, { note_files: [""], note_refs: [{ kind: "project" }] }, { note_files: null, note_refs: null }]) {
+    assert.deepEqual(run("ask.withdraw", { ask: "ask_f", note: "", ...none } as Json, rows), [{ kind: "ask", key: "ask_f", row: null }]);
+  }
+});
+
 test("a dismissal's told message is known as its copy even when it was waiting when first drawn (read back after a reload)", () => {
   const ask = textAsk({ id: "ask_r", title: "Deploy?" });
   const why = "The member dismissed your ask \u201cDeploy?\u201d (ask_r) with a note:\n  No.\n  Dismissing is not an answer; do not treat it as approval. Act on the note above, or raise a new ask if you still need a decision.";

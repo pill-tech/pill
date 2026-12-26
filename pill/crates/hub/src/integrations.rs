@@ -56,7 +56,7 @@ use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
-    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
+    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
 };
 pub use pill_proto::integrations_exec::OwnerStep;
@@ -680,13 +680,8 @@ pub fn catalog_id(manifest_id: &str, folder: &str) -> String {
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[
-    "flyctl",
-    "heroku",
     "microsoft-sentinel",
-    "netlify",
-    "planetscale",
     "quickbooks",
-    "railway",
     "vdirsyncer",
 ];
 
@@ -708,6 +703,34 @@ fn held_back(id: &str, reviewed: &str) -> bool {
     let id = id.trim().to_ascii_lowercase();
     let id = id.strip_prefix("dev.pill.").unwrap_or(&id);
     HIDDEN_BUILT_IN_INTEGRATIONS.contains(&id) && !reviewed.split(',').any(|said| said.trim().eq_ignore_ascii_case(id))
+}
+
+/// The product feature a hub offers [`STAGED_BUILT_IN_INTEGRATIONS`] by
+/// (`pill_proto::features`, [`WayIn::offers_feature`]).
+pub const DEV_CLIS_SIGN_IN: &str = "integration_dev_clis_native_login";
+
+/// The built-ins offered only where the hub says [`DEV_CLIS_SIGN_IN`], by
+/// catalog id, sorted: anywhere else held back as the
+/// [`HIDDEN_BUILT_IN_INTEGRATIONS`] are, one connected before still running.
+/// The app holds back the same ones on a hub that does not say it
+/// (`STAGED_CATALOG_IDS`, held 1:1 by `the_hidden_built_ins_are_the_clients`).
+pub const STAGED_BUILT_IN_INTEGRATIONS: &[&str] = &[
+    "flyctl",
+    "heroku",
+    "netlify",
+    "planetscale",
+    "railway",
+];
+
+/// Whether `id` names a built-in this hub offers no one: a hidden one
+/// ([`is_hidden_built_in`]), or a staged one
+/// ([`STAGED_BUILT_IN_INTEGRATIONS`]) where the hub does not offer it
+/// (`dev_clis`: it says [`DEV_CLIS_SIGN_IN`]). By either of its ids, in any
+/// case.
+pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
+    let said = id.trim().to_ascii_lowercase();
+    let staged = STAGED_BUILT_IN_INTEGRATIONS.contains(&said.strip_prefix("dev.pill.").unwrap_or(&said));
+    (staged && !dev_clis) || is_hidden_built_in(id)
 }
 
 /// The integrations a hub knows, by their catalog id.
@@ -1426,6 +1449,8 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
         plan_aws_sso(entry, provider, fields, &mut run)?;
     }
     let spec = manifest.profile_spec();
+    // `HOME` of the profile's own on macOS too (`profiles.isolate_home`).
+    run.isolate_home = spec.isolate_home;
     for (var, sub) in &spec.extra_dir_envs {
         if !env_name_ok(var) || env_reserved(var) || run.profile_env.contains_key(var) || run.secret_envs.contains(var) || run.env_defaults.contains_key(var) {
             return Err(format!("{name}'s manifest points {var} at a folder, which no integration may set"));
@@ -1782,34 +1807,42 @@ fn isolated(name: &str) -> bool {
     ISOLATED_ENV.iter().any(|(var, _)| *var == name) || ISOLATED_HOME.0 == name
 }
 
+/// A way in as the manifest writes it: `auth`, or the named provider's.
+fn raw_way<'a>(entry: &'a Entry, provider: Option<&str>) -> Option<&'a Value> {
+    let auth = entry.raw.get("auth")?;
+    match provider {
+        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)),
+        None => Some(auth),
+    }
+}
+
 /// The words of one of the manifest's own setup commands
 /// ([`OwnerStep::key`]: `auth.login_args`, `test_args`, `logout_args`),
 /// under `auth` or the named provider's way in: none when it declares none.
 pub fn owner_step_args(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> Option<Vec<String>> {
-    let auth = entry.raw.get("auth")?;
-    let way = match provider {
-        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id))?,
-        None => auth,
-    };
-    let words: Vec<String> = way.get(step.key())?.as_array()?.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
+    let words: Vec<String> = raw_way(entry, provider)?.get(step.key())?.as_array()?.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
     (!words.is_empty()).then_some(words)
 }
 
 /// Whether one of the manifest's own setup commands runs at a terminal on
 /// its machine ([`IntegrationRunSpec::terminal`]): a `browser_session`
-/// way's sign-in alone, which opens a window on the owner's own screen and
-/// may open it only at a terminal (uber-cli's `uber login`). Its test and
-/// its sign-out never do.
+/// way's sign-in, which opens a window on the owner's own screen and may
+/// open it only at a terminal (uber-cli's `uber login`), and a
+/// `device_code` way's that says so (`login_terminal`: `heroku login`).
+/// Its test and its sign-out never do.
 fn owner_step_at_terminal(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> bool {
-    if step != OwnerStep::Login {
-        return false;
-    }
-    let Some(auth) = entry.raw.get("auth") else { return false };
-    let way = match provider {
-        Some(id) => auth.get("providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id))),
-        None => Some(auth),
-    };
-    way.and_then(|way| way.get("flow")).and_then(Value::as_str) == Some("browser_session")
+    step == OwnerStep::Login && raw_way(entry, provider).is_some_and(|way| way.get("flow").and_then(Value::as_str) == Some("browser_session") || way.get("login_terminal") == Some(&Value::Bool(true)))
+}
+
+/// The OAuth device sign-in the hosting machine runs itself for `step`
+/// ([`pill_plugin::integration::AuthWay::oauth_device`]): for the sign-in
+/// and the sign-out alone, checked here as the machine checks it again. Its
+/// test, and every agent's run, only reads the token kept.
+fn oauth_device_of(entry: &Entry, provider: Option<&str>, step: OwnerStep) -> Result<Option<OauthDeviceRun>, String> {
+    let Ok(way) = entry.manifest.way(provider) else { return Ok(None) };
+    let Some(planned) = way.oauth_device_run().filter(|_| matches!(step, OwnerStep::Login | OwnerStep::Logout)) else { return Ok(None) };
+    oauth_device_run_check(&planned, &manifest_hosts(&entry.manifest)).map_err(|why| format!("{}'s manifest: {why}", entry.name()))?;
+    Ok(Some(planned))
 }
 
 /// The way in an owner's sign-in runs under: a kept profile's own
@@ -1832,7 +1865,12 @@ const PASTED_CODE_NEEDS_A_NEWER_SCREEN: &str = "Update Pill on this device, then
 /// owner ([`owner_step_args`]): [`plan_setup`] with them as the vector,
 /// nothing of the profile's added. Never sent as it is: always through
 /// [`plan_owner_step`] or [`plan_owner_step_for`], which add the profile.
+/// An OAuth device sign-in or sign-out ([`oauth_device_of`]) has no words:
+/// its machine runs no program for it.
 fn owner_step_words(entry: &Entry, profile: &str, provider: Option<&str>, step: OwnerStep) -> Result<IntegrationRunSpec, String> {
+    if let Some(oauth) = oauth_device_of(entry, provider, step)? {
+        return Ok(IntegrationRunSpec { oauth_device: Some(oauth), ..plan_setup(entry, profile)? });
+    }
     // A Telegram sign-in or sign-out is the machine's own: no words of any
     // program's, so none to declare.
     let own = step != OwnerStep::Probe && entry.manifest.way(provider).is_ok_and(|way| way.telegram_auth.is_some());
@@ -1840,6 +1878,9 @@ fn owner_step_words(entry: &Entry, profile: &str, provider: Option<&str>, step: 
     check_argv(&words)?;
     let mut run = plan_setup(entry, profile)?.with_argv(words);
     run.terminal = owner_step_at_terminal(entry, provider, step);
+    if run.terminal {
+        run.terminal_enter_on = raw_way(entry, provider).and_then(|way| way.get("login_terminal_enter_on")).and_then(Value::as_str).map(str::to_owned);
+    }
     Ok(run)
 }
 
@@ -1863,8 +1904,9 @@ pub fn plan_owner_step(entry: &Entry, profile: &str, provider: Option<&str>, ste
 /// profile naming none of several gives those every way requires, so an
 /// unchosen legacy profile is never refused for another way's secret; a way
 /// it names that the manifest does not know gives those any way requires
-/// (fail closed). A vault's session or an OAuth token is never one, nor is
-/// an optional secret.
+/// (fail closed). A vault's session is never one, nor is an optional
+/// secret; an OAuth token is where Pill itself signs the way in (the hub,
+/// or the hosting machine with a device code).
 fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&str>, secret_envs: &[String]) -> Vec<String> {
     type Names = std::collections::BTreeSet<String>;
     // A way the hub signs in itself (`oauth_pkce`, [`pill_plugin::integration::AuthWay::hub_pkce`])
@@ -1874,6 +1916,12 @@ fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&st
     let required = |way: &pill_plugin::integration::AuthWay<'_>| -> Names {
         if way.hub_pkce() {
             return way.oauth.into_iter().flat_map(|oauth| oauth.required_envs()).collect();
+        }
+        // One the machine signs in with a device code
+        // ([`pill_plugin::integration::AuthWay::oauth_device`]) requires the
+        // token it keeps there.
+        if way.oauth_device() {
+            return way.oauth.and_then(|oauth| oauth.token_env.clone()).into_iter().collect();
         }
         way.secrets.iter().filter(|s| s.required).map(|s| s.env.clone()).collect()
     };
@@ -1889,9 +1937,9 @@ fn required_secret_envs_for(manifest: &IntegrationManifest, provider: Option<&st
         // then (`auth.legacy_provider`): that way's secrets, as before.
         manifest.way(Some(legacy)).ok().map(|way| required(&way)).unwrap_or_default()
     } else {
-        // A profile naming no way predates the hub's own sign-ins (each
-        // names its way): only the other ways count.
-        let mut ways = manifest.auth.ways().into_iter().filter(|way| !way.hub_pkce()).map(|way| required(&way));
+        // A profile naming no way predates Pill's own sign-ins (each names
+        // its way): only the other ways count.
+        let mut ways = manifest.auth.ways().into_iter().filter(|way| !way.hub_pkce() && !way.oauth_device()).map(|way| required(&way));
         match ways.next() {
             None => Names::new(),
             Some(first) => ways.fold(first, |acc, way| acc.intersection(&way).cloned().collect()),
@@ -2764,7 +2812,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             return Err(format!("{} `{}` takes no secret lease: it signs in as its profile alone", need.integration, need.op));
         }
         if !way.outbox.connected(&host) {
-            return Err(format!("{} is away: the approval is kept for when it is back", files.name_of(&host)));
+            return Err(format!("{} is away: nothing was run and no approval was used. Retry once it is back.", files.name_of(&host)));
         }
         files.integration_gates(&host, &op)?;
     }
@@ -3091,11 +3139,12 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     let query = text_arg(args, "query").map(str::to_lowercase);
     let usable_only = args.get("usable_only").and_then(Value::as_bool).unwrap_or(false);
     // The built-ins and the owner's approved plugins: one in test, or held
-    // back ([`HIDDEN_BUILT_IN_INTEGRATIONS`]), is never listed.
+    // back ([`is_withheld_built_in`]), is never listed.
     let known = way.custom_plugins.for_agents();
     let all = &*known;
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
-    let entries: Vec<Entry> = all.iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
+    let entries: Vec<Entry> = all.iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
     let total = listed.len();
     // A few looked up by name are about to be used: how to use them well is
@@ -4105,12 +4154,13 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     // back, is never suggested.
     let known = way.custom_plugins.for_agents();
     let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     // Where drafts are not offered, what is said of one says nothing of them.
     let drafts = way.offers_feature(outward_email_cal::OUTWARD_EMAIL_CAL_DRAFTS_FEATURE);
     let said = |entry: &Entry| if drafts { entry.clone() } else { outward_email_cal::before_drafts(entry).into_owned() };
-    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_hidden_built_in(&e.id) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
+    let ranked: Vec<(usize, Entry)> = rank_among(&known, &task, |e| !is_withheld_built_in(&e.id, dev_clis) && told_of(e, code_sign_in, &connected)).into_iter().map(|(score, e)| (score, said(e))).collect();
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
     let suggested = way
@@ -4160,10 +4210,10 @@ static SUGGEST_ENTRY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// `integration`), else the best one suggested that is not connected, alone
 /// (a ranked list is the catalog's guess, not the agent's ask), else, where
 /// every one is connected, those, said connected. One held back
-/// ([`HIDDEN_BUILT_IN_INTEGRATIONS`]) is never shown, though the agent named
-/// it. Its reason is the agent's own words (`reason`, else `task`, else
+/// ([`is_withheld_built_in`]; `dev_clis` as there) is never shown, though the
+/// agent named it. Its reason is the agent's own words (`reason`, else `task`, else
 /// `summary`). None where there is nothing to offer.
-fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::transcript::EntryBody> {
+fn suggestion_entry(args: &Value, suggested: &[Value], dev_clis: bool) -> Option<pill_proto::transcript::EntryBody> {
     let id_of = |v: &Value| -> Option<String> {
         let id = match v {
             Value::String(id) => Some(id.as_str()),
@@ -4187,7 +4237,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::tra
     };
     let mut named = ids(args.get("integrations").or_else(|| args.get("integration")));
     if !named.is_empty() {
-        named.retain(|id| !is_hidden_built_in(id));
+        named.retain(|id| !is_withheld_built_in(id, dev_clis));
         // Only ones held back: no card, never another in their place.
         if named.is_empty() {
             return None;
@@ -4220,7 +4270,7 @@ fn suggestion_entry(args: &Value, suggested: &[Value]) -> Option<pill_proto::tra
 /// would not read the frame at all. Anywhere else the call's answer is all
 /// there is, as before.
 fn say_suggestion(way: &WayIn, thread: &ThreadId, args: &Value, suggested: &[Value]) {
-    let Some(entry) = suggestion_entry(args, suggested) else { return };
+    let Some(entry) = suggestion_entry(args, suggested, way.offers_feature(DEV_CLIS_SIGN_IN)) else { return };
     let Some(nodes) = way.places.nodes.get() else { return };
     let Some(runner) = way.transcripts.view(thread).and_then(|view| view.runner()) else { return };
     if !nodes.says(&runner, pill_proto::wire::INTEGRATION_SUGGEST_ENTRY_FEATURE) {
@@ -4907,7 +4957,13 @@ pub fn grant_ok(offered: &[CapabilityTier], kept: &[CapabilityTier], requested: 
 /// code (`AuthWay::pastes_code`): that sign-in is in the profile's own
 /// folder and a key among its kept secrets, and the program would go on
 /// using whichever it prefers (gcloud the key file, Firebase the account),
-/// whatever the profile says.
+/// whatever the profile says. Nor to or from one its machine signs in
+/// itself with an OAuth device code (`AuthWay::oauth_device`): that token
+/// is among its kept secrets, and would be given beside the other way's.
+/// Nor between a program's own sign-in (`auth.login_args`) and a way that
+/// keeps secrets: a kept token goes on being handed to every run, and flyctl,
+/// Railway, Netlify, Heroku and GitLab's CLIs all prefer it to their own
+/// sign-in, so a profile that says `browser` would act as the token's account.
 pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: Option<&str>) -> Result<(), String> {
     let from = entry.provider_of(Some(row));
     let to = provider.or(entry.manifest.auth.legacy_provider.as_deref());
@@ -4918,8 +4974,10 @@ pub fn provider_switch_ok(entry: &Entry, row: &IntegrationProfileRow, provider: 
     if sso(from) || sso(to) {
         return Err(format!("{}'s profile {} keeps the way it signs in: an IAM Identity Center profile and an access key profile are added apart", entry.name(), row.name));
     }
-    let pastes = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| way.pastes_code());
-    if pastes(from) || pastes(to) {
+    let apart = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| way.pastes_code() || way.oauth_device());
+    let own = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| !way.login_args.is_empty() && way.secrets.is_empty());
+    let keyed = |id: Option<&str>| entry.manifest.way(id).is_ok_and(|way| !way.secrets.is_empty());
+    if apart(from) || apart(to) || (own(from) && keyed(to)) || (keyed(from) && own(to)) {
         return Err(format!("{}'s profile {} keeps the way it signs in: add another profile for the other way", entry.name(), row.name));
     }
     Ok(())
@@ -4988,7 +5046,7 @@ pub async fn check_member_command(way: &WayIn, command: &mut Command) -> Result<
     match command {
         Command::IntegrationConnect(connect) => {
             // A built-in held back until its sign-in is ready.
-            if is_hidden_built_in(&connect.integration_id) {
+            if is_withheld_built_in(&connect.integration_id, way.offers_feature(DEV_CLIS_SIGN_IN)) {
                 return Err(Rejected::invalid(format!("{} is temporarily disabled while its sign-in flow is being upgraded", connect.integration_id.trim())));
             }
             // One of the owner's plugins is connected once it is approved
@@ -5676,8 +5734,9 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
     }
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
     let in_app_login = way.offers_feature(IN_APP_LOGIN) && (matches!(actor, Actor::Thread { .. }) || draws(args, CATALOG_DRAWS_TELEGRAM_AUTH));
-    let entries: Vec<Value> = catalog().iter().filter(|e| !is_hidden_built_in(&e.id)).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
+    let entries: Vec<Value> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).map(|entry| if in_app_login { catalog_entry(entry) } else { catalog_entry(&before_in_app_login(entry)) }).collect();
     // The owner reads every plugin kept, and where each file is; anyone else
     // the approved ones alone.
     let who = actor.clone();
@@ -5927,15 +5986,21 @@ fn links_into_bin(manifest: &IntegrationManifest) -> bool {
 /// ([`install_program`]), its `runtime.command`, a system binary's
 /// `package_spec`, and its `runtime.exec_helpers` (a call from elsewhere's
 /// helpers, found in `bin/` first and let into the run's sandbox), each a
-/// bare name, as [`bin_key`]s.
+/// bare name, as [`bin_key`]s. One that names Pill's own `pill-printenv` holds
+/// the system's `printenv` too: a machine from before Pill's own is sent that
+/// name in its place
+/// ([`pill_proto::integrations_exec::IntegrationRunSpec::lower_secret_env_helper`]),
+/// and finds it in `bin/` first.
 fn bin_names(manifest: &IntegrationManifest) -> BTreeSet<String> {
     use pill_plugin::installer::InstallStrategy;
+    use pill_proto::integrations_exec::{is_secret_env_helper_name, SYSTEM_SECRET_ENV_HELPER};
     let system = manifest.install.as_ref().filter(|install| install.strategy == InstallStrategy::SystemBinary).and_then(|install| install.package_spec.clone());
     install_program(manifest)
         .into_iter()
         .chain(manifest.runtime.command.clone())
         .chain(system)
         .chain(manifest.runtime.exec_helpers.iter().cloned())
+        .chain(manifest.runtime.exec_helpers.iter().any(|helper| is_secret_env_helper_name(helper)).then(|| SYSTEM_SECRET_ENV_HELPER.to_owned()))
         .filter(|name| program_check(name).is_ok())
         .map(|name| bin_key(&name))
         .collect()
@@ -7525,7 +7590,8 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
     let asked = |entry: &Entry, own: bool| query.as_deref().is_none_or(|q| asked_for(&known, entry, q) || (own && plugin_says(entry, q)));
     let mut plugins: BTreeMap<String, Value> = way.custom_plugins.rows(false).into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))).filter(|(id, _)| catalog().get(id).is_none()).collect();
     let own: BTreeSet<String> = plugins.keys().cloned().collect();
-    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_hidden_built_in(&e.id)).filter(|e| asked(e, false)).cloned().collect();
+    let dev_clis = way.offers_feature(DEV_CLIS_SIGN_IN);
+    let mut found: Vec<Entry> = catalog().iter().filter(|e| !is_withheld_built_in(&e.id, dev_clis)).filter(|e| asked(e, false)).cloned().collect();
     found.extend(plugins.keys().filter_map(|id| known.get(id)).filter(|e| asked(e, true)).cloned());
     let total = found.len();
     let machines = machines_for(node_capabilities(way, &actor).await?, query.is_some().then_some(found.as_slice()));
@@ -8012,22 +8078,25 @@ mod tests {
             reason: reason.into(),
             state: Some("open".into()),
         };
-        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
+        assert_eq!(suggestion_entry(&json!({ "task": "  track issues " }), &ranked, true), Some(open(&["notion"], &[], "track issues")), "the best one not connected, alone");
         assert_eq!(
-            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked),
+            suggestion_entry(&json!({ "task": "t", "integrations": ["asana", "github", "asana"] }), &ranked, true),
             Some(open(&["asana", "github"], &["github"], "t")),
             "the ones it named, once each, those connected said so"
         );
-        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
+        assert_eq!(suggestion_entry(&json!({ "integration": "better-stack", "reason": "errors", "task": "t" }), &ranked, true), Some(open(&["better-stack"], &[], "errors")), "one named; its reason before its task");
         let all_in = vec![json!({ "id": "github", "connected": true }), json!({ "id": "slack", "connected": true })];
-        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
-        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked).unwrap()).unwrap()["kind"], "integration_suggest");
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[]), None);
-        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })]), None);
+        assert_eq!(suggestion_entry(&json!({ "summary": "s" }), &all_in, true), Some(open(&["github", "slack"], &["github", "slack"], "s")), "every one connected: those");
+        assert_eq!(serde_json::to_value(suggestion_entry(&json!({}), &ranked, true).unwrap()).unwrap()["kind"], "integration_suggest");
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[], true), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "x" }), &[json!({ "name": "no id" })], true), None);
         // One held back is never shown, though the agent named it; alone, no
         // card, and never another in its place.
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["planetscale", "notion", "dev.pill.netlify"] }), &ranked), Some(open(&["notion"], &[], "t")));
-        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "heroku" }), &ranked), None);
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integrations": ["microsoft-sentinel", "notion", "dev.pill.vdirsyncer"] }), &ranked, true), Some(open(&["notion"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "quickbooks" }), &ranked, true), None);
+        // A staged one is shown where the hub offers it, and nowhere else.
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "flyctl" }), &ranked, true), Some(open(&["flyctl"], &[], "t")));
+        assert_eq!(suggestion_entry(&json!({ "task": "t", "integration": "dev.pill.flyctl" }), &ranked, false), None);
     }
 
     pub(super) fn bundled() -> Catalog {
@@ -9488,6 +9557,128 @@ mod tests {
         assert_eq!(planned.blocked_arg_substrings, v(&[":file"]), "carried to the node");
     }
 
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: a sign-in that asks for a terminal,
+    /// or for a key there, is planned so; its test, its sign-out and an
+    /// agent's run never are.
+    #[test]
+    fn a_device_code_sign_in_at_a_terminal_is_planned_as_its_manifest_says() {
+        let catalog = bundled();
+        for (id, terminal, enter) in [("flyctl", false, None), ("railway", false, None), ("netlify", true, None), ("heroku", true, Some("Press any key"))] {
+            let entry = catalog.get(id).unwrap();
+            let row = with_values(4, id, Some("browser"), &[]);
+            for login in [plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), OwnerStep::Login).unwrap(), plan_owner_step_for(entry, Some(&row), OwnerStep::Login).unwrap()] {
+                assert_eq!((login.terminal, login.terminal_enter_on.as_deref()), (terminal, enter), "{id}");
+                assert!(login.oauth_device.is_none(), "{id}");
+                assert_eq!(login.isolate_home, id != "flyctl", "{id}: signed in where its runs will look");
+                let op = IntegrationOp::OwnerStepStart { session_id: "ostep_x".into(), run: login, step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false };
+                assert_eq!((op.needs_owner_step_terminal_feature(), op.needs_owner_step_terminal_enter_feature()), (terminal, enter.is_some()), "{id}");
+            }
+            // Heroku's own `auth:logout` signs its account out on every
+            // machine: none is planned.
+            let logout = plan_owner_step_for(entry, Some(&row), OwnerStep::Logout);
+            assert_eq!(logout.is_err(), id == "heroku", "{id}: {logout:?}");
+            let run = plan_profile(entry, Some(&row), plan_run(entry, "work", &v(&["version"])).unwrap()).unwrap();
+            for other in logout.iter().chain([&run]) {
+                assert!(!other.terminal && other.terminal_enter_on.is_none(), "{id}");
+            }
+            assert!(run.required_secret_envs.is_empty(), "{id}: a browser sign-in is kept in the profile's own files");
+            // A profile from before the ways in signs in with its token.
+            let IntegrationOp::Probe { run, .. } = plan_probe(entry, Some(&with_values(5, id, None, &[])), 5_000).unwrap() else { panic!("a probe") };
+            assert_eq!(run.required_secret_envs.len(), 1, "{id}: {run:?}");
+        }
+    }
+
+    /// Fly.io's browser sign-in finishes by itself or with the code its page
+    /// shows: its second step is planned in the same profile, the code left
+    /// as its placeholder for the hosting machine, and the way is never read
+    /// as one only a pasted code finishes (refused at its start on an older
+    /// hub's or machine's behalf, or told to agents as such). The four beside
+    /// it have no second step.
+    #[test]
+    fn flys_sign_in_may_be_finished_with_the_code_its_page_shows() {
+        let catalog = bundled();
+        let fly = catalog.get("flyctl").unwrap();
+        let row = with_values(4, "flyctl", Some("browser"), &[]);
+        let way = signing_way(fly, Some(&row), None).unwrap();
+        assert!(way.may_paste_code() && !way.pastes_code());
+        for run in [plan_owner_step(fly, DEFAULT_PROFILE, Some("browser"), OwnerStep::LoginComplete).unwrap(), plan_owner_step_for(fly, Some(&row), OwnerStep::LoginComplete).unwrap()] {
+            assert_eq!(run.argv, v(&["auth", "login", "--code", "{code}"]));
+            assert!(!run.terminal && run.required_secret_envs.is_empty(), "{run:?}");
+        }
+        for id in ["railway", "netlify", "heroku", "planetscale"] {
+            let entry = catalog.get(id).unwrap();
+            assert!(plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), OwnerStep::LoginComplete).unwrap_err().contains("login_complete_args"), "{id}");
+            assert!(!signing_way(entry, None, Some("browser")).unwrap().may_paste_code(), "{id}");
+        }
+    }
+
+    /// Step 2's P2-1: a profile signed in with a token is never moved to the
+    /// program's own browser sign-in, nor back, where the kept token would
+    /// go on being used under the other's name (Cloudflare's likewise); the same way named again is
+    /// taken, and so is a profile from before the ways in as its token's.
+    #[test]
+    fn a_browser_sign_in_and_a_token_never_trade_a_profile() {
+        let catalog = bundled();
+        for (id, token) in [("flyctl", "api_token"), ("railway", "api_token"), ("netlify", "api_token"), ("heroku", "api_token"), ("planetscale", "service_token"), ("cloudflare", "api_token"), ("gitlab", "token")] {
+            let entry = catalog.get(id).unwrap();
+            let own = entry.manifest.auth.ways().iter().find(|way| way.flow == pill_plugin::integration::AuthFlow::DeviceCode).and_then(|way| way.provider).unwrap_or_else(|| panic!("{id}: its own sign-in")).to_owned();
+            let own = own.as_str();
+            let (browser, keyed) = (with_values(1, id, Some(own), &[]), with_values(2, id, Some(token), &[]));
+            for (row, to) in [(&browser, token), (&keyed, own)] {
+                assert!(provider_switch_ok(entry, row, Some(to)).unwrap_err().contains("add another profile"), "{id} to {to}");
+            }
+            for (row, to) in [(&browser, own), (&keyed, token)] {
+                assert_eq!(provider_switch_ok(entry, row, Some(to)), Ok(()), "{id} still {to}");
+            }
+            if id == "gitlab" {
+                continue;
+            }
+            // Its token's: a profile from before the two, and none named.
+            let before = with_values(3, id, None, &[]);
+            assert_eq!(provider_switch_ok(entry, &before, Some(token)), Ok(()), "{id}");
+            assert!(provider_switch_ok(entry, &before, Some(own)).is_err() && provider_switch_ok(entry, &browser, None).is_err(), "{id}");
+        }
+    }
+
+    /// PlanetScale's browser sign-in is its machine's own: the sign-in and
+    /// the sign-out carry it with no words to run, a kept profile or none;
+    /// its test and an agent's run carry none of it and require the token
+    /// it kept. Never moved to or from its service token.
+    #[test]
+    fn an_oauth_device_way_is_its_machines_to_sign_in_and_out() {
+        let catalog = bundled();
+        let entry = catalog.get("planetscale").unwrap();
+        let browser = with_values(6, "planetscale", Some("browser"), &[]);
+        for step in [OwnerStep::Login, OwnerStep::Logout] {
+            for run in [plan_owner_step(entry, DEFAULT_PROFILE, Some("browser"), step).unwrap(), plan_owner_step_for(entry, Some(&browser), step).unwrap()] {
+                let oauth = run.oauth_device.clone().expect("its machine's own");
+                assert_eq!((oauth.device_url.as_str(), oauth.token_env.as_str()), ("https://auth.planetscale.com/oauth/authorize_device", "PLANETSCALE_API_TOKEN"), "{step:?}");
+                assert!(run.argv.is_empty() && !run.terminal && run.secret_envs.contains(&oauth.token_env), "{step:?}: {run:?}");
+                assert_eq!(oauth_device_run_check(&oauth, &run.allowed_hosts), Ok(()), "as its machine checks it again");
+                assert!(IntegrationOp::OwnerStep { run, step, timeout_ms: 1, code: None }.needs_oauth_device_feature());
+            }
+        }
+        let IntegrationOp::Probe { run: probe, expect_json, .. } = plan_probe(entry, Some(&browser), 5_000).unwrap() else { panic!("a probe") };
+        assert_eq!((probe.argv.clone(), expect_json.get("authenticated")), (v(&["auth", "check", "--format", "json"]), Some(&json!(true))));
+        let run = plan_profile(entry, Some(&browser), plan_run(entry, "work", &v(&["org", "list"])).unwrap()).unwrap();
+        for run in [probe, run] {
+            assert!(run.oauth_device.is_none());
+            assert_eq!(run.required_secret_envs, v(&["PLANETSCALE_API_TOKEN"]), "never run signed in as nobody");
+        }
+        // Its service token's way is as it was, and has no sign-in or sign-out to run.
+        let service = with_values(7, "planetscale", Some("service_token"), &[("organization", "acme"), ("service_token_id", "abc123")]);
+        let run = plan_profile(entry, Some(&service), plan_run(entry, "work", &v(&["org", "list"])).unwrap()).unwrap();
+        assert_eq!(run.required_secret_envs, v(&["PLANETSCALE_SERVICE_TOKEN"]));
+        assert_eq!(run.profile_env.get("PLANETSCALE_SERVICE_TOKEN_ID").map(String::as_str), Some("abc123"));
+        for step in [OwnerStep::Login, OwnerStep::Logout] {
+            assert!(plan_owner_step_for(entry, Some(&service), step).unwrap_err().contains(step.key()));
+        }
+        for (row, to) in [(&browser, Some("service_token")), (&browser, None), (&service, Some("browser"))] {
+            assert!(provider_switch_ok(entry, row, to).unwrap_err().contains("add another profile"), "{to:?}");
+        }
+        assert!(provider_switch_ok(entry, &browser, Some("browser")).is_ok() && provider_switch_ok(entry, &service, None).is_ok());
+    }
+
     /// AWS IAM Identity Center (`itm_01M9ZZE2QN5EVTEHCRPE7KBVWX`): a profile
     /// of the `sso` way is planned with its parameters for the hosting
     /// machine, the three variables its minted credentials go in and its
@@ -9892,7 +10083,7 @@ mod tests {
             assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"), "{provider}");
             let [seed] = run.seed_files.as_slice() else { panic!("{provider}: one config") };
             assert!(seed.path == "config/vdirsyncer/config" && seed.overwrite, "{provider}");
-            let config = seed.render("/p").unwrap();
+            let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
             assert!(config.contains(says) && !config.contains(never), "{provider}:\n{config}");
         }
         // A value kept from before its field had a pattern never runs.
@@ -9935,7 +10126,7 @@ mod tests {
         assert_eq!((run.program.as_str(), run.argv.clone()), ("vdirsyncer", v(&["discover", "--no-list"])));
         assert_eq!(run.profile_env.get("VDIRSYNCER_CONFIG").map(String::as_str), Some("{profile_dir}/config/vdirsyncer/config"));
         let [seed] = run.seed_files.as_slice() else { panic!("its config") };
-        let config = seed.render("/p").unwrap();
+        let config = seed.render_with("/p", Some("/opt/pill/bin/pill-printenv")).unwrap();
         assert!(config.contains("type = \"google_calendar\"") && config.contains("token_file = \"/p/data/google_calendar_token\""), "{config}");
         assert!(run.secret_envs.contains(&"VDIRSYNCER_GOOGLE_CLIENT_SECRET".to_owned()));
         assert_eq!(run.required_secret_envs, v(&["VDIRSYNCER_GOOGLE_CLIENT_SECRET"]));
@@ -11396,12 +11587,12 @@ mod tests {
         }
     }
 
-    /// The built-ins held back: exactly eight, sorted, each one carried
+    /// The built-ins held back: exactly three, sorted, each one carried
     /// (so one connected before still runs), told by its catalog id or its
     /// manifest's in any case, and never one whose name only begins alike.
     #[test]
-    fn the_hidden_built_ins_are_eight_shipped_ones_known_by_either_id() {
-        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 8);
+    fn the_hidden_built_ins_are_three_shipped_ones_known_by_either_id() {
+        assert_eq!(HIDDEN_BUILT_IN_INTEGRATIONS.len(), 3);
         assert!(HIDDEN_BUILT_IN_INTEGRATIONS.windows(2).all(|w| w[0] < w[1]), "sorted, each once: {HIDDEN_BUILT_IN_INTEGRATIONS:?}");
         let embedded = Catalog::load_embedded();
         for id in HIDDEN_BUILT_IN_INTEGRATIONS {
@@ -11411,22 +11602,48 @@ mod tests {
                 assert!(is_hidden_built_in(&said), "{said:?}");
             }
         }
-        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.netlify", "dev.pill.", ""] {
+        for id in ["cloudflare", "dev.pill.cloudflare", "figma", "dev.pill.figma", "google-analytics", "dev.pill.google-search-console", "figma-code-connect", "dev.pill.stripe-link", "flyctl", "railway", "netlify", "heroku", "dev.pill.planetscale", "datadog", "neon", "stripe", "dev.pill.todoist", "linear", "dev.pill.sentry", "supabase", "jira", "dev.pill.jira", "confluence", "dev.pill.confluence", "github", "com.example.quickbooks", "dev.pill.", ""] {
             assert!(!is_hidden_built_in(id), "{id:?}");
         }
         // A review hub offers the ones it names, and no other.
-        assert!(!held_back("dev.pill.quickbooks", "jira, QuickBooks") && !held_back("jira", "jira,quickbooks"));
-        assert!(held_back("netlify", "jira,quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
+        assert!(!held_back("dev.pill.quickbooks", "vdirsyncer, QuickBooks") && !held_back("vdirsyncer", "vdirsyncer,quickbooks"));
+        assert!(held_back("microsoft-sentinel", "vdirsyncer,quickbooks") && held_back("quickbooks", "") && held_back("quickbooks", "quick"));
     }
 
     /// The hub and the app hold back the same built-ins: each here is in the
-    /// client's `HIDDEN_CATALOG_IDS`, and no other.
+    /// client's `HIDDEN_CATALOG_IDS`, each staged one in its
+    /// `STAGED_CATALOG_IDS`, and no other.
     #[test]
     fn the_hidden_built_ins_are_the_clients() {
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/settings/integrations/catalog.ts")).unwrap();
-        let list = source.split_once("export const HIDDEN_CATALOG_IDS").and_then(|(_, rest)| rest.split_once("].flatMap((id) => [id, `dev.pill.${id}`])")).expect("the client's list, by both ids").0;
-        let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-        assert_eq!(client, HIDDEN_BUILT_IN_INTEGRATIONS);
+        for (name, held) in [("HIDDEN_CATALOG_IDS", HIDDEN_BUILT_IN_INTEGRATIONS), ("STAGED_CATALOG_IDS", STAGED_BUILT_IN_INTEGRATIONS)] {
+            let list = source.split_once(&format!("export const {name}")).and_then(|(_, rest)| rest.split_once("].flatMap((id) => [id, `dev.pill.${id}`])")).expect("the client's list, by both ids").0;
+            let client: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+            assert_eq!(client, held, "{name}");
+        }
+    }
+
+    /// The hosting CLIs signed in through the browser
+    /// (`itm_01MAH8HM8XH85AXPADP0ZCZAZW`): five shipped ones, none of them
+    /// hidden for good, each withheld by either of its ids wherever the hub
+    /// does not offer them and nowhere else; no word of the hub's offers a
+    /// hidden one.
+    #[test]
+    fn the_staged_built_ins_are_offered_only_where_the_hub_says_so() {
+        assert!(pill_proto::features::PRODUCT_FEATURES.iter().any(|part| part.id == DEV_CLIS_SIGN_IN), "{DEV_CLIS_SIGN_IN} is a part a hub may offer");
+        assert_eq!(STAGED_BUILT_IN_INTEGRATIONS, ["flyctl", "heroku", "netlify", "planetscale", "railway"]);
+        let embedded = Catalog::load_embedded();
+        for id in STAGED_BUILT_IN_INTEGRATIONS {
+            let entry = embedded.get(id).unwrap_or_else(|| panic!("{id} is carried"));
+            assert!(!is_hidden_built_in(id), "{id}");
+            for said in [id.to_string(), entry.manifest.id.clone(), id.to_uppercase(), format!(" DEV.PILL.{id} ")] {
+                assert!(is_withheld_built_in(&said, false) && !is_withheld_built_in(&said, true), "{said:?}");
+            }
+        }
+        for id in ["github", "vercel", "fly", "com.example.heroku", "railway-api", "dev.pill.", ""] {
+            assert!(!is_withheld_built_in(id, false), "{id:?}");
+        }
+        assert!(HIDDEN_BUILT_IN_INTEGRATIONS.iter().all(|id| is_withheld_built_in(id, true) && is_withheld_built_in(id, false)));
     }
 
     /// `PILL_HUB_PLUGINS` names the folder read when it holds
@@ -11730,6 +11947,31 @@ mod tests {
         let first = plan_owner_step(contabo, DEFAULT_PROFILE, None, OwnerStep::Probe).unwrap();
         let config = first.secret_config_file.expect("never left to the owner's ~/.cntb.yaml");
         assert_eq!(config.entries.len(), 2, "no field yet: the secrets alone, {config:?}");
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` reaches
+    /// every run the hub plans of it (an agent's call, its probe, an
+    /// owner's step before a profile is kept), and no run of a manifest
+    /// that leaves it out.
+    #[test]
+    fn plan_profile_carries_isolate_home_on_every_run_of_a_manifest_that_asks() {
+        let catalog = bundled();
+        let contabo = catalog.get("contabo").expect("contabo is bundled");
+        let row = with_values(1, "contabo", None, &[("client_id", "INT-1234567"), ("api_user", "ops@example.com")]);
+        let planned = |entry: &Entry| {
+            let run = plan_profile(entry, Some(&row), plan_run(entry, "work", &v(&["get", "instances", "-o", "json"])).unwrap()).unwrap();
+            let IntegrationOp::Probe { run: probe, .. } = plan_probe(entry, Some(&row), 5_000).unwrap() else { panic!("a probe") };
+            let first = plan_owner_step(entry, DEFAULT_PROFILE, None, OwnerStep::Probe).unwrap();
+            [run, probe, first]
+        };
+        for run in planned(contabo) {
+            assert!(run.isolate_home, "{run:?}");
+            let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+            assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
+        }
+        let mut shared = contabo.clone();
+        shared.manifest.profiles.as_mut().unwrap().isolate_home = false;
+        assert!(planned(&shared).iter().all(|run| !run.isolate_home), "left out, macOS keeps the person's HOME");
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: Stripe Link as the hub plans it. A

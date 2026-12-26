@@ -21,15 +21,22 @@ export const INTERACTIVE_FLOWS = new Set(["device_code", "qr_code", "oauth_pkce"
 /** The hub's integrations source, which names the built-ins it holds back. */
 const HUB_SOURCE = fileURLToPath(new URL("../../../crates/hub/src/integrations.rs", import.meta.url));
 
+/** The product feature a hub offers the hosting CLIs signed in through the browser by (the hub's `DEV_CLIS_SIGN_IN`). */
+export const DEV_CLIS = "integration_dev_clis_native_login";
+
 /**
- * The built-ins held back from every member and agent (the hub's `HIDDEN_BUILT_IN_INTEGRATIONS`), by catalog id: the
+ * The built-ins a hub that offers `features` holds back from every member and agent, by catalog id: its
+ * `HIDDEN_BUILT_IN_INTEGRATIONS`, and its `STAGED_BUILT_IN_INTEGRATIONS` where it does not offer those (`DEV_CLIS`). The
  * matrix tries none of them. Read from the hub's source, so one offered again is tried again with no change here;
  * throws where the list cannot be read, so a rename never quietly tries (or skips) the wrong ones.
  */
-export function heldBack(source = readFileSync(HUB_SOURCE, "utf8")) {
-  const body = /pub const HIDDEN_BUILT_IN_INTEGRATIONS: &\[&str\] = &\[([^\]]*)\];/.exec(source)?.[1];
-  if (body == null) throw new Error("no HIDDEN_BUILT_IN_INTEGRATIONS in crates/hub/src/integrations.rs");
-  return new Set([...body.replace(/\/\/.*/g, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+export function heldBack(features = trackOf().features, source = readFileSync(HUB_SOURCE, "utf8")) {
+  const list = (name) => {
+    const body = new RegExp(`pub const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`).exec(source)?.[1];
+    if (body == null) throw new Error(`no ${name} in crates/hub/src/integrations.rs`);
+    return [...body.replace(/\/\/.*/g, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  };
+  return new Set([...list("HIDDEN_BUILT_IN_INTEGRATIONS"), ...(features.includes(DEV_CLIS) ? [] : list("STAGED_BUILT_IN_INTEGRATIONS"))]);
 }
 
 /** The hub's table of the gated parts of the app, each with the stage it has reached. */

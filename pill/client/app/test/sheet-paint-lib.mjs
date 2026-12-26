@@ -52,25 +52,54 @@ export async function closeSheet(app) {
   await app.until("!document.querySelector('.u-sheet-in')", 10_000);
 }
 
-/** The sheet as the page has it: its box, its own tone, its opacity and what still holds it. */
+/**
+ * The sheet as the page has it: its box, its opacity, what still holds it, and `tones`: over a grid of 11 by 11 points of
+ * its box, the tone the page gives each, which is the sheet's own with every ground laid over it there (a field, a button,
+ * a card, a chosen segment). So a sheet with much on it is known as well as a bare one.
+ */
 export const LAID = `(() => {
   const el = document.querySelector('.u-sheet-in'), r = el.getBoundingClientRect(), s = getComputedStyle(el);
-  const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d');
-  c.fillStyle = s.backgroundColor; c.fillRect(0, 0, 1, 1);
+  const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const toneAt = (x, y) => {
+    const over = [];
+    const top = document.elementFromPoint(x, y);
+    for (let e = el.contains(top) ? top : el; e !== el; e = e.parentElement) over.unshift(e);
+    for (const e of [el, ...over]) { c.fillStyle = getComputedStyle(e).backgroundColor; c.fillRect(0, 0, 1, 1); }
+    return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const tones = [];
+  for (let i = 1; i <= 11; i++) for (let k = 1; k <= 11; k++) { const x = r.x + (r.width * i) / 12, y = r.y + (r.height * k) / 12; tones.push({ x, y, tone: toneAt(x, y) }); }
   const held = (e) => e.getAnimations().map((a) => [a.animationName, a.playState]);
-  return { x: r.x, y: r.y, w: r.width, h: r.height, wide: innerWidth, tone: [...c.getImageData(0, 0, 1, 1).data].slice(0, 3), opacity: s.opacity, held: held(el), scrim: held(document.querySelector('.u-scrim')) };
+  return { x: r.x, y: r.y, w: r.width, h: r.height, wide: innerWidth, tones, opacity: s.opacity, held: held(el), scrim: held(document.querySelector('.u-scrim')) };
 })()`;
 
 export const picture = async (app) => Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64");
 
-/** Of 121 points over the sheet's box, how many (%) the picture draws in the sheet's own tone. */
+/** How far round a point (CSS pixels) its tone is looked for: past the stroke of a letter or an icon drawn on it. */
+const ROUND = 4;
+/** Of the 121 points over the sheet's box (`LAID`), how many (%) the picture draws in the tone the page gives them. */
 export function painted(png, at) {
   const p = pngPixels(png);
   const by = p.w / at.wide;
-  let n = 0;
-  for (let i = 1; i <= 11; i++) for (let k = 1; k <= 11; k++) if (apart(p.rgb(Math.round((at.x + (at.w * i) / 12) * by), Math.round((at.y + (at.h * k) / 12) * by)), at.tone) <= 4) n++;
-  return Math.round(n / 1.21);
+  const drawn = ({ x, y, tone }) => {
+    for (let dx = -ROUND; dx <= ROUND; dx++) for (let dy = -ROUND; dy <= ROUND; dy++) if (apart(p.rgb(Math.round((x + dx) * by), Math.round((y + dy) * by)), tone) <= 4) return true;
+    return false;
+  };
+  return Math.round((at.tones.filter(drawn).length / at.tones.length) * 100);
 }
+/**
+ * At least this much (%) in its tones: the sheet is in the picture. Drawn whole it is 100 on every surface, dark and light,
+ * whatever is on it; with a third of it cut off 74 at most, and let through at opacity 0.85 90 at most.
+ */
+export const DRAWN = 95;
+/** Ways an open sheet is not whole on the screen, put over the app's styles: each is to be under `DRAWN`. */
+export const SPOILED = {
+  "sheet and scrim gone": ".u-sheet-in, .u-sheet-in *, .u-scrim { visibility: hidden !important }",
+  "sheet gone": ".u-sheet-in, .u-sheet-in * { visibility: hidden !important }",
+  "its foot cut off": ".u-sheet-in { clip-path: inset(0 0 33% 0) !important }",
+  "nothing on it": ".u-sheet-in > *, .u-sheet-in > * * { visibility: hidden !important }",
+  "the page showing through": ".u-sheet-in { opacity: 0.85 !important }",
+};
 /** The points (%) of the sheet's box, and of the scrim beside it, that two pictures of one screen draw differently. */
 export function changed(was, now, at) {
   const [a, b] = [pngPixels(was), pngPixels(now)];
@@ -91,8 +120,8 @@ export function changed(was, now, at) {
 /** The sheet and its scrim styled again with nothing changed to see: what was left off the screen is drawn. */
 export const REDRAW = `(() => { for (const e of document.querySelectorAll('.u-sheet-in, .u-scrim')) e.style.outline = '1px solid transparent'; return true; })()`;
 /**
- * The open sheet as pictured, and how much of it (`missing`, %) only a redraw brought onto the screen. Its own tone
- * alone (`share`) is no proof: the cards of the page under it are the same tone, and pass for it where it is missing.
+ * The open sheet as pictured, and how much of it (`missing`, %) only a redraw brought onto the screen. Its tones
+ * alone (`share`) are no proof: the cards of the page under it are the same tone, and pass for it where it is missing.
  */
 export async function look(app) {
   const png = await picture(app);

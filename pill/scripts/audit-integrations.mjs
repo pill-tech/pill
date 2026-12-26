@@ -311,7 +311,7 @@ const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'csh
 // `LAUNCHERS` is `crates/plugin/src/integration.rs`'s, name for name, in order.
 const LAUNCHERS = new Set([
   'npx', 'pnpx', 'bunx', 'uvx', 'pipx', 'xargs', 'nohup', 'timeout', 'nice', 'ionice', 'sudo', 'doas', 'su', 'runuser', 'script', 'open', 'launchctl', 'setsid', 'stdbuf', 'chroot', 'nsenter', 'unshare', 'exec',
-  'command', 'start', 'cscript', 'wscript', 'mshta', 'rundll32', 'osascript', 'busybox', 'toybox', 'env', 'watch', 'flock', 'strace', 'ltrace', 'gdb', 'lldb', 'time', 'caffeinate', 'systemd-run',
+  'command', 'start', 'cscript', 'wscript', 'mshta', 'rundll32', 'osascript', 'busybox', 'toybox', 'coreutils', 'env', 'watch', 'flock', 'strace', 'ltrace', 'gdb', 'lldb', 'time', 'caffeinate', 'systemd-run',
   'tsx', 'ts-node', 'ts-node-esm', 'ts-node-script', 'ts-node-cwd', 'ts-node-transpile-only', 'ts-script', 'esno', 'esmo', 'babel-node', 'ts-node-dev', 'tsnd', 'vite-node',
   'r', 'erl', 'jshell', 'kotlin', 'kotlinr', 'scala', 'scala-cli',
   'javaw', 'jrunscript', 'jjs', 'jdb',
@@ -349,6 +349,32 @@ function envNames(m) {
       for (const k of Object.keys(way?.env_overrides ?? {})) out.push([`${at}.env_overrides`, k]);
       for (const s of way?.secrets ?? []) if (s.env) out.push([`${at}.secrets ${s.name}`, s.env]);
       if (way?.vault?.session_env) out.push([`${at}.vault.session_env`, way.vault.session_env]);
+    }
+  }
+  return out;
+}
+
+// Whether `host` is one `allowed` names: itself, or a name under a `*.`
+// wildcard (pill_proto::integrations_exec::network_host_covered).
+const hostCovered = (allowed, host) => (allowed ?? []).some((name) => {
+  const n = String(name).trim().toLowerCase();
+  return n.startsWith('*.') ? host.endsWith(n.slice(1)) && host.length > n.length - 1 : n === host;
+});
+
+// An OAuth device sign-in the profile's machine runs itself
+// (pill_plugin::integration::AuthWay::oauth_device): what the schema cannot
+// say of it, as IntegrationManifest::check_oauth_device does. Its addresses
+// are on hosts `permissions.network` names, and it is a `cli`'s.
+function deviceSignInProblems(m) {
+  const out = [];
+  for (const [at, w] of [['auth', m.auth], ...(m.auth?.providers ?? []).map((p) => [`auth.providers[${p.id}]`, p])]) {
+    const o = w?.oauth;
+    if (w?.flow !== 'device_code' || (w.login_args ?? []).length || !(o?.device_url && o.token_url && o.client_id && o.token_env)) continue;
+    if (m.runtime?.mode !== 'cli') out.push(`${at}.oauth: a device sign-in the hosting machine runs is for runtime.mode cli`);
+    for (const k of ['device_url', 'token_url', 'revoke_url']) {
+      if (!o[k]) continue;
+      const host = hostOf(o[k]).toLowerCase();
+      if (!hostCovered(m.permissions?.network, host)) out.push(`${at}.oauth.${k} is at ${host}, which permissions.network does not name`);
     }
   }
   return out;
@@ -452,6 +478,13 @@ const M365_HOSTS = ['login.microsoftonline.com', 'graph.microsoft.com', '*.share
 
 const has = (list, words) => (list ?? []).some((entry) => entry.length === words.length && entry.every((w, i) => w.toLowerCase() === words[i]));
 
+// A CLI whose browser sign-in lands in a file under HOME (`where`): HOME is
+// each profile's own on every system, and agents never sign it in or out.
+function ownHome(m, err, name, where, blocked) {
+  if (m.profiles?.isolate_home !== true) err(`${name} keeps its sign-in in ${where}: profiles.isolate_home true, so it is each profile's own on macOS too`);
+  for (const words of blocked) if (!has(m.runtime?.blocked_subcommands, words)) err(`${name} must block ${JSON.stringify(words)} for agents`);
+}
+
 // Shopify's blocklist as audited (AUDIT.md, Commands; waves/active #13344):
 // every spelling found of an upgrade, a plugin, a scaffold, a listener, a
 // sign-in or a store change, spaced, colon and spaced-then-colon.
@@ -476,25 +509,18 @@ const CIRCLECI_BLOCKED = [['env'], ['setting'], ['mcp'], ['extension'], ['auth',
 const FIGMA_BLOCKED = [['connect', 'migrate'], ['connect', 'unpublish']];
 const SHOPIFY_FLAGS = ['--store', '-s', '--allow-mutations', '--output-file'];
 
-// ElevenLabs (dev.pill.elevenlabs) as audited: AUDIT.md, Commands.
-const ELEVENLABS_BLOCKED = [['auth'], ['residency'], ['say', 'config'], ['wif'], ['feedback'], ['generate-skills'], ['components'], ['onboard'], ['migrate'], ['completion']];
-const ELEVENLABS_FLAGS = ['--xi-api-key', '--api-key', '--base-url', '--wif-config', '--telemetry', '--player', '--insecure', '--intent', '--intent-checked', '--via', '--params'];
-const ELEVENLABS_DESTRUCTIVE = /(^|_)(delete|remove|revoke|purge|disable|unassign|cancel|clear|erase)(_|$)/;
-// Paid generations and writes: never read_only.
-const ELEVENLABS_SPENDS = [
-  ['say'], ['text-to-speech', 'convert'], ['text-to-sound-effects', 'convert'], ['music', 'compose'], ['dubbing', 'create'], ['speech-to-text', 'convert'],
-  ['speech-to-speech', 'convert'], ['audio-isolation', 'convert'], ['text-to-voice', 'design'], ['voices', 'ivc', 'create'], ['flows', 'image', 'create-and-wait'],
-  ['agents', 'push'], ['agents', 'conversations', 'get_signed_url'], ['agents', 'create'],
+// ElevenLabs (dev.pill.elevenlabs) as audited: elevenlabs/AUDIT.md. Each
+// region is a server of its own; the scopes are the server's own names.
+const ELEVENLABS_REGIONS = {
+  global: 'api.elevenlabs.io', eu: 'api.eu.residency.elevenlabs.io', in: 'api.in.residency.elevenlabs.io', sg: 'api.sg.residency.elevenlabs.io',
+};
+const ELEVENLABS_HOSTS = [
+  'api.elevenlabs.io', 'api.us.elevenlabs.io', 'elevenlabs.io', 'api.eu.residency.elevenlabs.io', 'eu.residency.elevenlabs.io',
+  'api.in.residency.elevenlabs.io', 'in.residency.elevenlabs.io', 'api.sg.residency.elevenlabs.io', 'sg.residency.elevenlabs.io',
 ];
-// Account administration, stored secrets, real calls and messages to people,
-// telephony, reselling and paid production orders: Admin only.
-const ELEVENLABS_ADMIN = [
-  ['service-accounts', 'api-keys', 'create'], ['service-accounts', 'api-keys', 'list'], ['workspaces', 'api-keys', 'disable'], ['workspace', 'invites', 'create'], ['webhooks', 'create'],
-  ['environment-variables', 'create'], ['agents', 'secrets', 'list'], ['agents', 'secrets', 'create'], ['agents', 'twilio', 'outbound_call'], ['agents', 'whatsapp', 'outbound_message'],
-  ['agents', 'batch-calls', 'create'], ['agents', 'phone-numbers', 'create'], ['reception', 'workspaces', 'create'], ['productions', 'orders', 'create'], ['voices', 'delete'], ['history', 'delete'],
-  ['tools', 'delete'], ['tests', 'delete'], ['agents', 'user-memory', 'erase'], ['agents', 'settings', 'update'], ['customer-support', 'tickets', 'create_message'],
-  ['customer-support', 'requesters', 'sync_slack'],
-];
+const ELEVENLABS_READS = ['user_read', 'speech_history_read', 'convai_read', 'pronunciation_dictionaries_read', 'ads_read'];
+// Generations spend credits; the rest change the workspace: Standard only.
+const ELEVENLABS_WRITES = ['text_to_speech', 'voice_generation', 'image_video_generation', 'flows', 'convai_write', 'pronunciation_dictionaries_write', 'ads_write'];
 
 // What AppDrop is never suggested for: developers' flows, store releases,
 // simulator QA and web tools.
@@ -870,8 +896,36 @@ const POLICIES = {
   'dev.pill.openbao': (m, err) => {
     if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it writes the shared ~/.vault-token)');
   },
+  // Heroku, Netlify and Railway keep a browser sign-in in a file under HOME
+  // (`~/.netrc`, macOS's `~/Library/Preferences/netlify`, `~/.railway`), and
+  // the first two in the login keychain unless told not to: each profile
+  // needs a HOME of its own, and the keychain off, or one profile's sign-in
+  // is every profile's and the person's own.
   'dev.pill.heroku': (m, err) => {
     if (m.install?.strategy !== 'npm') err('Heroku installs through npm only');
+    if (m.runtime?.env_overrides?.HEROKU_NETRC_WRITE !== 'true') err('Heroku keeps its sign-in out of the keychain: runtime.env_overrides.HEROKU_NETRC_WRITE "true"');
+    ownHome(m, err, 'Heroku', '~/.netrc', [['login'], ['logout']]);
+    // `heroku auth:logout` clears the account's entry in the native store
+    // whatever HEROKU_NETRC_WRITE says: the person's own on macOS.
+    for (const w of m.auth?.providers ?? [m.auth ?? {}]) if ((w.logout_args ?? []).length) err(`Heroku never signs a profile out with heroku auth:logout, which clears the person's own keychain entry: ${w.id ?? 'auth'} takes no logout_args`);
+  },
+  'dev.pill.netlify': (m, err) => {
+    if (m.runtime?.env_overrides?.NETLIFY_USE_LEGACY_AUTH_STORAGE !== '1') err('Netlify keeps its sign-in out of the keychain: runtime.env_overrides.NETLIFY_USE_LEGACY_AUTH_STORAGE "1"');
+    ownHome(m, err, 'Netlify', '~/Library/Preferences/netlify', [['login'], ['logout'], ['switch']]);
+  },
+  'dev.pill.railway': (m, err) => ownHome(m, err, 'Railway', '~/.railway', [['login'], ['logout']]),
+  'dev.pill.flyctl': (m, err) => {
+    if (m.profiles?.config_dir_env !== 'FLY_CONFIG_DIR') err('Fly.io keeps its sign-in in the profile: profiles.config_dir_env "FLY_CONFIG_DIR"');
+    for (const words of [['auth', 'login'], ['auth', 'logout'], ['auth', 'token']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Fly.io must block ${JSON.stringify(words)} for agents`);
+    for (const flag of ['--access-token', '-t']) if (!(m.runtime?.blocked_flags ?? []).some((f) => !f.subcommand && !f.tier && f.flag === flag)) err(`Fly.io must block ${flag} on every call: it would act as another token's account`);
+  },
+  // `pscale auth login` keeps one login keychain entry per person, synced
+  // through iCloud, with no way to turn it off: its device sign-in is the
+  // node's own (auth.oauth), and no call brings a token of its own.
+  'dev.pill.planetscale': (m, err) => {
+    for (const w of m.auth?.providers ?? [m.auth ?? {}]) if ((w.login_args ?? []).length) err(`PlanetScale signs in on the node itself (auth.oauth), never with pscale's own auth login: ${w.id ?? 'auth'}`);
+    for (const words of [['auth', 'login'], ['auth', 'logout'], ['login'], ['logout']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`PlanetScale must block ${JSON.stringify(words)} for agents`);
+    for (const flag of ['--api-token', '--service-token', '--service-token-id']) if (!(m.runtime?.blocked_flags ?? []).some((f) => !f.subcommand && !f.tier && f.flag === flag)) err(`PlanetScale must block ${flag} on every call`);
   },
   // botocore falls back to ~/.aws/credentials, ~/.aws/config, /etc/boto.cfg
   // and ~/.boto when the profile's own keys are incomplete (no
@@ -957,40 +1011,22 @@ const POLICIES = {
     if (m.auth?.flow !== 'none' || server?.env !== 'COMFY_LOCAL_URL' || server?.type) err('ComfyUI takes the server as a text field read from COMFY_LOCAL_URL (comfy-cli takes http:// only), with flow none');
     if (!(m.auth?.secrets ?? []).every((s) => s.required === false)) err('ComfyUI\'s Comfy API key is optional: required false');
   },
-  // Spec waves/active #15075; AUDIT.md. Read from the 1.18.0 binary's own
-  // catalog (`elevenlabs --help --format json`) on boat.dev.
+  // ElevenLabs's own hosted server replaced elevenlabs/cli, whose macOS
+  // builds check TLS through the Keychain and so fail in Pill's sandbox
+  // (elevenlabs/AUDIT.md, itm_01MAR3NPSAWJGMN39883T2HE58). It registers no
+  // clients, so Pill signs in with its client document, and its read scopes
+  // narrow the grant itself.
   'dev.pill.elevenlabs': (m, err) => {
-    // Sign-in, region and say's stored defaults are the member's; the rest
-    // install code (npx shadcn), write agent skills or code, fetch skills from
-    // an unpinned branch, print a minted token, or send reports to ElevenLabs.
-    for (const words of ELEVENLABS_BLOCKED) if (!has(m.runtime?.blocked_subcommands, words)) err(`ElevenLabs must block ${JSON.stringify(words)}`);
-    const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
-    for (const flag of ELEVENLABS_FLAGS) if (!flags.has(flag)) err(`ElevenLabs must block ${flag} on every call`);
-    // `say` sends (and pays for) its request even with --dry-run.
-    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--dry-run' && deepEqual(f.subcommand, ['say']) && !f.tier)) err('ElevenLabs blocks --dry-run on say: say ignores it and still spends credits');
-    // Review 1 P2-1: `agents init --override` wipes agent_configs/, tool_configs/ and test_configs/ and replaces .gitignore.
-    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--override' && deepEqual(f.subcommand, ['agents', 'init']) && !f.tier)) err('ElevenLabs blocks --override on agents init: it deletes the folder\'s agent, tool and test configs and replaces its .gitignore');
-    if (m.runtime?.env_overrides?.ELEVENLABS_TELEMETRY !== 'off') err('ElevenLabs drops its platform tags: env_overrides.ELEVENLABS_TELEMETRY "off"');
-    // Review 1 P2-3: otherwise macOS and Windows read the member's Keychain or Credential Manager on every run.
-    if (m.runtime?.env_overrides?.FERN_CLI_CREDENTIAL_STORE !== 'file') err('ElevenLabs keeps off the OS credential store: env_overrides.FERN_CLI_CREDENTIAL_STORE "file"');
-    if (m.install?.strategy !== 'github_release') err('ElevenLabs installs the standalone release binary (the npm package is a launcher that downloads one)');
-    for (const [platform, url] of Object.entries(m.install?.download_urls ?? {})) {
-      if (platform.startsWith('linux_') && !/-unknown-linux-musl\.tar\.gz$/.test(url)) err(`ElevenLabs on ${platform} is the static musl build (the gnu one links the system libssl.so.3): ${url}`);
-    }
-    // `auth status` exits 0 while signed out; `user get` exits 2 with no key, 1 with a bad one.
-    if (!deepEqual(m.auth?.test_args, ['user', 'get'])) err('ElevenLabs proves its key with ["user", "get"] (auth status exits 0 signed out)');
-    if (m.profiles?.isolation !== 'xdg_env') err('ElevenLabs keeps each profile in its own XDG folders (isolation xdg_env)');
-    const levels = m.runtime?.tier_subcommands ?? {};
-    const covers = (list, path) => (list ?? []).some((p) => p.length > 0 && p.length <= path.length && p.every((w, i) => w === path[i]));
-    if (!levels.read_only?.length || !levels.standard?.length || levels.admin) err('ElevenLabs lists read_only and standard (admin, unlisted, runs anything not blocked)');
-    for (const prefix of [...(levels.read_only ?? []), ...(levels.standard ?? [])]) {
-      if (prefix.some((w) => ELEVENLABS_DESTRUCTIVE.test(w))) err(`ElevenLabs keeps ${JSON.stringify(prefix)} for Admin: it deletes, erases, removes, revokes, disables or cancels`);
-    }
-    for (const path of ELEVENLABS_SPENDS) if (covers(levels.read_only, path)) err(`ElevenLabs read_only may not run ${path.join(' ')}: it spends credits or writes`);
-    for (const path of ELEVENLABS_ADMIN) if (covers(levels.read_only, path) || covers(levels.standard, path)) err(`ElevenLabs keeps ${path.join(' ')} for Admin`);
-    // As the Rust validator reads it: each read_only prefix in standard as written.
-    for (const prefix of levels.read_only ?? []) if (!has(levels.standard, prefix)) err(`ElevenLabs standard must list every read_only prefix as written: ${JSON.stringify(prefix)}`);
-    for (const host of m.permissions?.network ?? []) if (!/^api\.([a-z]+\.)*elevenlabs\.io$/.test(host)) err(`ElevenLabs reaches only its own API hosts: ${host}`);
+    hostedReadOnly(m, err, 'ElevenLabs', 'https://{region.mcp}/v1/mcp', 'oauth_scopes', ELEVENLABS_READS, ELEVENLABS_WRITES);
+    const region = (m.auth?.fields ?? []).find((f) => f.name === 'region');
+    const regions = Object.fromEntries((region?.options ?? []).map((o) => [o.value, o.vars?.mcp]));
+    if (region?.type !== 'select' || region?.default !== 'global' || !deepEqual(regions, ELEVENLABS_REGIONS)) err(`ElevenLabs picks its server from a region select, global by default: ${JSON.stringify(ELEVENLABS_REGIONS)}`);
+    const oauth = m.auth?.remote_mcp_oauth ?? {};
+    if (oauth.registration !== 'cimd' || oauth.cimd_url !== 'https://pill.dev/oauth/client.json' || oauth.redirect_uri !== 'http://127.0.0.1:51180/') err('ElevenLabs signs in with Pill\'s client document and its one redirect: registration cimd, cimd_url https://pill.dev/oauth/client.json, redirect_uri http://127.0.0.1:51180/');
+    // Exact, so no webhook, workspace member or group scope is ever asked for.
+    if (!deepEqual(oauth.scopes?.standard, [...ELEVENLABS_READS, ...ELEVENLABS_WRITES])) err(`ElevenLabs's Standard asks for ${JSON.stringify([...ELEVENLABS_READS, ...ELEVENLABS_WRITES])} alone, never webhooks, members or groups`);
+    if (!deepEqual(m.permissions?.network, ELEVENLABS_HOSTS)) err(`ElevenLabs reaches each region's server and sign-in hosts alone: permissions.network ${JSON.stringify(ELEVENLABS_HOSTS)}`);
+    if (/ELEVENLABS_|FERN_CLI|xi-api-key|elevenlabs\/cli|settings\/api-keys/.test(JSON.stringify(m))) err('ElevenLabs never names its CLI or an API key: it is the hosted server, signed in to with OAuth');
   },
   // Softeria's server as audited: no OS keychain, every file it writes in the
   // profile, its own read-only switch at read_only, and neither account
@@ -2410,6 +2446,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   if (manifest.permissions?.public_webhook === true) err('permissions.public_webhook is true');
   for (const why of remoteKeyProblems(manifest, audit)) err(why);
   for (const why of remoteHeaderProblems(manifest, audit)) err(why);
+  for (const why of deviceSignInProblems(manifest)) err(why);
   checkAdapters(manifest, err);
   POLICIES[manifest.id]?.(manifest, err);
   for (const why of notAffectedProblems(manifest, audit)) err(why);
@@ -2792,9 +2829,6 @@ const OSV_PACKAGES = {
   'dev.pill.replicate': { ecosystem: 'Go', name: 'github.com/replicate/cli' },
   'dev.pill.bitwarden': { ecosystem: 'npm', name: '@bitwarden/cli' },
   'dev.pill.agent-browser': { ecosystem: 'npm', name: 'agent-browser' },
-  // The official npm launcher ships the same version as the release binary
-  // (crates.io `elevenlabs-cli` is an unrelated third-party crate).
-  'dev.pill.elevenlabs': { ecosystem: 'npm', name: '@elevenlabs/cli' },
   'dev.pill.stripe-link': { ecosystem: 'npm', name: '@stripe/link-cli' },
   // Pill's vetted PyPI mirror (pill-flighty-mcp) of upstream's own
   // flighty-mcp: OSV and the repository's advisories name upstream's.
@@ -3751,14 +3785,28 @@ function catalogIdsOf(root) {
   return catalog;
 }
 
-// What is wrong with a manifest's `instead`: it names an integration in the
-// catalog, and never this one.
+// What is wrong with a manifest's `instead`, its own and each of its ways'
+// in (`auth.providers[].instead`): it names an integration in the catalog,
+// and never this one. A way's `says` is one whole sentence, as the sheet
+// draws it by itself; the manifest's own stops before the other's name.
 function insteadProblem(manifest, catalogIds) {
-  const other = manifest?.instead?.id;
-  if (!other) return null;
-  if (other === manifest.id) return `instead.id ${other} is this integration: it names another one, never this one`;
-  if (!catalogIds.has(other)) return `instead.id ${other} is no integration here`;
-  return null;
+  const wrongId = (at, other) => {
+    if (other === manifest.id) return `${at}.id ${other} is this integration: it names another one, never this one`;
+    if (!catalogIds.has(other)) return `${at}.id ${other} is no integration here`;
+    return null;
+  };
+  const wrong = [];
+  const own = manifest?.instead?.id;
+  if (own) wrong.push(wrongId('instead', own));
+  const providers = manifest?.auth?.providers;
+  for (const provider of Array.isArray(providers) ? providers : []) {
+    if (provider?.instead == null) continue;
+    const at = `auth.providers[${provider.id}].instead`;
+    const { id, says } = provider.instead;
+    wrong.push(typeof id === 'string' && id ? wrongId(at, id) : `${at} names no integration: give its id`);
+    if (typeof says !== 'string' || !says.trim() || says !== says.trim() || !/[.?!]$/.test(says)) wrong.push(`${at}.says is one whole sentence: no space at either end, and a stop at its end`);
+  }
+  return wrong.filter(Boolean).join('; ') || null;
 }
 
 // ------------------------------------------------------------ self-test
@@ -4718,6 +4766,70 @@ async function selfTest() {
     for (const scope of ['payments:read', 'timesheets:write', 'time-tracking:write', 'milestones:write', 'ic-payment-items:write', 'pay-and-bill:read', 'payment-statements:write', 'contracts:write', 'webhooks:write', 'tokens:write']) ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push(scope); }).some((x) => x.includes(scope)), `Deel never asks for ${scope}`);
     ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('time-off:write'); }).length > 0, "Deel's Read-only asks for *:read alone");
   }
+  // The five hosting CLIs that sign in through the browser: each shipped
+  // manifest passes its policy, and losing what keeps a profile's sign-in its
+  // own, or lets an agent change it, fails it.
+  {
+    const shipped = (folder) => JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+    const says = (m) => {
+      const out = deviceSignInProblems(m);
+      POLICIES[m.id](m, (why) => out.push(why));
+      return out;
+    };
+    const cases = [
+      ['heroku', 'HEROKU_NETRC_WRITE', (m) => { delete m.runtime.env_overrides.HEROKU_NETRC_WRITE; }],
+      ['heroku', 'profiles.isolate_home', (m) => { delete m.profiles.isolate_home; }],
+      ['heroku', 'takes no logout_args', (m) => { m.auth.providers[0].logout_args = ['auth:logout']; }],
+      ['netlify', 'NETLIFY_USE_LEGACY_AUTH_STORAGE', (m) => { m.runtime.env_overrides.NETLIFY_USE_LEGACY_AUTH_STORAGE = '0'; }],
+      ['netlify', 'profiles.isolate_home', (m) => { m.profiles.isolate_home = false; }],
+      ['netlify', '["switch"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['switch'])); }],
+      ['railway', 'profiles.isolate_home', (m) => { delete m.profiles.isolate_home; }],
+      ['railway', '["login"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }],
+      ['flyctl', 'FLY_CONFIG_DIR', (m) => { delete m.profiles.config_dir_env; }],
+      ['flyctl', '["auth","logout"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['auth', 'logout'])); }],
+      ['flyctl', '--access-token', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--access-token'); }],
+      ['flyctl', 'must block -t', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '-t'); }],
+      ['planetscale', 'never with pscale\'s own auth login', (m) => { m.auth.providers[0].login_args = ['auth', 'login', '--format', 'json']; }],
+      ['planetscale', '--api-token', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--api-token'); }],
+      ['planetscale', 'permissions.network', (m) => { m.auth.providers[0].oauth.token_url = 'https://auth.example.com/oauth/token'; }],
+      ['planetscale', 'runtime.mode cli', (m) => { m.runtime.mode = 'stdio_mcp'; }],
+    ];
+    for (const folder of new Set(cases.map(([f]) => f))) ok(says(shipped(folder)).length === 0, `the shipped ${folder} manifest passes its policy`);
+    for (const [folder, what, change] of cases) {
+      const m = shipped(folder);
+      change(m);
+      ok(says(m).some((x) => x.includes(what)), `${folder}: losing ${what} is caught`);
+    }
+    ok(hostCovered(['*.example.com'], 'auth.example.com') && !hostCovered(['*.example.com'], 'example.com') && !hostCovered(['*.example.com'], 'evilexample.com') && !hostCovered(['example.com'], 'auth.example.com'), 'a wildcard covers names under a domain, never the domain or a look-alike');
+    // How `login_args` sign in, and a device sign-in the machine runs itself: the schema's own rules.
+    const schema = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
+    const schemaSays = (folder, change) => {
+      const m = shipped(folder);
+      change(m.auth.providers[0], m);
+      return validate(schema, schema, m).length > 0;
+    };
+    ok(!schemaSays('heroku', () => {}) && !schemaSays('planetscale', () => {}) && !schemaSays('flyctl', () => {}), 'the schema takes all three shapes');
+    for (const [what, folder, change] of [
+      ['a key with no terminal', 'heroku', (w) => { delete w.login_terminal; }],
+      ['an empty key prompt', 'heroku', (w) => { w.login_terminal_enter_on = ''; }],
+      ['a control character in a key prompt', 'heroku', (w) => { w.login_terminal_enter_on = 'Press\nany'; }],
+      ['a key prompt over 64 characters', 'heroku', (w) => { w.login_terminal_enter_on = 'x'.repeat(65); }],
+      ['a terminal with no login_args', 'planetscale', (w) => { w.login_terminal = true; }],
+      ['a page alone with no login_args', 'planetscale', (w) => { w.login_url_only = true; }],
+      ['a page alone on a pasted key', 'heroku', (w, m) => { m.auth.providers[1].login_url_only = true; }],
+      ['a network of the machine\'s with no login_args', 'planetscale', (w) => { w.login_same_network = true; }],
+      ['a network of the machine\'s on a pasted key', 'heroku', (w, m) => { m.auth.providers[1].login_same_network = true; }],
+      ['a code to paste beside one to type', 'flyctl', (w) => { delete w.login_url_only; }],
+      ['a code to paste into a terminal', 'flyctl', (w) => { w.login_terminal = true; }],
+      ['a code on the input of a device_code way', 'flyctl', (w) => { delete w.login_complete_args; w.login_stdin_code = true; }],
+      ['a second step with no code', 'flyctl', (w) => { w.login_complete_args = ['auth', 'login', '--code']; }],
+      ['a sign-out of the program\'s', 'planetscale', (w) => { w.logout_args = ['auth', 'logout']; }],
+      ['no test', 'planetscale', (w) => { delete w.test_args; delete w.test_json_match; }],
+      ['a plain http address', 'planetscale', (w) => { w.oauth.device_url = 'http://auth.planetscale.com/x'; }],
+      ['an address with a placeholder', 'planetscale', (w) => { w.oauth.revoke_url = 'https://{host}/oauth/revoke'; }],
+      ['scopes by level', 'planetscale', (w) => { w.oauth.scopes = { read_only: ['read_user'] }; }],
+    ]) ok(schemaSays(folder, change), `the schema refuses ${what}`);
+  }
   // The shipped AWS manifest passes its policy; losing either pin fails it.
   const awsPolicy = (m) => {
     const out = [];
@@ -4823,44 +4935,30 @@ async function selfTest() {
     };
     const copy = () => JSON.parse(JSON.stringify(shipped));
     ok(says(shipped).length === 0, `the shipped ElevenLabs manifest holds its rule: ${says(shipped).join('; ')}`);
-    for (const words of [['say', 'config'], ['residency'], ['components'], ['onboard'], ['generate-skills']]) {
+    for (const [what, why, weaken] of [
+      ['installed as a CLI again', 'its own hosted MCP', (m) => { m.tier = 'open_source_cli'; m.install.strategy = 'github_release'; m.runtime.mode = 'cli'; }],
+      ['at another address', 'runs at', (m) => { m.runtime.remote_mcp_url = 'https://api.elevenlabs.io/v1/mcp-creative'; }],
+      ['taking an API key', 'keeps no key', (m) => { m.auth.secrets = [{ name: 'api_key', env: 'ELEVENLABS_API_KEY' }]; }],
+      ['naming its CLI', 'never names its CLI', (m) => { m.upstream_repo = 'https://github.com/elevenlabs/cli'; }],
+      ['without a region', 'region select', (m) => { m.auth.fields[0].options.pop(); }],
+      ['sending a region elsewhere', 'region select', (m) => { m.auth.fields[0].options[1].vars.mcp = 'mcp.example.com'; }],
+      ['with another default region', 'region select', (m) => { m.auth.fields[0].default = 'eu'; }],
+      ['registering its own client', 'client document', (m) => { m.auth.remote_mcp_oauth.registration = 'auto'; }],
+      ['with another client document', 'client document', (m) => { m.auth.remote_mcp_oauth.cimd_url = 'https://example.com/client.json'; }],
+      ['with another redirect', 'client document', (m) => { m.auth.remote_mcp_oauth.redirect_uri = 'http://127.0.0.1:51122/'; }],
+      ['holding Read-only by annotations', 'Read-only is held by', (m) => { m.auth.remote_mcp_oauth.read_only_enforcement = 'tool_annotations'; }],
+      ['Read-only spending credits', 'never asks for text_to_speech', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('text_to_speech'); }],
+      ['Read-only changing agents', 'never asks for convai_write', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('convai_write'); }],
+      ['Standard inviting members', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('workspace_members_invite'); }],
+      ['Standard writing webhooks', 'never webhooks, members or groups', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push('webhooks_write'); }],
+      ['with an Admin level', 'capability_tiers', (m) => { m.runtime.capability_tiers.push('admin'); }],
+      ['reaching another host', 'permissions.network', (m) => { m.permissions.network.push('example.com'); }],
+      ['with a trigger', 'no triggers', (m) => { m.triggers = [{ id: 'conversations.new' }]; }],
+    ]) {
       const m = copy();
-      m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((e) => JSON.stringify(e) !== JSON.stringify(words));
-      ok(says(m).some((w) => w.includes(JSON.stringify(words))), `ElevenLabs without ${words.join(' ')} blocked is caught`);
+      weaken(m);
+      ok(says(m).some((w) => w.includes(why)), `ElevenLabs ${what} is caught`);
     }
-    for (const flag of ['--player', '--base-url', '--xi-api-key', '--params']) {
-      const m = copy();
-      m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag);
-      ok(says(m).some((w) => w.includes(flag)), `ElevenLabs without ${flag} blocked is caught`);
-    }
-    const dry = copy();
-    dry.runtime.blocked_flags = dry.runtime.blocked_flags.filter((f) => f.flag !== '--dry-run');
-    ok(says(dry).some((w) => w.includes('--dry-run on say')), 'ElevenLabs without --dry-run blocked on say is caught');
-    const wipe = copy();
-    wipe.runtime.blocked_flags = wipe.runtime.blocked_flags.filter((f) => f.flag !== '--override');
-    ok(says(wipe).some((w) => w.includes('--override on agents init')), 'ElevenLabs without --override blocked on agents init is caught');
-    for (const [flag, why] of [['--dry-run', '--dry-run on say'], ['--override', '--override on agents init']]) {
-      const tiered = copy();
-      tiered.runtime.blocked_flags = tiered.runtime.blocked_flags.map((f) => (f.flag === flag ? { ...f, tier: 'read_only' } : f));
-      ok(says(tiered).some((w) => w.includes(why)), `ElevenLabs blocking ${flag} at one level alone is caught`);
-    }
-    const keyring = copy();
-    delete keyring.runtime.env_overrides.FERN_CLI_CREDENTIAL_STORE;
-    ok(says(keyring).some((w) => w.includes('FERN_CLI_CREDENTIAL_STORE')), 'ElevenLabs reading the OS credential store is caught');
-    for (const [level, prefix, why] of [['read_only', ['say'], 'spends credits'], ['read_only', ['text-to-speech'], 'spends credits'], ['standard', ['voices', 'delete'], 'for Admin'], ['standard', ['agents', 'twilio'], 'for Admin'], ['standard', ['service-accounts'], 'for Admin'], ['standard', ['agents', 'user-memory'], 'for Admin'], ['standard', ['agents', 'user-memory', 'erase'], 'deletes'], ['standard', ['agents', 'settings'], 'for Admin'], ['standard', ['customer-support'], 'for Admin']]) {
-      const m = copy();
-      m.runtime.tier_subcommands[level].push(prefix);
-      ok(says(m).some((w) => w.includes(why)), `ElevenLabs ${level} ${prefix.join(' ')} is caught`);
-    }
-    const short = copy();
-    short.runtime.tier_subcommands.standard = short.runtime.tier_subcommands.standard.filter((p) => JSON.stringify(p) !== '["voices","settings","get"]');
-    ok(says(short).some((w) => w.includes('as written')), 'ElevenLabs read_only covered only by a shorter standard prefix is caught');
-    const gnu = copy();
-    gnu.install.download_urls.linux_x86_64 = gnu.install.download_urls.linux_x86_64.replace('-musl', '-gnu');
-    ok(says(gnu).some((w) => w.includes('musl')), 'ElevenLabs on a gnu Linux build is caught');
-    const probe = copy();
-    probe.auth.test_args = ['auth', 'status'];
-    ok(says(probe).some((w) => w.includes('user')), 'ElevenLabs probing with auth status is caught');
   }
   const link = { id: 'dev.pill.stripe-link', upstream_repo: 'https://github.com/stripe/link-cli' };
   ok(downloadProblem(link, 'https://github.com/stripe/link-cli/releases/download/%40stripe/link-cli%401.7.1/link-cli-linux-x64') === null, 'a changesets tag with a slash, of its own repo');
@@ -5130,6 +5228,19 @@ async function selfTest() {
   ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.nowhere' } }, catalog)?.includes('is no integration here'), 'instead naming nothing in the catalog is refused');
   ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.your-browser' } }, catalog)?.includes('never this one'), 'instead naming itself is refused');
   ok(insteadProblem({ id: 'dev.pill.your-browser' }, catalog) === null, 'no instead, no problem');
+  // A way in's own `instead`: the same catalog, and a whole sentence.
+  const wayInstead = (...insteads) => insteadProblem({ id: 'dev.pill.your-browser', auth: { providers: insteads.map((instead, n) => ({ id: `way${n}`, ...(instead ? { instead } : {}) })) } }, catalog);
+  const whole = 'Does more with one sign-in.';
+  ok(wayInstead(null, { id: 'dev.pill.agent-browser', says: whole }) === null, "a way's instead naming an integration in the catalog passes");
+  const nowhere = wayInstead(null, { id: 'dev.pill.nowhere', says: whole });
+  ok(nowhere?.includes('auth.providers[way1].instead.id dev.pill.nowhere is no integration here'), "a way's instead naming nothing in the catalog is refused, by its way");
+  ok(wayInstead({ id: 'dev.pill.your-browser', says: whole })?.includes('never this one'), "a way's instead naming its own integration is refused");
+  ok(wayInstead({ says: whole })?.includes('names no integration'), "a way's instead with no id is refused");
+  for (const says of [undefined, '', ' ', ` ${whole}`, `${whole} `, 'Does more with one sign-in', 'Does more with one sign-in:'])
+    ok(wayInstead({ id: 'dev.pill.agent-browser', says })?.includes('one whole sentence'), `a way's instead that says ${JSON.stringify(says)} is refused`);
+  for (const says of ['Want your calendar too?', 'One sign-in for everything!']) ok(wayInstead({ id: 'dev.pill.agent-browser', says }) === null, `a way's instead may end as ${JSON.stringify(says)} does`);
+  const both = wayInstead({ id: 'dev.pill.nowhere', says: whole }, { id: 'dev.pill.gone', says: 'No stop' });
+  ok(both?.includes('dev.pill.nowhere') && both.includes('dev.pill.gone') && both.includes('one whole sentence'), 'every way with a problem is named, not only the first');
   const root = mkdtempSync(join(tmpdir(), 'pill-audit-catalog-'));
   try {
     const put = (folder, text) => {
@@ -6006,8 +6117,8 @@ function sharedProgramProblems(manifests) {
   return out;
 }
 
-// `instead` names an integration in the whole catalog (not only the
-// `--only` subset), and never this one.
+// `instead`, a manifest's own and each way in's, names an integration in the
+// whole catalog (not only the `--only` subset), and never this one.
 const catalogIds = catalogIdsOf(opts.root);
 for (const e of entries) {
   const why = insteadProblem(e.manifest, catalogIds);

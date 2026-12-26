@@ -1791,7 +1791,12 @@ async fn an_action_for_an_archived_thread_is_refused_not_lost() {
     assert_eq!(refused.status, 409, "{said}");
     assert!(said.contains("takes no actions now") && !said.contains("archived"), "a visitor is not told of threads: {said}");
     let refused = app_read(&s, &member, "cards.action", press()).await.unwrap_err();
-    assert!(refused.contains("archived"), "{refused}");
+    assert_eq!(refused, "Not sent: this card's thread is settled. Restore it first");
+    // Pressed on, it says so still: a press at a settled thread takes none
+    // of the card's rate, so it is never told to wait instead.
+    for _ in 0..pill_hub::cards::http::ACTIONS_PER_MINUTE {
+        assert_eq!(app_read(&s, &member, "cards.action", press()).await.unwrap_err(), refused);
+    }
     apply(&s.hub, member.clone(), "thread.unarchive", json!({ "thread": worker })).await;
     assert_eq!(public_action(&s, &id).await.status, 202);
     app_read(&s, &member, "cards.action", press()).await.unwrap();

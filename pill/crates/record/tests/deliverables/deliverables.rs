@@ -4392,6 +4392,6 @@ fn an_open_outward_draft_keeps_its_file_whenever_it_was_raised() {
     assert_eq!(committed_detail(&over)["squashed_attachment"], file.as_str(), "the ask is older than the save it squashed");
     assert!(s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "kept for the ask");
 
-    s.w.ok(s.human.clone(), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask, note: String::new() }));
+    s.w.ok(s.human.clone(), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
     assert!(!s.w.store.attachment_referenced_by_deliverables(&file).unwrap(), "nothing open names it");
 }

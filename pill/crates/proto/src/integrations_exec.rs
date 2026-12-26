@@ -19,9 +19,12 @@
 //!   `BAKU_RUNTIME_DIR` point inside the profile's private folder on macOS
 //!   and Linux alike ([`ISOLATED_ENV`]), and `HOME` too on Linux
 //!   ([`ISOLATED_HOME`]). On macOS `HOME` stays the person's (`rules` §3:
-//!   `~/Library` and the login Keychain are found from it); each manifest's
-//!   config flag or variable keeps a profile apart there. Nothing the hub
-//!   sends may move any of them ([`env_reserved`]).
+//!   `~/Library` and the login Keychain are found from it) and each
+//!   manifest's config flag or variable keeps a profile apart there, unless
+//!   the manifest opts in to the profile's own `HOME` there too
+//!   (`profiles.isolate_home`, [`IntegrationRunSpec::isolate_home`]: a CLI
+//!   that needs neither). No variable the hub sends may move any of them
+//!   ([`env_reserved`]).
 //! - **A call from elsewhere is contained** ([`IntegrationRunSpec::proxied`]):
 //!   it runs in an empty folder made for it alone, and no word of the
 //!   caller's may name a path out of it ([`escapes`]).
@@ -85,6 +88,36 @@ pub const INTEGRATION_EGRESS_CONFINEMENT_FEATURE: &str = "integration_egress_con
 /// update it, never sends it the call (its exec allowlist would refuse the
 /// helper).
 pub const INTEGRATION_EXEC_HELPERS_FEATURE: &str = "integration_exec_helpers";
+
+/// The feature that says a node has [`SECRET_ENV_HELPER_BIN`] beside it,
+/// and fills a seed file's [`SeedPart::SecretEnvHelper`] with where it is
+/// ([`crate::wire::HOST_FEATURES`]). Said whatever the node can confine: a
+/// call from its own machine reads the same seed file. One without it (from
+/// before, or installed without the program) is sent the system's
+/// [`SYSTEM_SECRET_ENV_HELPER`] in its place
+/// ([`IntegrationOp::lower_secret_env_helper`]), never refused.
+pub const INTEGRATION_SECRET_ENV_HELPER_FEATURE: &str = "integration_secret_env_helper";
+
+/// Pill's own program that prints one variable of its environment, shipped
+/// beside `pill-node`: what a tool's config runs to read a secret the run
+/// was given (`{{secret_env_helper}}` in a seed template). It starts
+/// nothing and is no other program by another name, as the system's
+/// `printenv` is where coreutils is one file with `env` (Ubuntu since
+/// 25.10, BusyBox).
+pub const SECRET_ENV_HELPER_BIN: &str = "pill-printenv";
+
+/// Whether `name` (a helper's, or a file's) is [`SECRET_ENV_HELPER_BIN`]: in
+/// any case and with or without `.exe`, as a node finds a program. The one
+/// rule the hub lowers and reserves by and the node resolves and confines by;
+/// a manifest writes it as it is.
+pub fn is_secret_env_helper_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name) == SECRET_ENV_HELPER_BIN
+}
+
+/// What stands in for [`SECRET_ENV_HELPER_BIN`] on a node without it
+/// ([`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]).
+pub const SYSTEM_SECRET_ENV_HELPER: &str = "printenv";
 
 /// The feature that says a node lets a call from elsewhere reach the public
 /// address ranges its manifest names ([`IntegrationRunSpec::allowed_cidrs`],
@@ -701,6 +734,23 @@ pub const INTEGRATION_OWNER_STEP_TERMINAL_FEATURE: &str = "integration_owner_ste
 /// the step as one it cannot read. The hub says to update that machine.
 pub const INTEGRATION_OWNER_STEP_INPUT_FEATURE: &str = "integration_owner_step_input";
 
+/// The feature that says a node answers an owner's sign-in at a terminal
+/// that waits for a key before it goes on
+/// ([`IntegrationRunSpec::terminal_enter_on`]: `heroku login`'s "Press any
+/// key"): one line end, once, after what the step printed holds the words
+/// named. Said where a terminal can be opened (macOS and Linux), never by
+/// every machine ([`crate::wire::HOST_FEATURES`]). A node without it would
+/// drop the ask and leave the step waiting until its time runs out: it is
+/// never sent one ([`IntegrationOp::needs_owner_step_terminal_enter_feature`]).
+pub const INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE: &str = "integration_owner_step_terminal_enter";
+
+/// The node signs a profile in with OAuth's device grant (RFC 8628) itself
+/// ([`OauthDeviceRun`]): no program runs, the access token is kept in the
+/// profile's own secrets on that machine and never crosses the wire, and
+/// the sign-out revokes and forgets it. A node without it is never sent
+/// either step ([`IntegrationOp::needs_oauth_device_feature`]).
+pub const INTEGRATION_OAUTH_DEVICE_FEATURE: &str = "integration_oauth_device";
+
 /// The node signs a profile in to AWS IAM Identity Center itself (its
 /// `auth.aws_sso` way, [`AwsSsoRun`]): the device sign-in, the session
 /// kept in the profile's own secrets on that machine, and role credentials
@@ -997,11 +1047,11 @@ pub const OWNER_STEP_PROMPT_TEXT_MOST: usize = 200;
 pub const OWNER_STEP_ERROR_TEXT_MOST: usize = 1_000;
 
 /// How long a running session may go unpolled before its machine ends it:
-/// `idle_ms` ([`OWNER_STEP_IDLE_EXPIRE_MS`]); once a one-time code, or the
-/// page to approve on, is shown, as long as the code works (`expires_in_secs`, else a device code's
-/// usual 15 minutes), never longer than a session runs
-/// ([`OWNER_STEP_SESSION_MAX_MS`]). The owner is entering that code
-/// elsewhere, maybe with Pill's page asleep on a phone.
+/// `idle_ms` ([`OWNER_STEP_IDLE_EXPIRE_MS`]); once a one-time code or the
+/// page to approve on is shown, as long as it works (`expires_in_secs`,
+/// else a device code's usual 15 minutes), never longer than a session runs
+/// ([`OWNER_STEP_SESSION_MAX_MS`]). The owner is approving it elsewhere,
+/// maybe with Pill's page asleep on a phone.
 pub fn owner_step_idle_limit_ms(idle_ms: u64, parsed: &OwnerStepParsed) -> u64 {
     if !parsed.sends_owner_away() {
         return idle_ms;
@@ -1017,6 +1067,15 @@ pub fn owner_step_idle_limit_ms(idle_ms: u64, parsed: &OwnerStepParsed) -> u64 {
 /// a word, and the tool would read its owner's own config (`~/.cntb.yaml`)
 /// in its place. The hub says to update that machine.
 pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_config_file";
+
+/// The feature that says a node points `HOME` at the profile's own folder
+/// on macOS too where a run asks for it
+/// ([`IntegrationRunSpec::isolate_home`]). A node without it is never sent
+/// such a run: an older node would drop the ask without a word, and on
+/// macOS the tool would read and write its owner's own home
+/// (`~/.cache/cntb/token`) in its place. The hub says to update that
+/// machine.
+pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 
 /// The feature that says a node pipes an agent's run its own standard input
 /// ([`IntegrationOp::Exec`]'s `stdin`, at most [`EXEC_STDIN_MOST`] bytes),
@@ -1142,13 +1201,16 @@ pub const ISOLATED_ENV: &[(&str, &str)] = &[
     ("BAKU_RUNTIME_DIR", "run"),
 ];
 
-/// `HOME`, pointed inside the profile's folder on Linux alone. On macOS it
-/// is never overridden (`rules` §3): `~/Library` (iMessage's database) and
-/// the login Keychain are found from it, and a made-up one raises Keychain
-/// dialogs on the owner's screen.
+/// `HOME`, pointed inside the profile's folder on Linux. On macOS it is
+/// left alone (`rules` §3): `~/Library` (iMessage's database) and the login
+/// Keychain are found from it, and a made-up one raises Keychain dialogs on
+/// the owner's screen. Only a run that asks for it
+/// ([`IntegrationRunSpec::isolate_home`]) has its own there too.
 pub const ISOLATED_HOME: (&str, &str) = ("HOME", "home");
 
-/// Whether `HOME` is pointed into the profile on this system.
+/// Whether `HOME` is pointed into the profile on this system for every
+/// run, one that does not ask for it ([`IntegrationRunSpec::isolate_home`])
+/// included.
 pub const fn isolates_home() -> bool {
     !cfg!(target_os = "macos")
 }
@@ -1385,6 +1447,13 @@ pub struct IntegrationRunSpec {
     /// Only to a node with [`INTEGRATION_SECRET_CONFIG_FILE_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_config_file: Option<SecretConfigFileSpec>,
+    /// `HOME` is the profile's own folder ([`ISOLATED_HOME`]) on macOS too
+    /// (`profiles.isolate_home`: Contabo's `cntb` keeps its token cache
+    /// under `~/.cache` whatever `XDG_CACHE_HOME` says). Never for a program
+    /// that needs the Keychain or `~/Library`. Only to a node with
+    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolate_home: bool,
     /// The profile signs in to AWS IAM Identity Center (`auth.aws_sso`):
     /// the node mints the role's short-lived credentials into
     /// [`AWS_SSO_CREDENTIAL_ENVS`] before the program runs, and runs the
@@ -1401,13 +1470,30 @@ pub struct IntegrationRunSpec {
     /// output on a pseudo-terminal, its standard error a pipe. Set by the
     /// hub only on a `browser_session` way's `auth.login_args`, which opens
     /// a window on the owner's own screen (uber-cli's `uber login` opens it
-    /// only at a terminal). Honoured by the node for an owner's step alone,
+    /// only at a terminal), and on a `device_code` way's that asks for it
+    /// (`auth.login_terminal`: `netlify login`, `heroku login`). Honoured by the node for an owner's step alone,
     /// never for an agent's run or a call from elsewhere. Left out
     /// (`false`) by an older hub; sent only to a node with
     /// [`INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] (an older one would run
     /// it on pipes).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,
+    /// What the step prints before it waits for a key
+    /// (`auth.login_terminal_enter_on`: Heroku's "Press any key"): once its
+    /// output holds these words the node types one line end into its
+    /// terminal, once, and nothing else ever. Only beside
+    /// [`Self::terminal`], checked on both sides
+    /// ([`terminal_enter_on_check`]), and only to a node with
+    /// [`INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_enter_on: Option<String>,
+    /// The owner's sign-in or sign-out is OAuth's device grant, run by the
+    /// node itself (`auth.oauth` with a `device_url` and a `token_env`):
+    /// set on those two steps alone, never on an agent's run or a check,
+    /// which only read the token kept. Only to a node with
+    /// [`INTEGRATION_OAUTH_DEVICE_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_device: Option<OauthDeviceRun>,
     /// The run may be given no standard input at all: a `read_only` run of
     /// a CLI whose manifest does not opt in
     /// (`runtime.allow_read_only_stdin`), since a tool reading a script or
@@ -1657,6 +1743,112 @@ pub fn aws_sso_run_check(run: &AwsSsoRun) -> Result<(), String> {
     Ok(())
 }
 
+/// An OAuth device sign-in (RFC 8628) the node runs itself, as the hub
+/// planned it from the manifest's own words: none of it secret (a public
+/// client has no secret).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OauthDeviceRun {
+    /// Where a code is asked for (`oauth.device_url`).
+    pub device_url: String,
+    /// Where the token is polled for (`oauth.token_url`).
+    pub token_url: String,
+    /// Where the token is revoked at a sign-out (`oauth.revoke_url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke_url: Option<String>,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// The kept secret the access token is sealed under, and the variable
+    /// it reaches the program in (`oauth.token_env`).
+    pub token_env: String,
+}
+
+impl OauthDeviceRun {
+    /// Its addresses, each with the manifest's name for it.
+    pub fn urls(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [("device_url", Some(self.device_url.as_str())), ("token_url", Some(self.token_url.as_str())), ("revoke_url", self.revoke_url.as_deref())].into_iter().filter_map(|(name, url)| Some((name, url?)))
+    }
+}
+
+/// The longest address an OAuth device sign-in names.
+pub const OAUTH_DEVICE_URL_MOST: usize = 512;
+/// The longest client id an OAuth device sign-in names.
+pub const OAUTH_DEVICE_CLIENT_ID_MOST: usize = 256;
+/// The most scopes an OAuth device sign-in asks for, and the longest one.
+pub const OAUTH_DEVICE_SCOPES_MOST: usize = 32;
+pub const OAUTH_DEVICE_SCOPE_MOST: usize = 128;
+/// The longest [`IntegrationRunSpec::terminal_enter_on`].
+pub const TERMINAL_ENTER_ON_MOST: usize = 64;
+
+/// The host of an address the node itself calls for an OAuth device
+/// sign-in: `https://`, at most [`OAUTH_DEVICE_URL_MOST`] bytes, no user,
+/// port, query, fragment, whitespace, control character, backslash or
+/// `{placeholder}`, and a public name ([`network_host_check`]).
+pub fn oauth_device_url_host(url: &str) -> Result<String, String> {
+    if url.len() > OAUTH_DEVICE_URL_MOST || !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains(['\\', '{', '}']) {
+        return Err("is too long, or holds whitespace, a control character, a backslash or a placeholder".into());
+    }
+    let Some(rest) = url.strip_prefix("https://") else { return Err("is not https://".into()) };
+    if rest.contains(['?', '#']) {
+        return Err("holds a query or a fragment".into());
+    }
+    let host = rest.split('/').next().unwrap_or_default();
+    match network_host_check(host) {
+        Ok(host) if !host.contains('*') => Ok(host),
+        _ => Err("does not name a public host alone".into()),
+    }
+}
+
+/// Whether `host` (lower case) is one `allowed` names
+/// ([`network_host_check`]'s forms): itself, or a name under a `*.`
+/// wildcard, never the wildcard's own domain.
+pub fn network_host_covered(allowed: &[String], host: &str) -> bool {
+    allowed.iter().any(|pattern| {
+        let pattern = pattern.to_ascii_lowercase();
+        match pattern.strip_prefix("*.") {
+            Some(domain) => host.strip_suffix(domain).is_some_and(|under| under.len() > 1 && under.ends_with('.')),
+            None => pattern == host,
+        }
+    })
+}
+
+/// An [`OauthDeviceRun`], checked on both sides: each address
+/// ([`oauth_device_url_host`]) on a host `allowed` names (the manifest's
+/// `permissions.network`), a client id of printable characters, at most
+/// [`OAUTH_DEVICE_SCOPES_MOST`] scopes of RFC 6749's own characters, and a
+/// variable a secret may reach a program in.
+pub fn oauth_device_run_check(run: &OauthDeviceRun, allowed: &[String]) -> Result<(), String> {
+    for (name, url) in run.urls() {
+        let host = oauth_device_url_host(url).map_err(|why| format!("the sign-in's {name} {why}"))?;
+        if !network_host_covered(allowed, &host) {
+            return Err(format!("the sign-in's {name} is at {host}, which permissions.network does not name"));
+        }
+    }
+    if !(1..=OAUTH_DEVICE_CLIENT_ID_MOST).contains(&run.client_id.len()) || !run.client_id.bytes().all(|b| b.is_ascii_graphic()) || run.client_id.contains(['{', '}']) {
+        return Err(format!("the sign-in's client_id is not 1 to {OAUTH_DEVICE_CLIENT_ID_MOST} printable characters written out"));
+    }
+    if run.scopes.len() > OAUTH_DEVICE_SCOPES_MOST {
+        return Err(format!("the sign-in asks for more than {OAUTH_DEVICE_SCOPES_MOST} scopes"));
+    }
+    if run.scopes.iter().any(|scope| !(1..=OAUTH_DEVICE_SCOPE_MOST).contains(&scope.len()) || !scope.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')) {
+        return Err(format!("the sign-in asks for a scope that is not 1 to {OAUTH_DEVICE_SCOPE_MOST} of OAuth's own characters"));
+    }
+    if !env_name_ok(&run.token_env) || env_reserved(&run.token_env) {
+        return Err("the sign-in's token_env is not a variable a secret may be kept in".into());
+    }
+    Ok(())
+}
+
+/// Whether `text` may be a [`IntegrationRunSpec::terminal_enter_on`]: 1 to
+/// [`TERMINAL_ENTER_ON_MOST`] printable ASCII characters, not all spaces.
+pub fn terminal_enter_on_check(text: &str) -> Result<(), String> {
+    if (1..=TERMINAL_ENTER_ON_MOST).contains(&text.len()) && text.bytes().all(|b| (b' '..=b'~').contains(&b)) && !text.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(format!("is not 1 to {TERMINAL_ENTER_ON_MOST} printable ASCII characters"))
+    }
+}
+
 /// What an integration's output redaction scrubs (`runtime.output_redaction`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputRedactionRule {
@@ -1776,6 +1968,24 @@ impl IntegrationRunSpec {
         self.proxied && !self.exec_helpers.is_empty()
     }
 
+    /// The same run for a node without
+    /// [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]: its seed files and its
+    /// helper programs name [`SYSTEM_SECRET_ENV_HELPER`] in place of Pill's
+    /// own, as every manifest did before it. Nothing else of it changes, so
+    /// what the run needs of its node stays the same.
+    pub fn lower_secret_env_helper(&mut self) {
+        for part in self.seed_files.iter_mut().flat_map(|seed| &mut seed.parts) {
+            if *part == SeedPart::SecretEnvHelper {
+                *part = SeedPart::Text(SYSTEM_SECRET_ENV_HELPER.to_owned());
+            }
+        }
+        for helper in &mut self.exec_helpers {
+            if is_secret_env_helper_name(helper) {
+                *helper = SYSTEM_SECRET_ENV_HELPER.to_owned();
+            }
+        }
+    }
+
     /// Whether only a node with [`INTEGRATION_EGRESS_PORTS_FEATURE`] may run
     /// it: a call from elsewhere that names ports besides 443. A local run's
     /// network is not held, so it needs nothing new.
@@ -1794,6 +2004,14 @@ impl IntegrationRunSpec {
     /// may run it: a run with a secret config file.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.secret_config_file.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may run
+    /// it, unless its system gives each profile a `HOME` of its own anyway
+    /// ([`home_is_the_profiles`]): a run whose `HOME` is the profile's own on
+    /// every system.
+    pub fn needs_isolate_home_feature(&self) -> bool {
+        self.isolate_home
     }
 }
 
@@ -1825,13 +2043,28 @@ pub enum SeedPart {
     /// The profile's own folder (`""`) or one under it (`config`, `data`,
     /// `cache`, `state`), as the hosting node names it.
     Dir(String),
+    /// Where the hosting node has [`SECRET_ENV_HELPER_BIN`], written for
+    /// inside a double-quoted TOML or JSON string. Sent only to a node that
+    /// says [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]: one from before could
+    /// not read it.
+    SecretEnvHelper,
 }
 
 impl SeedFile {
     /// What the node writes: `content` as it is, or the parts in order,
     /// each folder named under `profile_dir`. A folder part that is not a
-    /// plain path under it is `Err`.
+    /// plain path under it is `Err`, and so is a
+    /// [`SeedPart::SecretEnvHelper`] ([`SeedFile::render_with`] fills it).
     pub fn render(&self, profile_dir: &str) -> Result<String, String> {
+        self.render_with(profile_dir, None)
+    }
+
+    /// [`SeedFile::render`], with where the node has
+    /// [`SECRET_ENV_HELPER_BIN`]: written with `\` and `"` escaped, as a
+    /// double-quoted TOML or JSON string holds them. A file that names it is
+    /// `Err` where the node has none, or where its path holds a control
+    /// character or a line separator.
+    pub fn render_with(&self, profile_dir: &str, secret_env_helper: Option<&str>) -> Result<String, String> {
         if self.parts.is_empty() {
             return Ok(self.content.clone());
         }
@@ -1845,6 +2078,13 @@ impl SeedFile {
                     out.push_str(profile_dir);
                     out.push('/');
                     out.push_str(sub);
+                }
+                SeedPart::SecretEnvHelper => {
+                    let helper = secret_env_helper.filter(|helper| !helper.is_empty()).ok_or_else(|| format!("{SECRET_ENV_HELPER_BIN}, which hands this integration its secret, is not installed beside pill-node on this machine: update or reinstall pill.dev there"))?;
+                    if helper.chars().any(crate::breaks_line) {
+                        return Err(format!("the folder {SECRET_ENV_HELPER_BIN} is in has a control character in its name"));
+                    }
+                    out.push_str(&helper.replace('\\', "\\\\").replace('"', "\\\""));
                 }
             }
         }
@@ -2603,6 +2843,19 @@ impl IntegrationOp {
         self.run().is_some_and(|run| run.terminal)
     }
 
+    /// Whether only a node with
+    /// [`INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`] may be sent it: an
+    /// owner's sign-in that waits for a key at its terminal.
+    pub fn needs_owner_step_terminal_enter_feature(&self) -> bool {
+        self.run().is_some_and(|run| run.terminal_enter_on.is_some())
+    }
+
+    /// Whether only a node with [`INTEGRATION_OAUTH_DEVICE_FEATURE`] may be
+    /// sent it: an OAuth device sign-in, or its sign-out.
+    pub fn needs_oauth_device_feature(&self) -> bool {
+        self.run().is_some_and(|run| run.oauth_device.is_some())
+    }
+
     /// Whether only a node with [`INTEGRATION_OWNER_STEP_STREAM_FEATURE`]
     /// may be sent it: a live sign-in session started, polled, given its
     /// code or called off. An older node would refuse it as an order it cannot read.
@@ -2657,6 +2910,34 @@ impl IntegrationOp {
             | IntegrationOp::ExtensionPairRevoke { pair, .. }
             | IntegrationOp::ExtensionPairCancel { pair, .. } => Some(&pair.run),
             _ => None,
+        }
+    }
+
+    /// [`IntegrationOp::run`], to change.
+    fn run_mut(&mut self) -> Option<&mut IntegrationRunSpec> {
+        match self {
+            IntegrationOp::Exec { run, .. }
+            | IntegrationOp::OwnerStep { run, .. }
+            | IntegrationOp::OwnerStepStart { run, .. }
+            | IntegrationOp::Probe { run, .. }
+            | IntegrationOp::VaultUnlock { run, .. }
+            | IntegrationOp::VaultFetchItem { run, .. }
+            | IntegrationOp::VaultLock { run, .. } => Some(run),
+            IntegrationOp::ExtensionPairStart { pair, .. }
+            | IntegrationOp::ExtensionPairPoll { pair }
+            | IntegrationOp::ExtensionPairTest { pair, .. }
+            | IntegrationOp::ExtensionPairRevoke { pair, .. }
+            | IntegrationOp::ExtensionPairCancel { pair, .. } => Some(&mut pair.run),
+            _ => None,
+        }
+    }
+
+    /// The same order for a node without
+    /// [`INTEGRATION_SECRET_ENV_HELPER_FEATURE`]
+    /// ([`IntegrationRunSpec::lower_secret_env_helper`]).
+    pub fn lower_secret_env_helper(&mut self) {
+        if let Some(run) = self.run_mut() {
+            run.lower_secret_env_helper();
         }
     }
 
@@ -2730,6 +3011,14 @@ impl IntegrationOp {
     /// know one.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_secret_config_file_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may be
+    /// sent it: any run (an agent's call, a probe, an owner's step) whose
+    /// `HOME` is the profile's own, never dropped by a node that does not
+    /// know to move it.
+    pub fn needs_isolate_home_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
     }
 }
 
@@ -2985,6 +3274,15 @@ pub fn os_kind_of(said: &str) -> Option<&'static str> {
         "linux", "ubuntu", "debian", "fedora", "centos", "rhel", "red", "rocky", "almalinux", "alma", "alpine", "arch", "manjaro", "opensuse", "suse", "sles", "nixos", "gentoo", "amazon", "mint", "pop", "raspbian", "kali", "void", "endeavouros", "elementary", "zorin", "oracle", "photon", "flatcar", "clear", "wolfi", "chainguard",
     ];
     said.split(|c: char| !c.is_alphanumeric()).any(|word| LINUX.contains(&word)).then_some("linux")
+}
+
+/// Whether a machine of the system it said (`Ubuntu 24.04`) has always run
+/// every integration with a `HOME` of the profile's own: a Linux one. A Mac
+/// does so only where a run asks for it and its node says it knows how
+/// ([`INTEGRATION_ISOLATE_HOME_FEATURE`]). One of unknown system is never
+/// taken to.
+pub fn home_is_the_profiles(said: &str) -> bool {
+    os_kind_of(said) == Some("linux")
 }
 
 /// What a member reads where an integration does not run on a machine's
@@ -3863,51 +4161,80 @@ fn prompted_code(line: &str) -> Option<String> {
     (shaped && (set_in || no_plain_word)).then(|| word.to_owned())
 }
 
-/// Whether an address is a sign-in's own page, and not one a tool only
-/// mentions (a warning's, its docs'): an OAuth request for a code
-/// (`response_type=code`), or a `login`, `oauth` or `oauth2` in its path
-/// (`accounts.google.com/o/oauth2/auth`, `auth.firebase.tools/login`), docs
-/// aside.
-fn sign_in_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let rest = lower.strip_prefix("https://").unwrap_or(&lower);
-    let rest = rest.split('#').next().unwrap_or_default();
-    let (page, query) = rest.split_once('?').unwrap_or((rest, ""));
-    if query.split('&').any(|pair| pair == "response_type=code") {
-        return true;
-    }
-    let mut parts = page.split('/');
-    let host = parts.next().unwrap_or_default();
-    let path: Vec<&str> = parts.collect();
-    let docs = ["docs.", "support.", "help."].iter().any(|sub| host.starts_with(sub)) || path.iter().any(|part| matches!(*part, "docs" | "help" | "support"));
-    !docs && path.iter().any(|part| matches!(*part, "login" | "oauth" | "oauth2"))
+/// How surely an address in prose is the page to approve a sign-in on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum UriRank {
+    /// No page to sign in on.
+    #[default]
+    Beside,
+    /// An address, and nothing more said of it.
+    Plain,
+    /// One the tool says it opens, or whose own path or query is a
+    /// sign-in's ([`uri_rank`]).
+    SignIn,
 }
 
-/// The `https` address a line gives: its first sign-in page
-/// ([`sign_in_url`]), else its first of any, each checked
-/// ([`verification_uri_check`]), never a QR's WhatsApp link
-/// ([`WHATSAPP_LINK_QR_PREFIX`]): that is a code to scan, not a page to
-/// open, even while its line is still arriving.
-fn said_url(line: &str) -> Option<String> {
+/// The words a tool puts right before the page it signs in on.
+const SIGN_IN_LEADS: [&str; 3] = ["opening browser to", "authorize url:", "authorization url:"];
+/// What a sign-in page's own path holds. Never looked for in its query: an
+/// address that comes back to one (`?next=/device`) is none itself.
+const SIGN_IN_MARKS: [&str; 4] = ["/auth/", "/authorize", "/activate", "/device"];
+/// What a sign-in page's path names as one whole part of it.
+const SIGN_IN_PARTS: [&str; 3] = ["login", "oauth", "oauth2"];
+/// What a sign-in page's own query gives.
+const SIGN_IN_QUERY: [&str; 3] = ["user_code=", "ticket=", "response_type=code"];
+
+/// How surely `url` (checked: [`verification_uri_check`]) is the page to
+/// sign in on, `lead` being what its line says before it. A page a tool
+/// prints beside its sign-in (its terms, privacy policy, documentation,
+/// help, changelog or releases: Heroku's terms and a warning of gcloud's
+/// come before their sign-in pages) is [`UriRank::Beside`], unless the tool
+/// says it opens it.
+fn uri_rank(url: &str, lead: &str) -> UriRank {
+    let lead = lead.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '`' | '(')).to_ascii_lowercase();
+    if SIGN_IN_LEADS.iter().any(|words| lead.ends_with(words)) {
+        return UriRank::SignIn;
+    }
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").unwrap_or(&lower);
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, page) = rest.split_at(host_end);
+    let page = page.split('#').next().unwrap_or_default();
+    let (path, query) = page.split_once('?').unwrap_or((page, ""));
+    let beside = ["docs.", "help.", "support."].iter().any(|sub| host.starts_with(sub)) || path.split('/').any(|part| matches!(part, "terms" | "terms-of-service" | "terms-of-use" | "tos" | "privacy" | "privacy-policy" | "releases" | "changelog" | "docs" | "help" | "support"));
+    if beside {
+        return UriRank::Beside;
+    }
+    if SIGN_IN_MARKS.iter().any(|mark| path.contains(mark)) || path.split('/').any(|part| SIGN_IN_PARTS.contains(&part)) || query.split('&').any(|pair| SIGN_IN_QUERY.iter().any(|given| pair.starts_with(given))) {
+        UriRank::SignIn
+    } else {
+        UriRank::Plain
+    }
+}
+
+/// The `https` address in a line most surely a sign-in's ([`uri_rank`]),
+/// the first of those alike, checked ([`verification_uri_check`]), never a
+/// QR's WhatsApp link ([`WHATSAPP_LINK_QR_PREFIX`]): that is a code to
+/// scan, not a page to open, even while its line is still arriving.
+fn said_url(line: &str) -> Option<(String, UriRank)> {
     let lower = line.to_ascii_lowercase();
-    let mut first = None;
+    let mut best: Option<(String, UriRank)> = None;
     let mut from = 0;
     while let Some(at) = lower[from..].find("https://") {
         let start = from + at;
         let end = line[start..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`')).map_or(line.len(), |end| start + end);
+        from = end.max(start + 1);
         if lower[start..end].starts_with(WHATSAPP_LINK_QR_PREFIX) {
-            from = end.max(start + 1);
             continue;
         }
         if let Some(url) = verification_uri_check(&line[start..end]) {
-            if sign_in_url(&url) {
-                return Some(url);
+            let rank = uri_rank(&url, &line[..start]);
+            if rank > best.as_ref().map_or(UriRank::Beside, |(_, rank)| *rank) {
+                best = Some((url, rank));
             }
-            first = first.or(Some(url));
         }
-        from = end.max(start + 1);
     }
-    first
+    best
 }
 
 /// Where a sign-in's program listens, from the first authorization address
@@ -3949,7 +4276,7 @@ const PARSER_CARRY_MOST: usize = 16 * 1024;
 /// payload ([`qr_payload`]). A QR drawn in text is shown once its lines are
 /// followed by another line, or once the output pauses
 /// ([`OwnerStepParser::settle`]). In prose, a sign-in's own page
-/// ([`sign_in_url`]) replaces an address only mentioned before it. A code may
+/// ([`uri_rank`]) replaces an address only mentioned before it. A code may
 /// be on a line of its own under the words that ask for it
 /// ([`code_prompt`]). Each new QR that replaces the last counts
 /// up `qr_seq`, one still being drawn keeps its number. Each output (stdout,
@@ -3966,6 +4293,9 @@ pub struct OwnerStepParser {
     /// It is the complete page (`verification_uri_complete`): never
     /// replaced by a plain one.
     uri_complete: bool,
+    /// How surely an address from prose is the sign-in's: replaced only by
+    /// one more surely so.
+    uri_rank: UriRank,
     /// Each output's own lines: stdout, stderr.
     lanes: [Lane; 2],
 }
@@ -3981,15 +4311,23 @@ struct Lane {
     blanks: usize,
     /// The QR being printed is shown already.
     frame_shown: bool,
-    /// The address taken from the line being printed, which may still go on:
-    /// what it grows to replaces it.
-    growing: Option<String>,
     /// The last line said `session ID:` and nothing after it: its name is
     /// the next line that says anything.
     session_next: bool,
     /// The last words asked for a code and did not give it
     /// ([`code_prompt`]): how many more empty lines may come before it.
     code_next: Option<u8>,
+    /// The address read from its line not ended yet.
+    open_uri: Option<OpenUri>,
+}
+
+/// An address read from a line not ended yet, which may be cut short: read
+/// again with the rest of its line, in place of what it stood in for.
+#[derive(Clone, Debug)]
+struct OpenUri {
+    url: String,
+    before: Option<String>,
+    before_rank: UriRank,
 }
 
 fn lane_of(stream: OwnerStepStream) -> usize {
@@ -4032,7 +4370,7 @@ impl OwnerStepParser {
         }
         if !self.lanes[i].carry.is_empty() {
             let carry = self.lanes[i].carry.clone();
-            self.words(i, &carry, false);
+            self.words(i, &carry, true);
         }
         self.parsed != before
     }
@@ -4090,6 +4428,8 @@ impl OwnerStepParser {
             // its own WhatsApp link read in part, while the line still came
             // (Review 1 note 2), and goes.
             self.parsed.verification_uri = None;
+            self.uri_rank = UriRank::Beside;
+            self.lanes[i].open_uri = None;
             if self.parsed.qr_data.as_deref() != Some(trimmed) {
                 self.parsed.qr_seq += 1;
                 self.parsed.qr_data = Some(trimmed.to_owned());
@@ -4120,7 +4460,7 @@ impl OwnerStepParser {
             return;
         }
         self.session(i, line);
-        self.words(i, line, true);
+        self.words(i, line, false);
         if code_prompt(line) {
             self.lanes[i].code_next = Some(CODE_PROMPT_BLANKS_MOST);
         }
@@ -4173,9 +4513,9 @@ impl OwnerStepParser {
         true
     }
 
-    /// Reads a line of output `i`, or as much of it as came, for its code,
-    /// address and expiry: `whole` once it has ended.
-    fn words(&mut self, i: usize, line: &str, whole: bool) {
+    /// Reads `line` of output `i` for a code, an address and an expiry;
+    /// `open`: it has not ended yet.
+    fn words(&mut self, i: usize, line: &str, open: bool) {
         if let Some(code) = json_code(line) {
             self.parsed.device_code = Some(code);
             self.code_from_json = true;
@@ -4199,32 +4539,34 @@ impl OwnerStepParser {
             }
             self.uri_from_json = true;
         } else if !self.uri_from_json {
-            if let Some(url) = said_url(line) {
-                let takes = match self.parsed.verification_uri.as_deref() {
-                    None => true,
-                    // The same address, more of its line read.
-                    Some(kept) if self.lanes[i].growing.as_deref() == Some(kept) && url.starts_with(kept) => true,
-                    Some(kept) => !sign_in_url(kept) && sign_in_url(&url),
-                };
-                if takes {
-                    self.lanes[i].growing = (!whole).then(|| url.clone());
-                    self.parsed.verification_uri = Some(url);
-                }
-            } else if self.lanes[i].growing.take().is_some_and(|part| self.parsed.verification_uri.as_deref() == Some(part.as_str())) {
-                // What was read from the start of this line is no address
-                // now more of it came: the start of a QR's WhatsApp link
-                // behind words (`Open https://wa.me/settings/linked_de`).
-                self.parsed.verification_uri = None;
-            }
+            self.prose_uri(i, line, open);
         }
-        if whole {
-            self.lanes[i].growing = None;
-        }
-        if let Some(callback) = said_callback(line, whole) {
+        if let Some(callback) = said_callback(line, !open) {
             self.parsed.callback = Some(callback);
         }
         if let Some(secs) = json_number(line, "expires_in").or_else(|| said_expiry(line)).filter(|secs| *secs > 0) {
             self.parsed.expires_in_secs = Some(secs);
+        }
+    }
+
+    /// The page in a line of prose, kept over one less surely the
+    /// sign-in's ([`uri_rank`]). What an earlier piece of the same line gave
+    /// is taken back first: that address may have been cut short.
+    fn prose_uri(&mut self, i: usize, line: &str, open: bool) {
+        if let Some(cut) = self.lanes[i].open_uri.take() {
+            if self.parsed.verification_uri.as_deref() == Some(cut.url.as_str()) {
+                self.parsed.verification_uri = cut.before;
+                self.uri_rank = cut.before_rank;
+            }
+        }
+        let Some((url, rank)) = said_url(line) else { return };
+        if rank <= self.uri_rank {
+            return;
+        }
+        let before = self.parsed.verification_uri.replace(url.clone());
+        let before_rank = std::mem::replace(&mut self.uri_rank, rank);
+        if open {
+            self.lanes[i].open_uri = Some(OpenUri { url, before, before_rank });
         }
     }
 }
@@ -5023,7 +5365,7 @@ pub const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"
 /// Launchers that run whatever their arguments name: never a program.
 pub const LAUNCHERS: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "ionice", "sudo", "doas", "su", "runuser", "script", "open", "launchctl", "setsid", "stdbuf", "chroot", "nsenter", "unshare", "exec",
-    "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
+    "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "coreutils", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
     // TypeScript runners: a pinned `./main.ts` still compiles under the
     // working folder's `tsconfig.json` (`paths`, `ts-node.require`), and the
     // working folder is the profile's. A TypeScript package ships its built
@@ -9145,7 +9487,7 @@ mod tests {
         const PAGE: &str = "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=32555940559.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fsdk.cloud.google.com%2Fauthcode.html&scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform&state=WXYZ1234&prompt=consent&token_usage=remote&access_type=offline&code_challenge=abc-DEF_123&code_challenge_method=S256";
         let mut parser = OwnerStepParser::new();
         parser.feed_from(OwnerStepStream::Stderr, "WARNING: see https://cloud.google.com/sdk/docs/authorizing for more.\n");
-        assert_eq!(parser.parsed().verification_uri.as_deref(), Some("https://cloud.google.com/sdk/docs/authorizing"), "all there is so far");
+        assert_eq!(parser.parsed().verification_uri, None, "a page of its docs is never one to sign in on");
         parser.feed_from(OwnerStepStream::Stderr, &format!("Go to the following link in your browser, and complete the sign-in prompts:\n\n    {PAGE}\n\n"));
         parser.feed_from(OwnerStepStream::Stdout, "Once finished, enter the verification code provided in your browser: ");
         assert_eq!(parser.parsed(), &OwnerStepParsed { verification_uri: Some(PAGE.into()), ..OwnerStepParsed::default() }, "its page alone: nothing in it reads as a device code");
@@ -9163,10 +9505,10 @@ mod tests {
         let json = fed(&["{\"verification_uri_complete\":\"https://link.example.com/device?code=ABCD\"}\n", &format!("{PAGE}\n")]);
         assert_eq!(json.parsed().verification_uri.as_deref(), Some("https://link.example.com/device?code=ABCD"));
         for page in ["https://github.com/login/device", "https://auth.firebase.tools/login?x=1", "https://example.com/start?response_type=code", "https://gitlab.com/oauth/authorize"] {
-            assert!(sign_in_url(page), "{page}");
+            assert_eq!(uri_rank(page, ""), UriRank::SignIn, "{page}");
         }
-        for page in ["https://cloud.google.com/sdk/docs/authorizing", "https://docs.example.com/login", "https://example.com/docs/oauth", "https://example.com/logins", "https://example.com/?next=/login", "https://example.com/#/login"] {
-            assert!(!sign_in_url(page), "{page}");
+        for page in ["https://cloud.google.com/sdk/docs/authorizing", "https://docs.example.com/login", "https://example.com/docs/oauth", "https://example.com/logins", "https://example.com/?next=/login", "https://example.com/?next=/device", "https://example.com/home?back=/oauth/authorize", "https://example.com/?my_ticket=1", "https://example.com/#/login"] {
+            assert_ne!(uri_rank(page, ""), UriRank::SignIn, "{page}");
         }
     }
 
@@ -9587,9 +9929,174 @@ mod tests {
         assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &coded(Some(3600))), OWNER_STEP_SESSION_MAX_MS, "never past a session's end");
         assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &coded(Some(60))), 300_000, "never shorter than the idle window");
         assert_eq!(owner_step_idle_limit_ms(1_000, &none), 1_000);
-        // A page to approve on, with no code to type: the owner is there.
-        let paged = OwnerStepParsed { verification_uri: Some("https://accounts.google.com/o/oauth2/auth".into()), ..OwnerStepParsed::default() };
-        assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &paged), OWNER_STEP_SESSION_MAX_MS);
+        // A page with no code (`flyctl auth login`) is approved elsewhere
+        // just as a code is.
+        let paged = |secs: Option<u64>| OwnerStepParsed { verification_uri: Some("https://fly.io/app/auth/cli/6f74".into()), expires_in_secs: secs, ..OwnerStepParsed::default() };
+        assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &paged(None)), OWNER_STEP_SESSION_MAX_MS);
+        assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &paged(Some(600))), 600_000);
+        let qr = OwnerStepParsed { qr_data: Some("2@a,b,c".into()), qr_seq: 1, ..OwnerStepParsed::default() };
+        assert_eq!(owner_step_idle_limit_ms(OWNER_STEP_IDLE_EXPIRE_MS, &qr), 300_000, "a QR is scanned with the screen in sight");
+    }
+
+    /// What one CLI printed, output by output, as the node reads it.
+    fn read_cli(pieces: &[(OwnerStepStream, &str)]) -> OwnerStepParser {
+        let mut parser = OwnerStepParser::new();
+        for (stream, text) in pieces {
+            parser.feed_from(*stream, &strip_ansi(text));
+        }
+        parser
+    }
+
+    /// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: the five hosting CLIs' own
+    /// sign-ins, word for word as the pinned builds printed them on Linux
+    /// (their ids and tokens are of sign-ins never approved, long over).
+    #[test]
+    fn five_hosting_clis_sign_in_pages_are_found_as_each_prints_them() {
+        use OwnerStepStream::{Stderr, Stdout};
+        // flyctl 0.5.33, `auth login` on pipes: a page, no code.
+        let fly = read_cli(&[(Stderr, "Open this URL in a browser and approve the login:\n\n    https://fly.io/app/auth/cli/6f747376746e34757462706c6c7034773471746972367575616b776e78726877\n\nThis terminal is not interactive, so the code cannot be pasted here.\nThe login completes on its own once approved in a browser on this machine, within 15 minutes.\nKeep this command running until then. Agents: run it in the background, since command timeouts are usually shorter.\nIf the browser is on another machine, or this command was stopped, finish with: fly auth login --code <code shown after approving>\nThis command exits on its own once that succeeds.\n")]);
+        assert_eq!(fly.parsed().verification_uri.as_deref(), Some("https://fly.io/app/auth/cli/6f747376746e34757462706c6c7034773471746972367575616b776e78726877"));
+        assert_eq!(fly.parsed().device_code, None);
+
+        // railway 5.81.1, `login --browserless` on pipes: a code, and the
+        // page with it filled in, kept over the plain one after it.
+        let railway = read_cli(&[(Stdout, "  \u{2192} A browser is available on this machine \u{2014} `railway login` without --browserless opens it directly and completes more reliably.\n\n  \u{2192} Sign in with one click:\n    https://railway.com/activate?user_code=LDDV-TBWG\n\n  \u{2192} Or go to https://railway.com/activate and enter this code:\n    LDDV-TBWG\n\n")]);
+        assert_eq!((railway.parsed().device_code.as_deref(), railway.parsed().verification_uri.as_deref()), (Some("LDDV-TBWG"), Some("https://railway.com/activate?user_code=LDDV-TBWG")));
+
+        // netlify-cli 27.29.0, `login --new` at a terminal: a page, no code.
+        let page = "https://app.netlify.com/authorize?response_type=ticket&ticket=0f3f245f4edaecfad1eff8b4c140baf6&utm_source=cli&utm_campaign=integrations";
+        let netlify = read_cli(&[(Stdout, &format!("Logging into your Netlify account...\r\nOpening {page}\r\n---------------------------\r\nError: Unable to open browser automatically: BROWSER environment variable is set to 'none'\r\nPlease open your browser and open the URL below:\r\n{page}\r\n---------------------------\r\n\r\nTo request authorization from a human, run: netlify login --request \"<msg>\"\r\n\r\n\u{1b}[?25l\u{1b}[1G\u{1b}[33m\u{280b}\u{1b}[39m Waiting for authorization...\u{1b}[?25l\u{1b}[1G\u{1b}[2K\u{1b}[1G"))]);
+        assert_eq!((netlify.parsed().device_code.as_deref(), netlify.parsed().verification_uri.as_deref()), (None, Some(page)));
+
+        // heroku 11.15.0, `login` at a terminal: its terms first, on the
+        // same output as the page, which comes only after a key.
+        let terms = " \u{203a}   Warning: Our terms of service have changed: \n \u{203a}   https://dashboard.heroku.com/terms-of-service\n";
+        let prompt = "heroku: Press any key to open up the browser to login or \u{1b}[33mq\u{1b}[39m to exit\n";
+        let page = "https://cli-auth.heroku.com/auth/cli/browser/628b4b24-aa81-4ba2-a132-bb8f2fb90dff?requestor=SFMyNTY.g2gDbQAAAA41Ny4xMjguMjM4LjEyN24GAPiMrKKiAWIAAVGA.VnGD8Uz0NFuyOktyqsGgCLkvBKja9z1VdjrWirOOPTI";
+        let waiting = read_cli(&[(Stderr, terms), (Stderr, prompt)]);
+        assert_eq!(waiting.parsed(), &OwnerStepParsed::default(), "its terms are no page to sign in on");
+        let opened = format!("Opening browser to {page}\n\n \u{203a}   Warning: If browser does not open, visit:\n\u{1b}[92m{page}\u{1b}[39m\nheroku: Waiting for login...");
+        let heroku = read_cli(&[(Stderr, terms), (Stderr, prompt), (Stdout, "\r\r\n\r\n"), (Stderr, &opened)]);
+        assert_eq!((heroku.parsed().device_code.as_deref(), heroku.parsed().verification_uri.as_deref()), (None, Some(page)));
+
+        // pscale 0.363.0, `auth login --format json`: PlanetScale's device
+        // grant, which the node itself runs, says the same code and page.
+        let pscale = read_cli(&[(Stderr, "{\n  \"status\": \"pending\",\n  \"verification_url\": \"https://auth.planetscale.com/oauth/device?user_code=PWBGK9MF\",\n  \"user_code\": \"PWBGK9MF\",\n  \"browser_opened\": false,\n  \"message\": \"Open verification_url in a browser and approve access to continue\",\n  \"next_steps\": [\n    \"Approve access in the browser\",\n    \"pscale auth check --format json\"\n  ]\n}\n"), (Stderr, "\nA new release of pscale is available: 0.363.0 \u{2192} v0.367.0\nhttps://github.com/planetscale/cli/releases/tag/v0.367.0\n")]);
+        assert_eq!((pscale.parsed().device_code.as_deref(), pscale.parsed().verification_uri.as_deref()), (Some("PWBGK9MF"), Some("https://auth.planetscale.com/oauth/device?user_code=PWBGK9MF")));
+    }
+
+    /// Which address in prose is the page to sign in on: never one of a
+    /// tool's terms, privacy policy, documentation, changelog or releases;
+    /// one the tool says it opens, or whose path is a sign-in's, over a
+    /// plain one before it; the first of those alike; and never over JSON's.
+    #[test]
+    fn a_sign_in_page_is_told_from_the_addresses_beside_it() {
+        let found = |lines: &[&str]| fed(&lines.iter().map(|line| format!("{line}\n")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>()).parsed().verification_uri.clone();
+        for beside in ["https://example.com/terms-of-service", "https://example.com/terms", "https://example.com/legal/privacy", "https://docs.example.com/cli/auth/login", "https://example.com/docs/device", "https://github.com/o/r/releases/tag/v2", "https://example.com/changelog"] {
+            assert_eq!(found(&[&format!("See {beside}")]), None, "{beside}");
+            assert_eq!(found(&[&format!("See {beside}"), "Visit https://example.com/login"]).as_deref(), Some("https://example.com/login"), "{beside}");
+        }
+        // A look-alike of one is a page like any other.
+        assert_eq!(found(&["Go to https://example.com/terminal"]).as_deref(), Some("https://example.com/terminal"));
+        // A sign-in's page over a plain one, in either order; the first alike stays.
+        let sign_in = "https://example.com/oauth/authorize?client=cli";
+        assert_eq!(found(&["Welcome to https://example.com/app", &format!("Visit {sign_in}")]).as_deref(), Some(sign_in));
+        assert_eq!(found(&[&format!("Visit {sign_in}"), "Welcome to https://example.com/app"]).as_deref(), Some(sign_in));
+        assert_eq!(found(&["https://example.com/a", "https://example.com/b"]).as_deref(), Some("https://example.com/a"));
+        assert_eq!(found(&["https://example.com/device/a", "https://example.com/device/b"]).as_deref(), Some("https://example.com/device/a"));
+        assert_eq!(found(&["Terms: https://example.com/terms Sign in: https://example.com/activate"]).as_deref(), Some("https://example.com/activate"), "each address of a line is looked at");
+        for lead in ["Opening browser to ", "Authorize URL: ", "Authorization URL: <"] {
+            assert_eq!(found(&["https://example.com/app", &format!("{lead}https://example.com/x")]).as_deref(), Some("https://example.com/x"), "{lead}");
+        }
+        let json = "{\"verification_uri\":\"https://example.com/a\"}";
+        assert_eq!(found(&[json, &format!("Opening browser to {sign_in}")]).as_deref(), Some("https://example.com/a"));
+        assert_eq!(found(&[&format!("Opening browser to {sign_in}"), json]).as_deref(), Some("https://example.com/a"));
+    }
+
+    /// An address on a line not ended yet may be cut short: the whole one
+    /// takes its place, and one that turns out to be the tool's terms gives
+    /// back what it stood in for.
+    #[test]
+    fn an_address_read_in_part_is_read_again_whole() {
+        let whole = "Opening browser to https://cli-auth.example.com/auth/cli/browser/628b4b24\n";
+        for cut in ["Opening browser to https://cli".len(), "Opening browser to https://cli-auth.example.com/au".len(), whole.len() - 4] {
+            let parser = fed(&[&whole[..cut], &whole[cut..]]);
+            assert_eq!(parser.parsed().verification_uri.as_deref(), Some("https://cli-auth.example.com/auth/cli/browser/628b4b24"), "cut at {cut}");
+        }
+        let terms = "See https://example.com/terms-of-service\n";
+        let cut = "See https://example.com/ter".len();
+        assert_eq!(fed(&[&terms[..cut], &terms[cut..]]).parsed().verification_uri, None);
+        assert_eq!(fed(&["https://example.com/app\n", &terms[..cut], &terms[cut..]]).parsed().verification_uri.as_deref(), Some("https://example.com/app"));
+        // The other output's page is never taken back with it.
+        let mut two = OwnerStepParser::new();
+        two.feed_from(OwnerStepStream::Stdout, &terms[..cut]);
+        two.feed_from(OwnerStepStream::Stderr, "https://example.com/activate\n");
+        two.feed_from(OwnerStepStream::Stdout, &terms[cut..]);
+        assert_eq!(two.parsed().verification_uri.as_deref(), Some("https://example.com/activate"));
+    }
+
+    /// An OAuth device sign-in is held to its bounds on both sides: `https`
+    /// addresses written out, on public hosts the manifest's network names,
+    /// a public client and scopes of plain characters, and a variable a
+    /// secret may be kept in; and its words are on the wire only when set.
+    #[test]
+    fn an_oauth_device_sign_in_is_held_to_the_manifests_network() {
+        let run = OauthDeviceRun {
+            device_url: "https://auth.example.com/oauth/authorize_device".into(),
+            token_url: "https://auth.example.com/oauth/token".into(),
+            revoke_url: Some("https://auth.example.com/oauth/revoke".into()),
+            client_id: "wzzk-YKO_f".into(),
+            scopes: argv_of(&["read_user", "repo:read"]),
+            token_env: "EXAMPLE_API_TOKEN".into(),
+        };
+        for allowed in [&["auth.example.com"][..], &["*.example.com"], &["api.example.com", "AUTH.example.com"]] {
+            assert_eq!(oauth_device_run_check(&run, &argv_of(allowed)), Ok(()), "{allowed:?}");
+        }
+        for allowed in [&[][..], &["example.com"], &["*.auth.example.com"], &["*.ample.com"], &["auth.example.com.evil.example"]] {
+            assert!(oauth_device_run_check(&run, &argv_of(allowed)).unwrap_err().contains("permissions.network does not name"), "{allowed:?}");
+        }
+        let allowed = argv_of(&["*.example.com"]);
+        let bad = |change: &dyn Fn(&mut OauthDeviceRun)| {
+            let mut run = run.clone();
+            change(&mut run);
+            oauth_device_run_check(&run, &allowed).expect_err("refused")
+        };
+        for url in ["http://auth.example.com/x", "https://auth.example.com:8443/x", "https://user@auth.example.com/x", "https://auth.example.com/x?y=1", "https://auth.example.com/x#y", "https://{host}/x", "https://127.0.0.1/x", "https://localhost/x", "https://auth.example.com/ x", "https://auth.example.com\\@evil.example/x", ""] {
+            for field in ["device_url", "token_url", "revoke_url"] {
+                let why = bad(&|run| match field {
+                    "device_url" => run.device_url = url.into(),
+                    "token_url" => run.token_url = url.into(),
+                    _ => run.revoke_url = Some(url.into()),
+                });
+                assert!(why.contains(field), "{field} {url:?}: {why}");
+            }
+        }
+        for client in ["", "{client_id}", "has space", "caf\u{e9}"] {
+            assert!(bad(&|run| run.client_id = client.into()).contains("client_id"), "{client:?}");
+        }
+        for scope in ["", "a b", "a\"b", "a\nb"] {
+            assert!(bad(&|run| run.scopes = vec![scope.into()]).contains("scope"), "{scope:?}");
+        }
+        for var in ["PATH", "HOME", "lower", "", "DO_NOT_TRACK"] {
+            assert!(bad(&|run| run.token_env = var.into()).contains("token_env"), "{var:?}");
+        }
+        for (words, ok) in [("Press any key", true), ("x", true), (&"x".repeat(64), true), (&"x".repeat(65), false), ("", false), ("   ", false), ("a\nb", false), ("a\tb", false), ("caf\u{e9}", false), ("\u{1b}[0m", false)] {
+            assert_eq!(terminal_enter_on_check(words).is_ok(), ok, "{words:?}");
+        }
+        // Left out of every other run, and an older hub's order reads as none.
+        let plain = IntegrationRunSpec { integration_id: "example".into(), profile: DEFAULT_PROFILE.into(), program: "ex".into(), ..IntegrationRunSpec::default() };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("oauth_device") && !text.contains("terminal"), "{text}");
+        assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&text).unwrap(), plain);
+        let step = |run: &IntegrationRunSpec| IntegrationOp::OwnerStepStart { session_id: "ostep_1".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false };
+        assert!(!step(&plain).needs_oauth_device_feature() && !step(&plain).needs_owner_step_terminal_enter_feature());
+        let device = IntegrationRunSpec { oauth_device: Some(run), ..plain.clone() };
+        let waits = IntegrationRunSpec { terminal: true, terminal_enter_on: Some("Press any key".into()), ..plain };
+        assert!(step(&device).needs_oauth_device_feature() && !step(&device).needs_owner_step_terminal_enter_feature());
+        assert!(step(&waits).needs_owner_step_terminal_enter_feature() && step(&waits).needs_owner_step_terminal_feature() && !step(&waits).needs_oauth_device_feature());
+        for run in [device, waits] {
+            assert_eq!(serde_json::from_str::<IntegrationRunSpec>(&serde_json::to_string(&run).unwrap()).unwrap(), run);
+        }
     }
 
     /// glab's device sign-in says its code after `copy` (no dash: GitLab's
@@ -12516,6 +13023,91 @@ mod tests {
         assert_eq!(serde_json::from_value::<SeedFile>(wire).unwrap(), template);
     }
 
+    /// A template's `{{secret_env_helper}}`: the node's own path to it,
+    /// escaped as a TOML or JSON string holds it, and `Err` with none.
+    #[test]
+    fn a_seed_file_names_the_nodes_secret_env_helper_or_is_not_written() {
+        let seed = SeedFile { path: "c.toml".into(), parts: vec![SeedPart::Text("c = [\"".into()), SeedPart::SecretEnvHelper, SeedPart::Text("\", \"A_TOKEN\"]".into())], ..SeedFile::default() };
+        let wire = serde_json::to_value(&seed).unwrap();
+        assert_eq!(wire["parts"][1], json!("secret_env_helper"));
+        assert_eq!(serde_json::from_value::<SeedFile>(wire).unwrap(), seed);
+        for none in [None, Some("")] {
+            assert!(seed.render_with("/p", none).unwrap_err().contains(SECRET_ENV_HELPER_BIN), "{none:?}");
+        }
+        assert!(seed.render("/p").is_err(), "a caller that knows of none writes none");
+        for path in ["/opt/pill/bin/pill-printenv", "/Users/a b/.pill/bin/pill-printenv", r"C:\Program Files\Pill\pill-printenv.exe", "/odd\"quote\\slash/pill-printenv", "/é/pill-printenv"] {
+            let text = seed.render_with("/p", Some(path)).unwrap();
+            let list = text.strip_prefix("c = ").unwrap();
+            assert_eq!(serde_json::from_str::<Vec<String>>(list).unwrap(), [path, "A_TOKEN"], "{text}");
+        }
+        for bad in ["/a\nb/pill-printenv", "/a\rb", "/a\0b", "/a\tb", "/a\u{7f}b", "/a\u{1b}b"] {
+            assert!(seed.render_with("/p", Some(bad)).unwrap_err().contains("control character"), "{bad:?}");
+        }
+        // A file that names none is written whether there is one or not.
+        let plain = SeedFile { path: "c".into(), content: "x".into(), ..SeedFile::default() };
+        assert_eq!((plain.render_with("/p", None).unwrap(), plain.render_with("/p", Some("/h")).unwrap()), ("x".into(), "x".into()));
+    }
+
+    /// A node from before Pill's own helper is sent the system's in its
+    /// place, in every order that carries a run, and the run needs of it
+    /// just what it did.
+    #[test]
+    fn an_order_is_lowered_to_the_systems_printenv_wherever_it_carries_a_run() {
+        assert_eq!((INTEGRATION_SECRET_ENV_HELPER_FEATURE, SECRET_ENV_HELPER_BIN, SYSTEM_SECRET_ENV_HELPER), ("integration_secret_env_helper", "pill-printenv", "printenv"));
+        assert!(!crate::wire::WIRE_FEATURES.contains(&INTEGRATION_SECRET_ENV_HELPER_FEATURE), "said only by a node that has it");
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_SECRET_ENV_HELPER_FEATURE));
+        assert_eq!(exec_helper_check(SECRET_ENV_HELPER_BIN), Ok(()));
+        let seed = |part: SeedPart| SeedFile { path: "c".into(), parts: vec![SeedPart::Text("[\"".into()), part, SeedPart::Text("\"]".into()), SeedPart::Dir("data".into())], ..SeedFile::default() };
+        let fixed = SeedFile { path: "d".into(), content: "pill-printenv".into(), ..SeedFile::default() };
+        let run = IntegrationRunSpec {
+            integration_id: "emails".into(),
+            program: "himalaya".into(),
+            argv: v(&["pill-printenv"]),
+            proxied: true,
+            exec_helpers: v(&["node", "pill-printenv"]),
+            seed_files: vec![seed(SeedPart::SecretEnvHelper), fixed.clone()],
+            ..IntegrationRunSpec::default()
+        };
+        let lowered = IntegrationRunSpec { exec_helpers: v(&["node", "printenv"]), seed_files: vec![seed(SeedPart::Text("printenv".into())), fixed], ..run.clone() };
+        let exec = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() };
+        let pair = || ExtensionPairSpec { run: run.clone(), ..ExtensionPairSpec::default() };
+        let ops = vec![
+            exec(run.clone()),
+            IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+            IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() },
+            IntegrationOp::OwnerStepStart { session_id: "s".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
+            IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: VaultKind::Bitwarden, credential: SecretString::new("x"), ttl_secs: 1, server: None },
+            IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: VaultKind::Bitwarden, item_name: "i".into(), item_ref: None },
+            IntegrationOp::VaultLock { run: run.clone(), vault_kind: VaultKind::Bitwarden },
+            IntegrationOp::ExtensionPairStart { pair: pair(), replace_browser_id: None, host_proof: None },
+            IntegrationOp::ExtensionPairPoll { pair: pair() },
+            IntegrationOp::ExtensionPairTest { pair: pair(), browser_id: None },
+            IntegrationOp::ExtensionPairRevoke { pair: pair(), browser_id: None },
+            IntegrationOp::ExtensionPairCancel { pair: pair(), remove_helper: false, stop_service: true },
+        ];
+        for mut op in ops {
+            assert!(op.needs_exec_helpers_feature());
+            let mut wanted = serde_json::to_value(&op).unwrap();
+            op.lower_secret_env_helper();
+            assert_eq!(op.run(), Some(&lowered), "{op:?}");
+            assert!(op.needs_exec_helpers_feature() && op.needs_profiles_v2_feature());
+            let place = if wanted.get("pair").is_some() { &mut wanted["pair"]["run"] } else { &mut wanted["run"] };
+            *place = serde_json::to_value(&lowered).unwrap();
+            assert_eq!(serde_json::to_value(&op).unwrap(), wanted, "nothing else of it changes");
+        }
+        // However it is spelled, as the node takes it; no other name.
+        for (name, is) in [("pill-printenv", true), ("PILL-PRINTENV", true), ("Pill-Printenv.EXE", true), ("printenv", false), ("pill-printenv2", false), ("pill-printenv.com", false), ("my-pill-printenv", false), ("", false)] {
+            assert_eq!(is_secret_env_helper_name(name), is, "{name}");
+            let mut run = IntegrationRunSpec { exec_helpers: vec![name.into()], ..IntegrationRunSpec::default() };
+            run.lower_secret_env_helper();
+            assert_eq!(run.exec_helpers, [if is { "printenv" } else { name }], "{name}");
+        }
+        let mut none = IntegrationRunSpec { exec_helpers: v(&["node"]), ..IntegrationRunSpec::default() };
+        let before = none.clone();
+        none.lower_secret_env_helper();
+        assert_eq!(none, before);
+    }
+
     #[test]
     fn an_equal_telemetry_switch_is_sent_only_to_a_node_that_takes_it() {
         let run = IntegrationRunSpec { env_defaults: [("DISABLE_TELEMETRY".to_owned(), "true".to_owned())].into(), ..IntegrationRunSpec::default() };
@@ -12828,6 +13420,12 @@ mod tests {
     /// any case or version suffix.
     #[test]
     fn an_exec_helper_is_a_bare_name_never_a_shell_or_a_launcher() {
+        // A coreutils multicall program is a launcher as BusyBox is, however
+        // it is spelled: `env`, `timeout` and `nohup` by one name.
+        for multicall in ["busybox", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27", "/usr/lib/cargo/bin/coreutils"] {
+            assert!(is_shell(multicall), "{multicall}");
+        }
+        assert!(!is_shell("coreutils-rs") && !is_shell(SECRET_ENV_HELPER_BIN));
         for good in ["node", "python3", "python3.12", "ruby", "java", "deno-x", "my_tool", "N0de"] {
             assert_eq!(exec_helper_check(good), Ok(()), "{good}");
         }
@@ -13457,6 +14055,37 @@ mod tests {
             ]
             .into(),
         }
+    }
+
+    /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's
+    /// own goes only to a node that says `integration_isolate_home`, an
+    /// agent's call, a probe and an owner's step alike, by no other
+    /// feature; left out of the wire when off, and off when left out.
+    #[test]
+    fn an_integration_exec_isolate_home_run_needs_its_own_feature() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_ISOLATE_HOME_FEATURE) && crate::wire::known_features().contains(&INTEGRATION_ISOLATE_HOME_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "contabo".into(), profile: "default".into(), program: "cntb".into(), ..IntegrationRunSpec::default() };
+        let homed = IntegrationRunSpec { isolate_home: true, ..plain.clone() };
+        assert!(!plain.needs_isolate_home_feature() && homed.needs_isolate_home_feature());
+        assert!(!homed.needs_secret_config_file_feature() && !homed.needs_runtime_v3_feature() && !homed.needs_profiles_v2_feature(), "its own feature, never another's");
+        assert!(!IntegrationRunSpec { secret_config_file: Some(contabo()), ..plain.clone() }.needs_isolate_home_feature());
+        let ops = |run: &IntegrationRunSpec| {
+            [
+                IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default() },
+                IntegrationOp::OwnerStep { run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+                IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: run.clone(), step: OwnerStep::Login, timeout_ms: 1, stdin_pipe: false },
+                IntegrationOp::Probe { run: run.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
+            ]
+        };
+        assert!(ops(&homed).iter().all(IntegrationOp::needs_isolate_home_feature));
+        assert!(!ops(&plain).iter().any(IntegrationOp::needs_isolate_home_feature));
+        assert!(!IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() }.needs_isolate_home_feature(), "an order with no run needs nothing");
+        let wire = serde_json::to_value(&homed).unwrap();
+        assert_eq!(wire["isolate_home"], json!(true));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), homed);
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("isolate_home").is_none(), "left out when off");
+        assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().isolate_home, "off when an older hub leaves it out");
     }
 
     /// Wave AMN-1b: a run with a secret config file goes only to a node

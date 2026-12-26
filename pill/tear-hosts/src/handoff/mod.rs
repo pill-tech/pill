@@ -120,7 +120,7 @@ pub(crate) fn withdraw(rec: &mut Rec, ask: &AskId, why: &str) -> Result<Applied,
         "closed" => "its harness stopped waiting for an answer",
         _ => "its turn ended before it was answered",
     };
-    rec.hub_as(format!("ask-withdrawn:{ask}:{why}"), Command::AskWithdraw(AskWithdraw { ask: ask.clone(), note: note.into(), retention_sources: Vec::new() }))
+    rec.hub_as(format!("ask-withdrawn:{ask}:{why}"), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), note: note.into(), retention_sources: Vec::new() }))
 }
 
 /// A second harness on the scene's model, for `thread.handoff` to move the

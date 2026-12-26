@@ -136,7 +136,7 @@ test("a page with no note says the field alone, and one that waits on nothing sa
 /** `RemoteKind` drawn at rest. `hub`: the hub's own address the callback sits at, or none. */
 async function remote({ way, level = "read_only", cli = false, hub = "https://hub.example.com", steps = [], values = {}, guided = false, again }) {
   const api = { REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback", REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/", hubCallbackOrigin: () => hub };
-  const K = await loadTsx(`${DIR}/SetupKinds`, { "solid-js": solid, "./catalog": C, "./types": T, "./api": api, "./SetupFields": { waitsOn: F.waitsOn, asksAnything: () => guided, Inputs: ({ guide }) => guide?.() ?? null }, "../../kit": { Facts } });
+  const K = await loadTsx(`${DIR}/SetupKinds`, { "solid-js": solid, "./catalog": C, "./types": T, "./api": api, "./SetupFields": { waitsOn: F.waitsOn, permissionsOf: F.permissionsOf, asksAnything: () => guided, Inputs: ({ guide }) => guide?.() ?? null }, "../../kit": { Facts } });
   const x = { vendor: "Attio", who: "Attio", entry: { id: "attio", name: "Attio", runs: { host: "" }, setupStepItems: steps }, way, ways: null, provider: "", stage: () => "idle", values: () => values, level: () => level, use: () => {}, again, Can: () => (again ? null : { t: "i", p: { class: "can" }, kids: ["Can do"] }) };
   const all = draw(K.RemoteKind({ x, cli }));
   return { K, says: all.filter((e) => e.class === "um-int-say").map((e) => e.text), links: all.filter((e) => e.class === "um-int-link").map((e) => e.p.href), wrap: all.find((e) => e.class === "um-int-can-wrap"), notes: all.filter((e) => /um-int-ro-note/.test(e.class)).map((e) => e.text) };

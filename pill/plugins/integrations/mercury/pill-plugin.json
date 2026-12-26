@@ -131,7 +131,8 @@
       "Closed-source hosted server: whatever is sent through it leaves this workspace for Mercury.",
       "requestSendMoney, requestTransferMoney and createRecipient only create requests: say plainly that nothing has moved until someone approves it in Mercury, and never call a request sent.",
       "Before any request, show the amount, the currency, the recipient and the account it leaves from, and confirm with the member.",
-      "updateTransaction, budget, receipt and category tools change the member's records at once, and cancelApprovalRequest can't be undone: confirm first."
+      "updateTransaction, updateBudget, detachTransactionReceipt and the category tools change the member's records at once, and cancelApprovalRequest can't be undone: confirm first.",
+      "Pill holds every request and change until the member approves a pre-flight: raise an Inbox Ask with a `preflight_approval` part (`category: \"finance\"`, `integration_id: \"mercury\"`, an `action` that begins with what it does (`Pay Acme for December`), `totals` with a `currency` and the exact amount in minor units (no `total` where the call moves none), and each value the call carries in `facts` under the call's own name for it, plus `target` and `undo`; the refusal lists them), wait for the yes, then call once. Each yes covers one call. For a reimbursement approved by its id, Pill reads its amount, currency and `Submitter user ID` first: name that id too. That yes only lets the request be made: Mercury still asks for its own approval. Reads, a draft budget (createBudget) and adding a receipt or a file to a transaction need none."
     ]
   },
   "permissions": {

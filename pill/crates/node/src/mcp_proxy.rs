@@ -538,10 +538,14 @@ impl McpProxy {
                     }, if opening_task.is_some() => {
                         opening_task = None;
                         ahead = false;
-                        match parked.take() {
-                            Some(line) => line,
-                            None => continue,
-                        }
+                        let Some(line) = parked.take() else { continue };
+                        // The stream may have failed since the line was
+                        // held, unlooked at with more there to read: the key
+                        // that opened it revoked
+                        // ([`crate::tools::UntilRevoked`]). The line then
+                        // goes nowhere.
+                        still_reads(&mut read).await?;
+                        line
                     }
                     Some(message) = outgoing.recv() => {
                         write.write_all(&pill_proto::json_line::line(&message)?).await?;
@@ -678,6 +682,16 @@ impl McpProxy {
         }
         Taken::default()
     }
+}
+
+/// Whether `read` has failed by now: looked at once, nothing taken from it
+/// and nothing waited for.
+async fn still_reads<R: AsyncBufRead + Unpin>(read: &mut R) -> std::io::Result<()> {
+    std::future::poll_fn(|cx| match std::pin::Pin::new(&mut *read).poll_fill_buf(cx) {
+        std::task::Poll::Ready(Err(err)) => std::task::Poll::Ready(Err(err)),
+        _ => std::task::Poll::Ready(Ok(())),
+    })
+    .await
 }
 
 /// What one read of a harness's stream found: a line (none at its end), or,
@@ -1050,6 +1064,42 @@ mod tests {
         session.await.unwrap().unwrap();
         let seen = hub.await.unwrap();
         assert_eq!(seen.iter().filter(|method| *method == "tools/call").count(), 1, "only the call made after it was taken up went on: {seen:?}");
+    }
+
+    /// A line held while the session's opening is unanswered goes nowhere
+    /// once the key that opened the connection is revoked, with more of the
+    /// harness's stream already there behind it: the session ends instead.
+    #[tokio::test]
+    async fn a_line_held_for_the_opening_goes_nowhere_once_its_key_is_revoked() {
+        let proxy = Arc::new(McpProxy::default());
+        proxy.set_hub_speaks(true);
+        proxy.set_turn(&thread(), vec![ResolvedMcpServer { id: server_id(), name: "docs".into(), local: false, integration: None, safety_notes: Vec::new() }]);
+        let (frames_tx, mut frames) = mpsc::unbounded_channel::<NodeFrame>();
+        proxy.send_to(Box::new(move |frame| frames_tx.send(frame).is_ok()));
+        let tools = crate::tools::Tools::open().unwrap();
+        let (mut harness, node) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(node);
+        let read = tools.until_revoked("tk_old", tokio::io::BufReader::new(read));
+        let session = tokio::spawn(proxy.clone().session(thread(), server_id(), read, write));
+        harness.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").await.unwrap();
+        let Some(NodeFrame::McpProxyReq(opening)) = frames.recv().await else { panic!("the opening goes on") };
+        // One line to be held, and one behind it, both found by the loop
+        // before the key goes. The one held is a notice: sent on, nothing
+        // would take it back as the session ends, as a call is.
+        for line in ["{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"search\"}}\n"] {
+            harness.write_all(line.as_bytes()).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tools.revoke_key("tk_old");
+        let reply = McpProxyReply { call_id: opening.call_id, session_id: opening.session_id, message: Some(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })), error: None };
+        proxy.take(HubFrame::McpProxyReply(reply), false);
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), session).await.expect("the session ends").unwrap();
+        assert!(ended.is_err(), "ended for its key");
+        // Time for one sent on to go.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        while let Ok(frame) = frames.try_recv() {
+            assert!(!matches!(&frame, NodeFrame::McpProxyReq(_)), "a held line went on: {frame:?}");
+        }
     }
 
     /// NH-3 Review 2b: a JSON-RPC batch from a draining slot is taken apart

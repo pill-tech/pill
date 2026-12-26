@@ -105,9 +105,9 @@ export function IconGlyph(props: { def: PluginIconDef; class?: string }): JSX.El
  * An integration's icon on a soft tile: a brand's own full-colour mark as it is, a monochrome one in the text's colour
  * (`currentColor`, so it reads in Dark and Light alike); from the build's data (`icons.gen.ts`), a custom plugin's own
  * (`svg`), or the outline glyphs here. 32 in the catalog and the search, 26 in
- * the Connected table, 28 on the phone's rows, 36 on a page's head. Decoration: the row's name says what it is.
+ * the Connected table, 28 on the phone's rows, 36 on a page's head, 20 (no tile) beside a line of the sign-in sheet. Decoration: the row's name says what it is.
  */
-export function IntegrationIcon(props: { id?: string; kind?: IconKind; svg?: string; size?: 26 | 28 | 32 | 36 }): JSX.Element {
+export function IntegrationIcon(props: { id?: string; kind?: IconKind; svg?: string; size?: 20 | 26 | 28 | 32 | 36 }): JSX.Element {
   const def = () => iconOf(props.id, props.kind, props.svg);
   return (
     <span class="um-int-ic" data-kind={props.kind} data-size={String(props.size ?? 32)} aria-hidden="true">

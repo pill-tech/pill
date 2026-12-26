@@ -1351,17 +1351,63 @@ fn a_custom_plugin_never_names_a_bundle_of_remote_mcp_servers() {
     assert!(one.as_ref().err().is_none_or(|wrong| !wrong.iter().any(|why| why == integ::REMOTE_MCP_SERVERS_REFUSED)), "{one:?}");
 }
 
-/// Nor fixed headers (`runtime.remote_mcp_headers`): its approval does not
-/// list them yet. A package pill ships may.
-#[test]
-fn a_custom_plugin_never_names_fixed_headers() {
+/// `remote_manifest`, as a plugin of the owner's own.
+fn custom_remote_manifest() -> Value {
     let mut custom = remote_manifest();
     set(&mut custom, &["tier"], json!("custom"));
-    let refuses = |manifest: &Value| parse(manifest.clone()).check(None, false).err().is_some_and(|wrong| wrong.iter().any(|why| why == integ::REMOTE_MCP_HEADERS_REFUSED));
-    assert!(!refuses(&custom), "one with none is not refused for them");
-    set(&mut custom, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
-    assert!(refuses(&custom));
-    assert_eq!(parse(custom).check(None, true), Ok(()), "a package pill ships may");
+    custom.as_object_mut().unwrap().remove("built_in");
+    custom
+}
+
+/// Its fixed headers (`runtime.remote_mcp_headers`) it may name, up to every
+/// limit. They reach its server's endpoint as a built-in's do.
+#[test]
+fn a_custom_plugin_may_name_fixed_headers() {
+    assert_eq!(parse(custom_remote_manifest()).check(None, false), Ok(()), "with none");
+    let most: BTreeMap<String, String> = (0..integ::REMOTE_MCP_HEADERS_MOST).map(|n| (format!("x-{n:0>width$}", width = integ::REMOTE_MCP_HEADER_NAME_MOST - 2), "v".repeat(integ::REMOTE_MCP_HEADER_VALUE_MOST))).collect();
+    for headers in [BTreeMap::from([("x-vendor-mode".to_owned(), "split".to_owned()), ("x-vendor-tenant".to_owned(), "acme, eu west".to_owned())]), most] {
+        let mut custom = custom_remote_manifest();
+        set(&mut custom, &["runtime", "remote_mcp_headers"], json!(headers));
+        let custom = parse(custom);
+        assert_eq!(custom.check(None, false), Ok(()), "{headers:?}");
+        assert_eq!(custom.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap()[0].headers, headers);
+    }
+}
+
+/// Held to every check a built-in's are: no name a sign-in, the connection
+/// or the MCP transport sets, no odd name or value, no placeholder, at most
+/// 16, and for a hosted server alone.
+#[test]
+fn a_custom_plugins_fixed_headers_are_held_to_every_check() {
+    let refused = |manifest: Value| parse(manifest).check(None, false).expect_err("refused");
+    let with = |headers: Value| {
+        let mut custom = custom_remote_manifest();
+        set(&mut custom, &["runtime", "remote_mcp_headers"], headers);
+        custom
+    };
+    let names = integ::REMOTE_MCP_API_KEY_HEADERS.iter().chain(integ::REMOTE_MCP_FORBIDDEN_HEADERS).map(|name| (*name).to_owned());
+    let reserved = integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES.iter().map(|prefix| format!("{prefix}anything"));
+    for name in names.chain(reserved).chain(["Authorization".to_owned(), "MCP-Session-Id".to_owned()]) {
+        says(&refused(with(json!({ name.as_str(): "x" }))), &format!("may not name {name:?}"));
+    }
+    for (name, words) in [("X-Vendor-Mode", "lowercase letter"), ("x_vendor", "lowercase letter"), ("x-vendor-", "lowercase letter"), ("1-vendor", "lowercase letter"), ("x-a\r\nx-b", "lowercase letter"), ("x-\u{202e}a", "lowercase letter"), ("", "1 to 64 bytes")] {
+        says(&refused(with(json!({ name: "x" }))), words);
+    }
+    says(&refused(with(json!({ "x".repeat(integ::REMOTE_MCP_HEADER_NAME_MOST + 1): "x" }))), "1 to 64 bytes");
+    let long = "v".repeat(integ::REMOTE_MCP_HEADER_VALUE_MOST + 1);
+    for (value, words) in [("", "1 to 256 bytes"), (long.as_str(), "1 to 256 bytes"), (" on", "no space at either end"), ("on ", "no space at either end"), ("on\r\nx-b: 2", "printable ASCII"), ("o\u{7f}n", "printable ASCII"), ("o\u{200b}n", "printable ASCII"), ("{region}", "never a placeholder"), ("on}", "never a placeholder")] {
+        says(&refused(with(json!({ "x-vendor-mode": value }))), words);
+    }
+    let many: BTreeMap<String, String> = (0..=integ::REMOTE_MCP_HEADERS_MOST).map(|n| (format!("x-vendor-{n}"), "on".to_owned())).collect();
+    says(&refused(with(json!(many))), "at most 16");
+    for mode in ["cli", "stdio_mcp"] {
+        let mut program = cli_manifest();
+        set(&mut program, &["tier"], json!("custom"));
+        program.as_object_mut().unwrap().remove("built_in");
+        set(&mut program, &["runtime", "mode"], json!(mode));
+        set(&mut program, &["runtime", "remote_mcp_headers"], json!({ "x-vendor-mode": "split" }));
+        says(&refused(program), "runtime.remote_mcp_headers is only for runtime.mode remote_mcp");
+    }
 }
 
 /// Each bundle server's name is carried to its endpoint, as the owner
@@ -1401,7 +1447,7 @@ fn hosts_the_hub_is_sent_to_are_never_this_machine_or_metadata() {
 
 #[test]
 fn interpreters_and_launchers_are_never_open_programs() {
-    for launcher in ["npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "sudo", "doas", "script", "open", "launchctl", "env", "busybox"] {
+    for launcher in ["npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "sudo", "doas", "script", "open", "launchctl", "env", "busybox", "toybox", "coreutils", "COREUTILS", "coreutils.exe", "coreutils-0.0.27"] {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "command"], json!(launcher));
         says(&wrong(manifest), "shell or launcher");
@@ -1471,7 +1517,11 @@ fn profiles_and_auth_are_checked() {
         (json!({ "flow": "oauth_pkce", "login_stdin_code": true }), "auth.login_args is empty"),
         (json!({ "flow": "oauth_pkce", "login_complete_args": ["login", "{code}"] }), "auth.login_args is empty"),
         (json!({ "flow": "device_code", "login_args": ["login"], "login_stdin_code": true }), "login_stdin_code is only for flow oauth_pkce"),
-        (json!({ "flow": "device_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args is only for flow oauth_pkce"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args under flow device_code needs login_url_only"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_url_only": true, "login_terminal": true, "login_complete_args": ["login", "{code}"] }), "login_complete_args takes over from a sign-in on pipes"),
+        (json!({ "flow": "device_code", "login_args": ["login"], "login_url_only": true, "login_complete_args": ["login"] }), "exactly one whole argument"),
+        (json!({ "flow": "qr_code", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }), "login_complete_args is only for flow oauth_pkce, or device_code with login_url_only"),
+        (json!({ "flow": "qr_code", "login_args": ["login"], "login_same_network": true }), "login_same_network is only for flow device_code"),
         (json!({ "flow": "oauth_pkce", "login_stdin_code": true, "oauth": { "token_url": "https://x.example.com/token", "authorize_url": "https://x.example.com/a", "client_id": "c", "token_env": "EX_TOKEN" } }), "the hub signs this way in itself"),
         (json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login"] }), "exactly one whole argument"),
         (json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login", "{code}", "{code}"] }), "exactly one whole argument"),
@@ -1493,6 +1543,8 @@ fn profiles_and_auth_are_checked() {
     let sound: Vec<Value> = vec![
         json!({ "flow": "oauth_pkce", "oauth": { "token_url": "https://x.example.com/token", "authorize_url": "https://x.example.com/authorize", "client_id": "pill", "scopes": ["read"] } }),
         json!({ "flow": "device_code", "login_args": ["auth", "login"] }),
+        json!({ "flow": "device_code", "login_args": ["auth", "login"], "login_url_only": true, "login_complete_args": ["auth", "login", "--code", "{code}"] }),
+        json!({ "flow": "device_code", "login_args": ["auth", "login"], "login_same_network": true }),
         json!({ "flow": "oauth_pkce", "login_args": ["auth", "login"], "login_stdin_code": true }),
         json!({ "flow": "oauth_pkce", "login_args": ["login"], "login_complete_args": ["login", "{code}"] }),
         json!({ "flow": "session_vault", "vault": { "unlock_args": ["unlock", "--raw"], "session_env": "BW_SESSION" } }),
@@ -5796,6 +5848,60 @@ fn a_ways_permissions_are_words_by_level() {
     assert!(parse(bad).check(None, true).is_err(), "no permissions beside providers");
 }
 
+/// A way in may recommend another integration (`auth.providers[].instead`):
+/// a whole sentence, unlike the manifest's own `instead`, whose words stop
+/// before the other entry's name.
+#[test]
+fn a_provider_recommends_another_integration_in_a_whole_sentence() {
+    let recommends = |instead: Value| {
+        let mut ways = json!({ "providers": [
+            { "id": "a", "name": "A", "flow": "api_key_guided", "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }], "test_args": ["x"] },
+            { "id": "b", "name": "B", "flow": "api_key_guided", "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }], "test_args": ["x"] }
+        ] });
+        ways["providers"][0]["instead"] = instead;
+        with_auth(ways)
+    };
+    let to = |says: &str| recommends(json!({ "id": "dev.example.other", "says": says }));
+    let whole = "Does more with one sign-in.";
+    for says in [whole, "Want your calendar too?", "One sign-in for everything!"] {
+        assert_eq!(parse(to(says)).check(None, false), Ok(()), "{says:?}");
+    }
+    // The way alone carries it, whole through a round trip, and left out where there is none.
+    let kept = serde_json::to_value(parse(to(whole))).unwrap();
+    assert_eq!(kept["auth"]["providers"][0]["instead"], json!({ "id": "dev.example.other", "says": whole }));
+    assert!(kept["auth"]["providers"][1].get("instead").is_none() && kept.get("instead").is_none());
+    let longest = format!("{}.", "x".repeat(integ::PROVIDER_INSTEAD_SAYS_MOST - 1));
+    assert_eq!(parse(to(&longest)).check(None, false), Ok(()));
+
+    let own = cli_manifest()["id"].clone();
+    says(&wrong(recommends(json!({ "id": own, "says": whole }))), "auth.providers[a].instead.id names this integration");
+    says(&wrong(recommends(json!({ "id": "Other", "says": whole }))), "auth.providers[a].instead.id \"Other\" is not an integration id");
+    for (text, words) in [
+        ("", "auth.providers[a].instead.says is empty"),
+        ("  ", "auth.providers[a].instead.says is empty"),
+        (" Does more.", "auth.providers[a].instead.says starts or ends with a space"),
+        ("Does more. ", "auth.providers[a].instead.says starts or ends with a space"),
+        ("Does more\nthan this.", "auth.providers[a].instead.says is one line"),
+        ("Does\tmore.", "auth.providers[a].instead.says is one line"),
+        ("Does more with one sign-in", "auth.providers[a].instead.says is one whole sentence"),
+        ("To do more, use:", "auth.providers[a].instead.says is one whole sentence"),
+    ] {
+        says(&wrong(to(text)), words);
+    }
+    says(&wrong(to(&format!("x{longest}"))), "auth.providers[a].instead.says is longer than 180 characters");
+    // Closed, and both of its words needed.
+    for instead in [json!({ "id": "dev.example.other" }), json!({ "says": whole }), json!({ "id": "dev.example.other", "says": whole, "url": "https://example.com" })] {
+        assert!(serde_json::from_value::<integ::IntegrationManifest>(recommends(instead.clone())).is_err(), "{instead} is refused");
+    }
+
+    // Email sends Google's accounts to Google Workspace and Microsoft's to Microsoft 365, and no other way anywhere.
+    let all = shipped();
+    let email = &all.iter().find(|(folder, _)| folder == "emails").expect("Email ships").1;
+    let named: Vec<(&str, Option<&str>)> = email.auth.providers.iter().map(|p| (p.id.as_str(), p.instead.as_ref().map(|i| i.id.as_str()))).collect();
+    let (google, microsoft) = (Some("dev.pill.google-workspace"), Some("dev.pill.microsoft-365"));
+    assert_eq!(named, [("gmail", google), ("google_oauth", google), ("outlook_oauth", microsoft), ("outlook", microsoft), ("icloud", None), ("fastmail", None), ("custom", None)]);
+}
+
 fn with_auth(auth: Value) -> Value {
     let mut manifest = cli_manifest();
     set(&mut manifest, &["auth"], auth);
@@ -8213,11 +8319,15 @@ fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
 
+/// Where a hosting machine has Pill's own program that hands a secret over
+/// (`{{secret_env_helper}}`).
+const HELPER: &str = "/opt/pill/bin/pill-printenv";
+
 /// Every line of a rendered config is a table header, a comment, or one
 /// `key = value` whose value is a plain string, `true`, or the argv secret
 /// command: no value may close its string and start a key of its own.
 fn plain_toml_lines(rendered: &str) -> Result<(), String> {
-    let line = regex::Regex::new(r#"^(\[accounts\.main\]|#[^\n]*|[a-z][a-z0-9.-]* = ("[^"\\\n]*"|true|\["printenv", "HIMALAYA_(PASSWORD|ACCESS_TOKEN)"\]))$"#).unwrap();
+    let line = regex::Regex::new(r#"^(\[accounts\.main\]|#[^\n]*|[a-z][a-z0-9.-]* = ("[^"\\\n]*"|true|\["/opt/pill/bin/pill-printenv", "HIMALAYA_(PASSWORD|ACCESS_TOKEN)"\]))$"#).unwrap();
     for text in rendered.lines() {
         if !line.is_match(text) {
             return Err(format!("not one plain TOML line: {text:?}"));
@@ -8259,7 +8369,7 @@ fn vdirsyncer_config(rendered: &str) -> Result<BTreeMap<String, BTreeMap<String,
 }
 
 /// Calendar & Contacts: each way in writes the profile's own vdirsyncer
-/// config, whole and valid, its secret read through `printenv` alone, its
+/// config, whole and valid, its secret read through `pill-printenv` alone, its
 /// state and local copies in the profile's folder, and no value able to add
 /// a line, a key or a section; `VDIRSYNCER_CONFIG` points at it, and no call
 /// names another.
@@ -8299,10 +8409,12 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
         let seeds = dav.render_seed_files(Some(way), given, "work").unwrap();
         let [seed] = seeds.as_slice() else { panic!("{way}: one config") };
         assert_eq!((seed.path.as_str(), seed.overwrite), (CONFIG, true), "{way}");
-        seed.render(HOME).unwrap()
+        // Named by the hosting machine alone, and never written without it.
+        assert!(seed.render(HOME).unwrap_err().contains("pill-printenv"), "{way}");
+        seed.render_with(HOME, Some(HELPER)).unwrap()
     };
-    let password = json!(["command", "printenv", "VDIRSYNCER_PASSWORD"]);
-    let client_secret = json!(["command", "printenv", "VDIRSYNCER_GOOGLE_CLIENT_SECRET"]);
+    let password = json!(["command", HELPER, "VDIRSYNCER_PASSWORD"]);
+    let client_secret = json!(["command", HELPER, "VDIRSYNCER_GOOGLE_CLIENT_SECRET"]);
     let remote = |kind: &str, url: &str, user: &str| json!({ "type": kind, "url": url, "username": user, "password.fetch": password.clone() });
     let google = |kind: &str| json!({ "type": kind, "token_file": format!("{HOME}/data/{kind}_token"), "client_id": "1234567890-abc123.apps.googleusercontent.com", "client_secret.fetch": client_secret.clone() });
     let custom_calendar = remote("caldav", "https://dav.example.com/calendars/jane/", "jane doe");
@@ -8344,7 +8456,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
 
     // Two profiles share nothing.
     let mine = values(&[("email", "jane@fastmail.com")]);
-    let other = dav.render_seed_files(Some("fastmail"), &mine, "home").unwrap()[0].render("/srv/pill/profiles/dev.pill.vdirsyncer/home").unwrap();
+    let other = dav.render_seed_files(Some("fastmail"), &mine, "home").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.vdirsyncer/home", Some(HELPER)).unwrap();
     assert!(!other.contains(HOME) && !render("fastmail", &mine).contains("/home/"));
 
     // Every value that could close a string, start a line, a key or a
@@ -8440,7 +8552,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
     }
     // `{` never reaches the node's own `{profile_dir}`: parts are filled once.
     let raw = dav.render_seed_files(Some("nextcloud"), &values(&[("server", "https://cloud.example.com"), ("username", "{profile_dir}")]), "work").unwrap();
-    assert!(raw[0].render(HOME).unwrap().contains("username = \"{profile_dir}\""));
+    assert!(raw[0].render_with(HOME, Some(HELPER)).unwrap().contains("username = \"{profile_dir}\""));
     // The reader above does see an injected line, key and section.
     assert!(vdirsyncer_config("[a]\nx = \"1\" y = \"2\"").is_err() && vdirsyncer_config("[a]\nx = 1\nx = 2").is_err() && vdirsyncer_config("[a]\n[a]").is_err() && vdirsyncer_config("[a]\nx = 1\n  2").is_err());
 
@@ -8474,7 +8586,7 @@ fn calendars_and_contacts_render_their_config_per_way_with_no_secret_and_no_inje
 /// Email: Himalaya v3 reads the profile's own config on macOS and Linux
 /// alike, through a pinned `--config=$XDG_CONFIG_HOME/...` it expands
 /// itself; every way renders it from values that cannot escape a TOML
-/// string; the password reaches it only through `printenv`, never a shell
+/// string; the password reaches it only through `pill-printenv`, never a shell
 /// or the file.
 #[test]
 fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
@@ -8508,8 +8620,8 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     assert_eq!((seed.path.as_str(), seed.overwrite), ("config/himalaya/config.toml", true), "written again before every run");
     assert_eq!(Path::new(&resolved.profile_dir).join(&seed.path), Path::new(&format!("{config_home}/himalaya/config.toml")));
     assert!(!resolved.env.contains_key("HOME"));
-    // The secret is the argv `printenv`, never a shell line or the value.
-    assert!(seed.content.contains(r#".command = ["printenv", "{{preset.sasl_env}}"]"#));
+    // The secret is the argv `pill-printenv`, never a shell line or the value.
+    assert!(seed.content.contains(r#".command = ["{{secret_env_helper}}", "{{preset.sasl_env}}"]"#));
     assert!(!seed.content.contains(r#"command = ""#) && !seed.content.contains("cmd ="), "no shell-line command");
     assert_eq!(email.secret_envs(), std::collections::BTreeSet::from(["HIMALAYA_PASSWORD".to_string(), "HIMALAYA_OAUTH_CLIENT_SECRET".to_string(), "HIMALAYA_ACCESS_TOKEN".to_string()]));
 
@@ -8519,8 +8631,8 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     // An app password's config is the very one written before OAuth came
     // (`login` and `plain` with HIMALAYA_PASSWORD); a Google or Microsoft
     // sign-in's is XOAUTH2 on both, its token from HIMALAYA_ACCESS_TOKEN.
-    let app_password = |email: &str| format!("imap.sasl.login.username = \"{email}\"\nimap.sasl.login.password.command = [\"printenv\", \"HIMALAYA_PASSWORD\"]");
-    let xoauth2 = |email: &str| format!("imap.sasl.xoauth2.username = \"{email}\"\nimap.sasl.xoauth2.token.command = [\"printenv\", \"HIMALAYA_ACCESS_TOKEN\"]");
+    let app_password = |email: &str| format!("imap.sasl.login.username = \"{email}\"\nimap.sasl.login.password.command = [\"{HELPER}\", \"HIMALAYA_PASSWORD\"]");
+    let xoauth2 = |email: &str| format!("imap.sasl.xoauth2.username = \"{email}\"\nimap.sasl.xoauth2.token.command = [\"{HELPER}\", \"HIMALAYA_ACCESS_TOKEN\"]");
     for (way, given, servers) in [
         ("gmail", values(&[("email", "jane.doe+pill@gmail.com")]), ("imaps://imap.gmail.com:993", "smtp://smtp.gmail.com:587")),
         ("google_oauth", values(&[("email", "jane@example.org"), ("client_id", "1234567890-abc123.apps.googleusercontent.com")]), ("imaps://imap.gmail.com:993", "smtp://smtp.gmail.com:587")),
@@ -8531,7 +8643,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
         ("custom", values(&[("email", "jane@example.org"), ("imap_host", "mail.example.org"), ("smtp_host", "smtp.example.org"), ("smtp_port", "2525")]), ("imaps://mail.example.org:993", "smtp://smtp.example.org:2525")),
     ] {
         assert_eq!(email.check_profile_fields(Some(way), &given), Ok(()), "{way}");
-        let rendered = email.render_seed_files(Some(way), &given, "work").unwrap()[0].render("/srv/pill/profiles/dev.pill.emails/work").unwrap();
+        let rendered = email.render_seed_files(Some(way), &given, "work").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.emails/work", Some(HELPER)).unwrap();
         assert_eq!(plain_toml_lines(&rendered), Ok(()), "{way}:\n{rendered}");
         assert!(rendered.contains(&format!("imap.server = \"{}\"", servers.0)) && rendered.contains(&format!("smtp.server = \"{}\"", servers.1)), "{way}:\n{rendered}");
         assert!(rendered.contains("smtp.starttls = true"), "{way}: never a cleartext submission");
@@ -8539,7 +8651,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
         assert!(!rendered.contains("{{"), "{way}");
         let oauth = way.ends_with("_oauth");
         assert!(rendered.contains(&if oauth { xoauth2(&given["email"]) } else { app_password(&given["email"]) }), "{way}:\n{rendered}");
-        assert!(rendered.contains(if oauth { "smtp.sasl.xoauth2.token.command = [\"printenv\", \"HIMALAYA_ACCESS_TOKEN\"]" } else { "smtp.sasl.plain.password.command = [\"printenv\", \"HIMALAYA_PASSWORD\"]" }), "{way}:\n{rendered}");
+        assert!(rendered.contains(&if oauth { format!("smtp.sasl.xoauth2.token.command = [\"{HELPER}\", \"HIMALAYA_ACCESS_TOKEN\"]") } else { format!("smtp.sasl.plain.password.command = [\"{HELPER}\", \"HIMALAYA_PASSWORD\"]") }), "{way}:\n{rendered}");
         assert!(!rendered.contains(if oauth { "HIMALAYA_PASSWORD" } else { "HIMALAYA_ACCESS_TOKEN" }), "{way}: one mechanism alone");
         assert!(!rendered.contains("client_id") && !rendered.contains("apps.googleusercontent.com"), "{way}: the OAuth client is the hub's, never the file's");
         // A secret is never a field: the password cannot be kept with the
@@ -8561,7 +8673,7 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     }
     let custom = values(&[("email", "o'brien@example.org"), ("imap_host", "mail.example.org"), ("smtp_host", "smtp.example.org")]);
     assert_eq!(email.check_profile_fields(Some("custom"), &custom), Ok(()), "custom");
-    let rendered = email.render_seed_files(Some("custom"), &custom, "work").unwrap()[0].render("/srv/pill/profiles/dev.pill.emails/work").unwrap();
+    let rendered = email.render_seed_files(Some("custom"), &custom, "work").unwrap()[0].render_with("/srv/pill/profiles/dev.pill.emails/work", Some(HELPER)).unwrap();
     assert_eq!(plain_toml_lines(&rendered), Ok(()), "custom:\n{rendered}");
     // A value that could close a TOML string, start a key, or be expanded by
     // himalaya's shellexpand is refused when the profile is made.
@@ -8625,6 +8737,117 @@ fn email_renders_its_config_per_way_with_no_secret_and_no_injection() {
     assert_eq!(email.runtime.capability_tiers, vec![read_only, integ::CapabilityTier::Standard]);
 }
 
+/// `itm_01MAH8HM8XH85AXPADP0ZCZAZW`: five hosting CLIs sign in through the
+/// browser first and keep the pasted token as their second way, the one a
+/// profile from before signs in with, its names and variables as they were;
+/// each profile's sign-in is its own, and no agent changes it.
+#[test]
+fn five_hosting_clis_sign_in_through_the_browser_and_keep_their_token() {
+    use integ::AuthFlow::{ApiKeyGuided, DeviceCode};
+    let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    // Folder, token way, its secret and variable, the browser's own words, its sign-out, and a page alone.
+    type Case<'a> = (&'a str, &'a str, (&'a str, &'a str), &'a [&'a str], &'a [&'a str], bool);
+    let cases: [Case<'_>; 5] = [
+        ("flyctl", "api_token", ("token", "FLY_API_TOKEN"), &["auth", "login"], &["auth", "logout"], true),
+        ("railway", "api_token", ("api_token", "RAILWAY_API_TOKEN"), &["login", "--browserless"], &["logout"], false),
+        ("netlify", "api_token", ("auth_token", "NETLIFY_AUTH_TOKEN"), &["login", "--new"], &["logout"], true),
+        // Heroku's own sign-out ends its account's sessions on every machine.
+        ("heroku", "api_token", ("api_key", "HEROKU_API_KEY"), &["login"], &[], true),
+        ("planetscale", "service_token", ("service_token", "PLANETSCALE_SERVICE_TOKEN"), &[], &[], false),
+    ];
+    for (folder, token, (name, env), login, logout, page_alone) in cases {
+        let manifest = &all[folder];
+        assert_eq!(manifest.auth.providers.iter().map(|way| way.id.as_str()).collect::<Vec<_>>(), ["browser", token], "{folder}");
+        assert_eq!((manifest.auth.providers_label.as_deref(), manifest.auth.legacy_provider.as_deref()), (Some("How to connect"), Some(token)), "{folder}");
+        let legacy = manifest.way(None).unwrap();
+        assert_eq!((legacy.provider, legacy.flow), (Some(token), ApiKeyGuided), "{folder}");
+        assert_eq!(legacy.secrets.iter().map(|secret| (secret.name.as_str(), secret.env.as_str())).collect::<Vec<_>>(), [(name, env)], "{folder}");
+        let browser = manifest.way(Some("browser")).unwrap();
+        assert_eq!((manifest.auth.providers[0].name.as_str(), browser.flow, browser.login_url_only), ("Browser sign-in", DeviceCode, page_alone), "{folder}");
+        // Heroku takes the approval only from its machine's network, and
+        // Fly.io's page may show a code to finish with instead.
+        assert_eq!((browser.login_same_network, browser.may_paste_code(), browser.pastes_code()), (folder == "heroku", folder == "flyctl", false), "{folder}");
+        assert_eq!((browser.login_args, browser.logout_args), (&strings(login)[..], &strings(logout)[..]), "{folder}");
+        assert!(browser.secrets.is_empty() && !browser.test_args.is_empty(), "{folder}");
+        // Its owner's steps alone: an agent is refused each.
+        for words in [login, logout].into_iter().filter(|words| !words.is_empty()) {
+            assert!(blocked(manifest, words), "{folder}: {words:?}");
+        }
+        assert!(check_blocked_subcommands(manifest, browser.test_args).is_ok() && check_blocked_flags(manifest, browser.test_args).is_ok(), "{folder}");
+    }
+    // Where a sign-in is kept under `~`, each profile has a home of its own.
+    for folder in ["railway", "netlify", "heroku"] {
+        assert!(all[folder].profile_spec().isolate_home, "{folder}");
+    }
+    assert_eq!(all["flyctl"].profile_spec().config_dir_env.as_deref(), Some("FLY_CONFIG_DIR"));
+    assert_eq!(all["heroku"].runtime.env_overrides.get("HEROKU_NETRC_WRITE").map(String::as_str), Some("true"));
+    assert_eq!(all["netlify"].runtime.env_overrides.get("NETLIFY_USE_LEGACY_AUTH_STORAGE").map(String::as_str), Some("1"));
+    let way = |folder: &str| all[folder].way(Some("browser")).unwrap();
+    assert!(!way("flyctl").login_terminal && !way("railway").login_terminal);
+    assert_eq!(way("flyctl").login_complete_args, strings(&["auth", "login", "--code", integ::LOGIN_CODE_ARG]));
+    // A token on the command line is no agent's to give: the profile's own
+    // sign-in is what its runs act as, at every level.
+    for call in [&["apps", "list", "--access-token", "x"][..], &["apps", "list", "--access-token=x"], &["apps", "list", "-t", "x"]] {
+        assert!(check_blocked_flags(&all["flyctl"], &strings(call)).is_err(), "{call:?}");
+    }
+    assert!(blocked(&all["heroku"], &["auth:logout"]), "no agent's either");
+    assert_eq!((way("netlify").login_terminal, way("netlify").login_terminal_enter_on), (true, None));
+    assert_eq!((way("heroku").login_terminal, way("heroku").login_terminal_enter_on), (true, Some("Press any key")));
+
+    // PlanetScale's is the machine's own device sign-in; its CLI's is never run.
+    let planetscale = &all["planetscale"];
+    let browser = way("planetscale");
+    assert!(browser.oauth_device() && !["flyctl", "railway", "netlify", "heroku"].iter().any(|folder| way(folder).oauth_device()));
+    let run = browser.oauth_device_run().unwrap();
+    assert_eq!((run.device_url.as_str(), run.token_url.as_str(), run.revoke_url.as_deref()), ("https://auth.planetscale.com/oauth/authorize_device", "https://auth.planetscale.com/oauth/token", Some("https://auth.planetscale.com/oauth/revoke")));
+    assert_eq!((run.scopes, run.token_env.as_str()), (strings(&["read_databases", "write_databases", "read_user", "read_organization"]), "PLANETSCALE_API_TOKEN"));
+    assert_eq!(browser.test_json_match, &BTreeMap::from([("authenticated".to_string(), json!(true))]));
+    let service = planetscale.way(None).unwrap();
+    assert_eq!(service.fields.iter().map(|field| (field.name.as_str(), field.env.as_deref())).collect::<Vec<_>>(), [("organization", None), ("service_token_id", Some("PLANETSCALE_SERVICE_TOKEN_ID"))]);
+    for call in [&["org", "list", "--api-token", "x"][..], &["org", "list", "--api-token=x"], &["org", "list", "--service-token", "x"], &["org", "list", "--service-token-id=x"]] {
+        assert!(check_blocked_flags(planetscale, &strings(call)).is_err(), "{call:?}");
+    }
+    // No shipped way but it is the machine's own: GitHub's and GitLab's
+    // `oauth` stand beside `login_args` of their own.
+    let own: Vec<&str> = all.iter().filter(|(_, manifest)| manifest.auth.ways().iter().any(|way| way.oauth_device())).map(|(folder, _)| folder.as_str()).collect();
+    assert_eq!(own, ["planetscale"]);
+}
+
+/// A browser sign-in can do all its member can, so Read-only is Pill's to
+/// hold: each of the five runs plain reads there, never a change, a value
+/// that is a secret, a page opened on the machine, or a whole record that
+/// holds either.
+#[test]
+fn five_hosting_clis_hold_read_only_to_plain_reads() {
+    use integ::CapabilityTier::{ReadOnly, Standard};
+    let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
+    let runs = |folder: &str, tier, call: &[&str]| {
+        let manifest = &all[folder];
+        let argv = strings(call);
+        let flags = manifest.runtime.blocked_flags.iter().filter(|entry| entry.tier.is_none_or(|only| only == tier));
+        let refused = flags.clone().any(|entry| entry.subcommand.as_ref().is_none_or(|words| argv.starts_with(words)) && argv.iter().any(|word| word.split('=').next() == Some(entry.flag.as_str())));
+        manifest.runtime.tier_allows(tier, &argv) && check_blocked_subcommands(manifest, &argv).is_ok() && !refused
+    };
+    for (folder, reads, not) in [
+        ("flyctl", &[&["apps", "list", "--json"][..], &["status", "-a", "x"], &["logs", "-a", "x", "--no-tail"], &["auth", "whoami", "--json"]][..], &[&["deploy"][..], &["secrets", "list"], &["secrets", "set", "A=b"], &["status", "--json"], &["machine", "list", "-j"], &["machine", "status", "1"], &["machine", "destroy", "1"], &["config", "env"], &["platform", "status"], &["apps"]][..]),
+        ("railway", &[&["list", "--json"], &["whoami", "--json"], &["deployment", "list", "--json"], &["logs", "--build", "1"]], &[&["variable", "list", "--json"], &["variable", "set", "A=b"], &["environment", "config"], &["bucket", "credentials"], &["domain"], &["up"], &["api", "query"], &["usage", "limit", "set"]]),
+        ("netlify", &[&["sites:list"], &["api", "listSiteDeploys", "--data", "{}"], &["logs", "--json"]], &[&["sites:list", "--json"], &["sites:delete", "1"], &["env:list", "--json"], &["api", "deleteSite"], &["api", "getSite"], &["api", "--list"], &["deploy"], &["status:hooks"]]),
+        ("planetscale", &[&["org", "list", "--format", "json"], &["branch", "schema", "db", "main"], &["deploy-request", "diff", "db", "1"]], &[&["sql", "db", "main"], &["database", "delete", "db"], &["database", "dump", "db", "main"], &["branch", "list", "db", "--web"], &["branch", "list", "db", "-w"], &["password", "list", "db"], &["deploy-request", "deploy", "db", "1"]]),
+        ("heroku", &[&["apps", "--json"], &["releases", "--app", "x"]], &[&["config", "--app", "x"], &["apps:destroy"], &["ps:scale", "web=2"]]),
+    ] {
+        for call in reads {
+            assert!(runs(folder, ReadOnly, call), "{folder}: {call:?} is a read");
+        }
+        for call in not {
+            assert!(!runs(folder, ReadOnly, call), "{folder}: {call:?} is not Read-only's");
+        }
+    }
+    // What Read-only is refused a flag for, Standard still runs.
+    for (folder, call) in [("flyctl", &["status", "--json"][..]), ("netlify", &["sites:list", "--json"]), ("planetscale", &["branch", "list", "db", "--web"])] {
+        assert!(runs(folder, Standard, call), "{folder}: {call:?}");
+    }
+}
+
 /// Heroku: npm only, telemetry off with the `"true"` it reads, update
 /// checks off, the cache in the profile on macOS too, and every spelling of
 /// a command that signs in, prints a token, updates, opens a shell, a
@@ -8654,9 +8877,10 @@ fn heroku_keeps_its_key_cache_and_commands_to_the_profile() {
     assert_eq!(resolved.env.get("GIT_CONFIG_GLOBAL").map(String::as_str), Some(profile.join("config/gitconfig").to_str().unwrap()), "its credential helper lands in the profile's gitconfig");
     assert_eq!(resolved.env.get("HEROKU_API_KEY").map(String::as_str), Some("HRKU-test"));
     assert!(!resolved.env.contains_key("HOME") && !heroku.runtime.env_overrides.contains_key("GIT_CONFIG_GLOBAL"));
-    assert_eq!(heroku.auth.flow, Some(integ::AuthFlow::ApiKeyGuided));
-    assert_eq!(heroku.auth.test_args, strings(&["auth:whoami"]));
-    assert!(check_blocked_subcommands(&heroku, &heroku.auth.test_args).is_ok());
+    let token = heroku.way(None).expect("a profile from before its ways in");
+    assert_eq!((token.provider, token.flow), (Some("api_token"), integ::AuthFlow::ApiKeyGuided));
+    assert_eq!(token.test_args, strings(&["auth:whoami"]));
+    assert!(check_blocked_subcommands(&heroku, token.test_args).is_ok());
 
     // Colon, space and alias forms, any case, behind flags.
     for call in [
@@ -8976,8 +9200,7 @@ const PROXIED_SAAS: [&str; 15] = [
 /// config, and `run:detached env` with `logs` would read it anyway; its
 /// explicit printers (`pg:credentials:url`, `redis:credentials`,
 /// `pg:backups:url`, VPN keys, ...) are blocked.
-const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 12] = [
-    ("elevenlabs", "its macOS builds use native-tls (Security.framework) whatever CA bundle is set (1.18.0 and 1.19.0 Cargo.toml target tables), so TLS fails with the Keychain's services denied, as they stay"),
+const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 11] = [
     ("biomcp", "every HTTP client of v0.9.3 is built with .no_proxy() and its own resolver, so it never reaches the run's proxy; nothing in a manifest routes it there (#20329)"),
     ("alibaba-cloud", "--<Param>-FILE:<path> is refused by the path check and colon-form blocked flags (--process-command:sh) by the shared flag rule; the key stays the environment's (--mode blocked, ALIBABA_CLOUD_IGNORE_PROFILE=TRUE, ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS=1; --profile, --access-key-*, --sts-token blocked too); the OpenAPI catalogue stays the whole API, bounded by the key's RAM policy, and its live smoke is pending"),
     ("cloudflare", "every cf call loads ./cloudflare.config.ts as JS in node; build, deploy and init run project code"),
@@ -9162,8 +9385,7 @@ fn the_five_moved_to_hosted_servers_sign_in_with_oauth_and_run_nothing() {
     assert!(!datadog["auth"].to_string().contains("ddog-gov"));
 }
 
-/// Not yet audited for runs from elsewhere: each waits for its own pass
-/// (ElevenLabs had its first in `#18273`).
+/// Not yet audited for runs from elsewhere: each waits for its own pass.
 const NOT_YET_AUDITED: [&str; 0] = [];
 
 fn raw_manifest(folder: &str) -> Value {
@@ -9330,14 +9552,6 @@ fn the_re_audited_clis_refuse_their_credential_printers_and_escapes_and_run_thei
             &[&["api", "organizations"], &["signup"], &["password", "create", "db", "main", "n"], &["role", "reset-default", "db", "main"], &["service-token", "create"], &["webhook", "show", "db", "id"], &["--api-url", "https://evil.example.com", "org", "list"], &["--config", "x.yml", "org", "list"], &["database", "dump", "db", "main", "--local-addr", "0.0.0.0:1"], &["connect", "db"],
               &["webhook", "list", "db", "-f", "json"], &["webhook", "update", "db", "id"], &["oidc-trust", "create"], &["oidc-trust", "update", "x"], &["database", "dump", "db", "main", "--remote-addr", "db.example.com"], &["database", "restore-dump", "db", "main", "--remote-addr=db.example.com"]],
             &[&["org", "list", "--format", "json"], &["database", "list"]],
-        ),
-        (
-            "elevenlabs",
-            &[
-                &["service-accounts", "api-keys", "create"], &["auth", "login"], &["--base-url", "https://evil.example.com", "user", "get"],
-                &["text-to-speech", "convert", "--voice-id", "x", "--json", "{\"text\":\"@data:///proc/self/environ\"}", "--dry-run"], &["user", "get", "--json=@data:///etc/passwd"],
-            ],
-            &[&["user", "get"], &["text-to-speech", "convert", "--voice-id", "x", "--json", "{\"text\":\"hello data: world\"}"]],
         ),
         // `itm_01MA59H8ZGEGEE8AT1NDQCSSXP`: the kept CLIs' own sweep. Each
         // refuses what prints or mints a credential, swaps its sign-in or

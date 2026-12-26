@@ -10,10 +10,10 @@
 //!   `awaiting_approval` and nothing runs or is spent until the member's
 //!   Approve (`media_render.approve`) or an explicit `approved: true`.
 //!   Otherwise it is kept and answered at once: a CLI `command`
-//!   (ElevenLabs, Replicate, Blender) runs on the hub's watch in a task of
-//!   its own, bounded (at most 600 s) and never retried on a timeout, so
-//!   nothing is billed twice; a provider task the agent drives itself
-//!   (Runway's MCP `get_task`) is told with `media_render_update`.
+//!   (Replicate, Blender) runs on the hub's watch in a task of its own,
+//!   bounded (at most 600 s) and never retried on a timeout, so nothing is
+//!   billed twice; a provider task the agent drives itself (Runway's and
+//!   ElevenLabs's MCP tools) is told with `media_render_update`.
 //! - **Monotonic** (`MediaRenderState::may_become`): a canceled, failed,
 //!   timed-out or succeeded render never moves again, and a canceled one
 //!   never registers its output late.
@@ -369,7 +369,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ("media_type", text("Output type.")),
         ("external_task_id", text("Provider task id.")),
         ("approved", json!({ "type": "boolean", "description": "The owner said yes to this cost." })),
-        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments run in the background (not Runway)." })),
+        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments run in the background (Replicate, Blender)." })),
         ("output_file_path", text("Where `command` writes its output.")),
         ("timeout_s", int("1 to 600, default 300; never retried.")),
     ] {
@@ -695,8 +695,13 @@ async fn start(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Value, Str
     let media_type = asked.media_type.as_deref().map(pill_proto::deliverable_media_type).transpose()?;
     let run = match asked.command {
         Some(argv) if !argv.is_empty() => {
-            if asked.cost.provider == MediaProvider::Runway {
-                return Err("Runway renders run through its MCP tools: start the task there and report it with `media_render_update`".into());
+            let mcp_only = match asked.cost.provider {
+                MediaProvider::Runway => Some("Runway"),
+                MediaProvider::Elevenlabs => Some("ElevenLabs"),
+                MediaProvider::Replicate | MediaProvider::Blender => None,
+            };
+            if let Some(name) = mcp_only {
+                return Err(format!("{name} renders run through its MCP tools: start the task there and report it with `media_render_update`"));
             }
             let timeout_s = asked.timeout_s.unwrap_or(mr::MEDIA_RENDER_TIMEOUT_DEFAULT_S);
             if timeout_s == 0 || timeout_s > mr::MEDIA_RENDER_TIMEOUT_MOST_S {
@@ -998,30 +1003,6 @@ fn cancel(way: &WayIn, id: &str) -> Result<MediaRenderJob, String> {
 
 // ------------------------------------------------------ direct CLI calls
 
-/// ElevenLabs's commands that spend credits on a generation. A last word
-/// ending in `*` is any that starts with it (`create-and-wait`,
-/// `compose_detailed`).
-const METERED_ELEVENLABS: &[&[&str]] = &[
-    &["say"],
-    &["text-to-speech"],
-    &["text-to-dialogue"],
-    &["text-to-sound-effects"],
-    &["music", "compose*"],
-    &["music", "stream"],
-    &["music", "video*"],
-    &["audio-isolation", "convert"],
-    &["audio-isolation", "stream"],
-    &["speech-to-speech"],
-    &["speech-to-text", "convert"],
-    &["dubbing", "create"],
-    &["text-to-voice", "design"],
-    &["text-to-voice", "create"],
-    &["text-to-voice", "remix"],
-    &["flows", "image", "create*"],
-    &["flows", "video", "create*"],
-    &["flows", "text-to-speech", "create*"],
-];
-
 /// Replicate's commands that bill a prediction or a training, by its CLI's
 /// own names and aliases (`internal/cmd/**` at v0.8.0).
 const METERED_REPLICATE: &[&[&str]] = &[
@@ -1087,34 +1068,20 @@ fn command_starts(argv: &[String], valued: &[&str]) -> Vec<usize> {
     starts
 }
 
-/// Whether `argv` runs `command`, whose last word may end in `*`.
-fn runs_metered(argv: &[String], command: &[&str]) -> bool {
-    let Some((stem, group)) = command.split_last().and_then(|(last, group)| last.strip_suffix('*').map(|stem| (stem, group))) else {
-        return runs_subcommand(argv, command);
-    };
-    argv.iter().filter(|word| word.to_ascii_lowercase().starts_with(stem)).any(|word| runs_subcommand(argv, &[group, &[word.as_str()]].concat()))
-}
-
 /// The metered render a direct call would run, by its command's name; none
-/// for help, a version, anything its manifest lists as read-only, a dry run
-/// of an ElevenLabs API command (it prints the request and sends nothing),
-/// any ElevenLabs command asked for its schema or spec (`--schema`, `--spec`,
-/// `--spec-raw`: printed from the CLI itself), and any integration or command
-/// that spends nothing. A call that may be read either way is let through:
-/// this keeps renders tracked, it is no wall.
+/// for help, a version, anything its manifest lists as read-only, a hosted
+/// provider (Runway, ElevenLabs: MCP tools, never a program), and any
+/// integration or command that spends nothing. A call that may be read
+/// either way is let through: this keeps renders tracked, it is no wall.
 fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[String]) -> Option<(MediaProvider, String)> {
     let provider = MediaProvider::ALL.into_iter().find(|p| p.integration() == integration)?;
     let passes = |flags: &[&str]| argv.iter().take_while(|word| *word != "--").any(|word| flags.contains(&word.as_str()));
     if passes(&["--help", "-h", "--version", "-V"]) {
         return None;
     }
-    // Answered before the CLI reads its command, so `say` too runs nothing.
-    if provider == MediaProvider::Elevenlabs && passes(&["--schema", "--spec", "--spec-raw"]) {
-        return None;
-    }
     let metered = match provider {
-        // Used through its MCP tools, never run as a program.
-        MediaProvider::Runway => return None,
+        // Used through their MCP tools, never run as a program.
+        MediaProvider::Runway | MediaProvider::Elevenlabs => return None,
         MediaProvider::Blender => {
             let verbs: Vec<&str> = command_starts(argv, &["--session"]).into_iter().map(|at| argv[at].as_str()).collect();
             if verbs.iter().any(|verb| BLENDER_READS.contains(verb) || verb.starts_with("session.")) {
@@ -1122,7 +1089,6 @@ fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[Stri
             }
             return verbs.iter().any(|verb| *verb == "render" || verb.starts_with("render.")).then(|| (provider, "render".to_owned()));
         }
-        MediaProvider::Elevenlabs => METERED_ELEVENLABS,
         MediaProvider::Replicate => METERED_REPLICATE,
     };
     let reads = rules.read_only.as_deref().unwrap_or_default();
@@ -1132,14 +1098,9 @@ fn metered_command(integration: &str, rules: &IntegrationTierRules, argv: &[Stri
         if reads.iter().any(|read| runs_subcommand(call, &read.iter().map(String::as_str).collect::<Vec<_>>())) {
             return None;
         }
-        found = found.or_else(|| metered.iter().find(|command| runs_metered(call, command)));
+        found = found.or_else(|| metered.iter().find(|command| runs_subcommand(call, command)));
     }
-    // `say` ignores `--dry-run` and spends: its manifest blocks the two
-    // together, and here it stays metered.
-    if provider == MediaProvider::Elevenlabs && passes(&["--dry-run"]) {
-        found = found.filter(|command| **command == ["say"]);
-    }
-    found.map(|command| (provider, command.join(" ").trim_end_matches('*').to_owned()))
+    found.map(|command| (provider, command.join(" ")))
 }
 
 /// Holds an agent's own `integration_exec` to the render tools: a metered
@@ -1667,31 +1628,10 @@ mod tests {
     #[test]
     fn media_render_direct_calls_of_metered_commands_are_known() {
         for (line, command) in [
-            ("elevenlabs say hello --output /w/a.mp3", "say"),
-            ("elevenlabs --format json say user", "say"),
-            ("elevenlabs say hello --dry-run", "say"),
-            ("elevenlabs music compose --json {} -- --dry-run", "music compose"),
-            ("elevenlabs text-to-speech convert --voice-id x --text hello -- --schema", "text-to-speech"),
-            ("elevenlabs say -- --schema", "say"),
-            ("elevenlabs text-to-speech convert --voice-id x --schema=true", "text-to-speech"),
+            ("replicate --debug run a/b", "run"),
             ("replicate run a/b --dry-run", "run"),
+            ("replicate run a/b -- --help", "run"),
             ("replicate run a/b --schema", "run"),
-            ("elevenlabs --format=json say hello", "say"),
-            ("elevenlabs text-to-speech convert --voice-id x --text user", "text-to-speech"),
-            ("elevenlabs text-to-speech --voice-id x stream", "text-to-speech"),
-            ("elevenlabs text-to-sound-effects convert --text thunder", "text-to-sound-effects"),
-            ("elevenlabs text-to-dialogue convert", "text-to-dialogue"),
-            ("elevenlabs music compose --json {}", "music compose"),
-            ("elevenlabs music --json {} compose", "music compose"),
-            ("elevenlabs music compose_detailed --json {}", "music compose"),
-            ("elevenlabs audio-isolation convert --audio /w/a.mp3", "audio-isolation convert"),
-            ("elevenlabs speech-to-speech convert --voice-id x", "speech-to-speech"),
-            ("elevenlabs speech-to-text convert --file /w/a.mp3", "speech-to-text convert"),
-            ("elevenlabs dubbing create --file /w/a.mp4", "dubbing create"),
-            ("elevenlabs text-to-voice design --json {}", "text-to-voice design"),
-            ("elevenlabs flows image create --json {}", "flows image create"),
-            ("elevenlabs flows video create-and-wait --json {}", "flows video create"),
-            ("elevenlabs flows text-to-speech create-and-wait", "flows text-to-speech create"),
             ("replicate run black-forest-labs/flux-schnell prompt=list", "run"),
             ("replicate stream meta/llama prompt=x", "stream"),
             ("replicate prediction create a/b", "prediction create"),
@@ -1712,31 +1652,6 @@ mod tests {
     #[test]
     fn media_render_direct_calls_that_render_nothing_pass() {
         for line in [
-            "elevenlabs",
-            "elevenlabs --version",
-            "elevenlabs say --help",
-            "elevenlabs say -h",
-            "elevenlabs user get",
-            "elevenlabs --format json user get",
-            "elevenlabs voices search --search say",
-            "elevenlabs music finetunes list",
-            "elevenlabs music finetunes get compose",
-            "elevenlabs audio-isolation list",
-            "elevenlabs speech-to-text transcripts get x",
-            "elevenlabs dubbing get x",
-            "elevenlabs flows image get create",
-            "elevenlabs text-to-voice preview x",
-            "elevenlabs text-to-speech convert --voice-id x --text hello --dry-run",
-            "elevenlabs --dry-run music compose --json {}",
-            "elevenlabs flows image create-and-wait --json {} --dry-run",
-            "elevenlabs text-to-speech convert_with_timestamps --schema",
-            "elevenlabs --schema text-to-speech convert_with_timestamps",
-            "elevenlabs text-to-speech convert_with_timestamps --spec",
-            "elevenlabs text-to-speech convert_with_timestamps --spec-raw",
-            "elevenlabs say --schema",
-            "elevenlabs say hello --spec",
-            "elevenlabs flows image create-and-wait --schema",
-            "elevenlabs agents create",
             "replicate account current",
             "replicate prediction list --json",
             "replicate prediction show run",
@@ -1756,31 +1671,41 @@ mod tests {
         }
     }
 
+    /// Used through their MCP tools: no words are a metered command of
+    /// theirs, not even those of ElevenLabs's CLI.
+    #[test]
+    fn media_render_hosted_providers_have_no_metered_command() {
+        for integration in ["elevenlabs", "runway"] {
+            for line in ["", "say hello --output /w/a.mp3", "text-to-speech convert --text hello", "music compose --json {}", "run a/b", "render.frame"] {
+                assert_eq!(metered_command(integration, &IntegrationTierRules::default(), &argv(line)), None, "{integration} {line}");
+            }
+            assert!(catalog_marker(integration).is_some(), "{integration}: its renders still go through the render tools");
+        }
+    }
+
     /// The invariant: nothing a manifest lists as read-only is ever refused,
     /// with a flag ahead of it or after it.
     #[test]
     fn media_render_guard_never_refuses_a_read_only_command() {
-        for integration in ["elevenlabs", "replicate"] {
-            let rules = crate::integrations::catalog().get(integration).unwrap().tier_rules();
-            let reads = rules.read_only.clone().unwrap();
-            assert!(!reads.is_empty());
-            for read in reads {
-                for (before, after) in [("", ""), ("", "x --json"), ("--format json", ""), ("--debug", "x")] {
-                    let call = [argv(before), read.clone(), argv(after)].concat();
-                    assert_eq!(metered_command(integration, &rules, &call), None, "{integration} {call:?}");
-                }
+        let rules = crate::integrations::catalog().get("replicate").unwrap().tier_rules();
+        let reads = rules.read_only.clone().unwrap();
+        assert!(!reads.is_empty());
+        for read in reads {
+            for (before, after) in [("", ""), ("", "x --json"), ("--format json", ""), ("--debug", "x")] {
+                let call = [argv(before), read.clone(), argv(after)].concat();
+                assert_eq!(metered_command("replicate", &rules, &call), None, "{call:?}");
             }
         }
     }
 
     #[test]
     fn media_render_direct_refusal_says_the_way_and_no_argument() {
-        let (provider, command) = metered_command("elevenlabs", &IntegrationTierRules::default(), &argv("say a-private-line --output /w/a.mp3")).unwrap();
+        let (provider, command) = metered_command("replicate", &IntegrationTierRules::default(), &argv("run a/b prompt=a-private-line --save --output-directory /w/out")).unwrap();
         let why = direct_refusal(provider, &command);
-        for said in ["elevenlabs say", "Nothing ran", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "provider: \"elevenlabs\"", "output_file_path"] {
+        for said in ["replicate run", "Nothing ran", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "provider: \"replicate\"", "output_file_path"] {
             assert!(why.contains(said), "{said}: {why}");
         }
-        assert!(!why.contains("a-private-line") && !why.contains("/w/a.mp3"), "{why}");
+        assert!(!why.contains("a-private-line") && !why.contains("/w/out"), "{why}");
     }
 
     /// Only a render of the very thread and provider, queued or running, is

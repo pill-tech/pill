@@ -61,7 +61,10 @@
 //!   (`runtime.exec_helpers`: a Node-based CLI's `node`), each found on the node's
 //!   own `PATH` ([`find_on_path`]) and held to the same rules, refused
 //!   when its `#!` line runs a shell or a launcher, or it is the same file
-//!   as `env` ([`helpers_found`]),
+//!   as `env` ([`helpers_found`]); Pill's own `pill-printenv`, which hands a
+//!   config its secret, is found beside `pill-node` alone (in a temporary
+//!   folder too, where Pill itself runs from one) and let in as that one
+//!   file, never with the folder it is in ([`is_secret_env_helper`]);
 //!   and never given `/bin/sh`'s shell. Never a
 //!   folder it writes, a temporary folder, or a shared `bin` whole
 //!   (`/usr/bin`, `/bin`, `/opt/homebrew/bin`, pill's own `bin`, any on its
@@ -1179,7 +1182,10 @@ pub(crate) fn shared_bin_dirs(data: &Path, path: &OsString, home: Option<&Path>)
 }
 
 /// The folders a proxied run never runs from however it is installed: the
-/// temporary ones.
+/// temporary ones. But for Pill's own `pill-printenv`, which is as trusted as
+/// the `pill-node` it is beside, wherever that runs from: an AppImage's is a
+/// mount under `/tmp` (`/tmp/.mount_…/usr/bin`), and a Mac app opened from its
+/// download may run from `/private/var/folders` (App Translocation).
 const TEMPORARY: &[&str] = &["/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/run/user"];
 
 /// How long a program's first line is waited on ([`shebang_parts`]).
@@ -1551,12 +1557,14 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
 /// Each of `helpers` (the manifest's `runtime.exec_helpers`, found by
 /// [`helpers_found`]) is held as the program is: the file, its `#!`
 /// interpreter, its loader and shim targets, and its package's folder
-/// under the same rules; only the program itself is ever run from a folder
-/// it writes.
+/// under the same rules (never Pill's own `pill-printenv`'s, one file
+/// alone); only the program itself is ever run from a folder it writes, and
+/// only it and `pill-printenv` from a temporary one ([`TEMPORARY`]).
 pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, data: &Path, home: Option<&Path>, writable: &[PathBuf]) -> ExecAllow {
     let shared = shared_bin_dirs(data, path, home);
     let homes: Vec<PathBuf> = home.map(|home| named_both_ways([home.to_path_buf()])).unwrap_or_default();
     let datas = named_both_ways([data.to_path_buf()]);
+    let written: Vec<PathBuf> = named_both_ways(writable.iter().cloned());
     let kept: Vec<PathBuf> = named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
     let under_kept = |p: &Path| kept.iter().any(|dir| p.starts_with(dir));
     // A program's chain: itself, its `#!` interpreter and, for
@@ -1614,9 +1622,14 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
     // apart from the profiles); anything it names, never from a folder
     // written or a temporary one.
     let own = named_both_ways([program.to_path_buf()]);
+    // Pill's own `pill-printenv`, as `helpers_found` gave it (from beside
+    // `pill-node` alone): that very file, never another of its name (a
+    // script's interpreter).
+    let pills = named_both_ways(helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned());
+    let pills_own = |file: &PathBuf| pills.contains(file) && !written.iter().any(|dir| file.starts_with(dir));
     // Regular files alone (`#19150` Minor 3): a folder never enters
     // Landlock's `EXECUTE` nor Seatbelt's `process-exec`.
-    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && (own.contains(file) || !under_kept(file))).collect();
+    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && (own.contains(file) || !under_kept(file) || pills_own(file))).collect();
     let installs = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()).join(crate::integrations::DIR).join(crate::integrations::INSTALLS);
     let dir_ok = |dir: &Path| {
         dir.is_absolute()
@@ -1629,7 +1642,9 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             && ![crate::integrations::PROFILES, crate::integrations::RUNS, crate::integrations::SECRETS, crate::integrations::HOST_PROOF].iter().any(|guarded| datas.iter().any(|data| dir.starts_with(data.join(crate::integrations::DIR).join(guarded))))
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
-    for file in &files {
+    // Pill's own `pill-printenv` is its one file, whatever Pill itself was
+    // installed as (a Homebrew keg): nothing beside it runs.
+    for file in files.iter().filter(|file| !is_secret_env_helper(file)) {
         let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
         if let Some(dir) = package_dir(&real, &installs).filter(|dir| dir_ok(dir))
             && !dirs.contains(&dir)
@@ -1645,6 +1660,13 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
 /// one on its `PATH` (absolute folders alone), as named.
 pub(crate) fn find_on_path(name: &str, own_bin: &Path, path: &OsString) -> Option<PathBuf> {
     std::iter::once(own_bin.to_path_buf()).chain(std::env::split_paths(path).filter(|dir| dir.is_absolute())).find_map(|dir| crate::setup::runnable_as(dir.join(name)))
+}
+
+/// Whether `file` is named as Pill's own `pill-printenv` (any case, with or
+/// without `.exe`): the one helper found beside `pill-node` alone and held as
+/// one file, never with the folder it is in.
+pub(crate) fn is_secret_env_helper(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| pill_proto::integrations_exec::is_secret_env_helper_name(&name.to_string_lossy()))
 }
 
 /// Whether `file` is the very file (device and inode) an `env` on `path`,
@@ -1682,27 +1704,41 @@ fn is_env(_file: &Path, _path: &OsString) -> std::io::Result<bool> {
 /// the run writes, a temporary one or `guarded` (pill's profiles, secrets
 /// and runs). Any that is not refuses the run (fail closed); each once, as
 /// named.
-pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString, writable: &[PathBuf], guarded: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+///
+/// Pill's own `pill-printenv` is `secret_env_helper`, the one beside
+/// `pill-node` ([`crate::integrations::pill_printenv_bin`]), and never one
+/// found on the `PATH` or in `own_bin`: a call whose machine has none is
+/// refused. It is checked as any other, but that it may be in a temporary
+/// folder, as `pill-node` itself then is ([`TEMPORARY`]).
+pub(crate) fn helpers_found(helpers: &[String], own_bin: &Path, path: &OsString, writable: &[PathBuf], guarded: &[PathBuf], secret_env_helper: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     if helpers.len() > pill_proto::integrations_exec::EXEC_HELPERS_MOST {
         return Err(format!("a call from elsewhere names more than {} helper programs: it is never run", pill_proto::integrations_exec::EXEC_HELPERS_MOST));
     }
+    let written: Vec<PathBuf> = named_both_ways(writable.iter().chain(guarded).cloned());
     let kept: Vec<PathBuf> = named_both_ways(writable.iter().chain(guarded).cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
     let mut out: Vec<PathBuf> = Vec::new();
     for name in helpers {
         exec_helper_check(name)?;
-        let Some(found) = find_on_path(name, own_bin, path) else {
-            return Err(format!("{name}, a helper program this integration runs, is not installed on this machine"));
+        let pills_own = is_secret_env_helper(Path::new(name));
+        let found = if pills_own {
+            secret_env_helper.map(Path::to_path_buf).ok_or_else(|| format!("{name}, which hands this integration its secret, is not installed beside pill-node on this machine: update or reinstall pill.dev there"))?
+        } else {
+            find_on_path(name, own_bin, path).ok_or_else(|| format!("{name}, a helper program this integration runs, is not installed on this machine"))?
         };
         let real = std::fs::canonicalize(&found).map_err(|err| format!("{name}: {err}"))?;
         let real_name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // The system's `printenv` is named only by a hub that was not told of
+        // Pill's own: a machine whose update did not bring it yet.
+        let next_step = if name == pill_proto::integrations_exec::SYSTEM_SECRET_ENV_HELPER { ". Update pill.dev on this machine once more, or reinstall it: it then uses its own pill-printenv instead" } else { "" };
         if let Err(why) = exec_helper_check(&real_name) {
-            return Err(format!("{name} is {}: {why}", real.display()));
+            return Err(format!("{name} is {}: {why}{next_step}", real.display()));
         }
         if is_env(&real, path).map_err(|err| format!("{name}: {err}"))? {
-            return Err(format!("{name} is the same file as env on this machine: a helper is never a program that starts any other"));
+            return Err(format!("{name} is the same file as env on this machine: a helper is never a program that starts any other{next_step}"));
         }
-        if [&found, &real].iter().any(|file| kept.iter().any(|dir| file.starts_with(dir))) {
-            return Err(format!("{name} is in a folder a run writes, a temporary one or pill's own: a helper is never run from there"));
+        let (never_from, said) = if pills_own { (&written, "a folder a run writes or pill's own") } else { (&kept, "a folder a run writes, a temporary one or pill's own") };
+        if [&found, &real].iter().any(|file| never_from.iter().any(|dir| file.starts_with(dir))) {
+            return Err(format!("{name} is in {said}: a helper is never run from there"));
         }
         // A helper that is a script (an asdf or pyenv shim, a `#!/bin/sh`
         // wrapper): what its `#!` line runs is held as the helper is, two

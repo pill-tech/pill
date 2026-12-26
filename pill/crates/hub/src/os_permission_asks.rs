@@ -189,7 +189,7 @@ impl Asker {
         let mut withdrawn = Vec::new();
         for ask in open {
             let note = "The machine says it has this permission now: nothing more to do.".to_owned();
-            match self.record.hub(format!("os-permission-withdraw:{ask}"), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note })).await {
+            match self.record.hub(format!("os-permission-withdraw:{ask}"), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note })).await {
                 Ok(_) => withdrawn.push(ask),
                 // Answered or withdrawn meanwhile: nothing left open.
                 Err(err) if err.to_string().contains("the ask is") => {}

@@ -283,6 +283,20 @@ test("a signed file's bar is its own at every width, and never drops its word or
   assert.ok(!/\.dlv-rev-btn\{[^}]*border-(?:inline|block|top|right|bottom|left)/.test(narrow));
 });
 
+test("a phone's Find, open on a signed file, is the bar's last line", () => {
+  // Every part of the narrow bar takes a place in its order; one left at the start (0) stands beside Back, before the name.
+  const css = readFileSync(resolve(SRC, "deliverables/deliverables.css"), "utf8");
+  const ours = css.slice(css.indexOf("a signature's state (NI-W6")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const narrow = ours.match(/@container dlv \(max-width:599px\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/)[1];
+  const order = (sel) => Number(narrow.match(new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{[^}]*order:(\\d+)`))?.[1]);
+  const find = order(".dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-find-row");
+  const others = [...narrow.matchAll(/order:(\d+)/g)].map((m) => Number(m[1])).filter((n) => n !== find);
+  assert.ok(others.length >= 6 && others.every((n) => n < find), `Find ${find}, the rest ${others}`);
+  assert.match(css, /\.dlv-bar>\.dlv-find-row\{[^}]*flex:0 0 calc\(100% \+ 2\*var\(--u-gutter\)\)/, "a line of its own");
+  // Its face stays the 32px pill every Find has under a finger, in a target of the finger's full height.
+  assert.match(css, /\.dlv-find-row \.dlv-find-input\{--_edge:calc\(\(var\(--u-tap\) - 32px\)\/2\);[^}]*padding-block:0;border:var\(--_edge\) solid transparent;background-clip:padding-box\}/);
+});
+
 // ── the thread's Deliverables and files ─────────────────────────────────────────────────────────────────────────
 
 test("the drawer appends the signature's word as one token, nothing for a file with no envelope", () => {

@@ -85,6 +85,22 @@ read-only connection gets read scopes only: Ramp MCP doesn't list tools that mak
 - `isolation: oauth_token_set`: each profile's tokens are its own. Ramp also accepts any unused path
   `https://mcp.ramp.com/<business-identifier>/mcp` so that each connection keeps its own sign-in; Pill keeps one
   sign-in per profile already, so the plain address is used.
+- Pill holds every change until the member approves a pre-flight saying its operation, its amount and every other value
+  the call carries (a memo, a note, a description, metadata and the agent's own reason aside); a bill's, draft's, reimbursement's or request's amount and payee are read first
+  (`crates/hub/src/integrations/preflight/hosted.rs`, checked against Ramp's public spec,
+  `https://api.ramp.com/v1/public/agent-tools/spec`). `ramp_get_agent_card_creds` is held as a payment: that spec marks
+  it as moving money, though it gives out a token to pay with and completes no purchase itself. `ramp_pay_with_x402` is
+  refused: its amount is in the asset's own units. Reads, drafts, a receipt uploaded or put on a reimbursement, and a memo
+  alone pass; `ramp_attach_receipt_to_transaction` (it can take a receipt off another transaction) and a contract's upload
+  link (its terms follow from the file) are held. No currency is ever assumed: a request whose record does
+  not say one is refused, a fund's limit is in the currency its record says, and `ramp_issue_one_off_funds` is refused, as
+  Ramp issues in the entity's own currency and no tool says it. Pill reads a currency only where the tool's own argument in
+  that spec is (`currency`, `currency_code`, `spend_currency`; `amount_usd` is dollars). The tools that take none are
+  refused: `ramp_submit_flight_booking`, `ramp_submit_hotel_booking`, `ramp_submit_car_rental_booking`,
+  `ramp_accept_booking_price_update`, `ramp_submit_flight_modification`, `ramp_fund_x402_wallet`,
+  `ramp_withdraw_x402_wallet`, and `ramp_create_accounts_receivable_product` with a price. A booking another person asked
+  for can still be approved (`ramp_travel_request_action`): its record says its total and currency. `ramp_redeem_statement_credit` needs its points: with none
+  it redeems them all.
 - No triggers: Ramp's change notifications are webhooks, which Pill never uses.
 - No telemetry setting applies: nothing runs on a machine.
 

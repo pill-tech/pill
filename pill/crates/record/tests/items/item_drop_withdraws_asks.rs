@@ -104,7 +104,7 @@ fn dropping_an_item_withdraws_its_open_asks_and_leaves_the_rest() {
     let answered = raised(&w.ok(World::agent(&hive), question(&hive, &item, "How many copies?")));
     w.ok(w.member(), answer(&answered.id));
     let withdrawn = raised(&w.ok(World::agent(&hive), question(&hive, &item, "Which paper weight?")));
-    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: withdrawn.id.clone(), note: "Settled on the call.".into() }));
+    w.ok(World::agent(&hive), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: withdrawn.id.clone(), note: "Settled on the call.".into() }));
     let withdrawn_before = w.ask(&withdrawn.id);
     let answered_before = w.ask(&answered.id);
     // Another item's open ask: untouched.

@@ -277,7 +277,7 @@ impl Runner {
 
     pub(super) async fn withdraw(&mut self, ask: &AskId, note: &str, why: &str) {
         self.asks.remove(ask);
-        let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: note.to_owned() });
+        let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: note.to_owned() });
         // Already withdrawn is no failure: there is nothing to do. Already
         // answered, with no harness waiting on it any more (it closed the
         // ask, or a restarted hub finds it gone), is the member's answer
@@ -1005,7 +1005,7 @@ mod tests {
         for kind in ["yes", "no"] {
             let ask = harness_asks(&mut scene, &format!("make deploy-{kind}")).await;
             answers(&scene, &ask, kind).await;
-            let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: ask.clone(), note: "its harness stopped waiting for an answer".into() });
+            let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: ask.clone(), note: "its harness stopped waiting for an answer".into() });
             assert!(scene.record.hub(format!("ask-withdrawn:{ask}:closed"), withdraw).await.is_err(), "already answered: the withdrawal is refused");
             assert!(answered_unused(&row(&scene, &ask).await));
             assert!(notice_answered_unused(&scene.record, &ask).await);
@@ -1030,7 +1030,7 @@ mod tests {
         assert!(matches!(scene.record.hub(format!("answer-used:{used}:q1"), using).await.unwrap().output, Output::AnswerUsed));
         // Withdrawn before anybody answered: nothing to tell.
         let withdrawn = harness_asks(&mut scene, "make lint").await;
-        let withdraw = Command::AskWithdraw(AskWithdraw { retention_sources: Default::default(), ask: withdrawn.clone(), note: "its turn ended before it was answered".into() });
+        let withdraw = Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask: withdrawn.clone(), note: "its turn ended before it was answered".into() });
         scene.record.hub(format!("ask-withdrawn:{withdrawn}:turn-ended"), withdraw).await.unwrap();
         // Still open: still a person's to answer.
         let open = harness_asks(&mut scene, "make fmt").await;

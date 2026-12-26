@@ -347,6 +347,18 @@ for f in link dangling pipe; do
 done
 [ "$(readlink "$co/link.rb")" = target.rb ] && [ "$(readlink "$co/dangling.rb")" = none.rb ] && [ -p "$co/pipe.rb" ] \
   && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$co")" = "$co_was" ] && ok "  ... each left as it was, nothing written" || bad "  ... $(ls -lA "$co")"
+# On a verified render it is refused before either is asked.
+for f in "$co/link.rb" "$co/dangling.rb" "$co/pipe.rb" "$cv/out"; do
+  exits "cask, verified: --out ${f#"$tmp/"}, no regular file" 2 cv_run --out "$f"
+  [ ! -s "$cv/calls" ] && ok "  ... before anything was asked" || bad "  ... asked: $(cat "$cv/calls")"
+done
+[ "$(ls -A "$co")" = "$co_was" ] && [ -z "$(ls -A "$cv/out")" ] && ok "  ... nothing left beside any" || bad "  ... $(ls -lA "$co" "$cv/out")"
+# And again before it is written: a link put there while gh checks.
+echo "ln -s '$co/target.rb' '$cv/out/pill.rb'" >"$cv/gh-does"
+exits "cask, verified: an --out that becomes a link while it is checked" 2 cv_run
+rm "$cv/gh-does"
+cv_calls "after both were asked" "$cv_verify" "$cv_gh"
+[ -L "$cv/out/pill.rb" ] && [ "$(cat "$co/target.rb")" = old ] && [ "$(ls -A "$cv/out")" = pill.rb ] && ok "  ... the link left as it was, nothing written" || bad "  ... $(ls -lA "$cv/out")"
 check "cask: --out a regular file there already" "$bash_bin" "$cask" --version 1.2.3 --sha256 "$sha" --out "$co/target.rb"
 grep -qF 'version "1.2.3"' "$co/target.rb" && ok "  ... is replaced" || bad "  ... is not replaced"
 exits "cask, verified: another version than asked for" 1 cv_run --version 1.2.4; cv_none
@@ -396,7 +408,7 @@ fi
 # relative to the folder it runs in, as .github/workflows/release.yml gives it.
 root="$tmp/linux"
 mkdir -p "$root/repo/bundle/deb" "$root/repo/bundle/rpm" "$root/repo/bundle/appimage" "$root/stubs" "$root/tree"
-sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net"
+sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net"
 files="/usr/bin/pill-desktop /usr/lib/pill/libkrun.so.1 /usr/share/doc/pill/LICENSE-libkrun /usr/share/doc/pill/NOTICE-libkrun /etc/apparmor.d/pill-vm-krun /usr/lib/Pill/app/index.html"
 files="$files /usr/lib/pill/cua-driver /usr/lib/pill/cua-cursor-theme /usr/share/doc/pill/LICENSE-cua-driver /usr/share/doc/pill/THIRD_PARTY_NOTICES-cua-driver.md"
 files="$files /usr/share/doc/pill/LICENSE /usr/share/doc/pill/NOTICE /usr/share/doc/pill/THIRD_PARTY_NOTICES.md /usr/share/doc/pill/LICENSES-pill-vm-net.txt"
@@ -728,7 +740,7 @@ BINS
 release_bins() { # <dir> <version>: a stand-in unpacked release, every file 0644
   local f
   rm -rf "$1"; mkdir -p "$1/lib" "$1/cua" "$1/app"
-  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-darwin pill-vm-net \
+  for f in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-printenv pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-darwin pill-vm-net \
     LICENSES-pill-vm-net.txt lib/libkrun.so.1 lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun cua/cua-driver app/index.html README.md; do
     printf '%s %s\n' "$f" "$2" >"$1/$f"
     chmod 644 "$1/$f"
@@ -740,7 +752,7 @@ printf 'mine' >"$bins/lib/other.so"
 printf 'mine' >"$bins/my-tool"
 release_bins "$tmp/brel1" 1.0.0
 check "install.sh: a fresh install places the programs" "$bash_bin" "$tmp/bins.sh" "$tmp/place_bins.sh" "$tmp/brel1" "$bins"
-for f in pill pill-node pill-hub pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.so.1 lib/libkrun.1.dylib; do
+for f in pill pill-node pill-hub pill-shim pill-printenv pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.so.1 lib/libkrun.1.dylib; do
   [ -f "$bins/$f" ] && [ -x "$bins/$f" ] && [ "$(cat "$bins/$f")" = "$f 1.0.0" ] && ok "  ... $f, executable" || bad "  ... $f missing, not executable or not the release's"
 done
 for f in LICENSES-pill-vm-net.txt lib/LICENSE-libkrun lib/NOTICE-libkrun; do

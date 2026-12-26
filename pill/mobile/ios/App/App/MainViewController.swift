@@ -18,6 +18,9 @@ final class MainViewController: CAPBridgeViewController {
     /// The same for two fingers on the glass, over an HTML file's sandboxed frame alone.
     private var framePinch: TrackpadPinchBridge?
 
+    /// The page's own plugin, told what is chosen in the edit menu.
+    private weak var pillNative: PillNativePlugin?
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         guard let state = appliedAppearance, !state.followsSystem else { return .default }
         return state.mode == "paper" ? .darkContent : .lightContent
@@ -72,6 +75,46 @@ final class MainViewController: CAPBridgeViewController {
         super.pressesCancelled(presses, with: event)
     }
 
+    // MARK: Selected words
+
+    /// What the page offers for the words selected in it now (`PillNative.setSelectionActions`).
+    private var selectionActions = SelectionActions.none
+
+    /// Main thread only. The menu is made again, so one already built never shows what the last words were offered.
+    func offerSelectionActions(_ next: SelectionActions) {
+        guard next != selectionActions else { return }
+        selectionActions = next
+        UIMenuSystem.context.setNeedsRebuild()
+    }
+
+    /// Cite beside Copy in the system's edit menu, and Add to vocabulary after it. WebKit's content view passes the menu
+    /// up to the web view and then here, as it does the key commands. The main menu (an iPad's menu bar) is never changed.
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context else { return }
+        if selectionActions.cite {
+            let cite = UICommand(title: "Cite", action: #selector(handleSelectionCite(_:)))
+            builder.insertChild(UIMenu(identifier: Self.citeMenu, options: .displayInline, children: [cite]), atStartOfMenu: .standardEdit)
+        }
+        if selectionActions.vocab {
+            let vocab = UICommand(title: "Add to vocabulary", action: #selector(handleSelectionVocab(_:)))
+            builder.insertSibling(UIMenu(identifier: Self.vocabMenu, options: .displayInline, children: [vocab]), afterMenu: .standardEdit)
+        }
+    }
+
+    private static let citeMenu = UIMenu.Identifier("dev.pill.app.selection.cite")
+    private static let vocabMenu = UIMenu.Identifier("dev.pill.app.selection.vocab")
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(handleSelectionCite(_:)) { return selectionActions.cite }
+        if action == #selector(handleSelectionVocab(_:)) { return selectionActions.vocab }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    @objc private func handleSelectionCite(_ sender: Any?) { pillNative?.selectionActionChosen("cite") }
+
+    @objc private func handleSelectionVocab(_ sender: Any?) { pillNative?.selectionActionChosen("vocab") }
+
     // Capacitor 9 enables WebKit Element Fullscreen (`isElementFullscreenEnabled = true`) while assigning `view = webView`
     // inside `CAPBridgeViewController.loadView()` (final). Inside SwiftUI's `UIViewControllerRepresentable` (`CapacitorView`),
     // calling `element.requestFullscreen()` causes `WKFullScreenWindowController` to reparent `webView` while
@@ -88,7 +131,9 @@ final class MainViewController: CAPBridgeViewController {
         super.capacitorDidLoad()
         // First, before the page loads: only the app's own main frame reaches the bridge, never an iframe.
         guardBridgeMessages()
-        bridge?.registerPluginInstance(PillNativePlugin())
+        let plugin = PillNativePlugin()
+        bridge?.registerPluginInstance(plugin)
+        pillNative = plugin
 
         // Until the page says, the theme it last gave (Pill's Dark default before it ever has) dresses the frames before
         // it paints: no white flash, and status-bar icons that read on the ground. System stays unpinned, so a page on
@@ -214,6 +259,14 @@ final class MainViewController: CAPBridgeViewController {
         setNeedsStatusBarAppearanceUpdate()
         view.window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
+}
+
+/// What the page offers for the words selected in it: the edit menu's items of its own.
+struct SelectionActions: Equatable {
+    var cite: Bool
+    var vocab: Bool
+
+    static let none = SelectionActions(cite: false, vocab: false)
 }
 
 /// Stands in for Capacitor's "bridge" script message handler and passes on only messages `BridgeFrameGuard` allows: from

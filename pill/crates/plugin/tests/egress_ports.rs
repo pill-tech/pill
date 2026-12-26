@@ -152,6 +152,6 @@ fn the_built_ins_that_declare_ports() {
     // The config each way renders reaches only the ports named for it.
     let fields = BTreeMap::from([("email", "me@example.com"), ("imap_host", "mail.example.com"), ("smtp_host", "mail.example.com"), ("imap_port", "1993"), ("smtp_port", "2525")].map(|(name, value)| (name.to_owned(), value.to_owned())));
     let seeds = email.render_seed_files(Some("custom"), &fields, "work").unwrap();
-    let config = seeds[0].render("/srv/pill/profiles/dev.pill.emails/work").unwrap();
+    let config = seeds[0].render_with("/srv/pill/profiles/dev.pill.emails/work", Some("/opt/pill/bin/pill-printenv")).unwrap();
     assert!(config.contains("imap.server = \"imaps://mail.example.com:1993\"") && config.contains("smtp.server = \"smtp://mail.example.com:2525\"\nsmtp.starttls = true"), "{config}");
 }

@@ -96,6 +96,8 @@ const RELAYNOTES = "com.example.relaynotes";
 const MAILROOM = "com.example.mailroom";
 const REGIONDESK = "com.example.regiondesk";
 const LONGFORM = "com.example.longform";
+/** Signed in with a device code by its machine: it opens no address of the manifest's, and calls three. */
+const DEVICEDECK = "com.example.devicedeck";
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
 const IN_TEST = [
@@ -155,6 +157,21 @@ const IN_TEST = [
         extra_params: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`p${i}_${"parameter_name_".repeat(3)}`.slice(0, 32), `${i}${"Value-0123456789.".repeat(4)}`.slice(0, 64)])),
         scopes: [{ level: "read_only", scopes: ["read"] }, { level: "standard", scopes: ["read", "write"] }, { level: "admin", scopes: [] }],
         client_id: "{client_id}",
+      },
+    ]),
+  ],
+  [
+    DEVICEDECK,
+    "Devicedeck",
+    "Decks on your machines, for agents.",
+    "cli",
+    cliWith("devicedeck", [
+      {
+        device_url: "https://api.example.com/oauth/device/code",
+        token_url: "https://api.example.com/oauth/token",
+        revoke_url: "https://api.example.com/oauth/revoke",
+        scopes: [{ scopes: ["decks.read", "decks.write"] }],
+        client_id: "devicedeck-cli",
       },
     ]),
   ],

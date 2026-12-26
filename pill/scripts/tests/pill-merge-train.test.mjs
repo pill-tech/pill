@@ -11,10 +11,11 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  AGENT_SKILL_PKG,
   CliBoard,
   DEFAULT_MAX_BATCH,
   LOCKHASH_FILE,
@@ -27,6 +28,7 @@ import {
   PILL_DEPLOY_TEST,
   OFFICE_WASM_SOURCES,
   OFFICE_WASM_SOURCES_TEST,
+  touchesAgentSkill,
   touchesOfficeWasm,
   PDF_WASM_PREBUILT,
   PDF_WASM_SOURCES,
@@ -747,6 +749,109 @@ test("planVerification: any pill/mobile change but Markdown no check reads runs 
   assert.match(ci, /^\s+npm --prefix pill\/mobile ci --ignore-scripts --no-audit --no-fund$/m);
   assert.match(ci, /^\s+npm --prefix pill\/mobile test$/m);
   assert.match(ci, /^\s+npm --prefix pill\/mobile run test:vectors$/m);
+});
+
+test("planVerification: a change to what pill-agent.mjs is built from runs pill/agent-skill's check, as CI does", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const manifest = readFileSync(join(root, AGENT_SKILL_PKG, "package.json"), "utf8");
+  const tree = {
+    [`${AGENT_SKILL_PKG}/package.json`]: manifest,
+    "pill/client/sync/package.json": JSON.stringify({ scripts: { build: "tsc -p ." } }),
+    "pill/client/app/package.json": JSON.stringify({ scripts: { build: "vite build" } }),
+    "pill/Cargo.toml": "[workspace]\n",
+    "pill/crates/hub/Cargo.toml": '[package]\nname = "pill-hub"\n',
+  };
+  const fs = fakeFs(tree);
+  // Only its own node_modules: it bundles client/sync's sources, none of its packages.
+  const step = { name: "pill/agent-skill: check", cwd: "pill/agent-skill", cmd: "npm test", pkg: "pill/agent-skill", prepPkgs: ["pill/agent-skill"], keys: ["js:pill/agent-skill"] };
+  const want = { ...step, forceCi: false };
+
+  // SKILL.md is bundled into pill-agent.mjs (src/mcp.ts imports it).
+  for (const rel of ["src/main.ts", "build.mjs", "pill-agent.mjs", "tsconfig.json", "test/agent.test.mjs", "SKILL.md"]) {
+    assert.deepEqual(planVerification([`pill/agent-skill/${rel}`], fs), [want], rel);
+  }
+  for (const rel of ["package.json", "package-lock.json"]) {
+    assert.deepEqual(planVerification([`pill/agent-skill/${rel}`], fs), [{ ...step, forceCi: true }], `${rel} asks for a fresh install`);
+  }
+  // client/sync's sources, and the two files esbuild and tsc read for them, beside its own build.
+  for (const rel of ["src/frames.ts", "src/pill_link/tunnel.ts", "tsconfig.json", "package.json"]) {
+    const plan = planVerification([`pill/client/sync/${rel}`], fs);
+    assert.deepEqual(plan.map((s) => s.name), ["pill/client/sync: build", "pill/agent-skill: check"], rel);
+    assert.deepEqual(plan[1], want, `${rel}: sync's manifest is not the skill's`);
+  }
+  assert.equal(planVerification(["pill/client/sync/src/frames.ts", "pill/agent-skill/src/line.ts", "pill/agent-skill/pill-agent.mjs"], fs).filter((s) => s.name === step.name).length, 1, "planned once");
+
+  for (const file of [
+    "docs/x.md",
+    "pill/agent-skill/README.md",
+    "pill/client/app/src/x.ts",
+    "pill/client/sync/test/feed.test.ts",
+    "pill/client/sync/bench/drive.ts",
+    "pill/client/sync/package-lock.json",
+    "pill/crates/hub/src/board.rs",
+  ]) {
+    assert.equal(touchesAgentSkill(file), false, file);
+    assert.ok(!planVerification([file], fs).some((s) => s.name === step.name), `${file} does not run it`);
+  }
+  const { [`${AGENT_SKILL_PKG}/package.json`]: _m, ...noPkg } = tree;
+  assert.deepEqual(planVerification(["pill/client/sync/src/frames.ts"], fakeFs(noPkg)).map((s) => s.name), ["pill/client/sync: build"], "no package, no step");
+
+  // Lane A runs it with no Rust, and main moving under one side of it re-verifies the other.
+  const laneA = planVerification(["pill/client/sync/src/frames.ts"], fs, { lane: "A" });
+  assert.deepEqual(laneA.map((s) => s.name), ["pill/client/sync: build", "pill/agent-skill: check"]);
+  assert.deepEqual(warmEntries(laneA).map((e) => [e.name, e.group]), [
+    ["pill/client/sync: npm ci", "all"],
+    ["pill/client/sync: build", "all"],
+    ["pill/agent-skill: npm ci", "all"],
+    ["pill/agent-skill: check", "all"],
+  ]);
+  assert.equal(reverifyOverlap(laneA, planVerification(["pill/agent-skill/src/line.ts"], fs, { lane: "A" })), "js:pill/agent-skill");
+
+  // The real package: its test script still compares the built file, and all it takes from outside itself plans this check.
+  assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b/);
+  const outside = new Set();
+  const visit = (file) => {
+    for (const [, spec] of readFileSync(file, "utf8").matchAll(/(?:\bfrom|\bimport|\bload\()\s*"(\.{1,2}\/[^"]+)"/g)) {
+      // The tests' load() takes a path from the package's folder.
+      const at = resolve(file.includes("/test/") && spec.endsWith(".ts") ? join(root, AGENT_SKILL_PKG) : dirname(file), spec.replace(/\.js$/, ".ts"));
+      const rel = relative(root, at);
+      if (rel.startsWith(`${AGENT_SKILL_PKG}/`) || outside.has(rel)) continue;
+      outside.add(rel);
+      visit(at);
+    }
+  };
+  for (const dir of ["src", "test"]) for (const n of readdirSync(join(root, AGENT_SKILL_PKG, dir))) if (/\.(ts|mjs)$/.test(n)) visit(join(root, AGENT_SKILL_PKG, dir, n));
+  assert.ok(outside.has("pill/client/sync/src/frames.ts") && outside.has("pill/client/sync/src/pill_link/tunnel.ts"), [...outside].join());
+  for (const file of outside) assert.ok(touchesAgentSkill(file), `${file} is built into pill-agent.mjs: touchesAgentSkill must say so`);
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  assert.match(ci, /^\s+npm --prefix pill\/agent-skill test$/m);
+});
+
+test("pill/agent-skill's check in lane A: the verifier fails a client/sync change that leaves pill-agent.mjs behind, and passes one that rebuilt it", (t) => {
+  const fx = fixture(t);
+  // Stands in for build.mjs --check: the built file is the source it bundles.
+  const check = "const r = (p) => require('fs').readFileSync(p, 'utf8'); process.exit(r('pill-agent.mjs') === r('../client/sync/src/frames.ts') ? 0 : 1)";
+  const files = (built) => ({
+    "pill/agent-skill/package.json": JSON.stringify({ scripts: { test: `node -e "${check}"` } }),
+    "pill/agent-skill/pill-agent.mjs": built,
+    "pill/client/sync/package.json": JSON.stringify({ scripts: { build: "true" } }),
+    "pill/client/sync/src/frames.ts": "export const VERSION = 2;\n",
+  });
+  const behind = fx.branch("feat/behind", files("export const VERSION = 1;\n"));
+  const rebuilt = fx.branch("feat/rebuilt", files("export const VERSION = 2;\n"));
+  const git = makeGit(fx.runner);
+  git(["fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+  const base = git(["rev-parse", "origin/main"]).trim();
+  const o = opts(fx, { npmCiCmd: "true", warmNodeModules: false, lane: "A" });
+  const worktree = makeWorktree(git, o.logDir);
+  t.after(() => worktree.dispose());
+  const verify = makeVerifier({ git, worktree, opts: o, log: () => {} });
+  const only = ["pill/client/sync/src/frames.ts"];
+  const red = verify({ tip: behind, base, files: only });
+  assert.deepEqual([red.ok, red.failed], [false, "pill/agent-skill: check"], readFileSync(red.logFile, "utf8"));
+  const green = verify({ tip: rebuilt, base, files: only });
+  assert.equal(green.ok, true, readFileSync(green.logFile, "utf8"));
+  assert.deepEqual(green.steps.map((s) => s.name), ["pill/client/sync: build", "pill/agent-skill: check"], "no Rust");
 });
 
 // ---------------------------------------------------------------------------

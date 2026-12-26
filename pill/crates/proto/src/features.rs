@@ -177,6 +177,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Google Cloud and Firebase have no other way in: the app lists them, and
     // the hub's tools name them to an agent, only where this is said.
     stable("integration_code_sign_in", "GCP & Firebase browser OAuth code-paste sign-in ways"),
+    // Fly.io, Railway, Netlify, Heroku and PlanetScale: unsaid, the hub lists
+    // and suggests none of them and connects none, and the app draws none
+    // (`pill-hub`'s `integrations::STAGED_BUILT_IN_INTEGRATIONS`).
+    redpill("integration_dev_clis_native_login", "Fly.io, Railway, Netlify, Heroku and PlanetScale, signed in through the browser"),
     // The hub answers without it too: Telegram's one way in from before
     // (`pill-hub`'s `integrations::before_in_app_login`).
     stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
@@ -239,6 +243,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // said here; the app sends it, and a thread's tool names it, only where
     // this is said (`ui_prefs::APPEARANCE_FEATURE`).
     hidden("appearance_customization", "Appearance, typography & custom theme settings synced across devices"),
+    // The hub takes them whatever is said here (`ask.withdraw`'s
+    // `note_files`, `note_refs`); one from before drops them unsaid, so the
+    // app offers no way to attach one where this is unsaid.
+    redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -432,6 +440,17 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// The five hosting CLIs, until real accounts have signed in to each on
+    /// Redpill.
+    #[test]
+    fn the_hosting_clis_are_offered_by_a_redpill_build_and_no_public_one() {
+        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:integration_dev_clis_native_login");
+        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")));
+        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some("integration_dev_clis_native_login")), "{public}");
         }
     }
 

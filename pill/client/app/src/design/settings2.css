@@ -1140,13 +1140,6 @@ html[data-u-at="phone"] {
   color: var(--u-text-2);
   cursor: default;
 }
-/* Forced colours drop the shadow: the system's disabled ink draws the hairline instead (as inline-rename.css's). */
-@media (forced-colors: active) {
-  .us-page .ppg .ppn:is([aria-disabled="true"], [data-disabled], :disabled) {
-    outline: 1px solid GrayText;
-    outline-offset: -1px;
-  }
-}
 .us-page .ppg .ppi {
   display: inline-grid;
   place-items: center;

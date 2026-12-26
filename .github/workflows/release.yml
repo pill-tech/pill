@@ -68,15 +68,22 @@
 # passed, and draft-release removes it once the tag is there. (GitHub does not
 # document that rule: https://github.com/swarm-routing/ns3-tools/issues/105.)
 #
-# Environments this needs (Settings, Environments), each with Abdullah1738 as
-# required reviewer:
+# Environments this needs (Settings, Environments). GitHub makes a missing one
+# with no rules on first use: set each up before the first release.
+# With Abdullah1738 as required reviewer:
 # - release-trigger: deployment branches "Selected branches: main, release/v*".
-#   Holds no secret. prepare names it, for mode release alone. GitHub makes a
-#   missing environment with no rules on first use: set it up before the first
-#   release.
+#   Holds no secret. prepare names it, for mode release alone.
 # - apple-signing: "Selected branches and tags: v*.*.*, main, release/v*" (the
 #   branches for mode release). The Developer ID's secrets: desktop's macOS leg
 #   and sign-macos-tarballs.
+# With no reviewer, and the same branches and tags as apple-signing, so a dry
+# run is started from one of those too:
+# - release-build: PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET,
+#   PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH, which the programs are
+#   built with: build, build-macos, rebuild and rebuild-macos alone.
+# - harness-smoke: OPENROUTER_API_KEY, for harness-smoke.yml's one job.
+# Keep none of these as a repository secret too: a workflow on any branch could
+# read it there (pill/scripts/tests/ci-security.sh, rule 11).
 # A ruleset keeps release/v* branches to the maintainers: who may make, move or
 # delete one.
 #
@@ -115,7 +122,8 @@
 # workspace's rows, a hub's five populated databases, and the watchdog
 # putting a failed release back to exactly the databases the old hub left.
 # And on the live harness smoke gate (harness-smoke.yml, pinned, with the
-# OPENROUTER_API_KEY secret): every built-in harness at its pin driven live.
+# harness-smoke environment's OPENROUTER_API_KEY): every built-in harness at
+# its pin driven live.
 # Nothing is checksummed, attested or drafted unless both pass, and
 # connect-matrix with them.
 
@@ -157,7 +165,8 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"
-  # The first step of every ubuntu:22.04 leg (build, rebuild, desktop),
+  # The first step of every ubuntu:22.04 leg (build, rebuild, desktop) but
+  # the checks of build's and rebuild's secrets, which need bash alone. It is
   # before the checkout, which needs git: the image has no git, curl,
   # compiler, Python or certificates, and runs as root with no sudo.
   # The image's own Ubuntu mirrors, each request retried.
@@ -259,44 +268,6 @@ jobs:
             echo "source_date_epoch=$(git log -1 --pretty=%ct)"
           } >>"$GITHUB_OUTPUT"
           echo "Release $version (dry run: $dry) of $(git rev-parse HEAD)"
-
-      # Antigravity's installed-app OAuth client secret, which every
-      # release's pill-hub is built with (pill/crates/hub/src/providers.rs;
-      # build-release.sh refuses a release without it too): a tag fails here,
-      # before anything is built, when the repository has no such secret. A
-      # dry run only warns. The value is never printed.
-      - name: Antigravity's client secret is set
-        env:
-          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
-          DRY_RUN: ${{ steps.version.outputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [ -n "$AG_SECRET" ]; then exit 0; fi
-          if [ "$DRY_RUN" = true ]; then
-            echo "::warning::the repository secret PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: this dry run's pill-hub cannot sign new Antigravity accounts in"
-            exit 0
-          fi
-          echo "::error::the repository secret PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set: a release's pill-hub is built with Antigravity's client secret"
-          exit 1
-
-      # Pill's own Telegram app (api_id, api_hash), which every release's
-      # pill-node is built with (build-release.sh refuses a release without it
-      # too): a tag fails here, before anything is built, when the repository
-      # lacks either secret. A dry run only warns. The values are never printed.
-      - name: Pill's Telegram app is set
-        env:
-          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
-          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
-          DRY_RUN: ${{ steps.version.outputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
-          if [ "$DRY_RUN" = true ]; then
-            echo "::warning::the repository secrets PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
-            exit 0
-          fi
-          echo "::error::the repository secrets PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set: a release's pill-node is built with Pill's own Telegram app"
-          exit 1
 
       # pill/changelog/stable.json is the release's What's New and its GitHub
       # Release notes: a tag build needs the tag's version in it. A dry run of
@@ -558,6 +529,7 @@ jobs:
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
+    environment: release-build
     # An empty `container` runs the leg on the runner itself.
     container: ${{ matrix.container }}
     # v1 ships macOS (universal; build-macos, below) and Linux (x86_64,
@@ -576,6 +548,41 @@ jobs:
       run:
         shell: bash
     steps:
+      # What every release's programs are built with, from the release-build
+      # environment: Antigravity's installed-app OAuth client secret in
+      # pill-hub (pill/crates/hub/src/providers.rs) and Pill's own Telegram
+      # app (api_id, api_hash) in pill-node. build-release.sh refuses a
+      # release without them too: these two steps say so first, in each of
+      # the four jobs that compile, before anything is installed or checked
+      # out. They need nothing but bash, which the bare container has. A dry
+      # run only warns. The values are never printed.
+      - name: Antigravity's client secret is set
+        env:
+          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$AG_SECRET" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: this dry run's pill-hub cannot sign new Antigravity accounts in"
+            exit 0
+          fi
+          echo "::error::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: a release's pill-hub is built with Antigravity's client secret"
+          exit 1
+      - name: Pill's Telegram app is set
+        env:
+          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
+            exit 0
+          fi
+          echo "::error::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: a release's pill-node is built with Pill's own Telegram app"
+          exit 1
       # The bare image has no git (checkout needs it), curl, compiler or
       # certificates. As root: it has no sudo.
       - name: The container's base packages
@@ -639,6 +646,7 @@ jobs:
     runs-on: pill-macos-15-xlarge
     # GitHub's hosted runners' 6 h.
     timeout-minutes: 360
+    environment: release-build
     strategy:
       fail-fast: false
       matrix:
@@ -649,6 +657,34 @@ jobs:
       run:
         shell: bash
     steps:
+      # The release-build environment's secrets, first (see build).
+      - name: Antigravity's client secret is set
+        env:
+          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$AG_SECRET" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: this dry run's pill-hub cannot sign new Antigravity accounts in"
+            exit 0
+          fi
+          echo "::error::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: a release's pill-hub is built with Antigravity's client secret"
+          exit 1
+      - name: Pill's Telegram app is set
+        env:
+          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
+            exit 0
+          fi
+          echo "::error::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: a release's pill-node is built with Pill's own Telegram app"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -745,6 +781,7 @@ jobs:
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && 'boat-xlarge' || matrix.runner }}
     # GitHub's hosted runners' 6 h, every leg.
     timeout-minutes: 360
+    environment: release-build
     # An empty `container` runs the leg on the runner itself.
     container: ${{ matrix.container }}
     strategy:
@@ -761,6 +798,34 @@ jobs:
       run:
         shell: bash
     steps:
+      # The release-build environment's secrets, first (see build).
+      - name: Antigravity's client secret is set
+        env:
+          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$AG_SECRET" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: this dry run's pill-hub cannot sign new Antigravity accounts in"
+            exit 0
+          fi
+          echo "::error::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: a release's pill-hub is built with Antigravity's client secret"
+          exit 1
+      - name: Pill's Telegram app is set
+        env:
+          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
+            exit 0
+          fi
+          echo "::error::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: a release's pill-node is built with Pill's own Telegram app"
+          exit 1
       - name: The container's base packages
         if: matrix.container != ''
         run: |
@@ -831,6 +896,7 @@ jobs:
     needs: prepare
     runs-on: pill-macos-15-xlarge
     timeout-minutes: 360
+    environment: release-build
     strategy:
       fail-fast: false
       matrix:
@@ -841,6 +907,34 @@ jobs:
       run:
         shell: bash
     steps:
+      # The release-build environment's secrets, first (see build).
+      - name: Antigravity's client secret is set
+        env:
+          AG_SECRET: ${{ secrets.PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$AG_SECRET" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: this dry run's pill-hub cannot sign new Antigravity accounts in"
+            exit 0
+          fi
+          echo "::error::PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET is not set in the release-build environment: a release's pill-hub is built with Antigravity's client secret"
+          exit 1
+      - name: Pill's Telegram app is set
+        env:
+          TG_ID: ${{ secrets.PILL_TELEGRAM_API_ID }}
+          TG_HASH: ${{ secrets.PILL_TELEGRAM_API_HASH }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+        run: |
+          set +x -euo pipefail
+          if [ -n "$TG_ID" ] && [ -n "$TG_HASH" ]; then exit 0; fi
+          if [ "$DRY_RUN" = true ]; then
+            echo "::warning::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: this dry run's pill-node cannot sign in to Telegram by QR code or phone"
+            exit 0
+          fi
+          echo "::error::PILL_TELEGRAM_API_ID and PILL_TELEGRAM_API_HASH are not both set in the release-build environment: a release's pill-node is built with Pill's own Telegram app"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: rebuild/source
@@ -1245,7 +1339,7 @@ jobs:
               done
             fi
           }
-          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
+          for b in pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph; do
             stage_sidecar "$b" "$b is not built for $ARCH: a release's desktop app ships every sidecar"
           done
           # The Isolated VM's helpers (tauri.<os>.conf.json lists them) and
@@ -1583,6 +1677,8 @@ jobs:
     uses: ./.github/workflows/harness-smoke.yml
     with:
       mode: pinned
+    # Named, as the workflow requires it to be. Its job is given the
+    # harness-smoke environment's, whatever this one holds.
     secrets:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
@@ -1618,7 +1714,7 @@ jobs:
           set -euo pipefail
           # No live release that answers: no commit, and every built-in is tried.
           from="$(curl -fsS --proto '=https' --max-time 30 --retry 3 -A pill-ci/1 https://releases.pill.dev/channels/stable.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).commit ?? ""')" || from=""
-          scope="$(bash pill/scripts/release-connect-gate.sh scope --from "$from" --to "$COMMIT")"
+          scope="$(bash pill/scripts/release-connect-gate.sh scope --track stable --from "$from" --to "$COMMIT")"
           [ -n "$scope" ] || { echo "::error::what the Connect-Matrix gate must try could not be worked out"; exit 1; }
           echo "scope=$scope" >>"$GITHUB_OUTPUT"
           echo "Connect-Matrix gate: \`$scope\` (since \`${from:-no release}\`)" >>"$GITHUB_STEP_SUMMARY"

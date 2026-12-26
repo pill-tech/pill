@@ -113,6 +113,10 @@ export function manifests(features = TRACK.features) {
         name: m.display_name ?? m.name ?? dir,
         kind: m.auth?.flow ?? (ways[0]?.flow ? `ways:${ways[0].flow}` : "ways"),
         flow: m.auth?.flow ?? ways[0]?.flow ?? "none",
+        // A device sign-in that gives a page to approve on and no code (`login_url_only`).
+        link: (m.auth?.flow ? m.auth : ways[0])?.login_url_only === true,
+        // One whose page may show a code to paste back, approved away from its machine (`login_complete_args`).
+        pastes: !m.auth?.flow && ways[0]?.flow === "device_code" && !!ways[0]?.login_complete_args?.length,
         ways: ways.map((w) => ({ id: w.id, name: w.name, flow: w.flow ?? "" })),
         os,
         locality: m.runtime?.execution_locality ?? "",
@@ -272,6 +276,7 @@ export const STUB = (o) => `(() => {
     if (k === "device_code" || k === "oauth_pkce") return { device_code: "E2E7-C0DE", verification_uri: "https://example.com/login/device", expires_in_secs: 900 };
     // Telegram's own sign-in by phone (\`mode\`): it asks for the code it sent, never a QR.
     if (um.mode_asked === "phone") return { prompt: { kind: "code", seq: 1, delivery: "Sent by SMS." } };
+    if (k === "device_link") return { verification_uri: "https://example.com/login/device/0f3f245f4edaecfad1eff8b4c140baf6" };
     if (k === "qr_code") return { qr_data: QR, qr_seq: 1, expires_in_secs: 60 };
     return {};
   };
@@ -418,6 +423,7 @@ const INSPECT = `(() => {
   out.widgets = {
     code: words(sheet.querySelector(".um-int-code-v")),
     codeLink: sheet.querySelector(".um-int-code ~ .um-int-say a, .um-int-say .um-int-link, a.um-int-link")?.getAttribute("href") || "",
+    approve: !!sheet.querySelector(".um-int-approve"),
     qr: !!sheet.querySelector(".um-int-qr svg, .um-int-qr canvas, .um-int-qr img"),
     asked: [...sheet.querySelectorAll('input[autocomplete="one-time-code"]')].some(vis),
     wait: [...sheet.querySelectorAll(".um-int-wait")].filter(vis).map(words),
@@ -644,7 +650,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
   const rec = { id: m.id, name: m.name, kind: m.kind, flow: m.flow, cell: ctx.tag, phase, rep, checks: {}, findings: [], ux: [], shots: [], closes: [], errors: [], ms: 0 };
   const find = (sev, code, what, state = "") => rec.findings.push({ sev, code, what, ...(state ? { state } : {}) });
   try {
-    await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: m.flow });
+    await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: challengeKind(m) });
     const pre = await goDetail(ctx, m);
     if (!pre) {
       find("P1", "detail-missing", "its page in Settings → Integrations did not draw");
@@ -674,7 +680,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
     // Invariants 1-3, once for each close.
     const closes = opts.closes === "all" || rep ? CLOSES : [CLOSES[opts.index(m.id) % CLOSES.length]];
     for (const [i, method] of closes.entries()) {
-      await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: m.flow });
+      await setStub(app, { mode: "hang", hangAt: m.flow === "none" ? "install" : "probe", kind: challengeKind(m) });
       const r = await pressThrough(ctx, rec, m, { snapIdle: i === 0, snapChallenge: i === 0, opening: { attempt: i + 1, of: closes.length, method } });
       if (!r) break;
       const c = await closeAndCheck(ctx, rec, m, method);
@@ -861,7 +867,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   if (fail) return ready;
   // The challenge (or the wait) as the machine's answer is held. A primary that only readies the next step (Uber's
   // "Add Web Browser" before "Open sign-in window") is pressed on, up to twice.
-  const want = challengeOf(m.flow);
+  const want = challengeOf(challengeKind(m), m);
   const steps = [ready.primary.label];
   let ch;
   let shown;
@@ -959,7 +965,7 @@ export async function challengeShown(app, want, steps, first, { most = CHALLENGE
     await atRest(app);
     const ch = await app.run(INSPECT);
     const w = ch.widgets ?? {};
-    const moved = !!(ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !w.wait?.length && !w.code && !w.qr && !w.asked);
+    const moved = !!(ch.open && ch.primary && !ch.primary.disabled && !steps.includes(ch.primary.label) && !w.wait?.length && !w.code && !w.approve && !w.qr && !w.asked);
     if (up || moved || !ch.open || w.fieldErrors?.length || w.fault?.length || Date.now() >= end) return { ch, moved, up, ms: took };
   }
 }
@@ -995,12 +1001,17 @@ export const AT_REST = (ms) => `new Promise((done) => {
 
 const atRest = (app, ms = 10_000) => app.run(AT_REST(ms)).catch(() => false);
 
+/** What a manifest's first way in is answered with, and must show: its flow, a page alone apart from a code. */
+const challengeKind = (m) => (m.link ? "device_link" : m.flow);
+
 /** What the kind's challenge must show while the machine's answer is held. */
-function challengeOf(flow) {
+function challengeOf(flow, m) {
   const has = (re) => `(${text(".u-sheet")}).match(${re})`;
   switch (flow) {
     case "device_code":
       return { ready: `!!document.querySelector('.u-sheet .um-int-code-v')`, sev: "P1", check: (c) => (!/E2E7-C0DE/.test(c.widgets.code) ? "the device code never shows" : !c.words.includes("example.com") ? "the code shows without the page to enter it on" : "") };
+    case "device_link":
+      return { ready: `!!document.querySelector('.u-sheet .um-int-approve')`, sev: "P1", check: (c) => (!c.words.includes("example.com") ? "the sign-in link never shows" : c.widgets.code ? "a link alone is drawn as a code" : !c.buttons.some((b) => /^Copy link$/.test(b.label)) ? 'no "Copy link"' : /Expires in/.test(c.words) ? "a clock is shown though the sign-in said no time" : m?.pastes && !/shows a code, paste it here/.test(c.words) ? "no field for the code its page may show" : "") };
     case "qr_code":
       // A QR; or, where Telegram signs in by phone (a phone's own default), the code asked for.
       return { ready: `!!document.querySelector('.u-sheet .um-int-qr svg, .u-sheet .um-int-qr img, .u-sheet .um-int-qr canvas, .u-sheet input[autocomplete="one-time-code"]')`, sev: "P1", check: (c) => (!c.widgets.qr && !/Sent by SMS/.test(c.words) ? "the QR never shows, nor a code asked for" : "") };
@@ -1115,7 +1126,7 @@ async function errorPass(ctx, rec, m, raw) {
   const tagged = real ? "real" : raw.tag;
   const find = (sev, code, what) => rec.findings.push({ sev, code, what, state: `error:${tagged}` });
   await goDetail(ctx, m);
-  await setStub(app, real ? { mode: "real", kind: m.flow } : { mode: "fail", reason: raw.reason, kind: m.flow });
+  await setStub(app, real ? { mode: "real", kind: challengeKind(m) } : { mode: "fail", reason: raw.reason, kind: challengeKind(m) });
   if (real) {
     // Marked before the sheet opens (a stub pass is marked before its Connect press): a call it makes as it opens is the
     // pass's own. Its machine: the real node, chosen as the sheet is opened.
@@ -1444,7 +1455,7 @@ export function coverageOf(records, all, cells) {
 
 async function main() {
   // The built-ins the hub holds back have no page and no sheet to drive.
-  const held = heldBack();
+  const held = heldBack(TRACK.features);
   const shipped = manifests();
   const all = shipped.filter((m) => !held.has(m.id));
   const only = list("only", "");

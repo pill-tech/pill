@@ -92,7 +92,7 @@
 #                 A release's own: pill/scripts/release-connect-gate.sh
 # Build:          --build compiles pill-hub, pill-node, Pill's own helpers
 #                 the node runs from beside it (pill-quickbooks,
-#                 pill-zoho-cliq) and stand_in_node (release, into
+#                 pill-zoho-cliq, pill-printenv) and stand_in_node (release, into
 #                 pill/target) and the web app when its dist is missing,
 #                 before the run. Programs --bin-manifest proves are not
 #                 built again; --bin-dir with no manifest proves nothing, so
@@ -115,6 +115,8 @@ repo="$(cd "$pill/.." && pwd)"
 verdict_js="$e2e/lib/integration-matrix/gate-verdict.mjs"
 # The node's BUILT_IN_HELPERS, run from beside it: without them their installs are refused, a P2 that gates nothing.
 helpers=(pill-quickbooks pill-zoho-cliq)
+# The node's workspace's own, beside it too: without it a config reads its secret through the system's printenv.
+node_helpers=(pill-printenv)
 
 die() { echo "[connect-gate] $*" >&2; exit 2; }
 log() { echo "[connect-gate] $*" >&2; }
@@ -176,7 +178,7 @@ fi
 for n in "$ui_workers" "$ui_shards"; do
   case "$n" in "") ;; 0*|*[!0-9]*|????*) die "--ui-workers and --ui-shards are whole numbers from 1 to 999, not $n" ;; esac
 done
-if [ -n "$only" ]; then only="$(node "$verdict_js" --check-only "$only")" || die "bad --only"; fi
+if [ -n "$only" ]; then only="$(node "$verdict_js" --check-only "$only" ${track:+--track "$track"})" || die "bad --only"; fi
 if [ -n "$waivers" ]; then
   [ -f "$waivers" ] || die "no waiver file $waivers"
   waivers="$(cd "$(dirname "$waivers")" && pwd)/$(basename "$waivers")"
@@ -190,7 +192,7 @@ args=()
 [ "$use_stdin" = 1 ] && args+=(--stdin)
 [ "$force" = 1 ] && args+=(--force)
 [ "$force_full" = 1 ] && args+=(--force-full)
-decision="$(node "$e2e/lib/integration-matrix/gate-paths.mjs" "${args[@]}")" || die "could not read the changed paths"
+decision="$(node "$e2e/lib/integration-matrix/gate-paths.mjs" "${args[@]}" ${track:+--track "$track"})" || die "could not read the changed paths"
 run="$(printf '%s' "$decision" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(String(JSON.parse(s).run)))')"
 # A change inside some built-ins' own folders tries those; the member's own --only stands.
 if [ "$run" = true ] && [ -z "$only" ]; then
@@ -217,7 +219,7 @@ built_dir="$pill/target/release"
 given_bins="$bin_dir"
 bin_dir="${bin_dir:-$built_dir}"
 if [ "$tier2" = 1 ]; then
-  ui_plan="$(node "$verdict_js" --ui-plan "${only:-all}")" || die "could not plan Tier 2"
+  ui_plan="$(node "$verdict_js" --ui-plan "${only:-all}" ${track:+--track "$track"})" || die "could not plan Tier 2"
   ui_workers="${ui_workers:-${ui_plan% *}}" ui_shards="${ui_shards:-${ui_plan#* }}"
 fi
 plan_tiers() {
@@ -300,7 +302,7 @@ trap 'exit 143' TERM HUP
 # ---------------------------------------------------------------- programs built already
 # stage DIR INTO [flags]: DIR's programs, checked, where the tiers look; what was staged goes in gate.json.
 need=(pill-hub pill-node)
-[ "$tier1" = 1 ] && need+=("${helpers[@]}")
+[ "$tier1" = 1 ] && need+=("${helpers[@]}" "${node_helpers[@]}")
 [ "$tier2" = 1 ] && need+=(stand_in_node)
 stage() {
   local from="$1" into="$2" said; shift 2
@@ -347,7 +349,7 @@ if [ "$compile" = 1 ] || { [ "$build" = 1 ] && [ "$tier2" = 1 ] && [ ! -f "$dist
       # The hub and the helpers in one call: a second one builds what they share again, with the features it alone asks.
       cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin "${helpers[@]/#/--bin=}" >&2
       # pill-node is a workspace of its own (crates/node/Cargo.toml).
-      cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --target-dir "$pill/target" >&2
+      cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node "${node_helpers[@]/#/--bin=}" --target-dir "$pill/target" >&2
       if [ "$tier2" = 1 ]; then cargo build --release --locked -p pill-sync --example stand_in_node >&2; fi
     fi
     if [ "$tier2" = 1 ]; then
@@ -373,7 +375,7 @@ if [ "$tier1" = 1 ]; then
   for b in pill-hub pill-node; do [ -x "$bin_dir/$b" ] || missing+=("tier1: $bin_dir/$b"); done
   # Beside the pill-node that runs, a link followed, as the node looks for them.
   beside="$(dirname "$(readlink -f "$bin_dir/pill-node" 2>/dev/null || echo "$bin_dir/pill-node")")"
-  for b in "${helpers[@]}"; do { [ -f "$beside/$b" ] && [ -x "$beside/$b" ]; } || missing+=("tier1: $beside/$b"); done
+  for b in "${helpers[@]}" "${node_helpers[@]}"; do { [ -f "$beside/$b" ] && [ -x "$beside/$b" ]; } || missing+=("tier1: $beside/$b"); done
 fi
 if [ "$tier2" = 1 ]; then
   for b in pill-hub pill-node; do [ -x "$bin_dir/$b" ] || missing+=("tier2: $bin_dir/$b"); done

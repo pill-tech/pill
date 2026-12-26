@@ -315,7 +315,7 @@ case "$1" in
       # files, less FAKE_LINUX_MISSING's (what a build that may leave them
       # out did not build).
       mkdir -p "$box/s/$top/cua"; printf 'MIT' >"$box/s/$top/cua/LICENSE-cua-driver"
-      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
         case " ${FAKE_LINUX_MISSING:-} " in *" $b "*) continue ;; esac
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
@@ -446,7 +446,7 @@ mkdist() { # dir version os-arch app [missing]
   mkdir -p "$tmp/stage/$top/app" "$tmp/stage/$top/cua" "$1"
   printf 'MIT' >"$tmp/stage/$top/cua/LICENSE-cua-driver"
   case "$3" in
-    linux-*) bs+=(pill-shim pill-zoho-cliq pill-quickbooks cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
+    linux-*) bs+=(pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-aarch64 | macos-universal) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-x86_64) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
   esac
@@ -677,7 +677,7 @@ exits "a --dist with no file of the version" 1 run --version 0.1.1-redpill.2 --c
 says "  ... checked the tarballs" "$tmp/err" "no release file of v0.1.1-redpill.2"
 
 # ------------------------------------------------- what the tarballs hold
-for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks; do
+for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv; do
   for allow in "" --allow-missing; do
     rm -rf "$tmp/nodist"; mkdist "$tmp/nodist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2 "$missing"
     : >"$log"
@@ -2756,6 +2756,27 @@ for c in "$unknown" "$named"; do
   holds "  ... before anything ran" test ! -s "$log"
 done
 git -C "$smokegit" branch -q -D "$named"
+# Nor one that two commits share, nor any where there is no checkout to look
+# it up in. The two are fixed (of the empty tree, one author and date),
+# their messages searched for once so that their first 7 digits are the same.
+twogit="$tmp/twogit"; notgit="$tmp/notgit"
+mkdir "$twogit" "$notgit"
+git -C "$twogit" init -q
+git -C "$twogit" hash-object -t tree -w /dev/null >/dev/null
+for m in 17061 40930; do
+  printf 'tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor t <t@example.com> 0 +0000\ncommitter t <t@example.com> 0 +0000\n\n%s\n' "$m" \
+    | git -C "$twogit" hash-object -t commit -w --stdin
+done >"$tmp/two"
+shared=a590a2b
+holds "two commits share the short hash $shared" test "$(sort -u "$tmp/two" | grep -c "^$shared")" = 2
+refused_in() { # <what> <checkout> <short commit>: refused before anything ran
+  : >"$log"
+  exits "a short --commit $1 is refused" 2 "${pub_env[@]/#PILL_HARNESS_SMOKE_GIT=*/PILL_HARNESS_SMOKE_GIT=$2}" --commit "$3"
+  says "  ... asking for the full one" "$tmp/err" "--commit $3: not the short hash of one commit in $2; give the full commit (40 lowercase hex digits)"
+  holds "  ... before anything ran" test ! -s "$log"
+}
+refused_in "that two commits share" "$twogit" "$shared"
+refused_in "with no git checkout to look it up in" "$notgit" "$smoke_sha12"
 : >"$log"
 exits "a publish of a --dist built from no commit (no +sha12) is refused" 1 "${pub_env[@]::${#pub_env[@]}-4}" --dist "$dist" --key "$key" --commit "$smoke_sha"
 says "  ... by the harness smoke gate" "$tmp/err" "--dist's tarballs are built as 0.1.1-redpill.2, not 0.1.1-redpill.2+$smoke_sha12"

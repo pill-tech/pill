@@ -1966,13 +1966,18 @@ export const PREDICT: Record<string, Predict> = {
     const ask = id ? ctx.get("ask", id) : undefined;
     if (!id || !ask || ask.state !== "open") return [];
     const gone: Edit = { kind: "ask", key: id, row: null };
-    // A dismissal with a note wakes each thread that asked, with the note (`reduce/ask.rs::withdraw`): what to do
-    // instead. With none it goes quietly; a note of any length is told whole.
+    // A dismissal with a note wakes each thread that asked, with the note (`reduce/ask.rs::dismissed_line`): what to do
+    // instead. Files or references alone are a note. With none it goes quietly; a note of any length is told whole.
     const note = typeof a.note === "string" ? rustTrim(a.note) : "";
-    if (!note) return [gone];
-    const text = `The member dismissed your ask \u201c${rustTrim(String(ask.title ?? ""))}\u201d (${id}) with a note:\n  ${note.replaceAll("\n", "\n  ")}\n  Dismissing is not an answer; do not treat it as approval. Act on the note above, or raise a new ask if you still need a decision.`;
-    // Word for word the hub's, naming the ask (dismissed once ever): any told message holding it is the hub's copy.
-    const why: Told = { text, heads: [text], once: true };
+    const { note_files, note_refs } = noteDrawn(a);
+    const attached = !!note_files || !!note_refs;
+    if (!note && !attached) return [gone];
+    const head = `The member dismissed your ask \u201c${rustTrim(String(ask.title ?? ""))}\u201d (${id}) with${note ? ` a note:\n  ${note.replaceAll("\n", "\n  ")}` : ":"}`;
+    const text = `${head}\n  Dismissing is not an answer; do not treat it as approval. Act on ${note ? "the note above" : "what is attached"}, or raise a new ask if you still need a decision.`;
+    // Word for word the hub's, naming the ask (dismissed once ever): any told message holding it is the hub's copy. What
+    // is attached is the hub's to name (each file's name and size, each reference's title), between the two: its copy is
+    // then known by its start.
+    const why: Told = { text, heads: [attached ? head : text], once: true };
     return [gone, ...askThreads(ask).flatMap((thread) => wakeEdits(ctx, thread, [{ part: "", things: [why] }], new Set([id])))];
   },
 
