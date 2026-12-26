@@ -404,7 +404,8 @@ export const SURFACES = (project, thread, task = null, post = null) => [
   { name: "board-task", hash: post ? `/p/${encodeURIComponent(project)}/board/${encodeURIComponent(BOARD_CHANNEL)}/m${post}` : `/p/${encodeURIComponent(project)}/board`, ready: ".ab-th", words: [".ab-th", ".ab-brief", ".ab-meta .ab-chn", ".ab-meta .num"], must: () => [".ab-th", ".ab-brief", ".ab-meta .ab-chn"] },
   // Agent Activity: its titles and who started each, in a wide pane's table and in two lines, cut at their own end.
   { name: "agents", hash: `/p/${encodeURIComponent(project)}/agents`, ready: ".ags", words: [], own: [".ags-c1", ".ags-c2", ".ags-r2 .ags-t", ".ags-r2 .ags-by"], open: (app) => openAgents(app, project), must: (view) => (view.name === "desktop" ? [".ags-c1", ".ags-c2"] : [".ags-r2 .ags-t", ".ags-r2 .ags-by"]), cut: (view) => (view.name === "desktop" ? [".ags-c1"] : [".ags-r2 .ags-t"]) },
-  { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 7 },
+  // Six managers: Dashlane is offered only where the hub says `vault_sync_dashlane`, which the demo hub does not.
+  { name: "vault-wizard", hash: "/settings/vault", ready: ".vt-root", words: [], ...SHEET_PARTS, open: openVaultWizard, close: closeSheet, must: () => [".vt-pv-go", ".u-sheet-h > h2"], mark: "vt-pv-go", marks: 6 },
   { name: "changes", hash: "/", ready: ".app", words: [".chg .pzn.mine > span"], shadow: true, open: (app) => openChanges(app, project, thread), probeOnly: true },
   { name: "kit-code", hash: "/", ready: ".app", words: [], kit: true, probeOnly: true },
   // An ask open from the Inbox: its place among the others ("1 of 27"), where the view draws the stepper.
@@ -747,7 +748,10 @@ export async function runProbes({ only = null, telegram = false, signal = null }
             const mine = rtl.marks.filter((m) => m.name.includes(s.mark));
             said(`${where}: .${s.mark} ${J(mine.map((m) => ({ href: m.href, points: m.v[0] < 0 ? "left" : "right" })))}`);
             const way = s.points ?? "left";
-            if (mine.length < (s.marks ?? 1) || mine.some((m) => (way === "left" ? m.v[0] >= 0 : m.v[0] <= 0))) failures.push(`${where}: a .${s.mark} mark not pointing ${way} right to left (${mine.length} read)${mine.length ? "" : `; the page says: ${String(await app.run("(document.querySelector('.u-sheet') ?? document.body).innerText")).replace(/\s+/g, " ").slice(0, 300)}`}`);
+            const wrong = mine.filter((m) => (way === "left" ? m.v[0] >= 0 : m.v[0] <= 0));
+            if (wrong.length) failures.push(`${where}: ${wrong.length} of ${mine.length} .${s.mark} marks not pointing ${way} right to left`);
+            const least = s.marks ?? 1;
+            if (mine.length < least) failures.push(`${where}: expected >= ${least} .${s.mark} marks, read ${mine.length}${mine.length ? "" : `; the page says: ${String(await app.run("(document.querySelector('.u-sheet') ?? document.body).innerText")).replace(/\s+/g, " ").slice(0, 300)}`}`);
           }
           failures.push(...comparePanes(ltrPanes, await app.run(PANES), where));
           if (s.sides) {

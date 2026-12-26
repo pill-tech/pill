@@ -1679,13 +1679,18 @@ test("M2-M3: updateOfflineViews says a landing that failed and skips it, and say
 
 test("every walk clears its mode's earlier shots as the mode starts, so no skip leaves one behind", () => {
   const text = readFileSync(LINT, "utf8");
-  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, Wave B and the Terminal's their own.
+  // Wherever a walk starts a mode, it clears that mode's shots first: the main walk all of them, Wave B, Permissions and the Terminal's their own.
   const starts = [...text.matchAll(/\n(\s*)MODE = mode;\n\s*([^\n]*)/g)].map((m) => m[2]);
-  assert.deepEqual(starts, ["clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
+  assert.deepEqual(starts, ["clearModeShots(mode, \"10b-int-\");", "clearModeShots(mode, \"10d-perm-\");", "clearModeShots(mode, \"10c-term-\");", "clearModeShots(mode);"]);
   // Wave B's shots are all `10b-int-`, so clearing its own leaves the main walk's and takes every one it would retake.
   const waveB = fnBody(text, "waveBWalk");
   assert.match(waveB, /const shot = \(s\) => shotsDir && `10b-int-\$\{tag\}-\$\{s\}`;/);
   assert.deepEqual(auditCalls(waveB).map((c) => c.args[4]), ["shot"]);
+  // Permissions' are all `10d-perm-`: the view it audits, and the one that never drew.
+  const perms = fnBody(text, "permissionsWalk");
+  const permShot = "shotsDir && `10d-perm-${tag}-${shot}`";
+  assert.deepEqual(auditCalls(perms).map((c) => c.args[4]), [permShot]);
+  assert.equal(perms.split(permShot).length - 1, 2, "the missing view's shot named as the audited one's");
   // And on disk: a mode's shots (or a prefix of them) go; the other mode's, other files, and look-alike names stay.
   const dir = mkdtempSync(join(tmpdir(), "pill-lint-shots-"));
   try {

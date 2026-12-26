@@ -1054,7 +1054,7 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   const picker = source("kit/ModelPicker.tsx");
   assert.match(picker, /const emit = \(nv: PickValue\) => \{\s*\/\/[^\n]*\n\s*hapticTick\(\);/);
   assert.match(picker, /if \(id !== untrack\(view\)\) hapticTick\(\);/);
-  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*props\.favs\.toggle\(k\);/);
+  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*props\.favs\.toggle\(star\);/);
 });
 
 // ------------------------------------------------------------------------------------------- answers felt on the tap
