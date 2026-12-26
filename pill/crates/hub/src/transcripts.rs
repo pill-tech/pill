@@ -3472,6 +3472,25 @@ impl Transcripts {
         tainted_in(&retention, scope, before)
     }
 
+    /// Whether a sweep of what is at or before `before` could take anything,
+    /// of any integration: an action is that old, or a thread is kept as
+    /// having called one that bounds what Pill keeps (what it wrote since is
+    /// found by that alone). This reads the disk: call it off the async
+    /// threads, [`Transcripts::flush`] first.
+    pub fn retention_could_take(&self, before: Millis) -> Result<bool, String> {
+        {
+            let retention = self.inner.shared.retention();
+            if !retention.taints.is_empty() || !retention.history.is_empty() {
+                return Ok(true);
+            }
+        }
+        self.with_reader(|conn| {
+            conn.prepare_cached(&format!("SELECT EXISTS (SELECT 1 FROM piece WHERE {ACTION_WHERE} AND at <= ?1)"))
+                .and_then(|mut stmt| stmt.query_row([before], |row| row.get(0)))
+                .map_err(|err| err.to_string())
+        })
+    }
+
     /// `threads` owe their harness sessions a purge from `at`: until it is
     /// done ([`Self::session_cleared`]) their next turn starts a fresh
     /// session.
@@ -15270,6 +15289,29 @@ mod tests {
             assert_eq!(done.blocks, 2, "{done:?}");
             assert!(store.action_detail(&thread, 1).unwrap().is_none() && store.action_detail(&thread, 3).unwrap().is_none());
             assert!(store.action_detail(&thread, 2).unwrap().is_some(), "another integration's stays");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// Whether a sweep could take anything is told by an action old
+        /// enough, or by any thread kept as having called an integration, its
+        /// session cleared since or not; never by words, or a younger action.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_sweep_could_take_something_only_of_an_old_action_or_a_thread_that_called_one() {
+            let dir = scratch("retention-could-take");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            assert_eq!(store.retention_could_take(i64::MAX), Ok(false), "nothing kept");
+            let action = EntryFrame { at: 2_000, ..called(&thread, 1, "board_read", "Read the board", serde_json::json!({}), "ok") };
+            hand(&store, &node, vec![action]).await;
+            store.flush().await;
+            assert_eq!((store.retention_could_take(1_999), store.retention_could_take(2_000)), (Ok(false), Ok(true)), "at the cut-off, as the sweep reads it");
+            store.taint(&thread, "gws", None, None, 3_000);
+            assert_eq!(store.retention_could_take(0), Ok(true), "called one: whenever");
+            store.session_cleared(&thread, 4_000, false);
+            assert!(!store.tainted(&thread));
+            assert_eq!(store.retention_could_take(0), Ok(true), "its history too");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

@@ -78,6 +78,7 @@ use pill_proto::{Actor, AsksFirst, MemberId, ProjectId, SidebarPage, SidebarPage
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::custom_plugins::Known;
 use crate::integrations::Catalog;
 use crate::record::Record;
 use crate::registry::ReadWith;
@@ -141,8 +142,6 @@ pub struct ViewContracts {
     /// The catalog adapters are read from in place of the hub's (tests and
     /// conformance fixtures alone).
     catalog_override: Mutex<Option<Arc<Catalog>>>,
-    /// The built-in catalog, held once as shared.
-    built_in: std::sync::OnceLock<Arc<Catalog>>,
     /// What runs adapters in place of the hosting machine (the offline
     /// conformance suites alone).
     executor_override: Mutex<Option<Arc<dyn AdapterExecutor>>>,
@@ -321,7 +320,7 @@ impl SnapshotCache {
 /// catalog its adapters are read from, what runs them, and when.
 #[derive(Clone)]
 pub struct Reach {
-    pub catalog: Arc<Catalog>,
+    pub catalog: Known,
     pub executor: Arc<dyn AdapterExecutor>,
     pub now: i64,
     /// Hosted MCP servers' sign-ins, as the hub keeps them: none, every
@@ -530,7 +529,6 @@ impl ViewContracts {
             seq: AtomicU64::new(0),
             synthetic: Mutex::default(),
             catalog_override: Mutex::default(),
-            built_in: std::sync::OnceLock::new(),
             executor_override: Mutex::default(),
             snapshots: Mutex::default(),
             ask_gate: tokio::sync::Mutex::new(()),
@@ -593,11 +591,8 @@ impl ViewContracts {
 
     /// The catalog adapters are read from: the test's, else the built-ins
     /// and the owner's approved plugins (never one in test).
-    pub fn adapter_catalog(&self, plugins: &crate::custom_plugins::CustomPlugins) -> Arc<Catalog> {
-        self.catalog_override.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_else(|| match plugins.for_agents() {
-            crate::custom_plugins::Known::Joined(joined) => joined,
-            crate::custom_plugins::Known::BuiltIn => self.built_in.get_or_init(|| Arc::new(crate::integrations::catalog().clone())).clone(),
-        })
+    pub fn adapter_catalog(&self, plugins: &crate::custom_plugins::CustomPlugins) -> Known {
+        self.catalog_override.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().map_or_else(|| plugins.for_agents(), Known::Joined)
     }
 
     fn snapshots(&self) -> std::sync::MutexGuard<'_, SnapshotCache> {
@@ -1085,7 +1080,7 @@ impl ViewContracts {
 
     async fn slot_said(&self, record: &Record, reach: Option<&Reach>, page: &SidebarPage, member: &MemberId, slot: &pill_proto::ViewContractSlot) -> Result<Value, String> {
         let home = page.project.is_none();
-        let (bound, _) = self.bound_at(page, member, slot, reach.map(|r| r.catalog.as_ref()))?;
+        let (bound, _) = self.bound_at(page, member, slot, reach.map(|r| &*r.catalog))?;
         let (choices, connectable) = self.choices(record, reach, page, member, slot).await;
         let bound_said = bound.as_ref().map(|b| {
             let (source, label) = match b.kind {
@@ -2443,7 +2438,7 @@ mod tests {
         contracts.leases().insert("vcl_r1".into(), Lease { member: owner.clone(), page, project: None, version: 1, bundle: "sha256:b".into(), slots, in_flight: Arc::default(), opened: 1 });
 
         let asked = ViewContractWriteArgs { lease: "vcl_r1".into(), slot: "items".into(), op: "set_state".into(), input: json!({ "id": "w1", "state": "done" }), key: "k1".into(), expected_rev: "1".into() };
-        let reach = Reach { catalog: Arc::new(Catalog::default()), executor: Arc::new(adapter::LiveExecutor { files: None, mcp: None }), now: 1_800_000_000_000, tokens: None };
+        let reach = Reach { catalog: Known::Joined(Arc::new(Catalog::default())), executor: Arc::new(adapter::LiveExecutor { files: None, mcp: None }), now: 1_800_000_000_000, tokens: None };
         let answer = contracts.prepare(&record, &reach, &owner, asked).await;
         assert_eq!(answer, json!({ "ok": false, "code": "unavailable", "lease_gone": true }));
         assert_eq!(contracts.lease_count(), 0, "the lease is let go");
@@ -2784,7 +2779,7 @@ mod tests {
         let binding_key = BindingKey { scope_key: sidebar_scope(&page), member: owner.to_string(), view: page.id.to_string(), slot: "items".into() };
         let binding = contracts.store.put_binding(&binding_key, spec.contract, ProviderKind::SyntheticTest, "fx", true, &page.bundle_sha256, &spec.digest(), "", 1).unwrap();
         let held = Held { page, slot: LeaseSlot { contract: spec, binding: Some(binding.clone()), generation: binding.generation }, binding, slot_mode: ViewContractMode::ReadWrite, slot_name: "items".into(), in_flight: Arc::default() };
-        let reach = Reach { catalog: Arc::new(Catalog::default()), executor: Arc::new(adapter::LiveExecutor { files: None, mcp: None }), now: 1_800_000_000_000, tokens: None };
+        let reach = Reach { catalog: Known::Joined(Arc::new(Catalog::default())), executor: Arc::new(adapter::LiveExecutor { files: None, mcp: None }), now: 1_800_000_000_000, tokens: None };
         // A snapshot is kept for a lease held alone: none for one not held.
         assert_eq!(contracts.provider_rows(&record, &reach, &held, Some("vcl_1"), false).await.unwrap()[0].data["state"], "todo");
         assert!(contracts.snapshots().entries.is_empty(), "no lease held: nothing kept");

@@ -149,8 +149,11 @@ debug = true
 [profile.dev-debug.package."*"]
 debug = true
 
-# The build that is shipped and measured: upstream's own release settings.
+# The build that is shipped and measured: upstream's own release settings, but
+# small over fast, as the hub's is (../../Cargo.toml): a node idles beside it,
+# and most of what it holds then is its own code.
 [profile.release]
+opt-level = "s"
 lto = "thin"
 strip = "symbols"
 

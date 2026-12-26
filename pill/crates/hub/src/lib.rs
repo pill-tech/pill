@@ -534,16 +534,6 @@ impl Hub {
             return Err(format!("{}: no workspace has been made here yet", config.data.display()));
         }
         let config = Arc::new(config);
-        // The hub's tools, every schema made and compacted: pure, and the
-        // costliest part of a start's own work (HC-1E: 240-380 ms of a
-        // 250-560 ms start, made on the runtime between the gateway and the
-        // sweeps). Made from here on, off the runtime, beside the record,
-        // keys and gateway that need none of it; taken where the tools are.
-        let catalog = tokio::task::spawn_blocking({
-            let only = config.tools.clone();
-            let withheld = config.withheld_tools();
-            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
-        });
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();
         let outbox = Outbox::with_bound(config.node_queue);
         let grouping = Grouping {
@@ -595,6 +585,23 @@ impl Hub {
             Err(err) => eprintln!("pill-hub: the removed hidden threads could not be read: {err}"),
         }
         stages.part("hidden_workers");
+        // The hub's tools, every schema made and compacted: pure, and the
+        // costliest part of a start's own work (HC-1E: 240-380 ms), and
+        // megabytes kept. Made from here on, off the runtime, beside the rest
+        // of the start, only where a turn runs as soon as the hub is up (one
+        // cut or let wait by a stop, or a message queued): the runner would
+        // hold every thread while its first turn made them. Else made once a
+        // thread or a call first asks.
+        let build_tools = {
+            let only = config.tools.clone();
+            let withheld = config.withheld_tools();
+            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
+        };
+        let turn_waits = !shadow
+            && (!transcripts.pending_recoveries().is_empty()
+                || !transcripts.open_turns().is_empty()
+                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
+        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         // A move's export a stop cut short on this machine (TEAR-W8-FU1 F2):
         // finished by whether this copy was demoted, before anything reads
         // the folder it goes to. Never on a shadow, whose files are never
@@ -917,20 +924,37 @@ impl Hub {
         if let Some(feed) = models_feed.clone() {
             decider.use_feed(feed);
         }
-        let catalog = catalog.await.map_err(|err| format!("the hub's tools could not be made: {err}"))?;
-        // Nothing of the Vault password is said where it is not offered.
-        let catalog = if vault_unlock::offered(&config, &keys) { catalog } else { catalog.without_vault_password() };
-        // Nor of agents' vault writes.
-        let catalog = if way.offers_feature(vault_store::FEATURE) { catalog } else { catalog.without_agent_vault_writes() };
-        // Nor of a vault's secret leases.
-        let catalog = if way.offers_feature(integrations::vault_lease::FEATURE) { catalog } else { catalog.without_vault_leases() };
-        // Nor of the composer's snippets, nor are their tools listed.
-        let catalog = if way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE) { catalog } else { catalog.without_synced_snippets() };
-        // Nor of how the app looks, where no screen sets or draws it.
-        let catalog = if way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE) { catalog } else { catalog.without_appearance() };
-        // Nor are the tools of live subscriptions, where they are not.
-        let catalog = if way.offers_feature(integrations::subscriptions::FEATURE) { catalog } else { catalog.without_integration_subscriptions() };
-        let tools = tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface);
+        // What of the hub's tools is offered, settled here whenever they are
+        // made.
+        let hold_tools = {
+            let vault_password = vault_unlock::offered(&config, &keys);
+            let vault_writes = way.offers_feature(vault_store::FEATURE);
+            let vault_leases = way.offers_feature(integrations::vault_lease::FEATURE);
+            let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
+            let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
+            let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
+            move |catalog: tools::Catalog| {
+                // Nothing of the Vault password is said where it is not offered.
+                let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
+                // Nor of agents' vault writes.
+                let catalog = if vault_writes { catalog } else { catalog.without_agent_vault_writes() };
+                // Nor of a vault's secret leases.
+                let catalog = if vault_leases { catalog } else { catalog.without_vault_leases() };
+                // Nor of the composer's snippets, nor are their tools listed.
+                let catalog = if snippets { catalog } else { catalog.without_synced_snippets() };
+                // Nor of how the app looks, where no screen sets or draws it.
+                let catalog = if appearance { catalog } else { catalog.without_appearance() };
+                // Nor are the tools of live subscriptions, where they are not.
+                if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
+            }
+        };
+        let tools = match built {
+            Some(built) => {
+                let catalog = hold_tools(built.await.map_err(|err| format!("the hub's tools could not be made: {err}"))?);
+                tools::Tools::with_catalog(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), catalog, config.tool_surface)
+            }
+            None => tools::Tools::lazy(way.clone(), transcripts.clone(), outbox.clone(), past.clone(), decider.clone(), move || hold_tools(build_tools()), config.tool_surface),
+        };
         // A peer's answer an `op_wait` took and dropped unanswered goes back
         // to the runner, which steers it into the asking turn.
         {
@@ -1015,7 +1039,7 @@ impl Hub {
         // Connected integrations from before they were reachable from other
         // machines and sandboxes by default: turned on once, the owner told
         // once (`#26009`).
-        integrations::migrate_proxy_default(&record, &way.custom_plugins.for_agents()).await;
+        integrations::migrate_proxy_default_lazy(&record, || way.custom_plugins.for_agents()).await;
         // Git accounts from before Wave B move to their forge's profiles
         // (onto the member's own where it is the same account), and moved
         // ones' grants follow the Git screen: before any node joins, so a
@@ -1027,7 +1051,7 @@ impl Hub {
         // Connected built-ins whose manifest a release changed are brought to
         // it, and a hosted one with no sign-in kept is signed out now, before
         // its health is watched or a thread is told of it.
-        integrations::sync_catalog(&record, &way.custom_plugins.for_agents(), &keys).await;
+        integrations::sync_catalog_lazy(&record, || way.custom_plugins.for_agents(), &keys).await;
 
         nodes.let_join(record.clone());
         let _ = places.nodes.set(nodes.clone());
@@ -3753,6 +3777,64 @@ mod proxy_default_startup_tests {
         for d in [fresh, upgraded, hosted] {
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// A start that has nothing to hold to the catalog never asks for it: a
+    /// record with no connection, whether the move is still to be recorded or
+    /// done, and one that did the move with a connection kept.
+    #[tokio::test]
+    async fn a_start_with_nothing_connected_never_reads_the_built_ins() {
+        fn never() -> &'static integrations::Catalog {
+            panic!("the catalog was asked for")
+        }
+        let empty = dir("lazy");
+        let (record, owner) = record_in(&empty).await;
+        from_before(&empty);
+        let keys = Arc::new(keys::Keys::open(&empty.join("keys.db"), &empty.join("local.key")).unwrap());
+        assert_eq!(integrations::migrate_proxy_default_lazy(&record, never).await, integrations::ProxyDefaultMove::Recorded, "still marked done");
+        assert_eq!(integrations::migrate_proxy_default_lazy(&record, never).await, integrations::ProxyDefaultMove::AlreadyDone);
+        assert_eq!(integrations::sync_catalog_lazy(&record, never, &keys).await, integrations::CatalogSync::default());
+        connect(&record, &owner, "heroku", None).await;
+        assert_eq!(integrations::migrate_proxy_default_lazy(&record, never).await, integrations::ProxyDefaultMove::AlreadyDone);
+        // With one kept, the sync does ask.
+        let asked = std::cell::Cell::new(false);
+        integrations::sync_catalog_lazy(&record, || { asked.set(true); integrations::catalog() }, &keys).await;
+        assert!(asked.get());
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    /// The hub starts without making its tools; the first thing to ask makes
+    /// them, the same as made at once. One started again with a message
+    /// queued, whose turn runs at once, has them made by the time it is up,
+    /// the same list; one with a thread at rest has not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_hub_starts_without_its_tools_made() {
+        let dir = dir("lazy-tools");
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let config = Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+        assert!(!hub.tools.catalog_is_made(), "nothing asked for a tool yet");
+        let (count, _) = hub.tools.size();
+        assert!(hub.tools.catalog_is_made() && count > 100, "{count} tools");
+        let digest = hub.tools.digest().to_owned();
+        let member = pill_proto::Actor::Member { member: owner };
+        let apply = |id: &str, command: serde_json::Value| pill_proto::Envelope::new(id, member.clone(), serde_json::from_value(command).unwrap());
+        let made = hub.record.apply(apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "Plan" } }))).await.unwrap();
+        let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        hub.stop().await;
+
+        let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+        assert!(!hub.tools.catalog_is_made(), "a thread at rest asks for nothing");
+        // No machine to run it on: it stays queued.
+        hub.record.apply(apply("m-1", serde_json::json!({ "name": "thread.send", "args": { "thread": row.id, "text": "Go" } }))).await.unwrap();
+        hub.stop().await;
+
+        let hub = Hub::start(config, clock).await.unwrap();
+        assert!(hub.tools.catalog_is_made(), "its turn waits for nothing");
+        assert_eq!(hub.tools.digest(), digest, "the same tools, whenever made");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Review 2b (`#28351`): a notice the record refuses is never said as

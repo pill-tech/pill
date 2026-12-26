@@ -3478,9 +3478,11 @@ pub(crate) mod tests {
     /// one address.
     fn asking(auth: Value) -> Entry {
         let mut entry = crate::integrations::catalog().get("intercom").unwrap().clone();
-        entry.raw["auth"] = auth;
-        entry.raw["runtime"]["remote_mcp_url"] = json!("https://mcp.example.com/mcp");
-        entry.manifest = serde_json::from_value(entry.raw.clone()).unwrap();
+        entry.raw.edit(|raw| {
+            raw["auth"] = auth;
+            raw["runtime"]["remote_mcp_url"] = json!("https://mcp.example.com/mcp");
+        });
+        entry.manifest = serde_json::from_value(entry.raw.read()).unwrap();
         entry
     }
 

@@ -43,8 +43,9 @@ pub struct SidebarPages {
     /// The stock Views this release ships, by their bundle's hash
     /// ([`crate::stock_views`]): a publish naming one writes its bundle to
     /// `bundles` as any View's ([`prepare`]); served from here only while
-    /// it is not on disk yet.
-    stock: crate::stock_views::StockIndex,
+    /// it is not on disk yet. None: this release's own
+    /// ([`crate::stock_views::embedded`]), indexed when first asked for.
+    stock: Option<crate::stock_views::StockIndex>,
     /// Held while blobs are written or made new again ([`Staged::commit`])
     /// and while a sweep reads and removes them ([`SidebarPages::collect`]):
     /// a blob a publish names again is either made new before the sweep
@@ -59,7 +60,7 @@ impl SidebarPages {
             bundles: Pages::new(dir.join("bundles")),
             scripts: Pages::new(dir.join("scripts")),
             data: Pages::new(dir.join("data")),
-            stock: crate::stock_views::embedded(),
+            stock: None,
             root: dir,
             gc: Arc::default(),
         }
@@ -70,19 +71,24 @@ impl SidebarPages {
     /// hub's own and its end-to-end tests'), never reachable from the wire.
     #[doc(hidden)]
     pub fn with_stock_views(mut self, specs: &'static [crate::stock_views::StockViewSpec]) -> SidebarPages {
-        self.stock = crate::stock_views::index(specs);
+        self.stock = Some(crate::stock_views::index(specs));
         self
+    }
+
+    /// The stock Views known here, by their bundle's hash.
+    fn stock(&self) -> &crate::stock_views::StockIndex {
+        self.stock.as_ref().unwrap_or_else(|| crate::stock_views::embedded())
     }
 
     /// Whether a bundle is one of the stock Views this release ships
     /// (nothing copied).
     pub fn has_stock_bundle(&self, blob: &str) -> bool {
-        self.stock.contains_key(blob)
+        self.stock().contains_key(blob)
     }
 
     /// The stock View this release ships whose bundle this is.
     pub fn stock_spec(&self, blob: &str) -> Option<&'static crate::stock_views::StockViewSpec> {
-        self.stock.get(blob).copied()
+        self.stock().get(blob).copied()
     }
 
     /// Whether a bundle can be served: kept, or a stock View's this release
@@ -96,7 +102,7 @@ impl SidebarPages {
     /// View, or one whose template no longer ships.
     pub fn move_refusal(&self, page: &pill_proto::SidebarPage, home: bool) -> Option<String> {
         let origin = page.origin.as_ref()?;
-        let spec = self.stock.values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
+        let spec = self.stock().values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
         crate::stock_views::scope_refusal(spec, home)
     }
 
@@ -113,7 +119,7 @@ impl SidebarPages {
     /// A kept bundle: on disk, else a stock View's this release ships not
     /// yet written there.
     pub fn bundle(&self, blob: &str) -> Option<String> {
-        self.bundles.get(blob).or_else(|| self.stock.get(blob).map(|spec| spec.html.to_owned()))
+        self.bundles.get(blob).or_else(|| self.stock().get(blob).map(|spec| spec.html.to_owned()))
     }
 
     /// A kept dataset.

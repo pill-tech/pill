@@ -639,6 +639,54 @@ async fn a_fork_cut_before_the_call_carries_nothing() {
     assert!(!hub.transcripts.session_purge_owed(&early));
 }
 
+/// A hub that holds no action a day old, and no thread that called a bound
+/// integration, sweeps nothing and keeps no watermark for it; a month-old
+/// call no thread was seen making (its session's taint never kept) is still
+/// found by its name and goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_runs_for_an_old_call_alone_and_not_for_nothing() {
+    let mut w = world("retention-e2e-idle-sweep").await;
+    let old = w.thread("Old reads");
+    read_by(&w.hub, &old, T0, "mcp__google-workspace__drive_search").await;
+    w.clock.set(T0 + 3_600_000);
+    Sweep::default().run(&w.hub.way).await;
+    assert_eq!(w.hub.transcripts.swept_to(GWS), None, "an hour old: nothing to sweep");
+    assert_ne!(label_of(&w.hub, &old, 1).as_deref(), Some(REDACTED_ACTION_LABEL));
+
+    let now = T0 + 31 * 86_400_000;
+    w.clock.set(now);
+    Sweep::default().run(&w.hub.way).await;
+    assert_eq!(label_of(&w.hub, &old, 1).as_deref(), Some(REDACTED_ACTION_LABEL), "past its 30 days: redacted");
+    assert_eq!(w.hub.transcripts.swept_to(GWS), Some(now - 30 * 86_400_000));
+}
+
+/// What a thread wrote after calling a bound integration goes past its days
+/// though the thread is forgotten since (a hidden check-in removed): its
+/// taint, history and pieces are gone with it, and the tag its post keeps in
+/// the record is all that says a sweep is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_takes_what_a_thread_forgotten_since_wrote() {
+    let mut w = world("retention-e2e-forgotten").await;
+    let gone = w.thread("Check-in");
+    w.hub.transcripts.taint(&gone, GWS, None, Some("search"), T0);
+    call(&w.hub, &gone, 1, "board_post", json!({ "channel": "mail", "body": "Zephyrine check-in summary." })).await.unwrap();
+    w.hub.transcripts.forget(&gone);
+    w.hub.transcripts.flush().await;
+
+    // Younger than its days: due to be looked at, and kept.
+    w.clock.set(T0 + 2 * 86_400_000);
+    Sweep::default().run(&w.hub.way).await;
+    assert!(live(&posts(&w.hub).await, "Zephyrine check-in summary."), "two days old: kept");
+
+    let now = T0 + 31 * 86_400_000;
+    w.clock.set(now);
+    assert_eq!(w.hub.transcripts.retention_could_take(now), Ok(false), "the premise: nothing is left of it in the transcripts");
+    Sweep::default().run(&w.hub.way).await;
+    assert!(!live(&posts(&w.hub).await, "Zephyrine check-in summary."), "past its 30 days: gone");
+    assert_eq!(w.hub.transcripts.swept_to(GWS), Some(now - 30 * 86_400_000));
+    assert!(!w.hub.record.read(|store| store.retention_tagged()).await.unwrap(), "its tag with it: the next sweep has nothing to look for");
+}
+
 /// A fork of a thread past its integration's `derived_max_days`: the TTL
 /// sweep redacts the fork's copy and purges what the fork wrote then, as
 /// it does its source's.

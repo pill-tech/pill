@@ -33,6 +33,7 @@ use pill_proto::{Command, IntegrationProfileId, Millis, NodeId, RetentionPurge, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::custom_plugins::Known;
 use crate::integrations::{Catalog, Entry};
 use crate::mcp_proxy::{bundle_member_key, bundle_member_name, deduped_server_name, integration_server_id, integration_server_name, legacy_bundle_member_name, legacy_deduped_server_name, legacy_integration_server_name, stdio_server_ids};
 use crate::transcripts::{RetentionJob, RetentionOrder, RetentionScope, RetentionSpan};
@@ -1275,6 +1276,34 @@ pub fn on_node_welcomed(way: &WayIn, node: &NodeId) {
     });
 }
 
+/// Whether any built-in's `derived_max_days` could have come for something,
+/// told without reading a manifest. Not where both hold nothing for it:
+///
+/// - the transcripts: no action a day old (the least a manifest bounds what
+///   is kept to, `check_retention`), and no thread kept as having called an
+///   integration, its session cleared since or not
+///   ([`crate::transcripts::Transcripts::retention_could_take`]);
+/// - the record: no row tagged with one, of any age
+///   ([`pill_record::SqliteStore::retention_tagged`]). Looked at apart: a
+///   row keeps its tag once the thread that wrote it is forgotten
+///   ([`crate::transcripts::Transcripts::forget`]), its actions and what was
+///   kept of its calls gone with it.
+///
+/// Yes where either cannot be read.
+async fn built_ins_may_owe(way: &WayIn) -> bool {
+    let unread = |err: String| {
+        eprintln!("pill-hub: whether a retention sweep is due could not be read, so it runs: {err}");
+        true
+    };
+    way.transcripts.flush().await;
+    let (transcripts, day_ago) = (way.transcripts.clone(), way.clock.now() - DAY_MS);
+    let in_transcripts = tokio::task::spawn_blocking(move || transcripts.retention_could_take(day_ago)).await;
+    if in_transcripts.map_err(|err| err.to_string()).and_then(|could| could).unwrap_or_else(unread) {
+        return true;
+    }
+    way.record.read(|store| store.retention_tagged()).await.unwrap_or_else(|err| unread(err.to_string()))
+}
+
 /// The hub's retention tick ([`REPLAY_EVERY`]): every kept purge that is
 /// due runs again, and each [`crate::deliverable_providers::SWEEP_EVERY`]
 /// the `derived_max_days` sweep runs: what each bounded integration (a
@@ -1302,7 +1331,8 @@ impl Sweep {
     /// The sweep alone: how many integrations had something go.
     pub async fn run(&mut self, way: &WayIn) -> usize {
         let catalog = way.custom_plugins.for_owner();
-        let bounded: Vec<(Entry, u32)> = catalog.iter().filter_map(|entry| entry.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days).map(|days| (entry.clone(), days))).collect();
+        let due = !matches!(catalog, Known::BuiltIn) || built_ins_may_owe(way).await;
+        let bounded: Vec<(Entry, u32)> = if due { catalog.iter().filter_map(|entry| entry.manifest.retention.as_ref().and_then(|policy| policy.derived_max_days).map(|days| (entry.clone(), days))).collect() } else { Vec::new() };
         let pending: Vec<RetentionJob> = way.transcripts.retention_jobs();
         let mut acted = 0;
         for (entry, days) in bounded {

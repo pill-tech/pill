@@ -67,6 +67,10 @@ pub struct Config {
     /// were sent as, so the next client sent the same is not deflated for
     /// again.
     pub snapshot_bytes: usize,
+    /// How long after the last client left those are kept: a client back
+    /// within it (its line dropped) is sent them as made, and a feed no
+    /// screen watches holds none.
+    pub snapshots_idle: Duration,
     /// The bounds of what may wait for one client.
     pub queue_frames: usize,
     pub queue_bytes: usize,
@@ -159,6 +163,7 @@ impl Default for Config {
             whole_over: 20_000,
             markers_kept: 1_000_000,
             snapshot_bytes: 64 << 20,
+            snapshots_idle: Duration::from_secs(5),
             queue_frames: 1_024,
             queue_bytes: 8 * 1024 * 1024,
             held_most: 4_096,
@@ -2260,6 +2265,26 @@ where
     // again after this.
     inner.needs.rows.line_closed(conn.id);
     inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
+    let_go_idle_snapshots(&inner);
+}
+
+/// Where no client is left, lets the snapshots go once none has come for
+/// [`Config::snapshots_idle`]: called as each leaves, its catch-up ended, so
+/// none is kept behind it.
+fn let_go_idle_snapshots(inner: &Arc<Inner>) {
+    if !locked(&inner.conns).is_empty() {
+        return;
+    }
+    let (idle, last) = (inner.config.snapshots_idle, inner.next_conn.load(Ordering::Relaxed));
+    let inner = Arc::downgrade(inner);
+    tokio::spawn(async move {
+        tokio::time::sleep(idle).await;
+        let Some(inner) = inner.upgrade() else { return };
+        // One that came since lets them go itself when it leaves.
+        if inner.next_conn.load(Ordering::Relaxed) == last {
+            locked(&inner.snapshots).clear();
+        }
+    });
 }
 
 /// Answers a frame that said hello's line could not read but that names

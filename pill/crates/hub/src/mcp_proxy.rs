@@ -129,7 +129,6 @@ use zeroize::Zeroizing;
 
 use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
-use crate::integrations::Catalog;
 use crate::keys::Keys;
 use crate::integrations::{outward_email_cal, run_cloud_guard};
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -6548,7 +6547,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
 /// ([`integration_tier_server_id`]). A server starts only when a session
 /// opens it. Its `transport` names no command and it carries no secret
 /// ([`McpHostSpec::integration`]).
-fn hosted_integrations(store: &SqliteStore, catalog: &Catalog, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<McpHostSpec>>, StoreError> {
+fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<McpHostSpec>>, StoreError> {
     let mut out: HashMap<NodeId, Vec<McpHostSpec>> = HashMap::new();
     let connections = store.all::<IntegrationConnectionRow>()?;
     if !connections.iter().any(|connection| connection.enabled && catalog.get(&connection.integration_id).is_some_and(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp)) {

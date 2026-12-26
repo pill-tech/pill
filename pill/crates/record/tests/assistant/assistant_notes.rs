@@ -414,7 +414,9 @@ fn a_notes_words_from_a_retention_bound_integration_go_with_it() {
         retention_sources: vec![RetentionSource { integration_id: GWS.into(), profile_id: None, at: 1 }],
         ..Default::default()
     });
+    assert!(!s.w.store.retention_tagged().unwrap(), "nothing tagged yet");
     let gone = note_of(&s.w.ok(Actor::Hub, tagged));
+    assert!(s.w.store.retention_tagged().unwrap(), "tagged, however young and whoever wrote it");
     let kept = note_of(&s.w.ok(me.clone(), note(AssistantNoteScope::TrustedCircle, None, "Wombat facts", "They sleep a lot.")));
     let owner = CuratedReach { workspace: true, member: true, owner: true, ..CuratedReach::default() };
     assert_eq!(s.w.store.curated_search(&owner, "wombat", &["assistant_note"], None, None, 10).unwrap().len(), 2);
@@ -427,6 +429,7 @@ fn a_notes_words_from_a_retention_bound_integration_go_with_it() {
     let hits = s.w.store.curated_search(&owner, "wombat", &["assistant_note"], None, None, 10).unwrap();
     assert_eq!(hits.iter().map(|h| h.row_id.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
     // Nothing left to purge a second time.
+    assert!(!s.w.store.retention_tagged().unwrap(), "its tag went with it");
     let again = s.w.ok(Actor::Hub, Command::HubRetentionPurge(RetentionPurge { integration_id: GWS.into(), profile_id: None, before: None, threads: Vec::new(), integration_name: None }));
     assert!(matches!(again.output, Output::Skipped { .. }), "{:?}", again.output);
 }

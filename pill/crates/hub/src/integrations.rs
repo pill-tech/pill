@@ -175,6 +175,63 @@ pub const FOLDER: &str = "integrations";
 
 // ------------------------------------------------------------------ catalog
 
+/// A manifest as written, kept as its text alone and read when asked: the
+/// few fields read from here are read seldom, and every built-in's kept
+/// read was most of what the catalog held. A built-in's text is the
+/// program's own, never copied.
+#[derive(Clone, Debug)]
+pub struct RawManifest(std::borrow::Cow<'static, str>);
+
+impl RawManifest {
+    pub fn new(text: impl Into<std::borrow::Cow<'static, str>>) -> RawManifest {
+        RawManifest(text.into())
+    }
+
+    /// All of it; `null` where it does not read.
+    pub fn read(&self) -> Value {
+        serde_json::from_str(&self.0).unwrap_or(Value::Null)
+    }
+
+    /// One of its own fields, as [`RawManifest::read`] has it (the last of
+    /// two of one name), the rest passed over and never kept.
+    pub fn get(&self, key: &str) -> Option<Value> {
+        struct Field<'a>(&'a str);
+        impl<'de> serde::de::Visitor<'de> for Field<'_> {
+            type Value = Option<Value>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a manifest")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Option<Value>, A::Error> {
+                let mut found = None;
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == self.0 {
+                        found = Some(map.next_value()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(found)
+            }
+        }
+        serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(&self.0), Field(key)).ok().flatten()
+    }
+
+    /// Writes it anew with `change` made.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Value)) {
+        let mut raw = self.read();
+        change(&mut raw);
+        *self = raw.into();
+    }
+}
+
+impl From<Value> for RawManifest {
+    fn from(raw: Value) -> RawManifest {
+        RawManifest::new(raw.to_string())
+    }
+}
+
 /// One integration of the catalog.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -183,7 +240,7 @@ pub struct Entry {
     pub manifest: IntegrationManifest,
     /// The manifest as written: what a newer schema adds (an
     /// `extension_pair` sign-in's steps) is read from here.
-    pub raw: Value,
+    pub raw: RawManifest,
     /// A custom plugin's package folder on the machine that keeps it (its
     /// `pill-plugin.json`'s folder, [`crate::custom_plugins::StoredCustomPlugin::entry`]):
     /// where an interpreter's pinned `./script` is, sent with every run of
@@ -314,7 +371,8 @@ impl Entry {
     /// One longer than [`LINK_PATTERN_MOST`] is refused, never dropped: a
     /// run whose link could not be scrubbed does not run at all.
     pub fn pair_link_regex(&self) -> Result<Option<String>, String> {
-        let Some(pattern) = pair_section(&self.raw).and_then(|said| said.get("pair_link_regex")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else {
+        let auth = self.raw.get("auth");
+        let Some(pattern) = auth.as_ref().and_then(pair_section).and_then(|said| said.get("pair_link_regex")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(None);
         };
         if pattern.len() > LINK_PATTERN_MOST {
@@ -327,7 +385,8 @@ impl Entry {
     /// as its manifest pins it (`auth.extension_pair.stores[]`): never an
     /// address a client sends (Ruling 39).
     pub fn store_url(&self, browser: &str) -> Option<String> {
-        let stores = pair_section(&self.raw)?.get("stores")?.as_array()?;
+        let auth = self.raw.get("auth")?;
+        let stores = pair_section(&auth)?.get("stores")?.as_array()?;
         let url = stores.iter().find(|store| store.get("browser").and_then(Value::as_str) == Some(browser))?.get("url")?.as_str()?;
         url.starts_with("https://").then(|| url.to_owned())
     }
@@ -357,7 +416,7 @@ impl Entry {
     /// [`IDENTITY_BOOST`] ([`Words::identity`]). Only its
     /// `agent_hints.exclude_terms` veto it ([`Words::veto`]): what its note
     /// says it is not for is told to agents, never matched. Each word is a
-    /// [`stem`]. Read once per catalog ([`Catalog::words`]), where its
+    /// [`stem`]. Read once per catalog, when first asked for ([`Catalog::words`]), where its
     /// identity is held to what no other integration also claims.
     pub fn words(&self) -> Words {
         let m = &self.manifest;
@@ -738,8 +797,9 @@ pub fn is_withheld_built_in(id: &str, dev_clis: bool) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
     entries: BTreeMap<String, Entry>,
-    /// Each entry's words, read once ([`Catalog::words`]).
-    words: BTreeMap<String, Words>,
+    /// Each entry's words, read once, when first asked for
+    /// ([`Catalog::all_words`]): only a search or a suggestion does.
+    words: OnceLock<BTreeMap<String, Words>>,
     /// The folders left out, with why.
     skipped: Vec<(String, String)>,
 }
@@ -759,24 +819,22 @@ impl Catalog {
             })
             .collect();
         found.sort();
-        Catalog::parse(found.iter().map(|(name, text)| (name.as_str(), text.as_str())))
+        Catalog::parse(found.into_iter().map(|(name, text)| (name, text.into())))
     }
 
     /// The built-in integrations this hub was built with
     /// (`plugins/integrations` at its commit, carried in the program by
     /// `build.rs`), read as [`Catalog::load`] reads them from a folder.
     pub fn load_embedded() -> Catalog {
-        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().copied())
+        Catalog::parse(embedded::EMBEDDED_INTEGRATIONS.iter().map(|(name, text)| ((*name).to_owned(), (*text).into())))
     }
 
     /// A catalog of these `(folder, pill-plugin.json)` manifests, in folder
     /// order: one that does not read or pass its checks is left out, and said.
-    fn parse<'a>(found: impl IntoIterator<Item = (&'a str, &'a str)>) -> Catalog {
+    fn parse(found: impl IntoIterator<Item = (String, std::borrow::Cow<'static, str>)>) -> Catalog {
         let (mut entries, mut skipped) = (BTreeMap::new(), Vec::new());
         for (name, text) in found {
-            let name = name.to_owned();
-            let raw: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-            let manifest = match IntegrationManifest::from_json(text) {
+            let manifest = match IntegrationManifest::from_json(&text) {
                 Ok(manifest) => manifest,
                 Err(why) => {
                     eprintln!("pill-hub: built-in integration {name}'s manifest does not read, left out: {why}");
@@ -792,7 +850,7 @@ impl Catalog {
                 continue;
             }
             let id = catalog_id(&manifest.id, &name);
-            entries.insert(id.clone(), Entry { id, manifest, raw, package_dir: None });
+            entries.insert(id.clone(), Entry { id, manifest, raw: RawManifest::new(text), package_dir: None });
         }
         Catalog::read(entries, skipped)
     }
@@ -813,11 +871,20 @@ impl Catalog {
         Catalog::read(entries.into_iter().map(|e| (e.id.clone(), e)).collect(), Vec::new())
     }
 
-    /// A catalog of these entries, each one's words read once: a one-word
+    /// A catalog of these entries, their words not read yet.
+    fn read(entries: BTreeMap<String, Entry>, skipped: Vec<(String, String)>) -> Catalog {
+        Catalog { entries, words: OnceLock::new(), skipped }
+    }
+
+    /// Every entry's words, by its id, each read once: a one-word
     /// identity (its id, name or program) another entry also names or tags
     /// ("emails" beside Resend's `email`, "datasets" beside Hugging Face's)
     /// names nothing.
-    fn read(entries: BTreeMap<String, Entry>, skipped: Vec<(String, String)>) -> Catalog {
+    fn all_words(&self) -> &BTreeMap<String, Words> {
+        self.words.get_or_init(|| Catalog::words_of(&self.entries))
+    }
+
+    fn words_of(entries: &BTreeMap<String, Entry>) -> BTreeMap<String, Words> {
         let mut words: BTreeMap<String, Words> = entries.iter().map(|(id, e)| (id.clone(), e.words())).collect();
         let shared: BTreeMap<String, Vec<Vec<String>>> = words
             .iter()
@@ -831,12 +898,12 @@ impl Catalog {
                 own.identity.retain(|known| !gone.contains(&known.words));
             }
         }
-        Catalog { entries, words, skipped }
+        words
     }
 
-    /// An entry's words, read once when the catalog was ([`Entry::words`]).
+    /// An entry's words ([`Entry::words`]), read once with every other's.
     pub fn words(&self, id: &str) -> Option<&Words> {
-        self.words.get(id.trim())
+        self.all_words().get(id.trim())
     }
 
     /// The folders left out, with why.
@@ -1838,10 +1905,10 @@ fn isolated(name: &str) -> bool {
 }
 
 /// A way in as the manifest writes it: `auth`, or the named provider's.
-fn raw_way<'a>(entry: &'a Entry, provider: Option<&str>) -> Option<&'a Value> {
+fn raw_way(entry: &Entry, provider: Option<&str>) -> Option<Value> {
     let auth = entry.raw.get("auth")?;
     match provider {
-        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)),
+        Some(id) => auth.get("providers")?.as_array()?.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id)).cloned(),
         None => Some(auth),
     }
 }
@@ -1909,7 +1976,7 @@ fn owner_step_words(entry: &Entry, profile: &str, provider: Option<&str>, step: 
     let mut run = plan_setup(entry, profile)?.with_argv(words);
     run.terminal = owner_step_at_terminal(entry, provider, step);
     if run.terminal {
-        run.terminal_enter_on = raw_way(entry, provider).and_then(|way| way.get("login_terminal_enter_on")).and_then(Value::as_str).map(str::to_owned);
+        run.terminal_enter_on = raw_way(entry, provider).and_then(|way| way.get("login_terminal_enter_on").and_then(Value::as_str).map(str::to_owned));
     }
     Ok(run)
 }
@@ -4097,7 +4164,7 @@ pub fn matches_query(words: &Words, query: &str) -> bool {
 /// is only a form of OpenSCAD's "printing"), then the one whose rarest name
 /// or tag the task says fewer integrations claim ("subtitles" is FFmpeg's
 /// alone, "video" many tools'), then by id. The task is read once, and each entry's words
-/// were read with the catalog.
+/// are read once per catalog.
 pub fn rank<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Entry)> {
     rank_among(catalog, task, |_| true)
 }
@@ -4112,7 +4179,7 @@ pub fn rank_offered<'a>(catalog: &'a Catalog, task: &str) -> Vec<(usize, &'a Ent
 fn rank_among<'a>(catalog: &'a Catalog, task: &str, offered: impl Fn(&Entry) -> bool) -> Vec<(usize, &'a Entry)> {
     let asked = Asked::new(task);
     let claims = |words: &Words, w: &String| words.named.contains(w) || words.tagged.contains(w);
-    let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.words.values().filter(|words| claims(words, w)).count())).collect();
+    let claimed: BTreeMap<&String, usize> = asked.unique.iter().map(|w| (w, catalog.all_words().values().filter(|words| claims(words, w)).count())).collect();
     let raw: std::collections::BTreeSet<&String> = asked.raw.iter().collect();
     let mut ranked: Vec<(Fit, bool, usize, usize, &Entry)> = catalog
         .iter()
@@ -4491,7 +4558,7 @@ pub const PROXY_DEFAULT_NOTICE_KEY: &str = "integrations-proxy-default-v1";
 
 /// What a person calls an integration: its display name, else its name.
 fn display_name(entry: &Entry) -> String {
-    entry.raw.get("display_name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| entry.name()).to_owned()
+    entry.raw.get("display_name").as_ref().and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| entry.name()).to_owned()
 }
 
 /// The connections the move to on-by-default (`#26009`) opens to other
@@ -4503,7 +4570,7 @@ fn display_name(entry: &Entry) -> String {
 /// one (Dia, Flighty) always. One its owner turned off stays off, and one
 /// the catalog does not know is left out.
 pub fn proxy_default_turned_on(catalog: &Catalog, connections: &[IntegrationConnectionRow]) -> Vec<(String, pill_proto::IntegrationConnectionId)> {
-    let opted_in = |entry: &Entry| entry.raw.get("runtime").and_then(|runtime| runtime.get("proxy_allowed")).and_then(Value::as_bool) == Some(true);
+    let opted_in = |entry: &Entry| entry.raw.get("runtime").as_ref().and_then(|runtime| runtime.get("proxy_allowed")).and_then(Value::as_bool) == Some(true);
     let was_reachable = |entry: &Entry| match entry.manifest.runtime.mode {
         RuntimeMode::RemoteMcp => true,
         RuntimeMode::StdioMcp if entry.machine_local() || !mcp_confined(entry) => false,
@@ -4549,6 +4616,13 @@ pub enum ProxyDefaultMove {
 /// record marked done already sends nothing (Review 2 P2-A): a later start
 /// that would name other connections never meets its own command id.
 pub async fn migrate_proxy_default(record: &crate::record::Record, catalog: &Catalog) -> ProxyDefaultMove {
+    migrate_proxy_default_lazy(record, || catalog).await
+}
+
+/// [`migrate_proxy_default`], asking for the catalog only where a connection
+/// is kept that it may turn on: a start with none, or done before, never
+/// reads the built-ins' manifests for it.
+pub async fn migrate_proxy_default_lazy<C: std::ops::Deref<Target = Catalog>>(record: &crate::record::Record, catalog: impl FnOnce() -> C) -> ProxyDefaultMove {
     let read = record
         .read(|store| {
             let done = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.is_none_or(|w| w.integrations_proxy_default_migrated);
@@ -4563,7 +4637,7 @@ pub async fn migrate_proxy_default(record: &crate::record::Record, catalog: &Cat
             return ProxyDefaultMove::Failed(err.to_string());
         }
     };
-    let turned = proxy_default_turned_on(catalog, &connections);
+    let turned = if connections.is_empty() { Vec::new() } else { proxy_default_turned_on(&catalog(), &connections) };
     let command = Command::HubIntegrationMigrateProxyDefault(pill_proto::IntegrationMigrateProxyDefault { turned_on: turned.iter().map(|(_, id)| id.clone()).collect() });
     match record.hub(MIGRATE_PROXY_DEFAULT_ID, command).await {
         Ok(applied) if applied.replayed || matches!(applied.output, pill_proto::Output::Skipped { .. }) => ProxyDefaultMove::AlreadyDone,
@@ -4661,6 +4735,13 @@ pub struct CatalogSync {
 /// to plan any more. The owner's own plugins are left to those checks. Run
 /// at every start; with nothing changed it sends nothing.
 pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
+    sync_catalog_lazy(record, || catalog, keys).await
+}
+
+/// [`sync_catalog`], asking for the catalog only where a connection or a
+/// profile is kept to hold to it: a start with neither never reads the
+/// built-ins' manifests for it.
+pub async fn sync_catalog_lazy<C: std::ops::Deref<Target = Catalog>>(record: &crate::record::Record, catalog: impl FnOnce() -> C, keys: &std::sync::Arc<crate::keys::Keys>) -> CatalogSync {
     let mut did = CatalogSync::default();
     let rows = || record.read(|store| Ok((store.all::<IntegrationConnectionRow>()?, store.all::<IntegrationProfileRow>()?)));
     let (connections, profiles) = match rows().await {
@@ -4670,6 +4751,11 @@ pub async fn sync_catalog(record: &crate::record::Record, catalog: &Catalog, key
             return did;
         }
     };
+    if connections.is_empty() && profiles.is_empty() {
+        return did;
+    }
+    let catalog = catalog();
+    let catalog: &Catalog = &catalog;
     let now = record.now();
     let entries = catalog_drift(catalog, &connections, &profiles);
     let mut moved: BTreeSet<String> = entries.iter().filter_map(|entry| connections.iter().find(|c| c.id == entry.connection && moved_to_hosted(c, entry))).map(|c| c.integration_id.clone()).collect();
@@ -5279,11 +5365,10 @@ pub fn pair_node(connection: Option<&IntegrationConnectionRow>, profile: Option<
     profile.and_then(|p| p.node_id.clone()).or_else(|| connection.and_then(|c| c.default_node_id.clone()))
 }
 
-/// Where a manifest says its `extension_pair` sign-in's steps: under
+/// Where a manifest's `auth` says its `extension_pair` sign-in's steps: under
 /// `auth.extension_pair`, or `auth` itself whose `flow` is
 /// `extension_pair` (Wave B0.7).
-fn pair_section(raw: &Value) -> Option<&Value> {
-    let auth = raw.get("auth")?;
+fn pair_section(auth: &Value) -> Option<&Value> {
     match auth.get("extension_pair") {
         Some(object @ Value::Object(_)) => Some(object),
         _ if auth.get("flow").and_then(Value::as_str) == Some("extension_pair") || auth.get("kind").and_then(Value::as_str) == Some("extension_pair") => Some(auth),
@@ -5296,7 +5381,8 @@ fn pair_section(raw: &Value) -> Option<&Value> {
 /// `extension_pair`; Wave B0.7), for `run`'s helper and profile. None: the
 /// integration has no such sign-in.
 pub fn pair_spec_of(entry: &Entry, run: IntegrationRunSpec) -> Option<ExtensionPairSpec> {
-    let said = pair_section(&entry.raw)?;
+    let auth = entry.raw.get("auth")?;
+    let said = pair_section(&auth)?;
     let words = |key: &str| -> Vec<String> { said.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
     Some(ExtensionPairSpec {
         run,
@@ -5684,7 +5770,7 @@ pub const INSTALL_WAIT: Duration = Duration::from_secs(17 * 60);
 /// for Settings (its way in in full, never a secret's value: a manifest
 /// holds none), each secret's `key` its keystore name.
 pub fn catalog_entry(entry: &Entry) -> Value {
-    let raw = &entry.raw;
+    let raw = &entry.raw.read();
     let at = |key: &str| raw.get(key).cloned().unwrap_or(Value::Null);
     let runtime = raw.get("runtime").cloned().unwrap_or(Value::Null);
     let hints = raw.get("agent_hints").cloned().unwrap_or(Value::Null);
@@ -5784,19 +5870,20 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     use std::borrow::Cow;
     let auth = &entry.manifest.auth;
     let Some(legacy) = auth.legacy_provider.as_deref().filter(|_| auth.providers.iter().any(|way| way.telegram_auth.is_some())) else { return Cow::Borrowed(entry) };
-    let mut before = entry.clone();
-    let way = entry.raw.pointer("/auth/providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|way| way["id"] == legacy));
+    let raw = entry.raw.read();
+    let way = raw.pointer("/auth/providers").and_then(Value::as_array).and_then(|ways| ways.iter().find(|way| way["id"] == legacy));
     let mut way = way.and_then(Value::as_object).cloned().unwrap_or_default();
     for of_a_choice in ["id", "name", "note"] {
         way.remove(of_a_choice);
     }
-    before.raw["auth"] = Value::Object(way);
-    before.raw["setup_note"] = json!("Create a Telegram app for its API ID and hash, then make a session string by signing in once. Installing needs git on this machine. Connect checks the session by reading your own profile.");
+    let mut now = raw.clone();
+    now["auth"] = Value::Object(way);
+    now["setup_note"] = json!("Create a Telegram app for its API ID and hash, then make a session string by signing in once. Installing needs git on this machine. Connect checks the session by reading your own profile.");
     // The one step that gives the pinned command, as the manifest has it: in
     // its `copy`, or in its words. Left out, never sent empty, where no step
     // does.
     let gives = |step: &&Value| ["copy", "text"].iter().any(|part| step[*part].as_str().is_some_and(|said| said.contains(TELEGRAM_SESSION_COMMAND)));
-    let makes = entry.raw["setup_steps"].as_array().into_iter().flatten().find(gives).cloned().map(|mut step| {
+    let makes = raw["setup_steps"].as_array().into_iter().flatten().find(gives).cloned().map(|mut step| {
         if let Some(rest) = step["text"].as_str().and_then(|text| text.strip_prefix("Then, on ")) {
             step["text"] = json!(format!("On {rest}"));
         }
@@ -5804,8 +5891,8 @@ pub fn before_in_app_login(entry: &Entry) -> std::borrow::Cow<'_, Entry> {
     });
     let first = json!({ "text": "Sign in at my.telegram.org, open API development tools and create an app. Copy its api_id and api_hash." });
     let last = json!({ "text": "Paste the API ID, the API hash and the session string it prints. Connect reads your own profile once to check them." });
-    before.raw["setup_steps"] = std::iter::once(first).chain(makes).chain([last]).collect();
-    Cow::Owned(before)
+    now["setup_steps"] = std::iter::once(first).chain(makes).chain([last]).collect();
+    Cow::Owned(Entry { raw: now.into(), ..entry.clone() })
 }
 
 /// The member read `integration.catalog` ([`CATALOG_READ`]): `entries`,
@@ -6545,7 +6632,7 @@ async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Re
                 id: read.entry.id.clone(),
                 name: manifest.name.clone(),
                 plugin_kind: plugin_kind(manifest).to_owned(),
-                category: read.entry.raw.get("category").and_then(Value::as_str).map(str::to_owned),
+                category: read.entry.raw.get("category").as_ref().and_then(Value::as_str).map(str::to_owned),
                 subcategory: manifest.subcategory.clone(),
                 program: manifest.binary_name.clone().or_else(|| manifest.runtime.command.clone()),
                 summary: Some(read.entry.summary().to_owned()).filter(|line| !line.is_empty()),
@@ -7759,9 +7846,11 @@ pub async fn catalog_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) ->
 /// word too, as its owner may call it.
 fn plugin_says(entry: &Entry, query: &str) -> bool {
     let manifest = &entry.manifest;
-    let lists = ["tags", "aliases"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_array)).flatten().filter_map(Value::as_str);
-    let texts = ["description", "about"].iter().filter_map(|key| entry.raw.get(*key).and_then(Value::as_str));
-    [entry.id.as_str(), manifest.name.as_str(), entry.name(), entry.summary()].into_iter().chain(lists).chain(texts).any(|text| text.to_lowercase().contains(query))
+    let raw = entry.raw.read();
+    let lists = ["tags", "aliases"].iter().filter_map(|key| raw.get(*key).and_then(Value::as_array)).flatten().filter_map(Value::as_str);
+    let texts = ["description", "about"].iter().filter_map(|key| raw.get(*key).and_then(Value::as_str));
+    let mut said = [entry.id.as_str(), manifest.name.as_str(), entry.name(), entry.summary()].into_iter().chain(lists).chain(texts);
+    said.any(|text| text.to_lowercase().contains(query))
 }
 
 /// What a thread's catalog answer says of the machines it is told of
@@ -8427,7 +8516,7 @@ mod tests {
         let mut entry = bundled().get("github").unwrap().clone();
         let run = plan_run(&entry, "studio", &[]).unwrap();
         assert!(pair_spec_of(&entry, run.clone()).is_none(), "github pairs no extension");
-        entry.raw["auth"] = json!({
+        entry.raw.edit(|raw| raw["auth"] = json!({
             "flow": "extension_pair",
             "extension_name": "BrowserSkill",
             "pair_args": ["daemon", "pair"],
@@ -8436,11 +8525,11 @@ mod tests {
             "browsers_args": ["browsers", "--json"],
             "smoke_test_args": ["session", "start", "--no-focus", "--json"],
             "smoke_cleanup_args": ["session", "stop", "{session_id}"],
-        });
+        }));
         let pair = pair_spec_of(&entry, run).unwrap();
         assert_eq!((pair.extension_name.as_str(), pair.pair_args.clone(), pair.ttl_secs()), ("BrowserSkill", v(&["daemon", "pair"]), 300));
         assert_eq!(pair.smoke_cleanup_args, v(&["session", "stop", "{session_id}"]));
-        entry.raw["auth"] = json!({ "flow": "api_key", "extension_pair": { "pair_args": ["pair"] } });
+        entry.raw.edit(|raw| raw["auth"] = json!({ "flow": "api_key", "extension_pair": { "pair_args": ["pair"] } }));
         assert_eq!(pair_spec_of(&entry, plan_run(&entry, "studio", &[]).unwrap()).unwrap().pair_args, v(&["pair"]));
     }
 
@@ -8464,7 +8553,7 @@ mod tests {
         }
         // A custom manifest that lists no blocked flag: its profile's flag
         // is still carried to the node as one, at every level.
-        let mut raw = catalog.get("wacli").unwrap().raw.clone();
+        let mut raw = catalog.get("wacli").unwrap().raw.read();
         raw["id"] = json!("dev.example.chat");
         raw["built_in"] = json!(false);
         raw["tier"] = json!("custom");
@@ -8649,7 +8738,7 @@ mod tests {
         let catalog = bundled();
         let mut kept = catalog.get("digitalocean").unwrap().clone();
         for said in [Value::Null, json!(true), json!(false), json!("true")] {
-            kept.raw["runtime"]["proxy_allowed"] = said.clone();
+            kept.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = said.clone());
             assert!(kept.proxy_allowed(), "{said}");
         }
         assert!(catalog.iter().all(Entry::proxy_allowed), "every built-in, a machine's own included");
@@ -9230,7 +9319,7 @@ mod tests {
         assert!(aws.proxy_allowed_for(Some(&conn(Some(true)))), "the owner's on");
         assert!(aws.proxy_allowed_for(None) && aws.proxy_allowed_for(Some(&conn(None))), "on by default (#26009)");
         let mut opted = aws.clone();
-        opted.raw["runtime"]["proxy_allowed"] = json!(true);
+        opted.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = json!(true));
         assert!(!opted.proxy_allowed_for(Some(&conn(Some(false)))), "the owner opted out");
         let (studio, laptop): (NodeId, NodeId) = ("nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), "nod_01ARZ3NDEKTSV4RRFFQ69G5F02".parse().unwrap());
         let held = EffectiveIntegrationAccess { node_id: Some(studio.clone()), ..access() };
@@ -9321,7 +9410,7 @@ mod tests {
         assert!(!plan_mcp_run(&dia, None).unwrap().proxied, "still runs as its machine's own");
         // Its manifest's word decides nothing, either way.
         let mut said = dia.clone();
-        said.raw["runtime"]["proxy_allowed"] = json!(false);
+        said.raw.edit(|raw| raw["runtime"]["proxy_allowed"] = json!(false));
         assert!(reach_allowed(&said, Some(&conn("dia", None))) && reach_allowed(&said, None) && !reach_allowed(&said, Some(&off)));
         // One no machine keeps runs nowhere: not on its caller's own.
         assert_eq!(tier_of(&dia, &opted, &held("dia", Standard, None), Some(&on_studio)), None);
@@ -9475,12 +9564,12 @@ mod tests {
     fn checked(raw: Value) -> Entry {
         let manifest = IntegrationManifest::from_json(&raw.to_string()).expect("it reads");
         manifest.check(None, true).expect("it passes the manifest's own checks");
-        Entry { id: catalog_id(&manifest.id, "x"), manifest, raw, package_dir: None }
+        Entry { id: catalog_id(&manifest.id, "x"), manifest, raw: raw.into(), package_dir: None }
     }
 
     #[test]
     fn the_owners_login_and_test_are_planned_from_a_checked_manifest_whatever_agents_are_blocked_from() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         // Agents may not refresh the sign-in, nor log in with a token.
         raw["runtime"]["blocked_subcommands"].as_array_mut().unwrap().push(json!(["auth", "refresh"]));
         raw["runtime"]["blocked_flags"] = json!([{ "subcommand": ["repo", "view"], "flag": "--with-token" }, { "flag": "--insecure-storage-elsewhere" }]);
@@ -9512,7 +9601,7 @@ mod tests {
     fn a_browser_sessions_sign_in_alone_runs_at_a_terminal() {
         // Uber's `uber login` opens its window only at a terminal (`itm_01MA013QCQVFS5SADB1YNHRCF4`).
         let uber = bundled().get("uber").unwrap().clone();
-        assert_eq!(uber.raw["auth"]["flow"], "browser_session");
+        assert_eq!(uber.raw.read()["auth"]["flow"], "browser_session");
         assert!(plan_owner_step(&uber, "personal", None, OwnerStep::Login).unwrap().terminal);
         let row = with_values(6, "uber", None, &[]);
         assert!(plan_owner_step_for(&uber, Some(&row), OwnerStep::Login).unwrap().terminal, "a kept profile's sign-in again too");
@@ -9520,7 +9609,7 @@ mod tests {
         assert!(!plan_owner_step(&uber, "personal", None, OwnerStep::Probe).unwrap().terminal);
         assert!(!plan_run(&uber, "personal", &v(&["rides", "status", "--json"])).unwrap().terminal);
         // Under several ways in, only the way that signs in in a window.
-        let mut raw = uber.raw.clone();
+        let mut raw = uber.raw.read();
         let mut browser = raw["auth"].clone();
         browser["id"] = json!("window");
         browser["name"] = json!("In a window");
@@ -9529,7 +9618,7 @@ mod tests {
         code["name"] = json!("With a code");
         code["flow"] = json!("device_code");
         raw["auth"] = json!({ "providers": [browser, code] });
-        let ways = Entry { raw, ..uber };
+        let ways = Entry { raw: raw.into(), ..uber };
         assert!(owner_step_at_terminal(&ways, Some("window"), OwnerStep::Login));
         assert!(!owner_step_at_terminal(&ways, Some("code"), OwnerStep::Login));
         assert!(!owner_step_at_terminal(&ways, Some("nope"), OwnerStep::Login));
@@ -9540,7 +9629,7 @@ mod tests {
     fn an_over_long_link_pattern_is_refused_rather_than_left_unscrubbed() {
         let mut browser = bundled().get("your-browser").unwrap().clone();
         assert!(browser.pair_link_regex().unwrap().is_some());
-        browser.raw["auth"]["extension_pair"]["pair_link_regex"] = json!("a".repeat(LINK_PATTERN_MOST + 1));
+        browser.raw.edit(|raw| raw["auth"]["extension_pair"]["pair_link_regex"] = json!("a".repeat(LINK_PATTERN_MOST + 1)));
         assert!(browser.pair_link_regex().unwrap_err().contains("longer than"));
         assert!(plan_run(&browser, "studio", &v(&["status"])).is_err(), "never run unscrubbed");
         assert!(plan_setup(&browser, "studio").is_err());
@@ -9633,7 +9722,7 @@ mod tests {
     /// from the manifest and the profile alone; never a secret's value.
     #[test]
     fn a_profile_adds_its_values_folders_seeds_and_file_secrets_to_a_run() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["fields"] = json!([{ "name": "enterprise", "label": "Enterprise host", "type": "host", "pattern": "[a-z0-9.-]+", "env": "GH_HOST" }]);
         raw["auth"]["secrets"] = json!([{ "name": "app_key", "env": "GH_APP_KEY_FILE", "label": "App key", "kind": "file" }]);
         raw["profiles"]["extra_dir_envs"] = json!({ "GH_CACHE_DIR": "cache/gh" });
@@ -10318,13 +10407,13 @@ mod tests {
         let catalog = bundled();
         // One way in and a file written with its values: no built-in is both
         // today, so Argo CD's sign-in is lent a login, a project and a file.
-        let mut raw = catalog.get("argocd").unwrap().raw.clone();
+        let mut raw = catalog.get("argocd").unwrap().raw.read();
         raw["auth"]["fields"].as_array_mut().unwrap().extend([
             json!({ "name": "email", "label": "Email", "type": "email" }),
             json!({ "name": "project", "label": "Default project key", "required": false }),
         ]);
         raw["profiles"]["seed_files"] = json!([{ "path": "config/argocd/config", "mode": "template", "overwrite": true, "content": "server: \"{{field.server}}\"\nlogin: \"{{field.email}}\"\nproject: \"{{field.project}}\"\n" }]);
-        let seeded = Entry { id: "argocd".into(), manifest: IntegrationManifest::from_value(raw.clone()).unwrap(), raw, package_dir: None };
+        let seeded = Entry { id: "argocd".into(), manifest: IntegrationManifest::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
         let check = |id: &str, had: (Option<&str>, &[(&str, &str)]), to: (Option<&str>, &[(&str, &str)])| {
             let fields = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();
             let entry = if id == "argocd" { &seeded } else { catalog.get(id).unwrap() };
@@ -10816,7 +10905,7 @@ mod tests {
 
     #[test]
     fn an_equal_telemetry_switch_goes_on_as_said_and_a_weaker_one_never_reaches_a_plan() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["runtime"]["env_overrides"]["DISABLE_TELEMETRY"] = json!("true");
         let github = checked(raw.clone());
         assert_eq!(plan_run(&github, "work", &[]).unwrap().env_defaults.get("DISABLE_TELEMETRY").map(String::as_str), Some("true"));
@@ -10826,7 +10915,7 @@ mod tests {
 
     #[test]
     fn a_probe_runs_the_test_then_its_cleanup_or_the_sites_own_check() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["test_cleanup_args"] = json!(["auth", "status", "--hostname", "github.com"]);
         let github = checked(raw);
         let IntegrationOp::Probe { run, cleanup_args, http, timeout_ms, mcp, .. } = plan_probe(&github, None, 9_999_999).unwrap() else { panic!("a probe") };
@@ -10966,14 +11055,14 @@ mod tests {
         }
 
         // A custom copy may not keep the git source: refused on read, and by the planner.
-        let mut raw = telegram.raw.clone();
+        let mut raw = telegram.raw.read();
         raw["tier"] = json!("custom");
         raw["built_in"] = json!(false);
         raw["id"] = json!("com.example.telegram");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
         let wrong = manifest.check(None, false).unwrap_err();
         assert!(wrong.iter().any(|why| why.contains("install.git_url and install.git_rev are only for audited packages pill ships")), "{wrong:?}");
-        let custom = Entry { id: "custom-telegram".into(), manifest, raw, package_dir: None };
+        let custom = Entry { id: "custom-telegram".into(), manifest, raw: raw.into(), package_dir: None };
         assert!(plan_install(&custom).unwrap_err().contains("audited"));
     }
 
@@ -10989,7 +11078,7 @@ mod tests {
         let catalog = bundled();
         let telegram = catalog.get("telegram").unwrap();
         let raw: Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/telegram-before-in-app-login.json")).unwrap();
-        let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw, package_dir: None };
+        let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
         let mut served = catalog_entry(&before_in_app_login(telegram));
         // What it is installed with since, whichever way it signs in: its
         // server goes through the machine's own proxy with it. Never left
@@ -11014,10 +11103,10 @@ mod tests {
         // A manifest with the command in a step's words is read the same way;
         // one that gives it nowhere has that step left out, never empty.
         let mut in_words = telegram.clone();
-        in_words.raw["setup_steps"] = json!([{ "text": format!("Then, on a Mac, run {TELEGRAM_SESSION_COMMAND}.") }]);
-        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"][1], json!({ "text": format!("On a Mac, run {TELEGRAM_SESSION_COMMAND}.") }));
-        in_words.raw["setup_steps"] = json!([{ "text": "Nothing to run." }]);
-        assert_eq!(before_in_app_login(&in_words).raw["setup_steps"].as_array().unwrap().len(), 2);
+        in_words.raw.edit(|raw| raw["setup_steps"] = json!([{ "text": format!("Then, on a Mac, run {TELEGRAM_SESSION_COMMAND}.") }]));
+        assert_eq!(before_in_app_login(&in_words).raw.read()["setup_steps"][1], json!({ "text": format!("On a Mac, run {TELEGRAM_SESSION_COMMAND}.") }));
+        in_words.raw.edit(|raw| raw["setup_steps"] = json!([{ "text": "Nothing to run." }]));
+        assert_eq!(before_in_app_login(&in_words).raw.read()["setup_steps"].as_array().unwrap().len(), 2);
         assert!(served["auth"].get("providers").is_none() && served["auth"].get("legacy_provider").is_none());
         // The manifest it is made from keeps both ways, and a profile of
         // either still runs.
@@ -11126,10 +11215,10 @@ mod tests {
         // An upstream fix pinned before its version is bumped: a new folder,
         // so a machine with the old commit installs the new one.
         let hotfix = |rev: &str| {
-            let mut raw = telegram.raw.clone();
+            let mut raw = telegram.raw.read();
             raw["install"]["git_rev"] = json!(rev);
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: telegram.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: telegram.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
         let fixed = hotfix("0123456789abcdef0123456789abcdef01234567");
         assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
@@ -11148,33 +11237,33 @@ mod tests {
         assert_eq!(plan_install_in(&talk, &catalog).unwrap().integration_id, "nextcloud-talk");
 
         // Talk pinned differently than the catalog's (a newer copy): its own folder.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["install"]["version"] = json!("0.267.2");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let bumped = Entry { id: talk.id.clone(), manifest, raw, package_dir: None };
+        let bumped = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(folder(&bumped), ("dev.pill.nextcloud-talk".to_owned(), Some("0.267.2+py312".to_owned())));
 
         // A custom copy of Talk, its install the same: never shares a built-in's
         // folder, and never links the built-in's program in Pill's installs
         // (N1, #33296): under a name of its own, its own folder.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["tier"] = json!("custom");
         raw["built_in"] = json!(false);
         raw["id"] = json!("com.example.talk");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let same_program = Entry { id: "custom-talk".into(), manifest, raw: raw.clone(), package_dir: None };
+        let same_program = Entry { id: "custom-talk".into(), manifest, raw: raw.clone().into(), package_dir: None };
         assert!(plan_install_in(&same_program, &catalog).unwrap_err().contains("a name of its own"));
         raw["binary_name"] = json!("talk-mcp-server");
         raw["runtime"]["command"] = json!("talk-mcp-server");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let custom = Entry { id: "custom-talk".into(), manifest, raw, package_dir: None };
+        let custom = Entry { id: "custom-talk".into(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(custom.manifest.install, talk.manifest.install);
         assert_eq!(folder(&custom).0, "com.example.talk");
         // Nor one passed off under a built-in's id with its manifest changed.
-        let mut raw = talk.raw.clone();
+        let mut raw = talk.raw.read();
         raw["summary"] = json!("not the catalog's");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-        let posing = Entry { id: talk.id.clone(), manifest, raw, package_dir: None };
+        let posing = Entry { id: talk.id.clone(), manifest, raw: raw.into(), package_dir: None };
         assert_eq!(folder(&posing).0, "dev.pill.nextcloud-talk");
 
         // Every other built-in: its own manifest id, and its version alone
@@ -11221,12 +11310,12 @@ mod tests {
             (order.version.unwrap(), expected_version, files.get("constraints.txt").cloned())
         };
         let reinstalled = |entry: &Entry, install: Value| {
-            let mut raw = entry.raw.clone();
+            let mut raw = entry.raw.read();
             for (key, value) in install.as_object().unwrap() {
                 raw["install"][key] = value.clone();
             }
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: entry.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: entry.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
 
         // Telegram: commit, constraints and the package beside it.
@@ -11300,10 +11389,10 @@ mod tests {
             (order.version.unwrap(), expected_version, uv_package, argv, files)
         };
         let with = |entry: &Entry, with: Value| {
-            let mut raw = entry.raw.clone();
+            let mut raw = entry.raw.read();
             raw["install"]["with"] = with;
             let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
-            Entry { id: entry.id.clone(), manifest, raw, package_dir: None }
+            Entry { id: entry.id.clone(), manifest, raw: raw.into(), package_dir: None }
         };
         assert_eq!(pill_plugin::installer::with_digest(&citeurl.manifest.install.as_ref().unwrap().with), "079c78ed81bd");
         let (version, expected, uv, argv, files) = planned(&citeurl);
@@ -11314,15 +11403,15 @@ mod tests {
         assert_eq!(planned(&with(&citeurl, json!(["markdown==3.11.5"]))).0, "12.0.4+w-7cd4b390978f.py312");
         assert_eq!(planned(&with(&citeurl, json!(["markdown==3.11.4", "regex==2026.1.1"]))).0, "12.0.4+w-aa4f52fccef3.py312");
         // None beside it: the version and its Python alone.
-        let mut raw = citeurl.raw.clone();
+        let mut raw = citeurl.raw.read();
         raw["install"].as_object_mut().unwrap().remove("with");
-        let bare = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw, package_dir: None };
+        let bare = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw: raw.into(), package_dir: None };
         assert_eq!(planned(&bare).0, "12.0.4+py312");
         // A custom manifest, or one that is not built in, may not.
         for (field, value) in [("tier", json!("custom")), ("built_in", json!(false))] {
-            let mut raw = citeurl.raw.clone();
+            let mut raw = citeurl.raw.read();
             raw[field] = value;
-            let entry = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw, package_dir: None };
+            let entry = Entry { id: citeurl.id.clone(), manifest: IntegrationManifest::from_json(&raw.to_string()).unwrap(), raw: raw.into(), package_dir: None };
             assert_eq!(plan_install_in(&entry, &catalog).unwrap_err(), pill_plugin::installer::UV_WITH_BUILT_IN_ONLY, "{field}");
         }
     }
@@ -11346,7 +11435,7 @@ mod tests {
 
         // Any stdio MCP server's test tool may carry one; one without keeps
         // to the MCP check alone.
-        let mut raw = bundled().get("perplexity").unwrap().raw.clone();
+        let mut raw = bundled().get("perplexity").unwrap().raw.read();
         raw["auth"]["test_json_match"] = json!({ "status": "success" });
         let IntegrationOp::Probe { mcp, expect_json, .. } = plan_probe(&checked(raw), None, 30_000).unwrap() else { panic!("a probe") };
         assert!(mcp.is_some_and(|mcp| mcp.tool.is_some()) && expect_json.len() == 1);
@@ -11377,7 +11466,7 @@ mod tests {
     #[test]
     fn a_stdio_mcp_servers_probe_never_falls_back_to_a_handshake_when_its_way_in_is_unknown() {
         // Two ways in, each proved by its own tool call (Review 1 P2-1).
-        let mut raw = bundled().get("perplexity").unwrap().raw.clone();
+        let mut raw = bundled().get("perplexity").unwrap().raw.read();
         let way = |id: &str| json!({ "id": id, "name": format!("Way {id}"), "flow": "api_key_guided", "secrets": [{ "name": "api_key", "env": "PERPLEXITY_API_KEY", "label": "API key" }], "test_mcp_tool": { "name": "perplexity_search", "arguments": { "query": id } } });
         raw["auth"] = json!({ "providers": [way("a"), way("b")] });
         let two = checked(raw);
@@ -11397,7 +11486,7 @@ mod tests {
 
     #[test]
     fn the_owners_sign_in_carries_the_profiles_values_under_its_way_in() {
-        let mut raw = bundled().get("github").unwrap().raw.clone();
+        let mut raw = bundled().get("github").unwrap().raw.read();
         raw["auth"]["fields"] = json!([{ "name": "enterprise", "label": "Enterprise host", "type": "host", "env": "GH_HOST" }]);
         let github = checked(raw);
         let row = with_values(6, "github", None, &[("enterprise", "ghe.example.com")]);
@@ -11409,7 +11498,7 @@ mod tests {
 
     #[test]
     fn a_helpers_service_is_started_and_stopped_by_its_manifests_own_words() {
-        let mut raw = bundled().get("your-browser").unwrap().raw.clone();
+        let mut raw = bundled().get("your-browser").unwrap().raw.read();
         raw["auth"]["extension_pair"]["daemon_args"] = json!(["daemon", "start"]);
         raw["auth"]["extension_pair"]["stop_args"] = json!(["daemon", "stop"]);
         let browser = checked(raw);
@@ -11540,23 +11629,23 @@ mod tests {
         let docker = catalog.get("docker").unwrap();
         assert!(plan_install(docker).is_ok());
         for (id, built_in, tier) in [("dev.pill.github", false, "custom"), ("dev.pill", false, "custom"), ("Dev.Pill.GitHub", false, "custom"), ("dev.pill.docker", true, "custom"), ("dev.pill.docker", false, "open_source_cli")] {
-            let mut raw = docker.raw.clone();
+            let mut raw = docker.raw.read();
             raw["id"] = json!(id);
             raw["built_in"] = json!(built_in);
             raw["tier"] = json!(tier);
             let manifest = IntegrationManifest::from_value(raw.clone()).unwrap();
-            let entry = Entry { id: "custom-docker".into(), manifest, raw, package_dir: None };
+            let entry = Entry { id: "custom-docker".into(), manifest, raw: raw.into(), package_dir: None };
             assert_eq!(plan_install(&entry).unwrap_err(), pill_proto::integrations_exec::reserved_id_refused(), "{id} {built_in} {tier}");
         }
         // Anyone else's id (and its own program name), custom: planned as before.
-        let mut raw = docker.raw.clone();
+        let mut raw = docker.raw.read();
         raw["id"] = json!("com.example.docker");
         raw["built_in"] = json!(false);
         raw["tier"] = json!("custom");
         raw["binary_name"] = json!("example-docker");
         raw["runtime"]["command"] = json!("example-docker");
         let manifest = IntegrationManifest::from_value(raw.clone()).unwrap();
-        assert!(plan_install(&Entry { id: "custom-docker".into(), manifest, raw, package_dir: None }).is_ok());
+        assert!(plan_install(&Entry { id: "custom-docker".into(), manifest, raw: raw.into(), package_dir: None }).is_ok());
     }
 
     /// An install is planned from the manifest's pin with the plugin's own
@@ -11597,7 +11686,7 @@ mod tests {
         assert!(env.get("UV_TOOL_DIR").is_some_and(|dir| dir.starts_with(INSTALL_DIR)), "{env:?}");
         // A uv install's constraints (`#13778`) go as a file of the
         // version's own folder, named by `--constraints`.
-        let mut raw = catalog.get("edgartools").unwrap().raw.clone();
+        let mut raw = catalog.get("edgartools").unwrap().raw.read();
         raw["install"]["constraints"] = json!(["mcp>=1.0,<2"]);
         let constrained = plan_install(&checked(raw)).unwrap();
         let InstallStep::Command { argv, files, .. } = &constrained.step else { panic!("{:?}", constrained.step) };
@@ -11691,11 +11780,11 @@ mod tests {
         let whole = serde_json::to_value(aws.manifest.agent_hints.agent_managed_node.as_ref().unwrap()).unwrap();
         assert_eq!(guidance(aws).get("agent_managed_node"), Some(&whole));
         assert_eq!(catalog_note(aws).get("agent_managed_node"), Some(&json!({ "transports": ["ssh_tunnel", "outbound_join"] })));
-        let mut raw = aws.raw.clone();
+        let mut raw = aws.raw.read();
         raw["agent_hints"]["agent_managed_node"]["supported"] = json!(false);
         let manifest = IntegrationManifest::from_json(&raw.to_string()).expect("it reads");
         assert!(manifest.check(None, true).is_err(), "the validator refuses a hint not supported");
-        let off = Entry { id: "aws".into(), manifest, raw, package_dir: None };
+        let off = Entry { id: "aws".into(), manifest, raw: raw.into(), package_dir: None };
         assert!(agent_managed_node(&off).is_none() && agent_managed_node_marker(&off).is_none());
         assert!(!guidance(&off).contains_key("agent_managed_node") && !catalog_note(&off).contains_key("agent_managed_node"));
         assert_eq!(catalog_entry(&off)["agent_managed_node"]["supported"], json!(false));
@@ -11733,6 +11822,32 @@ mod tests {
         assert!(check_profile_values(&catalog, "custom-tool", None, &fields(&[("region", "eu\u{2028}1")])).is_err());
     }
 
+    /// A manifest kept as text reads as it was written, whole and field by
+    /// field, and a change to it is kept; nothing reads the words until asked.
+    #[test]
+    fn a_manifest_kept_as_text_reads_as_written() {
+        let catalog = Catalog::load_embedded();
+        assert!(catalog.words.get().is_none(), "no search yet");
+        for (folder, text) in embedded::EMBEDDED_INTEGRATIONS {
+            let entry = catalog.get(&catalog_id(&IntegrationManifest::from_json(text).unwrap().id, folder)).unwrap_or_else(|| panic!("{folder} is carried"));
+            let written: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(entry.raw.read(), written, "{}", entry.id);
+            assert!(matches!(entry.raw.0, std::borrow::Cow::Borrowed(_)), "{}: the program's own text", entry.id);
+            for key in ["auth", "runtime", "display_name", "category", "no_such_field"] {
+                assert_eq!(entry.raw.get(key).as_ref(), written.get(key), "{}: {key}", entry.id);
+            }
+        }
+        assert!(catalog.words("github").is_some() && catalog.words.get().is_some_and(|words| words.len() == catalog.len()));
+
+        let mut raw = RawManifest::new(r#"{ "a\u0062": 1, "ab": { "c": [2] }, "d": null }"#);
+        assert_eq!((raw.get("ab"), raw.get("d"), raw.get("e")), (Some(json!({ "c": [2] })), Some(Value::Null), None), "the last of one name, however spelled");
+        raw.edit(|raw| raw["ab"]["c"] = json!("x"));
+        assert_eq!(raw.read(), json!({ "ab": { "c": "x" }, "d": null }));
+        for unread in ["", "[1]", "null", "{"] {
+            assert_eq!(RawManifest::new(unread).get("auth"), None, "{unread:?}");
+        }
+    }
+
     /// The catalog the program carries is the one in `plugins/integrations`
     /// at its commit, entry for entry, every one of them reading.
     #[test]
@@ -11747,7 +11862,7 @@ mod tests {
         assert_eq!(bundled.skipped(), embedded.skipped());
         assert_eq!(bundled.iter().map(|e| &e.id).collect::<Vec<_>>(), embedded.iter().map(|e| &e.id).collect::<Vec<_>>());
         for (on_disk, carried) in bundled.iter().zip(embedded.iter()) {
-            assert_eq!(on_disk.raw, carried.raw, "{}", on_disk.id);
+            assert_eq!(on_disk.raw.read(), carried.raw.read(), "{}", on_disk.id);
             assert_eq!(on_disk.manifest, carried.manifest, "{}", on_disk.id);
             assert_eq!(bundled.words(&on_disk.id).map(|w| format!("{w:?}")), embedded.words(&carried.id).map(|w| format!("{w:?}")), "{}", on_disk.id);
         }
@@ -11989,7 +12104,7 @@ mod tests {
     #[test]
     fn a_smoke_profiles_text_dummy_is_one_its_pattern_takes() {
         // Argo CD's own sign-in, asking for an upper-case key and digits.
-        let mut raw = bundled().get("argocd").unwrap().raw.clone();
+        let mut raw = bundled().get("argocd").unwrap().raw.read();
         raw["auth"]["fields"].as_array_mut().unwrap().extend([
             json!({ "name": "project", "label": "Default project key", "required": false, "pattern": "[A-Z][A-Z0-9_]{1,99}" }),
             json!({ "name": "board", "label": "Default board ID", "required": false, "pattern": "[1-9][0-9]{0,17}" }),
@@ -12801,7 +12916,7 @@ mod tests {
     /// where the old way's sign-in would go on. No built-in has both.
     #[test]
     fn a_pasted_codes_profile_and_a_keys_never_trade_ways() {
-        let mut raw = bundled().get("gcp").expect("gcp").raw.clone();
+        let mut raw = bundled().get("gcp").expect("gcp").raw.read();
         let mut account = raw["auth"].clone();
         account.as_object_mut().unwrap().extend([("id".to_owned(), json!("browser")), ("name".to_owned(), json!("Account"))]);
         raw["auth"] = json!({

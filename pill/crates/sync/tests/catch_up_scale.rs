@@ -6,6 +6,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use common::*;
 use pill_proto::client::{Have, Hello};
@@ -203,6 +204,60 @@ async fn collections_at_different_revisions_are_each_sent_what_changed_after_the
     assert!(!put(RowKind::Item, early_item.to_string()), "filed before open's revision");
     assert!(!left(RowKind::Ask, ask.to_string()), "withdrawn before open's revision");
     assert!(!put(RowKind::Project, early_project.to_string()), "made before core's revision");
+    hub.stop();
+}
+
+/// What was made for clients is let go once none is left for a while, never
+/// while one is, nor for one that is soon back; the next is sent it all,
+/// made again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshots_are_let_go_once_no_client_is_left() {
+    let idle = Duration::from_secs(2);
+    let hub = Hub::start(Config { snapshots_idle: idle, ..quick() }).await;
+    let _ = workspace(&hub.record);
+    hub.level().await;
+    let dial = || async {
+        let mut client = Client::dial(hub.addr, hello("owner")).await;
+        client.catch_up().await;
+        client.reach(hub.record.rev()).await;
+        client.assert_holds(&hub.record);
+        client
+    };
+    let (first, mut last) = (dial().await, dial().await);
+    let made = hub.feed.stats();
+    assert!(made.snapshot_bytes > 0 && made.snapshot_misses > 0);
+    // One left of two: kept.
+    drop(first);
+    tokio::time::sleep(idle * 2).await;
+    assert_eq!(hub.feed.stats().snapshot_bytes, made.snapshot_bytes, "a client is still there");
+    // The last left, and one back within the wait: sent as made, and kept
+    // past it. One a stalled machine brings back later says nothing: again.
+    let mut tries = 0;
+    loop {
+        let misses = hub.feed.stats().snapshot_misses;
+        let left = Instant::now();
+        drop(last);
+        last = dial().await;
+        if left.elapsed() < idle {
+            assert_eq!(hub.feed.stats().snapshot_misses, misses, "nothing made again");
+            tokio::time::sleep(idle * 2).await;
+            assert_eq!(hub.feed.stats().snapshot_bytes, made.snapshot_bytes, "it came back within the wait");
+            break;
+        }
+        tries += 1;
+        assert!(tries < 30, "the machine took over {idle:?} to dial each time");
+    }
+    // None left: let go.
+    let misses = hub.feed.stats().snapshot_misses;
+    drop(last);
+    let end = Instant::now() + Duration::from_secs(60);
+    while hub.feed.stats().snapshot_bytes > 0 {
+        assert!(Instant::now() < end, "still kept: {:?}", hub.feed.stats());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _next = dial().await;
+    let after = hub.feed.stats();
+    assert_eq!((after.snapshot_bytes, after.snapshot_misses), (made.snapshot_bytes, misses + made.snapshot_misses), "made again, the same");
     hub.stop();
 }
 

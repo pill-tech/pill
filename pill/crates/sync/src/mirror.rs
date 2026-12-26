@@ -1839,6 +1839,12 @@ impl Snapshots {
         }
     }
 
+    /// Lets every one go, and the map's room with them.
+    pub(crate) fn clear(&mut self) {
+        self.kept = HashMap::new();
+        self.bytes = 0;
+    }
+
     /// How many snapshots are kept, and their bytes.
     pub(crate) fn size(&self) -> (usize, usize) {
         (self.kept.len(), self.bytes)
@@ -2868,6 +2874,12 @@ mod tests {
         snapshots.put(key(3), sized(2_000));
         assert!(snapshots.get(&key(3), 1).is_none(), "larger than the bound: never kept");
         assert_eq!(snapshots.size(), (2, 800));
+        // Cleared: nothing, no room for any either, and it keeps again.
+        snapshots.clear();
+        assert_eq!((snapshots.size(), snapshots.kept.capacity()), ((0, 0), 0));
+        assert!(snapshots.get(&key(0), 1).is_none());
+        snapshots.put(key(0), sized(400));
+        assert_eq!(snapshots.size(), (1, 400));
     }
 
     /// A client that made its snapshot late, of a state since gone by, never

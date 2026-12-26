@@ -500,7 +500,7 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
             return Err("runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)".into());
         }
     }
-    Ok(Entry { id, manifest, raw, package_dir: None })
+    Ok(Entry { id, manifest, raw: crate::integrations::RawManifest::new(text.to_owned()), package_dir: None })
 }
 
 /// The catalog as one surface sees it: the built-ins alone (none of the
@@ -851,7 +851,6 @@ impl CustomPlugins {
     /// Uses `kept`: the catalogs each surface reads, made again from each
     /// plugin's entry checked once.
     fn publish(&self, kept: Kept) {
-        let built_ins = catalog();
         let mut approved = Vec::new();
         let mut installed = Vec::new();
         for (id, plugin) in &kept.stored {
@@ -861,7 +860,7 @@ impl CustomPlugins {
             }
             installed.push(entry.clone());
         }
-        let joined = |entries: Vec<Entry>| (!entries.is_empty()).then(|| Arc::new(built_ins.joined(entries)));
+        let joined = |entries: Vec<Entry>| (!entries.is_empty()).then(|| Arc::new(catalog().joined(entries)));
         let (approved, installed) = (joined(approved), joined(installed));
         let mut inner = self.inner.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.approved = approved;
@@ -904,7 +903,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// how it stands, and the levels it offers.
 pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Value {
     let manifest = &entry.manifest;
-    let raw = &entry.raw;
+    let raw = &entry.raw.read();
     let levels: Vec<&'static str> = entry.offered_tiers().iter().map(|tier| tier.as_str()).collect();
     let most = entry.offered_tiers().into_iter().max_by_key(|tier| match tier {
         CapabilityTier::ReadOnly => 0,
@@ -1108,7 +1107,7 @@ mod tests {
         assert!(custom_entry(&" ".repeat(MAX_PLUGIN_MANIFEST_BYTES as usize + 1), &built_ins).unwrap_err().contains("bigger than"));
 
         // A built-in's id, by its catalog id or its manifest's.
-        let built_ins = Catalog::of([Entry { id: "com.example.weatherdesk".into(), manifest: entry.manifest.clone(), raw: good.clone(), package_dir: None }]);
+        let built_ins = Catalog::of([Entry { id: "com.example.weatherdesk".into(), manifest: entry.manifest.clone(), raw: good.clone().into(), package_dir: None }]);
         assert!(custom_entry(&good.to_string(), &built_ins).unwrap_err().contains("built-in integration's id"));
     }
 

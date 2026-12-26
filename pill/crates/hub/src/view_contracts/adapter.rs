@@ -662,7 +662,7 @@ pub fn contract_tier(tier: pill_proto::view_contracts::ContractTier) -> Capabili
 /// use it as bound: the same integration and profile, its adapter at the
 /// digest approved (whether it still writes is the caller's to check).
 #[allow(clippy::too_many_arguments)]
-pub async fn resolve(record: &Record, catalog: Arc<Catalog>, project: Option<ProjectId>, spec: &'static ContractSpec, slot_mode: ViewContractMode, provider_ref: String, digest: String, now: pill_proto::Millis, tokens: Option<RemoteMcpTokenStore>) -> Option<IntegrationOption> {
+pub async fn resolve(record: &Record, catalog: crate::custom_plugins::Known, project: Option<ProjectId>, spec: &'static ContractSpec, slot_mode: ViewContractMode, provider_ref: String, digest: String, now: pill_proto::Millis, tokens: Option<RemoteMcpTokenStore>) -> Option<IntegrationOption> {
     let (options, _) = record.read(move |store| options_in(store, &catalog, project.as_ref(), spec, slot_mode, now, tokens.as_ref())).await.ok()?;
     options.into_iter().find(|o| o.provider_ref() == provider_ref && o.adapter.digest() == digest)
 }

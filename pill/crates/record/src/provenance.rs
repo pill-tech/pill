@@ -130,6 +130,11 @@ pub(crate) fn forget(conn: &Connection, scope: &Scope<'_>) -> R<usize> {
     Ok(conn.prepare_cached(&format!("DELETE FROM retention_provenance WHERE {cond}"))?.execute(rusqlite::params_from_iter(args.iter()))?)
 }
 
+/// Whether any row is tagged at all, with whatever integration.
+pub(crate) fn any(conn: &Connection) -> R<bool> {
+    Ok(conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM retention_provenance)")?.query_row([], |row| row.get(0))?)
+}
+
 /// Whether anything is tagged with the purge's scope: read alone, so an
 /// hourly sweep with nothing due writes nothing.
 pub(crate) fn any_in(conn: &Connection, scope: &Scope<'_>) -> R<bool> {

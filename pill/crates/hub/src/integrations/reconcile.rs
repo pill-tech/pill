@@ -311,7 +311,9 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 /// The hub's reconciler of connected built-ins' versions.
 pub struct IntegrationReconciler {
     world: Arc<dyn World>,
-    catalog: &'static Catalog,
+    /// The built-in catalog, asked for only once a connection is kept
+    /// ([`IntegrationReconciler::reconcile`]).
+    catalog: Box<dyn Fn() -> &'static Catalog + Send + Sync>,
     state: Arc<Mutex<State>>,
     room: Arc<Semaphore>,
     woken: Arc<Notify>,
@@ -323,14 +325,18 @@ pub struct IntegrationReconciler {
 impl IntegrationReconciler {
     /// The hub's: its record, its machines and its built-in catalog.
     pub fn new(way: Arc<WayIn>) -> IntegrationReconciler {
-        IntegrationReconciler::with(Arc::new(Hub(way)), super::catalog())
+        IntegrationReconciler::with_lazy(Arc::new(Hub(way)), super::catalog)
     }
 
     /// One over `world` and `catalog` (tests).
     pub fn with(world: Arc<dyn World>, catalog: &'static Catalog) -> IntegrationReconciler {
+        IntegrationReconciler::with_lazy(world, move || catalog)
+    }
+
+    fn with_lazy(world: Arc<dyn World>, catalog: impl Fn() -> &'static Catalog + Send + Sync + 'static) -> IntegrationReconciler {
         IntegrationReconciler {
             world,
-            catalog,
+            catalog: Box::new(catalog),
             state: Arc::default(),
             room: Arc::new(Semaphore::new(AT_ONCE)),
             woken: Arc::default(),
@@ -399,7 +405,9 @@ impl IntegrationReconciler {
             lock(&self.state).wanted.clear();
             return;
         }
-        let wants = plan(self.catalog, snapshot, |node| self.world.conn(node));
+        // With nothing connected there is nothing to want, and the built-ins'
+        // manifests are not read to find that out.
+        let wants = if snapshot.connections.is_empty() { Vec::new() } else { plan((self.catalog)(), snapshot, |node| self.world.conn(node)) };
         let now = Instant::now();
         let start: Vec<(Want, u64)> = {
             let mut state = lock(&self.state);
@@ -775,6 +783,33 @@ mod tests {
         // The same integration running everywhere: the Linux machine too.
         let everywhere = Catalog::of([built_in("actionlint")]);
         assert_eq!(plan(&everywhere, &snap, |_| Some(1)).len(), 3);
+    }
+
+    /// The built-ins are asked for once a connection is kept, and never by a
+    /// hub starting, planning or paused with none.
+    #[tokio::test]
+    async fn the_catalog_is_asked_for_only_once_something_is_connected() {
+        let mac = node(1);
+        let stand = Arc::new(Stand::default());
+        stand.connect(&mac, 1);
+        stand.set(snapshot(vec![], vec![], &[&mac]));
+        let asked = Arc::new(AtomicBool::new(false));
+        let hub = IntegrationReconciler::with_lazy(stand.clone(), {
+            let asked = asked.clone();
+            move || {
+                asked.store(true, Ordering::SeqCst);
+                super::super::catalog()
+            }
+        });
+        hub.pass(true).await;
+        hub.node_up(&mac);
+        hub.pass(false).await;
+        assert!(!asked.load(Ordering::SeqCst), "nothing is connected");
+        stand.set(snapshot(vec![connection("actionlint", Some(&mac), true)], vec![], &[&mac]));
+        hub.pass(true).await;
+        settled(&hub).await;
+        assert!(asked.load(Ordering::SeqCst));
+        assert_eq!(stand.take_asked().len(), 1, "installed as ever");
     }
 
     /// A connected built-in pinned at v1, then a hub with v2: installed at

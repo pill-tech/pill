@@ -2262,12 +2262,18 @@ impl Worker {
     /// none once the last lease reading it lets go.
     async fn view_refresh(&self, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> Vec<Wanted> {
         let Some(contracts) = self.view_contracts.clone() else { return Vec::new() };
+        // No lease reads an integration: no adapter is looked at, nor the
+        // catalog they are in.
+        let watched = contracts.refresh_watches();
+        if watched.is_empty() {
+            return Vec::new();
+        }
         let catalog = contracts.adapter_catalog(&self.plugins);
         let refreshed = |lease: &crate::view_contracts::RefreshLease| {
             let integration = lease.provider_ref.split_once('|').map_or(lease.provider_ref.as_str(), |(i, _)| i);
             catalog.get(integration).and_then(|entry| entry.manifest.adapters.get(lease.contract)).is_some_and(|adapter| adapter.refresh.is_some())
         };
-        let leases: Vec<crate::view_contracts::RefreshLease> = contracts.refresh_watches().into_iter().filter(refreshed).collect();
+        let leases: Vec<crate::view_contracts::RefreshLease> = watched.into_iter().filter(refreshed).collect();
         if leases.is_empty() {
             return Vec::new();
         }

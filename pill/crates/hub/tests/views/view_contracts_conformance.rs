@@ -60,7 +60,7 @@ fn built_in(name: &str) -> Value {
 fn entry(id: &str, raw: Value) -> Entry {
     let manifest = IntegrationManifest::from_value(raw.clone()).unwrap();
     manifest.check(None, true).unwrap_or_else(|why| panic!("{id}: {why:?}"));
-    Entry { id: id.into(), manifest, raw, package_dir: None }
+    Entry { id: id.into(), manifest, raw: raw.into(), package_dir: None }
 }
 
 /// A second CLI provider for each suite that needs two, written out here:

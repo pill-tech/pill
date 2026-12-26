@@ -482,7 +482,7 @@ fn entry_of(id: &str, tags: &[&str], line: &str) -> Entry {
     manifest["category"] = json!("web_media_design");
     manifest["agent_hints"] = json!({ "summary_line": line, "capability_tags": tags, "recommend_when": line });
     let manifest = IntegrationManifest::from_value(manifest).unwrap_or_else(|why| panic!("{why}"));
-    Entry { id: id.to_owned(), manifest, raw: Value::Null, package_dir: None }
+    Entry { id: id.to_owned(), manifest, raw: Value::Null.into(), package_dir: None }
 }
 
 /// Whole words only: a short word inside a longer one never counts, so
@@ -1274,7 +1274,7 @@ fn a_cloud_built_ins_agent_managed_node_reaches_suggest_catalog_and_settings() {
                 assert_eq!(noted["agent_managed_node"], marker, "{}: the catalog's note, its transports alone", entry.id);
                 assert_eq!(agent_managed_node_marker(entry), Some(marker), "{}", entry.id);
                 assert!(noted["agent_managed_node"].get("provisioning_steps").is_none(), "{}: the catalog stays compact", entry.id);
-                assert_eq!(read["agent_managed_node"], entry.raw["agent_hints"]["agent_managed_node"], "{}: and the Settings read, as written", entry.id);
+                assert_eq!(read["agent_managed_node"], entry.raw.read()["agent_hints"]["agent_managed_node"], "{}: and the Settings read, as written", entry.id);
                 for field in ["supported", "transports", "provisioning_steps", "ssh_key_setup", "firewall_guidance", "session_guidance", "teardown_command"] {
                     assert!(!guided["agent_managed_node"][field].is_null(), "{}: {field}", entry.id);
                 }

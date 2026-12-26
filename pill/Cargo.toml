@@ -75,6 +75,13 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
+# The build that is shipped: small over fast. The hub's code is what most of an
+# idle hub's memory is (its mapped pages count), and "s" halves it
+# (`.text` 211 MB at 3, 112 MB at "s"); the budgets above are held at it. No
+# LTO: the hub's link would no longer fit a 16 GiB build machine.
+[profile.release]
+opt-level = "s"
+
 # Pill Office's WebAssembly engine (crates/office-wasm), for Web Workers:
 # `cargo build -p pill-office-wasm --target wasm32-unknown-unknown
 # --profile wasm-release`. Small over fast; single-threaded, so no atomics

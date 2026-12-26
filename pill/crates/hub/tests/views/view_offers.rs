@@ -61,6 +61,7 @@ fn template(id: &'static str, title: &'static str, icon: &'static str, scope: St
         layout: SidebarPageLayout::Wide,
         contracts: &[],
         html: "<main class=\"u-page\"><h2>Sample</h2><div id=\"rows\"></div></main><script>pill.ready();</script>",
+        bundle_sha256: "",
         sample_json: r#"{"rows":[{"title":"Sample row"}]}"#,
     }
 }
@@ -474,7 +475,7 @@ const MATRIX: &str = "video_production.delivery_matrix";
 fn older_matrix() -> &'static [StockViewSpec] {
     let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
     let html = "<main class=\"u-page\"><h2>Delivery Matrix</h2></main><script>pill.ready();</script>";
-    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, ..*now }].into_boxed_slice())
+    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, bundle_sha256: "", ..*now }].into_boxed_slice())
 }
 
 /// A copy of the older Delivery Matrix on a project's sidebar, as the hub

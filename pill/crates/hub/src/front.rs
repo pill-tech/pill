@@ -84,7 +84,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -252,9 +252,16 @@ const GZIP_LEAST: usize = 512;
 /// (the app's script is megabytes) never holds up a runtime worker.
 const GZIP_ON_POOL_OVER: usize = 16 * 1024;
 
-/// The most files, and bytes of gzipped files, [`GzipCache`] keeps.
-const GZIP_KEPT_FILES: usize = 32;
+/// The most files, and bytes of gzipped files, [`GzipCache`] keeps: more
+/// files than one build of the app has assets (some 150), so a screen that
+/// loads them all never pushes out what the next one asks for.
+const GZIP_KEPT_FILES: usize = 256;
 const GZIP_KEPT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long after its last use [`GzipCache`] keeps anything: past the
+/// screens that load at once (a new build's), a browser keeps the hashed
+/// assets itself, and an idle hub holds none.
+const GZIP_KEPT_IDLE: Duration = Duration::from_secs(10);
 
 /// Said on every answer of a type that may be gzipped, gzipped or not: a
 /// cache in between keeps each variant apart.
@@ -355,7 +362,9 @@ async fn brotli_beside(file: &Path) -> Option<Vec<u8>> {
 fn gzip(bytes: &[u8], level: u32) -> Option<Vec<u8>> {
     let mut out = flate2::write::GzEncoder::new(Vec::with_capacity(bytes.len() / 3), flate2::Compression::new(level));
     out.write_all(bytes).ok()?;
-    let out = out.finish().ok()?;
+    let mut out = out.finish().ok()?;
+    // Often kept: none of what it grew by.
+    out.shrink_to_fit();
     (out.len() < bytes.len()).then_some(out)
 }
 
@@ -394,11 +403,12 @@ struct Gzipped {
 
 /// The app's hashed `/assets/` files, gzipped once and kept: at most
 /// [`GZIP_KEPT_FILES`] files and [`GZIP_KEPT_BYTES`] of gzipped bytes, the
-/// least lately used let go first. A file is known by its path and checked
-/// against its length and time on disk at every use.
+/// least lately used let go first, and all of them once none was used for
+/// [`GZIP_KEPT_IDLE`]. A file is known by its path and checked against its
+/// length and time on disk at every use.
 #[derive(Default)]
 pub struct GzipCache {
-    kept: Mutex<GzipKept>,
+    kept: Arc<Mutex<GzipKept>>,
 }
 
 #[derive(Default)]
@@ -406,6 +416,10 @@ struct GzipKept {
     files: HashMap<PathBuf, Gzipped>,
     bytes: usize,
     clock: u64,
+    /// When a file was last looked for or kept.
+    used_at: Option<Instant>,
+    /// Whether a task waits to let all of it go ([`GzipCache::let_go_idle`]).
+    watched: bool,
 }
 
 impl GzipCache {
@@ -414,6 +428,7 @@ impl GzipCache {
     fn get(&self, file: &Path, stamp: Stamp) -> Option<Option<Arc<Vec<u8>>>> {
         let mut kept = self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         kept.clock += 1;
+        kept.used_at = Some(Instant::now());
         let now = kept.clock;
         let entry = kept.files.get_mut(file).filter(|e| e.stamp == stamp)?;
         entry.used = now;
@@ -433,6 +448,7 @@ impl GzipCache {
             return;
         }
         kept.clock += 1;
+        kept.used_at = Some(Instant::now());
         let used = kept.clock;
         if let Some(old) = kept.files.insert(file, Gzipped { stamp, bytes, used }) {
             kept.bytes -= old.bytes.as_ref().map_or(0, |b| b.len());
@@ -444,6 +460,31 @@ impl GzipCache {
                 kept.bytes -= gone.bytes.as_ref().map_or(0, |b| b.len());
             }
         }
+    }
+
+    /// Lets everything kept go, its map's room too, once nothing was used for
+    /// `idle`: one task at a time, which ends then, or with the cache.
+    fn let_go_idle(&self, idle: Duration) {
+        let mut kept = self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if kept.watched || kept.files.is_empty() {
+            return;
+        }
+        kept.watched = true;
+        let cache = Arc::downgrade(&self.kept);
+        tokio::spawn(async move {
+            let mut wait = idle;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(kept) = cache.upgrade() else { return };
+                let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let unused = kept.used_at.map_or(idle, |at| at.elapsed());
+                if unused >= idle {
+                    *kept = GzipKept::default();
+                    return;
+                }
+                wait = idle - unused;
+            }
+        });
     }
 
     #[cfg(test)]
@@ -1090,6 +1131,7 @@ impl Front {
         let gzipped = gzipped.map(Arc::new);
         if let Some(stamp) = stamp {
             self.gzipped.put(file.to_owned(), stamp, gzipped.clone());
+            self.gzipped.let_go_idle(GZIP_KEPT_IDLE);
         }
         Some(gzipped.map_or(Text::Raw(body), Text::Gzipped))
     }
@@ -2501,6 +2543,60 @@ mod tests {
         let (head, body) = asked_bytes(&front, &with_encoding("GET", "/assets/index-AbCd.js", &[])).await;
         assert!(value(&head, "content-encoding").is_none() && body == longer, "{head}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing is kept once it goes unused for a while, not even the map's
+    /// room; what is used meanwhile stays, and it fills again after. A
+    /// machine that stalls for as long as the wait lets it go rightly: that
+    /// is told by the time between two uses, and the round is run again.
+    #[tokio::test]
+    async fn the_gzip_cache_lets_everything_go_once_idle() {
+        let idle = Duration::from_millis(400);
+        let cache = GzipCache::default();
+        let stamp = Stamp { len: 1, modified: SystemTime::UNIX_EPOCH };
+        // Whether it is all kept past the first wait, though its task woke,
+        // while in use: false where the machine stalled for the whole wait.
+        let kept_in_use = async |round: usize| {
+            let mut used = Instant::now();
+            for i in 0..100 {
+                cache.put(PathBuf::from(format!("/a/{i}")), stamp, Some(Arc::new(vec![0; 10])));
+                cache.let_go_idle(idle);
+            }
+            let until = Instant::now() + idle * 2;
+            loop {
+                let (now, held) = (Instant::now(), cache.held());
+                let found = cache.get(Path::new("/a/0"), stamp).is_some();
+                if used.elapsed() >= idle {
+                    return false;
+                }
+                assert!(found && held == (100, 1000), "round {round}: {held:?} kept, used {:?} ago", used.elapsed());
+                if now >= until {
+                    return true;
+                }
+                used = now;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        for round in 0..2 {
+            let mut tries = 0;
+            while !kept_in_use(round).await {
+                tries += 1;
+                assert!(tries < 50, "round {round}: the machine stalled for {idle:?} each time");
+            }
+            let end = Instant::now() + Duration::from_secs(60);
+            while cache.held() != (0, 0) {
+                assert!(Instant::now() < end, "round {round}: {:?} still kept", cache.held());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let kept = cache.kept.lock().unwrap();
+            assert!(kept.files.capacity() == 0 && !kept.watched, "round {round}");
+        }
+        // The task holds no cache that is gone.
+        cache.put(PathBuf::from("/a/last"), stamp, None);
+        cache.let_go_idle(idle);
+        let gone = Arc::downgrade(&cache.kept);
+        drop(cache);
+        assert!(gone.upgrade().is_none());
     }
 
     #[test]

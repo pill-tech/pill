@@ -124,13 +124,15 @@ pub fn before_drafts(entry: &super::Entry) -> std::borrow::Cow<'_, super::Entry>
             None => Some(note.clone()),
         })
         .collect();
-    before.raw["agent_hints"]["safety_notes"] = json!(notes);
+    let mut raw = entry.raw.read();
+    raw["agent_hints"]["safety_notes"] = json!(notes);
     before.manifest.agent_hints.safety_notes = notes;
     if entry.id == EMAILS {
         let blocks = &mut before.manifest.runtime.blocked_subcommands;
         blocks.retain(|words| !matches!(words.as_slice(), [only] if DRAFT_BLOCKS.contains(&only.as_str())));
-        before.raw["runtime"]["blocked_subcommands"] = json!(blocks);
+        raw["runtime"]["blocked_subcommands"] = json!(blocks);
     }
+    before.raw = raw.into();
     Cow::Owned(before)
 }
 
@@ -2663,7 +2665,7 @@ mod tests {
         for entry in catalog.iter() {
             let before = before_drafts(entry);
             assert!(!before.manifest.agent_hints.safety_notes.iter().any(|note| of_drafts(note)), "{}: {:?}", entry.id, before.manifest.agent_hints.safety_notes);
-            assert_eq!(before.raw["agent_hints"]["safety_notes"], entry.raw["agent_hints"]["safety_notes"].as_array().map_or(Value::Null, |_| json!(before.manifest.agent_hints.safety_notes)), "{}", entry.id);
+            assert_eq!(before.raw.read()["agent_hints"]["safety_notes"], entry.raw.read()["agent_hints"]["safety_notes"].as_array().map_or(Value::Null, |_| json!(before.manifest.agent_hints.safety_notes)), "{}", entry.id);
             assert_eq!(matches!(before, std::borrow::Cow::Borrowed(_)), !DRAFT_NOTES.iter().any(|(of, ..)| *of == entry.id), "{}", entry.id);
             // Beside its notes, only Email's `smtp` blocks go.
             let mut same = before.into_owned().manifest;
@@ -2715,7 +2717,7 @@ mod tests {
     #[test]
     fn every_microsoft_365_tool_is_classed_as_its_graph_address_says() {
         let catalog = super::super::Catalog::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
-        assert_eq!(catalog.get(MICROSOFT_365).unwrap().raw["install"]["version"], "0.207.2");
+        assert_eq!(catalog.get(MICROSOFT_365).unwrap().raw.read()["install"]["version"], "0.207.2");
         let tools = m365_tools();
         assert_eq!((tools.len(), tools.iter().filter(|(access, ..)| *access == "write").count()), (383, 190));
         let guests = json!({ "body": { "attendees": [{ "emailAddress": { "address": "a@b.example" } }] } });

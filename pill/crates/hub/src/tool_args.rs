@@ -43,6 +43,69 @@ pub fn coerced(schema: &Value, mut arguments: Value) -> Value {
     arguments
 }
 
+/// A tool's schema kept only as far as [`coerced`] looks at it, as JSON
+/// text: read again for a call that sent something it may change, which few
+/// do. Hundreds of whole ones kept as read held the hub megabytes, most of it
+/// what they say in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoerceSchema(Box<str>);
+
+impl CoerceSchema {
+    pub fn of(schema: &Value) -> CoerceSchema {
+        CoerceSchema(shape_of(schema).to_string().into())
+    }
+
+    /// The schema as kept: anything, should it not read.
+    pub(crate) fn schema(&self) -> Value {
+        serde_json::from_str(&self.0).unwrap_or(Value::Bool(true))
+    }
+
+    /// `arguments` as [`coerced`] reads them against the whole schema.
+    pub fn coerced(&self, arguments: Value) -> Value {
+        if holds_json_text(&arguments) {
+            coerced(&self.schema(), arguments)
+        } else {
+            arguments
+        }
+    }
+}
+
+/// Whether a value holds a string [`unwrapped`] might read: with none, there
+/// is nothing in it to coerce.
+fn holds_json_text(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.trim_start().starts_with(['{', '[']),
+        Value::Array(items) => items.iter().any(holds_json_text),
+        Value::Object(fields) => fields.values().any(holds_json_text),
+        _ => false,
+    }
+}
+
+/// `schema` with the keywords coercion reads alone. Each is kept where it is,
+/// so a `$ref` still finds what it names; every name of a property or a
+/// definition is kept, whatever it is called (`description`, `default`).
+fn shape_of(schema: &Value) -> Value {
+    let Value::Object(map) = schema else { return schema.clone() };
+    let each = |schemas: &Value| match schemas {
+        Value::Object(named) => Value::Object(named.iter().map(|(name, schema)| (name.clone(), shape_of(schema))).collect()),
+        other => other.clone(),
+    };
+    let one_or_all = |schemas: &Value| match schemas {
+        Value::Array(all) => Value::Array(all.iter().map(shape_of).collect()),
+        one => shape_of(one),
+    };
+    let kept = map.iter().filter_map(|(keyword, said)| {
+        let said = match keyword.as_str() {
+            "$ref" | "type" | "enum" | "const" => said.clone(),
+            "properties" | "patternProperties" | "$defs" | "definitions" => each(said),
+            "anyOf" | "oneOf" | "allOf" | "items" | "prefixItems" | "additionalItems" | "unevaluatedItems" | "additionalProperties" | "unevaluatedProperties" => one_or_all(said),
+            _ => return None,
+        };
+        Some((keyword.clone(), said))
+    });
+    Value::Object(kept.collect())
+}
+
 /// What a set of schemas lets a value be, as far as coercion cares.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Kinds {
@@ -956,6 +1019,84 @@ mod tests {
     const ROLE: &str = "rol_01M97F0HQDXDRZVGH1J6FCRH5N";
     const JOB: &str = "job_01M9EP1RB5S2JDN5RBGCR35HKM";
     const WATCH: &str = "bwt_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    /// [`super::coerced`], held to what the hub reads calls with
+    /// ([`CoerceSchema`]): the same, for every schema and value tried here.
+    fn coerced(schema: &Value, arguments: Value) -> Value {
+        let read = super::coerced(schema, arguments.clone());
+        assert_eq!(CoerceSchema::of(schema).coerced(arguments), read, "kept only as far as it is looked at");
+        read
+    }
+
+    /// Every tool, sent every field its schema has, however deep, with each
+    /// object and list as a JSON string (B104's wrapper at its worst), reads
+    /// the same against the schema as kept as against the whole.
+    #[test]
+    fn a_schema_kept_reads_every_tools_calls_as_the_whole_one_does() {
+        /// A value of every field `schemas` say, each object and list in it a string.
+        fn wrapped(schemas: &[&Value], root: &Value, depth: usize) -> Value {
+            let mut branches = Vec::new();
+            for schema in schemas {
+                leaves(schema, root, &mut branches, &mut Vec::new(), 0);
+            }
+            if depth < 6 {
+                let named: std::collections::BTreeSet<&String> = branches.iter().filter_map(|branch| branch.get("properties")?.as_object()).flat_map(Map::keys).collect();
+                if !named.is_empty() {
+                    let mut fields = Map::new();
+                    for key in named.into_iter().map(String::as_str).chain(["not_a_field"]) {
+                        let mut wanted = Vec::new();
+                        branches.iter().for_each(|branch| property_schema(branch, key, &mut wanted));
+                        fields.insert(key.to_owned(), wrapped(&wanted, root, depth + 1));
+                    }
+                    return Value::Object(fields).to_string().into();
+                }
+                if branches.iter().any(|branch| kinds_of(branch).array) {
+                    let mut wanted = Vec::new();
+                    branches.iter().for_each(|branch| item_schema(branch, 0, &mut wanted));
+                    return json!([wrapped(&wanted, root, depth + 1)]).to_string().into();
+                }
+            }
+            json!("{\"a\":\"[1]\"}")
+        }
+        let schemas = schemas();
+        assert!(schemas.len() > 100, "{} tools", schemas.len());
+        let (mut changed, mut whole, mut kept) = (0, 0, 0);
+        for (tool, schema) in &schemas {
+            let compact = CoerceSchema::of(schema);
+            assert!(compact.schema().is_object(), "{tool}'s reads again");
+            (whole, kept) = (whole + schema.to_string().len(), kept + compact.0.len());
+            let Value::String(text) = wrapped(&[schema], schema, 0) else { unreachable!("always a string") };
+            // As a string whole, and as a harness sends them: an object of strings.
+            for sent in [json!(text), serde_json::from_str(&text).unwrap()] {
+                let read = super::coerced(schema, sent.clone());
+                assert_eq!(compact.coerced(sent.clone()), read, "{tool}");
+                changed += usize::from(read != sent);
+            }
+        }
+        assert!(changed > 100, "only {changed} calls had anything to read");
+        assert!(kept * 2 < whole, "{kept} bytes kept of {whole}");
+    }
+
+    /// A property named as a keyword is a property still, and what a keyword
+    /// says in words is not kept.
+    #[test]
+    fn a_kept_schema_drops_words_and_never_a_property() {
+        let list = json!({ "type": "array", "items": { "type": "object", "title": "T" }, "description": "words" });
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Args",
+            "type": "object",
+            "properties": { "description": list, "default": list, "title": { "$ref": "#/$defs/examples" } },
+            "$defs": { "examples": { "type": ["object", "null"], "examples": [{}], "default": null } },
+        });
+        let bare = json!({ "type": "array", "items": { "type": "object" } });
+        assert_eq!(
+            CoerceSchema::of(&schema).schema(),
+            json!({ "type": "object", "properties": { "description": bare, "default": bare, "title": { "$ref": "#/$defs/examples" } }, "$defs": { "examples": { "type": ["object", "null"] } } })
+        );
+        let read = coerced(&schema, json!({ "description": "[\"{}\"]", "default": "[]", "title": "{\"a\":1}" }));
+        assert_eq!(read, json!({ "description": [{}], "default": [], "title": { "a": 1 } }));
+    }
 
     /// Every tool's argument schema, as the hub reads calls against them.
     fn schemas() -> HashMap<String, Value> {

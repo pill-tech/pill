@@ -2326,6 +2326,14 @@ impl SqliteStore {
         crate::reduce::retention::due(&self.conn, purge).map_err(Stop::into_rejected)
     }
 
+    /// Whether any row is tagged as holding a retention-bound integration's
+    /// data (`retention_provenance`), whichever and however old: with none,
+    /// no `hub.retention_purge` finds a row by its tag. A row keeps its tag
+    /// though the thread that wrote it is gone.
+    pub fn retention_tagged(&self) -> Result<bool, StoreError> {
+        Ok(crate::provenance::any(&self.conn)?)
+    }
+
     /// The blobs of the page versions `hub.retention_purge` with these
     /// arguments would take: read before it is applied, so the hub lets go
     /// of what it keeps of them once no page names them

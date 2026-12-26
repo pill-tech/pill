@@ -98,6 +98,13 @@ pub struct StockViewSpec {
     pub contracts: &'static [ViewContractSlotSpec],
     /// Its one pre-bundled `index.html`, linted as any View's.
     pub html: &'static str,
+    /// Where the hub keeps `html` (`sha256:<hex>`, [`Pages::blob_of`]), as
+    /// the build worked it out, so nothing reads the megabytes of bundles in
+    /// the program only to name them; held to `html` by
+    /// [`validate_stock_views`]. Empty (a registry made by hand, in tests):
+    /// hashed when asked for ([`bundle_sha256`]). One made of another spec
+    /// with `html` changed says it anew, or empty.
+    pub bundle_sha256: &'static str,
     /// Sample data it renders before a connection fills its slots: JSON.
     pub sample_json: &'static str,
 }
@@ -256,9 +263,14 @@ pub fn validate_packages(specs: &[StockViewSpec], packages: &[StockViewPackage])
 }
 
 /// Where a stock View's bundle is kept (`sha256:<hex>`): the hash of its
-/// `html`, as any bundle the hub keeps.
+/// `html`, as any bundle the hub keeps, read from the spec where the build
+/// said it ([`StockViewSpec::bundle_sha256`]).
 pub fn bundle_sha256(spec: &StockViewSpec) -> String {
-    Pages::blob_of(spec.html)
+    if spec.bundle_sha256.is_empty() {
+        Pages::blob_of(spec.html)
+    } else {
+        spec.bundle_sha256.to_owned()
+    }
 }
 
 /// A registry's specs by their bundle's hash.
@@ -269,10 +281,11 @@ pub fn index(specs: &'static [StockViewSpec]) -> StockIndex {
     Arc::new(specs.iter().map(|spec| (bundle_sha256(spec), spec)).collect())
 }
 
-/// [`STOCK_VIEWS`]' bundles by their hash, hashed once.
-pub fn embedded() -> StockIndex {
+/// [`STOCK_VIEWS`]' bundles by their hash, as the build worked it out:
+/// indexed when first asked for, and no bundle read for it.
+pub fn embedded() -> &'static StockIndex {
     static INDEX: OnceLock<StockIndex> = OnceLock::new();
-    INDEX.get_or_init(|| index(STOCK_VIEWS)).clone()
+    INDEX.get_or_init(|| index(STOCK_VIEWS))
 }
 
 /// A registry's newest spec of a template.
@@ -419,6 +432,7 @@ mod tests {
         layout: SidebarPageLayout::Wide,
         contracts: &[LEDGER, LIMITS],
         html: BUDGET_HTML,
+        bundle_sha256: "",
         sample_json: r#"{"ledger":[{"amount":12.5,"category":"food"}]}"#,
     };
 
@@ -431,6 +445,7 @@ mod tests {
         layout: SidebarPageLayout::Reading,
         contracts: &[ViewContractSlotSpec { slot: "streaks", contract: "personal.habits@2", mode: ViewContractMode::ReadWrite, optional: false, fallback: Some(ViewContractFallback::MemberStore) }],
         html: "<main class=\"u-page\"><h2>Habits</h2></main><script>pill.ready();</script>",
+        bundle_sha256: "",
         sample_json: "[]",
     };
 
@@ -467,11 +482,30 @@ mod tests {
         }
     }
 
+    /// The index names each View by the build's hash alone: one whose bundle
+    /// is another is found by what the build said, so `html` was never read.
+    #[test]
+    fn the_index_is_made_without_reading_a_bundle() {
+        static SAID: &[StockViewSpec] = &[StockViewSpec { bundle_sha256: "sha256:said", ..BUDGET }, HABITS];
+        let made = index(SAID);
+        assert_eq!(made.get("sha256:said").map(|spec| spec.template_id), Some(BUDGET.template_id));
+        assert!(!made.contains_key(&Pages::blob_of(BUDGET_HTML)));
+        assert!(made.contains_key(&Pages::blob_of(HABITS.html)), "one made by hand says none, and is hashed");
+        assert_eq!(embedded().len(), STOCK_VIEWS.len());
+    }
+
     #[test]
     fn the_shipped_stock_views_are_their_packages_valid_and_findings_ships() {
         // Every package under stock_views/, held to the hub's rules and its own linter.
         assert_eq!(validate_stock_views(STOCK_VIEWS), Ok(()));
         assert_eq!(validate_packages(STOCK_VIEWS, STOCK_VIEW_PACKAGES), Ok(()));
+        // Each bundle named by the build as the hub names it, so none is
+        // read to be found; a wrong word of it does not pass.
+        for spec in STOCK_VIEWS {
+            assert_eq!(spec.bundle_sha256, Pages::blob_of(spec.html), "{}", spec.template_id);
+        }
+        let stale = StockViewSpec { html: BUDGET_HTML_2, bundle_sha256: STOCK_VIEWS[0].bundle_sha256, ..BUDGET };
+        assert!(validate_stock_views(&[stale]).unwrap_err().contains("hashes otherwise"));
         // In template-id order, each template once.
         assert!(STOCK_VIEWS.windows(2).all(|w| w[0].template_id < w[1].template_id), "sorted by template id");
         // The first approved niche's View: Findings, as its manifest says.

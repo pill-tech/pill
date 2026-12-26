@@ -793,6 +793,7 @@ const STOCK_TASKS: pill_hub::stock_views::StockViewSpec = pill_hub::stock_views:
     layout: SidebarPageLayout::Wide,
     contracts: STOCK_SLOTS,
     html: VIEW,
+    bundle_sha256: "",
     sample_json: "[]",
 };
 
