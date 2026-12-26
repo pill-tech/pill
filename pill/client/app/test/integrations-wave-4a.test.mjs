@@ -279,9 +279,19 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const g = guide({ setupNote: "A plugin's note.", setupUrl: "javascript:alert(1)", setupStepItems: [{ text: "Open it.", url: "http://example.com" }, { text: "Go.", url: "https://google.com@evil.example/" }] });
   assert.equal(byTag(g, "a").length, 0);
   assert.deepEqual(byTag(g, "li").map((l) => words(l.kids)), ["Open it.", "Go."]);
-  assert.equal(S.guided({ setupUrl: "http://example.com", setupStepItems: [] }), false, "nothing safe to say: no guide");
+  assert.equal(S.guided({ plugin: true, setupUrl: "http://example.com", setupStepItems: [] }), false, "nothing safe to say: no guide");
   assert.equal(S.guided({ setupStepItems: [] }), false);
-  for (const e of CAT) assert.equal(S.guided(e), true, `${e.id} has guidance`);
+  // A built-in has to name a page, so a page alone says nothing; a member's own plugin names one to send them there.
+  const page = { setupUrl: "https://example.com", setupStepItems: [] };
+  assert.equal(S.guided(page), false);
+  assert.equal(S.guided({ ...page, plugin: true }), true);
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id), ["emails"], "every other built-in has guidance");
+});
+
+test("Email's ways guide themselves, and a recommendation never stands over a guide: one panel at most (#57499)", () => {
+  assert.equal(waysOf(byId("emails")).length, 7);
+  for (const w of waysOf(byId("emails"))) assert.equal(S.guideOnSheet(byId("emails"), w, IDLE), "", w.id);
+  for (const e of CAT) for (const w of waysOf(e)) if (w.instead) assert.equal(S.guideOnSheet(e, w, IDLE), "", `${e.id}:${w.id}`);
 });
 
 test("the guide: a page the form under it links to already is not linked twice", () => {

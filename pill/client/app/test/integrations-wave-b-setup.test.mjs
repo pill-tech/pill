@@ -1695,10 +1695,17 @@ test("a program's own browser sign-in that did not finish says so, never that th
 // switch's confirm is open (`asking`), and where `handOn` puts the focus on a stand-in page. The switch is the sheet's
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
-const FRAME_HOOK = "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack, choose });\n";
+const FRAME_HOOK =
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
-const hubCall = (name) => async (...args) => hubNow[name](...args);
+/**
+ * What the sheet asks of the hub, the address and the launcher, as they come; a test reads them, and may hold a create.
+ * `request` is the launcher's own (launch.ts): the sheet asked for last, or none once closed.
+ */
+const did = { calls: [], at: "", connect: null, hub: undefined, request: null };
+const note = (name, out) => (...a) => (did.calls.push([name, ...a]), out);
+const hubCall = (name) => async (...args) => (did.calls.push([name, ...args]), (did.hub ?? hubNow)[name](...args));
 /** api.ts's own word for a program that said no more than its exit code. */
 const BARE = /const BARE_EXIT = (\/.+\/[a-z]*);/.exec(source(`${DIR}/api.ts`))?.[1];
 assert.ok(BARE, "api.ts says what a bare exit code reads as");
@@ -1727,6 +1734,14 @@ const FR = await loadTsx(
       profilesOf: (rows, integration) => rows.filter((p) => p.integration_id === integration),
       hereMachine: () => "",
     },
+    // An address is its path here; `did.at` is the one on show.
+    "../../route": { place: () => did.at, hashOf: (p) => p, settingsAt: (...path) => path.join("/"), go: note("go") },
+    "./launch": {
+      openSetup: (r) => (did.calls.push(["openSetup", r]), (did.request = r), undefined),
+      openIntegrations: note("openIntegrations"),
+      closeSetup: () => (did.calls.push(["closeSetup"]), (did.request = null), undefined),
+      setupRequest: () => did.request,
+    },
   },
   {
     patch: (src) => {
@@ -1741,7 +1756,7 @@ const FR = await loadTsx(
 const MAC = { id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true };
 
 /** The sheet for GitHub from a remote thread (the switch offered), on Mac Studio, with a stand-in page for the focus. */
-function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [] } = {}) {
+function frameRig({ machines: start = [MAC], entry = "github", request: asks = {}, connections = [], profiles = [], catalog, hub } = {}) {
   const { createRoot, createSignal } = SOLID;
   const r = { frames: [], focused: null, toggle: null };
   const [machines, setMachines] = createSignal(start);
@@ -1772,11 +1787,15 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
   globalThis.document = r.page;
   globalThis.requestAnimationFrame = (fn) => r.raf.push(fn);
   globalThis.__wbsFrame = (f) => (r.sheet = f);
-  globalThis.__wbsSeen = (_, p) => {
+  r.seen = [];
+  globalThis.__wbsSeen = (_, p, kids) => {
+    r.seen.push({ p: p ?? {}, kids });
     if (p && p.label === "Other machines and sandboxes") r.toggle = p;
   };
-  const e = typeof entry === "string" ? shipped(entry) : entry;
+  Object.assign(did, { calls: [], at: "", connect: null, hub });
+  const e = typeof entry !== "string" ? entry : catalog ? catalog.find((x) => x.id === entry) : shipped(entry);
   const request = { integration: e.id, remote: true, ...asks };
+  did.request = request;
   const [open, setOpen] = createSignal(true);
   createRoot((dispose) => {
     r.dispose = () => {
@@ -1788,7 +1807,7 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
     FR.__Frame({
       request,
       entry: e,
-      catalog: () => CAT,
+      catalog: () => catalog ?? CAT,
       rows: { connections: () => connections, profiles: () => profiles, policies: () => [], profilesLoaded: () => true },
       machines: list,
       model: null,
@@ -3065,5 +3084,185 @@ test("a token that did not work, then the browser instead: a new profile takes t
       assert.deepEqual(s.log.filter((n) => /^profile|^remove|^start/.test(n)), ["removeProfile", "profileAdd", "start", "profileTest"], `${entry}: ${r.sheet.why()}`);
       assert.deepEqual([...s.kept], [["ipf_2", { provider: "browser", name: "Personal" }]], entry);
     });
+  }
+});
+
+// ------------------------------------------------------------------ a way in recommends another integration (#57499)
+
+/** The catalog with Microsoft 365 in it: its own once it ships, else a stand-in made of Google Workspace's manifest. */
+const CAT_MS = byId("microsoft-365")
+  ? CAT
+  : C.buildCatalog([...BUNDLED_MANIFESTS, { ...BUNDLED_MANIFESTS.find((m) => m.id === "dev.pill.google-workspace"), id: "dev.pill.microsoft-365", folder: "microsoft-365", name: "Microsoft 365", display_name: undefined }]);
+/** A hub that makes what a try asks for, and takes it back; `did.connect` holds the connection until a test lands it. */
+const MAKES = {
+  connect: () => did.connect ?? { ok: true, output: { id: "con_1" } },
+  profileAdd: () => ({ ok: true, output: { id: "prf_1" } }),
+  removeProfile: () => ({ ok: true }),
+  disconnect: () => ({ ok: true }),
+};
+const email = (provider, more = {}) => ({ entry: "emails", catalog: CAT_MS, hub: MAKES, ...more, request: { provider, remote: false, ...more.request } });
+const callsOf = (name) => did.calls.filter((c) => c[0] === name).map((c) => c.slice(1));
+
+test("#57499: Gmail and Google recommend Google Workspace, Outlook's two ways Microsoft 365, by name and in a whole sentence", async () => {
+  for (const [way, id, name] of [
+    ["gmail", "google-workspace", "Google Workspace"],
+    ["google_oauth", "google-workspace", "Google Workspace"],
+    ["outlook_oauth", "microsoft-365", "Microsoft 365"],
+    ["outlook", "microsoft-365", "Microsoft 365"],
+  ])
+    await onFrame(async (r) => {
+      const i = r.sheet.wayInstead();
+      assert.equal(i?.target.id, id, way);
+      assert.equal(i.target.name, name);
+      assert.equal(i.says, byId("emails").setup.providers.find((p) => p.id === way).instead.says);
+      assert.match(i.says, /^\S.*\.$/);
+      // What it draws: the mark, the heading, the sentence, and one plain button that names where it goes.
+      const drawn = r.seen.find((s) => s.p.when && s.p.when === i);
+      assert.ok(drawn, "the sheet draws it as it opens");
+      r.seen.length = 0;
+      drawn.kids[0](() => i);
+      const said = r.seen.flatMap((s) => s.kids).filter((k) => typeof k === "string");
+      assert.deepEqual(said, [`Use ${name} instead`, i.says, "Set up"]);
+      assert.ok(r.seen.some((s) => s.p.id === id && s.p.size === 20), "its own mark");
+      const btn = r.seen.find((s) => s.kids[0] === "Set up");
+      assert.equal(btn.p["aria-label"], `Set up ${name}`, "named whole to a screen reader");
+      assert.equal(btn.p.kind, undefined, "never a second primary beside the foot's");
+      btn.p.onClick();
+      assert.equal(callsOf("openSetup")[0][0].integration, id, "its press sets that one up");
+    }, email(way));
+});
+
+test("#57499: nothing is recommended by a way with no instead, before a way is chosen, or where the catalog does not show it", async () => {
+  for (const way of ["icloud", "fastmail", "custom"]) await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null, way), email(way));
+  // The list of ways: none chosen yet. Choosing one brings its recommendation, another's takes its place, or none.
+  await onFrame(async (r) => {
+    assert.equal(r.sheet.wayInstead(), null, "no way chosen");
+    for (const [way, id] of [["gmail", "google-workspace"], ["outlook", "microsoft-365"], ["icloud", undefined], ["google_oauth", "google-workspace"]]) {
+      r.sheet.pickWay(way);
+      await r.settle();
+      assert.equal(r.sheet.wayInstead()?.target.id, id, way);
+    }
+  }, email(undefined));
+  // Held back from the catalog, or not in this hub's at all.
+  const without = (id) => CAT_MS.filter((e) => e.id !== id);
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null), email("gmail", { catalog: without("google-workspace") }));
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null), email("outlook_oauth", { catalog: without("microsoft-365") }));
+});
+
+test("#57499: a profile signed in again, a sign-in on its way or done, and a sheet with no machine recommend nothing; a failed try does", async () => {
+  const kept = { id: "prf_kept", integration_id: "emails", slug: "personal", name: "Personal", provider: "gmail", node_id: "m" };
+  await onFrame(async (r) => assert.equal(r.sheet.wayInstead(), null, "signed in again"), email("gmail", { profiles: [kept], request: { again: "prf_kept" } }));
+  await onFrame(async (r) => {
+    for (const [stage, shown] of [["working", false], ["failed", true], ["working", false], ["expired", true], ["done", false], ["idle", true]]) {
+      r.sheet.to(stage);
+      await r.settle();
+      assert.equal(!!r.sheet.wayInstead(), shown, stage);
+    }
+    await r.offline(true);
+    assert.equal(r.sheet.wayInstead(), null, "no machine to keep it");
+    await r.offline(false);
+    assert.ok(r.sheet.wayInstead());
+  }, email("gmail"));
+});
+
+test("#57499: Email's own way stays whole beside it: its fields drawn and live, its primary on", async () => {
+  await onFrame(async (r) => {
+    assert.ok(r.sheet.wayInstead());
+    const held = r.seen.find((s) => s.p.class === "um-int-setup-held");
+    assert.ok(!held.p.hidden && !held.p.inert, "the fields are neither hidden nor inert");
+    const x = r.sheet.makeSetup("gmail");
+    assert.deepEqual([...x.way.fields, ...x.way.secrets].map((f) => f.name), ["email", "password"]);
+    let pressed = 0;
+    x.use({ act: () => ({ label: "Test and connect", on: () => pressed++ }) });
+    r.seen.length = 0;
+    r.sheet.foot();
+    const pri = r.seen.filter((s) => s.p.kind === "pri");
+    assert.equal(pri.length, 1);
+    assert.equal(pri[0].kids[0], "Test and connect");
+    assert.equal(pri[0].p.disabled, false);
+    pri[0].p.onClick();
+    assert.equal(pressed, 1);
+  }, email("gmail"));
+  // Right over the kind's own fields, inside what nowhere's note hides, under a fault.
+  const at = ["<Show when={fault() && !gone()}>", "<Show when={wayInstead()}>", "<Show when={gone()}>", "<KindBody x="].map((w) => SHEET.indexOf(w, SHEET.indexOf('class="um-int-setup-held"')));
+  assert.ok(at.every((n, i) => n > 0 && (!i || n > at[i - 1])), String(at));
+});
+
+test("#57499: the switch opens the other's sheet for the same thread, never cancels, and moves the page only from Email's own", async () => {
+  const from = { project: "prj_1", thread: "thr_1", remote: true, node: "m" };
+  for (const [at, follows] of [["integrations/emails", true], ["thread/thr_1", false], ["integrations/emails/personal", false], ["inbox", false]]) {
+    let cancelled = 0;
+    const onCancel = () => cancelled++;
+    const onDone = () => assert.fail("never said done");
+    await onFrame(async (r) => {
+      did.at = at;
+      r.sheet.switchTo("google-workspace");
+      await r.settle();
+      // Exactly these: no onDone (a thread's card binds it to Email), way, level, stage or profile.
+      assert.deepEqual(callsOf("openSetup"), [[{ integration: "google-workspace", ...from, onCancel }]], at);
+      assert.deepEqual(callsOf("openIntegrations"), follows ? [["google-workspace"]] : [], at);
+      if (follows) assert.ok(did.calls.findIndex((c) => c[0] === "openIntegrations") < did.calls.findIndex((c) => c[0] === "openSetup"), "the page moves first: an address that changes closes an open sheet");
+      // Pressed twice, or closed as it goes: nothing more.
+      r.sheet.switchTo("google-workspace");
+      r.sheet.close();
+      r.dispose();
+      await new Promise((done) => setTimeout(done, 0));
+      assert.equal(callsOf("openSetup").length, 1);
+      assert.equal(callsOf("closeSetup").length, 0, "the new sheet is never closed by the old one going");
+      assert.equal(did.request, callsOf("openSetup")[0][0], "it is still the one asked for");
+      assert.equal(cancelled, 0, "onCancel is the new sheet's now");
+    }, email("gmail", { request: { ...from, provider: "gmail", level: "standard", stage: "idle", onDone, onCancel } }));
+  }
+  // The same sheet taken down without a switch does say it was cancelled.
+  let cancelled = 0;
+  await onFrame(async (r) => {
+    r.dispose();
+    await new Promise((done) => setTimeout(done, 0));
+    assert.equal(callsOf("closeSetup").length, 1, "and closes its own request, so no other host draws it again");
+    assert.equal(did.request, null);
+  }, email("gmail", { request: { onCancel: () => cancelled++ } }));
+  assert.equal(cancelled, 1);
+});
+
+test("#57499: the switch takes back what a failed try of Email made, a connection still on its way included", async () => {
+  await onFrame(async (r) => {
+    const x = r.sheet.makeSetup("gmail");
+    assert.deepEqual(await x.connection(), { id: "con_1" });
+    assert.deepEqual(await x.profile(), { id: "prf_1" });
+    r.sheet.to("failed", "It did not answer.");
+    await r.settle();
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.equal(callsOf("removeProfile")[0]?.[1].id, "prf_1");
+    assert.deepEqual(callsOf("disconnect"), [["con_1"]]);
+  }, email("gmail"));
+  await onFrame(async (r) => {
+    let land;
+    did.connect = new Promise((done) => (land = done));
+    void r.sheet.makeSetup("gmail").connection();
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.deepEqual(callsOf("disconnect"), [], "not made yet");
+    land({ ok: true, output: { id: "con_late" } });
+    await r.settle();
+    assert.deepEqual(callsOf("disconnect"), [["con_late"]], "taken back as it lands");
+  }, email("gmail"));
+  // Nothing made: nothing asked of the hub.
+  await onFrame(async (r) => {
+    r.sheet.switchTo("google-workspace");
+    await r.settle();
+    assert.deepEqual(did.calls.map((c) => c[0]), ["openSetup"]);
+  }, email("gmail"));
+});
+
+test("#57499: its look: a tone step on the sheet with no edge or shadow, its pill a tint over it, 36 painted in 44 for a finger", () => {
+  const css = readFileSync(resolve(SRC, "design/integrations.css"), "utf8");
+  const rule = (sel) => css.slice(css.indexOf(`\n${sel} {`), css.indexOf("}", css.indexOf(`\n${sel} {`)));
+  const box = rule(".um-int-instead");
+  for (const d of ["background: var(--u-control);", "--u-step: color-mix(in srgb, var(--u-text) 10%, transparent);", "border-radius: var(--u-r-panel);", "border: 0;", "box-shadow: none;"]) assert.ok(box.includes(d), d);
+  assert.ok(rule(".um-int-instead > .u-btn").includes("border-radius: var(--u-r-pill);"));
+  for (const at of ["  :root .um-int-instead > .u-btn {", 'html[data-u-at="phone"] .um-int-instead > .u-btn {']) {
+    const touch = css.slice(css.indexOf(at), css.indexOf("}", css.indexOf(at)));
+    for (const d of ["height: 44px;", "border-block: 4px solid transparent;", "border-radius: 18px / 22px;", "background-clip: padding-box;"]) assert.ok(css.includes(at) && touch.includes(d), `${at} ${d}`);
   }
 });

@@ -5802,6 +5802,60 @@ fn a_ways_permissions_are_words_by_level() {
     assert!(parse(bad).check(None, true).is_err(), "no permissions beside providers");
 }
 
+/// A way in may recommend another integration (`auth.providers[].instead`):
+/// a whole sentence, unlike the manifest's own `instead`, whose words stop
+/// before the other entry's name.
+#[test]
+fn a_provider_recommends_another_integration_in_a_whole_sentence() {
+    let recommends = |instead: Value| {
+        let mut ways = json!({ "providers": [
+            { "id": "a", "name": "A", "flow": "api_key_guided", "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }], "test_args": ["x"] },
+            { "id": "b", "name": "B", "flow": "api_key_guided", "secrets": [{ "name": "key", "env": "EXAMPLE_KEY", "label": "Key" }], "test_args": ["x"] }
+        ] });
+        ways["providers"][0]["instead"] = instead;
+        with_auth(ways)
+    };
+    let to = |says: &str| recommends(json!({ "id": "dev.example.other", "says": says }));
+    let whole = "Does more with one sign-in.";
+    for says in [whole, "Want your calendar too?", "One sign-in for everything!"] {
+        assert_eq!(parse(to(says)).check(None, false), Ok(()), "{says:?}");
+    }
+    // The way alone carries it, whole through a round trip, and left out where there is none.
+    let kept = serde_json::to_value(parse(to(whole))).unwrap();
+    assert_eq!(kept["auth"]["providers"][0]["instead"], json!({ "id": "dev.example.other", "says": whole }));
+    assert!(kept["auth"]["providers"][1].get("instead").is_none() && kept.get("instead").is_none());
+    let longest = format!("{}.", "x".repeat(integ::PROVIDER_INSTEAD_SAYS_MOST - 1));
+    assert_eq!(parse(to(&longest)).check(None, false), Ok(()));
+
+    let own = cli_manifest()["id"].clone();
+    says(&wrong(recommends(json!({ "id": own, "says": whole }))), "auth.providers[a].instead.id names this integration");
+    says(&wrong(recommends(json!({ "id": "Other", "says": whole }))), "auth.providers[a].instead.id \"Other\" is not an integration id");
+    for (text, words) in [
+        ("", "auth.providers[a].instead.says is empty"),
+        ("  ", "auth.providers[a].instead.says is empty"),
+        (" Does more.", "auth.providers[a].instead.says starts or ends with a space"),
+        ("Does more. ", "auth.providers[a].instead.says starts or ends with a space"),
+        ("Does more\nthan this.", "auth.providers[a].instead.says is one line"),
+        ("Does\tmore.", "auth.providers[a].instead.says is one line"),
+        ("Does more with one sign-in", "auth.providers[a].instead.says is one whole sentence"),
+        ("To do more, use:", "auth.providers[a].instead.says is one whole sentence"),
+    ] {
+        says(&wrong(to(text)), words);
+    }
+    says(&wrong(to(&format!("x{longest}"))), "auth.providers[a].instead.says is longer than 180 characters");
+    // Closed, and both of its words needed.
+    for instead in [json!({ "id": "dev.example.other" }), json!({ "says": whole }), json!({ "id": "dev.example.other", "says": whole, "url": "https://example.com" })] {
+        assert!(serde_json::from_value::<integ::IntegrationManifest>(recommends(instead.clone())).is_err(), "{instead} is refused");
+    }
+
+    // Email sends Google's accounts to Google Workspace and Microsoft's to Microsoft 365, and no other way anywhere.
+    let all = shipped();
+    let email = &all.iter().find(|(folder, _)| folder == "emails").expect("Email ships").1;
+    let named: Vec<(&str, Option<&str>)> = email.auth.providers.iter().map(|p| (p.id.as_str(), p.instead.as_ref().map(|i| i.id.as_str()))).collect();
+    let (google, microsoft) = (Some("dev.pill.google-workspace"), Some("dev.pill.microsoft-365"));
+    assert_eq!(named, [("gmail", google), ("google_oauth", google), ("outlook_oauth", microsoft), ("outlook", microsoft), ("icloud", None), ("fastmail", None), ("custom", None)]);
+}
+
 fn with_auth(auth: Value) -> Value {
     let mut manifest = cli_manifest();
     set(&mut manifest, &["auth"], auth);

@@ -32,7 +32,7 @@ import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { copyAs, failureCopy } from "./failureCopy";
 import type { FailureCopy } from "./failureCopy";
-import { closeSetup, openIntegrations, setupRequest } from "./launch";
+import { closeSetup, openIntegrations, openSetup, setupRequest } from "./launch";
 import type { SetupRequest } from "./launch";
 import {
   connect as connectCall,
@@ -1238,8 +1238,8 @@ function Frame(props: FrameProps): JSX.Element {
   const fall = () => {
     if (!again) ours.fall();
   };
-  /** Called off before it was done: the kind ends what it began, and what was made is taken back. */
-  const callOff = () => {
+  /** The kind ends what it began, and what was made is taken back, a row a call still in flight makes included. */
+  const letGo = () => {
     cancelled = true;
     gen++;
     stopStream();
@@ -1247,6 +1247,10 @@ function Frame(props: FrameProps): JSX.Element {
     const ending = (parts.cancel ?? kindCancel)?.();
     if (ending instanceof Promise) void ending.catch(() => undefined).finally(undo);
     else undo();
+  };
+  /** Called off before it was done: let go, and whoever opened it hears so. */
+  const callOff = () => {
+    letGo();
     req.onCancel?.();
   };
   /** Ends the sheet. Before it is done, what it made is taken back and the kind ends what it began. */
@@ -1266,6 +1270,20 @@ function Frame(props: FrameProps): JSX.Element {
   const goTo = (id: string) => {
     close();
     openIntegrations(id);
+  };
+  /**
+   * The integration recommended over this way in, set up in this sheet's stead. Let go as a close lets go, but said
+   * done first and never cancelled: `onCancel` goes on to the new sheet, which gives the focus back when it is closed.
+   * The page behind follows only where it is this integration's own; a thread or Inbox stays where it is. `onDone` is
+   * left out (a thread's card binds it to this integration), as are the way, the level and the stage, all this one's.
+   */
+  const switchTo = (id: string) => {
+    if (ends.closed) return;
+    letGo();
+    stop();
+    ends.done();
+    if (hashOf(place()) === hashOf(settingsAt("integrations", e.id))) openIntegrations(id);
+    openSetup({ integration: id, project: req.project, thread: req.thread, remote: req.remote, node: req.node, onCancel: req.onCancel });
   };
   /** Closes, then brings the page's Runs on into view with the focus on its first control (Move's choice). */
   const showRunsOn = () => {
@@ -1480,6 +1498,16 @@ function Frame(props: FrameProps): JSX.Element {
   const idle = () => stage() !== "working" && stage() !== "done" && raiseSettled();
   const title = createMemo(() => titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles }));
   const listing = () => mode === "list" && !provider() && !again;
+  /**
+   * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
+   * sign-in begins or once a try ended: none where the catalog does not show it, nor for a profile signed in again.
+   */
+  const wayInstead = createMemo((): { target: Entry; says: string } | null => {
+    if (again || !idle() || listing() || gone() || nowhere()) return null;
+    const ins = wayOf(provider()).instead;
+    const target = ins && entryOf(props.catalog(), ins.id);
+    return target ? { target, says: ins.says } : null;
+  });
   const runsLabel = () => (e.tier === "remote" || kind() === "remote_mcp_oauth" ? "Sign-in kept on" : "Runs on");
   const kept = () => {
     ver();
@@ -1487,6 +1515,7 @@ function Frame(props: FrameProps): JSX.Element {
     return parts.kept?.() ?? "";
   };
   const runsKid = `um-int-on-${++canSeq}`;
+  const insteadKid = `um-int-instead-${++canSeq}`;
   const last = () => {
     ver();
     return parts.last?.() ?? null;
@@ -1925,6 +1954,19 @@ function Frame(props: FrameProps): JSX.Element {
               </Show>
               <Show when={needsRaise()}>
                 <Raise />
+              </Show>
+              {/* Over the way's own fields, which stay as usable as without it. */}
+              <Show when={wayInstead()}>
+                {(i) => (
+                  <div class="um-int-instead" role="group" aria-labelledby={insteadKid}>
+                    <IntegrationIcon id={i().target.id} size={20} />
+                    <p class="um-int-instead-t" id={insteadKid}>{`Use ${i().target.name} instead`}</p>
+                    <p class="um-int-instead-s">{i().says}</p>
+                    <Btn aria-label={`Set up ${i().target.name}`} onClick={() => switchTo(i().target.id)}>
+                      Set up
+                    </Btn>
+                  </div>
+                )}
               </Show>
               <Show when={gone()}>
                 <Note fault>{goneSays()}</Note>

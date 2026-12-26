@@ -13,10 +13,13 @@ import { OutLink } from "../DetailParts";
 import { brokered, count, hubSignIn, linkLabel, pastesCode, setupHref } from "./catalog";
 import type { Entry, RawWay } from "./types";
 
-type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems">;
+type Guided = Pick<Entry, "setupNote" | "setupUrl" | "setupStepItems"> & Partial<Pick<Entry, "plugin">>;
 
-/** Whether there is anything to say. */
-export const guided = (e: Guided): boolean => !!e.setupNote || !!e.setupStepItems.length || !!setupHref(e.setupUrl);
+/**
+ * Whether there is anything to say. A page alone is a guide for a member's own plugin only: a built-in has to name one
+ * (`setup_url`), so one that writes no line and no steps says its ways guide themselves (Email's seven providers).
+ */
+export const guided = (e: Guided): boolean => !!e.setupNote || !!e.setupStepItems.length || (!!e.plugin && !!setupHref(e.setupUrl));
 
 /**
  * Whether the kind's own body draws the steps (waves/active #57526): a hosted server's sign-in with the member's own

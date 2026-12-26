@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use pill_plugin::integration::{IntegrationManifest, SANDBOX_CREATE};
+use pill_plugin::integration::{IntegrationManifest, PROVIDER_INSTEAD_SAYS_MOST, SANDBOX_CREATE};
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -2186,6 +2186,30 @@ fn the_catalog_and_sign_in_contract_refuse_what_they_should() {
         m["auth"] = ways;
     });
     cases.refused("a remote MCP with several ways in", remote(), |m| m["auth"] = two_ways(), "/auth", "required");
+
+    // A way in that recommends another integration: a whole sentence, which
+    // the manifest's own `instead` never is.
+    let recommends = |instead: Value| {
+        move |m: &mut Value| {
+            m["auth"] = two_ways();
+            m["auth"]["providers"][1]["instead"] = instead.clone();
+        }
+    };
+    let to = |says: &str| recommends(json!({ "id": "dev.example.other", "says": says }));
+    let longest = format!("{}.", "x".repeat(PROVIDER_INSTEAD_SAYS_MOST - 1));
+    for says in ["Does more with one sign-in.", "Want your calendar too?", "One sign-in for everything!", &longest] {
+        cases.valid(&format!("a way in that recommends another with {says:?}"), template(), to(says));
+    }
+    let at = "/auth/providers/1/instead";
+    for says in ["", " ", " Does more.", "Does more. ", "Does more with one sign-in", "To do more, use:", "Does more\nthan this.", "Does\tmore."] {
+        cases.refused(&format!("a way in that recommends another with {says:?}"), template(), to(says), &format!("{at}/says"), "pattern");
+    }
+    cases.refused("a recommendation past 180 characters", template(), to(&format!("x{longest}")), &format!("{at}/says"), "maxLength");
+    cases.refused("a recommendation of no integration id", template(), recommends(json!({ "id": "Other", "says": "Does more." })), &format!("{at}/id"), "pattern");
+    cases.refused("a recommendation with no id", template(), recommends(json!({ "says": "Does more." })), at, "required");
+    cases.refused("a recommendation that says nothing", template(), recommends(json!({ "id": "dev.example.other" })), at, "required");
+    cases.refused("a recommendation with a link of its own", template(), recommends(json!({ "id": "dev.example.other", "says": "Does more.", "url": "https://example.com" })), &format!("{at}/url"), "false");
+    cases.refused("a recommendation on an auth with one way in", template(), |m| m["auth"]["instead"] = json!({ "id": "dev.example.other", "says": "Does more." }), "/auth/instead", "propertyNames");
 
     // Inputs.
     let field = |m: &mut Value, field: Value| m["auth"]["fields"] = json!([field]);

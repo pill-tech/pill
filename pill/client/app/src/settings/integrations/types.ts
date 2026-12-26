@@ -144,6 +144,8 @@ export interface RawWay {
   telegram_auth?: { modes?: string[] };
   /** The systems this way in works on (`macos`, `linux`, `windows`); left out, every one the integration runs on. */
   os_support?: string[];
+  /** Another integration recommended over this way in (`auth.providers[].instead`): `says` is one whole sentence. */
+  instead?: { readonly id: string; readonly says: string };
 }
 
 

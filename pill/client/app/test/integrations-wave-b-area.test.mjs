@@ -250,7 +250,7 @@ test("every built-in's icon: drawn from the build's data, one for each manifest,
   const parts = source("settings/integrations/parts.tsx");
   // A member's plugin icon is read and drawn as data too (iconParse.ts, thread/integrationIcon.ts), never as HTML.
   for (const src of [parts, area, ints, source("settings/integrations/iconParse.ts"), source("thread/integrationIcon.ts")]) assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|DOMParser|createContextualFragment/);
-  assert.match(parts, /export function IntegrationIcon\(props: \{ id\?: string; kind\?: IconKind; svg\?: string; size\?: 26 \| 28 \| 32 \| 36 \}\)/);
+  assert.match(parts, /export function IntegrationIcon\(props: \{ id\?: string; kind\?: IconKind; svg\?: string; size\?: 20 \| 26 \| 28 \| 32 \| 36 \}\)/);
   for (const k of ["plugin:", "legacy:", "git:", "retired:"]) assert.ok(parts.includes(`  ${k} { attrs: LINE`), `the ${k} glyph`);
   // The generator refuses anything outside the allowlist.
   const H = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor">';

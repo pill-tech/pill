@@ -5343,7 +5343,8 @@
           "telegram_auth",
           "remote_mcp_api_key",
           "local_secret_import",
-          "os_support"
+          "os_support",
+          "instead"
         ]
       },
       "properties": {
@@ -5543,6 +5544,25 @@
         },
         "os_support": {
           "$ref": "#/$defs/way_os_support"
+        },
+        "instead": {
+          "description": "Another integration to recommend over this way in (Google Workspace for Gmail), drawn above this way's own fields, which stay usable. `says` is one whole sentence of at most 180 characters, ending in a stop: the sheet names the other entry itself, in the heading and the button. `id` is another integration, never this one.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/plugin_id"
+            },
+            "says": {
+              "type": "string",
+              "maxLength": 180,
+              "pattern": "^(?:[^\\s\\ufeff\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029][^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]*)?[.?!]$"
+            }
+          },
+          "required": [
+            "id",
+            "says"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

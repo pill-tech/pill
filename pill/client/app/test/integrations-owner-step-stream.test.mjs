@@ -239,7 +239,8 @@ test("the sheet runs a device code's and a QR's login live, and ends it on the m
   // Each way a wait ends calls the live session off: a stage moved on ("Stop waiting", a code run out), the sheet
   // closed or taken down, another way in chosen.
   assert.match(SHEET, /const to = \(s: Stage, w = ""\) => \{\n    gen\+\+;\n[^]*?stopStream\(\);/);
-  assert.match(SHEET, /const callOff = \(\) => \{\n    cancelled = true;\n    gen\+\+;\n    stopStream\(\);/);
+  assert.match(SHEET, /const letGo = \(\) => \{\n    cancelled = true;\n    gen\+\+;\n    stopStream\(\);/);
+  assert.match(SHEET, /const callOff = \(\) => \{\n    letGo\(\);\n    req\.onCancel\?\.\(\);\n  \};/, "a close lets go, then says it was cancelled");
   assert.match(SHEET, /const choose = \(id: string\) => \{\n    if \(id === provider\(\)\) return;\n    gen\+\+;\n    stopStream\(\);/);
   // A hub or a machine from before: the one-shot step, as before.
   assert.match(SHEET, /if \(end\.legacy\) oneShot = true;/);
@@ -299,11 +300,11 @@ test("a browser window's login runs live, and a first sign-in that fails takes b
   assert.ok(run.indexOf("await ours.settled();") < run.indexOf("await install()"), "before anything is built");
   assert.match(SHEET, /const k = conn\(\);\n\s*if \(k && !ours\.tookBack\(k\.id\)\) return \{ id: k\.id \};/);
   // The kind's take-back: a create still on its way lands first, then what was made goes, and it ends once every
-  // take-back before it has. Closing the sheet takes back what it made, as before (`callOff` → `undo`).
+  // take-back before it has. Closing the sheet takes back what it made, as before (`callOff` → `letGo` → `undo`).
   assert.match(SHEET, /const takeBack = \(\) => ours\.takeBack\(\);/);
-  const offAt = SHEET.indexOf("const callOff = () => {");
-  const callOff = SHEET.slice(offAt, SHEET.indexOf("const close = () => {", offAt));
-  assert.match(callOff, /else undo\(\);/);
+  const offAt = SHEET.indexOf("const letGo = () => {");
+  const letGo = SHEET.slice(offAt, SHEET.indexOf("const callOff = () => {", offAt));
+  assert.match(letGo, /else undo\(\);/);
 });
 
 // ------------------------------------------------------------------ the sheet's rows and their take-back (`madeRows.ts`)

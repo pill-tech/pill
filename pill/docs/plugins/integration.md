@@ -54,7 +54,7 @@ webhook setting can never slip through. Shared fields:
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
 | `summary` | The line under its name in the catalog, at most 90 characters. A built-in's is held tighter (see [names](#categories-and-badges)). |
-| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. |
+| `setup_url`, `setup_note` | The `https://` page where the member gets a key, and one line on what to fetch there. A built-in with no `setup_note` and no `setup_steps` draws no setup guide: every built-in names a page, so the page alone says nothing. |
 | `setup_steps`, `tips` | Optional setup copy, as for channels. Where the member signs in with an OAuth client of their own (`remote_mcp_oauth` with a `client_id`, or `oauth_pkce` with inputs or signed in by the hub), the sign-in sheet draws `setup_steps` as a numbered guide over the inputs: a sentence each, with what it asks for under it, a `copy` with a Copy button and a `url` as a link. `"copy": "{redirect_uri}"` is filled with the redirect address the hub sends for that sign-in; with no such step, the address stands under the guide. A `text` that ends with the address says it for whoever reads the manifest alone, and the sheet draws it once, in the row. The first step opens the page the app is made on (the first `create_url`, filled in by the choices it names, which are then asked over the guide), unless a step's `url` is that page; an input whose page a step opens is drawn with no page of its own, its `permissions` under the inputs. A profile that has signed in before draws no guide when it signs in again. |
 | `permissions` | `network` (the hosts it reaches), `network_cidrs` (a built-in's alone: public address ranges it dials by address, on port 443), `files` (outside its own folders) and `os_permissions` (OS permissions it needs on its node). The member approves these at install. `public_webhook` must be absent or `false`; no other key is taken. |
 
@@ -2227,6 +2227,13 @@ whole sign-in of its own flow, with the keys above:
   or, for a `stdio_mcp` server, `test_mcp_tool`. Every `api_key_guided`
   way of a `remote_mcp` server gives `test_mcp_tool`, and never
   `test_args` (see **A hosted MCP server's key check** above).
+- `instead` recommends another integration over that one way, as
+  `{ id, says }`: Email's Gmail way recommends Google Workspace. The sheet
+  names it above the way's own fields, which stay usable, with a button that
+  sets it up. Unlike the manifest's own `instead`, `says` is one whole
+  sentence, of at most 180 characters and ending in a stop. `id` is another
+  integration, never this one; where the catalog does not show it, nothing
+  is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
 
 ### Browser extensions

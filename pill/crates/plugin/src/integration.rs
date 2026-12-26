@@ -108,6 +108,8 @@ pub const SHEET_PLACEHOLDERS: &[&str] = &["browser", "machine"];
 pub const ROW_NOTE_MOST: usize = 56;
 /// The longest `about`, one whole sentence on the entry's own page.
 pub const ABOUT_MOST: usize = 120;
+/// The longest `auth.providers[].instead.says`, in characters.
+pub const PROVIDER_INSTEAD_SAYS_MOST: usize = 180;
 /// The most options a `select` field may offer.
 pub const SELECT_OPTIONS_MOST: usize = 32;
 /// The most distinct inputs one address may name in braces.
@@ -3573,6 +3575,14 @@ pub struct AuthProvider {
     pub local_secret_import: Option<LocalSecretImport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub os_support: Vec<OsKind>,
+    /// Another integration that serves this way's accounts better (Google
+    /// Workspace for Gmail): the sign-in sheet recommends it above this
+    /// way's own fields, which stay usable. Unlike the manifest's own
+    /// `instead`, its `says` is one whole sentence of at most
+    /// [`PROVIDER_INSTEAD_SAYS_MOST`] characters, ending in a stop: the
+    /// sheet names the other entry in the heading and the button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead: Option<IntegrationInstead>,
 }
 
 /// The longest a `qr_code` way's `scan_hint` may be, in characters.
@@ -4074,7 +4084,8 @@ impl IntegrationPermissions {
 }
 
 /// `instead`: the entry this one is taken for (Web Browser for Your
-/// Browser, and back).
+/// Browser, and back). On a provider, the entry recommended over that way in
+/// ([`AuthProvider::instead`]), whose `says` is a whole sentence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrationInstead {
@@ -7911,6 +7922,19 @@ impl IntegrationManifest {
                 wrong.push(format!("auth.providers[{}] has no name", provider.id));
             }
             check_nonblank(&format!("auth.providers[{}] note", provider.id), provider.note.as_deref(), wrong);
+            if let Some(instead) = &provider.instead {
+                let at = format!("auth.providers[{}].instead", provider.id);
+                if !reverse_dns().is_match(&instead.id) {
+                    wrong.push(format!("{at}.id {:?} is not an integration id", instead.id));
+                } else if instead.id == self.id {
+                    wrong.push(format!("{at}.id names this integration: it names another one to recommend"));
+                }
+                let before = wrong.len();
+                check_hint_line(&format!("{at}.says"), &instead.says, PROVIDER_INSTEAD_SAYS_MOST, wrong);
+                if wrong.len() == before && !instead.says.ends_with(['.', '?', '!']) {
+                    wrong.push(format!("{at}.says is one whole sentence: end it with a stop"));
+                }
+            }
         }
 
         let ways = auth.ways();

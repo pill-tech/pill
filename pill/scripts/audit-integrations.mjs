@@ -3813,14 +3813,28 @@ function catalogIdsOf(root) {
   return catalog;
 }
 
-// What is wrong with a manifest's `instead`: it names an integration in the
-// catalog, and never this one.
+// What is wrong with a manifest's `instead`, its own and each of its ways'
+// in (`auth.providers[].instead`): it names an integration in the catalog,
+// and never this one. A way's `says` is one whole sentence, as the sheet
+// draws it by itself; the manifest's own stops before the other's name.
 function insteadProblem(manifest, catalogIds) {
-  const other = manifest?.instead?.id;
-  if (!other) return null;
-  if (other === manifest.id) return `instead.id ${other} is this integration: it names another one, never this one`;
-  if (!catalogIds.has(other)) return `instead.id ${other} is no integration here`;
-  return null;
+  const wrongId = (at, other) => {
+    if (other === manifest.id) return `${at}.id ${other} is this integration: it names another one, never this one`;
+    if (!catalogIds.has(other)) return `${at}.id ${other} is no integration here`;
+    return null;
+  };
+  const wrong = [];
+  const own = manifest?.instead?.id;
+  if (own) wrong.push(wrongId('instead', own));
+  const providers = manifest?.auth?.providers;
+  for (const provider of Array.isArray(providers) ? providers : []) {
+    if (provider?.instead == null) continue;
+    const at = `auth.providers[${provider.id}].instead`;
+    const { id, says } = provider.instead;
+    wrong.push(typeof id === 'string' && id ? wrongId(at, id) : `${at} names no integration: give its id`);
+    if (typeof says !== 'string' || !says.trim() || says !== says.trim() || !/[.?!]$/.test(says)) wrong.push(`${at}.says is one whole sentence: no space at either end, and a stop at its end`);
+  }
+  return wrong.filter(Boolean).join('; ') || null;
 }
 
 // ------------------------------------------------------------ self-test
@@ -5256,6 +5270,19 @@ async function selfTest() {
   ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.nowhere' } }, catalog)?.includes('is no integration here'), 'instead naming nothing in the catalog is refused');
   ok(insteadProblem({ id: 'dev.pill.your-browser', instead: { id: 'dev.pill.your-browser' } }, catalog)?.includes('never this one'), 'instead naming itself is refused');
   ok(insteadProblem({ id: 'dev.pill.your-browser' }, catalog) === null, 'no instead, no problem');
+  // A way in's own `instead`: the same catalog, and a whole sentence.
+  const wayInstead = (...insteads) => insteadProblem({ id: 'dev.pill.your-browser', auth: { providers: insteads.map((instead, n) => ({ id: `way${n}`, ...(instead ? { instead } : {}) })) } }, catalog);
+  const whole = 'Does more with one sign-in.';
+  ok(wayInstead(null, { id: 'dev.pill.agent-browser', says: whole }) === null, "a way's instead naming an integration in the catalog passes");
+  const nowhere = wayInstead(null, { id: 'dev.pill.nowhere', says: whole });
+  ok(nowhere?.includes('auth.providers[way1].instead.id dev.pill.nowhere is no integration here'), "a way's instead naming nothing in the catalog is refused, by its way");
+  ok(wayInstead({ id: 'dev.pill.your-browser', says: whole })?.includes('never this one'), "a way's instead naming its own integration is refused");
+  ok(wayInstead({ says: whole })?.includes('names no integration'), "a way's instead with no id is refused");
+  for (const says of [undefined, '', ' ', ` ${whole}`, `${whole} `, 'Does more with one sign-in', 'Does more with one sign-in:'])
+    ok(wayInstead({ id: 'dev.pill.agent-browser', says })?.includes('one whole sentence'), `a way's instead that says ${JSON.stringify(says)} is refused`);
+  for (const says of ['Want your calendar too?', 'One sign-in for everything!']) ok(wayInstead({ id: 'dev.pill.agent-browser', says }) === null, `a way's instead may end as ${JSON.stringify(says)} does`);
+  const both = wayInstead({ id: 'dev.pill.nowhere', says: whole }, { id: 'dev.pill.gone', says: 'No stop' });
+  ok(both?.includes('dev.pill.nowhere') && both.includes('dev.pill.gone') && both.includes('one whole sentence'), 'every way with a problem is named, not only the first');
   const root = mkdtempSync(join(tmpdir(), 'pill-audit-catalog-'));
   try {
     const put = (folder, text) => {
@@ -6132,8 +6159,8 @@ function sharedProgramProblems(manifests) {
   return out;
 }
 
-// `instead` names an integration in the whole catalog (not only the
-// `--only` subset), and never this one.
+// `instead`, a manifest's own and each way in's, names an integration in the
+// whole catalog (not only the `--only` subset), and never this one.
 const catalogIds = catalogIdsOf(opts.root);
 for (const e of entries) {
   const why = insteadProblem(e.manifest, catalogIds);
