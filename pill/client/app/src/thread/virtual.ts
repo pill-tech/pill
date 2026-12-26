@@ -49,6 +49,20 @@ export const BETWEEN = 20;
 /** The same at the member's density. */
 const between = (): number => metrics().gap;
 
+/** What a quiet row (`.act`) has before it after the spacer, at any density: the grid's gap, and no margin of its own. */
+const QUIET_LEAD = 12;
+
+/**
+ * Whether the page sets turn `b` closer to `a`, the turn before it, than it will to the spacer once `a` is let go of:
+ * a reply or message after a member's message (design/message-actions.css, on a finger's screen or with its versions),
+ * a quiet row after another (`.act+.act`, design/thread-unified.css), anything after a handoff line (`.hseam`, there
+ * too; it has a margin below it as well).
+ */
+const setCloser = (a: HTMLElement, b: HTMLElement): boolean => {
+  const is = (n: HTMLElement, c: string) => !!n.classList?.contains(c);
+  return is(a, "hseam") || (is(a, "act") && is(b, "act")) || (is(a, "me") && !is(b, "act") && !is(b, "hseam"));
+};
+
 /** How many turns from the top of the list, or of the screen, are kept to find where they went. */
 const HEADS = 4;
 
@@ -1017,9 +1031,10 @@ export function useVirtual<T>(o: {
         heights++;
       }
       if (b && !leads.has(b.dataset.k!) && !expected.has(b.dataset.k!)) {
-        // A member's message sets the turn after it closer than the spacer will (design/message-actions.css, on a finger's
-        // screen or with its versions): what that turn has before it now says nothing of what it will have.
-        const gap = kinds.get(kindOf(b)) ?? (a.classList?.contains("me") ? undefined : Math.max(-2 * BETWEEN, Math.min(4 * BETWEEN, h - a.offsetHeight)));
+        // Set closer to the turn before it than the spacer will be, what it has before it now says nothing of what it will
+        // have: a quiet row then has the grid's gap, any other what is taken for a turn not read yet.
+        const now = setCloser(a, b) ? (b.classList.contains("act") ? QUIET_LEAD : undefined) : Math.max(-2 * BETWEEN, Math.min(4 * BETWEEN, h - a.offsetHeight));
+        const gap = kinds.get(kindOf(b)) ?? now;
         if (gap !== undefined) expected.set(b.dataset.k!, gap);
       }
     }
