@@ -33,7 +33,13 @@ incident.io has no OAuth scopes: its approval screen sets each connection to **R
 
 ## Data and network
 
-Every call goes to incident.io's servers. `agent_hints.safety_notes` say so, and the tier badge marks it closed source. A remote MCP runs nothing on a machine and takes no triggers.
+Every call goes to incident.io's servers. `agent_hints.safety_notes` say so, and the tier badge marks it closed source. A remote MCP runs nothing on a machine, and it has no triggers yet.
+
+## Triggers
+
+None yet. The tools and their arguments are known: `incident_list` (`status_category`, `severity`, `team`, `page_size` up to 50) and `alert_list` (`status`, `alert_source`, `page_size` up to 50), both newest first, from incident.io's documentation, its own skills ([`incident-io/skills`](https://github.com/incident-io/skills)) and the tools' descriptions as a directory copies them (read 2026-12-26). The answer is not: `has_more`, `next_cursor` and what each row says are described, but not the name its list is under, nor whether `status` is a word or an object with a category. A trigger needs both.
+
+To add them, with a signed-in account: call `incident_list` `{page_size: 1}` and `alert_list` `{page_size: 1}` once each and write their answers' shape here.
 
 ## Re-audit
 

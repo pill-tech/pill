@@ -75,6 +75,15 @@ None. The `http` transport is never started (`args` pins `stdio`).
 pipeline's settings on Buildkite's side; they open nothing on the node, and they
 are write tools.
 
+## Triggers
+
+One poll every 30 s: `builds.status_changed`, `list_builds` `{org_slug, pipeline_slug, branch?, per_page: 100}` (`readOnlyHint: true`). Builds are at `items`, known by `id`; `state` is watched. Run at the pinned version on Linux x86_64 (2026-12-26), started as Pill starts it, against a local stand-in for the vendor's API and with no account: the tool and its hints were in `tools/list`, it took these arguments, and it answered with the fields named here.
+
+- **One pipeline, always named.** Upstream says a listing of a whole organization with no start date can time out.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- **What an event carries**: the summary `list_builds` gives (`pkg/buildkite/builds.go`, `BuildSummary`), its starter's name and email among it. No job, output or environment variable.
+- **Errors.** Buildkite's own answer comes back with `isError: true`. The server tries a `429` four times itself; then the trigger waits.
+
 ## Profiles
 
 Each profile has its own XDG folders, its own `TMPDIR` and its own token.

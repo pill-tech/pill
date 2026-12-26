@@ -48,10 +48,16 @@ metadata names the server's own address as its resource, as the hub requires.
   source.
 - **Network.** `mcp.honeycomb.io`, `mcp.eu1.honeycomb.io` and their sign-in hosts
   `ui.honeycomb.io`, `ui.eu1.honeycomb.io`.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
-  takes no `triggers`. Nothing here opens a listener.
+- **No program, no triggers yet, no webhooks.** A remote MCP runs nothing on a node.
+  Nothing here opens a listener.
 - **Write actions.** Creating or changing triggers, SLOs and boards changes
   alerting; the safety notes ask for the member's confirmation first.
+
+## Triggers
+
+None yet. `get_triggers` is documented (`https://docs.honeycomb.io/integrations/mcp/tools`, read 2026-12-26) and takes `environment_slug` and `tags`, but its list is a table made to be read, not JSON, and a trigger reads JSON alone. Seen in the tool's own description, as directories of hosted servers copy it: "paginated table with name, status, threshold, frequency, recipients, and tags". `get_slos` is described the same way.
+
+To add one, with a signed-in team: call `get_triggers` `{environment_slug}` once and see whether the answer has `structuredContent` with each trigger's id and status.
 
 ## Not checked yet
 

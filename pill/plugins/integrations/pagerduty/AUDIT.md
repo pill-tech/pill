@@ -38,7 +38,20 @@ The read scopes cover the `browse_*` tools PagerDuty documents (incidents and th
 
 ## Data and network
 
-Every call goes to PagerDuty's servers in the chosen region. `agent_hints.safety_notes` say so, and the tier badge marks it closed source. A remote MCP runs nothing on a machine and takes no triggers.
+Every call goes to PagerDuty's servers in the chosen region. `agent_hints.safety_notes` say so, and the tier badge marks it closed source. A remote MCP runs nothing on a machine; its one trigger is the hub's own call of a tool that reads (below).
+
+## Triggers
+
+One poll every 30 s: `incidents.changed`, `browse_incidents` `{request: {action: "list", request_scope: "all", statuses: ["triggered", "acknowledged"], service_ids: [<service>], limit: 100}}`. Incidents are at `response`, known by `id`; `status` and `assignments` are watched.
+
+- **Where it is read from** (2026-12-26, not called signed in). The tool and its actions: PagerDuty's documentation. The one `request` object, `statuses`, `service_ids` and a `limit` of at most 100: PagerDuty's own agent plugin ([`PagerDuty/claude-code-plugins`](https://github.com/PagerDuty/claude-code-plugins), `CLAUDE.md` and `commands/`). The answer, `{"response": [...], "truncated": bool}`, and each incident's fields: Elastic's connector for this same server (`elastic/kibana`, `kbn-connector-specs/src/specs/pagerduty/skills/pagerduty_resources.ts`), which reads them. PagerDuty's published MCP description still shows the tool this one replaced.
+- **One service, always named.** Elastic's notes say an answer is cut near 30 KB, so a list of every open incident would often be cut.
+- **A cut list is a failure** (`error_field: "truncated"`; `false` is none). Past 100 open incidents, or near 30 KB of them, the answer says `truncated: true`, and what it leaves out would read as `removed`: resolved, when it is not. The poll fails instead and nothing changes. The price: five cut answers in a row park the trigger until its routine or subscription is changed. That shows, where a false "resolved" would not.
+- **`removed` is no proof of a fix**: the incident is no longer listed as open. Read it with `browse_incidents` `get`.
+- **It only reads.** `browse_*` reads and `manage_*` writes, and every action of `browse_incidents` reads.
+- **Read-only.** The hub calls it only if `tools/list` marks it `readOnlyHint: true`; not seen signed in. If it does not, the trigger calls nothing and says so.
+- **On-call changes are left out.** `browse_schedules` `list_oncalls` is documented, but nothing public says what fields its answer holds.
+- **Pace.** PagerDuty limits each person's requests a minute; a `429` and its `Retry-After` are waited out.
 
 ## Re-audit
 

@@ -54,10 +54,21 @@ The sign-in uses `S256` only (never `plain`). Every endpoint is a public
   source.
 - **Network.** `mcp.newrelic.com`, `mcp.eu.newrelic.com` and the sign-in hosts
   `oauth2.service.newrelic.com` and `dcr.service.newrelic.com`.
-- **No program, no triggers, no webhooks.** A remote MCP runs nothing on a node and
-  takes no `triggers`.
+- **No program, no webhooks.** A remote MCP runs nothing on a node. Its one trigger
+  is the hub's own call of a tool that reads (below).
 - **Write actions.** `alerts:modify` and `dashboards:modify` change alerting and
   what the team sees; the safety notes ask for the member's confirmation first.
+
+## Triggers
+
+One poll every 120 s: `issues.open_changed`, `list_recent_issues` `{account_id}`. Issues are at `data.actor.account.aiIssues.issues.issues`, known by `issueId`; `state` and `priority` are watched.
+
+- **Where it is read from** (2026-12-26, not called signed in). The tool, and that it lists an account's open issues: New Relic's tool reference. `account_id`: a published log of a call to this server ([Qiita, 2025-12-01](https://qiita.com/irotoris/items/15da38469def51c56852)), and the name New Relic's own plugin gives the same argument of `execute_nrql_query`.
+- **The path is worked out, not seen whole.** That log shows the answer starting `{"data": {"actor": {`, which is NerdGraph's. New Relic documents the rest of the path, and `issueId`, `state` and `priority`, for the same list ([`newrelic.issue.list`](https://docs.newrelic.com/docs/workflow-automation/setup-and-configure/actions-catalog/newrelic/issue/newrelic-issue-list/)). Were it different, each poll would fail and name the path it did not find: nothing is taken for an empty list. **Check it first with a signed-in account.**
+- **GraphQL failures** come as `errors` beside the data (`error_field`), so a list read in part is never taken whole.
+- **`removed` is a closed issue**, or one past the first page where an account has very many.
+- **Cost and pace.** New Relic meters most MCP calls against the account's compute and takes 2,000 an hour from a person. Two minutes is 30 an hour.
+- **Read-only.** The hub calls it only if `tools/list` marks it `readOnlyHint: true`; not seen signed in. If it does not, the trigger calls nothing and says so.
 
 ## Not checked yet
 

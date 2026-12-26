@@ -172,7 +172,19 @@ Until that check clears, fal.ai stays out of release announcements.
 - **Data leaves the workspace.** Prompts, model inputs and uploaded files go to fal. `tips` and `safety_notes` say so, and the badge marks the server closed source.
 - **Network.** `permissions.network` lists `mcp.fal.ai` (the MCP server and its resource metadata) and `authkit.fal.ai` (authorization server metadata, registration, token and revocation). That is all the hub's own traffic. `fal.ai` (sign-in pages) is reached only by the member's browser. fal's CDN, upload and result links are fetched by the agent itself, outside this integration's hub traffic, as with Runway's and Run Cloud's signed URLs. A safety note says never to run a command line the server returns, so a hosted server can only name a URL, never a command on the member's machine.
 - **No API key path.** The relay's own GET answer says it also takes `Authorization: Key <key_id>:<key_secret>` with a fal API key. Pill doesn't offer that path: it wasn't checked live, fal documents OAuth as the way to connect apps, and a key would bill the key's owning account rather than the Active MCP account. `audit-integrations.mjs` pins this entry to OAuth with no secrets, and refuses `genmedia-cli` and `FAL_KEY` in the manifest.
-- **No program, no triggers, no listener.** A remote MCP runs nothing on a node and takes no `triggers` (schema rule). There are no webhooks.
+- **No program, no listener.** A remote MCP runs nothing on a node, and its one trigger is the hub's own call of a tool that reads (below). There are no webhooks.
+
+## Triggers
+
+One poll every 15 s: `job.status_changed`, `check_job` `{endpoint_id, request_id}`; `status` is watched. Read from fal's tool reference (`https://fal.ai/docs/documentation/setting-up/mcp`, 2026-12-26): both arguments, and `status: "COMPLETED"` with a `response_url` in the answer. Not called signed in.
+
+- **`COMPLETED` is not success.** fal's queue says it of a failed request too, with an `error` and `error_type` beside it (`https://fal.ai/docs/documentation/model-apis/inference/queue`). Whether `check_job` hands those on is not documented, so no field here promises them: `get_job_result` tells.
+- **A job that ended first is never told.** The first poll only takes note, and it is made as the subscription starts: a fast job may be done by then, and nothing changes after. The description says to call `check_job` once after subscribing.
+- **It starts nothing and costs nothing**: `check_job` reads a job that is already queued. No trigger names `run_model` or `submit_job`.
+- **No URL is taken.** The tool also takes a `status_url`; the trigger leaves it out, so nothing a listener gives names an address.
+- **`poll_after_seconds` is not followed**: a trigger's pace is fixed. 15 seconds, and a `429` or `Retry-After` is waited out.
+- **For a live subscription alone** (`subscription_only`): one job ends, and a routine would go on asking about it for good.
+- **Read-only.** The hub calls it only if `tools/list` marks it `readOnlyHint: true`; not seen signed in. If it does not, the trigger calls nothing and says so.
 
 ## Re-audit
 

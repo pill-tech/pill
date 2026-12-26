@@ -60,6 +60,16 @@ Tool list read live on 2026-12-18 (DefectDojo 3.6 demo):
 - `execution_locality: any_node`, `os_support: ["macos", "linux", "windows"]`: pure Python wheels, nothing machine-specific.
 - `multi_profile: true` with `xdg_env` isolation: each profile has its own instance, key and changes choice.
 
+## Triggers
+
+One poll every 600 s: `findings.new`, `list_findings` `{product_id?, severity?, order_by: ["-id"], limit: 100}` (`readOnlyHint: true`). Findings are at `results`, newest first, known by `id`. Run at the pinned version on Linux x86_64 (2026-12-26), started as Pill starts it, against a local stand-in for the vendor's API and with no account: the tool and its hints were in `tools/list`, it took these arguments (and `active: true`, which is optional, beside them), and it answered with the fields named here.
+
+- **Never asked for active ones alone.** With `active: true`, each finding closed among the 100 newest would let an older active one into the page, told as new though it is not. So every new finding is read, and `active` is a filter field. `severity` has a little of the same: a finding whose severity is changed to the one asked for is told as new, and one changed away lets an older one in.
+- **No cursor.** `discovered_after` is a whole day, so each poll reads the 100 newest and an id is passed on once. An import that adds more than 100 at once is told in part: narrow it by `product` or `severity`.
+- **A severity left out** sends an empty list, which the server reads as none given: no `severity` reached the stand-in.
+- **Marked text.** Titles and components come between `<untrusted-data-…>` marks whose suffix differs at every read, so none is a filter field or part of what a finding is known by.
+- **Errors** come back with `isError: true`; a rate limit names its seconds, which are waited out.
+
 ## What a live end-to-end test needs
 
 Read-only calls were tested against the public demo. Testing imports and triage end to end needs a DefectDojo of one's own (free to run from upstream's container images); no paid account is needed.

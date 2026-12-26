@@ -38,6 +38,16 @@ Running queries and refreshing materialized views use the member's Dune credits.
 - **Network.** `permissions.network` lists only the hosts the server and its sign-in use: `api.dune.com`, `dune.com`.
 - **Updates.** The server is hosted and changes on the vendor's schedule. Its tool list is read live at every connection; Pill pins no version.
 
+## Triggers
+
+One poll every 900 s: `query.result_changed`, `getLatestQueryResult` `{query_id, limit: 1}`; `executionId` and `state` are watched. Read from Dune's own documentation and Dune's own CLI, which calls this same tool ([`cmd/query/results.go`](https://github.com/duneanalytics/cli/blob/v0.1.28/cmd/query/results.go), `result_preview.go` and their tests, `v0.1.28`, read 2026-12-26). Not called signed in.
+
+- **It never runs a query.** Dune marks the tool Read: it fetches the stored result "without running the query", and the CLI says this "starts no execution and uses no execution credits". No trigger here names `executeQueryById` or `createAndExecuteQuery`.
+- **One row.** Dune's REST API says reading a result can cost credits by its size, and the MCP documentation does not say either way, so a poll asks for one row (`limit: 1`). `resultMetadata.totalRowCount` says how many there are.
+- **No stored result yet** is an answer with a `notice` and no `executionId`: the first one stored is then a change. Editing the query's SQL does the same the other way.
+- **Rows can be withheld** (licensed data): `notice` says why, and the change is still told.
+- **Read-only.** Dune's documentation says its Read marks are the annotations the server sends; the hub checks them again before it calls.
+
 ## Known gaps
 
 - The signed-in `tools/list` and its annotations have not been read yet; that needs a Dune account. The access per tool above is Dune's own documentation of its annotations.

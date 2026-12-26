@@ -63,6 +63,15 @@ Setup's check is `get_portfolio_summary`, which takes no arguments and makes one
 - `execution_locality: any_node`, `os_support: ["macos", "linux", "windows"]`: a static binary for each platform listed. There is a Windows arm64 build upstream, which Pill does not list, as it has no such target.
 - `multi_profile: true` with `xdg_env` isolation: each profile has its own server and key.
 
+## Triggers
+
+One poll every 900 s: `findings.new`, `list_project_findings` `{project_uuid, min_severity?, limit: 100}` (`readOnlyHint: true`). Findings are at `findings`. Run at the pinned version on Linux x86_64 (2026-12-26), started as Pill starts it, against a local stand-in for the vendor's API and with no account: the tool and its hints were in `tools/list`, it took these arguments, and it answered with the fields named here.
+
+- **Known by** `source`, `vuln_id`, `component` and `version` together: a finding has no id of its own in the answer. One with no version is known by all of it, so a new score tells it again.
+- **The 100 most urgent.** The tool sorts by known exploited, then severity, then EPSS, takes 100 at most and gives no page. In a project with more, a new one below them is not seen, and an old one that rises into them is told as new. Set `severity` there.
+- **Up to 10 requests a poll**: the server reads up to 1,000 findings, 100 at a time, before it sorts.
+- **Errors** come back with `isError: true`.
+
 ## What a live end-to-end test needs
 
 There is no public demo. An authenticated test needs a Dependency-Track of one's own, free to run from upstream's container images, with a project and an SBOM loaded.

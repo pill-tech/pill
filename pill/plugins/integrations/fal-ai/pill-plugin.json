@@ -53,6 +53,55 @@
       "read_only_enforcement": "tool_annotations"
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "job.status_changed",
+      "name": "Job status changed",
+      "description": "One queued job, followed until it ends. `COMPLETED` is said of a job that failed too: get_job_result gives its output, or why there is none. Passes on a change alone: a job already finished when the subscription starts is never reported, so check it once with check_job after subscribing. It starts no job.",
+      "tool_name": "check_job",
+      "tool_args": { "endpoint_id": "{param:model}", "request_id": "{param:job}" },
+      "params": {
+        "model": {
+          "type": "string",
+          "description": "The model's id the job was sent to, such as fal-ai/flux/dev",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)+",
+          "max_len": 200
+        },
+        "job": {
+          "type": "string",
+          "description": "The job's request_id, as submit_job or run_model gave it",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*",
+          "max_len": 128
+        }
+      },
+      "poll_interval_secs": 15,
+      "diff_fields": ["status"],
+      "filter_fields": ["current.status", "previous.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "const": "changed" },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: status." },
+          "current": { "type": "object", "description": "The same fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": "object",
+            "description": "What check_job answers, among it these.",
+            "properties": {
+              "status": { "type": "string", "description": "Where the job stands: IN_QUEUE, IN_PROGRESS, or COMPLETED once it has ended, well or not." },
+              "response_url": { "type": "string", "description": "What get_job_result takes." }
+            }
+          }
+        }
+      },
+      "subscription_only": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "fal (hosted): image, video, audio and 3D models; model search, schemas and pricing; queued jobs; uploads",
     "recommend_when": "Use to run a named open or hosted generative model through fal, or to find and price one; each run bills fal credits. Not for Runway's models or editing (Runway), voices alone (ElevenLabs), a Replicate account (Replicate), local graphs (ComfyUI) or trims (FFmpeg).",

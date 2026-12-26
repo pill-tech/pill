@@ -130,6 +130,49 @@
       "arguments": {}
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "findings.new",
+      "name": "New vulnerability in a project",
+      "description": "Each vulnerability newly found in a component of one project. Read from the project's 100 most urgent: set a severity where it has more.",
+      "tool_name": "list_project_findings",
+      "tool_args": { "project_uuid": "{param:project}", "min_severity": "{param:severity}", "limit": 100 },
+      "params": {
+        "project": {
+          "type": "string",
+          "description": "The project's UUID, as find_projects gives it",
+          "required": true,
+          "pattern": "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+          "max_len": 36
+        },
+        "severity": { "type": "string", "description": "Only findings at least this severe", "pattern": "CRITICAL|HIGH|MEDIUM|LOW", "max_len": 8 }
+      },
+      "poll_interval_secs": 900,
+      "items_path": "findings",
+      "dedupe_key": "source+vuln_id+component+version",
+      "filter_fields": ["severity", "kev", "vuln_id", "source", "component"],
+      "event_schema": {
+        "type": "object",
+        "required": ["vuln_id", "component"],
+        "properties": {
+          "vuln_id": { "type": "string", "description": "Such as CVE-2024-3094." },
+          "source": { "type": "string" },
+          "severity": { "type": "string", "description": "CRITICAL, HIGH, MEDIUM, LOW, INFO or UNASSIGNED." },
+          "cvss": { "type": "number" },
+          "epss": { "type": "number" },
+          "kev": { "type": "boolean", "description": "Whether it is known to be exploited." },
+          "component": { "type": "string" },
+          "version": { "type": "string" },
+          "purl": { "type": "string" },
+          "latest_version": { "type": "string" },
+          "analysis_state": { "type": "string" },
+          "suppressed": { "type": "boolean" }
+        }
+      }
+    }
+  ],
   "agent_hints": {
     "summary_line": "Dependency-Track (read-only MCP): projects, findings worst first, policy violations, CVE exposure.",
     "recommend_when": "Use for software supply-chain questions in a self-hosted OWASP Dependency-Track: which projects use a vulnerable component, a project's findings worst first, its policy violations, what a CVE is and where the portfolio is exposed to it. Read-only.",

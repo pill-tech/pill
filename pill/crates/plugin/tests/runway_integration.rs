@@ -53,7 +53,10 @@ fn it_is_runways_own_hosted_server_on_the_video_shelf() {
     assert_eq!(runtime["remote_mcp_url"], SERVER, "the URL Runway documents");
     assert_eq!(runtime["execution_locality"], "hub_direct");
     assert!(runtime.get("command").is_none() && runtime.get("args").is_none(), "nothing runs on a node");
-    assert!(v.get("triggers").is_none(), "no triggers, so no webhook");
+    // `get_task`'s argument and answer are not public (AUDIT.md, Triggers).
+    // Once read signed in, what it gets is of kind `mcp_poll` alone.
+    assert!(v.get("triggers").is_none(), "no trigger until get_task's answer has been read");
+    assert!(v["permissions"].get("public_webhook").is_none(), "no webhook");
 }
 
 #[test]

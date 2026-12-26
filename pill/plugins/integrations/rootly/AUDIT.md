@@ -73,6 +73,14 @@ read-only. The key's own role in Rootly is the second line.
 None. `runtime.args` pins `--transport stdio`; the `streamable-http`, `both` and
 `--hosted` modes, which listen on a port, are never started.
 
+## Triggers
+
+One poll every 30 s: `incidents.changed`, `list_incidents` `{team_ids?, service_ids?, sort: "-created_at", page_size: 100}` (`readOnlyHint: true`, `destructiveHint: false`). Incidents are at `incidents`, known by `incident_id`; `status` and `severity` are watched. Run at the pinned version on Linux x86_64 (2026-12-26), started as Pill starts it, against a local stand-in for the vendor's API and with no account: the tool and its hints were in `tools/list`, it took these arguments, and it answered with the fields named here.
+
+- **A failure is an ordinary answer.** The tool gives `{"error": true, "message": ...}` with `isError: false` (`mcp_error.py`): `error_field` is `message`, which no good answer has, and a `429` said there is waited out.
+- **Older ones drop off.** As new ones come the oldest leave the list, each a `removed` event with only `previous`. Filter on `change` to pass those over. One that changes after it left is not seen.
+- **`alerts.new` is left out.** `list_alerts` takes a start time and 20 alerts at most, and has no `sort`; neither the tool nor Rootly's API description says which end it lists from, and Rootly's own CLI asks for `-created_at` by name. Were it oldest first, a new trigger would tell an account's old alerts as new. With an account, call `list_alerts` `{page_size: 2, fields_alerts: "id,created_at"}` once and see. Give `fields_alerts` whatever happens: left out, no choice of fields reaches Rootly at all, though the tool lists it as required.
+
 ## Profiles
 
 Each profile has its own XDG folders and its own key. `permissions.network` is

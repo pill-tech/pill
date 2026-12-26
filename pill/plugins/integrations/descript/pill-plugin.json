@@ -77,6 +77,55 @@
       "read_only_enforcement": "tool_annotations"
     }
   },
+  "triggers_policy": "enabled",
+  "triggers": [
+    {
+      "kind": "mcp_poll",
+      "id": "job.status_changed",
+      "name": "Job status changed",
+      "description": "One import, edit, publish or export, followed until it is `stopped` or `cancelled`. A stopped job says in `result.status` whether it worked. Passes on a change alone: a job already finished when the subscription starts is never reported, so check it once with wait_for_job (`wait_seconds: 0`) after subscribing.",
+      "tool_name": "wait_for_job",
+      "tool_args": { "job_id": "{param:job}", "wait_seconds": 0 },
+      "params": {
+        "job": {
+          "type": "string",
+          "description": "The job_id the tool that started it gave",
+          "required": true,
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_-]*",
+          "max_len": 128
+        }
+      },
+      "poll_interval_secs": 30,
+      "diff_fields": ["job_state"],
+      "filter_fields": ["current.job_state", "previous.job_state", "snapshot.result.status"],
+      "event_schema": {
+        "type": "object",
+        "required": ["change", "previous", "current", "changed_fields", "snapshot"],
+        "properties": {
+          "change": { "const": "changed" },
+          "previous": { "type": ["object", "null"], "description": "The watched fields before: job_state." },
+          "current": { "type": "object", "description": "The same fields now." },
+          "changed_fields": { "type": "array", "items": { "type": "string" } },
+          "snapshot": {
+            "type": "object",
+            "description": "The job, among it these.",
+            "properties": {
+              "job_state": { "type": "string", "description": "queued, running, stopped or cancelled." },
+              "wait_status": { "type": "string" },
+              "project_url": { "type": "string" },
+              "progress": { "type": "object", "properties": { "label": { "type": "string", "description": "What it is doing now." } } },
+              "result": {
+                "type": "object",
+                "description": "There once it is stopped.",
+                "properties": { "status": { "type": "string", "description": "success or error." } }
+              }
+            }
+          }
+        }
+      },
+      "subscription_only": true
+    }
+  ],
   "agent_hints": {
     "summary_line": "Descript (hosted): transcribe, edit by transcript, captioned clips, publish, export transcripts and timelines.",
     "recommend_when": "Use when the member edits in Descript: transcribe, cut by what was said, remove filler words, make captioned vertical clips, export SRT or a Premiere, Resolve or Final Cut timeline. Not for frame-exact local edits (FFmpeg) or offline transcripts (whisper.cpp).",

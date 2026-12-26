@@ -59,7 +59,11 @@ fn it_is_fals_own_hosted_relay_on_the_video_shelf() {
     assert_eq!(runtime["execution_locality"], "hub_direct");
     assert_eq!(runtime["os_support"], json!(["macos", "linux", "windows"]));
     assert!(runtime.get("command").is_none() && runtime.get("args").is_none(), "nothing runs on a node");
-    assert!(v.get("triggers").is_none(), "no triggers, so no webhook");
+    // Its one trigger is the hub's own call of a tool that reads: never a
+    // webhook, and never a run.
+    let triggers = v["triggers"].as_array().unwrap();
+    assert!(triggers.iter().all(|t| t["kind"] == "mcp_poll" && t["tool_name"] == "check_job"), "{triggers:?}");
+    assert!(v["permissions"].get("public_webhook").is_none(), "no webhook");
     assert_eq!(v["profiles"], json!({ "multi_profile": true, "isolation": "oauth_token_set", "default_profile": "default" }));
 }
 

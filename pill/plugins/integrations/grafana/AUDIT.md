@@ -46,8 +46,23 @@ mcp-grafana can send anonymous usage statistics. `env_overrides` sets `GRAFANA_U
 ## Checks
 
 - argv only: `runtime.command` is the bare program name; nothing runs through a shell.
-- No webhooks: stdio only, `permissions.public_webhook` is absent, and there are no triggers.
+- No webhooks: stdio only, and `permissions.public_webhook` is absent. Its triggers are calls of two read tools (below).
 - No TLS downgrades: `GRAFANA_TLS_SKIP_VERIFY` and `-tls-skip-verify` are never set.
+
+## Triggers
+
+Run at the pinned version on Linux x86_64 (2026-12-26), started as Pill starts it, against a local stand-in for the vendor's API and with no account: the tool and its hints were in `tools/list`, it took these arguments, and it answered with the fields named here.
+
+| Trigger | Call | Every | Reads |
+|---|---|---|---|
+| `alerts.state_changed` | `alerting_rules_read` `{operation: "list", rule_type: "alerting", folder_uid?, rule_group?, rule_limit: 200}` | 30 s | `rules`, by `uid`: `state` and `health` |
+| `incidents.changed` | `list_incidents` `{limit: 50}` | 60 s | `incidents`, by `incidentId`: `status` and `severity` |
+
+- **Both only read** (`readOnlyHint: true`, `destructiveHint: false`). `alerting_rules_read` has three operations, and all three read.
+- **Grafana's own rules.** Rules a data source keeps (Mimir, Loki) need `datasource_uid` and have no `uid`: not watched. Past 200 rules the answer is cut (`truncated`): name a folder or a group.
+- **Rules, not instances.** A rule that is firing for one host and starts for another is no change.
+- **Incidents need Grafana's incident app** (`grafana-irm-app`): without it the poll fails and says so. Newest first, drills left out; as new ones come the oldest leave the list, each a `removed` event.
+- **Errors** come back with `isError: true`.
 
 ## Known gaps and design notes
 

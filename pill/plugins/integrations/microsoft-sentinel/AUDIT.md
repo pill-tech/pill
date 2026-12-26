@@ -77,6 +77,12 @@ Sentinel's incidents and alerts are the `SecurityIncident` and `SecurityAlert` t
 - **Files.** None written; support logging to a folder is a blocked flag.
 - **Access.** What the app can read is set by its Azure roles: the setup steps ask for Microsoft Sentinel Reader or Log Analytics Reader on the workspace and Reader on the subscription.
 
+## Triggers
+
+None yet. It cannot run confined ("Why it is held back"), and a trigger always runs so: one shipped now could never start.
+
+Once it can, `incidents.new` needs no query put together from anyone's words. `monitor_workspace_log_query` takes `table`, `query`, `hours` and `limit` each on its own, and `query: "recent"` is a query the server itself keeps, newest first by `TimeGenerated` (`MonitorService.cs` at `Azure.Mcp.Server-3.0.3`, read 2026-12-26). So `{workspace, table: "SecurityIncident", query: "recent", hours: 1, limit}`, known by `IncidentNumber` and `Status`: no cursor or parameter goes into KQL. Its other required arguments and its answer are still to be read from the running server.
+
 ## Placement
 
 - `execution_locality: any_node`, `os_support: ["macos", "linux", "windows"]`: native builds for macOS, Linux and Windows on x64 and arm64.

@@ -69,10 +69,15 @@ Each region's server, sent an `initialize` with no token:
   source.
 - **Network.** The three regional MCP hosts and `api.vanta.com` (sign-in
   and tokens) only.
-- **No program, no triggers.** A remote MCP runs nothing on a machine and
-  takes no `triggers`.
+- **No program, no triggers yet.** A remote MCP runs nothing on a machine.
 - **Tokens.** Vanta's refresh tokens are single use, with a short grace
   window for a retry; the hub keeps one sign-in per profile.
+
+## Triggers
+
+None yet. The hosted server has a `tests` tool: Vanta's own plugin calls it by that name for tests with the status `NEEDS_ATTENTION` ([`VantaInc/vanta-mcp-plugin`](https://github.com/VantaInc/vanta-mcp-plugin), read 2026-12-26). Nothing public says how the hosted tool pages or filters, or what its answer looks like: its description names only `testId`, and the arguments and answers known (`statusFilter`, `pageSize`, `results.data`) are those of Vanta's REST API and its archived local server. A first page taken for the whole list would tell of tests that came and went.
+
+To add one, with a signed-in account: read `tests` and `listTests` in `tools/list` for their arguments and `readOnlyHint`, and call `tests` once for its answer.
 
 ## What a live end-to-end test needs
 

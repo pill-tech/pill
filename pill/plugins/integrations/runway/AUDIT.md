@@ -154,8 +154,14 @@ Runway's API docs (`https://docs.dev.runwayml.com/assets/outputs/`) say output U
 - **Data leaves the workspace.** Prompts, reference images and videos sent for editing go to Runway. `tips` and `safety_notes` say so, and the badge marks it closed source.
 - **Network.** `mcp.runwayml.com` only: it is both the MCP server and its own OAuth authorization server, so the hub's metadata, registration, token and MCP calls all stay on it (`permissions.network`). The interactive sign-in hands the member's browser on to `auth.runwayml.com`: "Continue to Runway" on the consent page answers HTTP 303 to `https://auth.runwayml.com/oidc/auth` (checked live 2026-12-15, no sign-in). That is the member's browser, not hub traffic, so it is not listed.
 - **Uploads and outputs.** Output links point at Runway's storage. An agent fetches those itself, outside this integration's hub-direct traffic, as Run Cloud's signed upload URLs are. Uploads cross the same boundary the other way: `init_upload` returns upload URLs (`uploadUrls` with `uploadHeaders`, and a ready-to-run `curl` line, as checked live), the agent `PUT`s the file's bytes to the URL itself with those headers, then calls `complete_upload`. A safety note tells agents never to run a command line the server returns, so a hosted server can only name a URL, never a shell command, on the member's machine.
-- **No program, no triggers, no listener.** A remote MCP runs nothing on a node and takes no `triggers` (schema rule). There are no webhooks.
+- **No program, no triggers yet, no listener.** A remote MCP runs nothing on a node. There are no webhooks.
 - **No API key path.** `audit-integrations.mjs` pins this entry to the hosted server and `remote_mcp_oauth`, and refuses the third-party npm `runway-api-mcp-server`, so a later edit can't quietly switch to the archived server.
+
+## Triggers
+
+None yet. `get_task` reads one task and is marked read-only (above), but the 2026-12-17 check kept neither its argument's name nor its answer, and what is public disagrees or is silent (read 2026-12-26). A directory's copy of the tool's inputs calls the argument `id` ("Provide exactly one of id or asset_id"); Runway's own plugin speaks of a `taskId`. The answer is said to hold a status (`PENDING`, `RUNNING`, `THROTTLED`, `SUCCEEDED`), a `kind` and, for a failure, `task_failed`, and nowhere under which names.
+
+To add `task.status_changed`, with a signed-in account: read `get_task` in `tools/list`, call it once for a finished task (it spends nothing), and write the argument and the path to its status here.
 
 ## Re-audit
 
