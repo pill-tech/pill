@@ -32,6 +32,9 @@ import "../design/settings-surfaces.css";
 import "../design/settings-next.css";
 import { answering } from "../asks/askRow";
 import { Help, Why, useAct } from "./Form";
+import { Advanced, useSent } from "./Advanced";
+import { CHECK_IN_ADVANCED, COALESCE, DEBOUNCE, EMPTY_BACKOFF, REVIEW_ADVANCED, ROTATE_REVIEW, STALE_WAKES, WARM_OVER, checkInPolicyOf, presetOptions, reviewTuningOf } from "./advancedWords";
+import type { Presets } from "./advancedWords";
 import { Confirm } from "./Overlay";
 import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
@@ -534,6 +537,90 @@ function Choice(props: { label: string; value: string; options: readonly { value
   return <Select aria-label={props.label} value={props.value} options={props.options} onChange={(v, el) => v !== props.value && props.onPick(v, { el, now: () => props.value })} />;
 }
 
+/**
+ * One field of a row, drawn as it was last sent until the device's copy has caught up with it (`useSent`), and put back
+ * with "Not saved" when refused: what to draw, and what sets it. A change is weighed against the last one sent, never
+ * against a row still on its way, so one changed and at once changed back is sent both times.
+ */
+function useField<V extends string | number | boolean>(kept: () => V, rev: () => number, command: string, args: (value: V) => Record<string, unknown>): [() => V, (value: V) => void] {
+  const held = useSent<V>(kept, rev);
+  const set = (value: V) => {
+    if (value === held.latest()) return;
+    const done = held.put(value);
+    const sent = send(command, args(value));
+    void saved(sent).then(async (ok) => done(ok ? Number(((await sent.answer) as { rev?: unknown }).rev ?? 0) || 0 : null));
+  };
+  return [held.value, set];
+}
+
+/** A row whose control is a choice of numbers: its presets, and a saved number they lack in its place. */
+function PresetRow(props: { name: string; id: string; presets: Presets; value: number; onPick: (n: number) => void }): JSX.Element {
+  const value = createMemo(() => props.value);
+  const options = createMemo(() => presetOptions(props.presets, value()));
+  return (
+    <Line name={props.name} id={props.id}>
+      <Select aria-label={props.name} value={String(value())} options={options()} onChange={(v) => props.onPick(Number(v))} />
+    </Line>
+  );
+}
+
+/** Hive check-in's Advanced part (`project.set_check_in_policy`, each row the one field it sets). */
+function CheckInAdvanced(props: { project: Row }): JSX.Element {
+  const policy = createMemo(() => checkInPolicyOf(props.project.check_in_policy));
+  const field = <V extends string | number | boolean>(kept: () => V, name: string) =>
+    useField<V>(kept, () => Number(props.project.rev ?? 0) || 0, "project.set_check_in_policy", (v) => ({ project: str(props.project.id), [name]: v }));
+  const [micro, setMicro] = field(() => policy().micro, "micro_check_ins");
+  const [coalesce, setCoalesce] = field(() => policy().coalesce, "event_coalesce_secs");
+  const [route, setRoute] = field(() => policy().route, "route_item_events_to_owner");
+  const [backoff, setBackoff] = field(() => policy().backoff, "empty_micro_backoff_mins");
+  const [stale, setStale] = field<string>(() => policy().stale, "stale_work_idle_wakes");
+  return (
+    <Advanced id={CHECK_IN_ADVANCED} of="Hive check-in">
+      <Line name="Check in on events" id="pj-hcm" help={WORDS.events}>
+        <Switched label="Check in on events" checked={micro()} onChange={setMicro} />
+      </Line>
+      <Show when={micro()}>
+        <PresetRow name="Batch events for" id="pj-hcc" presets={COALESCE} value={coalesce()} onPick={setCoalesce} />
+        <Line name="Reuse the task's Hive thread" id="pj-hcr">
+          <Switched label="Reuse the task's Hive thread" checked={route()} onChange={setRoute} />
+        </Line>
+        <PresetRow name="Pause after empty check-ins" id="pj-hcb" presets={EMPTY_BACKOFF} value={backoff()} onPick={setBackoff} />
+      </Show>
+      <Line name="Wake idle threads for" id="pj-hcs">
+        <Select aria-label="Wake idle threads for" value={stale()} options={STALE_WAKES} onChange={setStale} />
+      </Line>
+    </Advanced>
+  );
+}
+
+/**
+ * Wiki review's Advanced part (`wiki.review_schedule_set`, each row the one field it sets). Outdated pages are refreshed
+ * early only between scheduled reviews: with "How often" Off there are none, and no row.
+ */
+function ReviewAdvanced(props: { project: string; schedule: Row | null | undefined; cadence: string }): JSX.Element {
+  const tuning = createMemo(() => reviewTuningOf(props.schedule));
+  const field = <V extends string | number | boolean>(kept: () => V, name: string) =>
+    useField<V>(kept, () => Number(props.schedule?.rev ?? 0) || 0, "wiki.review_schedule_set", (v) => ({ project: props.project, [name]: v }));
+  const [debounce, setDebounce] = field(() => tuning().debounce, "incremental_debounce_mins");
+  const [warm, setWarm] = field(() => tuning().warm, "warm_compact");
+  const [over, setOver] = field(() => tuning().warmOver, "warm_compact_over");
+  const [rotate, setRotate] = field(() => tuning().rotate, "max_context_tokens");
+  return (
+    <Advanced id={REVIEW_ADVANCED} of="Wiki review">
+      <Show when={props.cadence !== "off"}>
+        <PresetRow name="Refresh outdated pages" id="pj-wrd" presets={DEBOUNCE} value={debounce()} onPick={setDebounce} />
+      </Show>
+      <Line name="Compact after review" id="pj-wrw">
+        <Switched label="Compact after review" checked={warm()} onChange={setWarm} />
+      </Line>
+      <Show when={warm()}>
+        <PresetRow name="Compact when over" id="pj-wrt" presets={WARM_OVER} value={over()} onPick={setOver} />
+      </Show>
+      <PresetRow name="Fresh discussion over" id="pj-wrr" presets={ROTATE_REVIEW} value={rotate()} onPick={setRotate} />
+    </Advanced>
+  );
+}
+
 /** A section of the page: its name over a hairline, at most one sentence under it, then its rows. */
 function Part(props: { id: string; title: string; note?: string; children: JSX.Element }): JSX.Element {
   return (
@@ -988,6 +1075,9 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
                 />
               </Line>
             </Show>
+            <Show when={hasFeature("token_efficiency_settings_ui")}>
+              <CheckInAdvanced project={props.project} />
+            </Show>
           </Part>
         </Show>
         <Show when={has("Wiki")}>
@@ -1008,6 +1098,9 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
                   onChange={(on) => void save("wiki.review_schedule_set", { project: id(), skip_when_inactive: on })}
                 />
               </Line>
+            </Show>
+            <Show when={hasFeature("token_efficiency_settings_ui")}>
+              <ReviewAdvanced project={id()} schedule={schedule()} cadence={cadence()} />
             </Show>
           </Part>
         </Show>

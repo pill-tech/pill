@@ -72,6 +72,8 @@ test("nothing is confirmed unseen: a grant no row speaks for is read from the co
     [{ compact: "never" }, ["Context compaction", "never"]],
     [{ context_window: "200k" }, ["Context window", "200k"]],
     [{ auto_compact_cold_over: 60000 }, ["Compact when idle over", "60000"]],
+    [{ auto_rotate_over: 150000 }, ["Fresh session when idle over", "150000"]],
+    [{ prompt_cache_ttl: "1h" }, ["Prompt cache lifetime", "1h"]],
     [{ source: "pill_router" }, ["Source", "pill_router"]],
     [{ fallbacks: [{ model: "m2", harness: "codex" }] }, ["Fallbacks", "m2, codex"]],
     // Named by an id alone, it says that it is set: never the id.
@@ -113,6 +115,19 @@ test("a changed role: what it was beside what it would be, its own fields never 
   }
   // The fallbacks it keeps are part of what it would run on.
   assert.deepEqual(facts(part("role.update", { role: "rol_1", model: "m" }, [meta(["Model", "m", "Was: n"], ["Fallbacks", "careful in codex"])])), [["Fallbacks", "careful in codex", ""]]);
+});
+
+test("a role's prompt cache and fresh session: said once, by the hub's row, and what they were in a setting's own words", () => {
+  const p = part("role.update", { role: "rol_1", prompt_cache_ttl: "1h", clear: ["auto_rotate_over"] }, [meta(["Fresh session when idle over", "Never", "Was: 150,000 tokens"], ["Prompt cache lifetime", "1 hour", "Was: Default"])]);
+  const f = P.cardFacts(p, PRJ).facts;
+  assert.deepEqual(f.map((x) => [x.key, x.label, x.value, x.was]), [
+    ["auto_rotate_over", "Fresh session when idle over", "Never", "150,000 tokens"],
+    ["prompt_cache_ttl", "Prompt cache lifetime", "1 hour", "Default"],
+  ]);
+  assert.equal(P.wasWords("Never", "auto_rotate_over"), "never");
+  assert.equal(P.wasWords("Default", "prompt_cache_ttl"), "default");
+  // Emptied by `clear`, with no row for it: named by the hub's own label, never the field's.
+  assert.deepEqual(facts(part("role.update", { role: "rol_1", clear: ["prompt_cache_ttl", "auto_rotate_over"] }, [])).map(([l]) => l), ["Prompt cache lifetime", "Fresh session when idle over"]);
 });
 
 test("why it was proposed is said once: by the ask where it does, else by the change's own card", () => {

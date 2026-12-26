@@ -127,7 +127,7 @@ pub(super) fn compaction_sent(sent: &str, row: &Thread) -> Option<String> {
 /// The standalone compaction message (`compact-*`, handed for no turn of
 /// the record's, [`Runner::send_standalone_compaction`]) a node's
 /// transcript says was handed (`sent`): none for anything else.
-pub(super) fn standalone_message(sent: &str) -> Option<&str> {
+pub(crate) fn standalone_message(sent: &str) -> Option<&str> {
     let (sent_turn, message) = sent_parts(sent);
     (message.starts_with(COMPACT_MESSAGE) && sent_turn.is_none()).then_some(message)
 }

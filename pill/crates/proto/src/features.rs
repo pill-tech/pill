@@ -168,6 +168,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     hidden("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
+    // The hub takes and keeps each of these settings whatever is said here;
+    // one from before refuses them, so the app draws them only where said.
+    redpill("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The card, its actions and the two tools that keep one: the hub offers

@@ -187,7 +187,7 @@ test("U5-A R10: after a change of page the focus is on the page's name unless th
 
 test("Settings 3: a find opens its page and brings its row into view a moment", () => {
   const list = fn(settings, "SettingsAreaList");
-  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, "\.us-page"\);/);
+  assert.match(list, /if \(f\.name !== AREA_NAME\.get\(area\)\) reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);/);
   assert.match(css, /\[data-found\]\{/);
 });
 

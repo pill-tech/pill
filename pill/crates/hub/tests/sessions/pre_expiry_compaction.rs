@@ -356,9 +356,8 @@ async fn idle_mode_compacts_an_idle_thread_before_its_cache_expires_once() {
     compacts(&mut w, &compact, seq).await;
     let after = w.row();
     assert_eq!(after["state"], "warm");
-    // (The record's `last_at` moves only with a running turn's progress;
-    // what a client is shown beside it follows the transcript's newest
-    // piece, the compaction's included.)
+    assert!(before["last_at"].is_number(), "it ran a turn: {before}");
+    assert_eq!(after["last_at"], before["last_at"], "what a client orders its lists by never moves, though the transcript holds three pieces more");
     assert_eq!(after["settle_after_at"], before["settle_after_at"], "its auto-settle window never moves");
     assert_eq!(after["last_turn"], before["last_turn"], "no turn ended");
 

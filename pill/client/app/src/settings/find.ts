@@ -8,6 +8,8 @@ import type { Row } from "@pill/sync";
 import { PROJECT_TABS, SYSTEM_TABS } from "./tabs";
 import { CATEGORIES, buildCatalog, withoutStaged } from "./integrations/catalog";
 import { BUNDLED_MANIFESTS } from "./integrations/roster.gen";
+import { CHECK_IN_ADVANCED_FINDS, GENERAL_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
+import type { AdvancedFind } from "./advancedWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -47,6 +49,13 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
 /** Whether the record names a setting, wherever the hub files it (a system setting: not a project's). */
 const named = (list: Row[], name: string) => list.some((s) => str(s.scope) !== "project" && str(s.name) === name);
 
+/** One find of a page: its row's name, the words a member might type instead, its page, and the Advanced part it is in. */
+export interface PageFind extends Partial<Pick<AdvancedFind, "adv" | "or">> {
+  name: string;
+  words: string;
+  path: string[];
+}
+
 /** Which of General's rows the page draws: each one the hub's record names, on whichever tab the hub files it. */
 export function generalDrawn(list: Row[]) {
   return {
@@ -55,6 +64,7 @@ export function generalDrawn(list: Row[]) {
     // Filed under the Assistant by the hub (`settings.rs`), drawn in General (section 7.12).
     mergeDrafts: named(list, "Merge drafts to one person"),
     autoSettle: named(list, "Auto-settle"),
+    autoCompactIdle: named(list, "Auto-compact idle threads"),
     timeZone: named(list, "Time zone"),
     // A hub from before the assistant's picture (Wave 1) cannot keep one: no row, no find.
     assistantPicture: named(list, "Assistant's picture"),
@@ -65,11 +75,12 @@ export function generalDrawn(list: Row[]) {
  * General's own finds, from the whole record: only the rows the page draws, by their names on the page. `signOutHere`:
  * whether General draws "Disconnect & sign out this device" here (`offersSignOutHere`: never in the desktop app).
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
- * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone).
+ * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `advanced`: whether the hub offers
+ * the Advanced parts (`token_efficiency_settings_ui`).
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: { name: string; words: string; path: string[] } | null } = {}): Array<{ name: string; words: string; path: string[] }> {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; advanced?: boolean } = {}): PageFind[] {
   const d = generalDrawn(list);
-  const out: Array<{ name: string; words: string; path: string[] }> = [];
+  const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
   out.push({ name: "Assistant name", words: "assistant name", path: [] });
   if (d.assistantPicture) out.push({ name: "Assistant picture", words: "assistant picture photo avatar profile image", path: [] });
@@ -78,6 +89,7 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   if (d.autoSettle) out.push({ name: "Auto-settle", words: "auto settle settled quiet", path: [] });
   if (d.timeZone) out.push({ name: "Time zone", words: "time zone timezone clock auto detect", path: [] });
   out.push({ name: "Days begin in", words: "days begin usage day zone", path: [] });
+  if (opts.advanced && d.autoCompactIdle) out.push(...GENERAL_ADVANCED_FINDS.map((f) => ({ ...f, path: [] })));
   out.push({ name: "Setup guide", words: "setup guide onboarding welcome tour get started", path: [] });
   if (opts.connected) out.push(opts.connected);
   out.push({ name: "Appearance", words: "appearance theme dark light mode", path: [] });
@@ -93,6 +105,16 @@ export function generalFinds(list: Row[], opts: { signOutHere?: boolean; compani
   out.push({ name: "Support", words: "support about", path: [] });
   if (opts.signOutHere !== false) out.push({ name: "Disconnect & sign out this device", words: "sign out disconnect log out this device", path: [] });
   return out;
+}
+
+/**
+ * What the search finds on one project's page in its Advanced parts (`advanced`: whether the hub offers them), each
+ * where the record's list draws the section it is in. `project` is the page: `#/settings/projects/<project>`.
+ */
+export function projectFinds(list: Row[], project: string, advanced: boolean): PageFind[] {
+  if (!advanced || !project) return [];
+  const has = (name: string) => list.some((s) => str(s.scope) === "project" && str(s.name) === name);
+  return [...(has("Hive check-in") ? CHECK_IN_ADVANCED_FINDS : []), ...(has("Wiki") ? REVIEW_ADVANCED_FINDS : [])].map((f) => ({ ...f, path: [project] }));
 }
 
 /** What a project's search finds: its settings' tabs, then its Roles page (no tab, but found the same way). */
