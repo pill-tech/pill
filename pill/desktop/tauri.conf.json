@@ -30,7 +30,7 @@
     "targets": ["app", "dmg", "appimage", "deb", "rpm"],
     "category": "DeveloperTool",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
-    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-quickbooks", "binaries/pill-printenv", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/cua-driver", "binaries/cua-cursor-theme"],
+    "externalBin": ["binaries/pill-hub", "binaries/pill-node", "binaries/pill-gateway", "binaries/pill-watchdog", "binaries/pill-shim", "binaries/pill-sendblue", "binaries/pill-linq", "binaries/pill-zoho-cliq", "binaries/pill-dropbox-sign", "binaries/pill-quickbooks", "binaries/pill-printenv", "binaries/pill-photon", "binaries/pill-whatsapp", "binaries/pill-telegram", "binaries/pill-sandbox-boat", "binaries/pill-sandbox-instabox", "binaries/pill-sandbox-daytona", "binaries/pill-sandbox-e2b", "binaries/pill-sandbox-boxd", "binaries/pill-sandbox-sprites", "binaries/pill-sandbox-modal", "binaries/pill-sandbox-blaxel", "binaries/pill-sandbox-morph", "binaries/cua-driver", "binaries/cua-cursor-theme"],
     "resources": { "resources/app/": "app/", "resources/plugins/": "plugins/" },
     "macOS": {
       "minimumSystemVersion": "11.0"

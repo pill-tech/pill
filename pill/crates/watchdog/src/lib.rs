@@ -451,7 +451,7 @@ const GATEWAY_UNANSWERED: u32 = 3;
 
 /// The programs a swap puts in the install folder. Anything else in a
 /// release's folder (`LICENSE`, `README.md`) is left out.
-pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
+pub const BINARIES: &[&str] = &["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph"];
 /// The folders a release carries beside its programs. The app and the
 /// plugins go where `PILL_HUB_APP` and `PILL_HUB_PLUGINS` say, when set
 /// ([`OVERRIDES`]), else where the hub would look for them first
@@ -4072,7 +4072,7 @@ mod tests {
         fs::write(dir.join("share/pill/app/index.html"), "old app").unwrap();
         fs::write(staged.join("app/index.html"), "new app").unwrap();
         fs::create_dir_all(staged.join("plugins")).unwrap();
-        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
+        for name in ["pill", "pill-hub", "pill-node", "pill-gateway", "pill-watchdog", "pill-shim", "pill-sendblue", "pill-linq", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-photon", "pill-whatsapp", "pill-telegram", "pill-sandbox-boat", "pill-sandbox-instabox", "pill-sandbox-daytona", "pill-sandbox-e2b", "pill-sandbox-boxd", "pill-sandbox-sprites", "pill-sandbox-modal", "pill-sandbox-blaxel", "pill-sandbox-morph", "pill-hub.exe"] {
             fs::write(staged.join(name), name).unwrap();
         }
         for name in ["LICENSE", "README.md", "notes"] {

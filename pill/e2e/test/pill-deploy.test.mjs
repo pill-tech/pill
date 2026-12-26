@@ -1561,7 +1561,7 @@ test("node builds in pill/, from --dir or from a --ref copied into its cache", {
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.stdout.includes(`(cd pill && ${nodeCall})`), out.stdout);
   out = deploy(r, ["node", "--app", "--stage-only", "--allow-adhoc", "--dir", r.repo, "--cua-dir", cua], { FAKE_UNAME_S: "Darwin" });
-  assert.deepEqual(of(r, "cargo"), [`${nodeCall} @ ${r.repo}/pill`, `cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks @ ${r.repo}/pill`], out.stderr);
+  assert.deepEqual(of(r, "cargo"), [`${nodeCall} @ ${r.repo}/pill`, `cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-dropbox-sign --bin pill-quickbooks @ ${r.repo}/pill`], out.stderr);
 
   // Not on macOS, only --artifact.
   out = deploy(r, ["node", "--stage-only", "--allow-adhoc", "--dir", r.repo], { FAKE_UNAME_S: "Linux" });

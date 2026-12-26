@@ -408,7 +408,7 @@ fi
 # relative to the folder it runs in, as .github/workflows/release.yml gives it.
 root="$tmp/linux"
 mkdir -p "$root/repo/bundle/deb" "$root/repo/bundle/rpm" "$root/repo/bundle/appimage" "$root/stubs" "$root/tree"
-sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net"
+sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net"
 files="/usr/bin/pill-desktop /usr/lib/pill/libkrun.so.1 /usr/share/doc/pill/LICENSE-libkrun /usr/share/doc/pill/NOTICE-libkrun /etc/apparmor.d/pill-vm-krun /usr/lib/Pill/app/index.html"
 files="$files /usr/lib/pill/cua-driver /usr/lib/pill/cua-cursor-theme /usr/share/doc/pill/LICENSE-cua-driver /usr/share/doc/pill/THIRD_PARTY_NOTICES-cua-driver.md"
 files="$files /usr/share/doc/pill/LICENSE /usr/share/doc/pill/NOTICE /usr/share/doc/pill/THIRD_PARTY_NOTICES.md /usr/share/doc/pill/LICENSES-pill-vm-net.txt"

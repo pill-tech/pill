@@ -142,6 +142,8 @@ const GOLDEN: &[(&str, &[&str])] = &[
     ("make a Dropbox shared link for the photos folder", &["dropbox"]),
     ("summarize the launch plan in Dropbox Paper", &["dropbox"]),
     ("post in a Cliq channel", &["zoho-cliq"]),
+    ("send an NDA for e-signature with HelloSign", &["dropbox-sign"]),
+    ("remind the signer on a Dropbox Sign request", &["dropbox-sign"]),
     ("check my Zoho inbox email", &["zoho-mail"]),
     ("log timesheet hours on a milestone", &["zoho-projects"]),
     ("edit a notion database page", &["notion"]),
@@ -1413,16 +1415,23 @@ fn legal_core_offers_its_own_tasks_and_never_everyday_ones() {
     assert!(catalog.words("safe-docx").is_none(), "Word Comparison is held back");
 }
 
-/// PandaDoc: sending for signature, drafting from a sales template and asking
-/// who has signed offer it first. Its tags are whole phrases
+/// PandaDoc: drafting from a sales template offers it first; sending for
+/// signature and asking who has signed offer it beside Dropbox Sign, either
+/// one first. Its tags are whole phrases
 /// ("sales-quotes", "document-templates"), so everyday "quotes", "templates"
 /// or "proposals" alone never offer it, and "smart contract" vetoes it.
 #[test]
 fn pandadoc_is_offered_for_signing_and_sales_documents_and_never_for_code() {
     let catalog = bundled();
-    for task in ["send this NDA for signature", "draft a sales proposal from our template", "who has signed the contract"] {
+    let ranked = ids(&catalog, "draft a sales proposal from our template");
+    assert_eq!(ranked.first().map(String::as_str), Some("pandadoc"), "{ranked:?}");
+    // A task that names neither service is either's: both are offered.
+    for task in ["send this NDA for signature", "who has signed the contract"] {
         let ranked = ids(&catalog, task);
-        assert_eq!(ranked.first().map(String::as_str), Some("pandadoc"), "{task:?}: {ranked:?}");
+        for id in ["pandadoc", "dropbox-sign"] {
+            assert!(ranked.iter().any(|offered| offered == id), "{task:?} offers no {id}: {ranked:?}");
+        }
+        assert!(["pandadoc", "dropbox-sign"].contains(&ranked[0].as_str()), "{task:?}: {ranked:?}");
     }
     for task in [
         "write a solidity smart contract",
@@ -1433,6 +1442,34 @@ fn pandadoc_is_offered_for_signing_and_sales_documents_and_never_for_code() {
     ] {
         let ranked = ids(&catalog, task);
         assert!(!ranked.iter().any(|id| id == "pandadoc"), "{task:?} offers pandadoc: {ranked:?}");
+    }
+}
+
+/// Dropbox Sign is offered for sending, tracking and fetching what is signed,
+/// and not for these code tasks that say "contract", "template" or
+/// "signature": its tags are whole phrases, it has no bare "contracts" or
+/// "agreements" alias, and its exclude terms veto the commonest code senses.
+/// Two everyday words of its own text can still pair into a fit.
+#[test]
+fn dropbox_sign_is_offered_for_signing_and_never_for_code() {
+    let catalog = bundled();
+    for task in ["send this NDA for signature", "send an NDA for e-signature with HelloSign", "who has signed the contract", "download the signed PDF from Dropbox Sign", "get this agreement signed by the client"] {
+        let ranked = ids(&catalog, task);
+        assert!(ranked.iter().any(|id| id == "dropbox-sign"), "{task:?} offers no dropbox-sign: {ranked:?}");
+    }
+    for task in [
+        "write a solidity smart contract",
+        "audit these smart contracts for reentrancy",
+        "add a Helm template for the worker",
+        "add contract tests for the billing service",
+        "review the API contracts between these services",
+        "update the wire contract in the proto crate",
+        "change the function signatures in this module",
+        "verify the release signatures",
+        "remind me to call the dentist",
+    ] {
+        let ranked = ids(&catalog, task);
+        assert!(!ranked.iter().any(|id| id == "dropbox-sign"), "{task:?} offers dropbox-sign: {ranked:?}");
     }
 }
 

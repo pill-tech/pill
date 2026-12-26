@@ -7,7 +7,7 @@
 #
 #   <bin-dir>   build-release.sh's bin/<arch>/: pill-node, cua/cua-driver and
 #               cua/cua-cursor-theme (required); pill-shim, pill-zoho-cliq,
-#               pill-quickbooks, pill-printenv, pill-vm-krun,
+#               pill-dropbox-sign, pill-quickbooks, pill-printenv, pill-vm-krun,
 #               pill-vm-darwin, pill-vm-net and lib/libkrun.1.dylib when
 #               there (the node's helpers, beside it as in Pill.app)
 #   <out-dir>   where <out-dir>/PillNode.app is made (an old one is replaced)
@@ -26,8 +26,8 @@
 #                                    it spawns directly, to this one app
 #   Contents/MacOS/<helpers>         pill-shim, what the node runs for its
 #                                    integrations (pill-zoho-cliq,
-#                                    pill-quickbooks, pill-printenv) and the
-#                                    Isolated VM's programs
+#                                    pill-dropbox-sign, pill-quickbooks,
+#                                    pill-printenv) and the Isolated VM's programs
 #   Contents/Frameworks/libkrun.1.dylib
 #   Contents/Helpers/cua-driver, cua-cursor-theme
 #   Contents/Resources/LICENSE-cua-driver, THIRD_PARTY_NOTICES-cua-driver.md,
@@ -87,7 +87,7 @@ printf 'APPL????' >"$new/Contents/PkgInfo"
 cp "$names" "$new/Contents/Resources/en.lproj/InfoPlist.strings"
 cp "$icon" "$new/Contents/Resources/icon.icns"
 cp -p "$bin_dir/pill-node" "$new/Contents/MacOS/pill-node"
-for f in pill-shim pill-zoho-cliq pill-quickbooks pill-printenv pill-vm-krun pill-vm-darwin pill-vm-net; do
+for f in pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-vm-krun pill-vm-darwin pill-vm-net; do
   [ ! -f "$bin_dir/$f" ] || cp -p "$bin_dir/$f" "$new/Contents/MacOS/$f"
 done
 for f in LICENSES-pill-vm-net.txt lib/LICENSE-libkrun lib/NOTICE-libkrun; do
@@ -106,7 +106,7 @@ cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$new/Contents/Resources/
 # Fixed modes: programs and folders 0755, the rest 0644.
 find "$new" -type d -exec chmod 0755 {} +
 find "$new" -type f -exec chmod 0644 {} +
-for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
+for f in MacOS/pill-node MacOS/pill-shim MacOS/pill-zoho-cliq MacOS/pill-dropbox-sign MacOS/pill-quickbooks MacOS/pill-printenv MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net Helpers/cua-driver Helpers/cua-cursor-theme Frameworks/libkrun.1.dylib; do
   [ ! -f "$new/Contents/$f" ] || chmod 0755 "$new/Contents/$f"
 done
 

@@ -193,10 +193,11 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const RUNTIME: &[(&str, u32)] = &[
     ("pill-node", 0o755),
     ("pill-shim", 0o755),
-    // Zoho Cliq's and QuickBooks Online's REST helpers, run by the node for
-    // their integrations (`integrations::BUILT_IN_HELPERS`): found beside
-    // the node.
+    // Zoho Cliq's, Dropbox Sign's and QuickBooks Online's REST helpers, run by
+    // the node for their integrations (`integrations::BUILT_IN_HELPERS`):
+    // found beside the node.
     ("pill-zoho-cliq", 0o755),
+    ("pill-dropbox-sign", 0o755),
     ("pill-quickbooks", 0o755),
     // What an integration's config runs to read its secret
     // (`integrations::pill_printenv_bin`), found beside the node.
@@ -3617,7 +3618,7 @@ mod tests {
 
     #[test]
     fn only_the_nodes_own_binaries_are_ever_swapped() {
-        for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-quickbooks", "pill-printenv", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-quickbooks.exe", "pill-printenv.exe"] {
+        for name in ["pill-node", "pill-shim", "pill", "pill-zoho-cliq", "pill-dropbox-sign", "pill-quickbooks", "pill-printenv", "pill-node.exe", "pill-shim.exe", "pill.exe", "pill-zoho-cliq.exe", "pill-dropbox-sign.exe", "pill-quickbooks.exe", "pill-printenv.exe"] {
             assert!(swappable(name), "{name}");
         }
         for name in ["pill-hub", "pill-hub.exe", "pill-watchdog", "pill-gateway", "pill-gateway.exe", "pill-hub.prev", "pill-node.prev", "pill-release", ""] {

@@ -1902,14 +1902,15 @@ mod tests {
         }
     }
 
-    /// Real lines: Microsoft Sentinel's, Zoho Cliq's and Shopify's sign-in
-    /// gone are signed out; Nextcloud's address not reached is a passing
-    /// outage, in the background as in the member's own test.
+    /// Real lines: Microsoft Sentinel's, Zoho Cliq's, Dropbox Sign's and
+    /// Shopify's sign-in gone are signed out; Nextcloud's address not reached
+    /// is a passing outage, in the background as in the member's own test.
     #[test]
     fn real_sign_in_ended_and_unreached_lines_are_read_as_they_mean_it() {
         let signed_out: &[(&str, &str)] = &[
             ("microsoft-sentinel", "its MCP server did not start: Azure credentials not found. Run `az login`, or set AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET."),
             ("zoho-cliq", "Zoho Cliq refused the sign-in (oauthtoken_invalid): sign in again in Settings, Integrations"),
+            ("dropbox-sign", "Dropbox Sign refused the API key (401 unauthorized): paste a new one in Settings, Integrations"),
             ("shopify", "Error: Authorization is required to continue, but the current environment does not support interactive prompts."),
             ("shopify", "Error: No stored app authentication found for acme-store.myshopify.com"),
         ];

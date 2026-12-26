@@ -44,6 +44,7 @@ const TRIGGERED = [
   "pill/crates/node/src/integration_egress/w0.rs",
   "pill/crates/plugin/src/integration.rs",
   "pill/crates/plugin/src/installer.rs",
+  "pill/crates/plugin/src/bin/pill-dropbox-sign.rs",
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
   "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
   "pill/crates/node/src/bin/pill-printenv.rs",
@@ -1798,7 +1799,7 @@ test("Mac leg: the build is the hub with Pill's own helpers, then the node, into
   assert.equal(r.result, "0", r.err);
   const calls = r.cargo.split("\n").map((line) => line.split("|"));
   assert.deepEqual(calls.slice(0, 2).map(([, , words]) => words), [
-    "build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq",
+    "build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-dropbox-sign --bin pill-quickbooks --bin pill-zoho-cliq",
     "build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv",
   ]);
   assert.ok(calls.every(([target]) => target === r.target));

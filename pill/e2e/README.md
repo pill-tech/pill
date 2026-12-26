@@ -322,11 +322,12 @@ bash pill/e2e/scripts/release-connect-matrix-gate.sh --files "$files" \
 ```
 
 `bins.json` is `{ "commit", "binaries": { NAME: { "sha256", "relpath"? } },
-"dist"?: { "sha256" } }`, naming `pill-hub`, `pill-node`, `pill-quickbooks`,
-`pill-zoho-cliq`, `pill-printenv` and `stand_in_node`. `--expected-commit` (all 40 characters) is
-required with it: hashes alone never say what the programs were built from. Any
-mismatch is exit 3, or with `--build` and without `--require-bin-dir` a fresh
-build. `dist` is the web app's digest, which
+"dist"?: { "sha256" } }`, naming `pill-hub`, `pill-node`,
+`pill-dropbox-sign`, `pill-quickbooks`, `pill-zoho-cliq`, `pill-printenv` and
+`stand_in_node`. `--expected-commit` (all 40 characters) is required with it:
+hashes alone never say what the programs were built from. Any mismatch is exit
+3, or with `--build` and without `--require-bin-dir` a fresh build. `dist` is
+the web app's digest, which
 `node pill/e2e/lib/integration-matrix/gate-verdict.mjs --dist-digest pill/client/app/dist`
 prints; another app there is exit 3. `gate.json` lists the programs under
 `bins`, and its `dist_verified` is true only when the app was checked against

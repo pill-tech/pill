@@ -43,6 +43,12 @@ path = "src/bin/pill-linq.rs"
 name = "pill-zoho-cliq"
 path = "src/bin/pill-zoho-cliq.rs"
 
+# Dropbox Sign's REST API v3 for the built-in Dropbox Sign integration: read
+# and download, send for signature, remind and cancel, on the member's API key.
+[[bin]]
+name = "pill-dropbox-sign"
+path = "src/bin/pill-dropbox-sign.rs"
+
 # QuickBooks Online's Accounting API for the built-in QuickBooks integration:
 # read, reports and writes in a company's books, signed in by the hub.
 [[bin]]

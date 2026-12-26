@@ -65,7 +65,7 @@ gate="$pill/e2e/scripts/release-connect-matrix-gate.sh"
 matrix="$pill/e2e/lib/integration-matrix"
 # What the gate runs of a release (the helpers are the node's
 # BUILT_IN_HELPERS, and pill-printenv, which hands a config its secret).
-programs=(pill-hub pill-node pill-quickbooks pill-zoho-cliq pill-printenv)
+programs=(pill-hub pill-node pill-dropbox-sign pill-quickbooks pill-zoho-cliq pill-printenv)
 
 die() { echo "release-connect-gate: $*" >&2; exit 2; }
 say() { echo "release-connect-gate: $*" >&2; }

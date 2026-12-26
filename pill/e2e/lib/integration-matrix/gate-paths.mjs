@@ -53,6 +53,7 @@ export const TRIGGER_PATHS = Object.freeze([
   "pill/crates/plugin/src/installer",
   // The node's BUILT_IN_HELPERS, each by name: the channels' programs beside them (pill-telegram, …) go with the hub,
   // and neither tier runs one.
+  "pill/crates/plugin/src/bin/pill-dropbox-sign.rs",
   "pill/crates/plugin/src/bin/pill-quickbooks.rs",
   "pill/crates/plugin/src/bin/pill-zoho-cliq.rs",
   // What hands a config its secret (`{{secret_env_helper}}`), beside the node too.

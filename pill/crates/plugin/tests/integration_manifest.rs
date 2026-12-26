@@ -8343,6 +8343,63 @@ fn zendesk_alone_names_its_scopes_in_the_token_request_and_never_reads_its_own_e
     }
 }
 
+/// Dropbox Sign runs as Pill's own REST helper on the member's API key: one
+/// fixed host, a Read-only level held by an allowlist of the subcommands
+/// that only read (the key itself reaches the whole account), and no
+/// webhook, trigger or long run.
+#[test]
+fn dropbox_sign_reads_by_allowlist_sends_at_standard_and_reaches_one_host() {
+    let sign = track4("dropbox-sign");
+    assert_eq!((sign.runtime.mode, sign.tier), (integ::RuntimeMode::Cli, integ::IntegrationTier::OpenSourceCli));
+    assert_eq!((sign.category, sign.subcategory.as_deref()), (IntegrationCategory::BusinessFinance, Some("marketing_web_customers")));
+    assert_eq!(sign.runtime.command.as_deref(), Some("pill-dropbox-sign"));
+    assert_eq!(sign.runtime.capability_tiers, vec![integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard]);
+    let install = sign.install.as_ref().unwrap();
+    assert_eq!((install.strategy, install.package_spec.as_deref()), (InstallStrategy::SystemBinary, Some("pill-dropbox-sign")), "shipped beside pill-node");
+    let summary = sign.summary.as_deref().unwrap();
+    assert!(summary.chars().count() <= 56 && !summary.ends_with('.'), "{summary}");
+    // One pasted key, checked by a command that reads.
+    let way = sign.way(None).unwrap();
+    assert_eq!(way.flow, integ::AuthFlow::ApiKeyGuided);
+    let [key] = way.secrets else { panic!("one secret") };
+    assert_eq!((key.env.as_str(), key.required), ("DROPBOX_SIGN_API_KEY", true));
+    assert_eq!(sign.auth.test_args, strings(&["check"]));
+    assert_eq!(sign.permissions.network, strings(&["api.hellosign.com"]), "the API's host alone");
+    assert!(sign.triggers.is_empty(), "nothing polls, nothing listens");
+    let (read_only, standard) = (integ::CapabilityTier::ReadOnly, integ::CapabilityTier::Standard);
+    for call in [&["check"][..], &["account"], &["requests", "--page", "2"], &["request", "r1"], &["download", "r1", "--out", "a.pdf"], &["templates"], &["template", "t1"], &["template-download", "t1", "--out", "t.pdf"], &["team"]] {
+        assert!(sign.runtime.tier_allows(read_only, &strings(call)), "{call:?} reads");
+        assert!(sign.runtime.tier_allows(standard, &strings(call)), "{call:?} at Standard");
+    }
+    for call in [&["send", "--file", "a.pdf", "--signer", "jo@example.com"][..], &["send", "--dry-run"], &["send-template", "--template", "t1"], &["remind", "r1"], &["cancel", "r1"], &["update-signer", "r1"], &["--json", "send"]] {
+        assert!(!sign.runtime.tier_allows(read_only, &strings(call)), "{call:?} writes");
+    }
+    for call in [&["send"][..], &["send-template"], &["remind", "r1"], &["cancel", "r1"], &["update-signer", "r1"]] {
+        assert!(sign.runtime.tier_allows(standard, &strings(call)), "{call:?} at Standard");
+    }
+    assert!(blocked(&sign, &["watch"]) && blocked(&sign, &["help"]));
+    // Its own words pass from a sandbox or another machine; a file of the
+    // host's, or one named to be written there, does not.
+    use pill_proto::integrations_exec::{proxied_escaping_word, EscapeOptions};
+    let escapes = |call: &[&str]| proxied_escaping_word(&strings(call), EscapeOptions::default(), &[]).is_some();
+    for call in [
+        &["send", "--file-url", "https://example.com/nda.pdf?dl=1", "--signer", "jo@example.com:Jo Doe:0", "--title", "NDA", "--message", "Hi Jo,\nplease sign by 12/31.", "--test-mode"][..],
+        &["send-template", "--template", "t1", "--signer", "Client:jo@example.com:Jo Doe", "--cc", "Accounting:books@example.com", "--custom-field", "Cost=$20,000", "--metadata-json", r#"{"order":12}"#, "--dry-run"],
+        &["requests", "--query", "title:NDA"],
+        &["download", "r1", "--out", "signed.pdf"],
+    ] {
+        assert!(!escapes(call), "{call:?} passes from elsewhere");
+    }
+    for call in [&["send", "--file", "/etc/passwd"][..], &["send", "--file=../x.pdf"], &["download", "r1", "--out", "~/x.pdf"], &["send", "--file-url", "file:///etc/passwd"]] {
+        assert!(escapes(call), "{call:?} is refused from elsewhere");
+    }
+    // An agent is told to ask first, by every command that reaches a person.
+    let notes = sign.agent_hints.safety_notes.join(" ");
+    for word in ["send, send-template, remind, cancel or update-signer", "explicit approval", "--dry-run", "--test-mode", "legally binding"] {
+        assert!(notes.contains(word), "{word}");
+    }
+}
+
 fn track4(folder: &str) -> IntegrationManifest {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json")).unwrap();
     let manifest = IntegrationManifest::from_json(&text).unwrap_or_else(|err| panic!("{folder}: {err}"));

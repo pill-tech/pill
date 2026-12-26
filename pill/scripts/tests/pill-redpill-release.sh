@@ -8,8 +8,9 @@
 # seq stops it, --seq or not), the key (a given one that is not there
 # refused; the keychain's checked early, read just before signing, 0600,
 # never printed, gone after), the tarballs checked for pill, pill-hub and
-# pill-node (a Linux one's pill-shim and pill-zoho-cliq too, --allow-missing
-# or not; --allow-missing itself refused without --dry-run), Cua Driver in
+# pill-node (a Linux one's pill-shim, pill-zoho-cliq, pill-dropbox-sign and
+# pill-quickbooks too, --allow-missing or not; --allow-missing itself
+# refused without --dry-run), Cua Driver in
 # cua/ and the Isolated VM's helpers (all but an --allow-missing dry run;
 # the no-Home-Sandbox job_start recipe never leaves them out, and the macOS
 # build never inherits PILL_PACKAGE_ALLOW_MISSING) and a web app
@@ -315,7 +316,7 @@ case "$1" in
       # files, less FAKE_LINUX_MISSING's (what a build that may leave them
       # out did not build).
       mkdir -p "$box/s/$top/cua"; printf 'MIT' >"$box/s/$top/cua/LICENSE-cua-driver"
-      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
+      for b in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do
         case " ${FAKE_LINUX_MISSING:-} " in *" $b "*) continue ;; esac
         mkdir -p "$(dirname "$box/s/$top/$b")"; printf bin >"$box/s/$top/$b"
       done
@@ -434,7 +435,8 @@ printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEYBODY\n-----END OPENSSH PR
 chmod 0600 "$key"
 # A release tarball as package.sh lays it out: <top>/pill, pill-hub,
 # pill-node (less <missing>), and app/pill-build.json built as <app>.
-# A Linux one carries pill-shim and pill-zoho-cliq too, a macOS one
+# A Linux one carries pill-shim, pill-zoho-cliq, pill-dropbox-sign and
+# pill-quickbooks too, a macOS one
 # PillNode.app (less <missing>). Each carries Cua Driver in cua/ (its
 # licence always there, cua-driver and cua-cursor-theme less <missing>) and
 # the Isolated VM's helpers of its target with their licence and notice
@@ -446,7 +448,7 @@ mkdist() { # dir version os-arch app [missing]
   mkdir -p "$tmp/stage/$top/app" "$tmp/stage/$top/cua" "$1"
   printf 'MIT' >"$tmp/stage/$top/cua/LICENSE-cua-driver"
   case "$3" in
-    linux-*) bs+=(pill-shim pill-zoho-cliq pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
+    linux-*) bs+=(pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-net lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-aarch64 | macos-universal) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt) ;;
     macos-x86_64) bs+=(cua/cua-driver cua/cua-cursor-theme pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
   esac
@@ -677,7 +679,7 @@ exits "a --dist with no file of the version" 1 run --version 0.1.1-redpill.2 --c
 says "  ... checked the tarballs" "$tmp/err" "no release file of v0.1.1-redpill.2"
 
 # ------------------------------------------------- what the tarballs hold
-for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks pill-printenv; do
+for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
   for allow in "" --allow-missing; do
     rm -rf "$tmp/nodist"; mkdist "$tmp/nodist" 0.1.1-redpill.2 linux-x86_64 0.1.1-redpill.2 "$missing"
     : >"$log"
@@ -687,8 +689,9 @@ for missing in pill pill-hub pill-node pill-shim pill-zoho-cliq pill-quickbooks 
     says_not "  ... before sums" "$log" "pill-release sums"
   done
 done
-# pill-shim and pill-zoho-cliq are the Linux tarball's alone: a macOS one
-# without them (its node's helpers live in PillNode.app) is taken below.
+# pill-shim, pill-zoho-cliq, pill-dropbox-sign and pill-quickbooks are the
+# Linux tarball's alone: a macOS one without them (its node's helpers live in
+# PillNode.app) is taken below.
 rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2 PillNode.app
 exits "a macOS tarball with no PillNode.app is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
 says "  ... naming it" "$tmp/err" "has no PillNode.app/Contents/Info.plist"

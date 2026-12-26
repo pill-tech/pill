@@ -52,7 +52,7 @@ fi
 present() { [ -e "$1" ] || [ -L "$1" ]; }
 exe=""
 mkdir -p binaries
-sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph"
+sidecars="pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph"
 case "$system" in Linux) sidecars="$sidecars pill-vm-krun pill-vm-net" ;; Darwin) sidecars="$sidecars pill-vm-krun pill-vm-darwin pill-vm-net" ;; esac
 case "$triple" in *-windows-*) sidecars="$sidecars pill-vm-krun pill-vm-net"; exe=".exe" ;; esac
 # Cua Driver: the bundle's files from cua/ (Contents/Helpers on macOS,

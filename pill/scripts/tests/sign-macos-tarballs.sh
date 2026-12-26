@@ -242,7 +242,7 @@ FAKE
 chmod 755 "$fake/codesign" "$fake/xcrun" "$fake/spctl" "$fake/ditto" "$fake/lipo" "$fake/sleep"
 
 # -------------------------------------------------- the unsigned tarballs
-programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver cua/cua-cursor-theme"
+programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver cua/cua-cursor-theme"
 macho() { # <arch> <path> <name>: a stand-in Mach-O file, thin or universal
   mkdir -p "$(dirname "$2")"
   if [ "$1" = universal ]; then printf '\312\376\272\276\000\000\000\002\n' >"$2"; else printf '\317\372\355\376\014\000\000\001\n' >"$2"; fi

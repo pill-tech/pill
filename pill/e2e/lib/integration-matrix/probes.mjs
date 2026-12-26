@@ -288,7 +288,7 @@ export function installRootCause(error) {
   if (/sha-?256|checksum|digest/i.test(t) && /mismatch|differ|does not match|expected/i.test(t)) return "sha_mismatch";
   if (/\.npmrc|npm config/i.test(t)) return "npmrc";
   if (/^(npm|uv|cargo|brew) is not on this machine/i.test(t)) return "toolchain_missing";
-  if (/ is not on this machine: install it/i.test(t)) return "system_binary_absent";
+  if (/ is not on this machine(: install it|\. It comes with Pill)/i.test(t)) return "system_binary_absent";
   if (/`(npm|uv|cargo|brew)` is not on|(npm|uv|cargo|brew)[^.]{0,40}not (found|on (this|the) (node|machine)'?s? PATH)|no (npm|uv|cargo|brew|homebrew)/i.test(t)) return "toolchain_missing";
   if (/not on (this|the) (machine|node)'?s? PATH|install it (yourself|first)|system binary|is not installed on/i.test(t)) return "system_binary_absent";
   if (/no (download|release|artifact|asset) for|platform|architecture|arch\b|not offered for|unsupported (os|system|platform)|does not run on/i.test(t)) return "platform_unsupported";

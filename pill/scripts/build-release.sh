@@ -347,9 +347,9 @@ if [ "$os" = linux ]; then
   node_cargo_env=(env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS)
   # What the node's workspace builds, checked static (static_elf).
   # Pill's own helpers the node runs for an integration too (pill-zoho-cliq,
-  # pill-quickbooks),
-  # built for the node's target from the hub's workspace.
-  static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks)
+  # pill-dropbox-sign, pill-quickbooks), built for the node's target from the
+  # hub's workspace.
+  static_bins=(pill-node pill-shim pill-printenv pill-zoho-cliq pill-dropbox-sign pill-quickbooks)
 fi
 
 # GNU tar, as package.sh finds it (gtar on macOS): a part's.
@@ -415,7 +415,7 @@ vm_parts() { # arch
 
 exe=""
 [ "$os" = windows ] && exe=".exe"
-bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe" "cua/cua-cursor-theme$exe")
 
 # The node's Linux programs (static_bins) each a static ELF: no program
@@ -450,7 +450,7 @@ static_elf() { # file...: each a static ELF, or say which is not and fail
 # Both workspaces build pill-shim. On Linux the node's programs
 # (static_bins) come from the musl target's folders alone: the node's
 # first (pill-printenv is its alone, and its static pill-shim wins), then the hub's (pill-zoho-cliq,
-# pill-quickbooks).
+# pill-dropbox-sign, pill-quickbooks).
 # Never the glibc folder, where the hub's --workspace --bins leaves
 # dynamic twins of pill-shim and those helpers (pill-node is the node's
 # own workspace's alone, pill/crates/node, so it has none there) that
@@ -792,12 +792,12 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
     echo "build-release.sh: warning: pill-node's workspace does not build for $nt; left out (dry run)" >&2
   fi
   # The node's helpers from the hub's workspace (pill-zoho-cliq,
-  # pill-quickbooks), built for
-  # the node's own target: static on Linux, as pill-node is.
+  # pill-dropbox-sign, pill-quickbooks), built for the node's own target:
+  # static on Linux, as pill-node is.
   if [ "$nt" != "$t" ]; then
-    if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks --manifest-path "$src/pill/Cargo.toml"); then
+    if ! (cd "$pill" && ${node_cargo_env[@]+"${node_cargo_env[@]}"} cargo build --release --locked --target "$nt" -p pill-plugin --bin pill-zoho-cliq --bin pill-dropbox-sign --bin pill-quickbooks --manifest-path "$src/pill/Cargo.toml"); then
       [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
-      echo "build-release.sh: warning: pill-zoho-cliq and pill-quickbooks do not build for $nt; left out (dry run)" >&2
+      echo "build-release.sh: warning: pill-zoho-cliq, pill-dropbox-sign and pill-quickbooks do not build for $nt; left out (dry run)" >&2
     fi
   fi
   # Before what cargo built is copied out to be packed.

@@ -36,7 +36,7 @@ one() { # the one file matching a glob
 deb="$(one "$bundle"/deb/*.deb)"
 rpm="$(one "$bundle"/rpm/*.rpm)"
 appimage="$(one "$bundle"/appimage/*.AppImage)"
-sidecars=(pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net)
+sidecars=(pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-krun pill-vm-net)
 # Cua Driver: Pill's own copy beside libkrun, and its licence and notices.
 cua_progs=(/usr/lib/pill/cua-driver /usr/lib/pill/cua-cursor-theme)
 cua_docs=(/usr/share/doc/pill/LICENSE-cua-driver /usr/share/doc/pill/THIRD_PARTY_NOTICES-cua-driver.md)

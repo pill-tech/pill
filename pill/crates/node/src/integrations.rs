@@ -1335,7 +1335,7 @@ impl Runner {
                 let program = program.as_deref().or(order.program.as_deref()).ok_or("the manifest names no program to look for")?;
                 let found = if is_interpreter(program) { self.find_interpreter(program, fixed_args)? } else { self.find(program)? };
                 let Some(found) = found else {
-                    return Ok((false, None, Some(format!("{program} is not on this machine: install it, then check again"))));
+                    return Ok((false, None, Some(not_here(program))));
                 };
                 match expected_version {
                     None => Ok((true, None, None)),
@@ -5845,7 +5845,24 @@ enum Located {
 
 /// What a run [`Located::Missing`] says.
 fn not_installed(what: &str) -> String {
+    if BUILT_IN_HELPERS.contains(&what) {
+        return format!("{what} is not installed on this machine. {HELPER_MISSING}");
+    }
     format!("{what} is not installed on this machine")
+}
+
+/// What to do about one of [`BUILT_IN_HELPERS`] that is not beside the node:
+/// there is nothing of its own to install. An update is unpacked by the
+/// version already running, from that version's list, so a helper new in a
+/// release is first there after the update that follows.
+const HELPER_MISSING: &str = "It comes with Pill: run Pill's installer on this machine again, or take its next update";
+
+/// What an install that only looks for `program` says when it is not there.
+fn not_here(program: &str) -> String {
+    if BUILT_IN_HELPERS.contains(&program) {
+        return format!("{program} is not on this machine. {HELPER_MISSING}, then check again");
+    }
+    format!("{program} is not on this machine: install it, then check again")
 }
 
 /// Whether a run's interpreter is pinned by Java's `-jar ./tool.jar`
@@ -5972,9 +5989,9 @@ fn private_dir_make(dir: &Path) -> Result<(), String> {
 
 /// pill's own helper programs an integration runs (`install.strategy:
 /// system_binary`), shipped in the release beside `pill-node` itself:
-/// Zoho Cliq's and QuickBooks Online's REST helpers. Only these are looked for
-/// there.
-pub const BUILT_IN_HELPERS: &[&str] = &["pill-quickbooks", "pill-zoho-cliq"];
+/// Dropbox Sign's, QuickBooks Online's and Zoho Cliq's REST helpers. Only these
+/// are looked for there.
+pub const BUILT_IN_HELPERS: &[&str] = &["pill-dropbox-sign", "pill-quickbooks", "pill-zoho-cliq"];
 
 /// Pill's own `pill-printenv`
 /// ([`pill_proto::integrations_exec::SECRET_ENV_HELPER_BIN`]), beside this
@@ -12684,6 +12701,13 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let look = |program: &str| InstallOrder { integration_id: "example".into(), plugin_id: "dev.pill.example".into(), step: InstallStep::PathCheck { program: Some(program.into()), expected_version: None, fixed_args: Vec::new() }, ..InstallOrder::default() };
         assert!(matches!(runner.answer(IntegrationOp::Install { install: look("ex-tool") }).await, IntegrationResult::Installed { installed: true, .. }));
         assert!(matches!(runner.answer(IntegrationOp::Install { install: look("not-here-at-all") }).await, IntegrationResult::Installed { installed: false, reason: Some(reason), .. } if reason.contains("not on this machine")));
+        // Pill's own helper, not beside the node: never "install it".
+        for helper in BUILT_IN_HELPERS {
+            let IntegrationResult::Installed { installed: false, reason: Some(reason), .. } = runner.answer(IntegrationOp::Install { install: look(helper) }).await else { panic!("{helper} is not here") };
+            assert!(reason.contains("comes with Pill") && reason.contains("Pill's installer") && !reason.contains("install it"), "{reason}");
+            assert!(not_installed(helper).contains("comes with Pill") && not_installed(helper).contains("is not installed on this machine"));
+        }
+        assert_eq!(not_installed("gh"), "gh is not installed on this machine");
         let _ = std::fs::remove_dir_all(dir);
     }
 

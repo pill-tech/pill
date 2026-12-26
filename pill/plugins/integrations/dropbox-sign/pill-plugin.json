@@ -1,0 +1,102 @@
+{
+  "spec": 1,
+  "id": "dev.pill.dropbox-sign",
+  "name": "Dropbox Sign",
+  "aliases": ["HelloSign", "e-signature"],
+  "version": "0.1.0",
+  "kind": "integration",
+  "publisher": "pill.dev",
+  "built_in": true,
+  "icon": "icon.svg",
+  "summary": "Signature requests, templates and signed PDFs",
+  "about": "Sends files and templates for signature, tracks who has signed and reminds those who haven't.",
+  "tags": ["dropbox-sign", "hellosign", "esignature", "document-signing", "signature-requests", "signed-agreements", "nda"],
+  "setup_url": "https://app.hellosign.com/home/myAccount#api",
+  "setup_note": "In Dropbox Sign, open Settings, then API, and create an API key.",
+  "setup_steps": [
+    { "text": "In Dropbox Sign, open Settings, then API." },
+    { "text": "Under API keys, generate a key and copy it." },
+    { "text": "Paste it here. Pill keeps it encrypted on the machine that runs Dropbox Sign." }
+  ],
+  "tips": [
+    {
+      "title": "Signatures are legally binding",
+      "text": "A request sent for real reaches real people and is legally binding. Test requests are free and never binding: ask for one to try a document out first."
+    },
+    {
+      "title": "Sending needs a paid API plan",
+      "text": "Dropbox Sign sends real requests only on a paid API plan. Without one you can still read requests and templates, and send test requests."
+    },
+    {
+      "title": "Read-only is held by Pill",
+      "text": "A Dropbox Sign API key reaches the whole account. At Read-only, Pill runs only the commands that look things up and download files."
+    }
+  ],
+  "category": "business_finance",
+  "subcategory": "marketing_web_customers",
+  "tier": "open_source_cli",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/pill-tech/pill",
+  "binary_name": "pill-dropbox-sign",
+  "install": {
+    "strategy": "system_binary",
+    "package_spec": "pill-dropbox-sign",
+    "no_auto_update": true
+  },
+  "runtime": {
+    "mode": "cli",
+    "command": "pill-dropbox-sign",
+    "blocked_subcommands": [["watch"], ["help"]],
+    "os_support": ["macos", "linux"],
+    "execution_locality": "any_node",
+    "capability_tiers": ["read_only", "standard"],
+    "tier_subcommands": {
+      "read_only": [["check"], ["account"], ["requests"], ["request"], ["download"], ["templates"], ["template"], ["template-download"], ["team"]]
+    }
+  },
+  "profiles": {
+    "multi_profile": true,
+    "isolation": "xdg_env",
+    "default_profile": "default"
+  },
+  "auth": {
+    "flow": "api_key_guided",
+    "secrets": [
+      {
+        "name": "api_key",
+        "env": "DROPBOX_SIGN_API_KEY",
+        "label": "API key",
+        "create_url": "https://app.hellosign.com/home/myAccount#api",
+        "create_label": "Create an API key in Dropbox Sign",
+        "create_note": "Under API, generate a key and copy it. Legally binding requests need a paid API plan; test requests are free."
+      }
+    ],
+    "test_args": ["check"]
+  },
+  "agent_hints": {
+    "summary_line": "Dropbox Sign: send files or templates for e-signature, track who has signed, remind, cancel, download signed PDFs.",
+    "recommend_when": "Use to send a contract, NDA or template for e-signature with Dropbox Sign (HelloSign), see who has signed, remind a signer or download the signed PDF. Not for Docusign accounts, or for editing a PDF.",
+    "capability_tags": ["esignature", "document-signing", "signature-requests", "document-templates", "signed-pdfs"],
+    "exclude_terms": ["smart contract", "api contract", "data contract", "contract test", "function signature"],
+    "quick_examples": [
+      "pill-dropbox-sign requests --page-size 20",
+      "pill-dropbox-sign request <REQUEST_ID>",
+      "pill-dropbox-sign templates",
+      "pill-dropbox-sign send-template --template <TEMPLATE_ID> --signer \"Client:jo@example.com:Jo Doe\" --title \"NDA\" --dry-run",
+      "pill-dropbox-sign send --file-url https://example.com/nda.pdf --signer \"jo@example.com:Jo Doe\" --title \"NDA\" --test-mode",
+      "pill-dropbox-sign download <REQUEST_ID> --out signed.pdf"
+    ],
+    "safety_notes": [
+      "Never run send, send-template, remind, cancel or update-signer without the member's explicit approval in this conversation. Show the documents or template, every recipient, the signing order and the message first.",
+      "Run a send with --dry-run first: it checks everything and prints the request without calling Dropbox Sign. Use --test-mode for anything that is a trial: a test request is not legally binding.",
+      "Without --test-mode a send is live: it emails real people, is legally binding and uses the account's paid API quota. A canceled request cannot be brought back.",
+      "If a send fails saying it may have gone through, look at requests before sending again: a second send is a second agreement.",
+      "On the member's own machine give --file and --out absolute paths. Called from a sandbox or another machine, absolute paths are refused and the member's files are out of reach: send with --file-url.",
+      "A template keeps its own signing order: send-template takes a role, email and name for each signer, and no order.",
+      "download and template-download write a new file only, never over one that is there."
+    ]
+  },
+  "permissions": {
+    "network": ["api.hellosign.com"]
+  }
+}

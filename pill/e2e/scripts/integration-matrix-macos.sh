@@ -122,7 +122,7 @@ if [ "${PILL_MATRIX_SKIP_BUILD:-0}" != 1 ]; then
   # The node's BUILT_IN_HELPERS go beside it (without them their installs are refused), in the hub's call: one of
   # their own builds what they share with it again.
   say "building pill-hub and Pill's own helpers (release)"
-  cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq >>"$log" 2>&1 || { tail -40 "$log" >&2; fail "cargo build pill-hub and helpers"; }
+  cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-dropbox-sign --bin pill-quickbooks --bin pill-zoho-cliq >>"$log" 2>&1 || { tail -40 "$log" >&2; fail "cargo build pill-hub and helpers"; }
   say "building pill-node (release)"
   cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv >>"$log" 2>&1 || { tail -40 "$log" >&2; fail "cargo build pill-node"; }
   say "build took $(( $(date +%s) - t1 )) s"

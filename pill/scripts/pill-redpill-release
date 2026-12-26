@@ -90,9 +90,10 @@
 #                         (PILL_PACKAGE_ALLOW_MISSING=1, e.g. no libkrun or
 #                         no Cua Driver); a real release ships every one.
 #                         The tarballs checked still need pill, pill-hub
-#                         and pill-node (on Linux pill-shim and
-#                         pill-zoho-cliq, pill-quickbooks and pill-printenv too, on macOS
-#                         PillNode.app);
+#                         and pill-node (on Linux pill-shim,
+#                         pill-zoho-cliq, pill-dropbox-sign,
+#                         pill-quickbooks and pill-printenv too, on
+#                         macOS PillNode.app);
 #                         without it they need Cua Driver (cua/) and the
 #                         Isolated VM's helpers too. The job_start call
 #                         printed without a Home Sandbox builds with none
@@ -314,8 +315,8 @@
 #      table is kept (PILL_HARNESS_SMOKE_DIR, else ~/.cache/pill-harness-smoke,
 #      v<version>-<sha12>.md) and printed to post on ops/releases
 #   5. every tarball holds pill, pill-hub and pill-node (a Linux one
-#      pill-shim, pill-zoho-cliq, pill-quickbooks and pill-printenv too, a macOS one
-#      PillNode.app), and
+#      pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks and
+#      pill-printenv too, a macOS one PillNode.app), and
 #      (but in an --allow-missing dry run) Cua Driver in cua/ and the
 #      Isolated VM's helpers its target packs, with libkrun's and
 #      pill-vm-net's licence and notice files (tarball_helpers), and a web
@@ -486,8 +487,8 @@ tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
 }
 
 # Each release tarball holds pill, pill-hub and pill-node at its top (a
-# Linux one pill-shim, pill-zoho-cliq, pill-quickbooks and pill-printenv too, the node's
-# static helpers:
+# Linux one pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks
+# and pill-printenv too, the node's static helpers:
 # --allow-missing or not), and a web app built as
 # <app-version> (app/pill-build.json's app_version). With
 # no <app-version>, every tarball's must be the same, and <version> or
@@ -513,8 +514,8 @@ check_tarballs() { # dist version [app-version]
       grep -qxE "$top/$b(\.exe)?" <<<"$names" || fail "$(basename "$f") has no $b: a release always carries pill, pill-hub and pill-node (--allow-missing or not)"
     done
     case "$top" in *-linux-*)
-      for b in pill-shim pill-zoho-cliq pill-quickbooks pill-printenv; do
-        grep -qxF "$top/$b" <<<"$names" || fail "$(basename "$f") has no $b: a Linux release carries the node's static pill-shim, pill-zoho-cliq, pill-quickbooks and pill-printenv too (--allow-missing or not)"
+      for b in pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
+        grep -qxF "$top/$b" <<<"$names" || fail "$(basename "$f") has no $b: a Linux release carries the node's static pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks and pill-printenv too (--allow-missing or not)"
       done ;;
     esac
     case "$top" in *-macos-*)
@@ -2152,7 +2153,7 @@ echo "files:"
 said="$(check_tarballs "$work/dist" "$version" "$app_version")" || exit 1
 if [ "$allow_missing" = 1 ]; then helpers_said="; Cua Driver and the VM's helpers not required (--allow-missing dry run)"
 else helpers_said=", Cua Driver (cua/) and the Isolated VM's helpers"; fi
-echo "checked:   every tarball has pill, pill-hub and pill-node (Linux: pill-shim, pill-zoho-cliq, pill-quickbooks, pill-printenv; macOS: PillNode.app)$helpers_said, and a web app built as $said"
+echo "checked:   every tarball has pill, pill-hub and pill-node (Linux: pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks, pill-printenv; macOS: PillNode.app)$helpers_said, and a web app built as $said"
 
 # --- 5a. The Connect-Matrix gate, on the tarball's own programs. ---
 

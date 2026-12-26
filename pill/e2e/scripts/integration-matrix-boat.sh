@@ -25,7 +25,7 @@ if [ "${PILL_MATRIX_SKIP_BUILD:-0}" != 1 ]; then
   # pill-node is a workspace of its own (crates/node/Cargo.toml): one target folder holds both.
   # The node's BUILT_IN_HELPERS go beside it (without them their installs are refused), in the hub's call: one of
   # their own builds what they share with it again.
-  cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-quickbooks --bin pill-zoho-cliq >&2
+  cargo build --release --locked -p pill-hub --bin pill-hub -p pill-plugin --bin pill-dropbox-sign --bin pill-quickbooks --bin pill-zoho-cliq >&2
   cargo build --release --locked --manifest-path crates/node/Cargo.toml --bin pill-node --bin pill-printenv >&2
   echo "[matrix-boat] build took $(( $(date +%s) - t0 )) s" >&2
 fi

@@ -91,10 +91,10 @@
 #                 gate.json's dist_verified is true only when it was checked.
 #                 A release's own: pill/scripts/release-connect-gate.sh
 # Build:          --build compiles pill-hub, pill-node, Pill's own helpers
-#                 the node runs from beside it (pill-quickbooks,
-#                 pill-zoho-cliq, pill-printenv) and stand_in_node (release, into
-#                 pill/target) and the web app when its dist is missing,
-#                 before the run. Programs --bin-manifest proves are not
+#                 the node runs from beside it (pill-dropbox-sign,
+#                 pill-quickbooks, pill-zoho-cliq, pill-printenv) and stand_in_node
+#                 (release, into pill/target) and the web app when its
+#                 dist is missing, before the run. Programs --bin-manifest proves are not
 #                 built again; --bin-dir with no manifest proves nothing, so
 #                 --build builds unless --require-bin-dir. The Seatbelt smoke
 #                 builds its test into pill/target too, whatever is given
@@ -114,7 +114,7 @@ pill="$(cd "$e2e/.." && pwd)"
 repo="$(cd "$pill/.." && pwd)"
 verdict_js="$e2e/lib/integration-matrix/gate-verdict.mjs"
 # The node's BUILT_IN_HELPERS, run from beside it: without them their installs are refused, a P2 that gates nothing.
-helpers=(pill-quickbooks pill-zoho-cliq)
+helpers=(pill-dropbox-sign pill-quickbooks pill-zoho-cliq)
 # The node's workspace's own, beside it too: without it a config reads its secret through the system's printenv.
 node_helpers=(pill-printenv)
 

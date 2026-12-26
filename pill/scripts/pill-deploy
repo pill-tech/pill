@@ -1661,7 +1661,7 @@ case "$cmd" in
         cp "$artifact" "$tmp/pill-node"
         # Pill's own helpers for its integrations, where they were put
         # beside the artifact (the app needs them: check-macos-app.sh).
-        for f in pill-zoho-cliq pill-quickbooks pill-printenv; do
+        for f in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
           [ ! -f "$(dirname "$artifact")/$f" ] || cp -p "$(dirname "$artifact")/$f" "$tmp/$f"
         done
       else
@@ -1690,15 +1690,15 @@ case "$cmd" in
           && cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-node" "$tmp/pill-node" \
           && { [ "$app" != 1 ] || cp "${CARGO_TARGET_DIR:-crates/node/target}/release/pill-printenv" "$tmp/pill-printenv"; }) \
           || fail "cargo build of pill-node failed"
-        # Pill's own helpers the node runs for its Zoho Cliq and QuickBooks
-        # integrations, from the main workspace (pill-plugin): PillNode.app
-        # carries them beside the node (a bare node keeps the ones its install
-        # put beside it).
+        # Pill's own helpers the node runs for its Zoho Cliq, Dropbox
+        # Sign and QuickBooks integrations, from the main workspace
+        # (pill-plugin): PillNode.app carries them beside the node (a bare
+        # node keeps the ones its install put beside it).
         if [ "$app" = 1 ]; then
           (cd "$src/pill" \
-            && cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-quickbooks >&2 \
-            && cp "${CARGO_TARGET_DIR:-target}/release/pill-zoho-cliq" "${CARGO_TARGET_DIR:-target}/release/pill-quickbooks" "$tmp/") \
-            || fail "cargo build of pill-zoho-cliq and pill-quickbooks failed"
+            && cargo build --release --locked -p pill-plugin --bin pill-zoho-cliq --bin pill-dropbox-sign --bin pill-quickbooks >&2 \
+            && cp "${CARGO_TARGET_DIR:-target}/release/pill-zoho-cliq" "${CARGO_TARGET_DIR:-target}/release/pill-dropbox-sign" "${CARGO_TARGET_DIR:-target}/release/pill-quickbooks" "$tmp/") \
+            || fail "cargo build of pill-zoho-cliq, pill-dropbox-sign and pill-quickbooks failed"
         fi
         if [ -n "$build_version" ]; then
           # `pill-node <version> (engine ...)`: the stamp took.
@@ -1774,13 +1774,13 @@ case "$cmd" in
         mkdir -p "$tmp/bin/cua" "$tmp/app"
         mv "$tmp/pill-node" "$tmp/bin/pill-node"
         # The node's helpers, as the bare node has them beside it.
-        for f in pill-shim pill-zoho-cliq pill-quickbooks pill-printenv pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
+        for f in pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-vm-krun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt; do
           [ ! -f "$(dirname "$bin")/$f" ] || cp -p "$(dirname "$bin")/$f" "$tmp/bin/$f"
         done
         # The helpers just built (or found beside --artifact) over the live
         # ones: they are the node's own release's. Without either, say so here,
         # before the app is made, not as check-macos-app.sh's refusal.
-        for f in pill-zoho-cliq pill-quickbooks pill-printenv; do
+        for f in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
           if [ -f "$tmp/$f" ]; then mv -f "$tmp/$f" "$tmp/bin/$f"; fi
           [ -f "$tmp/bin/$f" ] || fail "no $f to put in PillNode.app: build without --artifact, or put it beside the artifact; nothing staged"
           chmod 0755 "$tmp/bin/$f"
