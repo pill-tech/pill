@@ -17,8 +17,10 @@ const read = (p) => readFileSync(resolve(SRC, p), "utf8");
 const W = await load("runs/words");
 const T = await load("runs/target");
 const S = await load("asks/sweepApprove");
+const ST = await load("runs/standing");
 
-const RUNS = read("runs/Runs.tsx");
+// The screens in one text: the shell, a routine's page and the form, then the list, the ledger and the shared acts.
+const RUNS = ["Runs", "RoutineList", "RunLedger", "RoutineActs", "SchedulePicker"].map((f) => read(`runs/${f}.tsx`)).join("\n");
 const PARTS = read("runs/RoutineParts.tsx");
 const CSS = read("runs/runs2.css");
 
@@ -84,12 +86,12 @@ test("Routines 2: the labelled picker row puts a refusal in the hint's place and
   assert.match(PARTS, /const said = \(\) => props\.error \|\| props\.hint/, "the refusal takes the hint's place");
   assert.match(PARTS, /import \{ Code \} from "\.\.\/kit\/Code"/, "K1, the kit's code block");
   assert.match(PARTS, /compact/, "compact: 8 lines past 12");
-  assert.ok(!/from "\.\.\/kit\/[^"]+";/.test(RUNS.replace(/from "\.\.\/kit\/(Page|PhoneFoot|Button|States|Field|Menu|Sheet|Row|Toast|say)";/g, "")), "the kit is only read, never changed");
+  assert.ok(!/from "\.\.\/kit\/[^"]+";/.test(RUNS.replace(/from "\.\.\/kit\/(Page|PhoneFoot|Button|States|Field|Menu|ContextMenu|Sheet|Row|Toast|say)";/g, "")), "the kit is only read, never changed");
 });
 
 // ------------------------------------------------------------------------------------- Routines 3: the list
 
-test("Routines 3: a row reads name, trigger, what it does, health and last run, in that order, as one link", () => {
+test("Routines 3: a row reads name, when, what it does, last run and next run, in that order, as one link; its menu beside it", () => {
   const r = listRow(watching, [run({ outcome: { kind: "error", stage: "script", message: "exit 1" }, result: "failed" })]);
   assert.equal(r.name, "Sort downloads");
   assert.equal(r.trigger, "Watching with a program on Sam's Mac Studio");
@@ -98,12 +100,13 @@ test("Routines 3: a row reads name, trigger, what it does, health and last run, 
   assert.equal(r.last.word, "Failed");
   assert.equal(r.last.fault, false, "the crashed watcher's icon is the row's one fault mark");
   assert.deepEqual(r.end, { word: "Crashed", fault: true });
-  // The desktop row: one <a> holding the four cells in that order.
+  // The desktop row: one <a> holding its cells in that order.
   const row = RUNS.slice(RUNS.indexOf('<a class="rt-row"') + 2, RUNS.indexOf("</a>", RUNS.indexOf('<a class="rt-row"')));
-  const order = ["rt-c1", "w().trigger", "rt-c2", "w().does", "rt-c3", "HealthLine", "rt-c4", "w().last.word"].map((k) => row.indexOf(k));
+  const order = ["rt-c1", "cadence(r())", "rt-c2", "<Steps", "lands(r()", "rt-c3", "last().word", "rt-c4", "next().word", "rt-c5", "end().word"].map((k) => row.indexOf(k));
   assert.ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1])), `cells in order: ${order}`);
   assert.equal((row.match(/<a /g) ?? []).length, 0, "no link inside the link");
-  assert.doesNotMatch(row, /<button/, "nothing else to press in the row");
+  assert.doesNotMatch(row, /<button|<Menu/, "nothing else to press in the row");
+  assert.match(RUNS, /<\/a>\s*<span class="rt-m">\s*<Menu label=\{`Actions for \$\{x\(\)\.name\}`\}/, "its menu is the row's sibling");
 });
 
 test("Routines 3: the end word is the one that most needs saying, a fault in the fault colour", () => {
@@ -125,19 +128,19 @@ function listRow(r, runs) {
 
 test("Routines 3: the list takes the wide column, 48px rows that fold at 960 and 680 of pane, a phone row of 56", () => {
   assert.match(RUNS, /title="Routines"[\s\S]{0,80}layout="wide"/);
-  assert.match(CSS, /grid-template-columns: minmax\(0, 6fr\) minmax\(0, 6fr\) minmax\(0, 5fr\) 96px/);
+  assert.match(CSS, /grid-template-columns: 18px minmax\(0, 5fr\) minmax\(0, 4fr\) minmax\(0, 3fr\) minmax\(0, 3fr\)/);
   assert.match(CSS, /\.rt-row \{[^}]*min-height: var\(--u-row-2\)/, "48 on the desktop (--u-row-2), 56 on the phone");
   assert.match(CSS, /container: rt \/ inline-size/, "the pane is the measure, never the window");
-  assert.match(CSS, /@container rt \(max-width: 959\.98px\)[\s\S]*?grid-template-columns: minmax\(0, 5fr\) minmax\(0, 6fr\) 96px/);
-  assert.match(CSS, /@container rt \(max-width: 679\.98px\)[\s\S]*?\.rt-row > \.rt-c2 \{\s*display: none/);
+  assert.match(CSS, /@container rt \(max-width: 959\.98px\)[\s\S]*?\.rt-row > \.rt-c2 \{\s*display: none/, "what it does goes first");
+  assert.match(CSS, /@container rt \(max-width: 679\.98px\)[\s\S]*?\.rt-row > :is\(\.rt-c3, \.rt-c4\) \{\s*display: none/, "then one thing at its end");
   assert.doesNotMatch(CSS, /@media[^{]*width/, "no window-width query");
-  // The phone: the kit's two-line row, the name in the bar with no large title, the bar ends in a "New routine" icon.
-  assert.match(RUNS, /<KitRow[\s\S]*?second=\{x\(\)\.w\.trigger\}[\s\S]*?trail=/);
+  // The phone: the same row, folded; the name in the bar with no large title, the bar ends in a "New routine" icon.
+  assert.match(CSS, /html\[data-u-at="phone"\] \{\s*\.rt-head,\s*\.rt-row > :is\(\.rt-c2, \.rt-c3, \.rt-c4\) \{\s*display: none/);
   assert.match(RUNS, /<IconBtn icon="i-plus" label="New routine"/);
   assert.match(RUNS, /<Btn icon="i-plus" onClick=\{props\.make\}>New routine<\/Btn>/, "the bar's action is flat, as every screen's is");
   assert.doesNotMatch(RUNS, /class="mh"|class="pgh"|u-large/, "no large title");
   // The head row is hidden from a screen reader.
-  assert.match(RUNS, /<div class="rt-head" data-watching=\{[^\n]*\} aria-hidden="true">\s*<span>Routine<\/span>\s*<span>Does<\/span>\s*<span>Watcher<\/span>\s*<span>Last run<\/span>/);
+  assert.match(RUNS, /<div class="rt-head" aria-hidden="true">\s*<span \/>\s*<span>Routine<\/span>\s*<span>Does<\/span>\s*<span>Last run<\/span>\s*<span>Next run<\/span>/);
 });
 
 test("Routines 3: loading, empty and failed", () => {
@@ -150,11 +153,14 @@ test("Routines 3: loading, empty and failed", () => {
 
 // -------------------------------------------------------------------------------------- Routines 4: the page
 
-test("Routines 4: the sections, in order, on the reading column", () => {
+test("Routines 4: the sections, in order, beside the runs on a wide pane", () => {
   const secs = W.pageSections(shipped, names);
   assert.deepEqual(secs.map((s) => s.title), ["Trigger", "Check first", "Script", "Wakes", "Limits"]);
-  assert.match(RUNS, /<Page title=\{str\(props\.r\.name\) \|\| "Routine"\} layout="reading"/);
-  // Runs comes last, with the shipped threads under the ledger, headed "Threads".
+  assert.match(RUNS, /<Page title=\{str\(props\.r\.name\) \|\| "Routine"\} layout="wide"/);
+  // Runs and Setup: both at 920 of pane, one at a time under it, by the choice over them.
+  assert.match(CSS, /@container rt \(min-width: 920px\) \{\s*\.rt-tabs \{\s*display: none/);
+  assert.match(CSS, /\.rt-cols\[data-tab="runs"\] > \.rt-col-setup,\s*\.rt-cols\[data-tab="setup"\] > \.rt-col-runs \{\s*display: none/);
+  // The shipped threads are under the ledger, headed "Threads".
   assert.match(RUNS, /<h2 id=\{ids\.runs\}>Runs<\/h2>\s*<Ledger[\s\S]*?<RunThreads[^>]*heading/);
   assert.match(RUNS, /<h3 class="rt-th-h">Threads<\/h3>/);
 });
@@ -175,9 +181,11 @@ test("Routines 4: every fact the shipped page showed is still there (point F)", 
   assert.equal(wakes.rows[5].value.text, "Sum up the night.");
   assert.deepEqual(labels(limits), ["Runs a day", "Runs in all", "Runs so far", "Ends"]);
   assert.equal(limits.rows[3].value.text, "After 30 runs");
-  // The note, "Testing" (the shipped "Test only") and the threads are the screen's.
+  // The note, "On test" (the shipped "Test only") and the threads are the screen's; the next run is its band's.
   assert.match(RUNS, /<p class="rt-note">\{str\(props\.r\.note\)\}<\/p>/);
-  assert.match(RUNS, /props\.r\.state === "test" \? "Testing"/);
+  assert.equal(ST.standing(routine({ state: "test" }), [], names).word, "On test");
+  assert.match(RUNS, /<dt>Next run<\/dt>/);
+  assert.match(RUNS, /<h2 id=\{ids\.says\}>Instructions<\/h2>/, "what it is told, first and by its own name");
   assert.match(RUNS, /<RunThreads routine=\{id\(\)\}/);
   // Goes to opens a thread it names.
   const named = W.pageSections(routine({ does: { kind: "turn", text: "Go", to: { kind: "thread", thread: "t_journal" } } }), { ...names, goesTo: () => "Journal" });
@@ -227,6 +235,7 @@ test("Routines 4: a watching routine, its check and its script, every block on i
   assert.equal(trigger.rows[2].value.text, "fswatch: not found");
   assert.equal(trigger.rows[8].value.text, "/usr/bin/fswatch\n-0\n~/Downloads", "a program over its path and arguments");
   assert.deepEqual(labels(check), ["Goes ahead when", "Runs on", "Can read", "Stops after", "Skipped today", "Written in"]);
+  assert.deepEqual([check.rows[0].value.text, check.rows[0].help], ["It exits with 0", "Skips when it exits with 1"], "its label is not said again");
   assert.deepEqual(check.rows[2].value, { kind: "keys", names: ["DEPLOY_TOKEN"], text: "Names only, never values" });
   assert.equal(check.rows[4].value.text, "9 runs, no tokens used");
   assert.deepEqual(labels(script), ["Runs on", "Can read", "Stops after", "If it fails", "Written in"]);
@@ -240,7 +249,7 @@ test("Routines 4: a watching routine, its check and its script, every block on i
   assert.deepEqual(wakes.none, ["Nobody, unless the script fails.", 'Then an agent is woken with the words under "If it fails".']);
   assert.deepEqual(labels(limits), ["Runs a day", "Runs so far", "Ends"]);
   assert.match(RUNS, /restart=\{\(\) => void restart\(\)\}/);
-  assert.match(PARTS, /Turn off and on/);
+  assert.match(RUNS, /Restart watcher/, "one press, over the page");
 });
 
 test("Routines 4: an unset value is a word or its row is left out, never a dash", () => {
@@ -273,15 +282,22 @@ test("Routines 4: an unset value is a word or its row is left out, never a dash"
   assert.doesNotMatch(RUNS, /[>"]\s*[—–]\s*[<"]|>\s*-\s*</, "no dash drawn for a value in the screen's source");
 });
 
-test("Routines 4: Test without running, Remove routine (asks first), Run now while a run is going", () => {
-  assert.match(RUNS, /\{ value: "test", label: "Test without running"/);
-  assert.match(RUNS, /\{ value: "remove", label: "Remove routine", icon: "i-x", danger: true \}/);
-  assert.match(RUNS, /act\.act\("routine\.test", \{ routine: id\(\) \}\)/);
-  assert.match(RUNS, /rm\.act\("routine\.remove", \{ routine: id\(\) \}\)/);
+test("Routines 4: Test run (asks first, and puts it back), Remove routine (asks first), Run now while a run is going", () => {
+  assert.match(RUNS, /\{ value: "test", label: "Test run"/);
+  assert.match(RUNS, /\{ value: "stay", label: "Test without running"/, "what a hub that offers no Test run has, and a routine its reader runs");
+  assert.match(RUNS, /\{ value: "remove", label: "Remove routine", icon: "i-trash", danger: true \}/);
+  // On test, one run, and back as it was: never left on test unasked, whatever the run answered.
+  // What each answer leads to is run in routines-test-run.test.mjs, and on a real hub in routines-safety-browser.test.mjs.
+  assert.match(RUNS.slice(RUNS.indexOf("function TestSheet(")), /await testRun\(r, stay\(\), \{ send, once: testsOnce, online: \(\) => status\(\)\?\.line === "open" \}\)/);
+  const test = read("runs/testRun.ts");
+  const order = ['send("routine.test"', 'send("routine.run_now"', 'if (stay || was === "test") return why;', 'send(was === "off" ? "routine.turn_off" : "routine.turn_on"'].map((k) => test.indexOf(k));
+  assert.ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1])), `${order}`);
+  assert.match(test, /\{ expect: \[\{ row: \{ kind: "routine", id: routine \}, rev \}\] \}/, "each for the routine as it was seen");
+  assert.match(RUNS, /rm\.act\("routine\.remove", \{ routine: str\(r\(\)\.id\) \}\)/);
   assert.match(RUNS, /<Confirm[\s\S]*?title="Remove routine\?"[\s\S]*?ok="Remove routine"/, "remove asks first (ruling 19)");
   assert.match(RUNS, /aria-disabled=\{props\.r\.running \|\| run\.busy\(\) \? "true" : undefined\}[^>]*aria-describedby=\{props\.r\.running \? busyId : undefined\}/);
   assert.match(RUNS, /toast\("A run is going\. Run it again when that one ends\."\)/);
-  assert.match(RUNS, /setSaid\(v \? "Turned on" : "Turned off"\)/);
+  assert.match(RUNS, /setSaid\(v \? "Resumed" : "Paused"\)/);
   assert.match(RUNS, /<Live text=\{said\(\)\} \/>/, "said in a polite live region");
   const going = W.outcome({ id: "u9", ended: null }, routine({ running: { run: "u9", stage: "gate" } }), names);
   assert.equal(going.line, "Running the check");
@@ -304,14 +320,15 @@ test("Routines 5: ten rows at a time, '10 of 126 runs' and 'Show 10 more'", () =
 });
 
 test("Routines 5: a run opens in place on the desktop and keeps the focus; the phone pushes its own screen", () => {
-  assert.match(RUNS, /<button type="button" class="rt-run" data-k=\{str\(x\(\)\.id\)\} aria-expanded=\{isOpen\(\) \? "true" : "false"\} aria-controls=\{isOpen\(\) \? did : undefined\}/);
+  assert.match(RUNS, /<button type="button" class="rt-run" data-k=\{id\(\)\} aria-expanded=\{props\.open \? "true" : "false"\} aria-controls=\{props\.open \? did\(\) : undefined\}/);
   assert.match(RUNS, /The opened row keeps the focus[\s\S]*?\.focus\(\)/);
-  assert.match(RUNS, /onClick=\{\(\) => props\.push\(str\(x\(\)\.id\)\)\}/);
+  assert.match(RUNS, /onClick=\{\(\) => props\.push\(id\(\)\)\}/);
   assert.match(RUNS, /title="Run not found" text="Old runs are not kept for ever\."/);
   assert.match(CSS, /grid-template-columns: var\(--rt-when\) minmax\(0, 1fr\) minmax\(0, auto\) 16px/);
-  // The time column is a fact's name column (`.u-facts`' 148), so the ledger keeps the facts' two edges.
-  assert.match(CSS, /--rt-when: 148px/);
-  assert.match(CSS, /@container rt \(max-width: 779\.98px\)[\s\S]*?grid-template-columns: var\(--rt-when\) minmax\(0, 1fr\) 16px[\s\S]*?\.rt-rs \{\s*display: none/);
+  // Under its day a run says its clock alone.
+  assert.match(CSS, /--rt-when: 44px/);
+  assert.match(RUNS, /<h3 class="rt-day-h">\{d\(\)\.title\}<\/h3>/);
+  assert.match(CSS, /@container rt \(max-width: 559\.98px\)[\s\S]*?grid-template-columns: var\(--rt-when\) minmax\(0, 1fr\) 16px[\s\S]*?\.rt-rs \{\s*display: none/);
   // Watcher history (Routines 6) stays out until the hub serves it (G24).
   assert.doesNotMatch(RUNS, /Watcher history/);
 });
@@ -322,18 +339,15 @@ test("Routines 5 (#32564 alignment): the ledger, its run and the list keep the c
   assert.match(CSS, /\.rt-led \.rt-det \{\s*padding: 4px 0 16px;/);
   assert.doesNotMatch(CSS, /\.rt-more > \.rt-q:first-child/);
   // The list's head and rules on the column's edges, its row's box alone 12 outside them; the board's hairline not twice.
-  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-head \{\s*padding-inline: 0;/);
-  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-list \{\s*margin-inline: 0;/);
-  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-list > li \+ li::before \{\s*content: none;/);
-  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-row \{\s*margin-inline: -12px;/);
+  assert.match(CSS, /\.rt-list > li \+ li::before \{\s*content: none;/);
+  assert.match(CSS, /html\[data-u-at="desk"\] \.rt-li \{\s*margin-inline: -12px;/);
   assert.match(CSS, /html\[data-u-at="desk"\] :is\(\.rt-row, \.rt-run, \.rt-threads \.rtr\) \{\s*outline-offset: -2px;/);
   // What a run came to is on its own line at every width, and the next step keeps the outcome's line in a narrow pane.
   assert.match(CSS, /\.rt-ro > \.rt-q \{\s*display: block;/);
-  assert.doesNotMatch(CSS, /@container rt \(max-width: 779\.98px\) \{[^@]*\.rt-led \.rt-next/);
   // The run's screen: icon and title on one line, what it came to under them on the page's edge.
   assert.match(RUNS, /<div class="rt-lead">\s*<div class="rt-lead-h" data-fault=\{x\(\)\.fault \? "icon" : undefined\}>\s*<Ic [^>]*\/>\s*<h2>\{x\(\)\.line\}<\/h2>\s*<\/div>\s*\{\/\*[^*]*\*\/\}\s*<Show when=\{x\(\)\.detail && !runError\(run\(\)!\)\}>\s*<p class="rt-q">/);
   // Said once: a run opened (or the phone's run screen) leaves its error to the Error block below it.
-  assert.match(RUNS, /<Show when=\{o\(\)\.detail && !\(isOpen\(\) && runError\(x\(\)\)\)\}>\s*<span class="rt-q">/);
+  assert.match(RUNS, /<Show when=\{o\(\)\.detail && !props\.within && !\(props\.open && runError\(x\(\)\)\)\}>\s*<span class="rt-q">/);
   // A run's Error is words: it wraps on the block's width, never scrolls sideways.
   assert.match(RUNS, /<Block [^>]*wrap=\{x\(\)\.label === "Error"\} \/>/);
 });
@@ -363,7 +377,7 @@ const said = (d, field, ctx) => T.refusals(d, ctx).find((r) => r.field === field
 
 test("Routines 7: a new routine's draft is clean; its refusals come in the form's order", () => {
   assert.deepEqual(T.refusals(draft()), []);
-  const bad = draft({ name: " ", times: "9", says: "", wake: true, perDay: "0" });
+  const bad = draft({ name: " ", times: "soon", says: "", wake: true, perDay: "0" });
   assert.deepEqual(fields(bad), ["name", "times", "says", "perDay"]);
   assert.equal(T.toFix(4), "4 things to fix before this can be saved");
   assert.equal(T.toFix(1), "1 thing to fix before this can be saved");
@@ -403,17 +417,18 @@ test("Routines 7: every refusal of the chapter, at its field, in its words", () 
   const form = RUNS.slice(RUNS.indexOf("function RoutineForm"));
   // The form and its field components (the program editor and the waits hold most of its hints).
   const fieldsAndForm = RUNS.slice(RUNS.indexOf("// ---- The form's fields"), RUNS.indexOf("function Review("));
-  const hints = [...(fieldsAndForm.match(/hint="[^"]*"/g) ?? []), ...(fieldsAndForm.match(/hint=\{`[^`]*`\}/g) ?? [])];
-  assert.ok(hints.length >= 14, `the form's hints are read: ${hints.length}`);
+  const hints = [...(fieldsAndForm.match(/hint="[^"]*"/g) ?? []), ...(fieldsAndForm.match(/hint=\{`[^`]*`\}/g) ?? []), T.CHECK_HINT];
+  assert.ok(hints.length >= 11, `the form's hints are read: ${hints.length}`);
   for (const hint of hints) assert.doesNotMatch(hint, /\b(16|32|64|300|570|1,?024|65,?536|3,?600|100,?000)\b/, hint);
 });
 
 test("Routines 7: a refused save moves the focus to the first refused field and says why", () => {
   assert.match(RUNS, /const list = found\(\);\s*if \(list\.length\) \{\s*setTried\(true\);\s*focusFirst\(list\);\s*return;/);
-  assert.match(RUNS, /querySelector<HTMLElement>\(`\[data-field="\$\{CSS\.escape\(f\.field\)\}"\]`\)/);
+  assert.match(RUNS, /querySelector<HTMLElement>\(`\[data-field="\$\{CSS\.escape\(x\.field\)\}"\]`\)/);
+  assert.match(RUNS, /compareDocumentPosition/, "the first as the form draws them");
   assert.match(RUNS, /aria-invalid=\{invalid\(error\(\)\)\}/, "each refused field says so");
   assert.match(RUNS, /toFix\(shownRefusals\(\)\.length\)/, "the foot counts them");
-  assert.match(RUNS, /useAct\(r \? "Not changed" : "Not made", \(reason\) => hubText\(reason\)\)/, "an unforeseen refusal, word for word");
+  assert.match(RUNS, /useAct\(r \? "Not saved" : "Not made", \(reason\) => hubText\(reason\)\)/, "an unforeseen refusal, word for word");
   // Every field the refusals name is drawn with that key.
   for (const key of ["name", "times", "every", "wait", "labels", "says", "perDay", "does", "target"]) assert.ok(RUNS.includes(`"${key}"`), key);
   for (const key of ["content", "program", "args", "canRead", "stopAfter"]) assert.ok(RUNS.includes(`fid={f("${key}")}`), key);
@@ -456,12 +471,12 @@ test("N6: a new routine with programs is shown in the script approval card befor
   // The card is N4's, read from asks/ReviewBlocks.tsx.
   assert.match(RUNS, /import \{ ScriptCard, usePlaces \} from "\.\.\/asks\/ReviewBlocks";/);
   // The form's save goes to the review first: nothing is sent for a new routine with programs.
-  const save = RUNS.slice(RUNS.indexOf("const save = async () => {"), RUNS.indexOf("const ctx: FormCtx"));
+  const save = RUNS.slice(RUNS.indexOf("const save = async (resume = false) => {"), RUNS.indexOf("const ctx: FormCtx"));
   assert.ok(save.indexOf("setReviewing(true)") > 0 && save.indexOf("setReviewing(true)") < save.indexOf('act("routine.create"'), "the review step comes before any create");
   assert.match(save, /if \(!r && draftSlots\(d\(\)\)\.length\) return void setReviewing\(true\);/);
   // The review: Approve is on from the start (reading is never required), and is what sends routine.create.
-  const review = RUNS.slice(RUNS.indexOf("function Review("));
-  assert.match(review, /if \(busy\(\)\) return;\s*const a = props\.args;\s*const ok = await act\("routine\.create"/);
+  const review = RUNS.slice(RUNS.indexOf("function Review("), RUNS.indexOf("// Routines 3, the list"));
+  assert.match(review, /if \(busy\(\)\) return;\s*const ok = await act\("routine\.create", routine\(\)\)/);
   assert.match(review, /aria-disabled=\{busy\(\) \? "true" : undefined\}[^>]*>\s*Approve and turn on/, "only off while sending");
   for (const gone of ["readingReason", "notRead", "setRead", "reasonId", "<Live text={said()} />"]) assert.ok(!review.includes(gone), gone);
   assert.match(review, /<p class="rt-note">Runs on your machines as soon as the routine is on\.<\/p>/);
@@ -502,7 +517,7 @@ test("P1-1: every field of the form is a component whose value is a lazy prop, n
   const { createRequire } = await import("node:module");
   const require = createRequire(import.meta.url);
   const { transform } = require("@solidjs/compiler");
-  const out = transform(RUNS, { filename: "Runs.tsx", generate: "dom" }).code;
+  const out = transform(read("runs/Runs.tsx"), { filename: "Runs.tsx", generate: "dom" }).code;
   const compiled = out.slice(out.indexOf("function RoutineForm"), out.indexOf("function Review("));
   assert.ok(compiled.length > 1000, "the form is in the compiled output");
   assert.doesNotMatch(compiled, /=>\s*(text|pick|seg|editor|waitRows|sec)\(/, "no insert calls a field helper again");
@@ -519,8 +534,8 @@ test("P1-1: every field of the form is a component whose value is a lazy prop, n
 });
 
 test("P2-1: a second press of the saving button while the first is out sends nothing", () => {
-  const save = RUNS.slice(RUNS.indexOf("const save = async () => {"), RUNS.indexOf("const ctx: FormCtx"));
-  assert.match(save, /^const save = async \(\) => \{\s*\/\/[^\n]*\n\s*if \(busy\(\)\) return;/);
+  const save = RUNS.slice(RUNS.indexOf("const save = async (resume = false) => {"), RUNS.indexOf("const ctx: FormCtx"));
+  assert.match(save, /^const save = async \(resume = false\) => \{\s*\/\/[^\n]*\n\s*if \(busy\(\)\) return;/);
   assert.match(RUNS, /const remove = async \(\) => \{\s*if \(rm\.busy\(\)\) return;/);
   assert.match(RUNS, /const restart = async \(\) => \{\s*if \(act\.busy\(\)\) return;/);
 });
@@ -535,7 +550,7 @@ test("P2-2: a workspace wake keeps the role it wakes through a change", () => {
   assert.equal(W.pageSections({ ...was, does: a.does }, names)[3].rows[0].value.text, "Workhorse", "Who still reads the role");
   // A project's routine wakes its Hive: the hub's rule, so no role and no model is sent.
   assert.deepEqual(T.turnOf({ kind: "new_task" }, { model: "m" }, was, true), { kind: "turn", text: "", to: { kind: "new_task" } });
-  assert.match(RUNS, /const turn = turnOf\(target\(\), c, r \?\? null, !!project\(\)\);/);
+  assert.match(RUNS, /const turn = turnOf\(target\(\), c, base \?\? null, !!project\(\)\);/);
 });
 
 test("P2-3: a new routine with programs says how often it may run, so the approval card states a real limit", () => {
@@ -564,7 +579,7 @@ test("P2-4: the routine's Threads block is drawn on the tokens, with a 44px targ
 });
 
 test("P2-5: sections, their rows and a run's detail are keyed, so a routine changing under the page keeps them", () => {
-  assert.match(RUNS, /<For each=\{sections\(\)\} keyed=\{\(s\) => s\.key\}>/);
+  assert.match(RUNS, /<For each=\{used\(\)\} keyed=\{\(s\) => s\.key\}>/);
   assert.match(PARTS, /export function KeyedFacts/);
   assert.match(PARTS, /<For each=\{keys\(\)\}>/, "rows keyed by their names");
   assert.match(PARTS, /<KeyedFacts\s+items=\{props\.section\.rows\}\s+key=\{\(r\) => r\.label\}/);
@@ -579,7 +594,7 @@ test("P2-5: sections, their rows and a run's detail are keyed, so a routine chan
 });
 
 test("P2-6 (superseded): Approve is never off for reading, so a press never scrolls to a program", () => {
-  const review = RUNS.slice(RUNS.indexOf("function Review("));
+  const review = RUNS.slice(RUNS.indexOf("function Review("), RUNS.indexOf("// Routines 3, the list"));
   assert.ok(!review.includes("notRead") && !review.includes("scrollIntoView"), "no reading gate to explain");
   assert.match(review, /onClick=\{\(\) => void approve\(\)\}/);
 });
@@ -597,10 +612,10 @@ test("Minors: the page's actions, the pickers' words and the states", () => {
   assert.doesNotMatch(RUNS, /disabled=\{run\.busy\(\)\}/);
   assert.doesNotMatch(CSS, /opacity:\s*0\.5/, "the kit dims what waits");
   // Turn off and on: on only once off was taken, said once both were.
-  assert.match(RUNS, /if \(!\(await act\.act\("routine\.turn_off", \{ routine: id\(\) \}\)\)\) return;\s*if \(await act\.act\("routine\.turn_on", \{ routine: id\(\) \}\)\) setSaid\("Turned off and on"\);/);
-  // Remove asks first, with its own refusal, cleared as it opens.
+  assert.match(RUNS, /if \(!\(await act\.act\("routine\.turn_off", \{ routine: id\(\) \}\)\)\) return;\s*if \(await act\.act\("routine\.turn_on", \{ routine: id\(\) \}\)\) setSaid\("Watcher restarted"\);/);
+  // Remove asks first, with its own refusal, cleared as it closes.
   assert.match(RUNS, /const rm = useAct\("Not removed"/);
-  assert.match(RUNS, /rm\.setWhy\(""\);\s*setRemoving\(true\);/);
+  assert.match(RUNS, /rm\.setWhy\(""\);\s*props\.close\(\);/);
   // A value a picker no longer offers is named, never shown as its wire value.
   assert.match(RUNS, /missing=\{\(v\) => \{ const w = eventWords\(v\);/);
   assert.match(RUNS, /const machine = \(v: string\) => runsOnWordsOf\(v, scope\(\), names\(\)\);/);
@@ -612,13 +627,13 @@ test("Minors: the page's actions, the pickers' words and the states", () => {
   assert.match(CSS, /\.rt-link::after \{[^}]*inset: calc\(\(1lh - var\(--u-tap\)\) \/ 2\) -4px;/);
   const gone = W.pageSections(routine({ does: { kind: "turn", text: "Go", to: { kind: "thread", thread: "t_gone" } } }), { ...names, goesTo: () => "A thread", hasThread: () => false });
   assert.deepEqual(gone[3].rows.find((r) => r.label === "Goes to").value, { kind: "text", text: "A thread" });
-  // A refusal of a switch or a picker sets aria-invalid on it and names the line that says why.
-  assert.match(RUNS, /markInvalid\(doesEl, \(\) => err\("does"\), \(\) => hintId\(ctx\.idOf\("does"\)\), "\[role=switch\]"\);/);
+  // What a run does is one choice of three, so a form never holds a routine that does nothing.
+  assert.match(RUNS, /set\(\{ script: v !== "agent", wake: v !== "script" \}\)/);
   // Review 2, Minor 1: a picker's refusal is said in its hint's place, so with no refusal it stays described by the hint
-  // ("Runs on": "The agent's place is set under Wakes.").
+  // ("Runs on": "Where the program runs, not the agent.").
   assert.match(RUNS, /markInvalid\(el, error, \(\) => hintId\(id\(\)\), "select", \(\) => !!props\.hint\);/);
   assert.match(RUNS, /const rest = keep\?\.\(\) \? \[\.\.\.by, line\(\)\] : by;/);
-  assert.match(RUNS, /label="Runs on"[^\n]*hint="The agent’s place is set under Wakes\."/);
+  assert.match(RUNS, /label="Runs on"[^\n]*hint="Where the program runs, not the agent\."/);
   assert.match(RUNS, /c\.setAttribute\("aria-invalid", "true"\);/);
   // The ledger's count is said after Show 10 more, not on every new run; aria-controls only while its detail is there.
   assert.doesNotMatch(RUNS, /<span class="rt-q" role="status">/);

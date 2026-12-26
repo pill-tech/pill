@@ -1,5 +1,5 @@
 // Wave C in the page: a routine made and changed through its form (a project's same discussion, a Home routine's
-// named thread kept as it was), Run now saying what the run did, Change only on a routine that starts turns;
+// named thread kept as it was), Run now saying what the run did, Edit only on a routine that starts turns;
 // discussions and rail projects put in order by drag and by Alt+Up/Down (said, and the focus kept); an outcome and
 // a task dropped on a composer as references, shown as chips and taken off again.
 
@@ -75,15 +75,15 @@ test("routines are made and changed through their form, keep where they go, and 
     const nightly = rows(app.hub, "routine").find((r) => r.name === "Nightly QA run");
     assert.ok(nightly, "the seeded routine");
     assert.equal(nightly.does.to.kind, "same_thread");
-    // A routine's page (`#/runs/<routine>`, UNIFIED_SPEC 7.11): its top row ("Run now", "Change", "More") and its
-    // ledger; "Change" opens its form as a page of its own (`.rt-formpg`), saved by the button at its foot.
+    // A routine's page (`#/runs/<routine>`, UNIFIED_SPEC 7.11): its top row ("Run now", "Edit", "More") and its
+    // ledger; "Edit" opens its form as a page of its own (`.rt-formpg`), saved by the button at its foot.
     const PAGE = ".main .rt-pg";
     const FORM = ".main .rt-formpg";
 
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs", id: ${J(nightly.id)} } })`);
-    await app.until(`!!document.querySelector(${J(PAGE + " .rt-acts")}) && !!(${BUTTON(PAGE + " .rt-acts", "Change")})`);
-    // Change: its form says where it goes, the same discussion, and keeps that on Save.
-    await app.run(`(${BUTTON(PAGE + " .rt-acts", "Change")}).click()`);
+    await app.until(`!!document.querySelector(${J(PAGE + " .rt-acts")}) && !!(${BUTTON(PAGE + " .rt-acts", "Edit")})`);
+    // Edit: its form says where it goes, the same discussion, and keeps that on Save.
+    await app.run(`(${BUTTON(PAGE + " .rt-acts", "Edit")}).click()`);
     await app.until(`!!document.querySelector(${J(FORM)})`);
     const goesTo = await app.until(`(() => { const s = ${FIELD(FORM, "Goes to", "select")}; return s && { value: s.value, said: s.selectedOptions[0]?.textContent }; })()`);
     assert.deepEqual(goesTo, { value: "same_thread", said: "The same discussion" });
@@ -106,12 +106,12 @@ test("routines are made and changed through their form, keep where they go, and 
     assert.doesNotMatch(last, /Nothing new/);
     assert.match(last, new RegExp(run.summary));
 
-    // A routine that does not start turns is not changed into one: no Change on its page.
+    // A routine that does not start turns is not changed into one: no Edit on its page.
     const check = cmd(app.hub, "routine.create", { scope: { kind: "project", project }, name: "Health check", when: { kind: "manual" }, does: { kind: "check", name: "health" } }).result.output.row.id;
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs", id: ${J(check)} } })`);
     await app.until(`location.hash.endsWith(${J("/runs/" + check)}) && !!(${BUTTON(PAGE + " .rt-acts", "Run now")})`);
     const buttons = await app.run(`[...document.querySelectorAll(${J(PAGE + " .rt-acts button")})].map((b) => b.textContent.trim())`);
-    assert.ok(buttons.includes("Run now") && !buttons.includes("Change"), JSON.stringify(buttons));
+    assert.ok(buttons.includes("Run now") && !buttons.includes("Edit"), JSON.stringify(buttons));
 
     // A new one, to the same discussion.
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs" } })`);
@@ -119,7 +119,7 @@ test("routines are made and changed through their form, keep where they go, and 
     await app.run(`(${BUTTON(".main", "New routine")}).click()`);
     await app.until(`!!document.querySelector(${J(FORM)}) && !!(${FIELD(FORM, "Goes to", "select")})`);
     assert.ok(await app.run(SET(FIELD(FORM, "Name", "input"), "Weekly notes")));
-    assert.ok(await app.run(SET(FIELD(FORM, "Says", "textarea"), "Write up the week.")));
+    assert.ok(await app.run(SET(FIELD(FORM, "Instructions", "textarea"), "Write up the week.")));
     assert.ok(await app.run(SET(FIELD(FORM, "Goes to", "select"), "same_thread")));
     await app.run(`(${BUTTON(FORM + " .rt-foot", "Make routine")}).click()`);
     const made = await eventually(() => rows(app.hub, "routine").find((r) => r.name === "Weekly notes"), "the new routine");
@@ -131,8 +131,8 @@ test("routines are made and changed through their form, keep where they go, and 
     assert.ok(weekend, "the Weekend plans thread");
     const home = cmd(app.hub, "routine.create", { scope: { kind: "workspace" }, name: "Plan the weekend", when: { kind: "manual" }, does: { kind: "turn", text: "Plan it.", to: { kind: "thread", thread: weekend.id } } }).result.output.row.id;
     await app.run(`__pill.go({ project: null, screen: { kind: "runs", id: ${J(home)} } })`);
-    await app.until(`location.hash.endsWith(${J("/runs/" + home)}) && !!(${BUTTON(PAGE + " .rt-acts", "Change")})`);
-    await app.run(`(${BUTTON(PAGE + " .rt-acts", "Change")}).click()`);
+    await app.until(`location.hash.endsWith(${J("/runs/" + home)}) && !!(${BUTTON(PAGE + " .rt-acts", "Edit")})`);
+    await app.run(`(${BUTTON(PAGE + " .rt-acts", "Edit")}).click()`);
     // Outside a project its thread is one of "Goes to"'s choices, by its title.
     const thread = await app.until(`(() => { const s = ${FIELD(FORM, "Goes to", "select")}; return s && s.selectedOptions[0]?.textContent === 'Weekend plans' && { value: s.value, said: s.selectedOptions[0].textContent }; })()`);
     assert.deepEqual(thread, { value: "thread", said: "Weekend plans" }, "the thread by its title, not New each run");

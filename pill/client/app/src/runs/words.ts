@@ -196,6 +196,9 @@ function every(ms: unknown): string {
   return span(ms).replace(/^1 (second|minute|hour|day)$/, "$1");
 }
 
+/** The length of an interval on the wire, in ms; 0 for a schedule that has none. */
+export const everyLength = (when: unknown): number => Math.max(0, num(row(when).interval) ?? 0);
+
 /** Events a routine listens to: what happens, and what happened (the ledger). */
 export const EVENTS: Readonly<Record<string, readonly [string, string]>> = {
   "item.filed": ["a task is filed", "A task was filed"],
@@ -646,6 +649,7 @@ function hubSwap(t: string): string {
   if (/^skipped: its gate found nothing to do$/i.test(t)) return like(t, "skipped: its check found nothing to do");
   if ((m = /^a test run: it would have run its gate first(?=,|$)/i.exec(t))) return like(m[0], "a test run: it would have run its check first") + t.slice(m[0].length);
   if (/^it has no gate to run$/i.test(t)) return like(t, "it has no check to run");
+  if (/^a routine set off by events runs at most once in its debounce$/i.test(t)) return like(t, "a routine set off by events runs at most once in the time it waits");
   return t;
 }
 
@@ -740,16 +744,17 @@ export function outcome(run: Row, r: Row, n: Names = {}): Outcome {
 
 /**
  * How many of its last runs failed, one after another, and since when, `runs` newest first. A run its machine failed
- * (`infra`) neither counts nor breaks the row, and never gives the time or the error: the newest counted failure's
- * error, the oldest's start.
+ * (`infra`) and a test run neither count nor break the row, and never give the time or the error: the newest counted failure's
+ * error, the oldest's start. `most`: the newest so many alone, where the hub counts fewer (it was resumed since).
  */
-export function failingRuns(runs: Row[]): { n: number; since: number; error: string } | null {
+export function failingRuns(runs: Row[], most = Infinity): { n: number; since: number; error: string } | null {
   let n = 0;
   let first: Row | null = null;
   let last: Row | null = null;
   for (const x of list(runs).map(row)) {
-    if (!x.ended || x.infra === true) continue;
-    if (x.result !== "failed") break;
+    // A test run says nothing of the real ones: trying a failing routine never makes it read as well.
+    if (!x.ended || x.infra === true || x.result === "test") continue;
+    if (x.result !== "failed" || n >= most) break;
     n++;
     first ??= x;
     last = x;
@@ -783,6 +788,19 @@ export function setOffBy(run: Row, r: Row): string {
   const watch = event === "watch";
   const folded = 1 + (num(t?.coalesced) ?? 0);
   return `${watch ? "The watcher" : eventPast(event)}${folded > 1 ? `, ${put(folded)} ${watch ? "lines" : "events"} in one run` : ""}`;
+}
+
+/**
+ * What set a run off, for its line in the ledger, only where it is not what the routine's own trigger says of every run:
+ * "Run now", or how many events or lines were folded into it. "" for a run its schedule or one event set off.
+ */
+export function setOffShort(run: Row, r: Row): string {
+  run = row(run);
+  if (run.asked) return "Run now";
+  const t = run.trigger ? row(run.trigger) : null;
+  const folded = 1 + (num(t?.coalesced) ?? 0);
+  if (!t || folded < 2) return "";
+  return count(folded, put(t.event) === "watch" || row(row(r).when).kind === "watch" ? "line" : "event");
 }
 
 /**
@@ -1019,7 +1037,7 @@ export function pageSections(r: Row, n: PageNames = {}): PageSection[] {
   const g = r.gate ? row(r.gate) : null;
   const check = g
     ? rows(
-        text("Goes ahead when", goesAhead(g.mode).sentence),
+        text("Goes ahead when", goesAhead(g.mode).form, g.mode === "exit_code" ? "Skips when it exits with 1" : "Skips when it prints nothing"),
         text("Runs on", runsOn(g.runs_on, r, n), undefined, { icon: "laptop" }),
         readsRow(g.env_keys),
         text("Stops after", cap(stopsAfter(g.timeout_ms, "check"))),

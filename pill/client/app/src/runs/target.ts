@@ -348,17 +348,36 @@ export function everyMs(text: string): number | null {
   return rest.trim() || total <= 0 ? null : Math.round(total);
 }
 
-/** "9:00, 13:30" as minutes after midnight, each once and in order. Null when any is not a time, or there is none. */
-export function timesOf(text: string): number[] | null {
-  const bits = text.split(/[\s,;]+|\band\b/).map((b) => b.trim()).filter(Boolean);
-  if (!bits.length) return null;
-  const out: number[] = [];
-  for (const b of bits) {
-    const m = minutesOf(b);
-    if (m === null) return null;
-    if (!out.includes(m)) out.push(m);
+/** A time as a person types it, in minutes after midnight: "9", "9:30", "930", "09.30", "9pm", "9:30 pm". Null for none. */
+export function typedTime(text: string): number | null {
+  const m = /^(\d{1,2})(?:[:.h ]?(\d{2}))?\s*(am|pm|a|p)?$/i.exec(text.trim());
+  if (!m) return null;
+  let h = Number(m[1]);
+  const min = Number(m[2] ?? 0);
+  const half = m[3]?.[0]?.toLowerCase();
+  if (half) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (half === "p" ? 12 : 0);
   }
-  return out.sort((a, b) => a - b);
+  return h < 24 && min < 60 ? h * 60 + min : null;
+}
+
+/**
+ * "9:00, 13:30" as minutes after midnight, each once and in order. Null when any is not a time, or there is none. Each
+ * is read as loosely as its field reads it once left ("9" is 09:00): on a phone Save may be pressed with the field still
+ * in use.
+ */
+export function timesOf(text: string): number[] | null {
+  const out = new Set<number>();
+  for (const bit of text.split(/[,;]+|\band\b/).map((b) => b.trim()).filter(Boolean)) {
+    // "9 pm" is one time, "9:00 13:30" two.
+    const one = typedTime(bit);
+    for (const m of one !== null ? [one] : bit.split(/\s+/).map(typedTime)) {
+      if (m === null) return null;
+      out.add(m);
+    }
+  }
+  return out.size ? [...out].sort((a, b) => a - b) : null;
 }
 
 /** Lines of a text, blank ones dropped: the arguments, one a line. */
@@ -367,6 +386,20 @@ const linesOf = (text: string): string[] => text.split("\n").map((l) => l.replac
 export const namesOf = (text: string): string[] => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 /** Labels, as typed: split on commas. */
 export const labelsOf = (text: string): string[] => text.split(",").map((x) => x.trim()).filter(Boolean);
+
+/** What sets a routine off that the form has fields for. */
+const FORM_WHEN: readonly string[] = ["at", "every", "manual", "on", "watch"];
+
+/**
+ * Whether the form's draft holds all a routine is set to do, so that one made from it does the same. It has no place for
+ * an integration's trigger (read as every day at 09:00), nor for a check's call to an integration or the secrets a
+ * program is given under other names, which would be left out unsaid.
+ */
+export function formHolds(r: Row): boolean {
+  const [when, gate, does] = [rowOf(r.when), rowOf(r.gate), rowOf(r.does)];
+  const renamed = (holder: Row): boolean => Object.keys(rowOf(holder.env_secrets)).length > 0;
+  return FORM_WHEN.includes(s(when.kind)) && !gate.integration_poll && ![when, gate, does].some(renamed);
+}
 
 /** The form's draft of a routine, or of a new one. */
 export function draftOf(r?: Row | null): Draft {
@@ -475,12 +508,6 @@ export function tokensText(n: number): string {
 /** Whether the draft's wake keeps one thread, so it has a context ceiling to set (`max_context_tokens`). */
 export const rotates = (d: Draft, target: Target | null | undefined): boolean => d.wake && !d.script && target?.kind === "same_thread";
 
-/**
- * Whether a scheduled routine wakes its agent on every run with nothing to stop a run that finds nothing new: the form
- * then points at the check, which skips such a run for no tokens. A script's wake (only when it fails) is already free.
- */
-export const pollsWithoutCheck = (d: Draft): boolean => d.starts === "schedule" && (d.runs === "every" || d.runs === "at") && d.wake && !d.script && !d.check;
-
 /** A same-thread wake's ceiling: past it, the next run clears the context in place. A discussion's, in a project. "at"
  * is held to the word before it (a no-break space), so a narrow label column never leaves it alone on a line. */
 export const rotateLabel = (inProject: boolean): string => (inProject ? "Clear discussion context\u00a0at" : "Clear context\u00a0at");
@@ -488,8 +515,8 @@ export const rotateLabel = (inProject: boolean): string => (inProject ? "Clear d
 /** The hint under `rotateLabel`: its unit, and the default it is left at (only the hub knows each model's limit). */
 export const rotateHint = (_inProject: boolean): string => "Tokens. Empty is Automatic: up to 120K, or the model's limit if lower.";
 
-/** The line under "Check before each run" while `pollsWithoutCheck`. */
-export const CHECK_TIP = "Every run wakes the agent, even when nothing has changed. A check can skip those runs.";
+/** The one line under "Check before each run": what a check is, and what it saves. */
+export const CHECK_HINT = "A small program skips runs with nothing new, so they use no tokens.";
 
 /** The programs a draft runs, in the order they run. */
 export function draftSlots(d: Draft): Slot[] {
@@ -711,4 +738,12 @@ export function draftArgs(d: Draft, turn: Row, settings: Row, was?: Row | null):
   if (ceiling !== null && ceiling >= LIMITS.contextTokens) kept.max_context_tokens = ceiling;
   else if (!named) delete kept.max_context_tokens;
   return { name: d.name.trim(), when, does, gate, settings: kept };
+}
+
+/**
+ * What `routine.create` is sent for a draft's arguments. `note`: that of the routine it is made as; the form has no field
+ * for it, so a copy takes it as it is.
+ */
+export function createArgs(a: ReturnType<typeof draftArgs>, scope: Row, note = ""): Row {
+  return { scope, name: a.name, ...(note.trim() ? { note } : {}), when: a.when, does: a.does, settings: a.settings, ...(a.gate ? { gate: a.gate } : {}) };
 }

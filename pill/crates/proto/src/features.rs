@@ -200,6 +200,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
+    // Each is made of commands and rows every hub has, whatever is said
+    // here: this is only whether the app offers them. The rest of the
+    // redesign (the list's groups, a routine's page, its form's order) is
+    // drawn on every hub.
+    redpill("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.

@@ -1,5 +1,5 @@
 // Wave C's fix round (Proposals 8a, 8c, 8d and 12, Review 1): Search's Start offers and where their words go, the
-// Routines list's columns on a narrow pane when nothing watches a routine, which state words a Lineage row says, one
+// Routines list's columns on a narrow pane, which state words a Lineage row says, one
 // clock for a notice's phone row and its sheet, and Queue's phone bar with two things at its end. The rules are run
 // (`search/starts`, `thread/lineage`); the sheets and screens are read for their wiring.
 
@@ -77,19 +77,14 @@ test("Start in Search: its rule, seeded and opened as a jump, never 'Nothing fou
   assert.doesNotMatch(search, /outside\?: boolean|outside: hit\.outside/, "no field nothing reads");
 });
 
-// ── Routines: nothing watching, on a narrow pane ─────────────────────────────────────────────────────────────────────
+// ── Routines: the list's columns on a narrow pane ────────────────────────────────────────────────────────────────────
 
-test("Routines: the three-column row for no watcher holds only where four columns stand (960 and wider)", () => {
+test("Routines: a narrower pane drops a column at a time, and no column is there for some rows alone", () => {
   const css = code(source("runs/runs2.css"));
-  const rule = /\.rt-head:not\(\[data-watching\]\),\s*\.rt-list:not\(\[data-watching\]\) \.rt-row \{\s*grid-template-columns: minmax\(0, 6fr\) minmax\(0, 6fr\) 96px;\s*\}/g;
-  assert.equal([...css.matchAll(rule)].length, 1, "one such rule");
-  assert.match(css, /@container rt \(min-width: 960px\) \{\s*\.rt-head:not\(\[data-watching\]\),\s*\.rt-list:not\(\[data-watching\]\) \.rt-row \{/, "inside the wide pane's step");
-  // The narrower steps keep their own rows: 680 to 960 and under 680, never out-specified at those widths.
-  assert.match(css, /@container rt \(max-width: 959\.98px\) \{[\s\S]*?\.rt-row \{\s*grid-template-columns: minmax\(0, 5fr\) minmax\(0, 6fr\) 96px;/);
-  assert.match(css, /@container rt \(max-width: 679\.98px\) \{\s*\.rt-row > \.rt-c2 \{\s*display: none;\s*\}\s*\.rt-row \{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(96px, auto\);/);
-  // No other rule with `:not([data-watching])` sets the row's columns outside a container step.
-  const top = css.replace(/@container[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "");
-  assert.doesNotMatch(top, /:not\(\[data-watching\]\)[^{]*\{[^}]*grid-template-columns/);
+  // Every row holds the same cells (a watcher's health is what its next run says), so none has columns of its own.
+  assert.doesNotMatch(css, /data-watch/);
+  assert.match(css, /@container rt \(max-width: 959\.98px\) \{[\s\S]*?\.rt-row \{\s*grid-template-columns: 18px minmax\(0, 5fr\) minmax\(0, 3fr\) minmax\(0, 3fr\);/);
+  assert.match(css, /@container rt \(max-width: 679\.98px\) \{[\s\S]*?\.rt-row \{\s*grid-template-columns: 18px minmax\(0, 1fr\) minmax\(0, auto\);/);
 });
 
 // ── Lineage: which state words a row says ────────────────────────────────────────────────────────────────────────────

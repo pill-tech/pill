@@ -1163,7 +1163,7 @@ test("#53300 Parts B and C: the screens' own Backs ask the one rule; New discuss
   assert.match(source("asks/NoticeView.tsx"), /<Show when=\{phone\(\)\}>\s*<header class="pgh">\s*<button type="button" class="ib akv-bk"/, "a phone's, always");
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<nav class="akv-nav"/);
   assert.equal(source("runs/Runs.tsx").match(/deskBack=\{wideDetailBack\(\)\}/g)?.length, 2, "a routine, loading and drawn");
-  assert.equal(source("runs/Runs.tsx").match(/ deskBack(?:>| )/g)?.length, 3, "a run, the form and the review step the screen's own state: always");
+  assert.equal((source("runs/Runs.tsx") + source("runs/RunLedger.tsx")).match(/ deskBack(?:>| )/g)?.length, 3, "a run, the form and the review step the screen's own state: always");
   assert.match(source("outcome/Outcome.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<button type="button" class="ib bk" aria-label=\{taskBack\(\)\}/);
   // An ask's empty nav takes no row, but for the offline bar's slot after it; with no row the ask leads by the pane's 12px.
   assert.match(source("design/asks-focus.css"), /\.bd \.akv-nav:not\(:has\(>:not\(\.akv-end\),>\.akv-end>\*\)\):not\(:has\(\+\.sy-off\)\)\{display:none\}/);

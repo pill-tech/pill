@@ -5,11 +5,13 @@
 
 import { For, Match, Show, Switch, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Ic } from "../ui";
+import { Ic, iso } from "../ui";
 import { Code } from "../kit/Code";
 import { Btn, Chip } from "../kit/Button";
+import type { Row } from "@pill/sync";
+import { steps } from "./standing";
 import { beforeLastWord } from "./words";
-import type { Health, HealthIcon, OutcomeIcon, PageRow, PageSection, PageValue } from "./words";
+import type { Health, HealthIcon, Names, OutcomeIcon, PageRow, PageSection, PageValue } from "./words";
 
 /** The sprite of a watcher's health. */
 export const HEALTH_ICON: Readonly<Record<HealthIcon, string>> = { stop: "i-stop", power: "i-power", pulse: "i-pulse", pause: "i-pause", loop: "i-loop", fault: "i-fault" };
@@ -136,7 +138,7 @@ function Value(props: { row: PageRow; open?: (thread: string) => void }): JSX.El
               <Show when={v("text").icon}>
                 <Ic i={v("text").icon === "laptop" ? "i-laptop" : "i-cloud"} class="u-ic" />
               </Show>
-              <Show when={v("text").tag} fallback={v("text").text}>
+              <Show when={v("text").tag} fallback={iso(v("text").text)}>
                 {(tag) => (
                   <>
                     {beforeLastWord(v("text").text)[0]}
@@ -217,5 +219,24 @@ export function Section(props: { section: PageSection; id: string; restart?: () 
       </Show>
       {props.children}
     </section>
+  );
+}
+
+/** What a run goes through, one word a step: "Check › Hive". */
+export function Steps(props: { r: Row; names: Names }): JSX.Element {
+  return (
+    <span class="rt-steps rt-1l">
+      <For each={steps(props.r, props.names)} keyed={(s) => s.word}>
+        {(s, i) => (
+          <>
+            <Show when={i() > 0}>
+              <Ic i="i-chev" class="u-ic rt-then" />
+              <span class="u-sr">, then </span>
+            </Show>
+            <span>{iso(s().word)}</span>
+          </>
+        )}
+      </For>
+    </span>
   );
 }

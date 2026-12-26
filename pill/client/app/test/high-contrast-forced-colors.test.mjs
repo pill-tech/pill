@@ -43,6 +43,7 @@ const SHEETS = [
   ["design/in-app.css", /\.ia-card\[aria-current="true"\]/, 1],
   ["design/assistant.css", /\.ait\[aria-current\]/, 1],
   ["design/forms.css", /\.fld/, 1],
+  ["runs/runs2.css", /\.rt-days/, 1],
 ];
 
 test("the system's colours are named only under forced colors, on elements that opt out of the forced ones", () => {

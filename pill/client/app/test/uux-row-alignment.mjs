@@ -132,7 +132,7 @@ export const ROUTINES = `(() => {
   ${HELPERS}
   for (const row of document.querySelectorAll('.rt-row')) {
     const name = row.querySelector('.rt-n .rn');
-    for (const e of row.querySelectorAll(':scope>.rt-c2, :scope>.rt-c4>span:first-child, :scope>.rt-c3 .rt-hl-w')) if (e.textContent.trim()) pair('routines row', row, name, e);
+    for (const e of row.querySelectorAll(':scope>.rt-c2>.rt-steps, :scope>.rt-c3>span:first-child, :scope>.rt-c4>span:first-child, :scope>.rt-c5>span:first-child')) if (e.textContent.trim()) pair('routines row', row, name, e);
     room('routines row', row, ':scope>*>*', name?.textContent);
   }
   return { out };
@@ -140,7 +140,7 @@ export const ROUTINES = `(() => {
 
 /**
  * A routine's runs: when, how it went, the chevron, on one line; and the room above and below. A routine the seed never
- * ran has none, so a ledger is mounted in its pane as Runs.tsx draws one (`.rt-led > li > button.rt-run`), one run with
+ * ran has none, so a ledger is mounted in its pane as Runs.tsx draws one (`.rt-led > li button.rt-run`), one run with
  * a one-line outcome and one whose outcome wraps.
  */
 export const RUNS = `(() => {
@@ -156,7 +156,7 @@ export const RUNS = `(() => {
       ul.className = 'rt-led';
       ul.setAttribute('data-uux-align', '');
       // The pane's own measures (runs2.css .rt-pane), said again in case the pane is not where it is mounted.
-      ul.style.cssText = '--rt-when:148px;--rt-ic:24px;margin:0;padding:0;list-style:none';
+      ul.style.cssText = '--rt-when:44px;--rt-ic:24px;margin:0;padding:0;list-style:none';
       ul.innerHTML = run('Today 09:00', 'Finished', 'Its schedule') + run('Yesterday 09:00', 'Finished with 3 unmatched payouts listed for the finance team to reconcile against the bank files', 'Its schedule');
       host.prepend(ul);
       made = 2;

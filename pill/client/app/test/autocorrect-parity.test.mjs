@@ -24,6 +24,7 @@ const KINDS = { ".tsx": ts.ScriptKind.TSX, ".jsx": ts.ScriptKind.JSX, ".ts": ts.
 
 /** Fields that turn spellcheck off yet keep the keyboard's autocorrect, by file: how many, and why. */
 const PROSE = {
+  "src/runs/Runs.tsx": [1, "a routine's instructions, written to an agent in plain words"],
   "src/settings/Dictation.tsx": [1, "the dictation prompt, written to a model in plain words"],
 };
 

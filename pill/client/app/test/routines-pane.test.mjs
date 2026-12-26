@@ -5,7 +5,7 @@
 // and scrolled away with them. Drawn in the app at the desktop's, an iPad's and a phone's widths, in Ink and Paper: the
 // pane runs to the frame's end (the screen's foot, or the phone's dock), the page fills it, nothing but the page's body
 // scrolls, and on the phone the form's foot stays at the pane's end however far the fields are scrolled. The phone's
-// New and Change forms are a focused flow (K20, ruling 9): their foot is the kit's `PhoneFoot`, so the dock goes away
+// New and Edit forms are a focused flow (K20, ruling 9): their foot is the kit's `PhoneFoot`, so the dock goes away
 // while they are up and comes back when they close, and the pane and its foot end at the screen's foot.
 // ROUTINES_SHOTS=dir keeps a picture of each view.
 
@@ -90,18 +90,18 @@ test("Routines' pane holds its page: the list, a routine and the New routine for
       assert.ok(fills(pane), `${at} routine: the page fills the pane to the frame's end, only its body scrolls ${J(pane)}`);
       if (shots) await app.shot(`${shots}/routines-${w}-${mode}-routine.png`);
       if (phone) {
-        // A routine's Change form is the same flow: the dock goes, and comes back when its Back closes it.
+        // A routine's Edit form is the same flow: the dock goes, and comes back when its Back closes it.
         docked(pane, "routine");
-        assert.ok(await app.run(press(".main .rt-pg button", "Change")), `${at}: the open routine has no Change`);
-        await app.until(`!!document.querySelector('.main.rt-host .rt-formpg') && /^Change /.test(${title} ?? '')`, 10_000);
+        assert.ok(await app.run(press(".main .rt-pg button", "Edit")), `${at}: the open routine has no Edit`);
+        await app.until(`!!document.querySelector('.main.rt-host .rt-formpg') && /^Edit /.test(${title} ?? '')`, 10_000);
         await app.until(DOCK_OFF, 10_000);
         const change = await app.run(PANE("rt-host"));
-        assert.ok(fills(change), `${at} change: the page fills the pane, only its body scrolls ${J(change)}`);
-        focused(change, "change");
-        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-bar-back'); b?.click(); return !!b; })()`), `${at} change: no Back`);
+        assert.ok(fills(change), `${at} edit: the page fills the pane, only its body scrolls ${J(change)}`);
+        focused(change, "edit");
+        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-bar-back'); b?.click(); return !!b; })()`), `${at} edit: no Back`);
         await app.until(`!!document.querySelector('.main.rt-host .rt-pg')`, 10_000);
         await app.until(DOCK_UP, 10_000);
-        docked(await app.run(PANE("rt-host")), "routine after Change");
+        docked(await app.run(PANE("rt-host")), "routine after Edit");
       }
 
       // The New routine form.

@@ -1,5 +1,5 @@
 // Routines: a same-thread wake's context ceiling (`settings.max_context_tokens`) in the form and on the page, and the
-// gate-first tip under "Check before each run" for a scheduled wake with no check. The pure rules run here
+// one line under "Check before each run". The pure rules run here
 // (`runs/target`, `runs/words`); what only the form draws is checked in its source. Browser-free: CI's selection runs it.
 
 import { test } from "node:test";
@@ -161,19 +161,10 @@ test("a wake on a thread it names keeps a ceiling set another way: never dropped
   assert.equal(W.rotateRow({ kind: "turn", to: NAMED }, kept, true).label, "Clear discussion context\u00a0at");
 });
 
-test("gate first: a scheduled wake with no check is pointed at the check, quietly, under its switch", () => {
-  assert.equal(T.pollsWithoutCheck(draft()), true, "a new routine at set times that wakes an agent");
-  assert.equal(T.pollsWithoutCheck(draft({ runs: "every" })), true);
-  assert.equal(T.pollsWithoutCheck(draft({ check: true })), false, "it has a check");
-  assert.equal(T.pollsWithoutCheck(draft({ runs: "manual" })), false, "only run by hand");
-  assert.equal(T.pollsWithoutCheck(draft({ starts: "event" })), false, "an event is already something new");
-  assert.equal(T.pollsWithoutCheck(draft({ starts: "watch" })), false, "a watcher's line is already something new");
-  assert.equal(T.pollsWithoutCheck(draft({ wake: false, script: true })), false, "wakes nobody");
-  assert.equal(T.pollsWithoutCheck(draft({ script: true })), false, "a script wakes only when it fails, at no cost before");
-  assert.equal(T.CHECK_TIP, "Every run wakes the agent, even when nothing has changed. A check can skip those runs.");
-  // Drawn as the kit's quiet note right under "Check before each run", never as an alert.
-  const sec = RUNS.slice(RUNS.indexOf('<FormSec title="Check first">'), RUNS.indexOf('<FormSec title="Script">'));
-  assert.match(sec, /<Toggle label="Check before each run"[^\n]*\/>\s*\{\/\*[^*]*\*\/\}\s*<Show when=\{pollsWithoutCheck\(d\(\)\)\}>\s*<Note>\{CHECK_TIP\}<\/Note>\s*<\/Show>/);
-  const tip = sec.slice(sec.indexOf("pollsWithoutCheck"), sec.indexOf("</Show>", sec.indexOf("pollsWithoutCheck")));
-  assert.doesNotMatch(tip, /role=|aria-live/, "no alert, no live region");
+test("gate first: what a check saves is said once, under its switch, for every way a routine starts", () => {
+  assert.equal(T.CHECK_HINT, "A small program skips runs with nothing new, so they use no tokens.");
+  const sec = RUNS.slice(RUNS.indexOf('<FormSec title="Check first"'), RUNS.indexOf('<FormSec title="Limits"'));
+  assert.match(sec, /<Toggle label="Check before each run" hint=\{CHECK_HINT\}/);
+  assert.equal((sec.match(/CHECK_HINT/g) ?? []).length, 1);
+  assert.doesNotMatch(sec, /<Note|tokens/, "no second line that says it again");
 });

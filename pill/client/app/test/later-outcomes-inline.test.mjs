@@ -230,7 +230,10 @@ const PANE = `(() => {
 async function goesTo(app, s, where, name) {
   const open = async (id, title, project = s.project) => {
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs", id: ${J(id)} } })`);
-    await app.until(`document.querySelector('.main .rt-pg .u-bar-t')?.textContent.trim() === ${J(title)} && !!${GOES}`, 15_000);
+    await app.until(`document.querySelector('.main .rt-pg .u-bar-t')?.textContent.trim() === ${J(title)} && !!document.querySelector('.main .rt-pg .rt-tabs')`, 15_000);
+    // A pane with no room for both shows its runs first: where a run goes is under Setup.
+    await app.run(`(() => { const b = [...document.querySelectorAll('.main .rt-pg .rt-tabs button')].find((x) => x.getClientRects().length && x.textContent.trim() === 'Setup'); b?.click(); return true; })()`);
+    await app.until(`!!(${GOES})`, 15_000);
   };
   await open(s.open, "Companion notes");
   assert.equal((await app.run(GOES)).tag, null, `an open outcome says no Later ${where}`);

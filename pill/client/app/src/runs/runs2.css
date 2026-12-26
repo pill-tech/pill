@@ -1,7 +1,8 @@
 /* Routines in the unified system (spec 7.11; Routines 2 to 7 and N6). Tokens only: no colour, font, control height or
    radius of its own. The kit draws the page, its bar, rows, facts, fields, the code block and the states; this file
-   sets what the kit has no part for: the desktop's two tables (the list and the ledger), a quote, the lead of a run,
-   the top row and the form's few controls of parts.
+   sets what the kit has no part for: the list's columns, a routine's band and what is wrong with it, the ledger, the
+   composer of its instructions, the schedule's pills.
+   Flat: surfaces part by tone, rows by room; no box has an edge and nothing at rest a shadow.
    A fault is one small icon or one word in the fault colour, never both on one row (`data-fault="icon|word"`).
    Every fold reads the screen's own pane (a container on the page), never the window (ruling 4). */
 
@@ -60,6 +61,28 @@ html[data-u-at="phone"] .rt-none {
   font: var(--u-t-val);
 }
 
+/* One line, cut where it ends: a list's cell. */
+.rt-1l {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-pane .num {
+  font-variant-numeric: tabular-nums;
+}
+/* The steps of a run: words, a chevron between them. */
+.rt-steps > .rt-then {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-inline: 4px;
+  color: var(--u-text-2);
+  vertical-align: -1px;
+}
+
 /* The health line (Routines 2): an outline icon of 16, the word, then what it is doing, quiet. Never a dot. */
 .rt-hl {
   display: inline-grid;
@@ -79,26 +102,49 @@ html[data-u-at="phone"] .rt-none {
 }
 
 /* ── The list (Routines 3) ───────────────────────────────────────────────────────────────────────────────────── */
-/* The desktop's is a table on the ground: a head of grey labels, a rule under it and between rows. Its words stand on
-   the column's two edges (the bar's title and its button), a row's box 12 outside them; it is one link, 48 high
-   (ruling 28). */
+/* What narrows it, over it: where, and what sets a routine off. */
+.rt-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.rt-tools > .u-seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+/* The desktop's is a table on the ground: a head of grey labels, then three groups. A row is one link, 48 high (ruling
+   28), its box 12 outside the column's edges and its words on them; its menu stands on the room the link leaves at its
+   end. No rule between rows: the room does it. */
 .rt-head,
 .rt-row {
   display: grid;
-  grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) minmax(0, 5fr) 96px;
+  grid-template-columns: 18px minmax(0, 5fr) minmax(0, 4fr) minmax(0, 3fr) minmax(0, 3fr);
   column-gap: 16px;
-  padding-inline: 12px;
 }
 .rt-head {
   align-items: center;
   min-height: var(--u-row);
-  border-bottom: 1px solid var(--u-rule);
+  padding-inline-end: 36px;
   color: var(--u-text-2);
   font: var(--u-t-small);
 }
-.rt-head > :last-child,
-.rt-c4 {
-  text-align: end;
+.rt-grp + .rt-grp {
+  margin-top: 24px;
+}
+.rt-pane .rt-gh {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 6px;
+  color: var(--u-text-2);
+  font: var(--u-t-head);
+}
+.rt-gh > .num {
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
 }
 .rt-list {
   display: grid;
@@ -107,43 +153,35 @@ html[data-u-at="phone"] .rt-none {
   padding: 0;
   list-style: none;
 }
-.rt-list > li + li {
-  border-top: 1px solid var(--u-rule);
-}
-/* The desktop: the head and the rules on the column's edges, under the bar's title and its button; a row's box alone
-   12 outside them (its words stay on the edges). The board's list hairline (`.rl > li + li::before`) is this list's
-   rule already, so it is not drawn twice. */
-html[data-u-at="desk"] .rt-head {
-  padding-inline: 0;
-}
-html[data-u-at="desk"] .rt-list {
-  margin-inline: 0;
-}
-html[data-u-at="desk"] .rt-list > li + li::before {
+/* The board's list hairline (`.rl > li + li::before`): none here. */
+.rt-pane .rt-list > li + li::before {
   content: none;
 }
-html[data-u-at="desk"] .rt-row {
-  margin-inline: -12px;
+.rt-li {
+  position: relative;
 }
-/* A bled row's focus ring sits inside its box, clear of the scroller's edge. */
-html[data-u-at="desk"] :is(.rt-row, .rt-run, .rt-threads .rtr) {
-  outline-offset: -2px;
+html[data-u-at="desk"] .rt-li {
+  margin-inline: -12px;
 }
 .rt-row {
   align-items: start;
-  /* Its words on the row's middle, never stretched from its top: a one-line row (a routine with no trigger) keeps its
-     words in the middle of the 48, a two-line one fills it (6 + 36 + 6: the name's 20 and the trigger's 16, ruling 28); what each column ends with stands
-     on line 1. */
+  /* Its words on the row's middle, never stretched from its top: a one-line row keeps its words in the middle of the 48,
+     a two-line one fills it (6 + 36 + 6: the name's 20 and the cadence's 16, ruling 28). */
   align-content: center;
   min-height: var(--u-row-2);
   padding-block: 6px;
+  padding-inline: 12px 48px;
   border-radius: var(--u-r-panel);
   color: var(--u-text);
   font: var(--u-t-ui);
   text-decoration: none;
 }
+/* A bled row's focus ring sits inside its box, clear of the scroller's edge. */
+html[data-u-at="desk"] :is(.rt-row, .rt-run, .rt-threads .rtr) {
+  outline-offset: -2px;
+}
 @media (hover: hover) {
-  .rt-row:hover,
+  .rt-li:hover > .rt-row,
   .rt-run:hover {
     background: var(--u-hover);
   }
@@ -152,20 +190,27 @@ html[data-u-at="desk"] :is(.rt-row, .rt-run, .rt-threads .rtr) {
 .rt-run:active {
   background: var(--u-step);
 }
+.rt-kind {
+  align-self: center;
+  width: 18px;
+  height: 18px;
+  color: var(--u-text-2);
+}
 .rt-c1,
+.rt-c2,
+.rt-c3,
 .rt-c4 {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   min-width: 0;
 }
-.rt-c2,
-.rt-c3 {
-  min-width: 0;
+.rt-c5 {
+  display: none;
 }
 .rt-n {
   display: flex;
   align-items: baseline;
-  gap: 8px;
   min-width: 0;
   font: var(--u-t-name);
 }
@@ -174,68 +219,96 @@ html[data-u-at="desk"] :is(.rt-row, .rt-run, .rt-threads .rtr) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rt-off {
-  flex: none;
-  color: var(--u-text-2);
-  font: var(--u-t-small);
-}
-.rt-c4 {
+.rt-row .num {
   font-variant-numeric: tabular-nums;
 }
-/* Nothing watches any of them: no empty column, its words spread over the three that say something. Only where the
-   four columns stand (960 and wider): a narrower pane's own rows below (680 to 960, then under 680) hold there, never
-   out-specified by this one. */
-@container rt (min-width: 960px) {
-  .rt-head:not([data-watching]),
-  .rt-list:not([data-watching]) .rt-row {
-    grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) 96px;
-  }
-}
-.rt-head:not([data-watching]) > :nth-child(3),
-.rt-list:not([data-watching]) .rt-c3 {
-  display: none;
-}
-/* A routine that has not run is no news. */
-.rt-c4 > [data-none]:not([data-fault]) {
+/* What is no news: a run that has not been, a next one that no clock says. */
+.rt-row [data-none]:not([data-fault]) {
   color: var(--u-text-2);
 }
-/* A pane with no room for four columns (under 960): no head, and the row ends in one thing: the watcher's word where
-   there is a watcher (in the fault colour once it has crashed) and the last run where there is none. */
-@container rt (max-width: 959.98px) {
-  .rt-head,
-  .rt-row:not([data-watch]) > .rt-c3,
-  .rt-row[data-watch] > .rt-c4,
-  .rt-row .rt-hl > .rt-hl-i,
-  .rt-row .rt-hl > .rt-hl-d {
-    display: none;
+/* A paused routine reads a step back, all but its name. */
+.rt-grp[data-group="paused"] .rt-row :is(.rt-steps, .rt-c3 > :first-child) {
+  color: var(--u-text-2);
+}
+/* The row's menu: under a mouse as it is wanted, under a finger always. */
+.rt-m {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 8px;
+  display: grid;
+  align-content: center;
+}
+@media (hover: hover) {
+  .rt-m > .u-ib:not(:focus-visible, [aria-expanded="true"]) {
+    opacity: 0;
   }
-  .rt-row {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) 96px;
-  }
-  .rt-row .rt-hl {
-    display: block;
-    text-align: end;
-  }
-  .rt-row .rt-hl[data-fault] {
-    color: var(--u-fault);
+  .rt-li:hover > .rt-m > .u-ib {
+    opacity: 1;
   }
 }
-/* A narrow pane (under 680): the row the phone has. The name, when it runs, the one thing at its end. */
-@container rt (max-width: 679.98px) {
+@media (pointer: coarse) {
+  .rt-row {
+    padding-inline-end: 60px;
+  }
+  .rt-head {
+    padding-inline-end: 48px;
+  }
+}
+/* A pane with no room for what it does (under 960): when it went and when it goes. */
+@container rt (max-width: 959.98px) {
+  .rt-head > :nth-child(3),
   .rt-row > .rt-c2 {
     display: none;
   }
+  .rt-head,
   .rt-row {
-    grid-template-columns: minmax(0, 1fr) minmax(96px, auto);
-    align-content: center;
+    grid-template-columns: 18px minmax(0, 5fr) minmax(0, 3fr) minmax(0, 3fr);
   }
 }
-/* The phone's list is the kit's two-line row (56) ending in one word, its name in the name voice. */
-html[data-u-at="phone"] .rt-phl .u-row-n {
-  font: var(--u-t-name);
+/* A narrow pane (under 680): the row the phone has. The name, when it runs, the one thing that most needs saying. */
+@container rt (max-width: 679.98px) {
+  .rt-head,
+  .rt-row > :is(.rt-c3, .rt-c4) {
+    display: none;
+  }
+  .rt-row {
+    grid-template-columns: 18px minmax(0, 1fr) minmax(0, auto);
+  }
+  .rt-row > .rt-c5 {
+    display: grid;
+    align-content: start;
+    justify-items: end;
+    max-width: 180px;
+  }
 }
-html[data-u-at="phone"] .rt-phl .u-row-e {
-  font: var(--u-t-ui);
+html[data-u-at="phone"] {
+  .rt-head,
+  .rt-row > :is(.rt-c2, .rt-c3, .rt-c4) {
+    display: none;
+  }
+  .rt-row {
+    grid-template-columns: 20px minmax(0, 1fr) minmax(0, auto);
+    column-gap: 12px;
+    padding: 10px 40px 10px 0;
+    border-radius: 0;
+  }
+  .rt-row > .rt-c5 {
+    display: grid;
+    align-content: start;
+    justify-items: end;
+    max-width: 148px;
+  }
+  .rt-kind {
+    width: 20px;
+    height: 20px;
+  }
+  /* The menu's glyph ends on the page's gutter, its 44 box past it. */
+  .rt-m {
+    inset-inline-end: -12px;
+  }
+  .rt-tools > .u-seg {
+    flex: 1 1 100%;
+  }
 }
 
 /* ── A routine's page (Routines 4) ───────────────────────────────────────────────────────────────────────────── */
@@ -281,6 +354,220 @@ html[data-u-at="phone"] .rt-top {
 html[data-u-at="phone"] .rt-top > :is(.rt-acts, .rt-busy) {
   margin-inline-start: 0;
 }
+html[data-u-at="phone"] .rt-top > .rt-acts > .u-btn {
+  flex: 1;
+}
+/* What is wrong, and the band: two flat panels on the ground, one tone up. */
+.rt-pane :is(.rt-trouble, .rt-band) {
+  margin: 12px 0 0;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+}
+.rt-trouble {
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-control) 60%, transparent);
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 12px;
+  padding: 12px 12px 12px 16px;
+}
+.rt-trouble > .u-ic {
+  align-self: start;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: var(--u-text-2);
+}
+/* With no error under it, the icon and the word stand on the one line's middle. */
+.rt-trouble:not(:has(.rt-trouble-e)) > .u-ic {
+  align-self: center;
+  margin-top: 0;
+}
+.rt-trouble:is([data-trouble="failing"], [data-trouble="stopped"], [data-trouble="crashed"]) > .u-ic {
+  color: var(--u-fault);
+}
+.rt-trouble-t {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.rt-trouble-h {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.rt-trouble-h > b {
+  font: var(--u-t-name);
+}
+/* Tokens with a mid-dot between them: where they wrap, the dot a line would begin with falls outside and is cut. */
+.rt-facts {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow: clip;
+}
+.rt-facts > span {
+  position: relative;
+  margin-inline: -15px 15px;
+  padding-inline-start: 15px;
+}
+.rt-facts > span::before {
+  content: "\00b7";
+  position: absolute;
+  inset-inline-start: 6px;
+}
+.rt-trouble-e {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  overflow-wrap: anywhere;
+}
+.rt-trouble > .rt-acts:empty {
+  display: none;
+}
+.rt-pane .rt-band {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+}
+.rt-band > div {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+}
+.rt-band dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-band dd {
+  font: var(--u-t-bar);
+  overflow-wrap: anywhere;
+}
+.rt-band dd.rt-q {
+  font: var(--u-t-small);
+}
+/* The phone: the word, its facts and its error each start on one edge, a line of its own; the band is a line a fact, the
+   names in one column and what they come to in another. */
+html[data-u-at="phone"] {
+  .rt-trouble {
+    grid-template-columns: 20px minmax(0, 1fr);
+    padding: 12px 16px;
+  }
+  .rt-trouble > .rt-acts {
+    grid-column: 2;
+  }
+  .rt-trouble-h {
+    display: grid;
+    gap: 0;
+  }
+  .rt-trouble:not(:has(.rt-trouble-e)) > .u-ic {
+    align-self: start;
+  }
+  .rt-trouble-e {
+    -webkit-line-clamp: 4;
+  }
+  .rt-pane .rt-band {
+    grid-auto-flow: row;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px 16px;
+  }
+  .rt-band > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
+  }
+  .rt-band dt {
+    flex: none;
+    width: 88px;
+  }
+}
+@container rt (max-width: 679.98px) {
+  .rt-trouble {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .rt-trouble > .rt-acts {
+    grid-column: 2;
+  }
+}
+/* Its runs and its setup: one at a time, by the choice over them; both where the pane has the room (920). */
+.rt-tabs {
+  margin-top: 16px;
+}
+.rt-cols {
+  margin-top: 16px;
+}
+.rt-cols[data-tab="runs"] > .rt-col-setup,
+.rt-cols[data-tab="setup"] > .rt-col-runs {
+  display: none;
+}
+/* The choice says it already. */
+.rt-col-runs > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@container rt (min-width: 920px) {
+  .rt-tabs {
+    display: none;
+  }
+  .rt-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 400px);
+    align-items: start;
+    column-gap: 56px;
+    margin-top: 28px;
+  }
+  .rt-cols[data-tab] > .rt-col-setup {
+    display: block;
+  }
+  .rt-cols[data-tab] > .rt-col-runs {
+    display: grid;
+  }
+  .rt-col-runs > h2 {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+}
+html[data-u-at="desk"] .rt-col-setup .u-facts {
+  --u-facts-k: 112px;
+}
+/* A program takes the setup's whole width, under its name. */
+html[data-u-at="desk"] .rt-col-setup .u-facts > .long {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-u-at="desk"] .rt-col-setup .u-facts > .long > dd {
+  grid-column: 1;
+}
+.rt-said {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.rt-said > .rt-say {
+  width: 100%;
+}
+.rt-say[data-cut] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+}
 .rt-sec .u-facts dd .rt-acts {
   margin-top: 8px;
 }
@@ -324,7 +611,7 @@ html[data-u-at="phone"] .rt-keys {
 /* What an agent is told, word for word: a box on the value edge with its own 12 inside, like a program's. */
 .rt-say {
   margin: 0;
-  padding: 8px 12px;
+  padding: 12px 16px;
   border-radius: var(--u-r-panel);
   background: var(--u-panel);
   font: var(--u-t-ui);
@@ -386,12 +673,28 @@ html[data-u-at="phone"] .rt-pane .u-facts > .long > dd {
 }
 
 /* ── The runs (Routines 5) ───────────────────────────────────────────────────────────────────────────────────── */
-/* The desktop's ledger: when, how it went, what set it off, and the chevron. Its words stand on the column's two
-   edges, as the facts above it do, a row's box 12 outside them; the time column is a fact's name column (148) and
-   its gap, so an outcome, the next step and a fact's value start on one line. */
+/* The ledger, by day: the clock, how it went, what set it off where that is news, the chevron; then, outside the run's own
+   press, the way to the discussion it woke. Its words stand on the column's two edges, a row's box 12 outside them; what
+   a run opens to starts on its outcome's line. */
 .rt-pane {
-  --rt-when: 148px;
+  --rt-when: 44px;
   --rt-ic: 24px;
+}
+.rt-days-l {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.rt-day {
+  min-width: 0;
+}
+.rt-pane .rt-day-h {
+  padding-block: 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+html[data-u-at="phone"] .rt-day > .u-list {
+  margin-inline: calc(var(--u-gutter) * -1);
 }
 html[data-u-at="desk"] .rt-led {
   display: grid;
@@ -400,11 +703,18 @@ html[data-u-at="desk"] .rt-led {
   padding: 0;
   list-style: none;
 }
-html[data-u-at="desk"] .rt-led > li + li {
-  border-top: 1px solid var(--u-rule);
+.rt-rl {
+  display: flex;
+  align-items: start;
+  margin-inline-end: -12px;
+}
+.rt-linked .rt-rl {
+  gap: 4px;
+  margin-inline-end: -8px;
 }
 .rt-run {
   display: grid;
+  flex: 1;
   grid-template-columns: var(--rt-when) minmax(0, 1fr) minmax(0, auto) 16px;
   column-gap: 16px;
   align-items: start;
@@ -412,6 +722,7 @@ html[data-u-at="desk"] .rt-led > li + li {
      same clearance above and below, its time, outcome and chevron on its first line. */
   align-content: center;
   width: calc(100% + 24px);
+  min-width: 0;
   min-height: var(--u-row);
   margin-inline: -12px;
   padding: calc((var(--u-row) - 20px) / 2) 12px;
@@ -422,6 +733,24 @@ html[data-u-at="desk"] .rt-led > li + li {
   font: var(--u-t-ui);
   text-align: start;
   cursor: pointer;
+}
+.rt-rl > .rt-run {
+  margin-inline-end: 0;
+}
+/* The way to the discussion a run woke: its column is there only where a run shown has one. */
+.rt-go {
+  display: none;
+  flex: none;
+  width: var(--u-tap);
+}
+.rt-linked .rt-go {
+  display: grid;
+}
+.rt-pane .rt-go > .u-ic {
+  color: var(--u-text-2);
+}
+.rt-linked .rt-skips > .rt-run {
+  width: calc(100% + 16px - var(--u-tap));
 }
 .rt-rw {
   color: var(--u-text-2);
@@ -448,11 +777,13 @@ html[data-u-at="desk"] .rt-led > li + li {
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
-/* What set it off, at the row's end beside the chevron; a long one wraps there. */
+/* What set it off and how long it took, at the row's end beside the chevron; a long one wraps there. */
 .rt-rs {
   min-width: 0;
   max-width: 180px;
   color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
   text-align: end;
 }
 .rt-chev {
@@ -461,10 +792,17 @@ html[data-u-at="desk"] .rt-led > li + li {
   margin-top: 2px;
   color: var(--u-text-2);
 }
-.rt-led > li.open .rt-chev {
+.rt-led > li.open > :is(.rt-run, .rt-rl, .u-row) .rt-chev {
   transform: rotate(90deg);
 }
-/* A run, opened: its facts on the column's edges, names under the time and values under the outcome. */
+.rt-ri {
+  display: grid;
+  color: var(--u-text-2);
+}
+.u-row .rt-chev {
+  margin-top: 0;
+}
+/* A run, opened: its facts and what to do on its outcome's line. */
 .rt-det {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -472,12 +810,10 @@ html[data-u-at="desk"] .rt-led > li + li {
 }
 .rt-led .rt-det {
   padding: 4px 0 16px;
+  margin-inline-start: calc(var(--rt-when) + 16px + var(--rt-ic));
 }
 .rt-led .u-facts {
-  --u-facts-k: var(--rt-when);
-}
-.rt-led .rt-next {
-  margin-inline-start: calc(var(--rt-when) + 16px);
+  --u-facts-k: 104px;
 }
 /* Under the rows: the button, then how many are shown, on the column's edge. */
 .rt-more {
@@ -487,15 +823,37 @@ html[data-u-at="desk"] .rt-led > li + li {
   gap: 8px 12px;
   min-height: var(--u-tap);
 }
-/* A narrow pane (under 780): when, how it went, and the chevron. What set the run off is in the run, opened; the
-   next step keeps the outcome's line. */
-@container rt (max-width: 779.98px) {
+/* A narrow pane (under 560): when, how it went, and the chevron. What set the run off is in the run, opened. */
+@container rt (max-width: 559.98px) {
   .rt-run {
     grid-template-columns: var(--rt-when) minmax(0, 1fr) 16px;
   }
   .rt-rs {
     display: none;
   }
+  /* A stretch of skipped runs opens to no facts of its own: since when stays on its line. */
+  .rt-skips > .rt-run {
+    grid-template-columns: var(--rt-when) minmax(0, 1fr) auto 16px;
+  }
+  .rt-skips > .rt-run > .rt-rs {
+    display: block;
+  }
+  .rt-led .rt-det {
+    margin-inline-start: 0;
+  }
+}
+/* A run of an unfolded stretch: under the words of the line that folds it, its clock where they start. */
+.rt-in .rt-run {
+  padding-inline-start: calc(12px + var(--rt-when) + 16px + var(--rt-ic));
+}
+.rt-in .rt-ro {
+  padding-inline-start: 0;
+}
+.rt-led > .rt-in .rt-det {
+  margin-inline-start: calc(var(--rt-when) + 16px + var(--rt-ic));
+}
+.rt-ri:empty {
+  width: var(--u-ic);
 }
 /* The routine's threads, under the ledger: the shipped list (`RunThreads`), headed "Threads". Its Latest and its
    History, each under a small label, each thread a row that opens it; Show more reads the next page. Their words on
@@ -680,6 +1038,8 @@ html[data-u-at="phone"] .rt-threads .rmo {
 }
 .rt-fsec {
   margin-top: 28px;
+  /* Opened at one part ("Edit check"): its head stands clear of the bar over it. */
+  scroll-margin-top: 16px;
 }
 .rt-fsec > .rt-form {
   margin-top: 8px;
@@ -716,16 +1076,77 @@ html[data-u-at="phone"] .rt-segs > .u-seg > button {
   min-width: 0;
   padding-inline: 4px;
 }
+/* A pane with the room (680): a label beside its control, as a fact's name beside its value, so what a routine does and
+   when it runs are read without scrolling. What the schedule comes to stands on the controls' edge. */
+@container rt (min-width: 680px) {
+  .rt-form .rt-pick {
+    grid-template-columns: 132px minmax(0, 1fr);
+    column-gap: 16px;
+    align-items: start;
+  }
+  .rt-form .rt-pick > :is(label, .rt-pick-l) {
+    padding-top: calc((var(--u-tap) - 20px) / 2);
+  }
+  .rt-form .rt-pick > :not(label, .rt-pick-l) {
+    grid-column: 2;
+  }
+  .rt-form .rt-prev {
+    margin-inline-start: 148px;
+  }
+}
+/* The instructions: one container, the words over who they go to. No edge of its own and none inside. */
+.rt-comp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: var(--u-r-window);
+  background: var(--u-step);
+}
+.rt-comp > textarea {
+  width: 100%;
+  min-height: 92px;
+  max-height: 320px;
+  padding: 12px 16px 4px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  field-sizing: content;
+  resize: none;
+  outline: 0;
+}
+html[data-u-at="phone"] .rt-comp > textarea {
+  font: 500 16px/22px var(--u-sans);
+}
+.rt-comp > textarea::placeholder {
+  color: var(--u-text-2);
+  opacity: 1;
+}
+.rt-comp-f {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  /* What is chosen here has 8 of its own: it starts where the words over it do. */
+  padding: 0 8px 8px;
+}
+/* The schedule's pills: the days, a time each, an interval. */
+.rt-dayset,
+.rt-every,
+.rt-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .rt-days {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  justify-self: start;
 }
 .rt-days > button {
   min-width: var(--u-tap);
   height: var(--u-tap);
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--u-r-pill);
   background: var(--u-step);
@@ -737,15 +1158,137 @@ html[data-u-at="phone"] .rt-segs > .u-seg > button {
   background: var(--u-button);
   color: var(--u-on-button);
 }
-html[data-u-at="phone"] .rt-days {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  justify-self: stretch;
+.rt-time {
+  display: inline-flex;
+  align-items: center;
+  height: var(--u-tap);
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
 }
-html[data-u-at="phone"] .rt-days > button {
-  min-width: 0;
+.rt-time > input {
+  width: 72px;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: 0;
+}
+.rt-time[data-bad] > input {
+  color: var(--u-fault);
+}
+/* With its remove at the end, a time starts on a field's own edge: two and Add time stand on a phone's one line. */
+.rt-time[data-more] > input {
+  width: 60px;
+  padding-inline: 14px 0;
+  text-align: start;
+}
+.rt-time-x {
+  display: grid;
+  place-items: center;
+  width: var(--u-tap);
+  height: 100%;
   padding: 0;
-  font: var(--u-t-val);
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text-2);
+  cursor: pointer;
+}
+.rt-time-x > .u-ic {
+  width: 14px;
+  height: 14px;
+}
+.rt-every > .u-input {
+  flex: 0 0 160px;
+}
+/* What the schedule comes to: a flat panel under it. */
+.rt-prev {
+  --u-step: var(--u-control);
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--u-r-panel);
+  background: var(--u-panel);
+}
+.rt-prev > dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+.rt-prev dt {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.rt-prev dd {
+  margin-top: 2px;
+  font: var(--u-t-ui);
+}
+.rt-prev-n > span + span::before {
+  content: "\00b7";
+  margin-inline: 6px;
+  color: var(--u-text-2);
+}
+.rt-prev-o {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font: var(--u-t-ui);
+}
+.rt-prev-o > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.rt-prev-o > .u-btn {
+  margin-inline-start: auto;
+}
+html[data-u-at="phone"] {
+  .rt-dayset > .u-seg,
+  .rt-every > :is(.u-input, .u-seg) {
+    flex: 1 1 100%;
+  }
+  .rt-days {
+    display: grid;
+    flex: 1 1 100%;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+  .rt-days > button {
+    min-width: 0;
+    padding: 0;
+    font: var(--u-t-val);
+  }
+  .rt-time > input {
+    width: 84px;
+    font: 500 16px/22px var(--u-sans);
+  }
+  .rt-time[data-more] > input {
+    width: 68px;
+    padding-inline: 16px 0;
+  }
+}
+/* Changes kept from last time: said over the form, with the way back to how it was. */
+.rt-kept {
+  --u-step: var(--u-control);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--u-r-window);
+  background: var(--u-panel);
+  font: var(--u-t-ui);
+}
+.rt-kept > .u-ic {
+  width: 16px;
+  height: 16px;
+  color: var(--u-text-2);
+}
+.rt-kept > .u-btn {
+  margin-inline-start: auto;
 }
 .rt-prog {
   padding-inline-start: 0;
@@ -775,18 +1318,53 @@ html[data-u-at="phone"] .rt-days > button {
 .rt-form > .rt-told {
   margin-top: 12px;
 }
-/* The foot. Desktop: it ends the column under a rule, the saving action on the column's start edge. */
+/* The foot. Desktop: at the pane's end under the form, on the form's own column, its buttons at the start and what the
+   form comes to at the end. The review step's stays in the flow, a rule over it. */
 .rt-foot {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin-top: 28px;
   padding-top: 16px;
-  border-top: 1px solid var(--u-line);
+  border-top: 1px solid var(--u-rule);
+}
+html[data-u-at="desk"] .rt-formpg > .u-pfoot {
+  overflow: hidden;
+  border-top: 1px solid var(--u-rule);
+}
+/* A scroller that takes room (a mouse's) takes it from the foot too, so its buttons stay on the fields' edge. */
+html[data-u-at="desk"] .rt-formpg > :is(.u-body, .u-pfoot) {
+  scrollbar-gutter: stable;
+}
+html[data-u-at="desk"] .rt-formpg > .u-pfoot > .rt-foot {
+  width: 100%;
+  max-width: calc(var(--u-read) + var(--u-gutter) * 2);
+  margin: 0 auto;
+  padding: 12px var(--u-gutter) calc(12px + var(--u-safe-b));
+  border-top: 0;
+}
+.rt-foot-b > .rt-sum {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  margin-inline-start: auto;
+}
+.rt-sum > :not(:first-child)::before {
+  content: "\00b7";
+  margin-inline: 6px;
+}
+.rt-sum > * {
+  white-space: nowrap;
+}
+@container rt (max-width: 679.98px) {
+  .rt-foot-b > .rt-sum {
+    display: none;
+  }
 }
 .rt-foot-b {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 /* Phone: the foot stays at the bottom of the screen with its one button gutter to gutter, as the page's own foot under
@@ -814,4 +1392,71 @@ html[data-u-at="phone"] .rt-foot-b > .u-btn {
 }
 .rt-review .rt-note {
   margin-bottom: 16px;
+}
+
+/* ── The Test run sheet ──────────────────────────────────────────────────────────────────────────────────────── */
+/* What each of the two does, side by side. */
+/* Its columns keep their places as Stay on test changes what one says. What the button does is the last one, in full ink;
+   Run now beside it is there to compare. */
+.rt-cmp {
+  width: 100%;
+  margin: 0 0 12px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font: var(--u-t-ui);
+}
+.rt-cmp :is(th, td) {
+  height: var(--u-row);
+  padding: 0;
+  padding-inline-start: 12px;
+  font: var(--u-t-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+.rt-cmp :is(th, td):first-child {
+  width: 36%;
+  padding-inline-start: 0;
+}
+.rt-cmp :is(tbody th, td:first-child, :is(th, td):nth-child(2)) {
+  color: var(--u-text-2);
+}
+.rt-cmp thead th {
+  font: var(--u-t-name);
+}
+/* Why it was not tested: apart from the switch over it. */
+.rt-test .u-note {
+  margin-top: 12px;
+}
+
+/* ── Right to left ───────────────────────────────────────────────────────────────────────────────────────────── */
+/* What a person, a program or the hub wrote reads by its own first letter, from the page's start edge. */
+:is(.rt-say, .rt-note, .rt-trouble-e):is([dir=rtl],[dir=rtl] *) {
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+
+/* ── High Contrast ───────────────────────────────────────────────────────────────────────────────────────────── */
+/* Windows' forced colours paint every tone the page's: the days that are on, a time and the instructions lost what told
+   them from the ground. A day on is the system's selection, as a choice made is in the kit's control beside it; a day off keeps
+   its edge inside its fill as the kit's own (unified.css), never an outline. What holds a field or the kit's controls (a
+   time, the instructions, the flat panels) takes a border: an opt-out there would be theirs too. */
+@media (forced-colors: active) {
+  .rt-days > button {
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .rt-days > button[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  .rt-time,
+  .rt-comp {
+    border: 1px solid ButtonBorder;
+  }
+  .rt-pane :is(.rt-trouble, .rt-band, .rt-prev, .rt-kept, .rt-say) {
+    border: 1px solid CanvasText;
+  }
 }

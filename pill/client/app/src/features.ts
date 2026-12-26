@@ -50,6 +50,7 @@ export const PRODUCT_FEATURE_IDS = [
   "synced_drafts",
   "composer_superpowers",
   "stock_view_updates",
+  "routines_ux_v2",
   "answered_ask_parts",
   "onboarding_flow",
   "oauth_loopback_capture",
