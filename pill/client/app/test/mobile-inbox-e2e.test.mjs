@@ -487,11 +487,17 @@ test("a cold working-set device: a quiet project's older notice comes in the Inb
     const seen = await app.run(`window.__pill.the().send('member.seen', { list: 'needs_you', rev: 9007199254740991 }).answer.then((a) => a.ok)`);
     assert.equal(seen, true, "the Inbox's mark moved past every notice");
     step("the device starts cold: its copy let go, so the hub sends the working set");
-    // The names read first, then the deletes and the reload in one plain expression, answered in the same round trip: a
-    // reload under a promise `app.run` holds (polled every 15ms) takes the page before the poll sees it settle. The
-    // deletes, queued first, run as the old page lets go of its copy, before the new one opens it.
-    const dbs = await app.run(`indexedDB.databases().then((ds) => ds.map((d) => d.name).filter(Boolean))`);
-    await app.run(`(${J(dbs)}.forEach((n) => indexedDB.deleteDatabase(n)), location.reload(), true)`);
+    // The engine stopped for good first, as a sign-out stops it. Its copy only deleted, it takes that for an eviction
+    // (`IdbDisk`): what it saves next, as late as the reload putting the page away, makes the copy again whole, every
+    // notice it held in it, and the new page starts from that. The reload is an expression of its own, once every delete
+    // is done: under a promise `app.run` holds, it takes the page before the poll sees that settle.
+    await app.run(`(async () => {
+      await window.__pill.the().stop({ forget: true });
+      const dbs = (await indexedDB.databases()).map((d) => d.name).filter(Boolean);
+      await Promise.all(dbs.map((n) => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = () => ok(); r.onerror = () => no(r.error); })));
+      return true;
+    })()`);
+    await app.run(`(location.reload(), true)`);
     await sleep(2_500);
     await app.until(`!!window.__pill?.the?.().status?.caughtUp && window.__pill.the().workingSetActive === true`, 30_000);
     const held = await app.run(`new Promise((done) => { let keys = []; const stop = window.__pill.the().watchList({ kind: 'notice', order: [{ field: 'at', desc: true }] }, (k) => (keys = k)); setTimeout(() => { stop(); done(keys); }, 1500); })`);
