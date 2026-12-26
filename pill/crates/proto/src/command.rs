@@ -278,6 +278,10 @@ pub struct RoleModel {
     /// The speed (service tier) it runs at: None, `standard`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
+    // OpenCode or Pi's source, for `project.create` alone. Out of the tool's schema: a member's to choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub source: Option<String>,
 }
 
 impl RoleModel {
@@ -319,6 +323,7 @@ impl RoleModel {
                 harness: chosen.harness.clone(),
                 effort: chosen.effort.clone(),
                 speed: None,
+                source: None,
             });
         }
         // A speed is picked for one thread, never carried to another.
@@ -360,6 +365,7 @@ impl RoleModel {
                 harness: chosen.harness.clone(),
                 effort: chosen.effort.clone(),
                 speed: None,
+                source: None,
             });
         }
         Self::workspace_default_with(workspace, harnesses, models, last_used, runs)
@@ -389,6 +395,7 @@ impl RoleModel {
                     harness: Some(harness.name.clone()),
                     effort: None,
                     speed: None,
+                    source: None,
                 });
             }
         }
@@ -405,6 +412,7 @@ impl RoleModel {
                 harness,
                 effort: None,
                 speed: None,
+                source: None,
             })
         })
     }
@@ -9788,7 +9796,7 @@ mod tests {
     #[test]
     fn the_model_last_used_goes_before_the_hubs_pick_and_after_the_members_choice() {
         let harnesses = [harness("first", HarnessStatus::Added, Some("first-model"), 1)];
-        let used = |model: &str, effort: Option<&str>| RoleModel { model: model.into(), harness: Some("one".into()), effort: effort.map(str::to_owned), speed: Some("fast".into()) };
+        let used = |model: &str, effort: Option<&str>| RoleModel { model: model.into(), harness: Some("one".into()), effort: effort.map(str::to_owned), speed: Some("fast".into()), source: None };
         let last = [used("newest", Some("high")), used("older", None)];
         let pick = |w: Option<&Workspace>, last: &[RoleModel], runs: &dyn Fn(&str) -> bool| RoleModel::workspace_default_with(w, &harnesses, &[], last, |m, _| runs(m));
         assert_eq!(pick(None, &last, &|_| true), Some(RoleModel { speed: None, ..used("newest", Some("high")) }));

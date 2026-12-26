@@ -27,6 +27,7 @@ fn on(model: &str) -> Option<RoleModel> {
         harness: None,
         effort: None,
         speed: None,
+        source: None,
     })
 }
 

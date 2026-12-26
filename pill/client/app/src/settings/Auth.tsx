@@ -65,8 +65,9 @@ import {
 } from "./authModel";
 import type { ApiPresetInfo, ApiWire, CatalogEntry, ModelCapsPatch, ProviderField, ProviderInfo, ProvidersList, SignInMode, SignInWay } from "./authModel";
 import { copyText } from "../clipboard";
-import { LEASED_WORDS, accountProviderOf, authKey, authOf, hadSignIn, isApiProvider, isLeased, keptAnswers, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
+import { LEASED_WORDS, accountProviderOf, authKey, authOf, hadSignIn, isAiLabSignIn, isApiProvider, isLeased, isSignIn, keptAnswers, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
 import type { Auth, HubAuth, KeptAnswer } from "./harnessAuth";
+import { routingRead, sourcesOn } from "./sourcesOn";
 import "../design/accounts.css";
 import "../design/r5b-accounts-usage.css";
 
@@ -330,7 +331,9 @@ export function readAccounts(asked?: string | null): Promise<void> {
  * after a change the rows don't show.
  */
 export function useAuthOf(accounts: () => readonly Row[], routing: () => unknown, pillRouter: () => Row | null = () => null): { authOf: (harness: string) => Auth; refresh: () => void } {
-  const key = createMemo(() => authKey(accounts(), routing(), pillRouter()));
+  // One key for every reader, whatever routing it was given: several sources are in it only where they are offered.
+  const read = () => routingRead(routing());
+  const key = createMemo(() => authKey(accounts(), read(), pillRouter()));
   createEffect(key, (k) => {
     void readAccounts(k);
   });
@@ -338,7 +341,7 @@ export function useAuthOf(accounts: () => readonly Row[], routing: () => unknown
   return {
     authOf: (harness) => {
       const h = hub();
-      return authOf(harness, accounts(), h?.routing ?? routing(), h?.harness_auth ?? null);
+      return authOf(harness, accounts(), h?.routing ?? read(), h?.harness_auth ?? null);
     },
     refresh: () => void readAccounts(key()),
   };
@@ -1061,7 +1064,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
           name={<span title={label() !== m().name ? (m().id !== m().name ? `${m().name} (${m().id})` : m().name) : m().id !== m().name ? m().id : undefined}>{label()}</span>}
           second={
             <>
-              <span class="acx-mt">
+              <span class={sourcesOn() ? "acx-mt acx-quiet" : "acx-mt"}>
                 <span class={addedByHand(m()) ? "tag acx-src own" : "tag acx-src"}>{sourceWords(m(), fromWords(props.sub), api())}</span>
                 {/* Open to change, what its switches say is not said twice. */}
                 <For each={open() ? [] : capsTags(m(), hasFeature("multimodal_input_controls"))}>{(t) => <span class="tag">{t}</span>}</For>
@@ -1119,6 +1122,9 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
         <For each={cat().models} keyed={(m) => m.name}>
           {(m) => row(m)}
         </For>
+        {/* An AI lab's sign-in takes no model by hand: its harness lists its own, and runs nothing else. OpenCode's takes
+            one until the Add models sheet is there in its place. */}
+        <Show when={!isAiLabSignIn(props.account) && !(sourcesOn() && isSignIn(props.account))}>
         <li class="acx-addrow">
           <form
             class="acx-addm"
@@ -1156,6 +1162,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
             <FieldWhy why={addWhy()} />
           </form>
         </li>
+        </Show>
       </ul>
       <Show when={!removing()}>
         <Why why={why()} />
@@ -1363,9 +1370,12 @@ export function AccountPanel(props: {
   beside?: JSX.Element;
   /** The account itself, by name: the panel acts on it alone, never on the harness's sign-in (an account's own page; review 2 of U5-B, R2-4). */
   account?: string;
+  /** Drawn as one source of a harness on several (MultiSource.tsx): its row takes this name, what is said of it, and the switch. Off, it is that row alone. */
+  source?: { name: string; id: string; on: boolean; notes: readonly string[]; end: JSX.Element };
   /** Opens the account's own page (its models, usage and resets): a harness's page passes it; the account's page and onboarding do not. */
   onManageAccount?: (accountName: string) => void;
 }): JSX.Element {
+  const idle = () => !!props.source && !props.source.on;
   const named = () => (props.account !== undefined ? (props.accounts.find((a) => str(a.name) === props.account) ?? null) : null);
   const provider = () => (props.account !== undefined ? (named() ? providerOf(named()!) : "") : (accountProviderOf(props.harness) ?? ""));
   const sub = () => subFor(provider());
@@ -1540,16 +1550,28 @@ export function AccountPanel(props: {
         <ul class="u-list acx-rows">
           <Fact
             class="acx-state"
-            name={sub()?.name ?? props.label}
-            second={str(account()?.plan) || undefined}
+            name={props.source?.name ?? sub()?.name ?? props.label}
+            second={
+              props.source ? (
+                <span class="ms-says" id={props.source.id}>
+                  <span class={line().bad && !idle() ? "acx-why fault" : "ms-tok"} role="status">
+                    {line().line}
+                  </span>
+                  <For each={[str(account()?.plan), ...props.source.notes].filter(Boolean)}>{(n) => <span class="ms-tok">{n}</span>}</For>
+                </span>
+              ) : (
+                str(account()?.plan) || undefined
+              )
+            }
             trail={
               <span class="u-set-acts">
-                <Show when={line().line}>
+                <Show when={!props.source && line().line}>
                   <span class={line().bad ? "u-set-v fault" : "u-set-v"} role="status">
                     {line().line}
                   </span>
                 </Show>
-                {line().act}
+                {idle() ? undefined : line().act}
+                {props.source?.end}
               </span>
             }
           />
@@ -1558,10 +1580,10 @@ export function AccountPanel(props: {
           </Show>
         </ul>
       </Show>
-      <Show when={account() && waiting()?.state === "waiting" ? waiting() : undefined}>
+      <Show when={!idle() && account() && waiting()?.state === "waiting" ? waiting() : undefined}>
         {(w) => <SignInPanel account={account()!} sub={sub()} row={w()} />}
       </Show>
-      <Show when={account()}>
+      <Show when={idle() ? undefined : account()}>
         {(a) => (
           <>
             <Show when={isLeased(a())}>

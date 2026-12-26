@@ -33,6 +33,8 @@ import { HELD_AS_SECRET, editBackFor, leadFor, newThread, outgoing, sendWhenUplo
 import type { OutgoingInput } from "./uploadSend";
 import { UploadStrip } from "./UploadSend";
 import { accountsKnownOf, byPath, turnInput } from "./turnInput";
+import { authOn } from "./modelHarnesses";
+import { routingRead, sourcesOn } from "../settings/sourcesOn";
 import type { CarriedFile } from "./turnInput";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
@@ -119,7 +121,7 @@ import { giveBack, givenBack, pickOf, tookBack } from "./takeBack";
 import { noteSendError, sendErrorFor, tookSendError } from "./sendError";
 import { plainOf } from "../attach/userText";
 import { canRetarget, steerOf } from "./queuedSteer";
-import { queuePlan, runOnPick, sameTarget, sendRuns, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
+import { queuePlan, runOnPick, sameTarget, sendRuns, sourceWaits, stampOf, steersInto, switchChip, switchLabel, tailTarget, targetLabel, targetOf, targetTook, wireTarget } from "./handoffHints";
 import type { ExecutionTarget, QueueStep, SendHow, Target } from "./handoffHints";
 import { clampTop, hubPlace, movable, reorder, slotAt, stepTo } from "./queuedOrder";
 import type { Pending, SteerAnswer } from "./pending";
@@ -1250,7 +1252,11 @@ export function Composer(props: {
   const threadTarget = (): Target => {
     const model = str(props.row?.model) || str(role()?.model) || null;
     const harness = str(props.row?.harness) || str(role()?.harness) || null;
-    return { model, harness, effort: threadEffort(model), speed: threadSpeed(model, harness) };
+    // Its source, on a harness on several: its own with the model it chose, else its role's with the role's model
+    // (`pinned_source`). None: the first of them that runs the model.
+    // Not read where several sources are not offered: nothing is said of it, so the hub keeps what it has.
+    const source = !sourcesOn() ? "" : props.row?.chosen === true ? str(props.row.source) : model && str(role()?.model) === model ? str(role()?.source) : "";
+    return { model, harness, effort: threadEffort(model), speed: threadSpeed(model, harness), ...(source ? { source } : {}) };
   };
   // A model, harness or effort picked while a turn runs (NH-4): the turn is never switched under itself, so the pick
   // waits here for what is sent next (stamped `execution_target`), and the picker shows it. Kept while follow-ups are
@@ -1268,7 +1274,12 @@ export function Composer(props: {
   const stamp = (): ExecutionTarget | null => (props.thread ? stampOf(staged(), threadTarget(), queueTail()) : null);
   const queuesInstead = () => steers() && !steersInto(staged(), threadTarget());
   const current = (): Choice => {
-    if (!props.thread) return shownChoice(choice(), picked(), inProject(), defaultChoice());
+    // The source the picker shows, and a change of anything else keeps; none where several are not offered.
+    const on = (source: string | null | undefined) => (sourcesOn() ? { source: source ?? null } : {});
+    if (!props.thread) {
+      const { source, ...c } = shownChoice(choice(), picked(), inProject(), defaultChoice());
+      return { ...c, ...on(source) };
+    }
     const s = staged();
     const own = threadTarget();
     return {
@@ -1276,6 +1287,7 @@ export function Composer(props: {
       harness: s ? s.harness : own.harness,
       effort: s ? s.effort : own.effort,
       speed: s ? (s.speed ?? null) : (own.speed ?? null),
+      ...on(s ? s.source : own.source),
       place: str(props.row?.pinned_place ?? props.row?.place) || null,
       target: str(props.row?.target) || null,
     };
@@ -1332,7 +1344,8 @@ export function Composer(props: {
   // stays true while a resume's redial is held back from the page, or while what changed comes on a line fallen behind.
   const accountsKnown = createMemo((was?: number | null) => accountsKnownOf(was ?? null, accountsRead.loaded() && lineReady(), tagAccounts().length, !!m.workspace()));
   const tagPillRouter = () => (m.workspace()?.pill_router as Row | undefined) ?? null;
-  const { authOf: tagAuthOf } = useAuthOf(tagAccounts, () => m.workspace()?.routing ?? null, tagPillRouter);
+  const tagRouting = () => routingRead(m.workspace()?.routing);
+  const { authOf: tagAuthOf } = useAuthOf(tagAccounts, tagRouting, tagPillRouter);
   // The draft's files the turn is handed by their path rather than shown, for their chips to say (`turnInput.ts`), by
   // where it goes as picked now: a new discussion in a project runs as its Hive. Nothing where the hub does not offer
   // it, while where it runs is not known, or before the accounts that say what its model takes are read.
@@ -1343,15 +1356,17 @@ export function Composer(props: {
     const model = lead ? str(lead.model) : current().model;
     const harness = lead ? str(lead.harness) : current().harness;
     if (!model || !harness) return undefined;
+    const row = m.models().find((x) => x.name === model);
     return byPath(
       files(),
       turnInput({
-        model: m.models().find((x) => x.name === model),
+        model: row,
         harness,
         accounts: tagAccounts(),
-        auth: tagAuthOf(harness),
+        // On a harness on several sources, the one it is sent to there: the source picked, else the first that runs it.
+        auth: authOn(row, harness, lead ? str(lead.source) : (current().source ?? null), tagAccounts(), tagAuthOf(harness), tagPillRouter(), tagRouting()),
         pillRouter: tagPillRouter(),
-        routing: m.workspace()?.routing ?? null,
+        routing: tagRouting(),
         bound: str((props.row?.account as Row | null | undefined)?.name) || null,
       }),
     );
@@ -1360,7 +1375,7 @@ export function Composer(props: {
   const firstCandidates = createMemo(() =>
     inProject()
       ? roleCandidates(roles(), projectId())
-      : modelCandidates(m.models(), harnesses(), tagAccounts(), tagAuthOf, tagPillRouter(), m.workspace()?.routing ?? null),
+      : modelCandidates(m.models(), harnesses(), tagAccounts(), tagAuthOf, tagPillRouter(), tagRouting()),
   );
   const projectTags = createMemo(() => projectCandidates(m.projects(), compartments(), projectId()));
   const candidates = createMemo(() => [...firstCandidates(), ...projectTags()]);
@@ -2846,9 +2861,10 @@ export function Composer(props: {
     // new model, harness or effort is staged for what is sent next, never handed off under the turn: picked back to
     // where the thread and its queue run, nothing is staged.
     if (props.running && !inProject()) {
-      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null };
-      if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null })) {
-        setWhyHandoff("");
+      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) };
+      if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null, source: was.source ?? null })) {
+        // A queued message names no source (`ExecutionTarget`): the pick's takes hold after them, and is said to.
+        setWhyHandoff(sourceWaits(pick, threadTarget()) ? "Source changes after this turn and its queue" : "");
         setStaged(sameTarget(pick, threadTarget()) && sameTarget(pick, queueTail()) ? null : pick);
       }
       // Its place and where it runs still go as they always do.
@@ -2856,7 +2872,7 @@ export function Composer(props: {
     }
     // Measured from where the thread runs, never from a pick still staged from a turn that has ended.
     const own = threadTarget();
-    const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null };
+    const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null, source: own.source ?? null };
     setStaged(null);
     // An effort alone is a handoff too; none goes back to the model's own default.
     const handoff = handoffOf(props.thread, c, from, inProject());
@@ -2918,7 +2934,7 @@ export function Composer(props: {
       if (now.here) return void setStaged(null);
       if (!now.running && was?.running && !now.queued) {
         const pick = now.s;
-        change({ ...current(), model: pick.model, harness: pick.harness, effort: pick.effort, speed: pick.speed ?? null });
+        change({ ...current(), model: pick.model, harness: pick.harness, effort: pick.effort, speed: pick.speed ?? null, ...(sourcesOn() ? { source: pick.source ?? null } : {}) });
       }
     },
   );
@@ -3454,6 +3470,7 @@ export function Composer(props: {
             <Picker
               value={current()}
               onChange={change}
+              allowSource={sourcesOn()}
               modelless={inProject()}
               reaching={threadReach().reaching}
               reachingIncomplete={threadReach().incomplete}

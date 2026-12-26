@@ -3683,7 +3683,7 @@ fn model_picked(ctx: &Ctx, picked: &RoleModel) -> R<RoleModel> {
             Some(super::run::given_speed(ctx, Some(&model), harness.as_deref(), &speed)?)
         }
     };
-    Ok(RoleModel { model, harness, effort, speed })
+    Ok(RoleModel { model, harness, effort, speed, source: None })
 }
 
 /// What is attached to an answer's note: files uploaded with
@@ -6769,7 +6769,7 @@ fn model_words(model: &RoleModel) -> String {
 
 /// A model as its three fields are kept on a role or a routine.
 fn model_of(model: Option<&String>, harness: Option<&String>, effort: Option<&String>, speed: Option<&String>) -> Option<String> {
-    model.filter(|m| !m.trim().is_empty()).map(|model| model_words(&RoleModel { model: model.clone(), harness: harness.cloned(), effort: effort.cloned(), speed: speed.cloned() }))
+    model.filter(|m| !m.trim().is_empty()).map(|model| model_words(&RoleModel { model: model.clone(), harness: harness.cloned(), effort: effort.cloned(), speed: speed.cloned(), source: None }))
 }
 
 /// A rule's words as the member confirmed them, whole and fenced (at most

@@ -9,7 +9,10 @@ import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { installedHarnesses, known, squash } from "../home/installedHarnesses";
-import { harnessOfAccount, runnable } from "../settings/harnessAuth";
+import { hadSignIn, harnessOfAccount, harnessSourcesTaken, isMultiSource, runsNow, severalAuths, signInOf, signedIn, sourcesNow } from "../settings/harnessAuth";
+import type { HarnessSources } from "../settings/harnessAuth";
+import { useSettings } from "../settings/Settings";
+import { routingRead, sourcesOn } from "../settings/sourcesOn";
 import { useAuthOf } from "../settings/Auth";
 import { connectionOf, relayWord, selfDevice, useRelayStatus } from "../settings/Devices";
 import { useSecond } from "../settings/Overlay";
@@ -81,6 +84,8 @@ export interface Setup {
   noneInstalled: Accessor<boolean>;
   accounts: Accessor<Row[]>;
   pillRouter: Accessor<Row | null>;
+  /** What OpenCode or Pi runs on now, by the name its row has, where several are offered: a way in joins it. Nothing for any other. */
+  sourcesOf: (name: string) => HarnessSources | undefined;
   authOf: ReturnType<typeof useAuthOf>["authOf"];
   isReady: (harness: string) => boolean;
   rowOf: (harness: string) => Row | undefined;
@@ -229,9 +234,20 @@ export function useSetup(): Setup {
   const noneInstalled = createMemo(() => detected() && !installedHarnesses(machines(), () => false, known(harnesses())).length);
   const ws = () => m.workspace();
   const pillRouter = () => (ws()?.pill_router as Row | undefined) ?? null;
-  const { authOf } = useAuthOf(accounts, () => ws()?.routing, pillRouter);
-  const isReady = (harness: string) => !!rowOf(harness) && runnable(authOf(str(rowOf(harness)!.name)), pillRouter());
-  const ready = createMemo(() => added().filter((h) => runnable(authOf(str(h.name)), pillRouter())));
+  const routing = () => routingRead(ws()?.routing);
+  const { authOf } = useAuthOf(accounts, routing, pillRouter);
+  const runs = (name: string) => runsNow(name, accounts(), routing(), authOf(name), pillRouter());
+  const settings = useSettings();
+  const sourcesOf = (name: string) => {
+    if (!isMultiSource(name) || !sourcesOn() || !harnessSourcesTaken(settings())) return undefined;
+    const now = sourcesNow(name, accounts(), routing(), authOf(name));
+    if (severalAuths(name, accounts(), routing())) return now;
+    // Not on several yet: its own account stays only where it was ever signed in, or one that never was is tried first.
+    const own = signInOf(name, accounts());
+    return { ...now, account: now.account && !!own && (signedIn(own) || hadSignIn(own)) };
+  };
+  const isReady = (harness: string) => !!rowOf(harness) && runs(str(rowOf(harness)!.name));
+  const ready = createMemo(() => added().filter((h) => runs(str(h.name))));
   let adding = false;
   const addHarness = (harness: string): Promise<boolean> => {
     if (adding) return Promise.resolve(false);
@@ -247,7 +263,7 @@ export function useSetup(): Setup {
         return a.ok;
       });
   };
-  const unready = createMemo(() => added().filter((h) => !runnable(authOf(str(h.name)), pillRouter())).map((h) => shippedHarness(str(h.name))?.id ?? str(h.name)));
+  const unready = createMemo(() => added().filter((h) => !runs(str(h.name))).map((h) => shippedHarness(str(h.name))?.id ?? str(h.name)));
   // A sign-in being checked is still the person's (as AccountPanel shows it): its panel stays open.
   const signInHarnesses = createMemo(() => {
     const out = new Set<string>();
@@ -297,6 +313,7 @@ export function useSetup(): Setup {
     noneInstalled,
     accounts,
     pillRouter,
+    sourcesOf,
     authOf,
     isReady,
     rowOf,

@@ -219,6 +219,9 @@ fn create_with_init(ctx: &mut Ctx, a: &ProjectCreate, init: Init) -> R<(Output, 
             super::run::may_choose_speed(ctx, Some(speed), "project.create")?;
             role.speed = Some(super::run::given_speed(ctx, role.model.as_deref(), role.harness.as_deref(), speed)?);
         }
+        // Its source, as `role.create` takes one: there before its first
+        // turn, which starts as the project is made.
+        role.source = super::account::chosen_source(ctx, role.harness.as_deref(), role.model.as_deref(), chosen.as_ref().and_then(|c| c.source.as_deref()))?;
         super::setup::harnesses_run(ctx, &role)?;
         ctx.put(&mut role)?;
         ctx.emit(
@@ -1964,6 +1967,10 @@ fn proposed_model_ok(ctx: &Ctx, model: &RoleModel, what: &str) -> R<()> {
     }
     if model.speed.as_deref().is_some_and(super::run::non_standard_speed) {
         return no(Rejected::MembersOnly { command: "project.propose".into() });
+    }
+    // As a speed is: the ask never shows a source.
+    if model.source.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return invalid(format!("{what} takes no `source` here: the member chooses it on the role"));
     }
     let name = model.model.trim();
     let harness = match model.harness.as_ref().filter(|h| !h.trim().is_empty()) {

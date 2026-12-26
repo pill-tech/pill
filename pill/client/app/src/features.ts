@@ -36,6 +36,7 @@ export const PRODUCT_FEATURE_IDS = [
   "disk_retention_ui",
   "role_context_window_ui",
   "multimodal_input_controls",
+  "multi_source_harnesses",
   "git_forges_pr_card",
   "integration_code_sign_in",
   "telegram_in_app_login",

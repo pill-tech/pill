@@ -337,7 +337,7 @@ pub fn small_model_default_on(
     let off = |m: &crate::rows::Model| m.state == ModelState::Off;
     for harness in added {
         let Some(base) = small_model_of(&harness.name) else { continue };
-        let picked = |model: String, effort: Option<String>| Some(crate::command::RoleModel { model, harness: Some(harness.name.clone()), effort, speed: None });
+        let picked = |model: String, effort: Option<String>| Some(crate::command::RoleModel { model, harness: Some(harness.name.clone()), effort, speed: None, source: None });
         // The model as the catalog has it for this harness, if it has it.
         if let Some(row) = models.iter().find(|m| served_as(m, base, &harness.name)) {
             if off(row) || !allowed(&harness.name, base) {
@@ -447,7 +447,7 @@ pub fn system_job_model_on(
             None
         }
     });
-    Some(crate::command::RoleModel { model, harness: role.and_then(|r| r.harness.clone()), effort, speed: None })
+    Some(crate::command::RoleModel { model, harness: role.and_then(|r| r.harness.clone()), effort, speed: None, source: None })
 }
 
 /// The models a system job falls back on, in turn, when its role's own
@@ -479,7 +479,7 @@ pub fn system_job_fallbacks(role: Option<&crate::rows::Role>, models: &[crate::r
         let offered = models.iter().find(|m| m.name == model).map(|m| m.efforts.as_slice()).unwrap_or_default();
         let effort = given(fallback.effort.as_deref()).or_else(|| given(role.effort.as_deref()).and_then(|e| offered.iter().find(|o| o.eq_ignore_ascii_case(&e)).cloned()));
         let harness = fallback.harness.as_deref().map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned);
-        out.push(crate::command::RoleModel { model: model.to_owned(), harness, effort, speed: None });
+        out.push(crate::command::RoleModel { model: model.to_owned(), harness, effort, speed: None, source: None });
     }
     out
 }
@@ -1908,7 +1908,7 @@ mod tests {
             // Auto names none, never the pure pick in its place.
             assert_eq!(small_model_default_on(SystemJob::Titles, None, None, &harnesses, &models, &allowed), None);
             assert_eq!(system_job_model_on(SystemJob::Recall, None, || None, &harnesses, &models, &allowed), None);
-            let runs = crate::command::RoleModel { model: "glm-5".into(), harness: Some("opencode".into()), effort: None, speed: None };
+            let runs = crate::command::RoleModel { model: "glm-5".into(), harness: Some("opencode".into()), effort: None, speed: None, source: None };
             let auto = small_model_default_on(SystemJob::Titles, None, Some(runs.clone()), &harnesses, &models, &allowed).unwrap();
             assert_eq!((auto.model.as_str(), auto.harness.as_deref(), auto.effort.as_deref()), ("glm-5", Some("opencode"), Some("low")));
             assert_eq!(system_job_model_on(SystemJob::Titles, None, || Some(runs), &harnesses, &models, &allowed), Some(auto));
@@ -1971,7 +1971,7 @@ mod tests {
             let set = role(Some("claude-opus-5-5"), None);
             assert_eq!(
                 system_job_model(SystemJob::Titles, Some(&set), None, &harnesses, &models),
-                Some(RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: Some("low".into()), speed: None })
+                Some(RoleModel { model: "claude-opus-5-5".into(), harness: Some("claude-code".into()), effort: Some("low".into()), speed: None, source: None })
             );
             // The member chose a model but no effort: Memory's own, `medium`
             // or the least above it offered (the one the hub runs at too).
@@ -2010,7 +2010,7 @@ mod tests {
                 fallback("  ", None, None),
                 fallback("unheard-of", Some(""), Some("  ")),
             ];
-            let rm = |model: &str, harness: Option<&str>, effort: Option<&str>| RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None };
+            let rm = |model: &str, harness: Option<&str>, effort: Option<&str>| RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: effort.map(str::to_owned), speed: None, source: None };
             assert_eq!(
                 system_job_fallbacks(Some(&role), &models),
                 vec![rm("gemini-4-neon", Some("antigravity"), Some("xhigh")), rm("gpt-6-luna", None, Some("Medium")), rm("unheard-of", None, None)],

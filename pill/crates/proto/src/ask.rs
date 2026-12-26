@@ -5292,7 +5292,7 @@ mod tests {
             assert_eq!(refusals.len(), 1, "{bad}");
             assert!(refusals[0].missing.iter().any(|m| m.contains(says)), "{bad}: {:?}", refusals[0].missing);
         }
-        let picked = |model: &str| AnswerValue::Model { model: Some(crate::command::RoleModel { model: model.into(), harness: None, effort: None, speed: None }) };
+        let picked = |model: &str| AnswerValue::Model { model: Some(crate::command::RoleModel { model: model.into(), harness: None, effort: None, speed: None, source: None }) };
         assert_eq!(fine.spec.takes(&picked("gpt-6.1-terra")), Ok(()));
         assert!(fine.spec.takes(&picked(" ")).is_err());
         assert!(fine.spec.takes(&AnswerValue::Model { model: None }).unwrap_err().contains("Use default"));
@@ -5306,7 +5306,7 @@ mod tests {
         // Its wire shape: a picked model, and "Use default" as no model.
         assert_eq!(serde_json::to_value(AnswerValue::Model { model: None }).unwrap(), serde_json::json!({ "kind": "model" }));
         let read: AnswerValue = serde_json::from_value(serde_json::json!({ "kind": "model", "model": { "model": "m", "effort": "high" } })).unwrap();
-        assert_eq!(read, AnswerValue::Model { model: Some(crate::command::RoleModel { model: "m".into(), harness: None, effort: Some("high".into()), speed: None }) });
+        assert_eq!(read, AnswerValue::Model { model: Some(crate::command::RoleModel { model: "m".into(), harness: None, effort: Some("high".into()), speed: None, source: None }) });
     }
 
     /// A `text` part may start filled (`initial`) with a hint when empty

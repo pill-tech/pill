@@ -727,7 +727,7 @@ fn project_on(w: &mut World, hive: Option<RoleModel>, workhorse: Option<RoleMode
 }
 
 fn role_model(model: &str, harness: Option<&str>) -> Option<RoleModel> {
-    Some(RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: None, speed: None })
+    Some(RoleModel { model: model.into(), harness: harness.map(str::to_owned), effort: None, speed: None, source: None })
 }
 
 /// The model and harness of the project's role `kind`.

@@ -161,6 +161,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
+    hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).

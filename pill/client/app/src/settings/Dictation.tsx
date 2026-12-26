@@ -16,6 +16,7 @@ import { choiceKey, cleanupFollow } from "./cleanupFollow";
 import { cleanupPick } from "./effortPick";
 import { cleanupModels, couldRun } from "../thread/modelHarnesses";
 import { runsBare } from "./harnessAuth";
+import { routingRead } from "./sourcesOn";
 import { useModel } from "../model";
 import { useAuthOf } from "./Auth";
 import { HeldCount, SelectIn, Why, uid, useAct } from "./Form";
@@ -245,11 +246,11 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
   const loaded = () => harnessList.loaded() && modelList.loaded() && accountList.loaded();
   const workspace = useModel().workspace;
   const pillRouter = () => (workspace()?.pill_router as Row | undefined) ?? null;
-  const { authOf } = useAuthOf(accounts, () => workspace()?.routing ?? null, pillRouter);
+  const routing = () => routingRead(workspace()?.routing);
+  const { authOf } = useAuthOf(accounts, routing, pillRouter);
   // Cleanup is a system job: only a harness that runs it bare (never Codex Security or Muse Code), as the hub's `set_cleanup` takes it.
   const added = createMemo(() => harnesses().filter((h) => h.state !== "available" && runsBare(str(h.name))).map((h) => str(h.name)));
   /** Whether a harness runs a model, as the hub decides it: a harness on an API provider or pill-router runs only what that serves it. */
-  const routing = () => workspace()?.routing ?? null;
   const runs = (m: Row, harness: string) => couldRun(m, added(), accounts(), authOf, pillRouter(), routing()).includes(harness);
   /** Models an account of the member's that is on serves, that a harness set up runs: never one that is off. */
   const served = createMemo(() => cleanupModels(models(), added(), accounts(), authOf, pillRouter(), routing()));

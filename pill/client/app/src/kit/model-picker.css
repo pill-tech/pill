@@ -356,6 +356,49 @@ html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A source, where a harness runs on several at once (OpenCode, Pi): a chip, so one model on two sources reads as two
+   rows; its words give way with an ellipsis. */
+.u-mp-src {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* On a row lit by the pointer or the keys, and on the shut chip, the fill under it is the chip's own tone: a step on. */
+html[data-u-at="desk"] .u-mp-row:is(:hover, :has(:focus-visible), .u-mp-pt, .u-mp-kb) .u-mp-src,
+.u-mp-chip-src {
+  background: color-mix(in srgb, var(--u-text) 10%, var(--u-step));
+}
+/* On the shut chip it is whole until the line has no room; then the words two keys share give way, never what tells them
+   apart (`ChipSource`). */
+.u-mp-chip-src {
+  display: inline-flex;
+  flex: none;
+  max-width: 168px;
+}
+.u-mp-src-h {
+  flex: 0 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-mp-src-t {
+  flex: none;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
 .u-mp-end {
   display: flex;
   align-items: center;

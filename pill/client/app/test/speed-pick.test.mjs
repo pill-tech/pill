@@ -167,7 +167,7 @@ test("the dock: a speed-capable model opens it; the box keeps +0px on a Standard
 
 test("the chip: Standard adds nothing; Fast and Ultra Fast are said after the effort", () => {
   const face = (v) => P.chipFace(ROWS, { harness: "codex", effort: "high", ...v });
-  assert.deepEqual(face({ model: "sol" }), { row: ROWS[0], name: "GPT-6 Sol", effort: "High", speed: "", bolts: 0, label: "Model: GPT-6 Sol, High" });
+  assert.deepEqual(face({ model: "sol" }), { row: ROWS[0], name: "GPT-6 Sol", effort: "High", speed: "", source: "", bolts: 0, label: "Model: GPT-6 Sol, High" });
   assert.equal(face({ model: "sol", speed: "ultrafast" }).bolts, 2);
   assert.equal(face({ model: "sol", speed: "standard" }).label, "Model: GPT-6 Sol, High");
   assert.equal(face({ model: "sol", speed: "fast" }).label, "Model: GPT-6 Sol, High, Fast");

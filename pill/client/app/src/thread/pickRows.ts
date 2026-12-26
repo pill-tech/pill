@@ -36,6 +36,8 @@ export function kitRows(rows: readonly PickRow[], kept: ReadonlyMap<PickRow, Kit
     if (was) return was;
     const out: KitRow = { harness: r.harness, harnessName: r.face.name, model: r.name, name: r.name };
     if (r.face.provider) out.provider = r.face.provider;
+    if (r.source) out.source = r.source;
+    if (r.doubled) out.doubled = true;
     const es = effortsOf(r.model);
     if (es.length) out.efforts = es;
     const ss = speedsOf(r.model);
@@ -108,6 +110,8 @@ interface Chosen {
   effort: string | null;
   /** The speed (service tier): none is Standard. */
   speed?: string | null;
+  /** The source, for a harness on several: none is the first that runs the model. */
+  source?: string | null;
 }
 
 /**
@@ -118,6 +122,9 @@ export function withModel<C extends Chosen>(c: C, v: Chosen): C {
   const out: C = { ...c, model: v.model, harness: v.harness, effort: v.effort };
   if (v.speed) out.speed = v.speed;
   else delete (out as Chosen).speed;
+  // The source goes with the model it was picked for too.
+  if (v.source) out.source = v.source;
+  else delete (out as Chosen).source;
   return out;
 }
 
