@@ -2633,9 +2633,12 @@ reports the built-ins that have neither triggers nor a reason.
 ### Routines: the trigger and gate JSON shapes
 
 A routine names a trigger in its `when`, and can make its gate call an
-integration first with `gate.integration_poll`. Routine tool schemas do not
-list these two shapes yet (they are left out to keep every routine tool
-within its size ceiling), so this section is their reference.
+integration first with `gate.integration_poll`. The schemas of
+`routine_create`, `routine_update` and `routine_propose` include
+`when.kind: "integration_trigger"` with its fields; `gate.integration_poll`
+is still left out of every tool schema, to keep the routine tools within
+their size ceilings. This section is the reference for both: each field's
+default and rules.
 
 **`when`: `{"kind": "integration_trigger", ...}`**
 

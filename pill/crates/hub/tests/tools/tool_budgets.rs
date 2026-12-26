@@ -503,9 +503,13 @@ mod budget {
         // Secret Ask Track 3 (2026-12-14, boat.dev): `env_secrets` on a
         // watcher, a gate and a script (a kept secret under a variable of
         // another name). Was 9536 / 9344 / 9024 (9477 / 9330 / 9008).
-        ("routine_propose", 9728), // 9667
-        ("routine_create", 9536), // 9476
-        ("routine_update", 9280), // 9227
+        // `when`'s `integration_trigger` (#76430, 2026-12-26, boat.dev,
+        // job_01MAS7M0QDX4DTX7X0Y07WHBWB): its fields and its filter's, no
+        // longer left out of the schema. Was 9728 / 9536 / 9280 (9667 / 9476
+        // / 9227).
+        ("routine_propose", 11200), // 11185
+        ("routine_create", 11072), // 11015
+        ("routine_update", 10624), // 10619
         ("thread_send_attached", 7808), // 7752
         // Measured again on Boat (2026-12-13, Integrations S2 reader
         // residuals): 6395, after reader runs (was 6368).
@@ -1450,8 +1454,11 @@ mod ceilings {
     // AVW-1's `secret_store` (+1) + NI-W5's `integration_outward_send` (+1): Hive 351.
     // Live subscriptions (+3, see the worker's note): Hive 354.
     // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`, #65003): +1_500 B.
+    // `when`'s `integration_trigger` in the three routine tools (#76430):
+    // measured 391_859 B (`job_01MAS7M0QDX4DTX7X0Y07WHBWB`); ceiling rises to
+    // the next 500 B (389_500 -> 392_000). No worker or writer has them.
     pub const HIVE_TOOLS: usize = 354;
-    pub const HIVE_BYTES: usize = 389_500;
+    pub const HIVE_BYTES: usize = 392_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1608,10 +1615,13 @@ mod ceilings {
     // Measured with it at main `229f891e1e`: home 557_294 B, owner 601_599 B.
     // Live subscriptions (+3, see the worker's note): home 556, owner 599.
     // Dismissal-note attachments (`AskWithdraw`'s `note_files` and `note_refs`, #65003): +1_500 B.
+    // The routine tools' `integration_trigger` (see the Hive's note): home
+    // 566_848 B, owner 611_553 B, each to the next 500 B (563_500 -> 567_000,
+    // 608_000 -> 612_000).
     pub const HOME_TOOLS: usize = 556;
-    pub const HOME_BYTES: usize = 563_500;
+    pub const HOME_BYTES: usize = 567_000;
     pub const OWNER_TOOLS: usize = 599;
-    pub const OWNER_BYTES: usize = 608_000;
+    pub const OWNER_BYTES: usize = 612_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its
@@ -2887,4 +2897,89 @@ fn project_create_hands_its_metadata_over_within_2_kb() {
     assert!(tool.input["properties"].get("metadata").is_some(), "{}", tool.input);
     assert!(tool.input["properties"].get("setup_thread").is_none(), "{}", tool.input);
     assert!(tool.description.contains("setup_thread"), "{}", tool.description);
+}
+
+/// One option of a tool's `when`: its `kind`, its fields and those required.
+#[derive(Debug, Default)]
+struct WhenKind<'a> {
+    kind: Option<&'a str>,
+    fields: HashSet<&'a str>,
+    required: HashSet<&'a str>,
+}
+
+impl<'a> WhenKind<'a> {
+    /// Adds what `schema` says of the option: its own places, those of the
+    /// definition it names beside them (`$ref`), and those of each part of
+    /// it (`allOf`, how `tool_find` writes the same).
+    fn read(&mut self, root: &'a Value, schema: &'a Value) {
+        if let Some(name) = schema.get("$ref").and_then(Value::as_str).and_then(|at| at.strip_prefix("#/$defs/")) {
+            self.read(root, &root["$defs"][name]);
+        }
+        for part in schema["allOf"].as_array().into_iter().flatten() {
+            self.read(root, part);
+        }
+        for (name, place) in schema["properties"].as_object().into_iter().flatten() {
+            self.fields.insert(name);
+            if name == "kind" {
+                self.kind = place["const"].as_str();
+            }
+        }
+        self.required.extend(schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    }
+}
+
+/// The options of a tool's `when`: those of its `oneOf`, through a
+/// definition it names and an optional one's `anyOf` with `null`.
+fn when_kinds(input: &Value) -> Vec<WhenKind<'_>> {
+    fn options<'a>(root: &'a Value, schema: &'a Value) -> Vec<&'a Value> {
+        if let Some(list) = schema["oneOf"].as_array() {
+            return list.iter().collect();
+        }
+        let named = schema.get("$ref").and_then(Value::as_str).and_then(|at| at.strip_prefix("#/$defs/")).map(|name| &root["$defs"][name]);
+        named.into_iter().chain(schema["anyOf"].as_array().into_iter().flatten()).flat_map(|inner| options(root, inner)).collect()
+    }
+    options(input, &input["properties"]["when"])
+        .into_iter()
+        .map(|option| {
+            let mut kind = WhenKind::default();
+            kind.read(input, option);
+            kind
+        })
+        .collect()
+}
+
+/// A routine can wait on an integration's trigger, and the three tools that
+/// write one say so: `when`'s `integration_trigger`, every field of it and
+/// what is required, in the schema a thread is sent and in what `tool_find`
+/// answers to the tool's exact name (a field's own places may be cut to fit,
+/// never a field). The assistant's own `assistant_routine_upsert`, whose
+/// routines have no supervised `when`, and `ask_raise`, which raises no
+/// routine, never offer it.
+#[test]
+fn the_routine_tools_say_an_integration_trigger_whole() {
+    const KIND: &str = "integration_trigger";
+    let all = every_tool();
+    let compacted: Vec<ToolSpec> = offered(None).into_iter().map(|(tool, _)| tool).collect();
+    let schema_of = |name: &str| &compacted.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}` is no tool")).input;
+    for name in ["routine_create", "routine_update", "routine_propose"] {
+        let found = pill_hub::tools::find(&all, &[], name, None);
+        let answer = found.to_string().len();
+        let hit = &found["matches"][0];
+        eprintln!("{name}: tool_find {answer} B, its hit {} B", bytes(hit));
+        assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "{found}");
+        assert_eq!(hit["name"], name, "{found}");
+        assert!(answer <= pill_hub::tools::FIND_CAP, "`{name}`: {answer} B");
+        assert!(bytes(hit) <= pill_hub::tools::FIND_BARE_MOST, "`{name}`: {} B", bytes(hit));
+        for (whence, input) in [("its schema", schema_of(name)), ("tool_find", &hit["input_schema"])] {
+            let kinds = when_kinds(input);
+            let trigger = kinds.iter().find(|one| one.kind == Some(KIND)).unwrap_or_else(|| panic!("`{name}`, {whence}: no `{KIND}` in {kinds:?}"));
+            assert_eq!(trigger.fields, HashSet::from(["kind", "integration_id", "profile_id", "trigger_id", "poll_interval_secs", "debounce_ms", "coalesce", "params", "match_filter"]), "`{name}`, {whence}");
+            assert_eq!(trigger.required, HashSet::from(["kind", "integration_id", "profile_id", "trigger_id"]), "`{name}`, {whence}");
+        }
+    }
+    for name in ["assistant_routine_upsert", "ask_raise"] {
+        let text = schema_of(name).to_string();
+        assert!(!text.contains(KIND), "`{name}` offers `{KIND}`: {text}");
+    }
+    assert!(CHANGES_RAISED_ELSEWHERE.contains(&"routine"), "a routine is proposed with `routine_propose`, never `ask_raise`");
 }

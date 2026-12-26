@@ -1024,10 +1024,12 @@ pub const TRIGGER_POLL_TIMEOUT_MS: u64 = 120_000;
 /// The longest a rate limit (`Retry-After`) may hold a poll back.
 pub const TRIGGER_RETRY_AFTER_MOST_SECS: u64 = 3_600;
 
-/// A routine set off by one of an integration's `triggers[]`: a supervised
-/// outbound `stream` or a cursor `poll`, run on the node that keeps the
-/// integration's profile, never a webhook. Each event comes wrapped
-/// ([`NormalizedTriggerEvent`]) and debounces like a watcher's line.
+/// One of an integration's `triggers[]`, run on the node that keeps its
+/// profile: each event sets the routine off.
+///
+/// A supervised outbound `stream` or a cursor `poll`, never a webhook. Each
+/// event comes wrapped ([`NormalizedTriggerEvent`]) and debounces like a
+/// watcher's line.
 ///
 /// Rollback: a hub from before `params` and `match_filter` reads neither,
 /// and writes the row back without them at the routine's next change. So one
@@ -1153,10 +1155,11 @@ pub struct TriggerMatchClause {
     pub case_insensitive: bool,
 }
 
-/// What an event must match to be passed on: every clause of it. Read from
-/// the event's payload in code, on the node, with no script and no model.
-/// A number or a boolean matches its own text too (`42` and `"42"`), so an
-/// id matches however it is written.
+/// What an event must match to be passed on: every clause of it.
+///
+/// Read from the event's payload in code, on the node, with no script and no
+/// model. A number or a boolean matches its own text too (`42` and `"42"`),
+/// so an id matches however it is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TriggerMatchFilter {
     pub clauses: Vec<TriggerMatchClause>,
