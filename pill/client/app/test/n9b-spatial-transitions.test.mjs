@@ -371,15 +371,15 @@ test("reflow engine: a swiped row (data-sw drag or open) is never moved; a width
 test("route: each move is said synchronously, before its screen is set, and the move never waits for it", () => {
   const r = source("route.ts");
   assert.match(r, /import \{ classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir \} from "\.\/shell\/spatialTransition";/);
-  assert.match(r, /navigated\(parse\(from\), next, onto \|\| goingUp \? \{ back: true \} : \{ replace: !!opts\?\.replace \}\);\s*\}\s*show\(next\);/, "go(): said, then set; the app's own Back going up is a back (M4)");
+  assert.match(r, /navigated\(parse\(shown\), next, \{ \.\.\.\(onto \|\| goingUp \? \{ back: true \} : \{ replace: !!opts\?\.replace \}\), at: on \}\);\s*\}\s*show\(next\);/, "go(): said, then set; the app's own Back going up is a back (M4)");
   assert.match(r, /toIsAncestor: isAncestor\(to, from, beneath\.get\(at\) \?\? null\)/, "P1-1: by ancestry, the screen left read as it was opened");
   for (const at of ["goUp(up);\n  return true;", "goUp(target, Math.max(k, 1));", "() => goUp(up)"]) assert.ok(r.includes(at), `M4: ${at}`);
   assert.match(r, /window\.addEventListener\("popstate", \(e\?: Event\) => applyLocation\(true, e\)\);/, "P2-1: the popstate tells its own event");
   assert.match(r, /if \(pop\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(!stepping\?\.reset\) traversedAt = Date\.now\(\);\s*uaTransition = Boolean\(/, "P2-1: the popstate's own transition read (after the step's stamp, #45371)");
-  assert.match(r, /function landed\(\): void \{[^}]*norm\(location\.hash\) === shown\) \{\s*clearSwipeBackCommit\(\);\s*uaTransition = false;/, "M5: a step that changes no address leaves no mark armed");
+  assert.match(r, /function landed\(\): void \{[^}]*norm\(location\.hash\) === shown\) \{\s*lapsedOn = null;\s*clearSwipeBackCommit\(\);\s*uaTransition = false;/, "M5: a step that changes no address leaves no mark armed");
   assert.match(r, /function putUp\(next: Place, step: number, at = cursor\): void \{[\s\S]*?navigated\(parse\(shown\), next, \{ step, at \}\);\s*show\(next\);\s*\}/, "a step, the browser's or the app's: said, then set");
-  assert.match(r, /putUp\(next, step, was\);\s*uaTransition = false;\s*landed\(\);/, "the browser's lands with its screen");
-  assert.match(r, /traversedAt = Date\.now\(\);\s*putUp\(parse\(to\), by\);\s*\}[\s\S]*?history\.go\(by\);/, "RC3: the app's own puts its screen up before the history is asked to step");
+  assert.match(r, /putUp\(next, was \+ step - on, on\);\s*uaTransition = false;\s*landed\(\);/, "the browser's lands with its screen");
+  assert.match(r, /traversedAt = Date\.now\(\);\s*putUp\(parse\(to\), cursor \+ by - on, on\);\s*\}[\s\S]*?history\.go\(by\);/, "RC3: the app's own puts its screen up before the history is asked to step");
   assert.match(r, /navigated\(place\(\), next, \{ back: true \}\);\s*show\(next\);/, "closeTo over a flow pops");
   assert.match(r, /if \(\(swiped \|\| drawn\) && dir === "pop"\) dir = "none";/, "a swipe's Back, or the browser's own, is not played twice");
   assert.match(r, /isRoot\(from\), toRoot: isRoot\(to\)/, "the dock's peers");

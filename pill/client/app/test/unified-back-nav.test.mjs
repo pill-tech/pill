@@ -1157,8 +1157,9 @@ test("#53300 Parts B and C: the screens' own Backs ask the one rule; New discuss
   assert.match(app, /<Show when=\{phone\(\)\}>\s*<button type="button" class=\{\{ ib: true, bk: true, "bk-on": true \}\} aria-label=\{backLabel\(\)\}/, "New discussion: a phone's Back alone");
   assert.doesNotMatch(app, /paneBack|wideBack/);
   assert.match(source("asks/InboxHistory.tsx"), /deskBack=\{wideDetailBack\(\)\}/);
-  assert.match(source("asks/AskView.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<button type="button" class="lk akv-bk"/);
-  assert.match(source("asks/AskView.tsx"), /<header class="pgh">\s*<button type="button" class="ib akv-bk"/, "a phone's, always");
+  assert.match(source("asks/AskView.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*\{backWords\(\)\}\s*<\/Show>/);
+  assert.match(source("asks/AskView.tsx"), /<header class="pgh">\s*\{backIcon\(\)\}/, "a phone's, always");
+  assert.equal(source("asks/AskView.tsx").match(/\{backWords\(\)\}/g)?.length, 2, "its words in two places: there, and a pop-out gone on to the ask");
   assert.match(source("asks/NoticeView.tsx"), /<Show when=\{inboxBeside\(\) \|\| wideDetailBack\(\)\}>\s*<nav class="akv-nav"/, "beside the Inbox's list, its Close");
   assert.match(source("asks/NoticeView.tsx"), /<Show when=\{phone\(\)\}>\s*<header class="pgh">\s*<button type="button" class="ib akv-bk"/, "a phone's, always");
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<nav class="akv-nav"/);
@@ -1704,6 +1705,90 @@ test("RC3: a step the browser drops leaves the stack where the history stands", 
     R.back();
     land();
     assert.deepEqual([R.place(), location.hash, R.previousPlace()], [TA, R.hashOf(TA), N]);
+  });
+});
+
+/** A Back the browser takes and never makes: its screen is up, and its time runs out with the history where it stood. */
+function dropped(t, R, asked) {
+  assert.equal(R.back(), true);
+  flush();
+  asked.length = 0;
+  t.mock.timers.tick(1500);
+  flush();
+  assert.equal(R.stepInFlight(), false);
+}
+
+/** Structure that says each screen stands under the one it was opened from, and what it was asked. */
+function nested(R) {
+  const asked = [];
+  R.registerStructure({
+    above: (_p, under) => (under ? [under.at] : []),
+    under: (_to, { from, under }) => (asked.push([from, under]), { at: from }),
+  });
+  return asked;
+}
+
+test("after a Back the browser dropped, a press is made from the screen shown: left and said once, no second entry, opened under it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { R } = await at_("#/");
+  const opened = nested(R);
+  for (const p of [N, TA, TB]) R.go(p);
+  flush();
+  const urls = stack.map((e) => e.url);
+  const said = [];
+  const left = [];
+  R.onNavTransition((_dir, from, to) => said.push(`${R.hashOf(from)} > ${R.hashOf(to)}`));
+  R.onLeave((to) => left.push(R.hashOf(to)));
+  await slowly((asked, land) => {
+    dropped(t, R, asked);
+    assert.deepEqual([R.place(), location.hash], [TA, R.hashOf(TB)], "its screen up, the browser where it was");
+    assert.deepEqual(R.currentUnder(), { at: N }, "what the screen shown was opened under, not the address's");
+    said.length = left.length = opened.length = 0;
+    R.go(TB);
+    flush();
+    assert.deepEqual([left, said], [[R.hashOf(TB)], [`${R.hashOf(TA)} > ${R.hashOf(TB)}`]], "though the address never moved");
+    assert.deepEqual([opened, R.currentUnder()], [[[TA, { at: N }]], { at: TA }]);
+    assert.deepEqual([stack.map((e) => e.url), R.previousPlace()], [urls, TA]);
+    R.back();
+    land();
+    assert.deepEqual([R.place(), location.hash, R.currentUnder()], [TA, R.hashOf(TA), { at: N }]);
+  });
+});
+
+test("after a Back the browser dropped, the screen shown keeps what it was opened under: pressed again, or its address said better", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const BETTER = P("prj_1", { ...TA.screen, lineage: true });
+  for (const [how, move, to] of [["pressed", (R) => R.go(TA), TA], ["said better", (R) => R.replacePlace(BETTER), BETTER]]) {
+    const { R } = await at_("#/");
+    nested(R);
+    for (const p of [N, TA, TB]) R.go(p);
+    flush();
+    await slowly((asked) => {
+      dropped(t, R, asked);
+      move(R);
+      flush();
+      assert.deepEqual([location.hash, R.currentUnder()], [R.hashOf(to), { at: N }], how);
+    });
+  }
+});
+
+test("after a Back the browser dropped, a leave guard is asked of the screen shown, not of the address", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { R } = await at_("#/");
+  for (const p of [N, TA, TB]) R.go(p);
+  flush();
+  await slowly((asked) => {
+    dropped(t, R, asked);
+    const heard = [];
+    const off = R.beforeLeave((to, from) => (heard.push([R.hashOf(from), R.hashOf(to)]), false));
+    R.go(TB);
+    flush();
+    assert.deepEqual(heard, [[R.hashOf(TA), R.hashOf(TB)]], "asked, though the address is where it goes");
+    assert.deepEqual(R.place(), TA, "held");
+    off();
+    R.go(TB);
+    flush();
+    assert.deepEqual([R.place(), location.hash, R.previousPlace()], [TB, R.hashOf(TB), TA]);
   });
 });
 

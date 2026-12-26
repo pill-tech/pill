@@ -207,7 +207,7 @@ test("what is missing on the hub is said apart from a recording it could not rea
 });
 
 const { withCitations, readCitations, citationBlock, excerptOf } = await load("dictation/cite");
-const { placed } = await load("thread/placed");
+const { placed, roomOver, screenRoom } = await load("thread/placed");
 
 test("a vocabulary CSV: a header or none, quotes, aliases, and back again", () => {
   const read = parseVocabCsv('Term,Aliases,Note\nKubernetes,"kuber netties; cube",container system\n"Smith, J.",smith jay|jay smith,\n,orphan,\nkubernetes,k8s,again\n');
@@ -512,11 +512,35 @@ test("what the hub says is never shown as it says it", async () => {
 
 test("the box beside a selection is wholly on the screen, at 390 and wide", () => {
   for (const [mid, width, screen] of [[10, 400, 390], [380, 400, 390], [195, 240, 390], [5, 240, 1440], [1435, 400, 1440], [700, 400, 1440]]) {
-    const left = placed(mid, width, screen);
+    const left = placed(mid, width, screenRoom(screen));
     const w = Math.min(width, screen - 24);
     assert.ok(left >= 12 && left + w <= screen - 12, `${mid},${width},${screen} -> ${left}`);
   }
-  assert.equal(placed(700, 400, 1440), 500, "centred where it fits");
+  assert.equal(placed(700, 400, screenRoom(1440)), 500, "centred where it fits");
+});
+
+test("the box beside a selection keeps to the column its words are in, never over the sidebar", () => {
+  const was = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = (el) => el.pad;
+  /** A column as the page draws it: its box from `left`, `width` inside its scrollbar, `pad` at both ends. */
+  const column = (left, width, pad = 0) => ({ getBoundingClientRect: () => ({ left }), clientLeft: 0, clientWidth: width, pad: { paddingLeft: `${pad}px`, paddingRight: `${pad}px` } });
+  try {
+    // An ask on an iPad (834): its words from 341, the sidebar before them. Centred on the words the box began at 315.
+    const ask = roomOver(column(341, 462), 834);
+    assert.deepEqual(ask, { left: 341, right: 803 });
+    assert.equal(placed(515, 400, ask), 341, "level with the words' own edge");
+    assert.equal(placed(790, 240, ask), 563, "and with their end");
+    // A thread's scroller spans its pane: its padding is what stands between the sidebar and the words.
+    assert.deepEqual(roomOver(column(324, 500, 16), 834), { left: 340, right: 808 });
+    // A phone: the page's own 16, never past the screen's edges; a column with no padding still keeps the screen's 12.
+    assert.deepEqual(roomOver(column(0, 390, 16), 390), { left: 16, right: 374 });
+    assert.deepEqual(roomOver(column(0, 390), 390), screenRoom(390));
+    // No column, or one too narrow to hold a box: the screen.
+    assert.deepEqual(roomOver(undefined, 390), screenRoom(390));
+    assert.deepEqual(roomOver(column(600, 200), 834), screenRoom(834));
+  } finally {
+    globalThis.getComputedStyle = was;
+  }
 });
 
 

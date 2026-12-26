@@ -764,7 +764,7 @@ export function shownEntry(): { previous: Place | null; jump: boolean; under?: U
   const behind = at > base ? entryAt(at - 1) : undefined;
   // The entry it lands on is written over once it does (`closeTo` over a flow): what is written there is the shown one's.
   const over = landing && s.then !== undefined && !s.kept;
-  const under = over ? s.under : beneath.get(at);
+  const under = over ? s.under : beneath.get(landing ? at : shownOn());
   return { previous: behind === undefined ? null : parse(behind), jump: !over && jumped.has(at), ...(under ? { under } : {}) };
 }
 /** What the screen shown was opened under (`Under`), when it is not its default parent. */
@@ -849,6 +849,7 @@ function closeOverFlow(target: Place, owns: Owns): void {
   const first = cursor - k + 1;
   const under = underFor(next, place(), beneath.get(cursor) ?? null, true);
   leaving(next, true);
+  lapsedOn = null;
   if (next.project !== place().project) the().view(next.project);
   navigated(place(), next, { back: true });
   show(next);
@@ -1225,11 +1226,20 @@ export function afterStep(fn: () => void): void {
 export function stepAhead(): number {
   return stepping?.left ? (stepping.by ?? 0) : 0;
 }
+/**
+ * The entry the screen shown stands on after a step the browser dropped (`lapsed`): the cursor is back on the entry the
+ * browser never left, and the screen is still the one the step put up. The next move leaves that screen, from here. Null
+ * whenever the two agree.
+ */
+let lapsedOn: number | null = null;
+/** The entry the screen shown stands on: the cursor's, but after a dropped step (`lapsedOn`). */
+const shownOn = (): number => lapsedOn ?? cursor;
 /** The step landed (or never will: 1.5 s at most, a busy machine's traversal included): the moves asked meanwhile, in order. */
 function landed(): void {
   // A step that lands on the address already drawn (no hashchange will come): no move takes the swipe's or the
   // browser's mark, so neither is left armed to hide the next real Back.
   if (norm(location.hash) === shown) {
+    lapsedOn = null;
     clearSwipeBackCommit();
     uaTransition = false;
   }
@@ -1292,15 +1302,18 @@ function stepBy(by: number, left = false): void {
   if (to === undefined) return;
   if (stepping) clearTimeout(stepping.timer);
   const draws = !left && to !== shown;
+  const on = shownOn();
   // In flight before anything is told: a move a listener asks for meanwhile waits for the step, as any other does.
   stepping = { to, timer: setTimeout(lapsed, 1500), left: left || draws, by, on: cursor + by };
   if (draws) {
     // Stamped before the screen is put up, as a popstate stamps it: Usage and Inbox History read it as they mount.
     pressedSince = false;
     traversedAt = Date.now();
-    putUp(parse(to), by);
+    putUp(parse(to), cursor + by - on, on);
   }
+  // One that draws nothing (Back again after a dropped one) leaves the screen where it stood, should it be dropped too.
   if (left || draws) {
+    lapsedOn = null;
     cursor += by;
     told();
   }
@@ -1308,7 +1321,8 @@ function stepBy(by: number, left = false): void {
 }
 /**
  * A step not landed in time. One the browser is only slow with lands later, on the screen already up. One it dropped
- * leaves the history where it stood, so the cursor goes back there too: the next move is made from the entry it is on.
+ * leaves the history where it stood, so the cursor goes back there too: the next move is made from the entry it is on,
+ * and leaves the screen up on its own (`lapsedOn`).
  */
 function lapsed(): void {
   if (stepping?.reset) {
@@ -1319,6 +1333,7 @@ function lapsed(): void {
   }
   const s = ours();
   if (s && s.pillIdx !== cursor && s.pillIdx >= base && s.pillIdx < base + entries.length) {
+    if (norm(location.hash) !== shown) lapsedOn = cursor;
     cursor = s.pillIdx;
     told();
   }
@@ -1506,6 +1521,7 @@ function applyLocation(pop: boolean, e?: Event): void {
   if (pop && late !== null && !stepping && !restoring && ours()?.pillIdx === late) {
     // A root's step taken as dropped (`lapsed`) lands after all, on a screen left long since: the one shown is kept.
     late = null;
+    lapsedOn = null;
     freshStack(shown);
     return told();
   }
@@ -1647,6 +1663,7 @@ function revertTo(was: number): void {
   setBeneath(cursor, letGoUnder?.at === shown ? letGoUnder.under : null);
   letGoUnder = null;
   history.replaceState(stamp(shown), "", shown);
+  lapsedOn = null;
   told();
   cameBack();
 }
@@ -1689,7 +1706,9 @@ function putUp(next: Place, step: number, at = cursor): void {
 /** The browser's Back or Forward lands: the screen it went to put up, the one shown left on its entry, `was`. */
 function arrive(next: Place, step: number, was: number): void {
   if (write(next) === shown) return void landed();
-  putUp(next, step, was);
+  const on = lapsedOn ?? was;
+  lapsedOn = null;
+  putUp(next, was + step - on, on);
   uaTransition = false;
   landed();
 }
@@ -1838,8 +1857,11 @@ export function leaveCheckInFlight(): boolean {
   return asking;
 }
 
-/** The screen shown, as the address says it (a place set a moment ago may not be read back yet under Solid 2.0). */
-const shownPlace = (): Place => parse(location.hash);
+/**
+ * The screen shown, read back at once (a place set a moment ago may not be yet under Solid 2.0). Not the address, which
+ * is another screen's after a dropped step (`lapsedOn`): a guard is asked about the screen it holds.
+ */
+const shownPlace = (): Place => parse(shown);
 
 /**
  * Whether the screen `from` may be left for `next`: `true` at once when no guard holds it (none registered, the same
@@ -2014,10 +2036,14 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
   const root = bounded(next);
   // A replace onto the screen `behind` entries back (the one behind, or past a flow `closeTo` closes) steps back to it.
   const onto = at !== from && !!opts?.replace && cursor - behind >= base && entryAt(cursor - behind) === at && (!root || cursor - behind === base);
+  // Whether a screen is left is read off the one shown, not the address: after a step the browser dropped (`lapsedOn`)
+  // the two differ, and a move to where the address already stands leaves the screen up all the same, from its own entry.
+  const moves = at !== shown;
+  const on = shownOn();
   // Read before the screen left is told: it takes back what it said as it goes. A step back onto an entry keeps that one's.
-  const own = beneath.get(cursor) ?? null;
-  const under = at === from ? own : root || onto ? null : opts?.under !== undefined ? opts.under : underFor(next, parse(from), own, !!opts?.replace);
-  leaving(next, at !== from);
+  const own = beneath.get(on) ?? null;
+  const under = !moves ? own : root || onto ? null : opts?.under !== undefined ? opts.under : underFor(next, parse(shown), own, !!opts?.replace);
+  leaving(next, moves);
   if (next.screen.kind === "thread") {
     marks.asked = performance.now();
     marks.shown = 0;
@@ -2031,16 +2057,18 @@ function goNow(to: Place, opts?: GoOpts, behind = 1): void {
     // A step back, as any other: its own popstate comes only once the screen is up.
     pressedSince = false;
     traversedAt = Date.now();
-  } else if (at !== from) {
+  } else if (moves) {
     pressedSince = true;
     if (root) rootsOpened++;
-    const over = root || opts?.replace ? entryShown(root ? toFirst() : 0) : null;
+    // The address's own screen, pressed after a dropped step: its entry is written over as well, never another pushed.
+    const over = root || opts?.replace || at === from ? entryShown(root ? toFirst() : 0) : null;
     if (over) writtenOver.set(over, timesWrittenOver(over) + 1);
   }
-  if (at !== from) {
-    navigated(parse(from), next, onto || goingUp ? { back: true } : { replace: !!opts?.replace });
+  if (moves) {
+    navigated(parse(shown), next, { ...(onto || goingUp ? { back: true } : { replace: !!opts?.replace }), at: on });
   }
   show(next);
+  lapsedOn = null;
   if (onto) return void stepBy(-behind, true);
   if (root) return toRoot(at);
   if (at !== from && !opts?.replace) pushed(at, opts?.via === "jump", under);
@@ -2093,6 +2121,9 @@ export function replacePlace(to: Place): void {
     stepping.then = at;
     return void told();
   }
+  // Written over the entry the browser never left (`lapsedOn`): what the screen was opened under goes with it.
+  if (lapsedOn !== null) setBeneath(cursor, beneath.get(lapsedOn));
+  lapsedOn = null;
   if (bounded(next)) return toRoot(at);
   entries[cursor - base] = at;
   history.replaceState(stamp(at), "", at);

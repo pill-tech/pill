@@ -8,7 +8,10 @@
 /* Back names where it lands (a thread's title can be long): one line, cut with an ellipsis. */
 .bd .akv-nav .akv-bkw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-nav .akv-bk:hover{color:var(--u-text)}
-.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:6px}
+.bd .akv-nav .akv-bk:focus-visible{outline:2px solid var(--u-text);outline-offset:2px;border-radius:var(--u-r-pill)}
+
+/* A narrow pop-out's title with no Back before it starts where the words under it do, never at the window's edge. */
+.bd .app.r27.popout.phn>.main.akv>.pgh>.akv-t:first-child{margin-inline-start:var(--pgx)}
 
 /* The ask's gap, one number: the phone's foot spacer gives it back (asks-focus.css, `--_akv-gap`). */
 .bd .akv-a{--_akv-gap:24px;display:grid;gap:var(--_akv-gap);min-width:0}

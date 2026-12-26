@@ -387,6 +387,49 @@ test("a step the browser drops: the root is a stack of its own where the history
   assert.deepEqual([R.place(), back(R)], [INBOX, false]);
 });
 
+test("a root pressed after a Back the browser dropped: the screen that Back put up is the one left, once, and nothing stays behind the root", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { R } = await opened("#/");
+  const left = [];
+  const said = [];
+  R.onLeave((to) => left.push(R.hashOf(to)));
+  R.onNavTransition((_dir, from, to) => said.push(`${R.hashOf(from)} > ${R.hashOf(to)}`));
+  /** A Back whose screen is up, the browser still on the entry it was to leave. */
+  const dropped = () => {
+    slow = true;
+    assert.equal(back(R), true);
+    asked.length = 0;
+    t.mock.timers.tick(1500);
+    flush();
+    assert.equal(R.stepInFlight(), false);
+    left.length = said.length = 0;
+  };
+  go(R, LIST, TA, TB);
+  dropped();
+  assert.deepEqual([R.place(), location.hash], [TA, R.hashOf(TB)]);
+  const was = R.stackStarted();
+  go(R, INBOX);
+  land();
+  assert.deepEqual([left, said], [["#/inbox"], [`${R.hashOf(TA)} > #/inbox`]], "left from the screen shown, not from the address");
+  assert.deepEqual([R.place(), location.hash, urls(), R.canGoBack(), R.stackStarted()], [INBOX, "#/inbox", ["#/inbox"], false, was + 1]);
+  assert.equal(R.pressedSinceStep(), true, "pressed since the Back that was dropped");
+
+  slow = false;
+  go(R, LIST, TA);
+  dropped();
+  assert.deepEqual([R.place(), location.hash], [LIST, R.hashOf(TA)], "back on the root, the address behind it");
+  const again = R.stackStarted();
+  go(R, LIST);
+  land();
+  assert.deepEqual([left, said, R.stackStarted()], [[], [], again], "the root shown, pressed: nothing is left, its list stays where it is");
+  assert.equal(R.pressedSinceStep(), false, "and its screen is still the one Back put up");
+  assert.deepEqual([R.place(), location.hash, urls(), R.canGoBack()], [LIST, R.hashOf(LIST), [R.hashOf(LIST)], false]);
+  slow = false;
+  go(R, TB);
+  assert.deepEqual(said, [`${R.hashOf(LIST)} > ${R.hashOf(TB)}`]);
+  assert.deepEqual([back(R), R.place(), back(R)], [true, LIST, false]);
+});
+
 test("a stack deeper than the browser keeps (50 entries): the root is a stack of its own at once, no tap waits for a step it drops", async () => {
   const { R } = await opened("#/", { wide: true });
   for (let i = 0; i < 60; i++) go(R, P("prj_1", { kind: "thread", id: `thr_${i}` }));

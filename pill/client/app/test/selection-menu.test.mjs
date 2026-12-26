@@ -12,7 +12,7 @@ import { openApp } from "./browser.mjs";
 import { CHAT, bring, calm, finger, nativeApp, openChat, openTall, openThread, pick, reopen, seedChat, selectWord, work, WORK } from "./selection-menu-lib.mjs";
 
 const { samePick } = await load("thread/samePick");
-const { docked } = await load("thread/placed");
+const { docked, dockedInAsk } = await load("thread/placed");
 const { createNativeSelection, LET_GO_MS } = await load("thread/nativeSelectionMenu", { "../platform": "const getPlatform = () => ({});", "../shell/viewport": "const activeField = () => null;" });
 
 test("the same selection read twice is the same pick; another, or none, is not", () => {
@@ -214,12 +214,12 @@ function stage({ supported = true } = {}) {
   const page = {
     addEventListener: (e, fn) => on.set(e, fn),
     removeEventListener: (e, fn) => on.get(e) === fn && on.delete(e),
-    getSelection: () => (it.sel ? { isCollapsed: false, rangeCount: 1, toString: () => it.sel.text, getRangeAt: () => ({ commonAncestorContainer: it.sel.at, intersectsNode: (n) => it.sel.at.contains(n), cloneRange: () => ({ of: it.sel.text }) }) } : null),
+    getSelection: () => (it.sel ? { isCollapsed: false, rangeCount: 1, toString: () => it.sel.text, getRangeAt: () => ({ commonAncestorContainer: it.sel.at, startContainer: it.sel.ends[0], endContainer: it.sel.ends[1], intersectsNode: (n) => it.sel.at.contains(n), cloneRange: () => ({ of: it.sel.text }) }) } : null),
   };
   const menu = { setActions: async (a) => (it.told.push(a), supported), onAction: (fn) => ((it.press = fn), () => (it.press = null)) };
   it.registry = createNativeSelection({ page, menu, onResume: (fn) => ((it.resume = fn), () => (it.resume = null)), onFrame: (fn) => ((it.frame = fn), () => (it.frame = null)), field: () => it.field, now: () => it.now, said: (v) => it.said.push(v) });
   it.fire = (e) => on.get(e)?.();
-  it.select = (at, text = "gateway") => ((it.sel = at && { at, text }), it.fire("selectionchange"));
+  it.select = (at, text = "gateway", ends = [at, at]) => ((it.sel = at && { at, text, ends }), it.fire("selectionchange"));
   it.listening = () => on.size;
   it.owner = (root, offers = { cite: true, vocab: true }) => {
     const o = { acts: [], within: () => root, offers: () => offers, act: (action, held) => o.acts.push([action, held.text]) };
@@ -269,6 +269,24 @@ test("words in a field, or outside every menu's place, are offered nothing", () 
   assert.deepEqual(s.told.at(-1), NONE);
   s.select(el("sidebar"));
   assert.deepEqual(s.told.at(-1), NONE);
+});
+
+test("words in a part whose selections are its own (a pinned file in an ask) are offered nothing, from either end", () => {
+  const s = stage();
+  const inPin = { ...el("pinned"), closest: (part) => (part === ".akp-file" ? {} : null) };
+  const word = { ...el("word"), closest: () => null };
+  const o = s.owner(el("ask", [word, inPin]));
+  o.except = () => ".akp-file";
+  s.select(word);
+  assert.deepEqual(s.told.at(-1), BOTH);
+  for (const [from, to] of [[inPin, inPin], [word, inPin], [inPin, word]]) {
+    s.select(word);
+    s.select(word, "gateway", [from, to]);
+    assert.deepEqual(s.told.at(-1), NONE);
+    s.now += LET_GO_MS + 1;
+    s.press("cite");
+  }
+  assert.deepEqual(o.acts, []);
 });
 
 test("of several menus the one the words are in owns the system's, and alone hears it", () => {
@@ -366,6 +384,36 @@ test("the dock stands on the middle of the row at the pane's foot, or at the scr
   assert.deepEqual(docked(pane), { mid: 195, top: null });
   assert.equal(docked(pane, { top: 0, height: 0 }).top, null, "a row that is not drawn is none");
   assert.equal(docked({ left: 300, right: 834 }).mid, 567, "the pane's middle, beside a sidebar");
+});
+
+test("in an ask the dock takes the place of the bar's last row wherever that is in sight, and is never over the words or a bar being dictated into", () => {
+  const pane = { top: 60, bottom: 844 };
+  const words = (top) => ({ top, bottom: top + 20 });
+  /** A bar 114px tall, a field over its buttons: 10px, 44, 10, 44, 6. */
+  const bar = (top, live = false) => ({ top, bottom: top + 114, row: { top: top + 64, bottom: top + 108 }, live });
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(730)), { top: 794, over: "row" }, "a tablet's, docked: on its buttons");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(500)), { top: 564, over: "row" }, "a phone's or a secret's, up the page: there");
+  assert.deepEqual(dockedInAsk(pane, words(300), { ...bar(730), row: { top: 790, bottom: 850 } }), { top: null, over: "bar" }, "its row cut by the pane's foot");
+  assert.deepEqual(dockedInAsk(pane, words(300), { ...bar(730), row: null }), { top: null, over: "bar" }, "a bar with no row");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(790)), { top: null, over: "bar" }, "only part up: at the foot, over it");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(1400)), { top: null, over: null }, "out of sight: at the foot, nothing to hide");
+  assert.deepEqual(dockedInAsk(pane, words(760), bar(790)), { top: 72, over: null }, "the words at that foot: at the head, so nothing of it is hidden");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(730, true)), { top: 72, over: null }, "dictated into: at the head, the bar left alone");
+  assert.deepEqual(dockedInAsk(pane, words(80), bar(730, true)), { top: 678, over: null }, "the words up there: right over the bar");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(1400, true)), { top: null, over: null }, "dictated into out of sight: the foot is free");
+  assert.deepEqual(dockedInAsk(pane, words(300)), { top: null, over: null }, "no bar: at the foot");
+  assert.deepEqual(dockedInAsk(pane, words(790)), { top: 72, over: null }, "no bar, the words at the foot: at the head");
+  assert.deepEqual(dockedInAsk(pane, words(-400)), { top: null, over: null }, "the words scrolled out of sight");
+  assert.deepEqual(dockedInAsk(pane, { top: 70, bottom: 840 }), { top: null, over: null }, "words the pane's whole height");
+  // At the head, in the title's place while all of it is in the pane.
+  const title = (top, tall = 26) => ({ top, bottom: top + tall });
+  assert.deepEqual(dockedInAsk(pane, words(790), null, title(120)), { top: 111, over: "title" }, "on the title's middle");
+  assert.deepEqual(dockedInAsk(pane, words(790), null, title(120, 104)), { top: 120, over: "title" }, "one read in full: on its first line");
+  assert.deepEqual(dockedInAsk(pane, words(790), null, title(40)), { top: 72, over: null }, "scrolled partly away: at the pane's head");
+  assert.deepEqual(dockedInAsk(pane, words(300), null, title(120)), { top: null, over: null }, "at the foot: the title stays");
+  assert.deepEqual(dockedInAsk(pane, words(300), bar(730, true), title(120)), { top: 111, over: "title" }, "dictated into");
+  assert.deepEqual(dockedInAsk(pane, words(155), bar(730, true), title(120)), { top: 678, over: null }, "the words within a handle's reach of the title: right over the bar");
+  assert.deepEqual(dockedInAsk(pane, words(158), bar(730, true), title(120)), { top: 111, over: "title" }, "clear of it");
 });
 
 const clear = (m) => m.words.b <= m.box.t || m.words.t >= m.box.b;

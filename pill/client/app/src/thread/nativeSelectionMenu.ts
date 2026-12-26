@@ -21,6 +21,8 @@ export interface HeldSelection {
 /** A selection menu on the page. */
 export interface SelectionOwner {
   within: () => HTMLElement | undefined;
+  /** A part of it whose selections are its own (a pinned file's, noted on in place): nothing is offered there. */
+  except?: () => string | undefined;
   /** What these words may do here; neither while the menu is busy with others (its cite box open). */
   offers: (text: string) => SelectionActions;
   act: (action: SelectionAction, held: HeldSelection) => void;
@@ -28,6 +30,10 @@ export interface SelectionOwner {
 
 /** How long after the words are let go a press still counts: Android lets go of them as its menu closes. */
 export const LET_GO_MS = 1_000;
+
+/** Whether a selection starts or ends inside a part matching `part`. */
+export const touchesPart = (range: Range, part: string | undefined): boolean =>
+  !!part && [range.startContainer, range.endContainer].some((n) => ((n.nodeType === 1 ? n : n.parentElement) as Element | null)?.closest(part));
 
 const NONE: SelectionActions = { cite: false, vocab: false };
 const same = (a: SelectionActions | null, b: SelectionActions) => !!a && a.cite === b.cite && a.vocab === b.vocab;
@@ -74,7 +80,7 @@ export function createNativeSelection(env: Env) {
       // One inside another (an ask in a thread): the inner one's.
       if (r?.contains(at) && (!root || root.contains(r))) [owner, root] = [o, r];
     }
-    if (!owner) return null;
+    if (!owner || touchesPart(range, owner.except?.())) return null;
     const el = (at.nodeType === 1 ? at : at.parentElement) as HTMLElement | null;
     const field = env.field();
     // A field's own selection is told as a range at the field, or in it where it is `contenteditable`.

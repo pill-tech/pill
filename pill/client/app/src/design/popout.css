@@ -2,7 +2,8 @@
    column, foot or dock (App.tsx draws none of them), on the window's own ground, Ink or Paper. The system's own title
    bar is above it, so the bar holds no title and no close: what it shows as tokens, and Open in main. */
 .bd .app.r27.popout,.bd .app.r27.popout.phn,.bd .app.r27.popout.rd{grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);grid-template-areas:"pob" "main";column-gap:0;min-width:0;padding:0;background:var(--u-ground)}
-.bd .app.r27.popout>:is(.main,.th){grid-area:main;grid-row:2;grid-column:1;min-height:0;max-width:none}
+/* No sidebar beside it, so none of the rule a pane draws against one (sidebar-ux.css): it stood on the window's edge. */
+.bd .app.r27.popout>:is(.main,.th){grid-area:main;grid-row:2;grid-column:1;min-height:0;max-width:none;border-inline-start:0}
 /* `flex:none`: as narrow as a phone the frame is a column (board9c.css, `.phn`), and a long screen would squeeze the bar. */
 .bd .app.r27.popout>.pob{grid-area:pob;grid-row:1;grid-column:1;flex:none;display:flex;align-items:center;gap:8px;box-sizing:border-box;min-width:0;height:36px;margin:0;padding-block:0;padding-inline:12px 8px;border-bottom:1px solid var(--u-line);background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
 .pob>.pob-ctx{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;overflow:hidden}
@@ -13,7 +14,8 @@
 /* Named by the bar's own frame, so a project's icon is 14px here whichever sheet loads last (board9a.css, `.pd .pic`: 20px,
    the pill's whole height but 1px either side). */
 .popout>.pob .pob-pi{flex:none;width:14px;height:14px}
-.popout>.pob .pob-pi.ltr{font-size:9px;line-height:14px}
+/* A letter's tile is a step off its token: the boards' own is the token's very tone. */
+.popout>.pob .pob-pi.ltr{background:var(--u-control);color:var(--u-text);font:600 10px/14px var(--u-sans)}
 /* Named by the bar's own frame, so in a window as narrow as a phone the phone's 44px floor (board9c.css, `.phn .btn`)
    does not stand it out of the 36px bar. */
 .popout>.pob>.pob-main{display:inline-flex;align-items:center;gap:6px;flex:none;height:28px;min-height:0;padding-inline:10px;white-space:nowrap}

@@ -214,13 +214,14 @@ html[data-u-at="phone"] .u-set-voice .u-set-vimp > .u-set-mode > .u-seg {
 
 /* --------------------------------------------- what a selection offers */
 .slm{position:fixed;z-index:40;transform:translateY(-100%);max-width:min(440px,calc(100vw - 24px))}
-.slm.dn{transform:none}
+/* Never `.dn`, a drawer's (board9c.css): its padding stood the box 8px off its column, and its scroller cut the shadow. */
+.slm.slm-below{transform:none}
 /* Never taller than what can be seen: the screen less the keys, the pan under them and the status bar. Short of its
    whole height (a phone on its side with the keys up), the quote gives up its lines first, then the box scrolls. */
-.slm.cit{display:flex;flex-direction:column;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - 24px)}
+.slm.cit{display:flex;flex-direction:column;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - var(--kb,0px) - var(--vv-top,0px) - var(--u-safe-t,0px) - var(--slm-lift,0px) - 24px)}
 /* Writing the cite's comment with the keys up: the box stands on them (`--kb`, shell/viewport.ts), not at the
    selection it may be under, and slides there with the keyboard. */
-html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + 8px);transform:none}
+html[data-u-kb] .slm.cit{top:auto !important;bottom:calc(var(--kb,0px) + var(--slm-lift,0px) + 8px);transform:none}
 /* And there it takes the place of the composer it hides, at its left and as wide (SelectionMenu.tsx `slot`), never a
    narrower box in a blank band. Only with a composer measured: unset, `left` would be `auto`, not the inline one. */
 html[data-u-kb] .slm.cit[data-cite-slot]{left:var(--cite-l) !important;width:var(--cite-w);max-width:none !important}
@@ -229,25 +230,53 @@ html[data-u-kb] .slm.cit[data-cite-slot]{left:var(--cite-l) !important;width:var
    kept, so the thread never moves; never a composer that records, its own words or a file's comment (`.vcb-rec`), whose
    bar is the recording's only way out. */
 html[data-u-kb] .th[data-citing]>:is(.desk,.th-foot,.cmp:not(:has(.comp-rec,.vcb-rec))){visibility:hidden}
-.slb,.slc{display:flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel,var(--surf));box-shadow:0 6px 24px rgb(0 0 0 / .12)}
-.slb .btn{display:inline-flex;align-items:center;gap:6px}
-.slb .q{padding:0 8px}
+/* An ask's answer bar docks on that same foot (asks-focus.css; a secret's own, secret.css), in the box's own tone, its Send
+   under the box's Attach: it steps aside while the comment is written, and is back with the keys gone or the box closed.
+   Hidden, never taken out: the page keeps its length and its place, and an answer begun in the bar its words. A phone's
+   bar ends the page and scrolls with it. One being dictated into stays, the box over it (`--slm-lift`): what stops the
+   recording is in it. */
+html[data-u-kb] .bd .app.r27:not(.phn)>.main.akv[data-citing] :is(.akb,.um-secret-stick>.um-secret-bar){visibility:hidden}
+/* The toolbar: flat on the float tone, one with the menus, no outline. What is pointed at inside steps off it as a menu's row does. */
+.slb{--step:var(--u-float-step);--u-step:var(--u-float-step);--u-hover:var(--u-float-step);box-sizing:border-box;display:flex;border:0;background:var(--u-float);color:var(--u-text);box-shadow:var(--u-shadow-pop)} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
+/* It is one capsule, round as the buttons in it. They are bare until pointed at, pressed or reached by a key:
+   two filled pills side by side read as two picked segments. */
+.slb{align-items:center;gap:2px;padding:4px;border-radius:var(--u-r-pill)}
+.slb .btn{display:inline-flex;align-items:center;gap:6px;border-radius:var(--u-r-pill);background:none;color:var(--u-text)}
+.slb .btn:is(:active,:focus-visible){background:var(--u-float-step);opacity:1}
+@media (hover:hover){.slb .btn:hover{background:var(--u-float-step);opacity:1}}
+.slb .q{padding-inline:8px 12px}
+/* Under a finger, and on a phone: 44px targets. */
+@media (any-hover:none),(pointer:coarse){.slb .btn{min-width:44px;height:44px}}
+.phn .slb .btn{min-width:44px;height:44px}
 /* A finger's selection has the system's Copy and Paste menu beside the words and handles at their ends: the toolbar
-   stands in the place of the composer's last row or a channel chat's foot; with neither drawn, at the screen's foot. One
-   capsule on the tone of what floats, its buttons bare. */
+   stands in the place of the composer's last row, a channel chat's foot or an ask's row of answers; with none in sight, at
+   the screen's foot. One capsule on the tone of what floats, its buttons bare. */
 .slm.slm-dock{bottom:calc(max(var(--kb,0px),var(--u-safe-b,env(safe-area-inset-bottom,0px))) + 8px);transform:translateX(-50%)}
 /* Drawn 36px, as the chip it stands in for; still 44px to a finger (tablet-touch.css). Its fill is `background-color`:
    the shorthand would undo the clip. */
 .slm-dock>.slb,.slm-dock>.slb .btn{box-sizing:border-box;height:44px;border:0;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 .slm-dock>.slb{gap:0;padding:0;background-color:var(--u-float);box-shadow:none;-webkit-user-select:none;user-select:none}
 .slm-dock>.slb .btn{min-height:44px;margin-block:-4px;padding-inline:12px;background-color:transparent;color:var(--u-text);white-space:nowrap}
-.slm-dock>.slb .btn:active{background-color:var(--u-float-step)}
+.slm-dock>.slb .btn:is(:active,:focus-visible){background-color:var(--u-float-step)}
 /* The row it stands in for is hidden meanwhile (SelectionMenu.tsx sets `data-sel-dock`), keeping its room: nothing moves.
    A phone's composer at rest is one line, its empty words in it. */
 .th[data-sel-dock]>.cmp>.comp>.comp-bar,.th[data-sel-dock]>.cmp>.comp-rest>.comp-w,.cctr[data-sel-dock]>.ccfoot>*{visibility:hidden}
+/* In an ask, its bar's last row of buttons alone: a comment begun over it stays. Where a phone's bar is only part up the
+   screen, the dock at the foot is over the bar, and all in it hides. Never one being dictated into. At the head, the title. */
+.bd .main.akv :is(.akb-acts,.akb-acts>.lk,.um-secret-acts,.um-secret-lks,.akv-t)[data-sel-dock],.bd .main.akv :is(.akb,.um-secret-bar)[data-sel-dock]>*{visibility:hidden}
+/* At the pane's head it is where the ask's title is, from the title's own start, so the buttons beside it stay clear. A
+   phone narrower than 380 leaves the title less than the toolbar's width: its buttons draw in. */
+.slm.slm-dock.slm-title{transform:none}
+.slm.slm-dock.slm-title:is([dir=rtl],[dir=rtl] *){transform:translateX(-100%)}
+@media (max-width:379.98px){.slm-dock.slm-title>.slb .btn{padding-inline:8px}}
+/* On that tray, which is the tone of what floats: the tone its comment field and Decline have there. Never off it, where
+   Light's is the ground's own. Pressed, the tray's. */
+.slm-dock.slm-tray>.slb{background-color:var(--u-panel)}
+:is(html[data-mode="paper"] .bd,.pd[data-mode="paper"]) .slm-dock.slm-tray>.slb{background-color:var(--u-control)}
+.slm-dock.slm-tray>.slb .btn:is(:active,:focus-visible){background-color:var(--u-float)}
 /* The cite box is flat, as a quote's popover from the composer is (inline-composer.css `.icq-pop`): no outline, an
    overlay's shadow, on the control tone, so it stands off the cards (--panel) it opens over as well as the page. */
-.slc{flex:0 1 auto;flex-direction:column;align-items:stretch;gap:8px;box-sizing:border-box;width:100%;min-height:0;padding:12px;border:0;border-radius:16px;background:var(--control,var(--surf));box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);overflow-y:auto} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
+.slc{display:flex;flex:0 1 auto;flex-direction:column;align-items:stretch;gap:8px;box-sizing:border-box;width:100%;min-height:0;padding:12px;border:0;border-radius:16px;background:var(--control,var(--surf));box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);overflow-y:auto} /* taste-skill-ignore: an overlay, shadowed as a menu's pop is */
 /* The quote, quieter than the comment under it, and at its end the way out (a finger has no Escape). The × is a whole
    target (--u-tap) let into the box's padding above, level with the quote's first line and in line with the ✓, its foot on
    the field's top edge and never over it. */

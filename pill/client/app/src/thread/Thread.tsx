@@ -2581,9 +2581,9 @@ const ANCHOR_WAIT_MS = 500;
 const startUnloaded = (w: Window | undefined) => !!w && (w.after > 0 || !!w.detached);
 
 /**
- * Keeps where the reader was in `thread` as they leave it for its file Expanded (`#31183`), for Back alone: while the
- * screen stays on that file (another revision, Compare, a note) it is kept; back on the thread it is taken as the
- * thread mounts; anywhere else (the sidebar, another thread, Inbox) it is dropped, so the thread opened later from
+ * Keeps where the reader was in `thread` as they leave it for its file Expanded (`#31183`) or an ask read in full, for
+ * Back alone: while the screen stays there (`onFile`: another revision, Compare, a note) it is kept; back on the thread
+ * it is taken as the thread mounts; anywhere else (the sidebar, another thread, Inbox) it is dropped, so the thread opened later from
  * there lands at its end (Review 1 Minor 1).
  */
 function keepForBack(thread: string, r: Reading | null, onFile: (screen: Place["screen"]) => boolean): void {
@@ -4666,12 +4666,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     return null;
   };
   // A file opened Full screen from its card, or from anywhere else in the thread, comes back to that card (Wave N9e): the
-  // place is kept as it is for one Expanded from beside the thread, which says so itself.
+  // place is kept as it is for one Expanded from beside the thread, which says so itself. So does an ask of the thread
+  // read in full, by any way in (Read it all, what it shows, +N, a page it brings). The first pane's alone: the address,
+  // and so Back, is that pane's thread.
   onSettled(() =>
     onLeave((next) => {
       const sc = next.screen;
-      if (secondPane() || sc.kind !== "deliverable") return;
-      keepForBack(props.id, readingNow(), (s) => s.kind === "deliverable" && s.id === sc.id);
+      if (secondPane()) return;
+      if (sc.kind === "deliverable") keepForBack(props.id, readingNow(), (s) => s.kind === "deliverable" && s.id === sc.id);
+      else if (sc.kind === "needs" && sc.ask) keepForBack(props.id, readingNow(), (s) => s.kind === "needs" && s.ask === sc.ask);
     }),
   );
   /**

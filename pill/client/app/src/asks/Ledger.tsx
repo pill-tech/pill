@@ -16,6 +16,7 @@ import { Figures } from "./Figures";
 import { attachmentKeys } from "./attachmentKind";
 import { sectionsOf } from "./ledger";
 import { withoutViewLead } from "./lead";
+import { sameContent } from "./sameContent";
 
 const UNMEASURED: Record<string, string> = { projected: "Projected", not_checked: "Not checked", pending: "Pending" };
 
@@ -26,7 +27,7 @@ export type Indexed = { part: string; n: number; heading: string };
 /** `told`: the ask's own part says what its context would (a share's terms, as the hub keeps them), so its words are left out. */
 /** `noteTo`: where notes on a picture in its words go once opened (the ask's open part, or its thread's draft). */
 export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJump: (part: string, by: "pointer" | "key") => void; changesOpen?: boolean; told?: boolean; noteTo?: Sink | string | null }): JSX.Element {
-  const sections = createMemo(() => props.told ? [] : sectionsOf(withoutViewLead(str(((props.ask.brief ?? {}) as Row).context), props.ask.raised)));
+  const sections = createMemo(() => props.told ? [] : sectionsOf(withoutViewLead(str(((props.ask.brief ?? {}) as Row).context), props.ask.raised)), { equals: sameContent });
   // The ask's context draws the pictures the hub keeps (`Words` `hubImages`); a wiki's only from the ask's own project.
   const project = () => str(props.ask.project) || undefined;
   const updates = createMemo(() => [...((props.ask.updates as Row[] | undefined) ?? [])].reverse());

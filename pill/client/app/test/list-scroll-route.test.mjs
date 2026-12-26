@@ -154,6 +154,20 @@ async function opened({ names, wide = false }) {
       await draw();
       return [up.shown, up.el.scrollTop];
     },
+    /** The app's own Back, its screen up, whose step the browser drops: the address is still the one left (`lapsed`). */
+    async dropped(t) {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      R.back();
+      const drawn = draw();
+      // The screen is in the page, its list read, before the step is taken as dropped.
+      await new Promise((r) => setImmediate(r));
+      asked.length = 0;
+      t.mock.timers.tick(1500);
+      await drawn;
+      t.mock.timers.reset();
+      await draw();
+      return [up.shown, up.el.scrollTop];
+    },
     scroll(top) {
       up.el.scrollTop = top;
     },
@@ -181,6 +195,21 @@ for (const names of [true, false]) {
       app.scroll(900);
       await app.move(() => R.go(TASK));
       assert.deepEqual(await app.move(() => R.go(OUT, { replace: true })), [R.hashOf(OUT), 900]);
+      app.close();
+    });
+
+    test(`a Back the browser drops, then the list it left pressed: at its top, and the one behind it where it was (${wide ? "desktop" : "phone"}, ${how})`, async (t) => {
+      const app = await opened({ names, wide });
+      const { R } = app;
+      app.scroll(1200);
+      await app.move(() => R.go(OUT));
+      app.scroll(900);
+      assert.deepEqual(await app.dropped(t), [R.hashOf(INBOX), 1200], "Back's screen is up");
+      assert.deepEqual([location.hash, R.stepInFlight()], [R.hashOf(OUT), false], "the browser never left");
+      // Pressed, not gone back to: no entry is added, the one the browser stands on is written over.
+      assert.deepEqual(await app.move(() => R.go(OUT)), [R.hashOf(OUT), 0], "pressed");
+      assert.equal(history.length, 2);
+      assert.deepEqual(await app.move(() => R.back()), [R.hashOf(INBOX), 1200], "Back");
       app.close();
     });
 

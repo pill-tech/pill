@@ -10,7 +10,7 @@ import { inboxBeside } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { go, goBack, phone, place, previousPlace } from "../route";
+import { canGoBackHistory, go, goBack, phone, place, previousPlace } from "../route";
 import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
 import { useCrumbName } from "../shell/crumbNames";
 import { wideDetailBack } from "../shell/wideBack";
@@ -20,6 +20,9 @@ import { asksMember, useModel } from "../model";
 import { Ic, cap, now, str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { canMessageThread } from "../thread/messageable";
+import { SelectionMenu } from "../thread/SelectionMenu";
+import { addCite } from "../thread/cites";
+import { toast } from "../kit/Toast";
 import type { Sink } from "../review/Review";
 import { Decided, PartControls, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
 import { confirms, flushEdits } from "./askEditSend";
@@ -619,6 +622,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
       // A menu, a dialog, a listbox or a combobox has its keys, anywhere on the key's way, through any shadow root.
       if (inPath(e, RQ_POPUPS)) return;
+      // What a selection offers stands outside this view: A or Enter on its Attach is never this ask's answer.
+      if (inPath(e, ".slm")) return;
       // A toast or the announcer has its own Escape (as PinFrame and full screen leave it), whatever is under it.
       if (inPath(e, KEEP_LIVE)) return;
       if (!queued()) return;
@@ -663,9 +668,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   });
 
   let rootEl: HTMLDivElement | undefined;
+  /** What is read: the ask's body, or the page it brings. The answer bar stands outside it. */
+  let bodyEl: HTMLDivElement | undefined;
   // A mic in this ask records or writes down: its answer, approve and decline wait (A pressed, a click), so nothing
-  // goes from under a recording.
-  const dictating = () => dictatingIn(rootEl);
+  // goes from under a recording. The cite box's mic too, drawn outside this view: the answer would step on to the next
+  // ask, and the comment being spoken go with this one.
+  const dictating = () => dictatingIn(rootEl) || dictatingIn(document.querySelector(".slm"));
   // The question the focus moves into (a heading focused by the Ledger's jump, an option, its comment), in a Quick review:
   // the keycaps and 1 to 9 follow it. Focus gone from the view's questions: back to the first.
   onSettled(() => {
@@ -1879,15 +1887,47 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     </Show>
   );
 
+  /** Back in a narrow window's title row, and on a wide one's strip. */
+  const backIcon = () => (
+    <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
+      <Ic i="i-back" />
+    </button>
+  );
+  const backWords = () => (
+    <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
+      <Ic i="i-back" class="ic s" />
+      <span class="akv-bkw">{backLabel()}</span>
+    </button>
+  );
+  /** Words of the ask, or of a page it brings, cited in its thread's next message (`target`). */
+  const cite = (excerpt: string, comment: string) => {
+    const to = target();
+    if (!to) return;
+    addCite(to, excerpt, comment);
+    toast("Cited in thread");
+  };
+
   return (
     <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
-      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no Back, no stepper through the Inbox, no queue.
-          Its sync's words stay; narrow, its title stays too. */}
+      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue, and no
+          Back but to the screen it was opened from there (its thread's window, Read it all). Its sync's words stay;
+          narrow, its title stays too. */}
       <Show
         when={!isPopoutWindow()}
         fallback={
-          <Show when={phone()} fallback={<SyncChromeStatus />}>
+          <Show
+            when={phone()}
+            fallback={
+              <Show when={canGoBackHistory()} fallback={<SyncChromeStatus />}>
+                <nav class="akv-nav" aria-label="Back">
+                  {backWords()}
+                  <SyncChromeStatus />
+                </nav>
+              </Show>
+            }
+          >
             <header class="pgh">
+              <Show when={canGoBackHistory()}>{backIcon()}</Show>
               <h1 class="tt who one akv-t" id={ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
                 <bdi>{headed()}</bdi>
               </h1>
@@ -1913,10 +1953,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               {/* Beside the sidebar's own Back (`.sh-back`) a second one is the same button twice: drawn only with the
                   sidebar folded away or nothing of this session behind the ask (#38479). */}
               <Show when={wideDetailBack()}>
-                <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-                  <Ic i="i-back" class="ic s" />
-                  <span class="akv-bkw">{backLabel()}</span>
-                </button>
+                {backWords()}
               </Show>
             </Show>
             {/* Beside Back, never at the row's end: a toast stands top right over that end for as long as answers come. */}
@@ -1928,9 +1965,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         }
       >
         <header class="pgh">
-          <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-            <Ic i="i-back" />
-          </button>
+          {backIcon()}
           <h1 class="tt who one akv-t" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
             <bdi>{headed()}</bdi>
           </h1>
@@ -2001,7 +2036,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </div>
                 </Show>
                 {/* Busy while it settles: the body alone, so the line above it and the box saying why are read out. */}
-                <div class="akv-b" data-asked-first={askedFirst() ? "" : undefined} aria-busy={got.settling() ? "true" : undefined}>
+                <div class="akv-b" ref={(el: HTMLDivElement) => (bodyEl = el)} data-asked-first={askedFirst() ? "" : undefined} aria-busy={got.settling() ? "true" : undefined}>
                   {body()}
                 </div>
                 <Show when={answerable() && !page() && script() && qs().length === 1}>
@@ -2074,6 +2109,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
           </div>
         </Match>
       </Switch>
+      {/* A pinned file's words are noted on in place, by its own Notes. */}
+      <SelectionMenu onCite={target() ? cite : undefined} within={() => bodyEl} except={RQ_OWN_KEYS} />
     </div>
   );
 }

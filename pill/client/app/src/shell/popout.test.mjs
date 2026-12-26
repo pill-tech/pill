@@ -244,11 +244,19 @@ test("the Deliverable Surface's menu reaches popout.ts through popoutDesktop.ts,
 
 // ------------------------------------------------------------------------------------------------- Step 4 fixes, as written
 
-test("a pop-out's Ask and Deliverable have no way out of themselves; their links and sheets name the right place", () => {
+test("a pop-out's Ask and Deliverable have no way out of themselves but back to where they were opened from there; their links and sheets name the right place", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
   const ask = read("../asks/AskView.tsx");
-  // The Back strip, the stepper through the Inbox and the queue are the main window's alone.
-  assert.match(ask, /<Show\s+when=\{!isPopoutWindow\(\)\}\s+fallback=\{\s*<Show when=\{phone\(\)\} fallback=\{<SyncChromeStatus \/>\}>/);
+  // The stepper through the Inbox and the queue are the main window's alone. Back is too, but for an ask opened over
+  // another screen of the same window (a popped-out thread's Read it all): nothing behind it, no Back, wide or narrow.
+  const pop = ask.match(/<Show\s+when=\{!isPopoutWindow\(\)\}\s+fallback=\{([\s\S]*?<\/header>\s*<\/Show>)\s*\}\s*>/)?.[1] ?? "";
+  const [wide, narrow] = pop.split(/<header class="pgh">/);
+  assert.match(wide, /<Show when=\{canGoBackHistory\(\)\} fallback=\{<SyncChromeStatus \/>\}>\s*<nav class="akv-nav" aria-label="Back">\s*\{backWords\(\)\}\s*<SyncChromeStatus \/>\s*<\/nav>\s*<\/Show>/, "wide");
+  assert.match(narrow, /^\s*<Show when=\{canGoBackHistory\(\)\}>\{backIcon\(\)\}<\/Show>\s*<h1 class="tt who one akv-t"/, "narrow, ahead of the title");
+  assert.doesNotMatch(pop, /stepper\(\)|queueBar\(\)|keys\(\)/, "never a stepper or the queue");
+  assert.equal((pop.match(/back(?:Words|Icon)\(\)/g) ?? []).length, 2, "no Back outside what canGoBackHistory shows");
+  assert.match(ask, /const backIcon = \(\) => \(\s*<button type="button" class="ib akv-bk" aria-label=\{backName\(\)\} title=\{backName\(\)\} onClick=\{back\}>\s*<Ic i="i-back" \/>/);
+  assert.match(ask, /const backWords = \(\) => \(\s*<button type="button" class="lk akv-bk" aria-label=\{backName\(\)\} title=\{backName\(\)\} onClick=\{back\}>/);
   assert.match(ask, /<Show when=\{rqOn\(\) && !phone\(\) && !isPopoutWindow\(\)\}>/);
   const page = read("../deliverables/DeliverablePage.tsx");
   assert.match(page, /onClose=\{pop \? undefined : back\}/);
@@ -279,6 +287,8 @@ test("a pop-out's Ask and Deliverable have no way out of themselves; their links
   const tok = read("../design/popout.css").match(/\.pob \.pob-tok\{([^}]*)\}/)[1];
   assert.match(tok, /border:0;border-radius:var\(--u-r-pill\);background:var\(--u-panel\);/);
   assert.doesNotMatch(tok, /box-shadow|outline|1px solid/);
+  // A letter's tile is a step off that tone (the boards' own is the same one), at a weight the boards' `.pd .pic` cannot tie.
+  assert.match(read("../design/popout.css"), /\.popout>\.pob \.pob-pi\.ltr\{background:var\(--u-control\)/);
 });
 
 test("a pop-out shows its one target alone: no split pane, Dock or mini pill, and no Finder interop the shell refuses it", () => {

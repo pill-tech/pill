@@ -87,7 +87,7 @@ test("source: one shared takeover, the bar's own Escape, no mic on a secret", ()
   // card's buttons all wait on `dictatingIn`.
   assert.match(SRC("dictation/voiceHost.tsx"), /export function dictatingIn\(root: Node \| null \| undefined\): boolean/);
   const view = SRC("asks/AskView.tsx");
-  assert.match(view, /const dictating = \(\) => dictatingIn\(rootEl\);/);
+  assert.match(view, /const dictating = \(\) => dictatingIn\(rootEl\) \|\| dictatingIn\(document\.querySelector\("\.slm"\)\);/, "the ask's own mics, and its cite box's, drawn outside it");
   assert.match(view, /if \(busy\(\) \|\| !answerable\(\) \|\| dictating\(\)\) return;/);
   assert.equal((view.match(/disabled=\{busy\(\) \|\| dictating\(\)\}/g) ?? []).length, 2, "Approve and turn on, Decline");
   assert.match(view, /dictating=\{dictating\(\)\}/);

@@ -1,12 +1,12 @@
 // What a selection offers: Cite it in the next message (with a comment,
 // typed or spoken) where there is a message to send, or, for a short
 // one-line pick, add it to the dictation vocabulary. In a thread, a
-// channel's conversation and a page an ask brings. Words a finger selects have
-// the system's own Copy and Paste menu beside them: in the iOS and Android apps
-// these are in it (`nativeSelectionMenu.ts`), and elsewhere stand at the pane's
-// foot, clear of it.
+// channel's conversation, and an ask on its own screen with the page it brings.
+// Words a finger selects have the system's own Copy and Paste menu beside them:
+// in the iOS and Android apps these are in it (`nativeSelectionMenu.ts`), and
+// elsewhere stand at the pane's foot, clear of it.
 
-import { Show, createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { getPlatform } from "../platform";
@@ -20,8 +20,8 @@ import { toast } from "../kit/Toast";
 import { excerptOf } from "../dictation/cite";
 import { LONG_PRESS, movedPast } from "../kit/contextMenuModel";
 import { termable } from "../dictation/vocab";
-import { joinNativeSelection, lastPressWasTouch, nativeSelectionMenu } from "./nativeSelectionMenu";
-import { EDGE, docked, placed, type Dock } from "./placed";
+import { joinNativeSelection, lastPressWasTouch, nativeSelectionMenu, touchesPart } from "./nativeSelectionMenu";
+import { EDGE, docked, dockedInAsk, placed, roomOver, screenRoom, type Dock, type Room } from "./placed";
 import { growField } from "./NoteEditCard";
 import { useTouchOnlyPointer } from "./composerKeys";
 import { samePick, type Span } from "./samePick";
@@ -37,10 +37,12 @@ interface Picked extends Span {
   foot: number;
   /** Selected by a finger, so the system's own menu is beside the words; and where the toolbar docks clear of it. */
   touch: boolean;
-  dock: Dock;
+  dock: Docked;
+  /** How far across the screen what is offered may reach: the column these words are read in. */
+  room: Room;
 }
 
-/** The cite box's width (`.slm.cit`): 400, or the screen less its edges on a phone (366 at 390). */
+/** The cite box's width (`.slm.cit`): 400, or the column's where that is narrower (a phone). */
 const CITE_MOST = 400;
 
 /** The tallest the cite's comment grows before it scrolls (`.slr textarea`'s `max-height`). */
@@ -50,13 +52,52 @@ const CITE_FIELD_MOST = 120;
  *  it, and its padding): with less room than this above the words, it opens below them, never past the top of the screen. */
 const CITE_TALLEST = 240;
 
-/** The thread or channel chat a selection's words are in, and the row at its foot the dock stands in for. */
-const hostOf = (root: HTMLElement) => root.closest<HTMLElement>(".th,.cctr");
-const footRow = (root: HTMLElement) => {
-  const row = hostOf(root)?.querySelector(":scope>.cmp>.comp>.comp-bar,:scope>.ccfoot");
+/** The thread, channel chat or ask a selection's words are in. */
+const hostOf = (root: HTMLElement) => root.closest<HTMLElement>(".th,.cctr,.akv");
+/** What a thread's or channel chat's dock stands in for: the composer's last row, or the chat's foot. */
+const chatRow = (host: HTMLElement | null) => {
+  const row = host?.querySelector(":scope>.cmp>.comp>.comp-bar,:scope>.ccfoot");
   // A phone's composer at rest has no row of its own (`comp-rest`, composer-next.css): its one line is the whole box.
   return (row?.closest(".comp-rest") ?? row)?.getBoundingClientRect();
 };
+/** An ask's answer bar, or a secret's own; none anywhere else. */
+const askBar = (root: HTMLElement) => {
+  const host = hostOf(root);
+  return host?.matches(".akv") ? [...host.querySelectorAll<HTMLElement>(".akb,.um-secret-stick>.um-secret-bar")].at(-1) : undefined;
+};
+/** Whether that bar is docked at the pane's foot, as a tablet's is: a phone's ends the page, and scrolls with it. */
+const atFoot = (bar: HTMLElement, pane: DOMRect) => getComputedStyle(bar).position === "sticky" && Math.abs(bar.getBoundingClientRect().bottom - pane.bottom) <= 2;
+
+const drawn = (e: Element) => e.getBoundingClientRect().height > 0;
+/** The bar's last row of buttons that is drawn: a secret's has a second, of words, on a phone. So has an approval's there with
+ *  Always, in one box: its words alone are the row then. Buttons that wrap are one row still, never half of a choice. */
+function lastRow(bar: HTMLElement): HTMLElement | undefined {
+  const row = [...bar.querySelectorAll<HTMLElement>(".akb-acts,.um-secret-acts,.um-secret-lks")].filter(drawn).at(-1);
+  const words = row?.matches(".akb-acts") ? row.querySelector<HTMLElement>(":scope>.lk") : null;
+  const buttons = words && drawn(words) ? [...row!.querySelectorAll(":scope>:is(.btn,.akb-cm)")].filter(drawn) : [];
+  return buttons.length && buttons.every((b) => b.getBoundingClientRect().bottom <= words!.getBoundingClientRect().top) ? words! : row;
+}
+
+/** Where the toolbar docks, what it is over, which hides for it (dictation.css), and whether it is all on an ask's tray, or
+ *  where the ask's title starts (`mid` is that edge then). */
+interface Docked extends Dock {
+  over: HTMLElement | null;
+  tray: boolean;
+  title: boolean;
+}
+function dockOf(root: HTMLElement, words: DOMRect): Docked {
+  const host = hostOf(root);
+  const across = root.getBoundingClientRect();
+  if (!host?.matches(".akv")) return { ...docked(across, chatRow(host)), over: host, tray: false, title: false };
+  const bar = askBar(root);
+  const at = bar?.getBoundingClientRect();
+  const row = bar && lastRow(bar);
+  const title = [...host.querySelectorAll<HTMLElement>(".akv-t")].find(drawn);
+  const named = title?.getBoundingClientRect();
+  const { top, over } = dockedInAsk(host.getBoundingClientRect(), words, bar && at?.height ? { top: at.top, bottom: at.bottom, row: row?.getBoundingClientRect() ?? null, live: dictatingIn(bar) } : null, named);
+  const start = over === "title" && title && named ? (getComputedStyle(title).direction === "rtl" ? named.right : named.left) : undefined;
+  return { mid: Math.round(start ?? docked(across).mid), top, over: (over === "row" ? row : over === "bar" ? bar : over === "title" ? title : null) ?? null, tray: over === "row", title: over === "title" };
+}
 
 /** A reason a vocabulary term was not added, as the member reads it. */
 function notAdded(a: { ok: boolean; output?: unknown; reason?: unknown }): string {
@@ -68,10 +109,24 @@ function notAdded(a: { ok: boolean; output?: unknown; reason?: unknown }): strin
 }
 
 /**
- * Watches selections inside `within()` and offers Cite (when `onCite` takes
- * the quote and its comment) and Add to vocabulary beside them.
+ * Whether a selection is in words being written, not read: in an editor, or in the field that has the focus (its range is
+ * told as standing beside the field, never in it, while its words read as the field's).
  */
-export function SelectionMenu(props: { onCite?: (excerpt: string, comment: string) => void; within: () => HTMLElement | undefined }): JSX.Element {
+function inField(range: Range): boolean {
+  const at = range.commonAncestorContainer;
+  const el = at instanceof Element ? at : at.parentElement;
+  if (el?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return true;
+  const typing = document.activeElement;
+  return !!typing?.matches("input, textarea") && range.intersectsNode(typing);
+}
+
+/**
+ * Watches selections inside `within()` and offers Cite (when `onCite` takes
+ * the quote and its comment) and Add to vocabulary beside them. Never on
+ * words in a field, nor in a part matching `except`, whose selections are its
+ * own (a pinned file's, noted on in place).
+ */
+export function SelectionMenu(props: { onCite?: (excerpt: string, comment: string) => void; within: () => HTMLElement | undefined; except?: string }): JSX.Element {
   const [picked, setPicked] = createSignal<Picked | null>(null);
   const [citing, setCiting] = createSignal<Picked | null>(null);
   const [said, setSaid] = createSignal("");
@@ -92,22 +147,37 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   createEffect(voice.on, (on) => {
     if (!on && field) growField(field, CITE_FIELD_MOST);
   });
-  /** The turn a term is being added for, while its answer is on its way. */
-  let adding: number | undefined;
-  /** Goes up as the window changes size (turned, a split view dragged, Android's keys): the cite box is placed again. */
-  const [sized, setSized] = createSignal(0);
-  // While a cite is written the thread's foot (its composer, Jump to latest) steps aside for it over the keys
-  // (dictation.css). Said on the pane, not read with a `:has()` on the frame, which every streamed word would test again
-  // (css-has-perf.test.mjs).
+  /** The ask's answer bar is being dictated into: what stops the recording is in it, so nothing here hides or covers it. */
+  const live = createMemo(() => {
+    const root = props.within();
+    // Asked with no bar too: the recording is what it follows.
+    return dictatingIn(root && askBar(root));
+  });
+  /** How far over the keys the cite box stands, to clear that bar. */
+  const lift = () => {
+    const root = citing() && live() ? props.within() : undefined;
+    const bar = root && askBar(root);
+    const pane = root && hostOf(root)?.getBoundingClientRect();
+    return bar && pane && atFoot(bar, pane) ? Math.round(pane.bottom - bar.getBoundingClientRect().top) : 0;
+  };
+  // The pane a cite's comment is being written on says so: with the keys up the box stands where that pane's own foot is
+  // docked, and the foot steps aside for it (dictation.css). A `:has()` on the frame would say it too, but is re-tested on
+  // every change in the app (css-has-perf.test.mjs).
+  // Not while a mic in an ask's bar is on: its controls stay in sight, and the box stands over them (`lift`). A thread's
+  // composer that records is left out there instead.
   createEffect(
-    () => !!citing(),
+    () => !!citing() && !live(),
     (on) => {
-      const pane = on ? props.within()?.closest<HTMLElement>(".th") : null;
+      const pane = on ? props.within()?.closest<HTMLElement>(".main, .th") : undefined;
       if (!pane) return;
       pane.dataset.citing = "";
       return () => void delete pane.dataset.citing;
     },
   );
+  /** The turn a term is being added for, while its answer is on its way. */
+  let adding: number | undefined;
+  /** Goes up as the window changes size (turned, a split view dragged, Android's keys): the cite box is placed again. */
+  const [sized, setSized] = createSignal(0);
   /** The thread's composer, whose place the cite box takes over the keys. */
   const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
   // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
@@ -145,12 +215,12 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       return () => ((open = false), cancelAnimationFrame(frame), ro.disconnect(), rooms.disconnect());
     },
   );
-  /** The toolbar kept on the screen at its own width, once drawn. */
+  /** The toolbar kept in its column at its own width, once drawn. */
   const fit = () =>
     requestAnimationFrame(() => {
       const p = picked();
       if (!box || !p || citing() || docks(p)) return;
-      setLeft(placed(p.mid, box.getBoundingClientRect().width, window.innerWidth));
+      setLeft(placed(p.mid, box.getBoundingClientRect().width, p.room));
     });
 
   /** At the pane's foot: a finger's selection where the system's menu has no room for these. The desktop app never. */
@@ -168,7 +238,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     // The words it shows: never a hidden word a screen reader is told, held at its box's start edge (shownRect.ts).
     const r = shownRect(range);
     const below = r.top < 72;
-    return { text, from: range.startContainer, fromAt: range.startOffset, to: range.endContainer, toAt: range.endOffset, mid: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below, top: r.top, foot: r.bottom, touch: touchOnly() || lastPressWasTouch(), dock: docked(root.getBoundingClientRect(), footRow(root)) };
+    return { text, from: range.startContainer, fromAt: range.startOffset, to: range.endContainer, toAt: range.endOffset, mid: r.left + r.width / 2, y: below ? r.bottom + 8 : r.top - 8, below, top: r.top, foot: r.bottom, room: roomOver(root, window.innerWidth), touch: touchOnly() || lastPressWasTouch(), dock: dockOf(root, r) };
   };
   const read = () => {
     if (citing()) return;
@@ -176,7 +246,8 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     const root = props.within();
     if (!sel || sel.isCollapsed || !sel.rangeCount || !root) return pick(null);
     const range = sel.getRangeAt(0);
-    if (!root.contains(range.commonAncestorContainer)) return pick(null);
+    if (!root.contains(range.commonAncestorContainer) || inField(range)) return pick(null);
+    if (touchesPart(range, props.except)) return pick(null);
     const text = sel.toString().trim();
     if (!text) return pick(null);
     setLeft(null);
@@ -213,7 +284,14 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       soon();
     };
     const resized = () => setSized((n) => n + 1);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && !voice.on() && picked() && !citing() && pick(null);
+    // Taken: the screen under it (an ask, whose Escape goes back to the Inbox) leaves this one alone. The comment's own
+    // Escape is its field's; one pressed on the box's buttons closes it here. With nothing drawn it is the screen's, and
+    // one that ends a word being composed closes nothing.
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || voice.on() || !at()) return;
+      e.preventDefault();
+      cancel();
+    };
     document.addEventListener("selectionchange", soon);
     document.addEventListener("pointerdown", pressed, true);
     document.addEventListener("pointerup", away);
@@ -221,6 +299,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     document.addEventListener("keydown", esc);
     const leave = joinNativeSelection({
       within: () => props.within(),
+      except: () => props.except,
       offers: (text) => (citing() ? { cite: false, vocab: false } : { cite: !!props.onCite, vocab: termable(text) }),
       act: (action, held) => {
         const root = props.within();
@@ -241,40 +320,61 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       document.removeEventListener("keydown", esc);
     };
   });
+  // Kept as memos: an effect runs again each time what it reads is written, its answer the same or not. Each read of the
+  // selection is a pick of its own, so one that watches the pane's size, which tells its size at once, read again on every
+  // frame for as long as the toolbar was docked.
+  const isDocked = createMemo(() => {
+    const p = at();
+    return !!p && dock(p);
+  });
+  const over = createMemo(() => {
+    const p = at();
+    return p && dock(p) ? p.dock.over : null;
+  });
   // Docked, it follows the row it stands in for, which moves as the pane is sized (the keyboard going down under it).
-  createEffect(
-    () => {
-      const p = at();
-      return !!p && dock(p);
-    },
-    (on) => {
-      const root = on ? props.within() : undefined;
-      if (!root || typeof ResizeObserver === "undefined") return;
-      let t: ReturnType<typeof setTimeout> | undefined;
-      // Read once more after the pane's own slide (viewport.ts), which moves it without another size.
-      const moved = () => (clearTimeout(t), (t = setTimeout(read, 320)));
-      const sizes = new ResizeObserver(() => (read(), moved()));
-      sizes.observe(root);
-      return () => {
-        clearTimeout(t);
-        sizes.disconnect();
-      };
-    },
-  );
-  // While it is docked, the row it stands in for is hidden (dictation.css).
-  createEffect(
-    () => {
-      const p = at();
-      return !!p && dock(p);
-    },
-    (on) => {
-      const root = on ? props.within() : undefined;
-      const host = root && hostOf(root);
-      if (!host) return;
-      host.dataset.selDock = "";
-      return () => void delete host.dataset.selDock;
-    },
-  );
+  createEffect(isDocked, (on) => {
+    const root = on ? props.within() : undefined;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    // Read once more after the pane's own slide (viewport.ts), which moves it without another size.
+    const moved = () => (clearTimeout(t), (t = setTimeout(read, 320)));
+    const sizes = new ResizeObserver(() => (read(), moved()));
+    sizes.observe(root);
+    // An ask's words are in a page that keeps its own length: it is the pane round it that is sized.
+    const host = hostOf(root);
+    if (host) sizes.observe(host);
+    return () => {
+      clearTimeout(t);
+      sizes.disconnect();
+    };
+  });
+  // In an ask it is also placed by where the words and the bar have scrolled to, and by a recording in the bar that ends.
+  createEffect(isDocked, (on) => {
+    const root = on ? props.within() : undefined;
+    if (!root || !hostOf(root)?.matches(".akv")) return;
+    let frame = 0;
+    const again = () => (cancelAnimationFrame(frame), (frame = requestAnimationFrame(read)));
+    document.addEventListener("scroll", again, { capture: true, passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("scroll", again, { capture: true });
+    };
+  });
+  createEffect(live, (_, was) => {
+    if (was !== undefined) read();
+  });
+  // What it stands over is hidden meanwhile (dictation.css). An ask's bar may draw another row in its place (answered on
+  // another device): its size goes then, and the new one is found.
+  createEffect(over, (el) => {
+    if (!el) return;
+    el.dataset.selDock = "";
+    const gone = el.closest(".akv") && typeof ResizeObserver !== "undefined" ? new ResizeObserver(read) : undefined;
+    gone?.observe(el);
+    return () => {
+      gone?.disconnect();
+      delete el.dataset.selDock;
+    };
+  });
   // Gone: an answer still on its way is no longer this menu's, nor the selection on the next screen.
   onCleanup(() => (turn++, clearTimeout(done), setCiting(null)));
 
@@ -337,13 +437,16 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     if (aloud) go();
     else done = setTimeout(go, 1200);
   };
-  /** The cite box's left: centred on the words within the pane they are read in, never over the sidebar beside it; a pane
-   *  narrower than the box (a phone, a split) gives it the window. */
-  const citeLeft = (p: Picked) => {
-    const pane = props.within()?.getBoundingClientRect();
+  /** How far across the cite box may reach, as the window is now: in an ask the column its words are read in, level with
+   *  them; elsewhere the pane they are read in, never over the sidebar beside it. A pane narrower than the box (a phone, a
+   *  split) gives it the window. */
+  const citeRoom = (): Room => {
+    const root = props.within();
+    if (root && hostOf(root)?.matches(".akv")) return roomOver(root, window.innerWidth);
+    const pane = root?.getBoundingClientRect();
     const from = Math.max(0, pane?.left ?? 0);
-    const wide = Math.min(window.innerWidth, pane?.right ?? 0) - from;
-    return wide >= CITE_MOST + 2 * EDGE ? Math.round(from + placed(p.mid - from, CITE_MOST, wide)) : placed(p.mid, CITE_MOST, window.innerWidth);
+    const to = Math.min(window.innerWidth, pane?.right ?? 0);
+    return to - from >= CITE_MOST + 2 * EDGE ? { left: from + EDGE, right: to - EDGE } : screenRoom(window.innerWidth);
   };
   /** The composer's own place, the cite box's over the keys (`data-cite-slot`, dictation.css): it stands in for the
    *  composer it hides. None with no composer, or with one that stays in sight as it records, a file's comment over its
@@ -359,18 +462,19 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
    *  the status bar and of a bar of the keys' at its foot. */
   const place = (p: Picked) => {
     sized();
-    const most = `calc(100vw - ${2 * EDGE}px)`;
     // The toolbar docked: in the place of the row at the pane's foot, or at the screen's foot with none.
-    if (dock(p)) return { left: `${p.dock.mid}px`, ...(p.dock.top === null ? { top: "auto" } : { top: `${p.dock.top}px`, bottom: "auto" }), "max-width": most };
-    if (!citing()) return { left: `${left() ?? placed(p.mid, 240, window.innerWidth)}px`, top: `${p.y}px`, "max-width": most };
+    if (dock(p)) return { left: `${p.dock.mid}px`, ...(p.dock.top === null ? { top: "auto" } : { top: `${p.dock.top}px`, bottom: "auto" }), "max-width": `calc(100vw - ${2 * EDGE}px)` };
+    if (!citing()) return { left: `${left() ?? placed(p.mid, 240, p.room)}px`, top: `${p.y}px`, "max-width": `${p.room.right - p.room.left}px` };
+    const room = citeRoom();
     const under = down(p);
     const y = under ? citeTop(p) : Math.min(p.y, window.innerHeight - EDGE);
     const highest = under ? EDGE : EDGE + CITE_TALLEST;
     const lowest = under ? EDGE + CITE_TALLEST : EDGE;
     return {
-      left: `${citeLeft(p)}px`,
+      left: `${placed(p.mid, CITE_MOST, room)}px`,
       top: `max(calc(${highest}px + var(--u-safe-t, 0px)), min(${y}px, calc(100dvh - var(--kb, 0px) - ${lowest}px)))`,
-      "max-width": most,
+      "max-width": `${room.right - room.left}px`,
+      "--slm-lift": `${lift()}px`,
       ...slot(),
     };
   };
@@ -378,7 +482,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const keep = (e: PointerEvent) => !(e.target as Element).closest("input, textarea") && e.preventDefault();
   // Drawn outside what it reads (a thread's column sizes its own container and paints under the sidebar's rows): in the
   // overlay it reads inside (a sheet, a dialog), so it is never behind it; else in the app's frame,
-  // where its fixed place is the window's and it stands over the sidebar.
+  // where its fixed place is the window's and nothing of the screen is over it.
   const mountAt = (): HTMLElement => {
     const root = props.within();
     return root?.closest<HTMLElement>('[role="dialog"], dialog, [popover], .sheet') ?? root?.closest<HTMLElement>(".app") ?? document.body;
@@ -389,7 +493,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       {(p) => (
         <Portal mount={mountAt()}>
         <div
-          class={{ slm: true, dn: down(p()), cit: !!citing(), "slm-dock": dock(p()) }}
+          class={{ slm: true, "slm-below": down(p()), cit: !!citing(), "slm-dock": dock(p()), "slm-tray": dock(p()) && p().dock.tray, "slm-title": dock(p()) && p().dock.title }}
           ref={(el) => (box = el)}
           data-cite-slot={slot() ? "" : undefined}
           style={place(p())}

@@ -39,6 +39,7 @@ import type { Places } from "./rowAnswer";
 import { programName, programTitle } from "./sweepApprove";
 import { LinkCard, safeWeb } from "./LinkCard";
 import type { Program } from "./sweepApprove";
+import { sameContent } from "./sameContent";
 
 export { programTitle };
 
@@ -63,7 +64,7 @@ const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((b) => b && 
 
 /** The blocks an ask, a part or an option shows, in order. */
 export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown }): JSX.Element {
-  const blocks = createMemo(() => asRows(props.blocks));
+  const blocks = createMemo(() => asRows(props.blocks), { equals: sameContent });
   return (
     <Show when={blocks().length > 0}>
       <div class="rbks">

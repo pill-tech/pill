@@ -59,6 +59,7 @@ import { readPreflight } from "./preflightApproval";
 import { leaseHeading, readSecretLease } from "./secretLease";
 import { SpendCardBadge, vaultLabel } from "../settings/vaultParts";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
+import { sameContent } from "./sameContent";
 import type { Value } from "./when";
 
 const spec = (p: Row) => (p.spec ?? {}) as Row;
@@ -336,7 +337,10 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
   const editing = () => props.live !== false && editorShown(str(props.ask.id), props.part);
   const s = () => spec(props.part);
   const k = () => kindOf(props.part);
-  const kv = (rows: Array<[string, unknown]>) => rows.filter(([, v]) => str(v));
+  /** The facts a part gives, each under its name. */
+  const kv = (rows: () => Array<[string, unknown]>) => createMemo(() => rows().filter(([, v]) => str(v)), { equals: sameContent });
+  const approval = kv(() => [["Does", s().does], ["Where", s().where], ["Undo", s().undo]]);
+  const spend = kv(() => [["Vendor", s().vendor], ["For", s().item], ["Amount", spendAmount(s().amount, str(s().currency))], ["How often", cap(str(s().how_often).replace(/_/g, " "))]]);
   const native = () => nativeStructured(props.ask, props.part);
   /** A proposed rule or role: its own card says all of it, read or edited. */
   const card = () => cardKind(props.ask, props.part) !== null;
@@ -347,9 +351,9 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
           <ProposalCard ask={str(props.ask.id)} row={props.ask} part={props.part} id={`${props.id}-pe`} thread={str(props.ask.thread) || null} live={props.live !== false} disabled={props.disabled} />
         </Match>
         <Match when={k() === "approve" && !native()}>
-          <Show when={kv([["Does", s().does], ["Where", s().where], ["Undo", s().undo]]).length}>
+          <Show when={approval().length}>
             <dl class="kv akv-kv">
-              <For each={kv([["Does", s().does], ["Where", s().where], ["Undo", s().undo]])}>
+              <For each={approval()}>
                 {([t, v]) => (
                   <div>
                     <dt>{t}</dt>
@@ -411,7 +415,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
         </Match>
         <Match when={k() === "spend"}>
           <dl class="kv akv-kv">
-            <For each={kv([["Vendor", s().vendor], ["For", s().item], ["Amount", spendAmount(s().amount, str(s().currency))], ["How often", cap(str(s().how_often).replace(/_/g, " "))]])}>
+            <For each={spend()}>
               {([t, v]) => (
                 <div>
                   <dt>{t}</dt>
@@ -503,7 +507,7 @@ export function Question(props: {
     if (words()) extra.push({ id: WORDS, label: "Answer in words", consequence: "", value: { kind: "text" } });
     if (props.part.required === false) extra.push({ id: SKIP, label: "Skip this one", consequence: "", value: { kind: "skip" } });
     return [...base, ...extra];
-  });
+  }, { equals: sameContent });
   const picked = () => pickedOf(props.part, h(), notes());
   const pick = (ids: string[]) => {
     const was = picked();
