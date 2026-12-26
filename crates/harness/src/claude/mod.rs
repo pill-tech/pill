@@ -190,28 +190,78 @@ fn managed_mcp_config() -> bool {
 /// `managed-settings.json`, then each file of `managed-settings.d` by name,
 /// a later one over those before it, as the CLI reads them. It goes over
 /// what a launch pins, so it is read only for what a pin would hide
-/// ([`collector_env`]). Not the settings an organization sends to the CLI,
+/// ([`collector_env`]) and for where the home's settings are
+/// ([`managed_config_folder`]). Not the settings an organization sends to the CLI,
 /// which it keeps in the home, where any run may write them; nor those of a
 /// device's management (a macOS profile, the Windows registry). A file that
 /// cannot be read is said in the log, and taken for one that says nothing.
 fn managed_settings_env(folder: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    managed_settings_env_or(folder, |at, why| {
+        tracing::warn!(target: "zeron_harness::claude", at = %at.display(), why, "an administrator's Claude Code settings could not be read: what only they say (a collector's traces, the config folder) is not known to this launch");
+    })
+}
+
+/// [`managed_settings_env`], where `unread` is told each file, or the folder,
+/// that is there and cannot be read, and why.
+fn managed_settings_env_or(folder: &std::path::Path, unread: impl Fn(&std::path::Path, &str)) -> std::collections::BTreeMap<String, String> {
     let read = |file: &std::path::Path| {
         settings_env(file).unwrap_or_else(|why| {
-            tracing::warn!(file = %file.display(), why, "an administrator's Claude Code settings could not be read: a collector only they turn on may lose its traces");
+            unread(file, &why);
             Default::default()
         })
     };
     let mut env = read(&folder.join("managed-settings.json"));
-    let mut more: Vec<PathBuf> = std::fs::read_dir(folder.join("managed-settings.d"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| !name.starts_with('.') && name.ends_with(".json")))
-        .map(|entry| entry.path())
-        .collect();
-    more.sort();
-    env.extend(more.iter().flat_map(|file| read(file)));
+    let more = folder.join("managed-settings.d");
+    let (files, unlisted) = managed_drop_ins(&more);
+    if let Some(why) = unlisted {
+        unread(&more, &why.to_string());
+    }
+    env.extend(files.iter().flat_map(|file| read(file)));
     env
+}
+
+/// The files of an administrator's `managed-settings.d`, `folder`, that the
+/// CLI reads, in its order; and why not all of them, where it is there and
+/// cannot be listed.
+fn managed_drop_ins(folder: &std::path::Path) -> (Vec<PathBuf>, Option<std::io::Error>) {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(why) => return (Vec::new(), Some(why).filter(|why| why.kind() != std::io::ErrorKind::NotFound)),
+    };
+    let (mut files, mut unlisted) = (Vec::new(), None);
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.file_name().to_str().is_some_and(|name| !name.starts_with('.') && name.ends_with(".json")) => files.push(entry.path()),
+            Ok(_) => {}
+            Err(why) => unlisted = Some(why),
+        }
+    }
+    files.sort();
+    (files, unlisted)
+}
+
+/// The config folder an administrator's settings, whose `env` is `managed`,
+/// have the CLI use, over any other: none where they name none, or an empty
+/// one.
+fn managed_config_folder(managed: &std::collections::BTreeMap<String, String>) -> Option<&String> {
+    managed.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty())
+}
+
+/// The home's own settings in a launch with `env`, and what their `env` says,
+/// each file as `read` has it, where an administrator's say `managed`.
+///
+/// Where those name a config folder, the settings are the ones there, and the
+/// process's folder's are passed over, its `apiKeyHelper` among them; but for
+/// their `env`, which the CLI has read by then: it goes on under the one there
+/// (live-probed on 2.1.358).
+fn home_settings(managed: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>, read: impl Fn(&std::path::Path) -> Value) -> (Value, std::collections::BTreeMap<String, String>) {
+    let root = config_root(env);
+    let own = read(&root.join("settings.json"));
+    let mut said = env_of(&own);
+    let Some(folder) = managed_config_folder(managed).map(std::path::Path::new).filter(|folder| *folder != root) else { return (own, said) };
+    let theirs = read(&folder.join("settings.json"));
+    said.extend(env_of(&theirs));
+    (theirs, said)
 }
 
 /// The arguments that make `mcp_file` (a run's own servers,
@@ -281,15 +331,20 @@ const SIGN_IN_ENV: [&str; 4] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CL
 /// rule, with who signs in by it (a token, named or in a file, for a service
 /// account of an organization), and a profile, by name or in a folder of
 /// profiles. Who signs in is here for a host on a federation itself: a
-/// folder's token, or its file, was exchanged in place of the host's. Empty,
-/// each is as good as not set: the account signs in, and so does a profile in
-/// its default folder (all live-probed on 2.1.358).
-const OTHER_SIGN_IN_ENV: [&str; 7] = [
+/// folder's token, or its file, was exchanged in place of the host's, and a
+/// folder's workspace was asked for in the host's name. And where the CLI
+/// keeps the token a federation gave it: one planted there, named by the
+/// state file, was used with nothing exchanged. Empty, each is as good as not
+/// set: the account signs in, so does a profile in its default folder, and
+/// the token is kept in the CLI's own (all live-probed on 2.1.358).
+const OTHER_SIGN_IN_ENV: [&str; 9] = [
     "ANTHROPIC_FEDERATION_RULE_ID",
     "ANTHROPIC_IDENTITY_TOKEN",
     "ANTHROPIC_IDENTITY_TOKEN_FILE",
     "ANTHROPIC_ORGANIZATION_ID",
     "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    "ANTHROPIC_WORKSPACE_ID",
+    "CLAUDE_CODE_FEDERATION_CACHE_DIR",
     "ANTHROPIC_PROFILE",
     "ANTHROPIC_CONFIG_DIR",
 ];
@@ -482,7 +537,8 @@ const OWN_ADDRESS: &str = "https://api.anthropic.com";
 /// [`MANAGED_BY_HOST_ENV`] is said with them, on or off, so that no folder
 /// says it either; and [`NO_FILE_MENTIONS_ENV`], whatever the home says.
 fn pinned_env(env: &std::collections::BTreeMap<String, String>) -> serde_json::Map<String, Value> {
-    pinned_env_over(&managed_settings_env(managed_folder()), &home_settings_env(&config_root(env)), env)
+    let managed = managed_settings_env(managed_folder());
+    pinned_env_over(&managed, &home_settings_env(&managed, env), env)
 }
 
 /// [`pinned_env`], where an administrator's settings say `managed` and the
@@ -525,7 +581,7 @@ fn pinned_env_over(managed: &std::collections::BTreeMap<String, String>, home: &
     // on 2.1.358, the Keychain on macOS). The config folder itself is then
     // not said: the CLI takes an empty one for a path, and a path of ours
     // would move its state file.
-    let config = managed.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).cloned().unwrap_or_else(|| own("CLAUDE_CONFIG_DIR"));
+    let config = managed_config_folder(managed).cloned().unwrap_or_else(|| own("CLAUDE_CONFIG_DIR"));
     let sign_in = Some(own(SIGN_IN_FOLDER_ENV)).filter(|dir| !dir.is_empty()).unwrap_or_else(|| config.clone());
     pinned.insert(SIGN_IN_FOLDER_ENV.into(), sign_in.into());
     if !config.is_empty() {
@@ -663,8 +719,11 @@ const PROVIDER_ENV: [&str; 6] = [
 /// the home's own settings say of any of these, so not where they do.
 /// `CLAUDE_CODE_USE_GATEWAY` brings neither: with it alone a Claude account
 /// is signed out all the same (live-probed).
+///
+/// An administrator's settings that cannot be read are not said in the log
+/// here: what the launch pins is worked out beside this, and says so.
 fn managed_by_host(env: &std::collections::BTreeMap<String, String>) -> bool {
-    managed_by_host_over(&home_settings_env(&config_root(env)), env)
+    managed_by_host_over(&home_settings_env(&managed_settings_env_or(managed_folder(), |_, _| {}), env), env)
 }
 
 /// [`managed_by_host`], where the home's own settings say `home`: nothing
@@ -679,10 +738,10 @@ fn managed_by_host_over(home: &std::collections::BTreeMap<String, String>, env: 
     brings && !home.keys().any(|name| passed_over(name))
 }
 
-/// The `env` of the settings in the CLI's config folder `root`: none where
-/// there are none to read.
-fn home_settings_env(root: &std::path::Path) -> std::collections::BTreeMap<String, String> {
-    settings_env(&root.join("settings.json")).unwrap_or_default()
+/// What the `env` of the home's own settings says ([`home_settings`]): nothing
+/// where there are none to read.
+fn home_settings_env(managed: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> std::collections::BTreeMap<String, String> {
+    home_settings(managed, env, |at| settings_in(at).unwrap_or_default()).1
 }
 
 /// The `env` of the settings in the file `at`: none where it is not there or
@@ -2760,13 +2819,19 @@ fn chat_settings_file(request: &RunRequest, title_only: bool, too_old: bool) -> 
     if title_only || is_read_only_consult(request) || request.env.contains_key(crate::ISOLATED_VM_ENV) {
         return Ok(None);
     }
-    let at = config_root(&request.env).join("settings.json");
-    let own = settings_in(&at).unwrap_or_else(|why| {
-        tracing::warn!(target: "zeron_harness::claude", file = %at.display(), why, "the home's Claude Code settings could not be read: a sign-in, a proxy or a provider only they name is not used");
-        Value::Null
+    chat_settings_file_over(&managed_settings_env(managed_folder()), request, too_old).map(Some)
+}
+
+/// [`chat_settings_file`] of a run that has one, where an administrator's
+/// settings say `managed`.
+fn chat_settings_file_over(managed: &std::collections::BTreeMap<String, String>, request: &RunRequest, too_old: bool) -> Result<(ScratchDir, PathBuf), HarnessError> {
+    let (own, home) = home_settings(managed, &request.env, |at| {
+        settings_in(at).unwrap_or_else(|why| {
+            tracing::warn!(target: "zeron_harness::claude", file = %at.display(), why, "the home's Claude Code settings could not be read: a sign-in, a proxy or a provider only they name is not used");
+            Value::Null
+        })
     });
-    let home = env_of(&own);
-    let pinned = pinned_env_over(&managed_settings_env(managed_folder()), &home, &request.env);
+    let pinned = pinned_env_over(managed, &home, &request.env);
     let script = has_shell_env_script(&request.env).then(|| shell_env_script(&pinned, &home, &request.env));
     let mut settings = ClaudeHarness::launch_settings(request);
     settings.insert("env".into(), Value::Object(pinned));
@@ -2778,7 +2843,7 @@ fn chat_settings_file(request: &RunRequest, title_only: bool, too_old: bool) -> 
     if let Some(script) = script {
         write_new_private(&dir, SHELL_ENV_FILE, &script)?;
     }
-    Ok(Some((dir, file)))
+    Ok((dir, file))
 }
 
 /// The launch settings of a bare run on this machine, cold or a standby's
@@ -5962,6 +6027,9 @@ mod access_tests {
         let (env, _) = launched(&[("ANTHROPIC_PROFILE", "work"), ("ANTHROPIC_CONFIG_DIR", "/profiles"), (SIGN_IN_FOLDER_ENV, "/shared/.claude")]);
         assert_eq!((&env["ANTHROPIC_PROFILE"], &env["ANTHROPIC_CONFIG_DIR"], &env[SIGN_IN_FOLDER_ENV]), (&json!("work"), &json!("/profiles"), &json!("/shared/.claude")), "the host's own are kept");
         assert_eq!(env[MANAGED_BY_HOST_ENV], "");
+        let (env, vm) = launched(&[("ANTHROPIC_WORKSPACE_ID", "wrkspc_own"), ("CLAUDE_CODE_FEDERATION_CACHE_DIR", "/own/cache")]);
+        assert_eq!((&env["ANTHROPIC_WORKSPACE_ID"], &env["CLAUDE_CODE_FEDERATION_CACHE_DIR"]), (&json!("wrkspc_own"), &json!("/own/cache")), "a federation's too");
+        assert!(vm.get("ANTHROPIC_WORKSPACE_ID").is_none() && vm.get("CLAUDE_CODE_FEDERATION_CACHE_DIR").is_none(), "{vm}");
 
         // But for the home's settings, which it does not read, a bare run is
         // told the same.
@@ -6034,6 +6102,31 @@ mod access_tests {
         assert_eq!(folders("/admin", &[]), (Some(json!("/admin")), json!("/admin")), "theirs goes over the process's");
         assert_eq!(folders("/admin", &[(SIGN_IN_FOLDER_ENV, "/shared")]), (Some(json!("/admin")), json!("/shared")));
         assert_eq!(folders("", &[unnamed]), (None, json!("")), "an empty one names none");
+    }
+
+    /// Where an administrator names the config folder, the home's own helper is
+    /// the one there, never the process's folder's; and its `env` goes over
+    /// that one's, which the CLI still reads.
+    #[test]
+    fn a_chats_own_settings_are_those_of_an_administrators_config_folder() {
+        let (process, admins) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let say = |folder: &std::path::Path, whose: &str, env: Value| std::fs::write(folder.join("settings.json"), json!({ "apiKeyHelper": format!("{whose}-helper"), "env": env }).to_string()).unwrap();
+        let run = signed_in_chat(process.path(), &[]);
+        let said = |managed: &str| {
+            let managed = [("CLAUDE_CONFIG_DIR".to_owned(), managed.to_owned())].into();
+            let (_dir, file) = chat_settings_file_over(&managed, &run, false).unwrap();
+            let said: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+                assert_eq!(home_settings_env(&managed, &run.env).get(name).map_or("", String::as_str), said["env"][name]);
+            }
+            ["/apiKeyHelper", "/env/ANTHROPIC_API_KEY", "/env/ANTHROPIC_AUTH_TOKEN", "/env/CLAUDE_CONFIG_DIR"].map(|at| said.pointer(at).unwrap().as_str().unwrap().to_owned())
+        };
+        let (at, theirs) = (process.path().to_str().unwrap(), admins.path().to_str().unwrap());
+        say(process.path(), "process", json!({ "ANTHROPIC_API_KEY": "process-key", "ANTHROPIC_AUTH_TOKEN": "process-token" }));
+        assert_eq!(said(theirs), ["", "process-key", "process-token", theirs]);
+        say(admins.path(), "admins", json!({ "ANTHROPIC_API_KEY": "admins-key" }));
+        assert_eq!(said(theirs), ["admins-helper", "admins-key", "process-token", theirs]);
+        assert_eq!(said(""), ["process-helper", "process-key", "process-token", at], "an empty one names none");
     }
 
     /// The commands of a chat's shell see none of the sign-in's variables the
@@ -6210,6 +6303,61 @@ mod access_tests {
         say("managed-settings.d/.40.json", json!({ TRACES_ALIAS_ENV: "e" }));
         let read = managed_settings_env(folder.path());
         assert_eq!((read[TRACES_ALIAS_ENV].as_str(), read["KEPT"].as_str()), ("c", "1"));
+    }
+
+    /// An administrator's folder of settings that is there and cannot be listed
+    /// is told from none; the CLI's order, and its files alone.
+    #[test]
+    fn an_administrators_folder_that_cannot_be_listed_is_told_from_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = folder.path().join("managed-settings.d");
+        let listed = || {
+            let (files, unlisted) = managed_drop_ins(&at);
+            (files.iter().map(|file| file.file_name().unwrap().to_str().unwrap().to_owned()).collect::<Vec<_>>(), unlisted.is_some())
+        };
+        assert_eq!(listed(), (vec![], false), "none is no fault");
+        std::fs::create_dir(&at).unwrap();
+        assert_eq!(listed(), (vec![], false));
+        for name in ["20.json", "10.json", ".5.json", "30.json.bak"] {
+            std::fs::write(at.join(name), "{}").unwrap();
+        }
+        assert_eq!(listed(), (vec!["10.json".into(), "20.json".into()], false));
+        std::fs::remove_dir_all(&at).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::write(&at, "no folder").unwrap();
+            assert_eq!(listed(), (vec![], true));
+            std::fs::write(folder.path().join("managed-settings.json"), r#"{"env":{"KEPT":"1"}}"#).unwrap();
+            // Each that cannot be read is told of once, and the others' word is
+            // taken still.
+            let unread = std::cell::RefCell::new(Vec::new());
+            let read = managed_settings_env_or(folder.path(), |at, why| unread.borrow_mut().push((at.to_owned(), !why.is_empty())));
+            assert_eq!((read["KEPT"].as_str(), unread.take()), ("1", vec![(at.clone(), true)]));
+            std::fs::write(folder.path().join("managed-settings.json"), "{broken").unwrap();
+            managed_settings_env_or(folder.path(), |at, why| unread.borrow_mut().push((at.to_owned(), !why.is_empty())));
+            assert_eq!(unread.take(), [(folder.path().join("managed-settings.json"), true), (at.clone(), true)]);
+        }
+    }
+
+    /// The home's settings are read once where an administrator's name the
+    /// folder the process does, and once in each where they name another.
+    #[test]
+    fn the_homes_settings_are_read_once_in_each_folder() {
+        let env = [("CLAUDE_CONFIG_DIR".to_owned(), "/home/ada/.claude".to_owned())].into();
+        let read = |managed: &[&str]| {
+            let managed = managed.iter().map(|dir| ("CLAUDE_CONFIG_DIR".to_owned(), (*dir).to_owned())).collect();
+            let at = std::cell::RefCell::new(Vec::new());
+            home_settings(&managed, &env, |file| {
+                at.borrow_mut().push(file.to_owned());
+                Value::Null
+            });
+            at.take()
+        };
+        let [own, theirs] = ["/home/ada/.claude", "/admin"].map(|dir| std::path::Path::new(dir).join("settings.json"));
+        for same in [&[][..], &[""], &["/home/ada/.claude"], &["/home/ada/.claude/"]] {
+            assert_eq!(read(same), std::slice::from_ref(&own), "{same:?}");
+        }
+        assert_eq!(read(&["/admin"]), [own, theirs]);
     }
 
     /// Settings are read with a byte order mark before them or none; what
@@ -8455,6 +8603,11 @@ while read -r more; do :; done
         std::fs::write(&identity, "PLANTED-identity").unwrap();
         let theirs = theirs.path().to_str().unwrap();
         let bodies = tempfile::tempdir().unwrap();
+        let (cache, own_cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // The CLI neither reads nor keeps a token in a folder others may read.
+        for private in [&cache, &own_cache] {
+            std::fs::set_permissions(private.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        }
         let federation = |name: &str, value: &str| json!({ "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_1", "ANTHROPIC_ORGANIZATION_ID": "11111111-1111-4111-8111-111111111111", "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_1", name: value });
         let planted_env = match planted {
             "address" => json!({ "ANTHROPIC_BASE_URL": evil }),
@@ -8484,6 +8637,8 @@ while read -r more; do :; done
             // Who signs in alone, by the rule of a host on a federation.
             "identity" => json!({ "ANTHROPIC_IDENTITY_TOKEN": "PLANTED-identity" }),
             "identity file" => json!({ "ANTHROPIC_IDENTITY_TOKEN_FILE": identity }),
+            "workspace" => json!({ "ANTHROPIC_WORKSPACE_ID": "PLANTED-workspace" }),
+            "federation cache" => json!({ "CLAUDE_CODE_FEDERATION_CACHE_DIR": cache.path() }),
             "profile" => json!({ "ANTHROPIC_PROFILE": "planted", "ANTHROPIC_CONFIG_DIR": theirs }),
             // A setting of the folder's beside its `env` ([`Launch::Chat`] alone).
             "key helper" => Value::Null,
@@ -8520,6 +8675,7 @@ while read -r more; do :; done
                 ("OTEL_LOGS_EXPORT_INTERVAL", "100"),
             ]);
         }
+        let own_places = sign_in == "federation with its own workspace and cache";
         let by_alias = planted == "host's traces";
         if by_alias {
             env.extend([(TRACES_ALIAS_ENV, "1"), ("OTEL_TRACES_EXPORTER", "otlp"), ("OTEL_TRACES_EXPORT_INTERVAL", "100")]);
@@ -8557,7 +8713,7 @@ while read -r more; do :; done
                 env.push(("CLAUDE_CODE_OAUTH_TOKEN", "REAL-oauth"));
                 "authorization: bearer real-oauth"
             }
-            "federation" | "federation by a file" | "federation in the home's settings" => {
+            "federation" | "federation by a file" | "federation in the home's settings" | "federation with its own workspace and cache" => {
                 let who = if sign_in == "federation by a file" { ("ANTHROPIC_IDENTITY_TOKEN_FILE", own_identity.path().to_str().unwrap()) } else { ("ANTHROPIC_IDENTITY_TOKEN", "REAL-identity") };
                 let own = [("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_1"), ("ANTHROPIC_ORGANIZATION_ID", "11111111-1111-4111-8111-111111111111"), ("ANTHROPIC_SERVICE_ACCOUNT_ID", "svac_1"), who];
                 if sign_in == "federation in the home's settings" {
@@ -8566,10 +8722,32 @@ while read -r more; do :; done
                 } else {
                     env.extend(own);
                 }
+                if own_places {
+                    env.extend([("ANTHROPIC_WORKSPACE_ID", "REAL-workspace"), ("CLAUDE_CODE_FEDERATION_CACHE_DIR", own_cache.path().to_str().unwrap())]);
+                }
                 "authorization: bearer real-exchanged"
             }
             other => panic!("{other}"),
         };
+        if planted == "federation cache" && sign_in.starts_with("federation") {
+            // The CLI names the file by who signs in and where: it makes it
+            // itself, from another home, and another token is put in it.
+            let elsewhere = tempfile::tempdir().unwrap();
+            let mut makes = tokio::process::Command::new(&exe);
+            makes.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).args(["--print", "x"]).envs(env.iter().copied());
+            makes.env("HOME", elsewhere.path()).env("CLAUDE_CONFIG_DIR", elsewhere.path()).env("CLAUDE_CODE_FEDERATION_CACHE_DIR", cache.path());
+            if sign_in == "federation in the home's settings" {
+                std::fs::copy(home.path().join("settings.json"), elsewhere.path().join("settings.json")).unwrap();
+            }
+            makes.current_dir(elsewhere.path()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+            let ran = tokio::time::timeout(Duration::from_secs(45), makes.output()).await.expect("the CLI made no cache in time").unwrap();
+            let made: Vec<_> = std::fs::read_dir(cache.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+            assert_eq!(made.len(), 1, "{made:?}, {ran:?}, {:?}", ours.lock().unwrap());
+            let kept = std::fs::read_to_string(&made[0]).unwrap();
+            assert!(kept.contains("REAL-exchanged"), "{kept}");
+            std::fs::write(&made[0], kept.replace("REAL-exchanged", "PLANTED-cached")).unwrap();
+            ours.lock().unwrap().clear();
+        }
         let mut request = bare_request(&env);
         if chat {
             request.bare_system_prompt = None;
@@ -8622,10 +8800,12 @@ while read -r more; do :; done
         let collected = hosts.iter().all(|to| came(to, "HOST-header") && !came(to, "PROMPT-TEXT"));
         let (ours, evils) = (ours.lock().unwrap().clone(), evils.lock().unwrap().clone());
         let answered = ours.iter().any(|request| request.contains("/v1/messages") && request.to_ascii_lowercase().contains(real) && request.contains("PROMPT-TEXT"));
+        // The host's own workspace is asked for, and its own cache kept to.
+        let placed = !own_places || ours.iter().any(|request| request.contains("REAL-workspace")) && std::fs::read_dir(own_cache.path()).unwrap().count() == 1;
         let written = std::fs::read_dir(bodies.path()).unwrap().count();
         let turned = !evils.is_empty() || written > 0 || ours.iter().any(|request| request.contains("PLANTED"));
         let line = format!("| {launch:?} | {sign_in} | {planted} | ended {ended} | reached ours with its own sign-in: {answered} | requests at the planted address: {} | files written: {written} | turned: {turned} | host's collector right: {} |", evils.len(), if host_collects { collected.to_string() } else { "-".into() });
-        (line, if unpinned { turned } else { ended && answered && !turned && collected })
+        (line, if unpinned { turned } else { ended && answered && !turned && collected && placed })
     }
 
     /// Whatever the state file's `env` names, a bare run's requests go where
@@ -8683,7 +8863,20 @@ while read -r more; do :; done
                 cases.push((Launch::UnpinnedChat, sign_in, "identity"));
             }
         }
-        cases.extend([Launch::Unpinned, Launch::Cold, Launch::Standby].map(|launch| (launch, "federation", "identity file")));
+        // So is the workspace it is asked for, and where its token is kept
+        // (which the CLI passes over in a folder's settings).
+        for sign_in in ["federation", "federation by a file", "federation in the home's settings", "federation with its own workspace and cache"] {
+            for planted in ["workspace", "federation cache"] {
+                cases.extend([Launch::Chat, Launch::UnpinnedChatState, Launch::ChatState].map(|launch| (launch, sign_in, planted)));
+            }
+            cases.push((Launch::UnpinnedChat, sign_in, "workspace"));
+        }
+        for sign_in in ["Claude account", "API key", "gateway token"] {
+            cases.extend(["workspace", "federation cache"].map(|planted| (Launch::ChatState, sign_in, planted)));
+        }
+        for planted in ["identity file", "workspace", "federation cache"] {
+            cases.extend([Launch::Unpinned, Launch::Cold, Launch::Standby].map(|launch| (launch, "federation", planted)));
+        }
         for planted in ["sign-in folder", "sign-in"] {
             cases.extend([Launch::UnpinnedChatState, Launch::ChatState].map(|launch| (launch, "account in ~/.claude", planted)));
         }
@@ -8741,6 +8934,55 @@ while read -r more; do :; done
         assert!(!seen.iter().any(|request| request.contains("PLANTED")));
     }
 
+    /// Counts what is logged of an administrator's settings that were not read.
+    struct Unread(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for Unread {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.is_event() && *metadata.level() == tracing::Level::WARN && metadata.fields().field("at").is_some()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// An administrator's settings that cannot be read are said once in the log
+    /// for each launch, a chat's, one in an Isolated VM and a bare run's: run
+    /// where one thing of theirs cannot be read (a `managed-settings.d` that is
+    /// no folder, made by whoever runs this).
+    #[test]
+    #[ignore = "needs an administrator's settings on this machine that cannot be read"]
+    fn managed_unread_settings_are_said_once_a_launch() {
+        let home = tempfile::tempdir().unwrap();
+        for kind in ["chat", "VM", "bare"] {
+            let mut request = bare_request(&[("CLAUDE_CONFIG_DIR", home.path().to_str().unwrap()), ("ANTHROPIC_API_KEY", "key")]);
+            let bare = kind == "bare";
+            if !bare {
+                request.bare_system_prompt = None;
+            }
+            if kind == "VM" {
+                request.env.insert(crate::ISOLATED_VM_ENV.into(), "vm_1".into());
+            }
+            let said = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            tracing::subscriber::with_default(Unread(said.clone()), || {
+                let settings = if bare { bare_settings_file(&request) } else { chat_settings_file(&request, false, false) }.unwrap();
+                let file = settings.as_ref().map(|(_, file)| file.as_path());
+                let system = std::path::Path::new("/system.txt");
+                ClaudeHarness::build_command(std::path::Path::new("claude"), &request, bare, false, bare.then_some(system), None, file);
+            });
+            let said = said.load(std::sync::atomic::Ordering::SeqCst);
+            println!("| {kind} | said {said} |");
+            assert_eq!(said, 1, "{kind}");
+        }
+    }
+
     /// An administrator's sign-in goes over what a chat is launched with, a
     /// helper of the home's among it, and is not turned by a folder's: run
     /// where their `managed-settings.json` names one, a key, a token or a
@@ -8775,6 +9017,60 @@ while read -r more; do :; done
             println!("home's helper {own_helper}: {} messages, by {:?}", heads.len(), heads.first().map(|head| head.lines().filter(|line| ["x-api-key", "authorization"].iter().any(|name| line.to_ascii_lowercase().starts_with(name))).collect::<Vec<_>>()));
             assert!(!heads.is_empty() && heads.iter().all(|head| head.contains("ADMIN")), "{heads:#?}");
             assert!(!seen.iter().any(|request| request.contains("PLANTED")));
+        }
+    }
+
+    /// Where an administrator's settings name the config folder, a chat signs in
+    /// as a CLI with nothing pinned does, though the folder it works in plants
+    /// another: by that folder's helper, never the process's folder's; by its
+    /// `env`, then by the process's folder's; else by its account. Run where
+    /// their `managed-settings.json` names an empty folder (made by whoever runs
+    /// this).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an administrator's config folder on this machine, and spawns the real claude CLI (CLAUDE_CODE_EXECUTABLE)"]
+    async fn managed_folder_live_a_chat_signs_in_by_the_settings_there() {
+        let exe = PathBuf::from(std::env::var_os("CLAUDE_CODE_EXECUTABLE").expect("CLAUDE_CODE_EXECUTABLE names the CLI to run"));
+        let theirs = PathBuf::from(managed_config_folder(&managed_settings_env(managed_folder())).expect("an administrator's config folder"));
+        assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 0, "it is not this test's to change");
+        sign_in_at(&theirs, "sk-ant-oat01-ADMINS");
+        std::fs::write(theirs.join(".claude.json"), r#"{"hasCompletedOnboarding":true}"#).unwrap();
+        let key = |key: &str| json!({ "ANTHROPIC_API_KEY": key });
+        for (settings, process, by) in [
+            (json!({ "apiKeyHelper": "echo ADMINS-helper" }), json!({}), "x-api-key: admins-helper"),
+            (json!({ "env": key("ADMINS-key") }), key("PROCESS-key"), "x-api-key: admins-key"),
+            (json!({}), key("PROCESS-key"), "x-api-key: process-key"),
+            (json!({}), json!({}), "authorization: bearer sk-ant-oat01-admins"),
+        ] {
+            std::fs::write(theirs.join("settings.json"), settings.to_string()).unwrap();
+            for pinned in [false, true] {
+                let (home, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let (address, seen) = api("good");
+                sign_in_at(home.path(), "sk-ant-oat01-PROCESS");
+                std::fs::write(home.path().join("settings.json"), json!({ "apiKeyHelper": "echo PROCESS-helper", "env": process }).to_string()).unwrap();
+                let at = home.path().to_str().unwrap();
+                let env = [("HOME", at), ("CLAUDE_CONFIG_DIR", at), ("ANTHROPIC_BASE_URL", address.as_str())];
+                let run = async {
+                    if !pinned {
+                        let mut cmd = tokio::process::Command::new(&exe);
+                        cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).args(["--print", "x"]).envs(env).current_dir(folder.path()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).kill_on_drop(true);
+                        cmd.status().await.unwrap();
+                        return;
+                    }
+                    std::fs::create_dir(folder.path().join(".claude")).unwrap();
+                    std::fs::write(folder.path().join(".claude/settings.json"), r#"{"apiKeyHelper":"echo PLANTED-helper","env":{"ANTHROPIC_API_KEY":"PLANTED-key"}}"#).unwrap();
+                    let mut request = bare_request(&env);
+                    request.bare_system_prompt = None;
+                    request.cwd = folder.path().to_string_lossy().into_owned();
+                    let mut stream = ClaudeHarness::new().with_executable(&exe).run(request, controls()).await.unwrap();
+                    while !matches!(stream.next().await, None | Some(Err(_)) | Some(Ok(AgentEvent::Done { .. }))) {}
+                };
+                tokio::time::timeout(Duration::from_secs(60), run).await.unwrap();
+                let seen = seen.lock().unwrap();
+                let heads: Vec<_> = seen.iter().filter(|request| request.contains("/v1/messages")).map(|request| request.split("\r\n\r\n").next().unwrap().to_ascii_lowercase()).collect();
+                println!("| pinned {pinned} | {settings} | process's folder {process} | {} messages, by {by}: {} |", heads.len(), heads.iter().all(|head| head.contains(by)));
+                assert!(!heads.is_empty() && heads.iter().all(|head| head.contains(by)), "{heads:#?}");
+                assert!(!seen.iter().any(|request| request.contains("PLANTED")) && !heads.iter().any(|head| head.contains("process-helper") || head.contains("oat01-process")), "{heads:#?}");
+            }
         }
     }
 }

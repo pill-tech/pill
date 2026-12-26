@@ -313,20 +313,70 @@ fn proxy_kept_out(name: &str, value: &str) -> bool {
     if !matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "FTP_PROXY" | "RSYNC_PROXY" | "SOCKS_PROXY" | "GIT_PROXY_COMMAND") {
         return false;
     }
-    let rest = value.split_once("://").map_or(value, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
-        bracketed.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    let host = host.to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || host == "::1" || host.starts_with("127.") || host == "0.0.0.0" || upper == "GIT_PROXY_COMMAND"
+    upper == "GIT_PROXY_COMMAND" || at_this_loopback(value)
+}
+
+/// Whether the address `value` is one of this machine's loopback, where the
+/// VM finds itself and not this machine. Its host is read as those who would
+/// ask it read one: `127.1`, `0x7f000001` and `2130706433` are `127.0.0.1`,
+/// `127.example.com` is a name, and a backslash ends it as a slash does. One
+/// that cannot be read so is none.
+fn at_this_loopback(value: &str) -> bool {
+    let value = value.trim();
+    let scheme = |scheme: &str| scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+    let rest = value.split_once("://").filter(|(before, _)| scheme(before)).map_or(value, |(_, rest)| rest);
+    // As HTTP's, whatever its scheme: another's host is not read further.
+    let Ok(url) = reqwest::Url::parse(&format!("http://{rest}")) else { return false };
+    let host = url.host_str().unwrap_or_default();
+    match host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified(),
+        Err(_) => {
+            let name = host.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+    }
+}
+
+/// The headers of collectors at this machine's loopback, by `vars`, the
+/// machine's variables: a key as often as not, for nothing the VM can reach.
+///
+/// A signal's own go to its own address, where it has one, else to that of all;
+/// those for all go to that of all, and to the own one of each signal with no
+/// headers of its own (one that has them is sent both, on 2.1.358, but these
+/// are not passed on for its sake). Claude Code's beta tracing has an address
+/// of its own, which its logs and its traces are sent to with the headers of
+/// each and of all (live-probed on 2.1.358). Headers stay here where every
+/// address named that they would go to is this machine's; with none named, they
+/// go along, as what runs there may name one.
+fn headers_kept_out(vars: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let said = |name: &str| vars.get(name).map(|value| value.trim()).filter(|value| !value.is_empty());
+    let named = |signal: &str, part: &str| format!("OTEL_EXPORTER_OTLP_{signal}{part}");
+    let address = |signal: &str| said(&named(signal, "ENDPOINT"));
+    let beta = said("BETA_TRACING_ENDPOINT");
+    let here = |addresses: &[&str]| !addresses.is_empty() && addresses.iter().all(|address| at_this_loopback(address));
+    let signals = ["LOGS_", "METRICS_", "TRACES_", "PROFILES_"];
+    let mut out: Vec<String> = signals
+        .into_iter()
+        .filter(|signal| {
+            let beta = beta.filter(|_| ["LOGS_", "TRACES_"].contains(signal));
+            here(&address(signal).or(address("")).into_iter().chain(beta).collect::<Vec<_>>())
+        })
+        .map(|signal| named(signal, "HEADERS"))
+        .collect();
+    let theirs = signals.into_iter().filter(|signal| said(&named(signal, "HEADERS")).is_none()).filter_map(address);
+    if here(&address("").into_iter().chain(beta).chain(theirs).collect::<Vec<_>>()) {
+        out.push(named("", "HEADERS"));
+    }
+    out
 }
 
 pub fn request_env(vars: impl Iterator<Item = (String, String)>) -> std::collections::BTreeMap<String, String> {
-    let env = vars.filter(|(name, value)| !kept_out(name) && !value_kept_out(value) && !proxy_kept_out(name, value)).collect();
+    let mut env: std::collections::BTreeMap<String, String> = vars.collect();
+    // By every address, those with a password in them too, which go below.
+    for name in headers_kept_out(&env) {
+        env.remove(&name);
+    }
+    env.retain(|name, value| !kept_out(name) && !value_kept_out(value) && !proxy_kept_out(name, value));
     #[cfg(windows)]
     let env = without_windows_paths(env, |path| super::paths::guest_cwd(Path::new(path)));
     env
@@ -539,13 +589,17 @@ pub const SKILLS_VAR: &str = "PILL_VM_SKILLS";
 
 /// What a harness in the VM is given of its variables: what any command
 /// takes ([`request_env`]), less what names a place on the machine the VM
-/// does not share (a config folder, a socket), plus the VM's own scratch
-/// folder, which it shares at the same path.
+/// does not share (a config folder, a socket, the folder Claude Code writes
+/// its requests to), plus the VM's own scratch folder, which it shares at the
+/// same path.
 pub fn harness_env(vars: &std::collections::BTreeMap<String, String>, shared: &[&Path]) -> std::collections::BTreeMap<String, String> {
     // On Windows `request_env` let none of the machine's paths through: one
     // that starts so is the guest's already.
-    let on_machine = |value: &str| cfg!(not(windows)) && value.starts_with('/') && !shared.iter().any(|dir| Path::new(value).starts_with(dir));
-    let mut env: std::collections::BTreeMap<String, String> = request_env(vars.clone().into_iter()).into_iter().filter(|(_, value)| !on_machine(value)).collect();
+    let on_machine = |name: &str, value: &str| {
+        let bodies = name == "OTEL_LOG_RAW_API_BODIES" && value.trim_start().get(..5).is_some_and(|kind| kind.eq_ignore_ascii_case("file:"));
+        bodies || cfg!(not(windows)) && value.starts_with('/') && !shared.iter().any(|dir| Path::new(value).starts_with(dir))
+    };
+    let mut env: std::collections::BTreeMap<String, String> = request_env(vars.clone().into_iter()).into_iter().filter(|(name, value)| !on_machine(name, value)).collect();
     if let Some(tmp) = vars.get("TMPDIR").filter(|t| shared.iter().any(|dir| Path::new(t.as_str()).starts_with(dir)))
         && let Ok(tmp) = super::paths::guest_cwd(Path::new(tmp))
     {
@@ -627,9 +681,10 @@ fn flags_end(argv: &[String]) -> usize {
 }
 
 /// The settings by which Claude Code runs a program of whoever wrote them, but
-/// for its hooks and its status line (`disableAllHooks`): each set to nothing.
+/// for its hooks and its status line (`disableAllHooks`): each set to nothing,
+/// as [`zeron_harness::claude::no_commands_of_the_folders`] has them.
 /// (Never `null`: Claude Code then takes none of the settings given with it.)
-const CLAUDE_PROGRAMS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper"];
+const CLAUDE_PROGRAMS: &[&str] = &["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper", "customHeadersHelper", "proxyAuthHelper"];
 
 /// What a folder's settings could have Claude Code ask another provider by, or
 /// reach its own another way.
@@ -645,11 +700,18 @@ const CLAUDE_ITS_WAY: &[&str] = &["ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"];
 /// one for none, whatever the other says.
 const CLAUDE_PROXIES: &[(&str, &str)] = &[("http_proxy", "HTTP_PROXY"), ("https_proxy", "HTTPS_PROXY"), ("all_proxy", "ALL_PROXY")];
 
-/// What else a folder's settings could have its requests carry or trust: as the
-/// run has it, or nothing. (Never `SSL_CERT_FILE` or `SSL_CERT_DIR`: Claude
-/// Code's commands are given these too, and with both empty OpenSSL trusts no
+/// What else a folder's settings could have its requests trust: as the run has
+/// it, or nothing. (Never `SSL_CERT_FILE` or `SSL_CERT_DIR`: Claude Code's
+/// commands are given these too, and with both empty OpenSSL trusts no
 /// certificate at all.)
-const CLAUDE_AS_THE_RUN_HAS: &[&str] = &["ANTHROPIC_CUSTOM_HEADERS", "NODE_TLS_REJECT_UNAUTHORIZED"];
+pub(super) const CLAUDE_TRUSTS: &str = "NODE_TLS_REJECT_UNAUTHORIZED";
+
+/// The headers of the run's own its requests carry, a key as often as not: never
+/// said by its arguments. Told its provider is the host's
+/// ([`CLAUDE_PROVIDER_IS_OURS`]), as it always is here, Claude Code takes them
+/// from its variables alone, whatever its settings say (live-probed on 2.1.358);
+/// the file ([`secrets_by_file`]) says them for one that would not.
+pub(super) const CLAUDE_HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
 
 /// What names a file of the machine's, which the guest has not: the program
 /// Claude Code's commands are run through, the certificates Node.js trusts
@@ -674,8 +736,9 @@ const NO_MCP_SERVERS: &str = r#"{"mcpServers":{}}"#;
 /// variables, says ([`CLAUDE_ITS_WAY`]): a folder's own `env` would win over
 /// those, and have the first message sent elsewhere. So with a collector of
 /// what is said ([`zeron_harness::claude::collector_env`]): the run's own, or
-/// none; one of the run's is for a file to say ([`collector_by_file`]), and is
-/// off here until it does. What the folder has for the agent to read
+/// none; one of the run's is for a file to say ([`secrets_by_file`]), and is
+/// off here until it does, and its headers ([`CLAUDE_HEADERS`]) are not said
+/// here. What the folder has for the agent to read
 /// (`CLAUDE.md`, its skills) is read as on the machine.
 ///
 /// Each flag once: of several `--settings` Claude Code takes only the last, so
@@ -708,11 +771,12 @@ pub fn hold_claude_to_its_own(argv: &mut Vec<String>, env: &std::collections::BT
         let proxy = [lower, upper].into_iter().filter_map(|name| env.get(*name)).find(|proxy| !proxy.is_empty()).map(String::as_str).unwrap_or_default();
         held.extend([lower, upper].map(|name| ((*name).to_owned(), proxy.into())));
     }
-    held.extend(CLAUDE_AS_THE_RUN_HAS.iter().map(|name| ((*name).to_owned(), env.get(*name).map(String::as_str).unwrap_or_default().into())));
+    held.insert(CLAUDE_TRUSTS.to_owned(), env.get(CLAUDE_TRUSTS).map(String::as_str).unwrap_or_default().into());
     held.extend(CLAUDE_FILES.iter().map(|name| ((*name).to_owned(), "".into())));
     held.insert(CLAUDE_PROVIDER_IS_OURS.to_owned(), "1".into());
     held.extend(CLAUDE_ITS_WAY.iter().filter_map(|name| Some(((*name).to_owned(), env.get(*name)?.as_str().into()))));
     // As a run that has none is told, whatever this one has: `ps` shows it.
+    held.insert(CLAUDE_HEADERS.to_owned(), "".into());
     held.extend(zeron_harness::claude::collector_env(&Default::default(), |_| String::new()).0);
     settings.insert("env".to_owned(), held.into());
     if !kept.iter().any(|arg| arg == "--mcp-config") {
@@ -723,27 +787,34 @@ pub fn hold_claude_to_its_own(argv: &mut Vec<String>, env: &std::collections::BT
     *argv = kept;
 }
 
-/// Where a guest's Claude Code finds the settings of a run with a collector, as
-/// [`CODEX_GUEST_HOME`] ([`collector_by_file`]).
+/// Where a guest's Claude Code finds the settings of a run with a collector or
+/// headers of its own, as [`CODEX_GUEST_HOME`] ([`secrets_by_file`]).
 const CLAUDE_GUEST_SETTINGS: &str = "pill-claude-settings";
 
 /// Has a Claude Code [`hold_claude_to_its_own`] holds take its settings from the
 /// file returned, to be made in the scratch folder `tmp`, where the run's
-/// variables, `env`, have it send what is said to a collector: they are the
-/// same, and say that collector as the run has it, and nothing where it has
-/// nothing, so that no address or header planted in the guest goes over the
-/// run's. Never by its arguments, which `ps` shows: the address is the
-/// machine's to know, and a header is a key as often as not. `None`, and `argv`
-/// as it was, for a run with no collector; and with no scratch folder for a
-/// file, where the collector stays off.
-fn collector_by_file(argv: &mut [String], env: &std::collections::BTreeMap<String, String>, tmp: &str) -> Option<super::egress::GuestFile> {
-    let (collector, on) = zeron_harness::claude::collector_env(&Default::default(), |name| env.get(name).cloned().unwrap_or_default());
-    if !on || tmp.is_empty() {
+/// variables, `env`, have its requests carry headers ([`CLAUDE_HEADERS`]) or
+/// have it send what is said to a collector: they are the same, and say those
+/// as the run has them, and nothing where it has nothing, so that no address
+/// or header planted in the guest goes over the run's. Never by its arguments,
+/// which `ps` shows: the address is the machine's to know, and a header is a
+/// key as often as not. `None`, and `argv` as it was, for a run with neither;
+/// and with no scratch folder for a file, where the collector stays off, and
+/// the headers go by its variables, as they do beside the file too.
+fn secrets_by_file(argv: &mut [String], env: &std::collections::BTreeMap<String, String>, tmp: &str) -> Option<super::egress::GuestFile> {
+    let own = |name: &str| env.get(name).cloned().unwrap_or_default();
+    let (collector, on) = zeron_harness::claude::collector_env(&Default::default(), own);
+    let headers = own(CLAUDE_HEADERS);
+    if !on && headers.is_empty() || tmp.is_empty() {
         return None;
     }
     let at = argv[..flags_end(argv)].iter().rposition(|arg| arg == "--settings")? + 1;
     let mut settings: serde_json::Value = serde_json::from_str(argv.get(at)?).ok()?;
-    settings.get_mut("env")?.as_object_mut()?.extend(collector);
+    let held = settings.get_mut("env")?.as_object_mut()?;
+    held.insert(CLAUDE_HEADERS.to_owned(), headers.into());
+    if on {
+        held.extend(collector);
+    }
     let file = super::egress::GuestFile { root: tmp.into(), dir: format!("{CLAUDE_GUEST_SETTINGS}-{}", uuid::Uuid::new_v4().simple()), name: "settings.json".into(), body: settings.to_string() };
     argv[at] = file.path().to_string_lossy().into_owned();
     Some(file)
@@ -884,7 +955,7 @@ fn sweep_guest_homes(root: &Path) {
     sweep_scratch(&root, &[CLAUDE_GUEST_HOME, CLAUDE_GUEST_SETTINGS, CODEX_GUEST_HOME, super::guest::GUEST_HOME]);
 }
 
-/// As on Unix, the settings alone, which may hold a collector's key: a run's
+/// As on Unix, the settings alone, which may hold a key: a run's
 /// home is on the VM's own disk ([`with_kept_sessions`]).
 #[cfg(windows)]
 fn sweep_guest_homes(root: &Path) {
@@ -1041,9 +1112,9 @@ fn codex_homes(harness: &str, vars: &std::collections::BTreeMap<String, String>,
 
 /// As on Unix, through folders held open (`pill_platform::sealed_root`):
 /// `dir` is made new, `file` made new in it, and no part of the way is a
-/// link. Who may read them is the scratch folder's to say.
+/// link. Who may read them is the scratch folder's to say, whoever they are for.
 #[cfg(windows)]
-pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8]) -> std::io::Result<()> {
+pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8], _: bool) -> std::io::Result<()> {
     use pill_platform::sealed_root::{at, check_windows_name};
     let (dir, file) = (std::ffi::OsStr::new(dir), std::ffi::OsStr::new(file));
     check_windows_name(dir)?;
@@ -1092,23 +1163,44 @@ fn open_root_no_follow(root: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
+/// Whether the guest's commands run as this node's own user, for a run in
+/// `cwd`: as its owner, by the guest's agent (`pill_vm_guest::owner_of`), and
+/// never as root, whose folder another user works in there.
+#[cfg(unix)]
+fn guest_runs_as_us(cwd: &Path) -> bool {
+    // SAFETY: geteuid(2) asks one number of the system.
+    let us = unsafe { libc::geteuid() };
+    us != 0 && std::fs::metadata(cwd).is_ok_and(|folder| std::os::unix::fs::MetadataExt::uid(&folder) == us)
+}
+
+/// As on Unix; no part of this is by a file's mode here.
+#[cfg(windows)]
+fn guest_runs_as_us(_: &Path) -> bool {
+    true
+}
+
 /// Writes `body` as `<root>/<dir>/<file>` in a folder the guest can write
 /// (its shared `TMPDIR`), never through a link it planted: `root` is opened
 /// without following a link; `dir` is made new (one that is already there,
 /// a link or not, is refused) and opened without following one; `file` is
 /// made new in it (`O_EXCL`, `O_NOFOLLOW`), and written through that
-/// descriptor alone. The folder is 0755 and the file 0644: the guest's user
-/// reads them. What they hold the guest is given anyway, and on the machine
-/// they are in the VM's own folder, which is this user's alone.
+/// descriptor alone.
+///
+/// The folder is 0700 and the file 0600 where the guest's user is this one
+/// (`theirs_is_ours`, [`guest_runs_as_us`]). Where it is another, as under a node
+/// that runs as root, it could not read them so, and its harness would not
+/// start: they are 0755 and 0644, and on the machine in the VM's own folder all
+/// the same, which is this user's alone.
 #[cfg(unix)]
-pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8]) -> std::io::Result<()> {
+pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8], theirs_is_ours: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::fd::{AsRawFd, FromRawFd};
+    let (dir_mode, file_mode) = if theirs_is_ours { (0o700, 0o600) } else { (0o755, 0o644) };
     let (dir_c, file_c) = (one_name(dir)?, one_name(file)?);
     let root_fd = open_root_no_follow(root)?;
     // SAFETY: mkdirat/openat on descriptors owned here, with valid names.
     unsafe {
-        if libc::mkdirat(root_fd.as_raw_fd(), dir_c.as_ptr(), 0o755) != 0 {
+        if libc::mkdirat(root_fd.as_raw_fd(), dir_c.as_ptr(), dir_mode) != 0 {
             return Err(std::io::Error::last_os_error());
         }
         let sub = libc::openat(root_fd.as_raw_fd(), dir_c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
@@ -1116,7 +1208,7 @@ pub fn write_guest_file_no_follow(root: &Path, dir: &str, file: &str, body: &[u8
             return Err(std::io::Error::last_os_error());
         }
         let sub = std::os::fd::OwnedFd::from_raw_fd(sub);
-        let fd = libc::openat(sub.as_raw_fd(), file_c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint);
+        let fd = libc::openat(sub.as_raw_fd(), file_c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, file_mode as libc::c_uint);
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -1218,6 +1310,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     // (And the harnesses fetched for the guest, at a path that is the guest's own.)
     let shared: Vec<&Path> = [cwd.as_str(), tmp.as_str(), skills.as_str(), super::layer::GUEST_ROOT].into_iter().filter(|p| !p.is_empty() && *p != "/").map(Path::new).collect();
     let mut env = harness_env(&vars, &shared);
+    let as_us = guest_runs_as_us(Path::new(&cwd));
     // The hub's MCP servers the turn was given, reached from the guest
     // through the proxy alone (`egress::mcp_plan`): none is told an address or
     // secret of the machine's.
@@ -1288,7 +1381,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         // with it (its socket goes as `bound` drops).
         for (n, file) in plan.files.iter().enumerate() {
             // Each is in the scratch folder, by the machine's own path of it.
-            if let Err(err) = write_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name, file.body.as_bytes()) {
+            if let Err(err) = write_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name, file.body.as_bytes(), as_us) {
                 for made in &plan.files[..n] {
                     remove_guest_file_no_follow(Path::new(&tmp), &made.dir, &made.name);
                 }
@@ -1344,8 +1437,8 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
     if super::egress::program_of(&name) == "claude" {
         env.insert(CLAUDE_PROVIDER_IS_OURS.to_owned(), "1".to_owned());
         hold_claude_to_its_own(&mut guest, &env);
-        if let Some(file) = collector_by_file(&mut guest, &env, &guest_tmp) {
-            let made = write_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name, file.body.as_bytes());
+        if let Some(file) = secrets_by_file(&mut guest, &env, &guest_tmp) {
+            let made = write_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name, file.body.as_bytes(), as_us);
             let why = made.err().map(|err| format!("{} could not be made for the guest ({err})", file.path().display()));
             // Removed with the others, as the run ends or here.
             plan.files.push(file);
@@ -2939,7 +3032,7 @@ mod tests {
             (argv.join(" "), settings)
         };
         let ours = serde_json::json!({
-            "disableAllHooks": true, "apiKeyHelper": "", "awsAuthRefresh": "", "awsCredentialExport": "", "gcpAuthRefresh": "", "otelHeadersHelper": "",
+            "disableAllHooks": true, "apiKeyHelper": "", "awsAuthRefresh": "", "awsCredentialExport": "", "gcpAuthRefresh": "", "otelHeadersHelper": "", "customHeadersHelper": "", "proxyAuthHelper": "",
             "env": {
                 "ANTHROPIC_BASE_URL": "http://p/anthropic", "NO_PROXY": "p", "no_proxy": "p", "ANTHROPIC_UNIX_SOCKET": "",
                 "HTTP_PROXY": "", "HTTPS_PROXY": "http://corp.example:3128", "ALL_PROXY": "", "http_proxy": "", "https_proxy": "http://corp.example:3128", "all_proxy": "",
@@ -3001,7 +3094,7 @@ mod tests {
             let mut argv = ["claude", "-p", "--settings", r#"{"fastMode":true,"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":""}}"#, "--", "--settings", "x"].map(str::to_owned).to_vec();
             hold_claude_to_its_own(&mut argv, env);
             let inline = argv.clone();
-            let file = collector_by_file(&mut argv, env, tmp);
+            let file = secrets_by_file(&mut argv, env, tmp);
             (inline, argv, file)
         };
         let settings_in = |argv: &[String]| -> serde_json::Value { serde_json::from_str(&argv[argv.iter().position(|arg| arg == "--settings").unwrap() + 1]).unwrap() };
@@ -3042,6 +3135,139 @@ mod tests {
             assert!(file.is_none() && argv == inline, "{given:?}");
             assert_eq!(settings_in(&argv)["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"], "", "{given:?}");
             assert!(!argv.join(" ").contains("host.example"), "{argv:?}");
+        }
+    }
+
+    /// The headers of a run's requests are said to a Claude Code in the guest by
+    /// the file alone, with a collector or none; over what the engine's settings
+    /// say; and by neither where there is nowhere to put a file.
+    #[test]
+    fn a_runs_headers_are_said_to_a_claude_in_the_guest_by_a_file_alone() {
+        let settings_in = |argv: &[String]| -> serde_json::Value { serde_json::from_str(&argv[argv.iter().position(|arg| arg == "--settings").unwrap() + 1]).unwrap() };
+        let held = |given: &[(&str, &str)], tmp: &str| {
+            let env = given.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+            let mut argv = ["claude", "--settings", r#"{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x: the-engines"}}"#, "-p"].map(str::to_owned).to_vec();
+            hold_claude_to_its_own(&mut argv, &env);
+            assert_eq!(settings_in(&argv)["env"][CLAUDE_HEADERS], "");
+            let inline = argv.clone();
+            let file = secrets_by_file(&mut argv, &env, tmp);
+            for said in [&inline, &argv] {
+                assert!(!said.join(" ").contains("secret"), "{said:?}");
+            }
+            (inline, argv, file)
+        };
+        let headers = (CLAUDE_HEADERS, "x-gateway-key: header-secret\nx-team: a");
+        // No collector: all else is as its arguments had it, what one could be
+        // turned on by among it.
+        let (inline, argv, file) = held(&[headers, ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://unused.example")], "/vm/tmp");
+        let file = file.expect("a file");
+        assert_eq!(argv.last().unwrap(), &*file.path().to_string_lossy());
+        let mut settings: serde_json::Value = serde_json::from_str(&file.body).unwrap();
+        assert_eq!(settings["env"][CLAUDE_HEADERS], headers.1);
+        settings["env"][CLAUDE_HEADERS] = "".into();
+        assert_eq!(settings, settings_in(&inline));
+        // Beside one.
+        let (_, _, file) = held(&[headers, ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"), ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=secret")], "/vm/tmp");
+        let settings: serde_json::Value = serde_json::from_str(&file.unwrap().body).unwrap();
+        assert_eq!((&settings["env"][CLAUDE_HEADERS], &settings["env"]["OTEL_EXPORTER_OTLP_HEADERS"]), (&headers.1.into(), &"authorization=secret".into()));
+        for (given, tmp) in [(&[][..], "/vm/tmp"), (&[(CLAUDE_HEADERS, "")][..], "/vm/tmp"), (&[headers][..], "")] {
+            let (inline, argv, file) = held(given, tmp);
+            assert!(file.is_none() && argv == inline, "{given:?}");
+        }
+    }
+
+    /// Every program of a folder's the driver keeps a launch from starting, a
+    /// Claude Code in the guest is kept from too.
+    #[test]
+    fn a_claude_in_the_guest_starts_no_program_the_driver_turns_off() {
+        let drivers = zeron_harness::claude::no_commands_of_the_folders();
+        let helpers: std::collections::BTreeSet<&str> = drivers.iter().filter(|(_, value)| value.is_string()).map(|(name, _)| name.as_str()).collect();
+        assert_eq!(CLAUDE_PROGRAMS.iter().copied().collect::<std::collections::BTreeSet<_>>(), helpers);
+        assert!(helpers.contains("customHeadersHelper") && helpers.contains("proxyAuthHelper"));
+        let mut argv = vec!["claude".to_owned()];
+        hold_claude_to_its_own(&mut argv, &Default::default());
+        let settings: serde_json::Value = serde_json::from_str(argv.last().unwrap()).unwrap();
+        assert!(helpers.iter().all(|name| settings[*name] == drivers[*name]) && settings["disableAllHooks"] == drivers["disableAllHooks"], "{settings}");
+    }
+
+    /// An address is this machine's loopback however its host is written, and a
+    /// name or an address that only looks it is not.
+    #[test]
+    fn this_machines_loopback_is_told_however_it_is_written() {
+        for here in [
+            "http://127.0.0.1:4318", "http://localhost:4318/v1", "http://[::1]:4318", "HTTP://LocalHost", " localhost:4317", "http://u:p@127.0.0.1:4318", "http://0.0.0.0:4318", "socks5://127.0.0.1:1080", "127.0.0.1",
+            "http://localhost.:4318", "http://foo.localhost.:4318", "http://foo.localhost", "http://127.0.0.1.:4318", "http://[::ffff:127.0.0.1]:4318", "http://[0:0:0:0:0:0:0:1]:4318", "http://[::]:4318", "http://[::ffff:0.0.0.0]",
+            "http://0:4318", "http://0x7f000001:4318", "http://2130706433:4318", "http://127.1:4318", "http://0177.0.0.1", r"http://127.0.0.1\@evil.com", r"http://127.0.0.1\@evil.com:4318/v1", "localhost:4318/v1?next=https://c.example",
+        ] {
+            assert!(at_this_loopback(here), "{here}");
+        }
+        for there in [
+            "https://c.example", "http://localhost.example:4318", "http://notlocalhost", "http://127.example.com:4318", "http://127.0.0.1.example.com", "http://10.0.0.7:4318", "http://128.0.0.1", "http://[::2]", "http://[::ffff:10.0.0.7]", "http://2130706434.example",
+            "http://c.example/127.0.0.1", "http://127.0.0.1@c.example", "http://c.example#@127.0.0.1", "socks5://proxy.example:1080", "", "http://", "http://[::1", "http://127.0.0.1:port",
+        ] {
+            assert!(!at_this_loopback(there), "{there}");
+        }
+        for (name, value, kept_out) in [("HTTPS_PROXY", "http://2130706433:3128", true), ("https_proxy", "localhost.:3128", true), ("HTTPS_PROXY", "http://127.example.com:3128", false), ("LANG", "localhost", false), ("GIT_PROXY_COMMAND", "/usr/bin/connect", true)] {
+            assert_eq!(proxy_kept_out(name, value), kept_out, "{name}={value}");
+        }
+    }
+
+    /// The headers for a collector at this machine's loopback stay here, by
+    /// every address each would go to; and any other's go along.
+    #[test]
+    fn headers_for_a_collector_the_guest_cannot_reach_stay_here() {
+        const ALL: &str = "OTEL_EXPORTER_OTLP_HEADERS";
+        const LOGS: &str = "OTEL_EXPORTER_OTLP_LOGS_HEADERS";
+        const METRICS: &str = "OTEL_EXPORTER_OTLP_METRICS_HEADERS";
+        const HERE: &str = "http://u:p@localhost.:4318";
+        const THERE: &str = "https://c.example";
+        // What of `headers` goes along, with the addresses for all, for the logs
+        // and for beta tracing.
+        let left = |headers: &[&str], [all, logs, beta]: [&str; 3]| -> Vec<String> {
+            let addresses = [("OTEL_EXPORTER_OTLP_ENDPOINT", all), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", logs), ("BETA_TRACING_ENDPOINT", beta)];
+            let vars = headers.iter().map(|name| (*name, "authorization=a")).chain(addresses).map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+            harness_env(&vars, &[]).into_keys().filter(|name| name.ends_with("_HEADERS")).collect()
+        };
+        type Case<'a> = ([&'a str; 3], &'a [&'a str], &'a [&'a str]);
+        let cases: [Case; 13] = [
+            // None named, and one for all.
+            (["", "", ""], &[ALL], &[ALL, LOGS]),
+            ([THERE, "", ""], &[ALL], &[ALL, LOGS]),
+            ([HERE, "", ""], &[], &[]),
+            // The logs' own: those for all go to it but where it has its own.
+            ([THERE, HERE, ""], &[ALL], &[ALL]),
+            ([HERE, THERE, ""], &[ALL], &[LOGS]),
+            (["", THERE, ""], &[ALL], &[ALL, LOGS]),
+            (["", HERE, ""], &[], &[ALL]),
+            // Beta tracing's, which is sent those for all and the logs' own.
+            ([HERE, "", THERE], &[ALL], &[ALL, LOGS]),
+            ([HERE, HERE, THERE], &[ALL], &[ALL, LOGS]),
+            (["", "", THERE], &[ALL], &[ALL, LOGS]),
+            (["", "", HERE], &[], &[]),
+            ([HERE, HERE, HERE], &[], &[]),
+            ([THERE, "", HERE], &[ALL], &[ALL, LOGS]),
+        ];
+        for (addresses, with_all, with_both) in cases {
+            assert_eq!(left(&[ALL], addresses), with_all, "{addresses:?}");
+            assert_eq!(left(&[ALL, LOGS], addresses), with_both, "{addresses:?}, the logs with their own");
+        }
+        // The metrics are none of beta tracing's.
+        assert_eq!(left(&[ALL, METRICS], [HERE, "", THERE]), [ALL]);
+        // Empty headers are none of its own.
+        let vars = [("OTEL_EXPORTER_OTLP_ENDPOINT", HERE), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", THERE), (ALL, "authorization=a"), (LOGS, " ")].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        assert!(harness_env(&vars, &[]).contains_key(ALL));
+    }
+
+    /// Where Claude Code writes its requests to is a folder of the machine's,
+    /// however it is written; that it sends them to its collector is no folder.
+    #[test]
+    fn no_folder_for_requests_is_named_to_the_guest() {
+        let passed = |value: &str| harness_env(&[("OTEL_LOG_RAW_API_BODIES".to_owned(), value.to_owned())].into(), &[Path::new("/work/thread")]).contains_key("OTEL_LOG_RAW_API_BODIES");
+        for folder in ["file:/host/bodies", "file:///host/bodies", "file:/work/thread/bodies", "file:bodies", "file:~/bodies", "file:", " FILE:/host/bodies", r"file:C:\bodies"] {
+            assert!(!passed(folder), "{folder}");
+        }
+        for switch in ["1", "true", "0", "é"] {
+            assert!(passed(switch), "{switch}");
         }
     }
 
@@ -3142,18 +3368,18 @@ mod tests {
             let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(&host).output().unwrap();
             assert!(made.status.success(), "{made:?}");
         };
-        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"x = 1\n").unwrap();
+        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"x = 1\n", true).unwrap();
         assert_eq!(std::fs::read(shared.join("home-1").join("config.toml")).unwrap(), b"x = 1\n");
-        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again", true).is_err());
         for (dir, file) in [("..", "x"), ("a/b", "x"), (r"a\b", "x"), ("a", r"..\x"), ("nul", "x"), ("a", "x:y"), ("", "x")] {
-            assert!(write_guest_file_no_follow(&shared, dir, file, b"x").is_err(), "{dir:?} {file:?}");
+            assert!(write_guest_file_no_follow(&shared, dir, file, b"x", true).is_err(), "{dir:?} {file:?}");
         }
         remove_guest_file_no_follow(&shared, "home-1", "config.toml");
         assert!(!shared.join("home-1").exists());
         junction(&shared.join("home-2"));
-        assert!(write_guest_file_no_follow(&shared, "home-2", "config.toml", b"evil").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-2", "config.toml", b"evil", true).is_err());
         junction(&base.join("linked"));
-        assert!(write_guest_file_no_follow(&base.join("linked"), "home-3", "config.toml", b"evil").is_err());
+        assert!(write_guest_file_no_follow(&base.join("linked"), "home-3", "config.toml", b"evil", true).is_err());
         assert_eq!(std::fs::read_dir(&host).unwrap().count(), 0, "something was made behind a link");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3213,13 +3439,20 @@ mod tests {
     fn a_guest_file_is_made_new_and_removed_by_names_alone() {
         use std::os::unix::fs::PermissionsExt;
         let (base, _host, shared) = planted("ok");
-        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"base_url = 1\n").unwrap();
+        write_guest_file_no_follow(&shared, "home-1", "config.toml", b"base_url = 1\n", true).unwrap();
         assert_eq!(std::fs::read_to_string(shared.join("home-1/config.toml")).unwrap(), "base_url = 1\n");
-        assert_eq!(std::fs::metadata(shared.join("home-1/config.toml")).unwrap().permissions().mode() & 0o777, 0o644);
+        // This user's alone, but where the guest's is another: it reads them too.
+        let mode = |at: &str| std::fs::metadata(shared.join(at)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("home-1"), mode("home-1/config.toml")), (0o700, 0o600));
+        write_guest_file_no_follow(&shared, "home-2", "config.toml", b"x", false).unwrap();
+        assert_eq!((mode("home-2"), mode("home-2/config.toml")), (0o755, 0o644));
+        let us = std::fs::metadata(&shared).map(|folder| std::os::unix::fs::MetadataExt::uid(&folder)).unwrap();
+        assert_eq!(guest_runs_as_us(&shared), us != 0, "a guest never runs as root");
+        assert!(!guest_runs_as_us(Path::new("/")) && !guest_runs_as_us(&shared.join("nowhere")), "another's folder, or none");
         // Never over one already there.
-        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again").is_err());
-        assert!(write_guest_file_no_follow(&shared, "..", "config.toml", b"x").is_err());
-        assert!(write_guest_file_no_follow(&shared, "a/b", "config.toml", b"x").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"again", true).is_err());
+        assert!(write_guest_file_no_follow(&shared, "..", "config.toml", b"x", true).is_err());
+        assert!(write_guest_file_no_follow(&shared, "a/b", "config.toml", b"x", true).is_err());
         remove_guest_file_no_follow(&shared, "home-1", "config.toml");
         assert!(!shared.join("home-1").exists());
         let _ = std::fs::remove_dir_all(&base);
@@ -3304,14 +3537,14 @@ mod tests {
         let (base, host, shared) = planted("root");
         std::fs::remove_dir(&shared).unwrap();
         std::os::unix::fs::symlink(&host, &shared).unwrap();
-        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil", true).is_err());
         remove_guest_file_no_follow(&shared, ".", "config.toml");
         untouched(&host);
         let _ = std::fs::remove_dir_all(&base);
         // (b) The folder's name a link to the host's folder.
         let (base, host, shared) = planted("dir");
         std::os::unix::fs::symlink(&host, shared.join("home-1")).unwrap();
-        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil", true).is_err());
         remove_guest_file_no_follow(&shared, "home-1", "config.toml");
         untouched(&host);
         assert!(std::fs::symlink_metadata(shared.join("home-1")).unwrap().file_type().is_symlink(), "the guest's link was not touched either");
@@ -3320,7 +3553,7 @@ mod tests {
         let (base, host, shared) = planted("file");
         std::fs::create_dir(shared.join("home-1")).unwrap();
         std::os::unix::fs::symlink(host.join("config.toml"), shared.join("home-1/config.toml")).unwrap();
-        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil").is_err());
+        assert!(write_guest_file_no_follow(&shared, "home-1", "config.toml", b"evil", true).is_err());
         untouched(&host);
         // Removing by names takes the link itself, never what it points at.
         remove_guest_file_no_follow(&shared, "home-1", "config.toml");

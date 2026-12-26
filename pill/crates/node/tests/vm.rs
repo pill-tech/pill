@@ -485,6 +485,19 @@ fn state_of(w: &World, id: &str) -> VmState {
     w.vm.report().active.iter().find(|vm| vm.id == id).map(|vm| vm.state).unwrap()
 }
 
+/// How long a boot takes that is to be looked at while it goes on, in
+/// milliseconds: long past any look at it, on a busy machine too.
+const BOOT_LOOKED_AT_MS: u64 = 2_000;
+
+/// Waits until `id` boots, which takes it [`BOOT_LOOKED_AT_MS`].
+async fn until_booting(w: &World, id: &str) {
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while state_of(w, id) != VmState::Booting {
+        assert!(std::time::Instant::now() < by, "it was not seen to boot: {:?}, {:?}", state_of(w, id), w.driver.did());
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_vm_boots_with_the_members_cpus() {
     let w = world(MockDriver::new(), true).await;
@@ -1675,8 +1688,8 @@ async fn claude_in_the_vm_is_held_to_its_own_settings_and_keeps_its_sessions() {
     assert_eq!(left, ["pill-claude-projects"]);
 }
 
-/// The collector a run has is told to a Claude Code in the guest by a file that is
-/// there while it runs and goes with it, and by no argument; what a killed run
+/// The collector a run has, and the headers of its requests, are told to a Claude
+/// Code in the guest by a file that is there while it runs and goes with it, and by no argument; what a killed run
 /// left of one goes as the next starts; and one that cannot be written is no run,
 /// and leaves nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1689,19 +1702,18 @@ async fn a_collector_is_told_to_claude_in_the_vm_by_a_file_that_goes_with_its_ru
     let id = w.vm.assign(&isolation(key), &folder).unwrap();
     let tmp = PathBuf::from(&w.vm.env_for(key).unwrap()["TMPDIR"]);
     let (claude, started) = (w.scratch.0.join("guest-bin").join("claude"), w.scratch.0.join("started"));
-    program(&claude, &format!("echo x >> {}; echo \"args $*\"; while [ $# -gt 0 ]; do [ \"$1\" = --settings ] && file=$2; shift; done; echo \"file $file\"; echo \"settings $(cat \"$file\")\"; echo \"there $(ls \"$TMPDIR\" | tr '\\n' ' ')\"", started.display()));
+    program(&claude, &format!("echo x >> {}; echo \"args $*\"; while [ $# -gt 0 ]; do [ \"$1\" = --settings ] && file=$2; shift; done; echo \"file $file\"; echo \"settings $(cat \"$file\")\"; echo \"modes $(ls -ld \"${{file%/*}}\" \"$file\" 2>/dev/null | cut -c1-10 | tr '\\n' ' ')\"; echo \"there $(ls \"$TMPDIR\" | tr '\\n' ' ')\"", started.display()));
     let claude = claude.to_string_lossy().into_owned();
-    let command = |collects: bool| {
+    let command = |given: &[(&str, &str)]| {
         let mut cmd = harness_cmd(&w.vm, key, &id, &[], &[&claude, "--print"]);
         with_route(&mut cmd).env("TMPDIR", &tmp).current_dir(&folder);
         for (name, _) in zeron_harness::claude::collector_env(&Default::default(), |_| String::new()).0 {
             cmd.env_remove(name);
         }
-        if collects {
-            cmd.env("CLAUDE_CODE_ENABLE_TELEMETRY", "1").env("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example").env("OTEL_EXPORTER_OTLP_HEADERS", "authorization=header-secret");
-        }
+        cmd.env_remove("ANTHROPIC_CUSTOM_HEADERS").envs(given.iter().copied());
         cmd
     };
+    let collects = [("CLAUDE_CODE_ENABLE_TELEMETRY", "1"), ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example"), ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=header-secret")];
     let left = || {
         let mut left: Vec<String> = std::fs::read_dir(&tmp).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
@@ -1712,7 +1724,7 @@ async fn a_collector_is_told_to_claude_in_the_vm_by_a_file_that_goes_with_its_ru
     let killed = tmp.join("pill-claude-settings-killed");
     std::fs::create_dir_all(&killed).unwrap();
     std::fs::write(killed.join("settings.json"), "an-old-secret").unwrap();
-    let ran = command(true).output().unwrap();
+    let ran = command(&collects).output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     let out = String::from_utf8_lossy(&ran.stdout).into_owned();
     let said = |name: &str| out.lines().find_map(|line| line.strip_prefix(name)).unwrap().trim().to_owned();
@@ -1724,19 +1736,31 @@ async fn a_collector_is_told_to_claude_in_the_vm_by_a_file_that_goes_with_its_ru
     assert_eq!((&settings["env"]["OTEL_EXPORTER_OTLP_HEADERS"], &settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"]), (&"authorization=header-secret".into(), &"https://collector.example".into()));
     assert_eq!((settings["disableAllHooks"].as_bool(), &settings["env"]["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]), (Some(true), &"".into()));
     assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "http://192.168.127.1:7422/anthropic");
+    // This user's alone; but a node's that runs as root has its guest's user read it.
+    let root = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&folder).unwrap()) == 0;
+    assert_eq!(said("modes"), if root { "drwxr-xr-x -rw-r--r--" } else { "drwx------ -rw-------" });
     assert!(!said("there").contains("pill-claude-settings-killed"), "{}", said("there"));
     assert_eq!(left(), ["pill-claude-projects"], "its file went with it");
 
     // With none, no file is made: all it is held to is in its arguments.
-    let plain = command(false).output().unwrap();
+    let plain = command(&[]).output().unwrap();
     let out = String::from_utf8_lossy(&plain.stdout).into_owned();
     assert!(plain.status.success() && !out.contains("pill-claude-settings-"), "{out}");
     assert!(out.contains(r#""CLAUDE_CODE_ENABLE_TELEMETRY":"""#), "{out}");
 
+    // So with the headers of its requests, with no collector.
+    let ran = command(&[("ANTHROPIC_CUSTOM_HEADERS", "x-gateway-key: header-secret")]).output().unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let line = |name: &str| out.lines().find_map(|line| line.strip_prefix(name)).unwrap().trim().to_owned();
+    assert!(ran.status.success() && !line("args").contains("header-secret") && line("file").contains("pill-claude-settings-"), "{out}");
+    let settings: serde_json::Value = serde_json::from_str(&line("settings")).unwrap();
+    assert_eq!((&settings["env"]["ANTHROPIC_CUSTOM_HEADERS"], &settings["env"]["CLAUDE_CODE_ENABLE_TELEMETRY"]), (&"x-gateway-key: header-secret".into(), &"".into()));
+    assert_eq!(left(), ["pill-claude-projects"], "its file went with it");
+
     // One that cannot be written: larger than this run may write a file, as its
     // home's files before it are not.
     let before = std::fs::read_to_string(&started).unwrap();
-    let mut cmd = command(true);
+    let mut cmd = command(&collects);
     // SAFETY: both calls are async-signal-safe, and change the child alone.
     unsafe {
         cmd.pre_exec(|| {
@@ -1752,7 +1776,7 @@ async fn a_collector_is_told_to_claude_in_the_vm_by_a_file_that_goes_with_its_ru
     assert_eq!(std::fs::read_to_string(&started).unwrap(), before, "it never started");
     assert_eq!(left(), ["pill-claude-projects"], "nothing half written stays");
     // The next one runs.
-    assert!(command(true).output().unwrap().status.success());
+    assert!(command(&collects).output().unwrap().status.success());
 }
 
 /// A thread's harness goes on in its next VM with the sessions of the one before,
@@ -2290,15 +2314,14 @@ async fn a_prewarmed_vm_serves_its_first_command_with_no_boot_of_its_own() {
 async fn a_command_that_comes_while_its_vm_prewarms_waits_for_that_boot() {
     let w = world(MockDriver::new(), true).await;
     w.vm.run().unwrap();
-    w.driver.boot_ms.store(400, std::sync::atomic::Ordering::SeqCst);
+    w.driver.boot_ms.store(BOOT_LOOKED_AT_MS, std::sync::atomic::Ordering::SeqCst);
     let key = "thr_01JD0000000000000000000092";
     let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
     let prewarming = {
         let (vm, id) = (w.vm.clone(), id.clone());
         tokio::spawn(async move { vm.prewarm_now(&id).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(state_of(&w, &id), VmState::Booting);
+    until_booting(&w, &id).await;
     let (said, code) = run_in(&w.vm, &id, "echo once").await;
     assert_eq!((said.as_str(), code), ("once\n", 0));
     assert!(prewarming.await.unwrap().unwrap());
@@ -2678,15 +2701,14 @@ async fn a_vm_stopped_or_turned_off_while_it_prewarms_is_gone_and_holds_nothing(
     let w = world(MockDriver::new(), true).await;
     w.vm.run().unwrap();
     w.vm.configure(VmSettings { max_vms: 1, ..VmSettings::default() }).await.unwrap();
-    w.driver.boot_ms.store(300, std::sync::atomic::Ordering::SeqCst);
+    w.driver.boot_ms.store(BOOT_LOOKED_AT_MS, std::sync::atomic::Ordering::SeqCst);
     let (a_key, b_key) = ("thr_01JD00000000000000000000H1", "thr_01JD00000000000000000000H2");
     let a = w.vm.assign(&isolation(a_key), &w.folder(a_key)).unwrap();
     let prewarming = {
         let (vm, a) = (w.vm.clone(), a.clone());
         tokio::spawn(async move { vm.prewarm_now(&a).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(state_of(&w, &a), VmState::Booting);
+    until_booting(&w, &a).await;
     // Stopped mid-boot: that boot is given up, not waited for, and it never ran.
     assert!(w.vm.stop(&a).await.unwrap());
     assert!(prewarming.await.unwrap().unwrap_err().to_string().contains("stopping"));
@@ -2699,13 +2721,13 @@ async fn a_vm_stopped_or_turned_off_while_it_prewarms_is_gone_and_holds_nothing(
     assert_eq!(state_of(&w, &b), VmState::Running);
     // Turned off while one prewarms: every VM stops, none left running.
     w.vm.stop(&b).await.unwrap();
-    w.driver.boot_ms.store(300, std::sync::atomic::Ordering::SeqCst);
+    w.driver.boot_ms.store(BOOT_LOOKED_AT_MS, std::sync::atomic::Ordering::SeqCst);
     let c = w.vm.assign(&isolation("thr_01JD00000000000000000000H3"), &w.folder("thr_01JD00000000000000000000H3")).unwrap();
     let prewarming = {
         let (vm, c) = (w.vm.clone(), c.clone());
         tokio::spawn(async move { vm.prewarm_now(&c).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    until_booting(&w, &c).await;
     w.vm.configure(VmSettings { enabled: false, ..w.vm.settings() }).await.unwrap();
     assert!(prewarming.await.unwrap().unwrap_err().to_string().contains("stopping"));
     assert!(w.vm.report().active.is_empty());
