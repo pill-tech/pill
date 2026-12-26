@@ -1506,12 +1506,14 @@ impl Repeat {
         pill_proto::fnv1a64(ids.join(",").as_bytes())
     }
 
-    /// The one line it is told in.
+    /// The one line it is told in: when to offer nothing, then what to
+    /// offer and why, before the newest question it quotes, so a full block
+    /// cuts the quote alone.
     fn line(&self, now: Millis) -> RelevanceLine {
         let n = self.threads.len();
         RelevanceLine {
             lead: REPEAT_LEAD.to_owned(),
-            what: format!("Asked in {n} other threads (e.g., \"{}\") \u{2014} if none exists, offer a live View (status/lists) or Routine (checks)", self.excerpt),
+            what: format!("Asked in {n} other threads \u{2014} unless one exists/was declined, end with one offer citing this repeat: a View (live lists/status) or Routine (scheduled checks/alerts); newest: \"{}\"", self.excerpt),
             source: REPEAT_SOURCE.to_owned(),
             age: age_words(now, self.newest_at),
         }
@@ -2225,21 +2227,27 @@ mod tests {
         assert!(line.contains(&want), "{want} cut: {line}");
     }
 
-    /// F5-2 Review 1 (P2-2): beside two long decisions a repeated question's
-    /// line, its excerpt as long as one gets, is told whole: what it offers,
-    /// and first that none may exist yet.
+    /// F5-2 Review 1 (P2-2), Wave 2e: beside two long decisions a repeated
+    /// question's line, from as few threads as earn one and as many as are
+    /// read, keeps when to offer nothing, what to offer and the reason to
+    /// give: only the question it quotes is cut. Told alone, it is whole.
     #[test]
     fn a_repeated_question_beside_two_long_lines_keeps_its_offer_whole() {
         let excerpt = "x".repeat(REPEAT_EXCERPT_BYTES);
-        let threads = (1..=2).map(|n| pill_proto::IdGen::new().id(n)).collect();
-        let repeat = Repeat { threads, newest_at: 0, excerpt: excerpt.clone() };
         let decision = |n: usize| RelevanceLine { lead: "Owner decision".into(), what: format!("Decision {n}: {}", "every wave goes through the full gate before it merges ".repeat(10)), source: "A very long Discussion title about the merge train and its lanes".into(), age: "12d ago".into() };
-        let (text, told) = relevance_block(&[decision(1), decision(2), repeat.line(0)], RELEVANCE_BYTES);
-        let text = text.expect("a block");
-        assert_eq!(told, vec![0, 1, 2], "{text}");
-        assert!(text.len() <= RELEVANCE_BYTES, "{} bytes", text.len());
-        let want = format!("- {REPEAT_LEAD}: Asked in 2 other threads (e.g., \"{excerpt}\") \u{2014} if none exists, offer a live View (status/lists) or Routine (checks) (from '{REPEAT_SOURCE}', just now)");
-        assert!(text.lines().any(|line| line == want), "cut: {text}");
+        for asked in [REPEAT_THREADS_FEWEST, REPEAT_SCAN_MOST] {
+            let threads = (1..=asked as i64).map(|n| pill_proto::IdGen::new().id(n)).collect();
+            let repeat = Repeat { threads, newest_at: 0, excerpt: excerpt.clone() };
+            let (text, told) = relevance_block(&[decision(1), decision(2), repeat.line(0)], RELEVANCE_BYTES);
+            let text = text.expect("a block");
+            assert_eq!(told, vec![0, 1, 2], "{text}");
+            assert!(text.len() <= RELEVANCE_BYTES, "{} bytes", text.len());
+            let offer = format!("- {REPEAT_LEAD}: Asked in {asked} other threads \u{2014} unless one exists/was declined, end with one offer citing this repeat: a View (live lists/status) or Routine (scheduled checks/alerts)");
+            assert!(text.lines().any(|line| line.starts_with(&offer) && line.ends_with(&format!(" (from '{REPEAT_SOURCE}', just now)"))), "cut: {text}");
+            let (alone, _) = relevance_block(&[repeat.line(0)], RELEVANCE_BYTES);
+            let want = format!("{offer}; newest: \"{excerpt}\" (from '{REPEAT_SOURCE}', just now)");
+            assert!(alone.as_ref().is_some_and(|text| text.lines().any(|line| line == want)), "{alone:?}");
+        }
     }
 
     fn blank_page() -> WikiPage {

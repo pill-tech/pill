@@ -5896,7 +5896,7 @@ fn a_fitting_workflow_guide_is_cued_once_to_home_and_a_young_project_until_compa
     let trip = "Plan my trip to Lisbon: book a flight and a hotel";
     let landing = "Draft the landing page hero and the signup form";
     let turn = |w: &HiveWorld, row: &Thread, last: Option<&ProjectPulseSent>, fresh: bool, now: Millis, asked: &str| project_turn_context_in(GUIDES, &w.store, row, false, last, fresh, now, &none, Some(asked), None);
-    let cued = |told: &Option<ProjectPulseTurn>, id: &str| told.as_ref().and_then(|t| t.text.as_deref()).is_some_and(|text| (text.starts_with(crate::recall::RELEVANCE_HEAD) || text.starts_with(crate::recall::relevance::HOME_RELEVANCE_HEAD)) && text.contains("- Workflow guide: ") && text.contains(&format!("(read silently first: workflow_guide id=\"{id}\")")));
+    let cued = |told: &Option<ProjectPulseTurn>, id: &str| told.as_ref().and_then(|t| t.text.as_deref()).is_some_and(|text| (text.starts_with(crate::recall::RELEVANCE_HEAD) || text.starts_with(crate::recall::relevance::HOME_RELEVANCE_HEAD)) && text.contains("- Workflow guide: ") && text.contains(&format!("(call workflow_guide id=\"{id}\" silently first)")));
     let silent = |told: &Option<ProjectPulseTurn>| told.as_ref().and_then(|t| t.text.as_deref()).is_none_or(|text| !text.contains("Workflow guide"));
 
     // Home: cued on its first turn, in one short line, noted as `guide:<id>`.

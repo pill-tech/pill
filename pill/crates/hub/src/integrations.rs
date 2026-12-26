@@ -2314,7 +2314,7 @@ fn base_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SUGGEST_TOOL.to_owned(),
-            description: "Built-in integrations that fit a task, best first, each with when to use it and how to get it. Call it before hand-rolling a workaround (media, 3D, documents, data, research, cloud, payments, messaging); suggest a fitting unconnected one, or stay silent if none fits.".to_owned(),
+            description: "Built-in integrations that fit a task, best first, with when to use and how to get each. Call it before a workaround (media, 3D, documents, data, research, cloud, payments, messaging) or offering one. Do what the match's `next` says, no setup questions. Never guess an unnamed vendor; if nothing general or named fits, offer nothing.".to_owned(),
             input: crate::tools::compact_schema(json!({ "type": "object", "properties": { "task": text("The user's task, in plain words.") }, "required": ["task"] })),
             label: Some("Suggested integrations".to_owned()),
             reads: true,
@@ -8349,6 +8349,28 @@ mod tests {
     use super::*;
     use pill_proto::integrations_exec::{http_probe_said, tier_allows, SeedPart};
     use pill_proto::ProfileAuthState;
+
+    /// F5-2 Wave 2e: the suggestion tool says when to call it (before one is
+    /// offered), that each match's own `next` is what to do of it, and that
+    /// no match, or a vendor nobody named, is no offer; access is asked for
+    /// only where the record takes the ask, an integration connected and not
+    /// granted (one not connected is refused:
+    /// `reduce::integrations::request_access`). Each is whole within what a
+    /// description holds.
+    #[test]
+    fn the_suggestion_tool_defers_to_next_and_access_is_asked_only_of_a_connected_one() {
+        let specs = specs();
+        let described = |name: &str| specs.iter().find(|spec| spec.name == name).unwrap().description.as_str();
+        let (suggest, access) = (described(SUGGEST_TOOL), described(REQUEST_ACCESS_TOOL));
+        for said in ["or offering one. Do what the match's `next` says, no setup questions.", "Never guess an unnamed vendor; if nothing general or named fits, offer nothing."] {
+            assert!(suggest.contains(said), "{said}: {suggest}");
+        }
+        assert!(!suggest.contains(REQUEST_ACCESS_TOOL), "`next` alone says when: {suggest}");
+        assert!(access.contains("a connected integration") && access.contains("Never one not connected yet: suggest connecting it."), "{access}");
+        for text in [suggest, access] {
+            assert!(text.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS, "{text}");
+        }
+    }
 
     /// A suggestion's entry offers what a direct call's card offers: the
     /// best one not connected alone; the ones the agent named, whatever was
