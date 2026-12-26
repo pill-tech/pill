@@ -265,6 +265,8 @@ export type Turn = TurnSeq &
    * or `failed`), under its first key.
    */
   | HandoffTurn
+  /** Where the member had read to when the thread came on screen (`reading.ts`): the replies under it are new to them. */
+  | { kind: "fresh"; key: string; at: number; count: number }
   );
 
 /** What a session divider says: a context cleared, or a session rotated. */
@@ -297,8 +299,8 @@ export interface HandoffTurn {
   toSlot: string | null;
 }
 
-/** A seam between turns, never a turn or a message: a session divider or a handoff. */
-export const isSeam = (t: Turn): t is Extract<Turn, { kind: "divider" | "handoff" }> => t.kind === "divider" || t.kind === "handoff";
+/** A seam between turns, never a turn or a message: a session divider, a handoff, or where the member had read to. */
+export const isSeam = (t: Turn): t is Extract<Turn, { kind: "divider" | "handoff" | "fresh" }> => t.kind === "divider" || t.kind === "handoff" || t.kind === "fresh";
 
 const HANDOFF_MODES: readonly HandoffModeOf[] = ["in_place", "resumed_delta", "verbatim", "pruned", "compacted", "recovery"];
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);

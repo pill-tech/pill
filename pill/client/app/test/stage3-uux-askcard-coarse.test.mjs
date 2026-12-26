@@ -552,13 +552,14 @@ const EDGE = (pane, bar, box, tall = 0, keep = false, at = 'foot') => `(async ()
 const CARDS = `(() => {
   const out = { cards: 0, open: [], stop: [], links: [], dots: [], twice: [] };
   const rgb = (c) => (c.match(/rgba?\\(([^)]+)\\)/)?.[1] ?? '').split(',').map((x) => parseFloat(x));
-  for (const card of document.querySelectorAll('.th .mc')) {
+  // A helper is a row of its crew's card (CrewCard.tsx): the whole row opens it, on the phone its one link.
+  for (const card of document.querySelectorAll('.th .mc, .th .crw-r')) {
     out.cards++;
     const said = [...card.querySelectorAll('button, a')].filter((b) => b.getBoundingClientRect().width && /^Open thread\\b/.test((b.textContent.trim() || b.getAttribute('aria-label') || '')));
     const self = /\\bOpen thread$/.test(card.getAttribute('aria-label') || '') ? 1 : 0;
     if (said.length + self > 1) out.twice.push((card.dataset.kind || card.className) + ' ' + (said.length + self));
-    for (const b of card.querySelectorAll('.mc-hit')) if (b.getBoundingClientRect().width) out.open.push(Math.round(b.getBoundingClientRect().height * 10) / 10);
-    for (const b of card.querySelectorAll('.mc-stop')) if (b.getBoundingClientRect().width) out.stop.push(Math.round(b.getBoundingClientRect().height * 10) / 10);
+    for (const b of card.querySelectorAll('.mc-hit, .crw-hit')) if (b.getBoundingClientRect().width) (document.querySelector('.phn') ? out.links : out.open).push(Math.round(b.getBoundingClientRect().height * 10) / 10);
+    for (const b of card.querySelectorAll('.mc-stop, .crw-stop')) if (b.getBoundingClientRect().width) out.stop.push(Math.round(b.getBoundingClientRect().height * 10) / 10);
     if (card.classList.contains('mc-link')) out.links.push(Math.round(card.getBoundingClientRect().height * 10) / 10);
     for (const el of [card, ...card.querySelectorAll('*')]) {
       const r = el.getBoundingClientRect();
@@ -680,7 +681,7 @@ for (const cell of CELLS) {
 
       step("the worker thread: its head says Waiting on you, and no Needs you anywhere in it");
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(caller.id)} } })`);
-      await wait("the worker thread, its ask card and its helper's card", `!!document.querySelector('#th-title') && !!(${ASK_IN_THREAD}) && !!document.querySelector('.th .mc[data-kind=helper]')`, 30_000);
+      await wait("the worker thread, its ask card and its helper's card", `!!document.querySelector('#th-title') && !!(${ASK_IN_THREAD}) && !!document.querySelector('.th .crw-r')`, 30_000);
       await app.until(`document.querySelector('.th span.th-word')?.textContent === 'Waiting on you'`, 15_000).catch(() => null);
       const word = await app.run(`document.querySelector('.th span.th-word')?.textContent ?? null`);
       record.word = word;
@@ -796,7 +797,7 @@ for (const cell of CELLS) {
       step(`${tag}: the Discussion's helper and sub-agent cards`);
       await setMode(app, "ink", "ink");
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(D)} } })`);
-      await wait("the Discussion, its helper's and its sub-agent's cards", `document.querySelector('#th-title')?.textContent?.includes('Stage 3 discussion') && !!document.querySelector('.th .mc[data-kind=helper]') && !!document.querySelector('.th .mc[data-kind=subagent]')`, 30_000);
+      await wait("the Discussion, its helper's and its sub-agent's cards", `document.querySelector('#th-title')?.textContent?.includes('Stage 3 discussion') && !!document.querySelector('.th .crw-r') && !!document.querySelector('.th .mc[data-kind=subagent]')`, 30_000);
       for (const mode of ["ink", "paper"]) {
         await setMode(app, mode, mode);
         await pause(200);

@@ -458,9 +458,9 @@ for (const vp of [
 }
 
 // A mouse is said at Chrome's launch (`hover`): an earlier turn is raised as it is hovered only where a pointer hovers.
-// Both ways Jump to latest stands over a thread scrolled up: alone in a wide pane's gutter, no ground behind it
-// (thread-reading.css), and on the laid-over band where the pane has no gutter (thread-unified.css).
-test("a mouse come from an earlier reply onto Jump to latest presses it, floating in the gutter or on the laid-over band (desktop 1440x900 and 1100x900, mouse)", { timeout: 600_000 }, async (t) => {
+// Both ways Jump to latest stands over a thread scrolled up, no ground behind it in either: alone in a wide pane's gutter
+// (thread-reading.css), and over the thread's foot where the pane has no gutter (thread-unified.css).
+test("a mouse come from an earlier reply onto Jump to latest presses it, floating in the gutter or over the thread's foot (desktop 1440x900 and 1100x900, mouse)", { timeout: 600_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     const made = await app.run(`__pill.the().send("thread.create", { project: null, title: "Jump from a reply", harness: "claude-code" }).answer`);
@@ -485,7 +485,7 @@ test("a mouse come from an earlier reply onto Jump to latest presses it, floatin
       return g.reduce((n, v, i) => n + Math.abs(v - f[i]), 0);
     })()`;
 
-    for (const [width, ground] of [[1440, false], [1100, true]]) {
+    for (const [width, wide] of [[1440, true], [1100, false]]) {
       const at = `${width}x900`;
       step(`${at}: scrolled up until the earlier reply runs on under the foot`);
       await app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 0, mobile: false });
@@ -494,16 +494,16 @@ test("a mouse come from an earlier reply onto Jump to latest presses it, floatin
       await sleep(800);
       const mid = await app.run(`(() => { const r = ${MSGS}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
       // An earlier reply across the thread's foot, where Jump to latest is, and where on the reply the pointer starts:
-      // straight above the button on the band, level with the gutter's button beside it. Null until all is so.
+      // straight above the button over the foot, level with the gutter's button beside it. Null until all is so.
       const SPOT = `(() => {
         const s = ${MSGS}, jump = ${JUMP}, band = document.querySelector('.th > .desk > .desk-band.over');
         if (!jump || !band) return null;
         const m = s.getBoundingClientRect(), b = band.getBoundingClientRect(), j = jump.getBoundingClientRect(), ags = [...s.querySelectorAll(':scope > article.ag')];
-        const ground = getComputedStyle(band).backgroundColor !== 'rgba(0, 0, 0, 0)', foot = ground ? b.top : m.bottom;
+        const ground = getComputedStyle(band).backgroundColor !== 'rgba(0, 0, 0, 0)', wide = document.querySelector('.th > .desk').hasAttribute('data-wide'), foot = wide ? m.bottom : b.top;
         const a = ags.find((e) => { const r = e.getBoundingClientRect(); return e !== ags.at(-1) && r.top < foot - 100 && r.bottom > m.bottom + 40; });
         if (!a) return null;
         const r = a.getBoundingClientRect(), x = Math.round(j.left + j.width / 2), y = Math.round(j.top + j.height / 2);
-        return { x, y, ground, wide: document.querySelector('.th > .desk').hasAttribute('data-wide'), fromX: ground ? x : Math.round(r.right - 40), fromY: Math.round(foot - (ground ? 60 : 30)) };
+        return { x, y, ground, wide, fromX: wide ? Math.round(r.right - 40) : x, fromY: Math.round(foot - (wide ? 30 : 60)) };
       })()`;
       let spot = null;
       for (let i = 0; i < 40 && !spot; i++) {
@@ -515,7 +515,7 @@ test("a mouse come from an earlier reply onto Jump to latest presses it, floatin
       await sleep(600);
       spot = await app.run(SPOT);
       assert.ok(spot, `${at}: and still, at rest`);
-      assert.deepEqual([spot.ground, spot.wide], [ground, !ground], `${at}: ${ground ? "the band laid over on its ground" : "the button alone in the gutter"}: ${J(spot)}`);
+      assert.deepEqual([spot.ground, spot.wide], [false, wide], `${at}: the button alone, ${wide ? "in the gutter" : "over the thread's foot"}: ${J(spot)}`);
       const rests = await app.run(TONE);
 
       step(`${at}: from the reply onto Jump to latest, a few pixels at a time`);

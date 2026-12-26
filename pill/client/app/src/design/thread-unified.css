@@ -51,17 +51,21 @@
 /* A nested row's latest line stands under its name (16px mark, 8px gap), never under its mark. */
 .th .hb .hb-n>li>.hb-l{padding-inline-start:24px}
 
-/* The phone: a card that is a thread is one link into it (R3), 56px, its second line what it does now. */
-.th .mc-link{display:flex;align-items:center;gap:10px;width:100%;max-width:none;min-height:56px;margin:0;padding:6px 12px;border:0;border-radius:12px;background:var(--panel);color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
+/* The phone: a card that is a thread is one link into it (R3), 56px, its second line what it does now, its status at the
+   end. Its corner, its 16px inset and its words' 40px are the helpers' rows' beside it (discussions.css `.crw`). */
+.th .mc-link{display:flex;align-items:center;gap:8px;width:100%;max-width:none;min-height:56px;margin:0;padding:6px 16px;border:0;border-radius:var(--u-r-window,16px);background:var(--panel);color:var(--text);font:var(--t-ui);text-align:start;cursor:pointer;-webkit-tap-highlight-color:transparent}
 @media (hover:hover){.th .mc-link:hover{background:var(--control);transition:background var(--u-fast,120ms) ease}}
 /* The keyboard on the link: tinted one surface up, as the desktop's face (no ring: no-focus-outline.css). */
 .th .mc-link:focus-visible{background:var(--control)}
-.th .mc-link>.mc-i{flex:none;color:var(--text-2)}
+.th .mc-link>.mc-i{display:grid;place-items:center;flex:none;width:16px;height:16px;color:var(--text-2)}
 .th .mc-link>.mc-lk{display:grid;flex:1 1 auto;min-width:0}
 .th .mc-link .mc-n{font:var(--t-name)}
 .th .mc-link .mc-l{color:var(--text-2)}
 /* The chevron points right, as the sprite draws it: it leads into the thread. */
 .th .mc-link>.mc-go{flex:none;color:var(--text-2)}
+.th .mc-link>.mc-s{display:inline-flex;align-items:center;flex:none;gap:6px;margin-inline-start:4px;font:var(--t-time);color:var(--text-2);white-space:nowrap}
+.th .mc-link>.mc-s:is(.on,.bad){color:var(--text)}
+.th .mc-link>.mc-s .fi{width:16px;height:16px;color:var(--fault)}
 .th .mc-link .one{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* An ask that ended while on screen and is no longer drawn leaves no empty shell behind. */
 .th .mc:has(>.mc-b:empty){display:none}
@@ -388,6 +392,23 @@
 .th>.desk>.desk-band.over{position:absolute;inset-inline:0;bottom:100%;background:var(--ground)}
 /* On the phone the Desk is inset by --phx (r5d-pals-desk.css): the band laid over keeps the composer's edges as its row did. */
 .bd .app.r27.phn>.th>.desk>.desk-band.over{inset-inline:var(--phx)}
+/* A pane with no gutter (a phone, a tablet upright, a pane beside Lineage), the band holding the way back alone (no
+   `data-says`): the button floats over the thread's foot and nothing else of the band is there. The words fade out under
+   it where a blank strip cut them off, and a swipe or a press beside it is the thread's own. */
+.th>.desk:not([data-wide])>.desk-band.over:not([data-says]){background:none;pointer-events:none}
+@media (forced-colors:none){.th>.desk:not([data-wide])>.desk-band.over:not([data-says])::before{content:"";position:absolute;inset:auto -4px 0;height:64px;background:linear-gradient(to top,var(--ground) 12px,transparent);animation:desk-dn-in var(--u-fast) linear}}
+.th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn{position:relative;pointer-events:auto;background-color:color-mix(in srgb,var(--u-text) 14%,var(--u-ground))}
+/* Its whole square is the button's, corners too, so nothing under it is pressed by a tap that misses the circle. */
+.th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn::after{content:"";position:absolute;inset:0}
+/* Its hover a step further toward the words than its rest, as the gutter's is (thread-reading.css). */
+@media (any-hover:hover){.th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn:hover{background-color:color-mix(in srgb,var(--u-text) 22%,var(--u-ground))}}
+/* Under a finger, in a pane with no gutter: 36px drawn in its 44, clear of the line under it, its drawn edge on the
+   composer's. In the gutter it is one size, the turn running or ended (thread-reading.css). */
+@media (pointer:coarse){
+  .th>.desk:not([data-wide])>.desk-band>.desk-dn{box-sizing:border-box;margin-inline-end:-4px;border:4px solid transparent;background-clip:padding-box}
+  .th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn::after{inset:-4px}
+}
+/* A band with words on it (what works, what failed) keeps its ground, and the thread fades into it (canvas.css). */
 /* The thread's own scroll keeps clear of a band laid over its foot (Thread.tsx `msgs-over`, the band 44px, 50px with an
    ask in it): what the keyboard's focus or a find brings into view is brought above the band, never under it (WCAG 2.2
    SC 2.4.11). A scroll padding sizes no box, so neither of the thread's follows sees a resize. */

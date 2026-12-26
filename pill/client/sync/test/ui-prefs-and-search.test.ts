@@ -173,6 +173,18 @@ test("sidebar sections: Working and Snoozed shown, Waiting not, by default; only
   assert.equal(mergeMemberUiPrefs(merged, { hide_settled_threads: true }).showWaitingSection, true, "another switch's patch never touches it");
 });
 
+test("answers only: off by default; only `true` turns it on; a patch sets it and keeps the rest", () => {
+  assert.equal(DEFAULT_MEMBER_UI_PREFS.answersOnly, false);
+  for (const odd of [undefined, null, false, "true", 1, {}, [true]]) assert.equal(resolveMemberUiPrefs({ answers_only: odd } as never).answersOnly, false, JSON.stringify(odd));
+  const start = resolveMemberUiPrefs({ id: "mem_1", ui_prefs: { answers_only: true, hide_settled_threads: true } } as never);
+  assert.equal(start.answersOnly, true);
+  assert.equal(mergeMemberUiPrefs(start, { hide_snoozed_threads: true }).answersOnly, true, "left out, kept");
+  const off = mergeMemberUiPrefs(start, { answers_only: false });
+  assert.equal(off.answersOnly, false);
+  assert.equal(off.hideSettledThreads, true, "another switch is never touched");
+  assert.equal(start.answersOnly, true, "the current prefs are not changed");
+});
+
 test("through the real hub: prefs set on one device reach a second and outlive a reconnect, and thread text is searched", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pill-ui-prefs-"));
   const hub = await RealHub.start(dir);
@@ -264,6 +276,15 @@ test("through the real hub: prefs set on one device reach a second and outlive a
       const kept = await first.pill.setMemberUiPrefs({ hide_settled_discussions: true }).answer;
       assert.equal(kept.ok, true, JSON.stringify(kept));
       await until(() => resolveMemberUiPrefs(held.second).hideSettledDiscussions, 10_000, "the second device holding Discussions hidden");
+      // Answers only, chosen on one device, is every device's; off again, nothing of it is kept.
+      const answers = await second.pill.setMemberUiPrefs({ answers_only: true }).answer;
+      assert.equal(answers.ok, true, JSON.stringify(answers));
+      await until(() => resolveMemberUiPrefs(held.first).answersOnly, 10_000, "the first device reading answers only");
+      assert.equal((hub.rows("member")[0]!.ui_prefs as Row).answers_only, true);
+      const whole = await first.pill.setMemberUiPrefs({ answers_only: false }).answer;
+      assert.equal(whole.ok, true, JSON.stringify(whole));
+      await until(() => !resolveMemberUiPrefs(held.second).answersOnly, 10_000, "the second device reading everything again");
+      assert.equal("answers_only" in (hub.rows("member")[0]!.ui_prefs as Row), false);
       // A device that comes back reads them from the hub.
       stopSecond();
       await second.close();

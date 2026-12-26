@@ -10,7 +10,8 @@
 //
 // On the phone a card that is a thread (a sub-agent, a helper thread, a thread made for another role) is one link into
 // that thread, with no fold, no body and no buttons: while it runs its second line is what it is doing right now, and
-// its Stop is inside the thread it opens (R3).
+// its Stop is inside the thread it opens (R3). Its mark and its status are the ones its card shows on a wider screen, so
+// how far it has got reads the same in a hand.
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -35,6 +36,9 @@ export interface MindCardProps {
   line?: string;
   /** Its state word, for the phone's link. */
   state?: string;
+  /** For the phone's link: the card's own mark (else its kind's) and its status at the end (else a chevron). */
+  mark?: () => JSX.Element;
+  status?: () => JSX.Element;
   /** What its face says on hover: its status's own (when it started, how long it ran), as the face lies over it. */
   title?: string;
   /** A card's own extra actions at its foot (its Copy ID). */
@@ -61,16 +65,24 @@ export function MindCard(props: MindCardProps): JSX.Element {
           data-kind={props.kind}
           data-mode={props.mode ?? undefined}
           data-mc-key={props.scope}
-          aria-label={`${props.label}. ${OPEN_THREAD}`}
+          aria-label={`${props.label}${props.status && props.state ? `, ${props.state}` : ""}. ${OPEN_THREAD}`}
           title={props.title || undefined}
           onClick={(e) => props.onOpen?.(e.currentTarget)}
         >
-          <Ic i={kind().icon} class="ic s mc-i" />
+          <Show when={props.mark} fallback={<Ic i={kind().icon} class="ic s mc-i" />}>
+            {(mark) => (
+              <span class="mc-i" aria-hidden="true">
+                {mark()()}
+              </span>
+            )}
+          </Show>
           <span class="mc-lk">
             <b class="mc-n one">{props.name || props.label}</b>
-            <span class="mc-l one q">{props.line || props.state}</span>
+            <Show when={props.line || (props.status ? "" : props.state)}>{(line) => <span class="mc-l one q">{line()}</span>}</Show>
           </span>
-          <Ic i="i-chev" class="ic s mc-go" />
+          <Show when={props.status} fallback={<Ic i="i-chev" class="ic s mc-go" />}>
+            {(status) => status()()}
+          </Show>
         </button>
       }
     >

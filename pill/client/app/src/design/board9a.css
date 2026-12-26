@@ -633,7 +633,6 @@ a.wmk{text-decoration:none;color:inherit}
 .hb-n .rt{display:inline-flex;align-items:center;gap:6px}
 .hb-n .rt .fi{width:16px;height:16px;color:var(--fault)}
 .hb .hbi{width:16px;height:16px;color:var(--text-2)}
-.hb.hbp>.hb-n{margin-top:8px}
 .hb-n>li{grid-template-columns:minmax(0,1fr);row-gap:2px;min-width:0}
 .hb-r{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;align-items:center;min-width:0;min-height:32px;margin:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start}
 .hb-r>.pg{margin:0}

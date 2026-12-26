@@ -1,0 +1,141 @@
+/* The discussion as it is read: a turn's helpers in one card (.crw, CrewCard.tsx), the one inset every card of another
+   mind keeps, the question docked over the messages (.rdk, ReadingDock.tsx), where the member had read to (.fsh), and a
+   turn's work as counts (.rcp). Tokens only, so Dark and Light come from the theme; no outline, shadow, hue or dot. */
+
+/* ================= .crw: the helpers a turn started, a row each ================= */
+.th .crw{display:grid;min-width:0;padding:4px;border-radius:var(--u-r-window,16px);background:var(--panel);--step:var(--control);--surf:var(--panel)}
+/* The rows' words start 24px in, as the Changes card's do; the head counts them on the same edge. */
+.th .crw-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin:0;padding:10px 20px 4px;color:var(--text-2);font:var(--t-ui)}
+.th .crw-h>b{font:var(--t-name);color:var(--text)}
+.th .crw-ty{display:inline-flex;flex-wrap:wrap;gap:2px 12px;margin-inline-start:auto;font:var(--t-time)}
+.th .crw-ty>:is([data-state="running"],[data-state="failed"],[data-state="stuck"]){color:var(--text)}
+.th .crw-l{display:grid;min-width:0;margin:0;padding:0;list-style:none}
+.th .crw-r{display:grid;min-width:0}
+.th .crw-f{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:56px;padding:6px 20px 6px 16px;border-radius:12px}
+.th .crw-hit{position:absolute;inset:0;margin:0;padding:0;border:0;border-radius:inherit;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.th .crw-f:has(>.crw-hit:hover){background:var(--control)}}
+.th .crw-f:has(>.crw-hit:focus-visible){background:var(--control)}
+/* What is drawn lets a press through to the row; its own controls stand above it. */
+.th .crw-f>:is(.crw-p,.crw-b,.crw-e){position:relative;pointer-events:none}
+.th .crw-e :is(button,a){pointer-events:auto}
+.th .crw-p{display:grid;place-items:center;width:32px;line-height:0}
+.th .crw-p .ab-av{place-items:center}
+.th .crw-p .ab-av>.ab-pal{translate:none}
+.th .crw-b{display:grid;gap:1px;min-width:0}
+/* One line of it: the name whole while there is room, then who does it and its model, each whole or not there at all (a
+   second line of them is out of sight), never cut to a stub. The row's own label says all three. */
+.th .crw-w{display:flex;flex-wrap:wrap;align-content:flex-start;align-items:baseline;gap:0 8px;min-width:0;height:20px;overflow:hidden;white-space:nowrap}
+.th .crw-n{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;font:var(--t-name);color:var(--text)}
+.th .crw-m{flex:none;font:var(--t-time);color:var(--text-2)}
+.th .crw-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-ui);color:var(--text-2)}
+.th .crw-e{display:flex;align-items:center;gap:8px;min-width:0}
+.th .crw-s{display:inline-flex;align-items:center;gap:6px;font:var(--t-time);color:var(--text-2);white-space:nowrap}
+.th .crw-r:is([data-state="running"],[data-state="stuck"],[data-state="failed"]) .crw-s{color:var(--text)}
+.th .crw-s .fi{width:16px;height:16px;color:var(--fault)}
+/* Copy ID waits for a pointer or the keyboard and takes no room till then; a finger has it in the thread's own More. */
+.th .crw-cp{display:none}
+@media (hover:hover){.th .crw-f:is(:hover,:focus-within)>.crw-e>.crw-cp{display:inline-flex}}
+@media (pointer:coarse){.th .crw-stop{min-height:44px}}
+/* What a helper started in turn hangs under its words. */
+.th .crw-r>.hb-n.crw-kids{margin:0;padding:0 20px 8px 60px}
+/* A row named by its work may have a long name: it gives way before the state, its role and model before it. */
+.th .crw .hb-n .hb-w>b{flex:0 1 auto;min-width:0}
+.th .crw .hb-n .hb-w>.q{flex:0 100000 auto;min-width:0}
+/* Its line under its name, two lines at most, a long unbroken token (a URL) broken inside it. */
+.th .crw .hb-n>li>.hb-l{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;padding-inline-start:24px;overflow-wrap:anywhere}
+.phn .th .crw-h{padding:10px 12px 4px}
+.phn .th .crw-f{column-gap:10px;padding:6px 12px 6px 8px}
+/* With no pals drawn a row leads with its harness's mark, as a sub-agent's card does: 16px on the head's edge, its words
+   8px after it, so every card of the turn reads down the same two edges. */
+.th .crw[data-marks] .crw-f{column-gap:8px;padding-inline-start:20px}
+.th .crw[data-marks] .crw-p,.th .crw[data-marks] .crw-p>.cft-mark{width:16px;height:16px}
+.th .crw[data-marks] .crw-p>.cft-mark>:is(.pg,svg,img){width:16px;height:16px}
+.th .crw[data-marks] .crw-e{margin-inline-start:4px}
+.th .crw[data-marks] .crw-r>.hb-n.crw-kids{padding-inline-start:44px}
+.phn .th .crw[data-marks] .crw-f{padding-inline-start:12px}
+.phn .th .crw-m{display:none}
+.phn .th .crw-w>.crw-m:not(.crw-mo){display:block}
+
+/* One corner for every card of the discussion. */
+.th :is(.hb.sab,.chg){border-radius:var(--u-r-window,16px)}
+.th .hb.sab{min-height:56px;padding-block:10px}
+/* What runs is said in the words' own tone on every card, a helper's or a sub-agent's. */
+.th .hb.sab[data-state="running"]>.hb-t{color:var(--text)}
+
+/* ================= one card, one inset: a second opinion, a question between threads ================= */
+/* As wide as every card beside them, on the 24px their neighbours' words keep (20px on a phone). */
+.th .mc:is([data-kind="consult"],[data-kind="peer"]){width:100%;max-width:none;justify-self:stretch}
+.th :is(.cns,.peer:not(.lt)){max-width:none;padding:14px 24px;border-radius:var(--u-r-window,16px)}
+.phn .th :is(.cns,.peer:not(.lt)){padding:12px 16px}
+/* The answer is what was asked for: it leads in the reading size, the question above it quiet. */
+.th .cns{gap:6px}
+.th .cns-a{font:var(--t-read)}
+/* What the model was asked as: a token a fact, no sentence. */
+.th .cns-w{align-items:center;row-gap:4px}
+.th .cns-k{display:inline-flex;align-items:center;height:20px;padding-inline:8px;border-radius:var(--u-r-pill,999px);background:var(--step);color:var(--text-2);font:var(--t-time);white-space:nowrap}
+/* Six of its own lines, never a line cut through (the shared cut is six of the interface's 20px). The gaps between its
+   blocks may still leave the tops of a seventh: the fade is over before them. */
+.th .cns-a[data-clamp]{max-height:6lh}
+.th .cns-a[data-clamp][data-long]{-webkit-mask-image:linear-gradient(to bottom,#000 70%,transparent 96%);mask-image:linear-gradient(to bottom,#000 70%,transparent 96%)}
+/* An answer that came late stands on the page with no card, its time on the edge the cards' times keep. */
+.th .peer.lt{max-width:none}
+/* A cut that would hide three lines or fewer hides none (useClamp.ts). */
+.th :is(.cns-a,.xq,.xa-b)[data-clamp][data-whole]{max-height:none}
+.th .cns-q[data-clamp][data-whole]{-webkit-line-clamp:none}
+
+/* ================= .rdk: the question being answered ================= */
+/* Over the messages and their own tools (2 at most), under every layer of the pane: the computer use and session previews
+   (the Tile 5, moved 6, enlarged 30) are never covered by it, their stop and close least of all. */
+.rdk{position:relative;z-index:4;flex:none;height:0;min-width:0}
+html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
+.phn>.th>.rdk{margin-inline:var(--phx,16px)}
+.rdk-in{position:absolute;inset-block-start:0;inset-inline:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-block-start:8px;padding-inline-end:var(--rdk-e,0px);pointer-events:none}
+/* The enlarged view stands over the messages whole: the question under it goes with them, out of the Tab order too. */
+.th>.th-slot:has(.cua-big)~.rdk{visibility:hidden}
+/* The messages fade out under it, so a line of theirs is never half behind a capsule. */
+.rdk[data-on]>.rdk-in::before{content:"";position:absolute;z-index:-1;inset-block-start:0;inset-inline:-8px var(--rdk-e,0px);height:72px;background:linear-gradient(to bottom,var(--ground) 68%,transparent)}
+.rdk .rdk-q{position:relative;display:inline-flex;align-items:center;gap:6px;min-width:0;height:32px;margin:0;border:0;border-radius:var(--u-r-pill,999px);cursor:pointer;pointer-events:auto;-webkit-tap-highlight-color:transparent}
+/* The bubble, docked: its side, its tone, one line of it. */
+.rdk-q{margin-inline-start:auto!important;max-width:min(88%,560px);padding-inline:16px;background:var(--panel);color:var(--text-2);font:var(--t-ui)}
+.rdk-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (hover:hover){.rdk-q:hover{background:var(--control);color:var(--text)}}
+.rdk-q:focus-visible{background:var(--control);color:var(--text)}
+@media (pointer:coarse){.rdk .rdk-q{height:36px}.rdk .rdk-q::after{content:"";position:absolute;inset:-4px 0}}
+/* A finger's swipe that begins on it is the messages' to scroll; its tap is taken where it lands (ReadingDock.tsx). Only
+   where a finger is the main pointer: a mouse or a trackpad on a touch laptop keeps its hover and the whole question's title. */
+@media (pointer:coarse){.rdk .rdk-q{pointer-events:none}}
+@media (prefers-reduced-motion:no-preference){.rdk .rdk-q{animation:rdk-in 140ms var(--u-ease,ease-out)}}
+@keyframes rdk-in{from{opacity:0;transform:translateY(-4px)}}
+
+/* ================= .fsh: where the member had read to ================= */
+.th .msgs>.fsh{display:flex;align-items:baseline;gap:8px;min-width:0;margin-block:4px;color:var(--text-2);font:var(--t-time);white-space:nowrap}
+.th .fsh>b{font:var(--t-name);color:var(--text)}
+.th .fsh>.fsh-r{flex:1 1 0;align-self:center;height:1px;background:var(--u-line,var(--line))}
+
+/* ================= .rcp: a turn's work as counts, while answers alone are read ================= */
+.th .rcp-t{display:flex;flex-wrap:wrap;gap:0 12px}
+
+/* ================= small corrections ================= */
+/* What counts or ticks keeps one width a figure: a `font` of its own sets that back, and "1 min" then closes up on its 1
+   and moves as it becomes "2 min". */
+.bd .th :is(.rt.num,.hb-t,.crw-s,.crw-ty,.mc-s,.th-el,.th-new,.fsh,.rcp-t){font-variant-numeric:tabular-nums}
+/* "Failed" on its row's own line, at its end: the time a hover shows stands before it, never beside an empty column. */
+.th .alh>.as.st.bad{order:1;min-height:0;margin:0;padding:0;font:var(--t-name);line-height:20px}
+/* The head's quiet line stays one line whatever the state says: the place gives way, never the row under it. */
+.th .thh .th-q{flex-wrap:nowrap;min-width:0}
+.th .thh .th-q>:is(.th-word,.th-el){flex:none}
+.th .thh .th-q>.exw{flex:0 1 auto;overflow:hidden}
+/* On a phone the title keeps clear of the head's tools; the line under it runs on beneath them, to the screen's edge. */
+.phn .th .thh .th-q{width:max-content;max-width:calc(100vw - 64px)}
+.th .thh .th-el{color:var(--text-2);font:var(--t-time)}
+/* A lineage group's count ends where its rows' states do: room for a disclosure only where a row has one. */
+.lnb-grp:not(:has(button.lnr-x)) .lnb-gh{padding-inline-end:8px}
+/* What is new above, in the head's quiet line: as tall as the line, so the head never moves as it comes and goes; a
+   finger's 44px reach past it. */
+.th .thh .th-new{position:relative;flex:none;display:inline-flex;align-items:center;gap:2px;height:20px;margin:0;padding-inline:6px 8px;border:0;border-radius:var(--u-r-pill,999px);background:var(--u-button,var(--text));color:var(--u-on-button,var(--ground));font:600 12px/20px var(--u-sans,var(--pd-sans));cursor:pointer;-webkit-tap-highlight-color:transparent}
+.th .thh .th-new>.ic{width:12px;height:12px}
+.th .thh .th-new::after{content:"";position:absolute;inset:-6px -4px}
+@media (pointer:coarse){.th .thh .th-new::after{inset:-12px -8px}}
+@media (hover:hover){.th .thh .th-new:hover{opacity:.86}}
+.phn .th .thh .th-q:has(>.th-new){width:calc(100vw - 64px)}
+.phn .th .thh .th-new{margin-inline-start:auto}

@@ -3,9 +3,10 @@
 // reads them: Search's category order and folding, the sidebar's section
 // order and folding, the models he starred, which Settled sections the
 // sidebar hides (Search always finds them), which of the sidebar's thread
-// sections (Working, Waiting, Snoozed) it shows, and how the app looks to him
-// (theme, accent, fonts, code and his own themes). Beside them, the shapes of
-// `threads.search`, Search's opt-in look through what was said in threads.
+// sections (Working, Waiting, Snoozed) it shows, whether his threads are read
+// as their answers only, and how the app looks to him (theme, accent, fonts,
+// code and his own themes). Beside them, the shapes of `threads.search`,
+// Search's opt-in look through what was said in threads.
 
 import type { Row } from "./frames.js";
 
@@ -135,6 +136,7 @@ export interface MemberUiPrefsWire {
   show_waiting_section?: boolean;
   hide_working_section?: boolean;
   hide_snoozed_threads?: boolean;
+  answers_only?: boolean;
   appearance?: AppearancePrefs;
 }
 
@@ -157,6 +159,8 @@ export interface MemberUiPrefs {
   hideWorkingSection: boolean;
   /** The sidebar hides its Snoozed section (Search still finds snoozed threads). */
   hideSnoozedThreads: boolean;
+  /** A thread's finished replies are read as their answers, the work of each folded to one line. Off by default. */
+  answersOnly: boolean;
   /** How the app looks to him, as the hub keeps it: `{}` when all is as Pill comes. */
   appearance: AppearancePrefs;
 }
@@ -165,7 +169,7 @@ export interface MemberUiPrefs {
  * What `member.set_ui_prefs` takes: a patch. A field left out stays as it was; folding merges by key (`false`
  * unfolds); an order names each entry once, the rest following in the default order; `favorite_models` is the whole
  * list (`[]` clears it); a switch (`hide_settled_*`, `show_waiting_section`, `hide_working_section`,
- * `hide_snoozed_threads`) is `true` or `false`; `appearance` is a patch of its own.
+ * `hide_snoozed_threads`, `answers_only`) is `true` or `false`; `appearance` is a patch of its own.
  */
 export interface MemberUiPrefsPatch {
   search_order?: SearchCategory[];
@@ -179,12 +183,13 @@ export interface MemberUiPrefsPatch {
   show_waiting_section?: boolean;
   hide_working_section?: boolean;
   hide_snoozed_threads?: boolean;
+  answers_only?: boolean;
   appearance?: AppearancePrefsPatch;
 }
 
 /**
  * Every default: Search's and the sidebar's default order, nothing folded, nothing starred, no Settled section hidden,
- * Working and Snoozed shown, Waiting not, the app as Pill comes.
+ * Working and Snoozed shown, Waiting not, a thread drawn with all of its work, the app as Pill comes.
  */
 export const DEFAULT_MEMBER_UI_PREFS: Readonly<MemberUiPrefs> = Object.freeze({
   searchOrder: [...DEFAULT_SEARCH_ORDER],
@@ -198,6 +203,7 @@ export const DEFAULT_MEMBER_UI_PREFS: Readonly<MemberUiPrefs> = Object.freeze({
   showWaitingSection: false,
   hideWorkingSection: false,
   hideSnoozedThreads: false,
+  answersOnly: false,
   appearance: {},
 });
 
@@ -297,6 +303,7 @@ export function resolveMemberUiPrefs(memberOrPrefs?: Row | MemberUiPrefsWire | n
     showWaitingSection: wire.show_waiting_section === true,
     hideWorkingSection: wire.hide_working_section === true,
     hideSnoozedThreads: wire.hide_snoozed_threads === true,
+    answersOnly: wire.answers_only === true,
     appearance: heldAppearance(wire.appearance) ?? {},
   };
 }
@@ -325,6 +332,7 @@ export function mergeMemberUiPrefs(current: MemberUiPrefs, patch: MemberUiPrefsP
     showWaitingSection: switchOf(patch.show_waiting_section, current.showWaitingSection),
     hideWorkingSection: switchOf(patch.hide_working_section, current.hideWorkingSection),
     hideSnoozedThreads: switchOf(patch.hide_snoozed_threads, current.hideSnoozedThreads),
+    answersOnly: switchOf(patch.answers_only, current.answersOnly),
     appearance: looks === REFUSED ? current.appearance : (looks ?? {}),
   };
 }
@@ -338,7 +346,7 @@ function switchOf(given: unknown, current: boolean): boolean {
 const FAVORITE_HARNESS_MAX = 64;
 const FAVORITE_MODEL_MAX = 200;
 /** The switches, in the order the hub writes them (`MemberUiPrefs`'s fields). */
-const SWITCHES = ["hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads"] as const;
+const SWITCHES = ["hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "answers_only"] as const;
 const REFUSED = Symbol("refused");
 type Refused = typeof REFUSED;
 
@@ -533,6 +541,7 @@ function heldPrefs(held: unknown): Record<string, unknown> | null {
     show_waiting_section: held.show_waiting_section === true || undefined,
     hide_working_section: held.hide_working_section === true || undefined,
     hide_snoozed_threads: held.hide_snoozed_threads === true || undefined,
+    answers_only: held.answers_only === true || undefined,
     appearance: heldAppearance(held.appearance),
   });
 }

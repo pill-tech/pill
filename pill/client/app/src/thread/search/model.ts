@@ -470,14 +470,20 @@ export function loaded(pieces: readonly PieceLike[], hit: Pick<FindHit, "seq" | 
 const CONTENT = new Set(["me", "sys", "agent", "ag"]);
 
 /**
+ * What a turn may key block `block` by (blocks.ts): words and cards `b`, a run of work `w`, an integration's request `i`,
+ * a sub-agent's card `g`. None for a hit with no block.
+ */
+const keysOf = (block: number | null | undefined): ReadonlySet<string> => new Set(block ? ["b", "w", "i", "g"].map((c) => c + block) : []);
+
+/**
  * The turn a hit is drawn in, by index into `turns`, or -1: a message is its own turn (`m<seq>`, `y<seq>`, `t<seq>`);
- * words, a run of work or a card in an agent's turn are found by their block (`b<block>`, `w<block>`, `i<block>`) or
- * their seq; else the agent's turn whose time spans it, else the last turn that started before it.
+ * words, a run of work or a card in an agent's turn are found by their block (`keysOf`) or their seq; else the agent's
+ * turn whose time spans it, else the last turn that started before it.
  */
 export function turnFor(turns: readonly TurnLike[], hit: Pick<FindHit, "seq" | "last_seq" | "block" | "at">): number {
   const seqKeys = new Set<string>();
   for (let s = hit.seq; s <= hit.last_seq && s - hit.seq < 64; s++) for (const c of "mytsa") seqKeys.add(`${c}${s}`);
-  const blockKeys = hit.block ? new Set([`b${hit.block}`, `w${hit.block}`, `i${hit.block}`]) : new Set<string>();
+  const blockKeys = keysOf(hit.block);
   const inSeq = (s: number | null | undefined) => typeof s === "number" && s >= hit.seq && s <= hit.last_seq;
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!;
@@ -518,10 +524,18 @@ export function foldFor(turn: TurnLike | undefined, hit: Pick<FindHit, "seq" | "
   return null;
 }
 
+/** The block of an agent's turn a hit is in (its own block, or an item of a run of work), or null: not in one it holds. */
+export function blockFor(turn: TurnLike | undefined, hit: Pick<FindHit, "seq" | "last_seq" | "block">): { kind: string; key: string } | null {
+  if (turn?.kind !== "ag") return null;
+  const inSeq = (s: number | null | undefined) => typeof s === "number" && s >= hit.seq && s <= hit.last_seq;
+  const keys = keysOf(hit.block);
+  return (turn.blocks ?? []).find((b) => keys.has(b.key) || inSeq(b.seq) || (b.items ?? []).some((it) => (!!it.key && keys.has(it.key)) || inSeq(it.seq))) ?? null;
+}
+
 /** The element of the turn's own drawing a hit is in, as a selector inside the turn's node, most narrow first. */
 export function hitSelectors(hit: Pick<FindHit, "block" | "seq">): string[] {
   const out: string[] = [];
-  if (hit.block) out.push(`[data-b="b${hit.block}"]`, `[data-work="w${hit.block}"]`, `[data-mc-key="b${hit.block}"]`, `[data-mc-key="i${hit.block}"]`);
+  if (hit.block) out.push(`[data-b="b${hit.block}"]`, `[data-work="w${hit.block}"]`, `[data-mc-key="b${hit.block}"]`, `[data-mc-key="i${hit.block}"]`, `[data-mc-key="g${hit.block}"]`);
   out.push(`[data-seq="${hit.seq}"]`);
   return out;
 }

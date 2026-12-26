@@ -175,7 +175,7 @@ test("wiring: the frame keeps its one pane a direct child; the second pane's tit
   assert.match(thread, /if \(was === undefined\) return void leaveBeside\(props\.id\);/, "a mounting pane yields its own kept file");
   assert.doesNotMatch(thread, /closeBeside\(other\)/);
   const head = thread.slice(thread.indexOf('<header class="thh">'), thread.indexOf("<Menu", thread.indexOf('<header class="thh">')));
-  assert.equal((head.match(/<button/g) ?? []).length, 2, "the head draws Back and the title's rename, nothing new before More");
+  assert.equal((head.match(/<button/g) ?? []).length, 3, "the head draws Back, the title's rename and, while there are some, the way to new replies: nothing else before More");
   assert.match(read("thread/CuaPreview.tsx"), /onClick=\{\(\) => detachMiniPill\(props\.thread\)\}/);
   const main = read("main.tsx");
   assert.ok(main.indexOf('import "./design/upload-send.css"') < main.indexOf('import "./design/split-pane.css"'), "after upload-send.css");

@@ -695,8 +695,8 @@ pub struct Member {
     pub whats_new_seen: Option<String>,
     /// The member's own UI preferences (Search's and the sidebar's order
     /// and folding, starred models, the sidebar's hidden Settled sections,
-    /// and which of its Working, Waiting and Snoozed sections it shows),
-    /// set by `member.set_ui_prefs`. Syncs across all of the member's
+    /// which of its Working, Waiting and Snoozed sections it shows, and
+    /// whether threads are read as their answers only), set by `member.set_ui_prefs`. Syncs across all of the member's
     /// devices; none, every default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_prefs: Option<crate::ui_prefs::MemberUiPrefs>,

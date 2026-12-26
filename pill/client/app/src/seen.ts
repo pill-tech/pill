@@ -6,10 +6,10 @@
 // up to the oldest change still unread anywhere, so another device starts
 // where every place has been seen, never past something that was not.
 
-import { createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
-import type { Picks, Row } from "@pill/sync";
-import { send, status, usePicks, useRows } from "./sync";
+import type { ListSpec, Picks, Row } from "@pill/sync";
+import { send, status, the, usePicks, useRows } from "./sync";
 import { runsNow } from "./shell/grouping";
 import { str } from "./ui";
 
@@ -278,23 +278,135 @@ export function isMarkedUnread(id: string): boolean {
   return threadMarksNow.at[id]?.unread === true;
 }
 
-/** Tells the hub the member has seen the thread now, for their other devices. */
-export function tellHubSeen(id: string): void {
-  const rev = status()?.rev ?? 0;
-  if (id && rev) void send("thread.seen", { thread: id, rev });
+/** What this device last told the hub it had read of each thread: up to which revision, and when it said so. */
+const told = new Map<string, { rev: number; at: number }>();
+
+/**
+ * Tells the hub the member has seen the thread, for their other devices: now, or as far as `then`, when they left it
+ * before it could be told.
+ */
+export function tellHubSeen(id: string, then: { rev: number; at: number } = seenNow()): void {
+  if (!id || !then.rev) return;
+  told.set(id, then);
+  void send("thread.seen", { thread: id, rev: then.rev });
+}
+
+/** How far the record has come on this device, and when: what a thread on screen now is read up to. */
+export const seenNow = (): { rev: number; at: number } => ({ rev: status()?.rev ?? 0, at: Date.now() });
+
+/**
+ * When the hub is told a thread is read, for the thread in front of the member (`front`) and as the app goes out of
+ * sight (`away`). Told only once the hub's own marks are in (`known`): where the member had read to on another device is
+ * taken from them as a thread opens, and telling the hub moves them. One opened and left before that is told once they
+ * are, as far as it was read when it was left.
+ */
+export function readTeller(tell: (id: string, then: { rev: number; at: number }) => void = tellHubSeen, opened: (id: string | null) => void = openedHere, now: () => { rev: number; at: number } = seenNow) {
+  let said: string | null = null;
+  let early: string | null = null;
+  const left = new Map<string, { rev: number; at: number }>();
+  return {
+    front(known: boolean, id: string | null): void {
+      if (early && early !== id) left.set(early, now());
+      early = known ? null : id;
+      if (!known) return;
+      for (const [was, then] of left) if (was !== id) tell(was, then);
+      left.clear();
+      opened(id);
+      if (said && said !== id) tell(said, now());
+      if (id && id !== said) tell(id, now());
+      said = id;
+    },
+    away(hidden: boolean): void {
+      // Out of sight, what the hub hears of it next is another device's as much as this one's.
+      opened(hidden ? null : said);
+      if (hidden && said) tell(said, now());
+    },
+  };
+}
+
+/**
+ * Up to when a hub's mark says a thread was read. The hub stamps a mark when it hears it, however late: one this device
+ * told it itself (`own`) says no more than what was read as it was told, so a reply that came in between is still new.
+ * One further on than that is another device's, and stands as it is.
+ */
+export const markedAt = (mark: { at: number; rev: number }, own: { rev: number; at: number } | undefined): number => (own && mark.rev <= own.rev ? Math.min(mark.at, own.at) : mark.at);
+
+/** The hub's marks of threads: the list the sidebar's weights read, and the one field of each that is read. */
+const HUB_MARKS: ListSpec = { kind: "seen", where: { "row.kind": "thread" } };
+const HUB_MARK_FIELDS = ["at"];
+const OPENED_FIELDS = ["at", "seen_rev"];
+/** When the hub last heard each thread was seen, on any device, before this device opened it (`openedHere`). */
+const heard = new Map<string, number>();
+/** The thread on this screen that the hub was told is being read: what it hears of it meanwhile is this device's own. */
+let telling: string | null = null;
+/** The thread on this screen, and up to when this device had read it as it came on: 0 for one never read here. */
+let visit: { thread: string; here: number } | null = null;
+
+/** Up to when this device's own mark says a thread was read. */
+const readHere = (id: string): number => {
+  const own = threadMarksNow.at[id];
+  return own ? Math.max(own.line, own.ended) : 0;
+};
+
+/**
+ * A thread comes on this screen, or none is on it: said before `readThread` moves its mark, so where the member had read
+ * to is still known when its pane is drawn, a frame or a loaded script later.
+ */
+export function visited(id: string | null): void {
+  if (visit?.thread === id) return;
+  visit = id ? { thread: id, here: readHere(id) } : null;
+}
+
+/**
+ * The thread this device tells the hub it is reading now, or none as it is left. While it is told of, the hub's mark of
+ * it is this device's own doing and is not taken for where the member had read to (`readElsewhere`).
+ */
+export function openedHere(id: string | null): void {
+  telling = id;
+}
+
+/** Up to when the hub had heard a thread was read, on whichever of the member's devices was last, before this visit. */
+export const readElsewhere = (id: string): number => heard.get(id) ?? 0;
+
+/**
+ * Up to when the member had read a thread before it came on screen here, on any device. 0 for a thread never read
+ * anywhere: all of it is new, and nothing marks where. Never the floor a new device starts its weights from (`base`):
+ * that is no reading of this thread.
+ */
+export const readBefore = (id: string): number => Math.max(visit?.thread === id ? visit.here : readHere(id), readElsewhere(id));
+
+/**
+ * Keeps the hub's marks in hand for `readElsewhere`; says whether they are in. Until then a thread another device has
+ * read reads as never read. They are asked for only once the copy has caught up, on a list of their own (`seen_rev`
+ * beside `at`): the engine says it caught up before it tells the lists already watched what came (`engine.ts`,
+ * `caught_up`), so on a new device those are empty a moment longer.
+ */
+export function useHubMarks(): Accessor<boolean> {
+  // In once, in for good: a line that drops and comes back is no thread left and opened again.
+  const caught = createMemo<boolean>((was) => was === true || status()?.caughtUp === true);
+  const picks = usePicks(() => (caught() ? HUB_MARKS : null), OPENED_FIELDS);
+  createEffect(picks, (v) => {
+    // A mark drawn ahead of the hub's answer has no time yet (`predict.ts`, `thread.seen`): the one before it stands.
+    for (const [id, at] of hubSeenAt(v, (id, mark) => markedAt(mark, told.get(id)))) if (at > 0 && id !== telling) heard.set(id, at);
+  });
+  return createMemo<boolean>((was) => {
+    if (was) return true;
+    picks();
+    return caught() && the().picks(HUB_MARKS, OPENED_FIELDS) !== undefined;
+  });
 }
 
 /**
  * When the hub last heard each thread was seen, by thread: from the `seen` list's keys (`<member>:thread:<thread>`)
- * and their `at`, never a subscription per row (one row for every thread ever opened).
+ * and their `at`, never a subscription per row (one row for every thread ever opened). `read`: what a mark counts for.
  */
-export function hubSeenAt(picks: Picks): Map<string, number> {
+export function hubSeenAt(picks: Picks, read: (id: string, mark: { at: number; rev: number }) => number = (_id, mark) => mark.at): Map<string, number> {
   const out = new Map<string, number>();
   for (const key of picks.keys) {
     const at = key.indexOf(":thread:");
     if (at < 0) continue;
     const id = key.slice(at + ":thread:".length);
-    if (id) out.set(id, Math.max(out.get(id) ?? 0, num(picks.picked[key]?.at)));
+    if (id) out.set(id, Math.max(out.get(id) ?? 0, read(id, { at: num(picks.picked[key]?.at), rev: num(picks.picked[key]?.seen_rev) })));
   }
   return out;
 }
@@ -313,7 +425,7 @@ export function markOf(base: number, hub: number | undefined, own: ThreadMark | 
 
 /** How much of each thread is read: this device's mark, the hub's, or when this device started keeping marks. */
 export function useThreadReading(): (id: string, t: Row, onScreen: boolean) => Reading {
-  const picks = usePicks(() => ({ kind: "seen", where: { "row.kind": "thread" } }), ["at"]);
+  const picks = usePicks(() => HUB_MARKS, HUB_MARK_FIELDS);
   const hub = createMemo(() => hubSeenAt(picks()));
   return (id, t, onScreen) => {
     const m = threadMarks();

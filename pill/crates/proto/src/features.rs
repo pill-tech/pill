@@ -284,6 +284,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers everything it reads whatever is said here: unsaid, the
     // app keeps to the list, and opens no file to draw it.
     redpill("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
+    // The choice is the member's own (`ui_prefs.answers_only`), which the
+    // hub takes whatever is said here: unsaid, the app neither offers it,
+    // reads it nor folds a thing.
+    redpill("discussions_answers_only", "Answers only: a thread's finished replies with their work folded to one line"),
 ];
 
 /// The features a hub says, and what it was told that names none.

@@ -816,3 +816,49 @@ fn a_members_yes_never_deletes_themes_the_ask_said_only_of_another() {
     assert_eq!(w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs, before, "Sand is Bea's still");
     assert_eq!(w.ask(&ask.id).state, AskState::Withdrawn);
 }
+
+/// Answers only: none by default, on for the member who chose it and for no
+/// other, beside his other switches, the same again skipped, off back to
+/// none; strict when sent, tolerant when kept.
+#[test]
+fn answers_only_is_the_members_own_and_clears_back_to_none() {
+    let answers = |on: bool| set(MemberSetUiPrefs { answers_only: Some(on), ..Default::default() });
+    let path = temp_db("answers");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let bea: MemberId = IdGen::new().id(1_900_000_000_850);
+    another_member(&path, &bea, false);
+    assert_eq!(prefs(&w), None);
+
+    w.ok(w.member(), hide(None, Some(true), None));
+    let on = w.ok(w.member(), answers(true));
+    assert_eq!(events_of(&on.events, EventKind::MemberUiPrefsSet).len(), 1);
+    assert_eq!(serde_json::to_value(me(&w)).unwrap()["ui_prefs"], serde_json::json!({ "hide_settled_threads": true, "answers_only": true }));
+    assert_eq!(w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs, None, "another member's screens are theirs");
+
+    let rev = me(&w).rev;
+    let again = w.ok(w.member(), answers(true));
+    assert!(matches!(again.output, Output::Skipped { .. }));
+    assert_eq!(me(&w).rev, rev);
+
+    w.ok(w.member(), hide(None, Some(false), None));
+    assert_eq!(prefs(&w).unwrap().answers_only, Some(true), "left out, kept");
+    w.ok(w.member(), answers(false));
+    assert_eq!(prefs(&w), None, "off, with nothing else kept: no prefs");
+
+    for bad in [serde_json::json!("true"), serde_json::json!(1), serde_json::json!({ "on": true })] {
+        let sent = serde_json::from_value::<Command>(serde_json::json!({ "name": "member.set_ui_prefs", "args": { "answers_only": bad.clone() } }));
+        assert!(sent.is_err(), "{bad}");
+    }
+    let path = temp_db("answers-later");
+    let w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let later: MemberId = IdGen::new().id(1_900_000_000_901);
+    let body = serde_json::json!({
+        "id": later, "name": "Later", "role": "member", "revoked": false, "rev": 1, "created_rev": 1,
+        "ui_prefs": { "answers_only": { "mode": "later" }, "hide_snoozed_threads": true }
+    });
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![later.as_str(), body.to_string()]).unwrap();
+    let kept = w.store.find::<Member>(later.as_str()).unwrap().expect("the row reads").ui_prefs.expect("its known prefs");
+    assert_eq!(kept.answers_only, None);
+    assert!(kept.hide_snoozed_threads);
+}

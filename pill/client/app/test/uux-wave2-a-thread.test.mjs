@@ -43,9 +43,13 @@ test("T1: one vocabulary for state, mode and kind, as the lab's STATE, MODE and 
   assert.equal(B.KIND.discussion.icon, "i-bubble");
 });
 
-test("T1: the sub-agent card, the helper card and the ask card stand on one shell, with the shell's words", () => {
+test("T1: the sub-agent card and the ask card stand on one shell, with the shell's words, and a helper is a row of its crew's", () => {
   const card = source("thread/SubagentCard.tsx");
-  assert.equal((card.match(/<MindCard\b/g) ?? []).length, 2, "the helper card and the sub-agent card");
+  assert.equal((card.match(/<MindCard\b/g) ?? []).length, 1, "the sub-agent card");
+  const crew = source("thread/CrewCard.tsx");
+  assert.doesNotMatch(crew, /<MindCard\b/, "one card for the helpers a turn started, never a card each");
+  assert.match(crew, /aria-label=\{`\$\{OPEN_THREAD\}: \$\{name\(\)\}/, "a row opens its thread, in the shell's words");
+  assert.doesNotMatch(crew, /\bMODE\b|In the background|Waiting on you|Waiting on it/, "and says no mode word");
   assert.doesNotMatch(card, />\s*Open\s*</, "Open became Open thread (the shell's)");
   assert.doesNotMatch(card, /Show in lineage|>\s*Inspect\s*</);
   const shell = source("thread/MindCard.tsx");
@@ -70,8 +74,8 @@ test("T1: a card opens from anywhere on its face, says no mode word, and has a f
   assert.doesNotMatch(shell, /\bMODE\b/, "the shell reads no mode word");
   assert.doesNotMatch(shell, /shownMode|modeWord\(\)|class="mc-m/, "no mode word, on the foot or the phone's link");
   assert.doesNotMatch(shell, /In the background"|Waiting on you"|Waiting on it"/, "the card says no mode word");
-  assert.match(shell, /aria-label=\{`\$\{props\.label\}\. \$\{OPEN_THREAD\}`\}/, "the phone's link: its name, then Open thread");
-  assert.match(shell, /<span class="mc-l one q">\{props\.line \|\| props\.state\}<\/span>/);
+  assert.match(shell, /aria-label=\{`\$\{props\.label\}\$\{props\.status && props\.state \? `, \$\{props\.state\}` : ""\}\. \$\{OPEN_THREAD\}`\}/, "the phone's link: its name, how it stands, then Open thread");
+  assert.match(shell, /<Show when=\{props\.line \|\| \(props\.status \? "" : props\.state\)\}>\{\(line\) => <span class="mc-l one q">\{line\(\)\}<\/span>\}<\/Show>/, "how it stands is said once: at the end, else on the second line");
   assert.match(shell, /const stop = \(\) => \(props\.mode === "holds"/, "Stop thread still while it holds the turn");
   assert.match(shell, /data-mode=\{props\.mode \?\? undefined\}/);
   assert.match(source("thread/Tray.tsx"), /MODE\.holds|MODE\[/, "the tray still says it");
@@ -100,7 +104,8 @@ test("T1: a card opens from anywhere on its face, says no mode word, and has a f
   assert.match(shell, /class="mc-hit"[\s\S]*?title=\{props\.title \|\| undefined\}/);
   assert.match(shell, /class=\{`mc mc-link[\s\S]*?title=\{props\.title \|\| undefined\}/);
   const cards = source("thread/SubagentCard.tsx");
-  assert.equal((cards.match(/title=\{statusTitle\(/g) ?? []).length, 3, "the helper's face, the sub-agent's face and Status's own <time>");
+  assert.equal((cards.match(/title=\{statusTitle\(/g) ?? []).length, 2, "the sub-agent's face and Status's own <time>");
+  assert.match(source("thread/CrewCard.tsx"), /const title = \(\) => statusTitle\([\s\S]*?class="crw-hit"[\s\S]*?title=\{title\(\)\}/, "a helper's row");
   const lineage = readFileSync(resolve(SRC, "thread/thread-lineage.css"), "utf8");
   assert.match(lineage, /\.th \.run-kid\{display:flex;[^}]*min-height:44px;[^}]*background:var\(--panel\)\}/);
 });
@@ -113,10 +118,11 @@ test("T1: a thread's card fills the thread column, and a card shown from the lin
   assert.match(css, /\.th \.mc-link\{[^}]*max-width:none;/);
   assert.doesNotMatch(css, /\.th \.mc-link\{[^}]*max-width:640px/);
   // The words' column never reaches into the status's: a long name ends in an ellipsis, a sub-agent's line takes two
-  // lines at most and breaks a long unbroken token (a URL) inside it, as the helper card's line does.
+  // lines at most and breaks a long unbroken token (a URL) inside it.
   assert.match(css, /\.th \.hb>\.hb-bd>\.hb-w>b\{max-width:100%\}/);
   assert.match(css, /\.th \.hb\.sab>\.hb-bd>\.hb-l\{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere;text-wrap:pretty\}/);
-  assert.match(readFileSync(resolve(SRC, "design/r5d-pals-desk.css"), "utf8"), /\.hb\.hbp \.hb-l\{[^}]*-webkit-line-clamp:2;[^}]*overflow-wrap:anywhere\}/);
+  // A helper's row keeps its line to one, cut at its end, and its state on a column of its own (CrewCard.tsx).
+  assert.match(source("thread/discussions.css"), /\.th \.crw-t\{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;/);
   // showCard's reveal: a card that is itself a control (button.mc-link) is never taken out of the Tab order.
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /if \(!target\.matches\("button, a\[href\], summary, \[tabindex\]"\)\) target\.setAttribute\("tabindex", "-1"\);/);
@@ -862,7 +868,7 @@ test("#5, #9, #10 and the kept dismissed ask: how the pane reads and shows", () 
   // #5: the transcript is read apart from the lines laid over it.
   assert.match(thread, /const readTurns = createMemo<Turn\[\]>\(/);
   // Wave S3b: a working set pairs discussion lines only once every discussion is known (`whole`).
-  assert.match(thread, /const turns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
+  assert.match(thread, /const laidTurns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
   assert.match(thread, /const jobs = createMemo<BgJob\[\]>\(\(\) => bgJobs\(jobRows\(\)\), \{ equals:/);
   // #9: the ask a discussion was opened about never holds this thread's turn.
   const holds = thread.slice(thread.indexOf("const askHoldsNow"), thread.indexOf("useTrayRows({"));
@@ -970,7 +976,7 @@ test("Tray: the pane says the wait once, by the group, and a thread with no comp
   assert.match(thread, /holding: trayHolding\(trayItems\(\)\),/);
   assert.match(thread, /peer: peerHolding\(\),/);
   // While it waits on the group, no live strip ("Thinking") either.
-  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\)\}><Live turn=\{liveAg\(\)\}/);
+  assert.match(thread, /fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\)\}><Live turn=\{liveAg\(\)\}/);
   assert.doesNotMatch(thread, /said\(\)\.kind === "rest"/, "the at-rest line in the flow is gone");
   assert.match(thread, /<Tray thread=\{props\.id\} items=\{trayItems\(\)\} waiting=\{trayWaits\(\)\} stop=\{!messageable\(\) && live\(\) && trayWaits\(\)\}/);
   // The started threads no helper block names: those that hold the turn too, as blocking, in the group's order

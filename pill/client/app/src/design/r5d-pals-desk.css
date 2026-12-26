@@ -105,28 +105,6 @@ html:not([data-capsule]) .th .comp.desk-in{position:relative;padding-left:56px}
 /* ---------- Getting started ---------- */
 .gsd .gsd-pal{width:auto;height:auto;place-items:end center;margin:16px 0 8px}
 
-/* ---------- a helper in the thread: its pal in the card's left bay, its status at the end ---------- */
-/* In the timeline, so it scrolls away with its turn. The bay is the card's own space, no tile behind the pal. The pal,
-   the words (name over its latest line) and the status share one centre line: three columns, each centred on the row,
-   the nested list on a row of its own under them all. Its inline inset is every thread card's 24px (board9a's shared
-   `.th :is(...,.hb,...)` padding rule outranks this one), so the pal starts where a sub-agent's mark and a run's
-   own sub-agent start, and the status words of stacked cards end on one edge down the column. */
-.th .hb.hbp,.hb.hbp{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:14px;align-items:center;min-height:64px;padding:12px 24px}
-.hb.hbp>.hb-pal{grid-column:1;grid-row:1;align-self:center;display:flex;align-items:center;justify-content:center;min-width:32px}
-/* Centred in its bay, never stood on the card's floor: the capsule (no WebGL, or until the picture is drawn) and the
-   drawn pal alike, so neither sits low beside two lines of words. */
-.hb.hbp>.hb-pal .ab-av{place-items:center}
-.hb.hbp>.hb-pal .ab-av>.ab-pal{translate:none}
-.hb.hbp>.hb-bd{grid-column:2;grid-row:1;align-self:center;display:grid;gap:2px;min-width:0}
-.hb.hbp .hb-w{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px;min-width:0;white-space:nowrap}
-.hb.hbp .hb-w>b{font:var(--t-name)}
-.hb.hbp .hb-m{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--t-ui);color:var(--text-2)}
-.hb.hbp>.hb-t{grid-column:3;grid-row:1;align-self:center;font:var(--t-time);color:var(--text-2);white-space:nowrap}
-/* Two lines at most; a long unbroken token (a URL, a path) breaks inside the words' column, never into the status's. */
-.hb.hbp .hb-l{grid-column:auto;display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font:var(--t-ui);color:var(--text-2);text-wrap:pretty;overflow-wrap:anywhere}
-.hb.hbp[data-running]>.hb-t{color:var(--text)}
-.phn .hb.hbp,.hb.hbp:where(.phn *){column-gap:12px;padding:10px 16px 10px 12px}
-
 /* ---------- a turn from another model tagged into the thread: its own pal in the header ---------- */
 .hd.hd-g{align-items:flex-end}
 .hd.hd-g>.hd-pal{display:inline-flex;align-items:flex-end;flex:none;margin-top:-4px}

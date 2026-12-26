@@ -4,12 +4,14 @@
 //   - a wide pane (1920x1080, and 1440x900 beside the sidebar), scrolled up: the band is the button alone, past the
 //     composer's end, with no fill and none of the laid-over band's width (`.desk-band.over`), so no strip is drawn
 //     across the words;
-//   - a pane with no gutter (1100x900 beside the sidebar), scrolled up: the laid-over band, over the fade;
+//   - a pane with no gutter (1100x900 beside the sidebar), scrolled up: the button alone, floating over the words, which
+//     fade out under it: no fill behind it, so no strip there either, and neither fade drawn over its face;
 //   - a Terminal open in either: no fade, and the band, a row again, under the Terminal and never on it;
 //   - a turn running on a tablet: its band ("cargo build") is a row in the Desk, the fade wholly above it.
 //
-// "Never covered" is read from pixels: the same clip drawn with the fade and without it is the same picture. A fade
-// forced on top is told apart by the same reading, so the reading is known to see one. PILL_SHOTS keeps each state.
+// "Never covered" is read from pixels: the same clip drawn with the fades (the Desk's own, and the taller one of a band
+// that floats its button) and without them is the same picture. A fade forced on top is told apart by the same reading, so
+// the reading is known to see one. PILL_SHOTS keeps each state.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -34,15 +36,25 @@ const FOOT = `(() => {
   const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
   const desk = document.querySelector('.th>.desk'), band = desk.querySelector(':scope>.desk-band'), fade = getComputedStyle(desk, '::before');
   const drawn = fade.content !== 'none' && fade.display !== 'none', d = box(desk);
+  // The band's own fade, by where it is on the page.
+  const own = band ? getComputedStyle(band, '::before') : null, b = band ? band.getBoundingClientRect() : null, foot = own && own.content !== 'none' ? b.bottom - parseFloat(own.bottom) : null;
   return {
     wide: desk.hasAttribute('data-wide'), state: desk.dataset.desk, desk: d, band: box(band), over: !!band?.classList.contains('over'),
     fill: band ? getComputedStyle(band).backgroundColor : null, says: band?.querySelector('.desk-st')?.textContent ?? null,
     jump: box(desk.querySelector('.desk-dn')), comp: box(document.querySelector('.th form.comp')), term: box(document.querySelector('.th>.term')),
     fade: drawn ? { y: d.b - parseFloat(fade.bottom) - parseFloat(fade.height), b: d.b - parseFloat(fade.bottom) } : null,
+    under: foot === null ? null : { y: foot - parseFloat(own.height), b: foot, x: b.left + parseFloat(own.left), r: b.right - parseFloat(own.right) },
   };
 })()`;
 
-test("the thread's foot: the jump button alone in a wide gutter, and a fade that never covers the band or a Terminal", { timeout: 600_000 }, async (t) => {
+const FADES = ".th>.desk::before,.th>.desk>.desk-band::before";
+/** The square inside a round button's drawn circle: its corners show the words that fade under it. */
+const face = (b) => {
+  const i = Math.ceil((b.w * (1 - Math.SQRT1_2)) / 2) + 1;
+  return { x: b.x + i, y: b.y + i, w: b.w - 2 * i, h: b.h - 2 * i };
+};
+
+test("the thread's foot: the jump button alone, in a wide gutter or over the words, and a fade that never covers it, a band's words or a Terminal", { timeout: 600_000 }, async (t) => {
   const app = await onHub(PALS, () => openApp({ long: 1, entries: 600, width: 1440, height: 900, signal: t.signal }));
   const clip = async (b) => (await app.send("Page.captureScreenshot", { format: "png", clip: { x: b.x, y: b.y, width: b.w, height: b.h, scale: 1 } })).data;
   const styled = async (css) => {
@@ -52,10 +64,10 @@ test("the thread's foot: the jump button alone in a wide gutter, and a fade that
   const uncovered = async (b, at, control = false) => {
     await styled("");
     const shown = await clip(b);
-    await styled(".th>.desk::before{display:none!important}");
+    await styled(`${FADES}{display:none!important}`);
     const without = await clip(b);
     if (control) {
-      await styled(".th>.desk::before{z-index:9!important;background:red!important}");
+      await styled(`${FADES}{z-index:9!important;background:red!important}`);
       assert.notEqual(await clip(b), without, `${at}: a fade on top would be seen`);
     }
     await styled("");
@@ -106,11 +118,14 @@ test("the thread's foot: the jump button alone in a wide gutter, and a fade that
         assert.equal(f.wide, wide, `${at}: ${wide ? "a gutter beside the composer" : "no gutter"}: ${J(f)}`);
         assert.ok(f.over && f.jump, `${at}: laid over, with Jump to latest: ${J(f)}`);
         assert.ok(f.fade && Math.abs(f.fade.b - f.desk.y) <= 1, `${at}: the fade ends where the Desk starts: ${J(f)}`);
+        assert.equal(f.fill, "rgba(0, 0, 0, 0)", `${at}: no fill behind the button: ${J(f)}`);
         if (wide) {
-          assert.equal(f.fill, "rgba(0, 0, 0, 0)", `${at}: no fill behind the button: ${J(f)}`);
           assert.ok(f.band.x >= f.comp.r && f.band.w <= f.jump.w + 1, `${at}: the button alone, past the composer's end: ${J(f)}`);
         }
-        await uncovered(wide ? f.jump : f.band, `${at}: ${wide ? "Jump to latest" : "the band"}`, !wide);
+        // Over the words, they fade out behind it, down to the Desk; in the gutter nothing of it is over them.
+        if (wide) assert.equal(f.under, null, `${at}: no fade of the band's in the gutter: ${J(f)}`);
+        else assert.ok(f.under && Math.abs(f.under.b - f.desk.y) <= 1 && f.under.y <= f.jump.y - 8 && f.under.x <= f.comp.x && f.under.r >= f.comp.r, `${at}: the words fade out from above the button to the Desk, across the thread: ${J(f)}`);
+        await uncovered(wide ? f.jump : face(f.jump), `${at}: Jump to latest`, !wide);
 
         step(`${at}: a Terminal open`);
         await app.run(`(document.querySelector('.app.r27>.th>.thh [aria-label=More]').click(), true)`);

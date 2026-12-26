@@ -1110,6 +1110,18 @@ test("two quick appearance changes are both drawn, over each other and beside a 
   assert.deepEqual(d.drawn().ui_prefs, { hide_settled_threads: true });
 });
 
+test("answers only is drawn at once, after the other switches, and refused as the hub refuses it", () => {
+  const set = PREDICT["member.set_ui_prefs"]!;
+  const get = (row: Row) => ({ id: "cmd_a", member: UI_ME, now: 0, all: () => [], get: () => row });
+  const [on] = set({ answers_only: true }, get(memberRow({ hide_snoozed_threads: true })));
+  assert.equal(JSON.stringify(on!.row!.ui_prefs), JSON.stringify({ hide_snoozed_threads: true, answers_only: true }));
+  assert.deepEqual(set({ answers_only: true }, get(memberRow({ answers_only: true }))), [], "on while on is skipped");
+  assert.deepEqual(set({ answers_only: false }, get(memberRow())), [], "off while off is skipped");
+  const [off] = set({ answers_only: false }, get(memberRow({ answers_only: true })));
+  assert.equal("ui_prefs" in off!.row!, false, "the last thing kept: no prefs");
+  for (const bad of ["yes", 1, {}]) assert.equal(applyMemberUiPrefsPatch({ answers_only: true }, { answers_only: bad }).refused, true, JSON.stringify(bad));
+});
+
 // ---- Notifications (Mobile M5): the member's choices, a project's policy and a device's pushes, drawn at once ------
 // As the record patches them (`pill_proto::notifications::apply_patch`, `reduce/notifications.rs`), so every switch on
 // Settings, Notifications holds what the member chose while the answer is on its way.

@@ -150,7 +150,7 @@ const FLOORS = `(() => {
     h = (h * 60 + 360) % 360;
     return h >= 18 && h <= 45 && s > 0.45 && l > 0.25 && l < 0.85;
   };
-  for (const card of document.querySelectorAll('.hb.hbp, .hb.sab, .hb-n.tkn')) {
+  for (const card of document.querySelectorAll('.th .crw, .hb.sab, .hb-n.tkn')) {
     const cr = card.getBoundingClientRect();
     if (card.scrollWidth > card.clientWidth + 1) out.overflow.push(card.className + ' scrolls ' + card.scrollWidth + '>' + card.clientWidth);
     if (/[\\u00b7\\u2022]/.test(card.textContent)) out.mid.push(card.textContent.slice(0, 80));
@@ -158,7 +158,7 @@ const FLOORS = `(() => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) continue;
       // A pal is its own drawing (pillpal tests hold it): the card's own parts are what is checked here.
-      if (el.closest('.hb-pal')) continue;
+      if (el.closest('.hb-pal, .crw-p')) continue;
       if (r.right > cr.right + 1 || r.right > vw + 1) out.overflow.push((el.className?.baseVal ?? el.className) + ' ' + Math.round(r.right) + '>' + Math.round(Math.min(cr.right, vw)));
       const s = getComputedStyle(el);
       for (const c of [s.color, s.backgroundColor, s.borderTopColor, s.fill === 'none' ? '' : s.fill, s.stroke]) if (c && orange(c)) out.orange.push(el.tagName + '.' + (el.className?.baseVal ?? el.className) + ' ' + c);
@@ -171,11 +171,18 @@ const FLOORS = `(() => {
     }
   }
   // Owner note 64: what stands under a card's icon starts on the icon's left edge, its actions and its nested list too.
-  for (const card of document.querySelectorAll('.hb.hbp, .hb.sab')) {
-    const mark = card.querySelector(':scope > .hb-pal, :scope > .pg, :scope > .hbi');
+  // A crew's row keeps what its helper started under its words instead (CrewCard.tsx), so three rows read down one edge.
+  for (const row of document.querySelectorAll('.th .crw-r')) {
+    const x = row.querySelector('.crw-b').getBoundingClientRect().left;
+    for (const el of row.querySelectorAll(':scope > .hb-n > li:first-child > .hb-r')) {
+      const l = el.getBoundingClientRect().left;
+      if (Math.abs(l - x) > 1) out.edge.push(el.className + ' at ' + Math.round(l) + ', words at ' + Math.round(x));
+    }
+  }
+  for (const card of document.querySelectorAll('.hb.sab')) {
+    const mark = card.querySelector(':scope > .pg, :scope > .hbi');
     if (!mark) continue;
     const x = mark.getBoundingClientRect().left;
-    // A pal card's actions stand at its end, beside its words (r5d's pal row); a plain card's under its icon.
     for (const el of card.querySelectorAll(':scope > .hb-n, :scope > .hb-n > li:first-child > .hb-r')) {
       const l = el.getBoundingClientRect().left;
       if (Math.abs(l - x) > 1) out.edge.push(el.className + ' at ' + Math.round(l) + ', icon at ' + Math.round(x));
@@ -255,27 +262,29 @@ const settled = (app) => app.until(`new Promise((r) => requestAnimationFrame(() 
  * 20 Dec 2026, "In the background" or "Waiting on you": on the face, the foot or the phone's link), no button in a button. */
 const SHELL = `(() => ({
   open: document.querySelectorAll('.th .mc-open').length,
-  waiting: [...document.querySelectorAll('.th .mc')].filter((c) => /Waiting on it/.test(c.innerText) || /Waiting on it/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
-  background: [...document.querySelectorAll('.th .mc')].filter((c) => /In the background/.test(c.innerText) || /In the background/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
-  you: [...document.querySelectorAll('.th .mc')].filter((c) => /Waiting on you/.test(c.innerText) || /Waiting on you/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
+  waiting: [...document.querySelectorAll('.th :is(.mc, .crw-r)')].filter((c) => /Waiting on it/.test(c.innerText) || /Waiting on it/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
+  background: [...document.querySelectorAll('.th :is(.mc, .crw-r)')].filter((c) => /In the background/.test(c.innerText) || /In the background/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
+  you: [...document.querySelectorAll('.th :is(.mc, .crw-r)')].filter((c) => /Waiting on you/.test(c.innerText) || /Waiting on you/.test(c.getAttribute('aria-label') ?? '')).map((c) => c.dataset.kind),
   modeWord: document.querySelectorAll('.th .mc-m').length,
+  old: document.querySelectorAll('.th .hbp, .th .mc:is([data-kind=helper], [data-kind=made])').length,
   nested: document.querySelectorAll('.th button button, .th button a[href], .th a[href] button').length,
 }))()`;
-const SHELL_OK = { open: 0, waiting: [], background: [], you: [], modeWord: 0, nested: 0 };
+const SHELL_OK = { open: 0, waiting: [], background: [], you: [], modeWord: 0, old: 0, nested: 0 };
 /** A card's face over its body: its surface (`.hb` or `.run-kid`), what `--control` is there, and what is on top. */
 const SURFACE = (body) => `(() => { const b = ${body}; const p = document.createElement('i'); p.style.background = 'var(--control)'; b.parentElement.appendChild(p); const control = getComputedStyle(p).backgroundColor; p.remove(); return { bg: getComputedStyle(b).backgroundColor, control }; })()`;
 /**
  * Each card's header on one centre line (the owner's call on centred cards): the vertical middle of its leading mark
  * (a helper's pal, the capsule drawn until its picture is, or the drawn pal; a sub-agent's harness mark), of its words
- * (`.hb-bd`: the name over its latest line) and of its status (`:scope > .hb-t`, the third column), each card by name.
+ * (`.hb-bd`: the name over its latest line) and of its status (`:scope > .hb-t`, the third column), each card by name;
+ * and a crew's rows the same (`.crw-p`, `.crw-b`, `.crw-s`).
  */
-const CENTRED = `(() => [...document.querySelectorAll('.th .hb.hbp, .th .hb.sab')].map((c) => {
+const CENTRED = `(() => [...document.querySelectorAll('.th .crw-f, .th .hb.sab')].map((c) => {
   const mid = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return r.height ? Math.round((r.top + r.height / 2) * 10) / 10 : null; };
-  const pal = c.querySelector(':scope > .hb-pal');
+  const pal = c.querySelector(':scope > .crw-p');
   const cap = pal?.querySelector('.ab-cap:not(.off)') ?? pal?.querySelector('.ab-pal.on') ?? pal?.querySelector('.ab-av') ?? pal;
   const mark = cap ?? c.querySelector(':scope > .pg, :scope > .hbi');
-  const bd = c.querySelector(':scope > .hb-bd'), t = c.querySelector(':scope > .hb-t');
-  return { name: bd?.querySelector('.hb-w b')?.textContent ?? null, kind: c.classList.contains('sab') ? 'sab' : 'hbp', lines: bd?.querySelector(':scope > .hb-l') ? 2 : 1, mark: mid(mark), bd: mid(bd), t: mid(t), col: t ? getComputedStyle(t).gridColumnStart : null };
+  const bd = c.querySelector(':scope > :is(.hb-bd, .crw-b)'), t = c.querySelector(':scope > .hb-t, :scope > .crw-e > .crw-s');
+  return { name: bd?.querySelector('.hb-w b, .crw-n')?.textContent ?? null, kind: c.classList.contains('sab') ? 'sab' : 'row', lines: bd?.querySelector(':scope > :is(.hb-l, .crw-t)') ? 2 : 1, end: t ? Math.round(t.getBoundingClientRect().right * 10) / 10 : null, mark: mid(mark), bd: mid(bd), t: mid(t), col: t ? getComputedStyle(t).gridColumnStart : null };
 }))()`;
 /**
  * Nothing in a card's words' column (`.hb-bd`: the name, its model, its latest line) reaches into its status's column:
@@ -283,11 +292,11 @@ const CENTRED = `(() => [...document.querySelectorAll('.th .hb.hbp, .th .hb.sab'
  * status's left edge; and nothing spills past the card. With the thread's content width, to say how narrow the pane was.
  */
 const INSIDE = `(() => {
-  const out = { th: 0, cards: 0, over: [], spill: [] };
+  const out = { th: 0, cards: 0, nested: 0, over: [], spill: [] };
   const th = document.querySelector('.th');
   if (th) { const s = getComputedStyle(th); out.th = Math.round((th.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)) * 10) / 10; }
-  for (const c of document.querySelectorAll('.th .hb.hbp, .th .hb.sab')) {
-    const t = c.querySelector(':scope > .hb-t');
+  for (const c of document.querySelectorAll('.th .crw-f, .th .hb.sab')) {
+    const t = c.querySelector(':scope > .hb-t, :scope > .crw-e');
     if (!t) continue;
     out.cards++;
     const tl = t.getBoundingClientRect().left, cr = c.getBoundingClientRect();
@@ -298,12 +307,21 @@ const INSIDE = `(() => {
       for (let a = el; a && a !== c; a = a.parentElement) if (getComputedStyle(a).overflowX !== 'visible') r = Math.min(r, a.getBoundingClientRect().right);
       return r;
     };
-    for (const el of c.querySelectorAll(':scope > .hb-bd :is(b, .hb-m, .q, .hb-l)')) {
+    for (const el of c.querySelectorAll(':scope > .hb-bd :is(b, .hb-m, .q, .hb-l), :scope > .crw-b :is(.crw-n, .crw-m, .crw-t)')) {
       const r = painted(el);
       if (r > tl + 0.5) out.over.push((el.className || el.tagName) + ' "' + el.textContent.slice(0, 40) + '" ends ' + Math.round(r) + ', status at ' + Math.round(tl));
     }
     if (c.scrollWidth > c.clientWidth + 1) out.spill.push(c.className + ' scrolls ' + c.scrollWidth + '>' + c.clientWidth);
-    for (const el of c.querySelectorAll('*')) { const r = el.getBoundingClientRect(); if (r.width && r.right > cr.right + 1 && !el.closest('.hb-pal')) out.spill.push((el.className?.baseVal ?? el.className) + ' ' + Math.round(r.right) + '>' + Math.round(cr.right)); }
+    // What a helper started, under its row: each name ends before its own state too.
+    for (const row of c.parentElement.querySelectorAll(':scope > .hb-n .hb-r')) {
+      const st = row.querySelector(':scope > .rt'), end = st?.getBoundingClientRect().width ? st.getBoundingClientRect().left : row.getBoundingClientRect().right;
+      for (const el of row.querySelectorAll('.hb-w > :is(b, .q)')) {
+        const r = el.getBoundingClientRect().right;
+        if (r > end + 0.5) out.over.push('nested "' + el.textContent.slice(0, 40) + '" ends ' + Math.round(r) + ', state at ' + Math.round(end));
+      }
+      out.nested++;
+    }
+    for (const el of c.querySelectorAll('*')) { const r = el.getBoundingClientRect(); if (r.width && r.right > cr.right + 1 && !el.closest('.crw-p')) out.spill.push((el.className?.baseVal ?? el.className) + ' ' + Math.round(r.right) + '>' + Math.round(cr.right)); }
   }
   return out;
 })()`;
@@ -312,7 +330,7 @@ const COLUMN = `(() => {
   const box = (e) => { const r = e.getBoundingClientRect(); return { left: Math.round(r.left * 10) / 10, right: Math.round(r.right * 10) / 10, w: Math.round(r.width * 10) / 10 }; };
   const inner = (p) => { const s = getComputedStyle(p), r = p.getBoundingClientRect(); return { left: Math.round((r.left + p.clientLeft + parseFloat(s.paddingLeft)) * 10) / 10, w: Math.round((p.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)) * 10) / 10 }; };
   const head = document.querySelector('.th .thh');
-  return { cards: [...document.querySelectorAll('.th .mc:is([data-kind=helper],[data-kind=made],[data-kind=subagent])')].filter((c) => c.getClientRects().length).map((c) => ({ kind: c.dataset.kind, ...box(c), col: inner(c.parentElement) })), head: head ? box(head) : null };
+  return { cards: [...document.querySelectorAll('.th .crw, .th .mc[data-kind=subagent]')].filter((c) => c.getClientRects().length).map((c) => ({ kind: c.dataset.kind ?? 'crew', ...box(c), col: inner(c.parentElement) })), head: head ? box(head) : null };
 })()`;
 
 for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
@@ -359,34 +377,53 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       const pieces = [
         { seq: 900001, at, block: 900001, turn: { mark: "started", harness: "claude-code", model: "claude-opus-5-5" } },
         { seq: 900002, at, block: 900002, entry: { kind: "helper", thread: W, state: "running" } },
-        { seq: 900003, at, block: 900003, open: true, entry: { kind: "action", label: "Agent: Audit the sync layer", state: "running", subagent: HARNESS_RUN } },
-        { seq: 900004, at, block: 900004, entry: { kind: "helper", thread: F, state: "done" } },
-        { seq: 900005, at, block: 900005, entry: { kind: "helper", thread: S, state: "running" } },
+        { seq: 900003, at, block: 900003, entry: { kind: "helper", thread: F, state: "done" } },
+        { seq: 900004, at, block: 900004, entry: { kind: "helper", thread: S, state: "running" } },
+        { seq: 900005, at, block: 900005, open: true, entry: { kind: "action", label: "Agent: Audit the sync layer", state: "running", subagent: HARNESS_RUN } },
         { seq: 900006, at: at + 1000, block: 900006, turn: { mark: "ended", outcome: "completed" } },
       ];
-      // The Tester's list loops back up to the Workhorse and the discussion: never drawn again.
-      await app.run(`(Object.assign(window.__over, ${J(over)}), window.__extra[${J(T)}] = [${J(W)}, ${J(D)}], window.__inject[${J(D)}] = ${J(pieces)}, true)`);
+      // The Tester's list loops back up to the Workhorse and the discussion: never drawn again. The Stuck helper is said
+      // to be the Workhorse's too: it has a row of its own in the crew, so it is never drawn a second time under that one.
+      await app.run(`(Object.assign(window.__over, ${J(over)}), window.__extra[${J(T)}] = [${J(W)}, ${J(D)}], window.__extra[${J(W)}] = [${J(S)}], window.__inject[${J(D)}] = ${J(pieces)}, true)`);
       await synced(app, scouts[3]);
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
-      // U2-A's one card shell (R3): on the phone a card that is a thread (a helper, a harness sub-agent) is one link into
-      // it, with no body, no tree and no buttons, its Stop inside the thread it opens. The trees are the desktop's and the
-      // tablet's (the 1440 and 834 runs); the phone reads its links.
+      // One crew: the three helpers in one card, whatever the screen, a row each and a count of how they stand.
+      const crew = `(() => { const all = document.querySelectorAll('.th .crw'); const c = all[0]; return { cards: all.length, label: c?.getAttribute('aria-label'), head: c?.querySelector('.crw-h > b')?.textContent, count: c?.querySelector('.crw-h > span')?.textContent, tally: [...(c?.querySelectorAll('.crw-ty > span') ?? [])].map((x) => x.textContent), rows: [...(c?.querySelectorAll('.crw-l > .crw-r') ?? [])].map((x) => [x.querySelector('.crw-n').textContent, x.dataset.state]) }; })()`;
+      const CREW = { cards: 1, label: "Helpers", head: "Helpers", count: "3", tally: ["1 failed", "1 stuck", "1 running"], rows: [["Workhorse", "running"], ["Failing helper", "failed"], ["Stuck helper", "stuck"]] };
+      const crewSays = async (tag) => {
+        await app.until(`document.querySelectorAll('.th .crw-ty > span').length === 3 && document.querySelectorAll('.th .crw-r').length === 3`, 20_000);
+        assert.deepEqual(await app.run(crew), CREW, tag);
+      };
+      // On the phone a helper's row and a harness sub-agent's card are each one link into their thread, with no tree and no
+      // buttons, their Stop inside the thread. The trees are the desktop's and the tablet's (the 1440 and 834 runs).
       if (width <= 600) {
         step("on the phone: each helper and the harness sub-agent is one link into it, a thumb's target, nothing spills");
-        await app.until(`!!document.querySelector('#th-title') && !!document.querySelector('.th .mc.mc-link[data-kind=helper]') && !!document.querySelector('.th .mc.mc-link[data-kind=subagent]')`, 20_000);
-        const links = await app.run(`[...document.querySelectorAll('.th .mc.mc-link')].map((b) => { const r = b.getBoundingClientRect(); return { kind: b.dataset.kind, label: b.getAttribute('aria-label'), h: Math.round(r.height), left: Math.round(r.left), right: Math.round(r.right), vw: document.documentElement.clientWidth, body: !!b.querySelector('.hb, .mc-b, .mc-f, .hb-n') }; })`);
-        assert.ok(links.filter((l) => l.kind === "helper").length >= 3 && links.some((l) => l.kind === "subagent"), J(links));
+        await app.until(`!!document.querySelector('#th-title') && !!document.querySelector('.th .crw-hit') && !!document.querySelector('.th .mc.mc-link[data-kind=subagent]')`, 20_000);
+        await crewSays("390");
+        const links = await app.run(`[...document.querySelectorAll('.th .crw-hit, .th .mc.mc-link')].map((b) => { const r = b.getBoundingClientRect(); const row = b.closest('.crw-r'); return { kind: row ? 'helper' : b.dataset.kind, label: b.getAttribute('aria-label'), h: Math.round(r.height), left: Math.round(r.left), right: Math.round(r.right), vw: document.documentElement.clientWidth, body: !!(row ?? b).querySelector('.hb, .mc-b, .mc-f, .hb-n, .crw-stop') }; })`);
+        assert.ok(links.filter((l) => l.kind === "helper").length === 3 && links.some((l) => l.kind === "subagent"), J(links));
         for (const l of links) {
           assert.ok(l.h >= 44, `a thumb's target: ${J(l)}`);
           assert.ok(l.left >= 0 && l.right <= l.vw, `nothing spills: ${J(l)}`);
           assert.equal(l.body, false, `no body, tree or buttons on the phone: ${J(l)}`);
-          assert.match(l.label, /\. Open thread$/, J(l));
+          assert.match(l.label, l.kind === "helper" ? /^Open thread: / : /\. Open thread$/, J(l));
         }
-        assert.ok(links.some((l) => l.label.startsWith("Helper thread: Workhorse")), J(links));
-        assert.ok(links.some((l) => l.label.startsWith("Sub-agent: Audit the sync layer")), J(links));
-        assert.equal(await app.run(`document.querySelectorAll('.th .hb.hbp, .th .hb.sab, .th .mc-f').length`), 0, "no trees or card feet on the phone");
+        assert.ok(links.some((l) => l.label === "Open thread: Workhorse. Running 3 min"), J(links));
+        assert.ok(links.some((l) => l.label === "Sub-agent: Audit the sync layer, 7 steps, 1 failed. Open thread"), J(links));
+        // The sub-agent's link says how far it has got as its card does on a wider screen, orbit and all, and reads down
+        // the helpers' edges: the marks on one, the words on another.
+        const said = await app.run(`(() => {
+          const l = [...document.querySelectorAll('.th .mc-link')].find((x) => x.textContent.includes('Audit the sync layer')), r = document.querySelector('.th .crw-r');
+          const x = (e) => (e ? Math.round(e.getBoundingClientRect().left * 10) / 10 : null), end = (e) => Math.round(e.getBoundingClientRect().right * 10) / 10;
+          return { status: l.querySelector('.mc-s')?.textContent, orbit: !!l.querySelector('.mc-s .run'), line: l.querySelector('.mc-l')?.textContent, mark: l.querySelector('.mc-i > svg')?.classList.contains('pg'), marks: document.querySelector('.th .crw').hasAttribute('data-marks') ? [x(l.querySelector('.mc-i')), x(r.querySelector('.crw-p > .ab-av'))] : null, words: document.querySelector('.th .crw').hasAttribute('data-marks') ? [x(l.querySelector('.mc-lk')), x(r.querySelector('.crw-b'))] : null, ends: [end(l.querySelector('.mc-s')), end(r.querySelector('.crw-s'))] };
+        })()`);
+        assert.deepEqual([said.status, said.orbit, said.line, said.mark], ["7 steps, 1 failed", true, "Read sync/src/lists.ts", true], J(said));
+        for (const [what, at] of Object.entries({ marks: said.marks, words: said.words, ends: said.ends })) assert.ok(!at || Math.abs(at[0] - at[1]) <= 1, `one edge for the ${what}: ${J(said)}`);
+        assert.equal(await app.run(`document.querySelectorAll('.th .crw .hb-n, .th .hb.sab, .th .mc-f').length`), 0, "no trees or card feet on the phone");
         assert.deepEqual(await app.run(SHELL), SHELL_OK, "the phone: no Open the thread button, no Waiting on it, no button in a button");
         for (const l of links) assert.doesNotMatch(l.label, /Waiting on it/, J(l));
+        // A finger has Copy ID in the thread's own More, so the row draws none; the state is the time alone beside its mark.
+        assert.deepEqual(await app.run(`[...document.querySelectorAll('.th .crw-r')].map((x) => [x.querySelector('.crw-s').textContent, [...x.querySelectorAll('.cpi')].some((c) => c.getClientRects().length > 0)])`), [["3 min", false], ["Failed", false], ["Stuck", false]]);
         for (const mode of ["ink", "paper"]) {
           step(`${mode}: the links on the phone`);
           await app.run(`(() => { document.querySelector('.pd')?.setAttribute('data-mode', ${J(mode)}); return true; })()`);
@@ -396,7 +433,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           await shoot(app, `${width}-${mode}-thread`);
         }
         step("390, the keyboard: Tab lands on a link, tinted one surface up in Dark and Light, no ring, no hover");
-        const firstLink = `document.querySelector('.th .mc.mc-link')`;
+        const firstLink = `document.querySelector('.th .crw-hit')`;
         const beforeLink = await app.run(`(() => {
           const link = ${firstLink};
           const all = [...document.querySelectorAll('button, a[href], input, textarea, select, summary, [tabindex]:not([tabindex="-1"])')].filter((e) => !e.disabled && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
@@ -412,13 +449,13 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           await app.run(`(() => { document.querySelector('.pd')?.setAttribute('data-mode', ${J(mode)}); return true; })()`);
           await new Promise((r) => setTimeout(r, 150));
           await settled(app);
-          const lit = await app.run(`(() => { const l = ${firstLink}; const s = getComputedStyle(l); const t = ${SURFACE(firstLink)}; return { on: document.activeElement === l, visible: l.matches(':focus-visible'), hover: l.matches(':hover'), outline: s.outlineStyle, tinted: t.bg === t.control }; })()`);
+          const lit = await app.run(`(() => { const l = ${firstLink}; const s = getComputedStyle(l); const t = ${SURFACE(`${firstLink}.closest('.crw-f')`)}; return { on: document.activeElement === l, visible: l.matches(':focus-visible'), hover: l.matches(':hover'), outline: s.outlineStyle, tinted: t.bg === t.control }; })()`);
           assert.deepEqual(lit, { on: true, visible: true, hover: false, outline: "none", tinted: true }, `390 ${mode}: the keyboard's link: ${J(lit)}`);
           await shoot(app, `390-${mode}-link-focus`);
         }
         await app.run(`(document.activeElement?.blur(), true)`);
         // Every link keeps its place in the Tab order (Thread.tsx's reveal never takes a control out of it).
-        assert.equal(await app.run(`document.querySelectorAll('.th .mc.mc-link[tabindex="-1"]').length`), 0);
+        assert.equal(await app.run(`document.querySelectorAll('.th .crw-hit[tabindex="-1"], .th .mc.mc-link[tabindex="-1"]').length`), 0);
         const phoneColumn = await app.run(COLUMN);
         for (const c of phoneColumn.cards) assert.ok(Math.abs(c.w - c.col.w) <= 2, `390: a link fills its column: ${J(c)}`);
         step("390 with a finger (a phone): the links in Dark and Light");
@@ -447,7 +484,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           await app.run(`document.querySelector('.th-run .bk')?.click()`);
           await new Promise((r) => setTimeout(r, 300));
         }
-        await app.until(`!location.hash.includes('/in/') && !!document.querySelector('.th .mc.mc-link[data-kind=helper]')`, 10_000);
+        await app.until(`!location.hash.includes('/in/') && !!document.querySelector('.th .crw-hit')`, 10_000);
         await app.send("Emulation.setEmulatedMedia", { features: [] });
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
         step("390: a card shown from the background group takes the focus and keeps its link in the Tab order");
@@ -469,39 +506,47 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         const shown = await app.run(`(() => { const l = document.activeElement; return { attr: l.getAttribute('tabindex'), tabIndex: l.tabIndex }; })()`);
         assert.deepEqual(shown, { attr: null, tabIndex: 0 }, `the shown link stays in the Tab order: ${J(shown)}`);
         await app.run(`(delete window.__over[${J(D)}], document.activeElement?.blur(), true)`);
-        step("the Workhorse's link opens its thread");
-        await app.run(`(window.__wh = [...document.querySelectorAll('.th .mc.mc-link[data-kind=helper]')].find((b) => b.getAttribute('aria-label').startsWith('Helper thread: Workhorse')), true)`);
-        await press(app, "window.__wh");
+        step("the Workhorse's row opens its thread");
+        await press(app, `document.querySelector('.th .crw-hit[aria-label^="Open thread: Workhorse"]')`);
         await app.until(`document.querySelector('#th-title')?.textContent?.includes('Workhorse')`, 15_000);
         return;
       }
-      await app.until(`!!document.querySelector('#th-title') && !!${card(".hb.hbp")} && !!${card(".hb.sab")}`, 20_000);
+      await app.until(`!!document.querySelector('#th-title') && !!${card(".crw-r")} && !!${card(".hb.sab")}`, 20_000);
+      step("one card for the three helpers, a row each, and how they stand counted once in its head");
+      await crewSays(`${width}`);
 
-      step("the helper card: who, where it stands, its line, the threads it started");
-      await app.until(`(${rowNames(".hb.hbp > .hb-n > li > .hb-r")}).length === 4`, 15_000);
-      const helper = await app.run(`(() => { const c = ${card(".hb.hbp")}; return {
-        name: c.querySelector('.hb-bd .hb-w b')?.textContent, status: c.querySelector(':scope > .hb-t')?.textContent, orbit: !!c.querySelector(':scope > .hb-t .run.mv'),
-        line: c.querySelector('.hb-bd .hb-l')?.textContent, open: c.closest('.mc')?.querySelector(':scope > .mc-b > .mc-hit')?.getAttribute('aria-label'), copy: !!c.closest('.mc')?.querySelector('.mc-a .cpi'),
+      step("a helper's row: its work, where it stands, its line, the threads it started");
+      await app.until(`(${rowNames(".crw-r > .hb-n > li > .hb-r")}).length === 4`, 15_000);
+      const helper = await app.run(`(() => { const c = ${card(".crw-r")}; return {
+        name: c.querySelector('.crw-n')?.textContent, status: c.querySelector('.crw-s')?.textContent, orbit: !!c.querySelector('.crw-s .run.mv'),
+        line: c.querySelector('.crw-t')?.textContent, open: c.querySelector('.crw-hit')?.getAttribute('aria-label'), copy: c.querySelector('.cpi')?.getAttribute('aria-label') ?? null,
         label: c.querySelector(':scope > .hb-n')?.getAttribute('aria-label'), more: c.querySelector(':scope > .hb-n > .hb-mo .hb-f')?.textContent };
       })()`);
-      assert.deepEqual(helper, { name: "Workhorse", status: "Running 3 min", orbit: true, line: "Wiring the recursive cards into the thread", open: "Open thread: Workhorse", copy: true, label: "Started by Workhorse", more: "Show 2 more" }, J(helper));
-      // #31596: the card's face opens it; its foot holds only its own Stop and Copy ID, never Open or Waiting on it.
+      assert.deepEqual(helper, { name: "Workhorse", status: "Running 3 min", orbit: true, line: "Wiring the recursive cards into the thread", open: "Open thread: Workhorse. Running 3 min", copy: "Copy ID for Workhorse", label: "Started by Workhorse", more: "Show 2 more" }, J(helper));
+      // #31596: the row opens its thread; it holds no foot, no Open button and no mode word (owner, 20 Dec 2026).
       assert.deepEqual(await app.run(SHELL), SHELL_OK, `${width}: the cards' shell`);
-      // Its foot holds only its own Stop and its Copy ID: no mode word (owner, 20 Dec 2026), never Open or Waiting on it.
-      const helperFoot = await app.run(`(() => { const f = ${card(".hb.hbp")}.closest('.mc').querySelector(':scope > .mc-f'); return { words: f?.innerText.replace(/\\s+/g, ' ').trim() ?? '', mode: ${card(".hb.hbp")}.closest('.mc').dataset.mode ?? null, copy: !!f?.querySelector('.cpi') }; })()`);
-      assert.ok(helperFoot.copy && !/Open (?:the )?thread|Waiting on (?:it|you)|In the background/.test(helperFoot.words), `the helper's foot: ${J(helperFoot)}`);
+      step("Copy ID waits for the pointer, or the keyboard, and takes no room until then");
+      const copyShown = (name) => `(() => { const c = [...document.querySelectorAll('.th .crw-r')].find((x) => x.querySelector('.crw-n').textContent === ${J(name)}).querySelector('.cpi'); return c.getClientRects().length > 0; })()`;
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1, button: "none" });
+      await app.until(`!${copyShown("Workhorse")} && !${copyShown("Failing helper")}`);
+      await press(app, card(".crw-hit"), { self: true, move: true });
+      await app.until(copyShown("Workhorse"));
+      assert.equal(await app.run(copyShown("Failing helper")), false, "only the row under the pointer");
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1, button: "none" });
+      // The Stuck helper is the Workhorse's too, but has a row of its own: said once in the whole card.
+      assert.equal(await app.run(`[...document.querySelectorAll('.th .crw :is(.crw-n, .hb-w b)')].filter((b) => b.textContent === 'Stuck helper').length`), 1, "a helper with a row of its own is never nested again");
       // Live first (the queued one), then the newest: the oldest two (Scout 1, then the Reviewer) wait behind Show 2 more.
-      assert.deepEqual(await app.run(rowNames(".hb.hbp > .hb-n > li > .hb-r")), ["Queued helper", "Scout 4", "Scout 3", "Scout 2"]);
-      // A real press on the fold inside the card: the fold's own, never the card's face under it.
+      assert.deepEqual(await app.run(rowNames(".crw-r > .hb-n > li > .hb-r")), ["Queued helper", "Scout 4", "Scout 3", "Scout 2"]);
+      // A real press on the fold under the row: the fold's own, never the row's.
       const home = await app.run("location.hash");
-      await press(app, card(".hb.hbp > .hb-n > .hb-mo .hb-f"));
-      await app.until(`(${rowNames(".hb.hbp > .hb-n > li > .hb-r")}).length === 6`);
+      await press(app, card(".crw-r > .hb-n > .hb-mo .hb-f"));
+      await app.until(`(${rowNames(".crw-r > .hb-n > li > .hb-r")}).length === 6`);
       assert.equal(await app.run("location.hash"), home, "the fold opened nothing");
-      assert.deepEqual(await app.run(rowNames(".hb.hbp > .hb-n > li > .hb-r")), ["Queued helper", "Scout 4", "Scout 3", "Scout 2", "Scout 1", "Reviewer"]);
-      assert.equal(await app.run(`${card(".hb.hbp > .hb-n > .hb-mo .hb-f")}.textContent`), "Show less");
+      assert.deepEqual(await app.run(rowNames(".crw-r > .hb-n > li > .hb-r")), ["Queued helper", "Scout 4", "Scout 3", "Scout 2", "Scout 1", "Reviewer"]);
+      assert.equal(await app.run(`${card(".crw-r > .hb-n > .hb-mo .hb-f")}.textContent`), "Show less");
 
       step("depth 2 open, depth 3 behind Show nested; Queued, how long ago, Failed with its outline mark; the loop never drawn");
-      const li = (name, scope = ".hb.hbp") => `[...document.querySelectorAll(${J(`${scope} .hb-n > li`)})].find((l) => l.querySelector(':scope > .hb-r .hb-w b')?.textContent === ${J(name)})`;
+      const li = (name, scope = ".crw-r") => `[...document.querySelectorAll(${J(`${scope} .hb-n > li`)})].find((l) => l.querySelector(':scope > .hb-r .hb-w b')?.textContent === ${J(name)})`;
       const said = (name) => `(() => { const l = ${li(name)}; return l && { status: l.querySelector(':scope > .hb-r .rt')?.textContent ?? '', bad: !!l.querySelector(':scope > .hb-r .rt.bad'), mark: l.querySelector(':scope > .hb-r .rt .fi use')?.getAttribute('href') ?? null, orbit: !!l.querySelector(':scope > .hb-r .rt .run.mv'), line: l.querySelector(':scope > .hb-l')?.textContent ?? '', state: l.dataset.state }; })()`;
       // Its title is its name: no line says it again.
       assert.deepEqual(await app.run(said("Queued helper")), { status: "Queued", bad: false, mark: null, orbit: false, line: "", state: "queued" });
@@ -518,7 +563,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       assert.equal(await app.run(`${fold}.getAttribute('aria-controls') === ${li("Fixer")}.closest('ul').id`), true);
       assert.deepEqual(await app.run(said("Fixer")), { status: "Running 1 min", bad: false, mark: null, orbit: true, line: "Fixing the phone layout", state: "running" });
       assert.equal(await app.run(`${li("Fixer")}.closest('ul').dataset.depth`), "3");
-      assert.equal(await app.run(`[...document.querySelectorAll('.hb.hbp .hb-n .hb-w b')].filter((b) => b.textContent === 'Workhorse' || b.textContent === 'Slice 3 cards').length`), 0, "the loop to the Workhorse and the discussion is cut");
+      assert.equal(await app.run(`[...document.querySelectorAll('.crw-r .hb-n .hb-w b')].filter((b) => b.textContent === 'Workhorse' || b.textContent === 'Slice 3 cards').length`), 0, "the loop to the Workhorse and the discussion is cut");
       step("depth 4: behind its own fold, flat under the list above it, named by a line that labels it");
       const fold4 = `${li("Fixer")}.querySelector(':scope > .hb-f')`;
       assert.equal(await app.run(`${fold4}?.textContent`), "Show nested (1)");
@@ -527,13 +572,13 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       const flat = await app.run(`(() => { const ul = ${li("Patcher")}.closest('ul'); const by = document.getElementById(ul.getAttribute('aria-labelledby') ?? ''); return { depth: ul.dataset.depth, flat: ul.hasAttribute('data-flat'), label: ul.getAttribute('aria-label'), by: by?.textContent?.trim() ?? null, byClass: by?.className ?? null }; })()`);
       assert.deepEqual(flat, { depth: "4", flat: true, label: null, by: "Started by Fixer", byClass: "hb-by" });
       // Stepped in from the list above to depth 3, never more: depth 4 starts where depth 3 does.
-      const steps = await app.run(`(() => { const left = (name) => [...document.querySelectorAll('.hb.hbp .hb-n > li')].find((l) => l.querySelector(':scope > .hb-r .hb-w b')?.textContent === name).querySelector(':scope > .hb-r').getBoundingClientRect().left; return [left('Reviewer'), left('Tester'), left('Fixer'), left('Patcher')]; })()`);
+      const steps = await app.run(`(() => { const left = (name) => [...document.querySelectorAll('.crw-r .hb-n > li')].find((l) => l.querySelector(':scope > .hb-r .hb-w b')?.textContent === name).querySelector(':scope > .hb-r').getBoundingClientRect().left; return [left('Reviewer'), left('Tester'), left('Fixer'), left('Patcher')]; })()`);
       const stepIn = width <= 600 ? 8 : 12;
       assert.deepEqual([Math.round(steps[1] - steps[0]), Math.round(steps[2] - steps[1]), Math.round(steps[3] - steps[2])], [stepIn, stepIn, 0], J(steps));
 
-      step("a helper card that failed, and one that is stuck: each its own mark, and a stuck one never says it finished");
-      const top = (name) => `[...document.querySelectorAll('.hb.hbp')].find((c) => c.querySelector('.hb-bd .hb-w b')?.textContent === ${J(name)})`;
-      const topSaid = (name) => `(() => { const c = ${top(name)}; const s = c?.querySelector(':scope > .hb-t'); return c && { status: s?.textContent ?? '', bad: !!s?.classList.contains('bad'), mark: s?.querySelector('.fi use')?.getAttribute('href') ?? null, orbit: !!s?.querySelector('.run.mv'), tag: s?.tagName ?? null, hover: s?.getAttribute('title') ?? '', state: c.dataset.state }; })()`;
+      step("a helper that failed, and one that is stuck: each its own mark, and a stuck one never says it finished");
+      const top = (name) => `[...document.querySelectorAll('.th .crw-r')].find((c) => c.querySelector('.crw-n')?.textContent === ${J(name)})`;
+      const topSaid = (name) => `(() => { const c = ${top(name)}; const s = c?.querySelector('.crw-s'); return c && { status: s?.textContent ?? '', bad: !!s?.classList.contains('bad'), mark: s?.querySelector('.fi use')?.getAttribute('href') ?? null, orbit: !!s?.querySelector('.run.mv'), tag: s?.tagName ?? null, hover: s?.getAttribute('title') ?? '', state: c.dataset.state }; })()`;
       await app.until(`!!${top("Failing helper")} && !!${top("Stuck helper")}`, 15_000);
       const failedCard = await app.run(topSaid("Failing helper"));
       assert.match(failedCard.hover, /^Started .+, finished /, J(failedCard));
@@ -643,10 +688,10 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         await new Promise((r) => setTimeout(r, 150));
         const floors = await app.run(FLOORS);
         assert.deepEqual(floors, { overflow: [], small: [], dots: [], mid: [], orange: [], edge: [] }, `${width} ${mode}: ${J(floors)}`);
-        await app.run(`${card(".hb.hbp")}.scrollIntoView({ block: 'start' })`);
+        await app.run(`${card(".crw")}.scrollIntoView({ block: 'start' })`);
         await shoot(app, `${width}-${mode}-thread`);
       }
-      step("each card's header on one centre line, and every thread's card the thread column's whole width");
+      step("each row's header on one centre line, one edge for the crew's states, and every card the thread column's whole width");
       await app.until(`!!${top("Failing helper")} && !!${top("Stuck helper")} && !!${card(".hb.sab")}`, 15_000);
       const centred = await app.run(CENTRED);
       for (const name of ["Workhorse", "Failing helper", "Stuck helper", "Audit the sync layer"]) assert.ok(centred.some((c) => c.name === name && c.lines === 2), `${width}: a two-line card for ${name}: ${J(centred)}`);
@@ -654,14 +699,16 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         assert.ok(c.mark !== null && c.bd !== null && c.t !== null, `${width}: mark, words and status drawn: ${J(c)}`);
         assert.ok(Math.abs(c.mark - c.bd) <= 2, `${width}: ${c.name}'s mark centred on its words: ${J(c)}`);
         assert.ok(Math.abs(c.t - c.bd) <= 2, `${width}: ${c.name}'s status centred on its words: ${J(c)}`);
-        assert.equal(c.col, "3", `${width}: ${c.name}'s status in the third column: ${J(c)}`);
+        if (c.kind === "sab") assert.equal(c.col, "3", `${width}: ${c.name}'s status in the third column: ${J(c)}`);
       }
+      const ends = centred.filter((c) => c.kind === "row").map((c) => c.end);
+      assert.ok(ends.length === 3 && ends.every((x) => Math.abs(x - ends[0]) <= 0.5), `${width}: the crew's states end on one edge: ${J(centred)}`);
       // A nested row's latest line stands under its name, never under its mark.
-      const nestedLines = await app.run(`[...document.querySelectorAll('.th .hb .hb-n > li')].filter((l) => l.querySelector(':scope > .hb-l') && l.querySelector(':scope > .hb-r .hb-w b')).map((l) => { const n = l.querySelector(':scope > .hb-r .hb-w b'), e = l.querySelector(':scope > .hb-l'); return { name: n.textContent, title: Math.round(n.getBoundingClientRect().left * 10) / 10, line: Math.round((e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingInlineStart)) * 10) / 10 }; })`);
+      const nestedLines = await app.run(`[...document.querySelectorAll('.th :is(.crw, .hb) .hb-n > li')].filter((l) => l.querySelector(':scope > .hb-l') && l.querySelector(':scope > .hb-r .hb-w b')).map((l) => { const n = l.querySelector(':scope > .hb-r .hb-w b'), e = l.querySelector(':scope > .hb-l'); return { name: n.textContent, title: Math.round(n.getBoundingClientRect().left * 10) / 10, line: Math.round((e.getBoundingClientRect().left + parseFloat(getComputedStyle(e).paddingInlineStart)) * 10) / 10 }; })`);
       assert.ok(nestedLines.length >= 2, `${width}: nested rows with a line: ${J(nestedLines)}`);
       for (const l of nestedLines) assert.ok(Math.abs(l.line - l.title) <= 1, `${width}: ${l.name}'s line under its name: ${J(l)}`);
       const column = await app.run(COLUMN);
-      assert.ok(column.cards.length >= 4, J(column));
+      assert.deepEqual(column.cards.map((c) => c.kind), ["crew", "subagent"], J(column));
       for (const c of column.cards) {
         assert.ok(Math.abs(c.w - c.col.w) <= 2 && Math.abs(c.left - c.col.left) <= 2, `${width}: a ${c.kind} card fills its column: ${J(c)}`);
         assert.ok(Math.abs(c.left - column.cards[0].left) <= 0.5 && Math.abs(c.right - column.cards[0].right) <= 0.5, `${width}: one left and one right edge down the column: ${J(column.cards)}`);
@@ -676,13 +723,13 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         await new Promise((r) => setTimeout(r, 150));
         const coarse = await app.run(FLOORS);
         assert.deepEqual(coarse, { overflow: [], small: [], dots: [], mid: [], orange: [], edge: [] }, `834 coarse: ${J(coarse)}`);
-        assert.ok((await app.run(`document.querySelectorAll('.hb .hb-r, .hb .hb-f, .mc .mc-a .btn').length`)) >= 10, "the pass saw the cards' targets");
+        assert.ok((await app.run(`document.querySelectorAll(':is(.hb, .crw) :is(.hb-r, .hb-f), .crw-hit').length`)) >= 10, "the pass saw the cards' targets");
         for (const mode of ["ink", "paper"]) {
           await app.run(`(() => { document.querySelector('.pd')?.setAttribute('data-mode', ${J(mode)}); return true; })()`);
           await new Promise((r) => setTimeout(r, 150));
           await settled(app);
           assert.deepEqual(await app.run(SHELL), SHELL_OK, `834 coarse ${mode}`);
-          await app.run(`${card(".hb.hbp")}.scrollIntoView({ block: 'start' })`);
+          await app.run(`${card(".crw")}.scrollIntoView({ block: 'start' })`);
           await shoot(app, `834-coarse-${mode}-thread`);
         }
         await app.send("Emulation.setEmulatedMedia", { features: [] });
@@ -695,12 +742,12 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
 
       const backToCards = async () => {
         await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
-        await app.until(`document.querySelector('#th-title')?.textContent?.includes('Slice 3 cards') && !!${card(".hb.hbp")}?.closest('.mc')?.querySelector(':scope > .mc-b > .mc-hit')`, 15_000);
+        await app.until(`document.querySelector('#th-title')?.textContent?.includes('Slice 3 cards') && !!${card(".crw-hit")}`, 15_000);
       };
-      const helperFace = `${card(".hb.hbp")}.closest('.mc').querySelector(':scope > .mc-b > .mc-hit')`;
+      const helperFace = card(".crw-hit");
       const opened = (name) => `document.querySelector('#th-title')?.textContent?.includes(${J(name)}) && !document.querySelector('#th-title')?.textContent?.includes('Slice 3 cards')`;
 
-      step("the keyboard: Tab reaches the helper's face with its ring, then its own rows; Enter opens its thread");
+      step("the keyboard: Tab reaches the helper's row, tinted, then its Copy ID; Enter opens its thread");
       await backToCards();
       // From the control just before the face in the page's order, a real Tab (CDP's keyboard), never a script's focus.
       const before = await app.run(`(() => {
@@ -718,7 +765,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       };
       await tab();
       // No ring (the owner's rule, no-focus-outline.css): the face is tinted one surface up, as with a mouse on it.
-      const ring = await app.run(`(() => { const f = ${helperFace}; const s = getComputedStyle(f); const t = ${SURFACE(`${card(".hb.hbp")}`)}; return { on: document.activeElement === f, visible: f.matches(':focus-visible'), outline: s.outlineStyle, tinted: t.bg === t.control }; })()`);
+      const ring = await app.run(`(() => { const f = ${helperFace}; const s = getComputedStyle(f); const t = ${SURFACE(card(".crw-f"))}; return { on: document.activeElement === f, visible: f.matches(':focus-visible'), outline: s.outlineStyle, tinted: t.bg === t.control }; })()`);
       assert.deepEqual(ring, { on: true, visible: true, outline: "none", tinted: true }, `Tab lands on the face, tinted: ${J(ring)}`);
       for (const mode of ["ink", "paper"]) {
         await app.run(`(() => { document.querySelector('.pd')?.setAttribute('data-mode', ${J(mode)}); return true; })()`);
@@ -726,20 +773,27 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         await shoot(app, `${width}-${mode}-focus`);
       }
       await tab();
-      assert.equal(await app.run(`${card(".hb.hbp")}.closest('.mc').contains(document.activeElement) && document.activeElement !== ${helperFace}`), true, "the next Tab stays in the card: its own rows and foot follow its face");
+      assert.equal(await app.run(`document.activeElement?.matches('.cpi') && ${card(".crw-r")}.contains(document.activeElement) && document.activeElement.getClientRects().length > 0`), true, "the next Tab is the row's own Copy ID, drawn for the keyboard");
       await app.run(`${helperFace}.focus({ focusVisible: true })`);
       await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
       await app.until(opened("Workhorse"), 15_000);
 
-      step("the helper's face: says its status's hover, and a real press on its status words opens its thread");
+      step("the helper's row: says its status's hover, and a real press on its status words opens its thread");
       await backToCards();
-      const titles = await app.run(`(() => { const t = ${card(".hb.hbp")}.querySelector(':scope > .hb-t'); return { face: ${helperFace}.getAttribute('title'), status: t?.getAttribute('title') ?? null, tag: t?.tagName ?? null }; })()`);
+      const titles = await app.run(`(() => { const t = ${card(".crw-r")}.querySelector('.crw-s'); return { face: ${helperFace}.getAttribute('title'), status: t?.getAttribute('title') ?? null, tag: t?.tagName ?? null }; })()`);
       assert.ok(titles.tag === "TIME" && titles.status && titles.face === titles.status && /^Started /.test(titles.face), `the face says the status's hover: ${J(titles)}`);
       // Brought to the screen's middle by the wheel (a move on the face), then pressed on the middle of its status words.
       await press(app, helperFace, { self: true, move: true });
-      const spot = await app.run(`(() => { const r = ${card(".hb.hbp")}.querySelector(':scope > .hb-t').getBoundingClientRect(); const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2); return { x, y, top: document.elementFromPoint(x, y) === ${helperFace} }; })()`);
-      assert.equal(spot.top, true, `the status words lie under the face, which opens the card there: ${J(spot)}`);
+      const spotNow = () => app.run(`(() => { const r = ${card(".crw-r")}.querySelector('.crw-s').getBoundingClientRect(); const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2); return { x, y, top: document.elementFromPoint(x, y) === ${helperFace} }; })()`);
+      let spot = await spotNow();
+      // The row's own middle may stand under the thread's head: wheeled out from under it, as a person would.
+      for (let i = 0; i < 8 && !spot.top; i++) {
+        await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: spot.x, y: Math.round(height / 2), deltaX: 0, deltaY: spot.y < height / 2 ? -80 : 80 });
+        await new Promise((r) => setTimeout(r, 250));
+        spot = await spotNow();
+      }
+      assert.equal(spot.top, true, `the status words let the press through to the row: ${J(spot)}`);
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: spot.x, y: spot.y, button: "none" });
       await app.send("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", buttons: 1, clickCount: 1 });
       await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", buttons: 0, clickCount: 1 });
@@ -747,12 +801,13 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
 
       step("long words in a narrow pane: a long name and an unbroken URL stay in the words' column, never over the status");
       const LONG = "Fix the hub reconnect backoff timer";
+      const NESTED = "Compare every reconnect in the last month of logs against the new backoff and write down which ones it would have saved";
       const URL_LINE = "Fetch https://docs.rs/tokio/latest/tokio/sync/struct.Notify.html";
-      const longPieces = pieces.map((p) => (p.seq === 900003 ? { ...p, entry: { ...p.entry, subagent: { ...HARNESS_RUN, last: URL_LINE } } } : p));
-      await app.run(`(window.__over[${J(W)}] = { ...window.__over[${J(W)}], title: ${J(LONG)} }, window.__over[${J(F)}] = { ...window.__over[${J(F)}], last_line: ${J(URL_LINE)} }, window.__inject[${J(D)}] = ${J(longPieces)}, true)`);
+      const longPieces = pieces.map((p) => (p.seq === 900005 ? { ...p, entry: { ...p.entry, subagent: { ...HARNESS_RUN, last: URL_LINE } } } : p));
+      await app.run(`(window.__over[${J(W)}] = { ...window.__over[${J(W)}], title: ${J(LONG)} }, window.__over[${J(F)}] = { ...window.__over[${J(F)}], last_line: ${J(URL_LINE)} }, window.__over[${J(Q)}] = { ...window.__over[${J(Q)}], title: ${J(NESTED)}, last_line: ${J(URL_LINE)} }, window.__inject[${J(D)}] = ${J(longPieces)}, true)`);
       await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
       await app.until(`!!${top(LONG)} && ${card(".hb.sab")}?.querySelector(':scope > .hb-bd > .hb-l')?.textContent === ${J(URL_LINE)} && !!${top("Failing helper")}`, 15_000).catch(async (e) => {
-        throw new Error(`${e.message}\nthe cards show: ${J(await app.run(`[...document.querySelectorAll('.th .hb')].map((c) => c.textContent.slice(0, 120))`))}`);
+        throw new Error(`${e.message}\nthe cards show: ${J(await app.run(`[...document.querySelectorAll('.th :is(.hb, .crw-r)')].map((c) => c.textContent.slice(0, 120))`))}`);
       });
       for (const narrow of [false, true]) {
         await app.run(`(() => { document.getElementById('narrow-th')?.remove(); if (${narrow}) { const st = document.createElement('style'); st.id = 'narrow-th'; st.textContent = '.th{max-width:420px !important}'; document.head.appendChild(st); } return true; })()`);
@@ -760,7 +815,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         const tag = narrow ? `${width} in a 420px pane` : `${width}`;
         const inside = await app.run(INSIDE);
         if (narrow) assert.ok(inside.th <= 420.5, `${tag}: the pane is narrow: ${J(inside)}`);
-        assert.ok(inside.cards >= 4, `${tag}: ${J(inside)}`);
+        assert.ok(inside.cards >= 4 && inside.nested >= 4, `${tag}: ${J(inside)}`);
         assert.deepEqual({ over: inside.over, spill: inside.spill }, { over: [], spill: [] }, `${tag}: ${J(inside)}`);
         const floorsLong = await app.run(FLOORS);
         assert.deepEqual(floorsLong.overflow, [], `${tag}: ${J(floorsLong)}`);
@@ -779,7 +834,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       const proj = item.project;
       const mkIn = (title, parent) => rowId(cmd(app.hub, "thread.create", { project: proj, title, parent: { thread: parent, as: "helper" } }));
 
-      step("a project's Discussion: the same cards, and siblings in one role told apart by their titles");
+      step("a project's Discussion: one helper is a card with no head, named by its work, its role beside it; what it started too");
       const disc = await app.run(`__pill.the().send("thread.create", { project: ${J(proj)}, title: "Slice 3 discussion" }).answer`);
       assert.equal(disc.ok, true, J(disc));
       const DD = disc.output.row.id;
@@ -796,17 +851,17 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       await app.run(`(Object.assign(window.__over, ${J({ [DH]: { state: "running", running_since: Date.now() - 2.5 * 60_000, turn: "trn_dh", last_line: "" } })}), window.__inject[${J(DD)}] = ${J(discPieces)}, true)`);
       await synced(app, DB);
       await app.run(`__pill.go({ project: ${J(proj)}, screen: { kind: "thread", id: ${J(DD)} } })`);
-      await app.until(`!!document.querySelector('#th-title') && !!${card(".hb.hbp")} && !!${card(".hb.sab")}`, 20_000);
-      await app.until(`(${rowNames(".hb.hbp > .hb-n > li > .hb-r")}).length === 2`, 15_000).catch(async (e) => {
-        const seen = await app.run(`JSON.stringify({ hash: location.hash, cards: [...document.querySelectorAll('.hb.hbp')].map((c) => ({ text: c.textContent.slice(0, 160), state: c.dataset.state, rows: [...c.querySelectorAll(':scope > .hb-n > li > .hb-r')].map((b) => b.textContent.slice(0, 60)) })), kids: (__pill.the().list({ kind: 'thread', where: { 'parent.thread': ${J(DH)} } }) ?? []) })`);
+      await app.until(`!!document.querySelector('#th-title') && !!${card(".crw-r")} && !!${card(".hb.sab")}`, 20_000);
+      await app.until(`(${rowNames(".crw-r > .hb-n > li > .hb-r")}).length === 2`, 15_000).catch(async (e) => {
+        const seen = await app.run(`JSON.stringify({ hash: location.hash, cards: [...document.querySelectorAll('.th .crw-r')].map((c) => ({ text: c.textContent.slice(0, 160), state: c.dataset.state, rows: [...c.querySelectorAll(':scope > .hb-n > li > .hb-r')].map((b) => b.textContent.slice(0, 60)) })), kids: (__pill.the().list({ kind: 'thread', where: { 'parent.thread': ${J(DH)} } }) ?? []) })`);
         // The hub's own rows: the page's `row` lost these once `synced` let its watch go.
         const threads = rows(app.hub, "thread");
         const made = [DA, DB].map((k) => ((r) => r && { project: r.project, parent: r.parent, state: r.state })(threads.find((t) => t.id === k)));
         throw new Error(`${e.message}\nthe discussion shows: ${seen}\nthe hub made: ${J(made)}`);
       });
-      const discCard = await app.run(`(() => { const c = ${card(".hb.hbp")}; return { status: c.querySelector(':scope > .hb-t')?.textContent, line: c.querySelector('.hb-bd .hb-l')?.textContent, kids: [...c.querySelectorAll(':scope > .hb-n > li > .hb-r .hb-w b')].map((b) => b.textContent).sort(), harness: ${card(".hb.sab")}.querySelector(':scope > .hb-bd > .hb-w b')?.textContent, nested: [...${card(".hb.sab")}.querySelectorAll(':scope > .hb-n > li > .hb-r .hb-w b')].map((b) => b.textContent), turnMark: ${card(".hb.sab")}.querySelector(':scope > .pg use')?.getAttribute('href') ?? ${card(".hb.sab")}.querySelector(':scope > .pg')?.getAttribute('class') }; })()`);
-      // Both children are in the project's Hive role: their titles, not "Hive" twice.
-      assert.deepEqual({ ...discCard, turnMark: undefined }, { status: "Running 2 min", line: "Discussion helper", kids: ["Checker", "Planner"], harness: "Map the release", nested: ["Read the changelog"], turnMark: undefined });
+      const discCard = await app.run(`(() => { const c = ${card(".crw-r")}; return { head: !!document.querySelector('.th .crw-h'), label: c.closest('.crw').getAttribute('aria-label'), name: c.querySelector('.crw-n')?.textContent, who: c.querySelector('.crw-m:not(.crw-mo)')?.textContent, status: c.querySelector('.crw-s')?.textContent, line: c.querySelector('.crw-t')?.textContent ?? null, kids: [...c.querySelectorAll(':scope > .hb-n > li > .hb-r .hb-w')].map((w) => [w.querySelector('b').textContent, w.querySelector('.q')?.textContent ?? null]).sort(), harness: ${card(".hb.sab")}.querySelector(':scope > .hb-bd > .hb-w b')?.textContent, nested: [...${card(".hb.sab")}.querySelectorAll(':scope > .hb-n > li > .hb-r .hb-w b')].map((b) => b.textContent), turnMark: ${card(".hb.sab")}.querySelector(':scope > .pg use')?.getAttribute('href') ?? ${card(".hb.sab")}.querySelector(':scope > .pg')?.getAttribute('class') }; })()`);
+      // Every one is in the project's Hive role: named by its work, the role beside it, never "Hive" three times.
+      assert.deepEqual({ ...discCard, turnMark: undefined }, { head: false, label: "Helper", name: "Discussion helper", who: "Hive", status: "Running 2 min", line: null, kids: [["Checker", "Hive"], ["Planner", "Hive"]], harness: "Map the release", nested: ["Read the changelog"], turnMark: undefined });
       // The harness card wears its turn's harness (Codex here), not the discussion's.
       assert.match(String(discCard.turnMark), /codex/, J(discCard));
       for (const mode of ["ink", "paper"]) {

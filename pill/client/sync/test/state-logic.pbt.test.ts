@@ -795,8 +795,8 @@ const VALID: Record<string, Gen<Json>> = {
     .array(gen.tuple(from(["a1", "a2"]), from(["q1", "q2", "q3"]), answerValue), { maxLength: 3 })
     .map((xs): Json => ({ answers: xs.map(([ask, part, value]) => ({ ask, part, value })) })),
   "member.set_ui_prefs": gen
-    .tuple(maybe(gen.bool()), maybe(gen.bool()), maybe(from<Json>(["nord", "pill", "custom:mine", "No", null])), maybe(from<Json>(["moss", "#a1b2c3", "default", "red;", null])), maybe(from<Json>([[], [OWN_THEME], [OWN_THEME, OWN_THEME], null])), json)
-    .map(([hide_settled_threads, hide_settled_outcomes, theme, accent, custom_themes, code_font]): Json => withFields({ hide_settled_threads, hide_settled_outcomes, appearance: withFields({ theme, accent, custom_themes, ...(theme === undefined ? { code_font } : {}) }) })),
+    .tuple(maybe(gen.bool()), maybe(gen.bool()), maybe(gen.bool()), maybe(from<Json>(["nord", "pill", "custom:mine", "No", null])), maybe(from<Json>(["moss", "#a1b2c3", "default", "red;", null])), maybe(from<Json>([[], [OWN_THEME], [OWN_THEME, OWN_THEME], null])), json)
+    .map(([hide_settled_threads, hide_settled_outcomes, answers_only, theme, accent, custom_themes, code_font]): Json => withFields({ hide_settled_threads, hide_settled_outcomes, answers_only, appearance: withFields({ theme, accent, custom_themes, ...(theme === undefined ? { code_font } : {}) }) })),
   "hub.queued_sent": gen.tuple(THREADS, from(["q1", "q2"])).map(([thread, message]): Json => ({ thread, message })),
   "wiki.review_schedule_set": gen
     .tuple(from(["p1", "p2"]), maybe(from(["off", "every_1h", "every_week", "hourly"])), maybe(gen.bool()))

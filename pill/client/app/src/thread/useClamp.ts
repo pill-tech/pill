@@ -2,6 +2,23 @@
 // answer): whether it holds more than it shows, and opening it when a keyboard reaches a control it cuts off.
 
 import { createEffect, createSignal, onCleanup } from "solid-js";
+import { noteLayoutRead } from "./follow";
+
+/**
+ * How many lines a cut must hide more than to be worth its fade and its toggle. That many or fewer, the toggle takes
+ * about the room the words would, so the box is drawn whole (`data-whole`). Every box cut by this hook needs its own CSS
+ * rule for `data-whole` that lifts its cut (discussions.css, inline-composer.css): without one its last lines are out of
+ * reach.
+ */
+const WORTH_LINES = 3;
+
+/** One line of a box's own words (px): its computed line height, or about it where that is `normal`. */
+export function lineOf(style: { lineHeight: string; fontSize: string }): number {
+  return parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.25;
+}
+
+/** Whether what a cut hides (`over`, px) is three lines or fewer of `line` px: too little to cut. A pixel for rounding. */
+export const tooFewToCut = (over: number, line: number): boolean => over > 1 && over <= WORTH_LINES * line + 1;
 
 /** Where a cut box's fade begins, as a share of its height: peer-consult.css's mask, `#000 70%` then transparent. */
 const FADE_FROM = 0.7;
@@ -47,7 +64,14 @@ export function useClamp(open: () => boolean, reveal?: () => void) {
   const measure = () => {
     asked = 0;
     if (!el || !el.isConnected || open()) return;
-    setLong(height(el) > el.clientHeight + 1);
+    // Measured clamped: a box drawn whole for its few lines more is asked again as the clamp would have it.
+    el.removeAttribute("data-whole");
+    const over = height(el) - el.clientHeight;
+    const few = tooFewToCut(over, lineOf(getComputedStyle(el)));
+    // That read laid the thread out with this box, and any beside it not measured yet, at its shortest.
+    noteLayoutRead(el);
+    if (few) el.setAttribute("data-whole", "");
+    setLong(over > 1 && !few);
   };
   // One measure a frame, however many changes came in it.
   const soon = () => {

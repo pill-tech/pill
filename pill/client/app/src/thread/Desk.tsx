@@ -158,8 +158,7 @@ export function Desk(props: DeskProps): JSX.Element {
   // thought, the action or the wait, in every pane: the band says it only when the reader is scrolled away from that
   // end, never a second copy under it. What stopped likewise when the thread's end says it (errorAtEnd), else always;
   // Done too, beside the owner, where it stands there.
-  // Scrolled up, the way back to the latest sits at the band's right end: beside the composer, never over the
-  // thread's own controls.
+  // Scrolled up, the way back to the latest sits at the band's right end, just over the composer.
   const facts = () => ({
     state: props.state,
     status: props.status,

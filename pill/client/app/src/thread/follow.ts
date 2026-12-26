@@ -90,6 +90,22 @@ export interface ThreadFollow {
   mount(opts?: { end?: boolean }): (() => void) | undefined;
 }
 
+/** The threads on the page, by their scroller: what each is told of a layout read inside it (`noteLayoutRead`). */
+const reads = new WeakMap<Element, (height: number) => void>();
+
+/**
+ * A part of a thread has just read its own layout (useClamp.ts): the thread it stands in, if any, is told how tall its
+ * turns were then. A turn drawn anew (a message sent, once the hub has it) is shorter until its parts have measured
+ * themselves, so that read pulls a thread held at its end up: untold, it takes that for the reader scrolling away, and
+ * the reply comes in out of sight. The layout is clean here, so the height costs no other.
+ */
+export function noteLayoutRead(part: Element): void {
+  for (let n = part.parentElement; n; n = n.parentElement) {
+    const note = reads.get(n);
+    if (note) return note(n.scrollHeight);
+  }
+}
+
 export function createThreadFollow(o: {
   scroller: () => HTMLElement | undefined;
   /** The long list, read once it is made (it is made from this follow's own reads). */
@@ -167,6 +183,13 @@ export function createThreadFollow(o: {
     const h = (known = el.scrollHeight);
     lowest = Math.min(lowest, h);
     return h;
+  };
+  const noteMeasure = (h: number) => {
+    lowest = Math.min(lowest, h);
+    // Told as none (the spacers drawn shorter, virtual.ts), it is no height read: the next scroll reads it.
+    known = h;
+    // Only ever higher between two scrolls: a turn shorter for a moment (one redrawn, about to grow back) is no end.
+    if (h > laidOut) laidOut = h;
   };
   // To the end now: one read of how tall the turns are (a layout, if anything changed since the last), then one write,
   // and only when it is short of the end. For what runs once the page is laid out already: an animation frame, a resize
@@ -439,6 +462,7 @@ export function createThreadFollow(o: {
     const scroller = o.scroller();
     if (!scroller || typeof ResizeObserver === "undefined") return;
     const el = scroller;
+    reads.set(el, noteMeasure);
     // Held at the end every frame while it opens (a margin or a gap that changes is no box that resizes).
     let holding = 0;
     const hold = () => {
@@ -567,11 +591,11 @@ export function createThreadFollow(o: {
     watchEnd();
     // The boundary: a turn shorter for a moment and grown back is told from the reader scrolling up only when the
     // moment was laid out by a read the thread knows of: its own (`tall`), the long list's measuring (virtual.ts
-    // `onMeasure`), the pane's (`noteMeasure`), or seen by its resize watch. A layout forced by anything else in that
-    // moment still reads as a scroll up once the thread has opened: as find in the page or a screen reader moving it
-    // does, it lets go, and Jump to latest is offered. So it does where the turn grew back only in part (`past` in
-    // `onScroll`): 200 shorter unseen, then 100 back, the scroll stands 100 above any end the thread knows of, where one
-    // grown back by no more than `PAST_CLAMP` is still taken for the clamp.
+    // `onMeasure`), the pane's (`noteMeasure`), a part's own (`noteLayoutRead`), or seen by its resize watch. A layout
+    // forced by anything else in that moment still reads as a scroll up once the thread has opened: as find in the page
+    // or a screen reader moving it does, it lets go, and Jump to latest is offered. So it does where the turn grew back
+    // only in part (`past` in `onScroll`): 200 shorter unseen, then 100 back, the scroll stands 100 above any end the
+    // thread knows of, where one grown back by no more than `PAST_CLAMP` is still taken for the clamp.
     const events = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
     for (const e of events) el.addEventListener(e, reader, { passive: true });
     // A finger's moves are all aimed at what it first touched, even once that is gone from the page (a streaming reply's
@@ -706,6 +730,7 @@ export function createThreadFollow(o: {
     };
     el.addEventListener("focusin", focused, { passive: true });
     return () => {
+      reads.delete(el);
       watchEnd = undefined;
       rehold = undefined;
       ro.disconnect();
@@ -764,13 +789,7 @@ export function createThreadFollow(o: {
       rehold?.();
     },
     tall,
-    noteMeasure: (h) => {
-      lowest = Math.min(lowest, h);
-      // Told as none (the spacers drawn shorter, virtual.ts), it is no height read: the next scroll reads it.
-      known = h;
-      // Only ever higher between two scrolls: a turn shorter for a moment (one redrawn, about to grow back) is no end.
-      if (h > laidOut) laidOut = h;
-    },
+    noteMeasure,
     noteTop: (top, height, view) => {
       const el = height === undefined || view === undefined ? o.scroller() : undefined;
       seen(top, height ?? el?.scrollHeight ?? lastHeight, view ?? el?.clientHeight ?? lastView);

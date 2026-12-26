@@ -31,9 +31,9 @@
    the button alone floats it instead in the empty gutter beside the composer, with no ground behind it (none of the
    overlay's edges or fill), on a tone that shows on the page and on a panel alike, Dark and Light. The band keeps the
    overlay's height, its button at its foot; it covers none of the thread, so the thread's scroll keeps no padding for it
-   (deskState.ts `deskCovers`). A narrow pane (a
-   tablet upright, a phone) has no gutter: there the overlay is as main draws it. A band that says something (who
-   works, what failed) is the overlay's too. ---- */
+   (deskState.ts `deskCovers`). A narrow pane (a tablet upright, a phone) has no gutter: the button floats over the
+   thread's foot there (thread-unified.css), a taller fade under it. A band that says something (who works, what
+   failed) is the overlay's too. ---- */
 .th>.desk[data-wide]>.desk-band.over:not([data-says]){z-index:2;inset-block:auto 8px;inset-inline:auto calc(-12px - var(--u-tap));align-items:flex-end;background:none;pointer-events:none}
 .th>.desk[data-wide]>.desk-band.over>.desk-dn{pointer-events:auto;background:color-mix(in srgb,var(--u-text) 14%,var(--u-ground));animation:desk-dn var(--u-move) var(--u-ease)}
 /* One place for the button on a wide pane, the turn running or ended: beside a band that says something it stands in the

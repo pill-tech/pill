@@ -7,7 +7,7 @@ import { crafted } from "../craft/which";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row, Window } from "@pill/sync";
-import { currentVersion, shows, switchers, versionsOf } from "@pill/sync";
+import { currentVersion, resolveMemberUiPrefs, shows, switchers, versionsOf } from "@pill/sync";
 import type { Switcher } from "@pill/sync";
 import { EditableMessage, MeDictated } from "./Versions";
 import { ForkConfirm, ForkedFrom, ReplyActions, forking, requestFork } from "./MessageActions";
@@ -30,9 +30,9 @@ import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, u
 import { latestGen, threadOrFetched } from "../paging";
 import { findThreadOpener, holderName, peek, sameStarted, startedLines, useChildRoles, useTrayRows } from "./threadRows";
 import { sendSaid } from "../shell/sendSaid";
-import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, spanTitle, str } from "../ui";
+import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, ran, spanTitle, str } from "../ui";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { known as knownAt } from "../times";
+import { dayClock, known as knownAt } from "../times";
 import { PromptCacheItems } from "./PromptCacheItems";
 import { CACHE_HARNESS, pickOf, runsOnHarness, setPromptCacheSaid } from "./promptCache";
 import { usePickerData } from "./pickerData";
@@ -67,7 +67,14 @@ import { type LeaseWaitInfo, parseLeaseWait } from "./leaseWait";
 import { sandboxStatusIcon, sandboxStatusLine } from "./sandboxStatus";
 import { hueOf, shownOf, unshown } from "./mentions";
 import { SelectionMenu } from "./SelectionMenu";
-import { HarnessSubagentCard, HelperCard, runStateOf, useChildThreadsLoaded, useHydrateChildren } from "./SubagentCard";
+import { HarnessSubagentCard, cardStateOf, runStateOf, useChildThreadsLoaded, useHydrateChildren } from "./SubagentCard";
+import { CrewCard } from "./CrewCard";
+import { isWorkBlock, layCrews, receiptOf, restsFolded } from "./crew";
+import type { CrewBlock, HelperBlock } from "./crew";
+import { ReadingDock } from "./ReadingDock";
+import { readAsLeft, retakeSeam, seamOf, withSeam, wroteSince } from "./reading";
+import type { Seam } from "./reading";
+import { readBefore, readElsewhere, useHubMarks } from "../seen";
 import type { Folds } from "./SubagentCard";
 import { copyEntityId } from "../clipboard";
 import { ExecWhere } from "./ExecBadge";
@@ -93,7 +100,7 @@ import { HistoricalJumpBanner } from "./search/HistoricalJumpBanner";
 import { OriginReturnStrip } from "./search/OriginReturnStrip";
 import { SearchSidePanel } from "./search/SearchSidePanel";
 import { useThreadSearch } from "./search/useThreadSearch";
-import { findKeyLabel, foldFor, foundSteps, freshSince, hitSelectors, jumpSettled, loaded as hitLoaded, onMac, searchableThread, turnFor } from "./search/model";
+import { blockFor, findKeyLabel, foldFor, foundSteps, freshSince, hitSelectors, jumpSettled, loaded as hitLoaded, onMac, searchableThread, turnFor } from "./search/model";
 import type { FindHit, TurnLike } from "./search/model";
 import { besideOf, closeBeside, keepReading, leaveBeside, mayLeaveBeside, openBeside, sameTarget, setBesideCheck, setBesideRev, setBesideView, takeReading, type Beside, type Reading } from "./besideStore";
 import { targetKey, type DeliverableTarget } from "../deliverables/DeliverableView";
@@ -146,7 +153,6 @@ import {
   givenOf,
   stepDetailOf,
   headWord,
-  helperMode,
   lastActive,
   liveEnd,
   liveEndSays,
@@ -171,7 +177,7 @@ import {
   hasDiscussionAction,
   isLegacyChannelThread,
 } from "./blocks";
-import type { BgJob, Mode, TrayItem } from "./blocks";
+import type { BgJob, TrayItem } from "./blocks";
 import { isCodeModeCall, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
 import { MindCard } from "./MindCard";
 import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
@@ -202,6 +208,7 @@ import { toast } from "../kit";
 // thread: never from the app's sheet or main.tsx.
 import "../design/peer-consult.css";
 import "../design/thread-unified.css";
+import "./discussions.css";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, createThreadFollow } from "./follow";
@@ -1160,33 +1167,6 @@ function Subagent(props: { block: Extract<Block, { kind: "agent" }>; thread: str
   );
 }
 
-/** A helper this turn started: its work card (SubagentCard), with the threads it started in turn, to any depth. */
-function Helper(props: { block: Extract<Block, { kind: "helper" }>; folds: Folds; parent: Row | null | undefined; waitingByAction: boolean }): JSX.Element {
-  const t = useRow("thread", () => props.block.thread);
-  const role = useRow("role", () => str(t()?.role) || null);
-  // A thread made for another role is one the parent did not start as its helper (`parent.as`).
-  const made = () => !!t() && str((t()!.parent as Row | null | undefined)?.as) !== "helper" && !!str(t()!.role) && str(t()!.role) !== str(props.parent?.role) && role()?.project_role !== "hive";
-  const state = () => {
-    const r = t();
-    if (!r) return props.block.state;
-    if ((r.quiet as Row | null | undefined)?.stuck_at) return "stuck";
-    if (r.state === "queued") return "queued";
-    return runsNow(r) ? "running" : "done";
-  };
-  return (
-    <HelperCard
-      thread={props.block.thread}
-      state={props.block.state}
-      at={props.block.at}
-      end={props.block.end}
-      folds={props.folds}
-      scope={props.block.key}
-      made={made()}
-      mode={helperMode(props.block.thread, state(), props.parent, props.waitingByAction)}
-    />
-  );
-}
-
 /** An ask of this thread, off the list of open ones, whose card stays where it is. */
 function staysDrawn(id: string): boolean {
   const r = the().row("ask", id);
@@ -1311,8 +1291,29 @@ function SessionDivider(props: { turn: Extract<Turn, { kind: "divider" }> }): JS
   );
 }
 
+/** Where the member had read to: a hairline, "New" and how much, under it what came since. */
+function FreshSeam(props: { turn: Extract<Turn, { kind: "fresh" }> }): JSX.Element {
+  const replies = () => `${props.turn.count} ${props.turn.count === 1 ? "reply" : "replies"}`;
+  return (
+    <div class="fsh num" data-k={props.turn.key} role="separator" aria-label={`New since ${dayClock(props.turn.at, now())}, ${replies()}`}>
+      <b aria-hidden="true">New</b>
+      <span aria-hidden="true">{replies()}</span>
+      <span class="fsh-r" aria-hidden="true" />
+      <time datetime={isoTime(props.turn.at)} title={fullTime(props.turn.at)} aria-hidden="true">
+        since {dayClock(props.turn.at, now())}
+      </time>
+    </div>
+  );
+}
+
 /** A block the turn's `Match` already told is words. */
-const textOf = (b: Block): Extract<Block, { kind: "text" }> => b as Extract<Block, { kind: "text" }>;
+const textOf = (b: { kind: string }): Extract<Block, { kind: "text" }> => b as Extract<Block, { kind: "text" }>;
+
+/** What a turn's line of counts is opened by, among the pane's open runs. */
+const receiptKeyOf = (turn: string) => `rcp:${turn}`;
+
+/** No block of a turn rests folded. */
+const NONE_RESTING: ReadonlySet<string> = new Set();
 
 function AgentTurn(props: {
   turn: Extract<Turn, { kind: "ag" }>;
@@ -1341,6 +1342,8 @@ function AgentTurn(props: {
   /** The files this turn made or last changed, drawn after its blocks (deliverablePlacement.ts), and the pane's width. */
   deliverables?: readonly PlacedDeliverable[];
   host?: () => number;
+  /** The member reads answers only: a finished turn's work rests folded to one line of counts. */
+  answers: boolean;
 }): JSX.Element {
   // Its row of actions shows while the pointer or the focus is on the turn (turnOver.ts).
   let turnEl: HTMLElement | undefined;
@@ -1369,6 +1372,22 @@ function AgentTurn(props: {
     const upto = replyForkPoint(props.turn);
     return upto && props.forkAt ? props.forkAt(upto) : null;
   });
+  const laid = createMemo(() => layCrews(props.turn.blocks));
+  // Answers only: a finished turn that said something has its work folded to one line of counts, opened by a press for
+  // that turn. A turn at work, one that failed, or one of work alone is drawn whole, and so is what of a finished one
+  // still runs, waits or failed (`restsFolded`): it stays in its place, out of the counts.
+  const foldsWork = createMemo(() => props.answers && !props.turn.live && !failure() && words().length > 0);
+  const helperRows = useRowsOf("thread", () => (foldsWork() ? props.turn.blocks.flatMap((b) => (b.kind === "helper" ? [b.thread] : [])) : []));
+  const resting = createMemo<ReadonlySet<string>>(() => {
+    if (!foldsWork()) return NONE_RESTING;
+    const rows = new Map(helperRows().map((r) => [str(r.id), r] as const));
+    const helper = (h: HelperBlock) => cardStateOf(rows.get(h.thread), h.state);
+    return new Set(laid().flatMap((b) => (restsFolded(b, { helper, agent: (a) => runStateOf(a.run, a.item) }) ? [b.key] : [])));
+  });
+  const receipt = createMemo(() => receiptOf(laid().filter((b) => resting().has(b.key)), (items) => summarizeWork(items).visible.filter((i) => i.kind === "action").length));
+  const receiptKey = () => receiptKeyOf(props.turn.key);
+  const receiptOpen = () => props.workOpen(receiptKey());
+  const drawn = createMemo(() => (receipt().length > 0 && !receiptOpen() ? laid().filter((b) => !resting().has(b.key)) : laid()));
   return (
     <article class="ag" data-k={props.turn.key} ref={(el: HTMLElement) => watchOver((turnEl = el))}>
       <h3 class={guest() ? "hd hd-g" : "hd"}>
@@ -1397,7 +1416,19 @@ function AgentTurn(props: {
           <PlayAloud text={() => spoken(props.turn)} thread={props.thread} />
         </Show>
       </h3>
-      <For each={props.turn.blocks} keyed={(b) => b.key}>
+      <Show when={receipt().length > 0}>
+        <div class="btw rcp" data-work={receiptKey()}>
+          <div class="wkh">
+            <button type="button" class="fold wk num" aria-expanded={receiptOpen() ? "true" : "false"} aria-label={`${receiptOpen() ? "Hide" : "Show"} the work: ${receipt().join(", ")}`} onClick={() => props.onToggleWork(receiptKey())}>
+              <Ic i="i-chev" class="ic s chv" />
+              <span class="wkt rcp-t">
+                <For each={receipt()}>{(w) => <span>{w}</span>}</For>
+              </span>
+            </button>
+          </div>
+        </div>
+      </Show>
+      <For each={drawn()} keyed={(b) => b.key}>
         {(b) => (
           <Switch>
             <Match when={b().kind === "text"}>
@@ -1427,8 +1458,9 @@ function AgentTurn(props: {
             <Match when={b().kind === "agent"}>
               <Subagent block={b() as Extract<Block, { kind: "agent" }>} thread={props.thread} harness={props.turn.harness ?? props.harness} folds={folds} onInspect={props.onInspect} running={props.running} />
             </Match>
-            <Match when={b().kind === "helper"}>
-              <Helper block={b() as Extract<Block, { kind: "helper" }>} folds={folds} parent={props.row} waitingByAction={props.waitingByAction} />
+            {/* The helpers it started one after another: one card, a row each (CrewCard.tsx). */}
+            <Match when={b().kind === "crew"}>
+              <CrewCard members={(b() as CrewBlock).members} folds={folds} parent={props.row} waitingByAction={props.waitingByAction} />
             </Match>
             <Match when={b().kind === "ask"}>
               <AskInThread id={(b() as Extract<Block, { kind: "ask" }>).ask} parent={props.row} running={props.running} />
@@ -2621,6 +2653,39 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       return next;
     });
   };
+  // Answers only (`feat:discussions_answers_only`): the member's own choice, the same on every device of theirs
+  // (`ui_prefs.answers_only`). Where the hub does not say it, the row is not read for it and nothing folds.
+  const offersAnswers = createMemo(() => hasFeature("discussions_answers_only"));
+  const mine = useRow("member", () => (offersAnswers() ? str(status()?.member) || null : null));
+  const wantsAnswers = createMemo(() => offersAnswers() && resolveMemberUiPrefs(mine() ?? null).answersOnly);
+  const [answersOnly, setAnswersOnly] = createSignal(untrack(wantsAnswers), { ownedWrite: true });
+  // Turned on or off, here or on another device: the turn being read stays where it is on screen as every other one
+  // grows or shrinks. Held at the end, the thread stays at its end.
+  createEffect(wantsAnswers, (on) => {
+    if (untrack(answersOnly) === on) return;
+    if (scroller && !follow.stuck) {
+      const top = scroller.getBoundingClientRect().top;
+      const at = [...scroller.querySelectorAll<HTMLElement>(":scope > [data-k]")].find((el) => el.getBoundingClientRect().bottom > top + 48);
+      if (at?.dataset.k) keepRowInPlace(at.dataset.k, "data-k");
+    }
+    setAnswersOnly(on);
+  });
+  /** Something of a turn's work is to be shown (Find, Lineage): its line of counts is opened first, or it is not drawn. */
+  const openReceiptFor = (turn: string, block: { kind: string } | null | undefined): boolean => {
+    const key = receiptKeyOf(turn);
+    if (!untrack(answersOnly) || !block || !isWorkBlock(block) || untrack(openWork).has(key)) return false;
+    setOpenWork((was) => new Set(was).add(key));
+    return true;
+  };
+  const saveAnswers = async (on: boolean) => {
+    let ok = false;
+    try {
+      ok = (await send("member.set_ui_prefs", { answers_only: on }).answer).ok;
+    } catch {
+      // The hub could not be asked: as a refusal, the choice goes back to what it keeps.
+    }
+    if (!ok) toast({ text: "Not saved", tone: "fault" });
+  };
   // The hub's and other agents' messages the reader opened, by turn key: held here, as the runs are, so a row the
   // virtual list draws again keeps it; another thread opened in the pane starts with every one folded.
   const [openSys, setOpenSys] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
@@ -2758,7 +2823,72 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const s = originPage.state();
     return s.started && !s.loading && !s.stale && s.error === null && !s.hasMore && openedRows().length >= s.loaded;
   });
-  const turns = createMemo<Turn[]>((was) => keepTurns(was, withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() })));
+  const laidTurns = createMemo<Turn[]>((was) => keepTurns(was, withDiscussions(withBackground(readTurns(), jobs()), started(), { whole: !workingSetActive() || originComplete() })));
+  // Where the member had read to (`reading.ts`), on whichever device they read it last: taken once as the thread comes on
+  // screen, before it counts as read, and again when they come back to a window they left open. It never moves as replies
+  // come in under their eyes, and goes once they write in the thread, here or on another device: they have caught up.
+  const me = () => str(status()?.member) || null;
+  const marksIn = useHubMarks();
+  const [seam, setSeam] = createSignal<Seam | null>(null, { ownedWrite: true });
+  const [seamMet, setSeamMet] = createSignal(false, { ownedWrite: true });
+  const takeSeam = (next: Seam | null) => {
+    setSeamMet(false);
+    setSeam(next);
+  };
+  let seamTaken: string | null = null;
+  /** The thread has older pieces than the window holds. */
+  const hasOlder = () => (window() as Window | undefined)?.more === true;
+  // The window left open: read up to what stood in it as it went out of sight, or further on another device since. A
+  // phone that wakes may find its line gone a moment later: what came is then told apart once the line is back.
+  const WAKES_MS = 15_000;
+  let left: { thread: string; at: number } | null = null;
+  let owed: { thread: string; at: number; until: number; dropped: boolean } | null = null;
+  const takeReturned = (was: { thread: string; at: number }, ts: readonly Turn[]): boolean => {
+    const next = seamOf(ts, Math.max(was.at, readElsewhere(was.thread)), untrack(me), untrack(hasOlder));
+    if (next) takeSeam(next);
+    return !!next;
+  };
+  createEffect(
+    // `live`: the hub has said what came since. A transcript kept from before is drawn first, and holds nothing new.
+    () => [props.id, laidTurns(), marksIn(), (window() as Window | undefined)?.live === true, (window() as Window | undefined)?.thread, hasOlder(), (window() as Window | undefined)?.detached === true] as const,
+    ([id, ts, known, live, of, older, jumped]) => {
+      if (seamTaken === id) {
+        const s = untrack(seam);
+        if (s && wroteSince(ts, s, untrack(me))) setSeam(null);
+        // More was new than the window held: its place is found as older turns are read in. Never in a window jumped to
+        // (Find), which holds other turns than the ones it was taken over.
+        else if (s?.cut !== undefined && !jumped && ts.length > 0) {
+          const next = retakeSeam(ts, s, untrack(me), older);
+          if (next !== s) takeSeam(next);
+        }
+        if (!owed) return;
+        if (owed.thread !== id) owed = null;
+        else if (!live) owed = owed.dropped || Date.now() < owed.until ? { ...owed, dropped: true } : null;
+        else if (owed.dropped) {
+          takeReturned(owed, ts);
+          owed = null;
+        }
+        return;
+      }
+      setSeam(null);
+      if (!known || !live || ts.length === 0 || (of && of !== id)) return;
+      seamTaken = id;
+      takeSeam(seamOf(ts, readBefore(id), untrack(me), older));
+    },
+  );
+  const onSight = () => {
+    const ts = untrack(laidTurns);
+    const thread = untrack(() => props.id);
+    owed = null;
+    if (document.visibilityState === "hidden") return void (left = { thread, at: readAsLeft(ts) });
+    const was = left;
+    left = null;
+    if (was?.thread === thread && was.at && !takeReturned(was, ts)) owed = { ...was, until: Date.now() + WAKES_MS, dropped: false };
+  };
+  document.addEventListener("visibilitychange", onSight);
+  onCleanup(() => document.removeEventListener("visibilitychange", onSight));
+  // Kept again with the seam in: made anew with each piece that streams in, it would be drawn again as often.
+  const turns = createMemo<Turn[]>((was) => keepTurns(was, withSeam(laidTurns(), seam())));
   // The pieces of the version that runs (`current`), whichever the reader looks at: whether a turn is open is that
   // version's, so an older version opened at a switcher neither hides a turn that streams nor opens one left behind.
   const currentPieces = createMemo(() => {
@@ -3397,6 +3527,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const k = liveSays()?.kind;
     return k === "you" || k === "stuck" || k === "peer" ? liveSays() : null;
   };
+  // The turn waits on a sub-agent (the group's line says so) while a command of its own still runs: the command keeps its
+  // live line, or nothing on screen would say it runs.
+  const runsBeside = () => {
+    const end = liveEnd(liveAg());
+    const work = end && liveAg()?.blocks.find((b) => b.key === end.block);
+    return work?.kind === "work" && work.items.some((i) => i.key === end!.item && i.kind === "action" && i.state === "running");
+  };
   // The thread waits on its background group: the group's line says so, and nothing else at the live end does.
   const trayWaits = () => trayWaitsOn(liveSays(), backgroundCount());
   // What the group counts has come in (the thread's window live from the hub, its row, its tool calls, the threads it
@@ -3450,10 +3587,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       if (!target.matches("button, a[href], summary, [tabindex]")) target.setAttribute("tabindex", "-1");
       target.focus({ preventScroll: true });
     };
+    endJump();
     follow.stuck = false;
     follow.upAt = performance.now();
     if (!away()) setAway(true);
     follow.watchEnd();
+    const turn = turns()[at] as Extract<Turn, { kind: "ag" }>;
+    openReceiptFor(turn.key, turn.blocks.find((b) => b.key === block));
     let tries = 0;
     const step = () => {
       const el = scroller?.querySelector<HTMLElement>(`[data-mc-key="${CSS.escape(block)}"]`);
@@ -4286,9 +4426,12 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   );
   // Show earlier stays the one button while older pieces come, page after page: it says so and is not pressed again,
   // and keeps the focus. Between pages read in one after another it holds a moment, so it does not flicker back.
-  // Older ones alone: a thread's first pieces on their way (`loading`, with nothing before them known: no `more`) are
-  // the pane opening, and held a moment as older ones they were said to be.
-  const loading = () => !!window()?.loading && !!window()?.more;
+  // Older than something drawn: as a thread opens, the hub may answer before the device's own copy of it is read (nothing
+  // held yet, all of it "older"), and "Loading earlier…" was then said of a thread only being opened.
+  const loading = () => {
+    const w = window() as Window | undefined;
+    return !!w?.loading && w.more && w.pieces.length > 0;
+  };
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
   let idle: ReturnType<typeof setTimeout> | undefined;
   createEffect(loading, (on) => {
@@ -4372,6 +4515,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // access; from the composer, a message that draws no bubble: a comment alone, one whose file still uploads): their own
   // say, as a Send from the composer is. Held at the end, Jump to latest gone, and put there.
   const sentHere = () => {
+    setSeam(null);
     sentUnheld();
     toTheEnd();
   };
@@ -4421,6 +4565,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       // one streams): the end as before, the turn's live words above it and the message under them both in sight, and
       // any prompt held before let go of. What was drawn as sent as the thread opened is only gone to, as before.
       if (sent && primedFor === props.id) {
+        // They have caught up as they write, before the hub has it: New goes with the bubble, never with its copy.
+        setSeam(null);
         const newest = sentAhead().find((p) => p.id === `pnd${maxN}`);
         if (goesTop(newest)) anchorOn(`pnd${maxN}`);
         else {
@@ -4583,6 +4729,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const [locating, setLocating] = createSignal(0, { ownedWrite: true });
   /** A hit on screen: its pieces read in (a jump away from the live tail when far), its version shown, its fold opened, the list walked to its turn. */
   const locate = async (hit: FindHit, live: () => boolean): Promise<Element | null> => {
+    endJump();
     setLocating((n) => n + 1);
     try {
       return await locateHit(hit, live);
@@ -4623,10 +4770,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         return next;
       });
     if (fold?.kind === "work" && !untrack(openWork).has(fold.key)) setOpenWork((was) => new Set(was).add(fold.key));
+    const receipt = openReceiptFor(t.key, blockFor(t, hit));
     const el = await walkTo(i, t.key, live);
     if (!el || !live()) return null;
     // A fold just opened draws its words a frame later.
-    if (fold) await frame();
+    if (fold || receipt) await frame();
     for (const sel of hitSelectors(hit)) {
       const n = el.querySelector(sel);
       if (n) return n;
@@ -4747,6 +4895,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Asked to go back to the live tail from a window jumped to, the window not yet swapped for it.
   let latestAsked = false;
   const toLatest = () => {
+    endJump();
     latestAsked = untrack(detached);
     anchorDrop();
     jumpToLatest();
@@ -5053,6 +5202,67 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const top = id === null ? undefined : r.tops.get(id);
     return at(id, top !== undefined && top >= r.land - 24);
   };
+  // The question being answered, once its own bubble has gone above the top, and the new replies above (ReadingDock.tsx).
+  const [docked, setDocked] = createSignal<{ question: string | null; fresh: number; least: boolean; gutter: number }>({ question: null, fresh: 0, least: false, gutter: 0 }, { ownedWrite: true, equals: (a, b) => a.question === b.question && a.fresh === b.fresh && a.least === b.least && a.gutter === b.gutter });
+  /** How far under the pane's top the dock reaches: a turn is read from there down. */
+  const DOCK = 48;
+  const readDock = () => {
+    // The room the pane keeps for its scroll bar: the dock ends where the bubbles do, short of it.
+    const gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
+    const none = { question: null, fresh: 0, least: false, gutter };
+    if (!scroller || untrack(covered)) return void setDocked(none);
+    const box = scroller.getBoundingClientRect();
+    const all = untrack(turns);
+    let at = -1;
+    let asksNext = false;
+    let seamTop = -1;
+    for (const el of scroller.querySelectorAll<HTMLElement>(":scope > [data-k]")) {
+      const r = el.getBoundingClientRect();
+      if (at >= 0 && el.matches("article.me") && r.top < box.bottom) asksNext = true;
+      if (el.dataset.k === "fresh" && r.bottom <= box.bottom) seamTop = r.top - box.top;
+      // A question still in sight is its own: the dock never lies over the bubble it stands for (a short first message
+      // at the thread's top ends about where the dock does).
+      if (at < 0 && r.bottom > box.top + (el.matches("article.me") ? 24 : DOCK)) at = all.findIndex((t) => t.key === el.dataset.k);
+    }
+    if (at < 0) return void setDocked(none);
+    let q = at;
+    while (q >= 0 && all[q]!.kind !== "me") q--;
+    // Held at the end with a later question on screen: that one is what is being answered, never the one above it.
+    const mark = q >= 0 && q < at && !(follow.stuck && asksNext) ? `p:${all[q]!.key}` : null;
+    const question = mark && untrack(landmarks).some((l) => l.id === mark) ? mark : null;
+    // Met only where it can be read: under the docked question it is not.
+    if (seamTop >= (question ? DOCK : 0) && !untrack(seamMet)) setSeamMet(true);
+    const s = untrack(seam);
+    const seamAt = s ? all.findIndex((t) => t.kind === "fresh") : -1;
+    // Cut by the window, it is above everything held, and its count the least there is.
+    const least = s?.cut !== undefined;
+    const above = least ? !untrack(detached) : seamAt >= 0 && seamAt < at && !untrack(seamMet);
+    setDocked({ question, fresh: s && above ? s.count : 0, least, gutter });
+  };
+  const dockedQuestion = createMemo(() => landmarks().find((l) => l.id === docked().question) ?? null);
+  let dockFrame = 0;
+  const scheduleDock = () => {
+    dockFrame ||= requestAnimationFrame(() => {
+      dockFrame = 0;
+      readDock();
+    });
+  };
+  onCleanup(() => dockFrame && cancelAnimationFrame(dockFrame));
+  onSettled(() => {
+    const el = scroller;
+    if (!el) return;
+    el.addEventListener("scroll", scheduleDock, { passive: true });
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(scheduleDock) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", scheduleDock);
+      ro?.disconnect();
+    };
+  });
+  createEffect(
+    () => [turns(), landmarks(), seam(), seamMet(), answersOnly(), !!covered()] as const,
+    () => scheduleDock(),
+  );
   // Read once a frame as the pane scrolls, only while the rail or the Outline is drawn; flung, a few times a second (every
   // landmark's place is read for it), and once more as the fling ends.
   const MARK_FLING_MS = 120;
@@ -5130,6 +5340,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
    * the pane moves, a calm ring that fades (none under reduced motion), and said aloud.
    */
   let jumpGen = 0;
+  /** Under the dock for what is no question (its own question docks over it); at the top for a question, which undocks. */
+  let landUnder = 0;
   const landOn = async (first: HTMLElement, find: () => HTMLElement | null, live: () => boolean) => {
     let el: HTMLElement | null = first;
     let letGo = false;
@@ -5137,7 +5349,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     for (let n = 0; n < 8 && live() && scroller; n++) {
       if (!el?.isConnected) el = find();
       if (!el) return null;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + 16);
+      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
       if (Math.abs(off) <= 1) break;
       const before = scroller.scrollTop;
       scroller.scrollTop = before + off;
@@ -5166,7 +5378,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       await frame();
       if (!el?.isConnected) el = find();
       if (!el) break;
-      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + 16);
+      const off = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (findTop() + landUnder + 16);
       const before = scroller.scrollTop;
       if (Math.abs(off) > 1) {
         scroller.scrollTop = before + off;
@@ -5187,6 +5399,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   };
   /** The landmark a walk is on its way to: the next key press steps from it, never from where the walk has got to. */
   let pendingMark: string | null = null;
+  /** A jump on its way is let go of: the reader has gone somewhere else (Jump to latest, a match of Find's, a card from the group). */
+  const endJump = () => {
+    jumpGen++;
+    pendingMark = null;
+  };
   const goTo = async (key: string | null, place: "turn" | "top" | "bottom", find: () => HTMLElement | null, said: string, mark: string | null) => {
     const gen = ++jumpGen;
     pendingMark = mark;
@@ -5230,11 +5447,54 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     if (!inner) return turn;
     return (turn ?? scroller).querySelector<HTMLElement>(inner) ?? turn;
   };
-  const jumpToLandmark = (l: Landmark) => void goTo(l.turnKey, l.place, markFind(l), `${KIND_WORD[l.kind]}, ${l.label}`, l.id);
+  /** How many pages of older pieces one press reads in looking for where the new replies start. */
+  const SEAM_PAGES = 25;
+  const jumpToSeam = async () => {
+    // More is new than the window holds: older pieces are read in until the first of it is, the end let go of meanwhile.
+    if (untrack(seam)?.cut !== undefined) {
+      const gen = ++jumpGen;
+      const id = props.id;
+      const pressed = performance.now();
+      follow.stuck = false;
+      follow.upAt = pressed;
+      if (!away()) setAway(true);
+      follow.watchEnd();
+      // Pages take as long as the hub does: the end held again meanwhile (Jump to latest, a Send), or the reader's own
+      // input on the messages since the press, is where they are now, and nothing takes them away from it.
+      const wanted = () => gen === jumpGen && props.id === id && !follow.stuck && follow.intent <= pressed;
+      const live = () => wanted() && !!scroller?.isConnected && untrack(seam)?.cut !== undefined;
+      for (let page = 0; page < SEAM_PAGES && live(); page++) {
+        const w = untrack(window) as Window | undefined;
+        if (!w?.more || w.failed) break;
+        const { after } = w;
+        if (!w.loading) more();
+        const came = await until(() => ((untrack(window) as Window | undefined)?.after ?? after) < after || !!(untrack(window) as Window | undefined)?.failed, live);
+        if (!came) break;
+        // The effect that takes the seam again runs after the window is read.
+        await frame();
+      }
+      if (!wanted()) return;
+      const found = untrack(seam);
+      if (!found && hasOlder()) return;
+      // Not reached (that many pages, no line), or new from its very start: as far up as is held.
+      if (!found || found.cut !== undefined) {
+        landUnder = 0;
+        return void goTo(null, "top", () => scroller?.querySelector<HTMLElement>(":scope > [data-k]") ?? null, "New replies", null);
+      }
+    }
+    // Clear of the docked question and of the fade under it (`.rdk-in::before`, 72px): a hairline has no height to spare.
+    landUnder = DOCK + 8;
+    void goTo("fresh", "turn", () => scroller?.querySelector<HTMLElement>('[data-k="fresh"]') ?? null, "New replies", null);
+  };
+  const jumpToLandmark = (l: Landmark) => {
+    landUnder = l.kind === "prompt" ? 0 : DOCK - 8;
+    void goTo(l.turnKey, l.place, markFind(l), `${KIND_WORD[l.kind]}, ${l.label}`, l.id);
+  };
   /** A chart, table or view in its turn, by its place among the turn's own of that kind. */
   const VIZ = { chart: "figure.viz:not(.vtbl):not(.vhv)", table: "figure.viz.vtbl", view: ".viz.vhv, p.fdv" } as const;
   const jumpToAsset = (a: Asset) => {
     if (assetsOver()) setAssetsOpen(false);
+    landUnder = DOCK - 8;
     const key = a.turnKey;
     const o = a.open;
     const find = (): HTMLElement | null => {
@@ -5380,9 +5640,25 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               <span class="th-word" data-bad={word() === "Failed" || word() === "Stuck" ? "" : undefined}>
                 {word()}
               </span>
+              <Show when={word() === "Running" && Number(row()?.running_since)}>
+                {(since) => (
+                  <time class="th-el num" datetime={isoDuration(now() - since())} title={`Since ${fullTime(since())}`}>
+                    {ran(now() - since())}
+                  </time>
+                )}
+              </Show>
               <ExecWhere thread={row()} project={m.projects().find((p) => p.id === row()?.project)}>
                 {(badge) => <span class="exw">{badge}</span>}
               </ExecWhere>
+              {/* What came while they were away, above where the thread opened: a fact of the thread, and the way to it. */}
+              <Show when={docked().fresh}>
+                {(n) => (
+                  <button type="button" class="th-new num" aria-label={`${docked().least ? `At least ${n()}` : n()} new ${n() === 1 ? "reply" : "replies"} above. Go to the first`} onClick={() => void jumpToSeam()}>
+                    <Ic i="i-up" class="ic s" />
+                    {docked().least ? `${n()}+` : n()} new
+                  </button>
+                )}
+              </Show>
             </p>
           </Show>
         </div>
@@ -5455,6 +5731,14 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                   <span class="mt num">{onMac() ? "⌘↑ ⌘↓" : "Ctrl+↑ Ctrl+↓"}</span>
                 </Show>
               </MenuItem>
+            </Show>
+            <Show when={offersAnswers()}>
+              <MenuCheckboxItem class="mi chk" value="answers" checked={wantsAnswers()} onCheckedChange={(on: boolean) => void saveAnswers(on)}>
+                <span>Answers only</span>
+                <MenuItemIndicator class="mt chk-i">
+                  <Ic i="i-check" class="ic s" />
+                </MenuItemIndicator>
+              </MenuCheckboxItem>
             </Show>
             <MenuItem class="mi" value="pin">
               {row()?.pinned ? "Unpin" : "Pin"}
@@ -5647,6 +5931,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           />
         </Show>
       </div>
+      <Show when={!covered()}>
+        <ReadingDock question={find.open() ? null : (dockedQuestion()?.label ?? null)} gutter={docked().gutter} scroller={() => scroller} onQuestion={() => dockedQuestion() && jumpToLandmark(dockedQuestion()!)} />
+      </Show>
       <div
         class={{ msgs: true, "msgs-over": deskOverFoot(), "msgs-over-up": deskOverFoot() && desk() === "needs" && !mobile() && !crafted() }}
         ref={(el) => (scroller = el)}
@@ -5803,6 +6090,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 <Match when={t().kind === "agent"}>
                   <AgentMessage turn={t() as Extract<Turn, { kind: "agent" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key)} />
                 </Match>
+                <Match when={t().kind === "fresh"}>
+                  <FreshSeam turn={t() as Extract<Turn, { kind: "fresh" }>} />
+                </Match>
                 <Match when={t().kind === "divider"}>
                   <SessionDivider turn={t() as Extract<Turn, { kind: "divider" }>} />
                 </Match>
@@ -5831,6 +6121,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     requestAt={(key) => requests().at.get(key)}
                     deliverables={placed().at.get(t().key)}
                     host={layout.host}
+                    answers={answersOnly()}
                   />
                 </Match>
               </Switch>
@@ -6009,7 +6300,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           </div>
         </Show>
         <Show when={liveEndKind() === "waiting"} fallback={
-          <Show when={ownLine()} fallback={<Show when={!trayWaits()}><Live turn={liveAg()} running={live()} thread={props.id} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
+          <Show when={ownLine()} fallback={<Show when={!trayWaits() || runsBeside()}><Live turn={liveAg()} running={live()} thread={props.id} sandbox={str(row()?.sandbox_status)} leaseWait={parseLeaseWait(row()?.lease_wait)} stop={!messageable()} stopping={stopping()} onStop={stop} /></Show>}>
             {(said) => (
               // The live end names exactly one thing (7.2): a question for the member, Stuck, or a question to another
               // thread. What holds the turn in the background group, and the group at rest, are the group's line.
@@ -6069,6 +6360,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           away={away() && !detached()}
           onJump={() => {
             if (!scroller) return;
+            endJump();
             if (detached()) return toLatest();
             // A reply parked below the fold (or a prompt held at the top) let go of, its room with it: to the end.
             anchorDrop();

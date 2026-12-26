@@ -361,17 +361,17 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
     assert.notEqual(jo.position, "fixed", `a job's output stays in its list: ${J(jo)}`);
     assert.equal(jo.pointerEvents, "auto", "and takes its clicks");
 
-    // A helper's card copies the helper's own thread, without leaving the lead.
-    await app.until(`document.querySelectorAll('.th .mc .mc-a .cpi').length > 0`, 15_000).catch((e) => {
+    // A helper's row (CrewCard.tsx) copies the helper's own thread, without leaving the lead.
+    await app.until(`document.querySelectorAll('.th .crw-r .cpi').length > 0`, 15_000).catch((e) => {
       // The lead's helpers are told in its first turn: a lead still queued for a slot never got to it.
       const t = rows(app.hub, "thread").find((x) => x.id === lead.id);
       const why = t?.state === "queued" ? "\nthe lead is still queued for a slot: This Mac's at_once in demo/rich.mjs is too small for what the rich seed starts" : "";
       throw new Error(`${e.message}\nthe lead: ${J({ state: t?.state, place: t?.place, turn: t?.turn })}${why}`);
     });
-    const card = await app.run(`(() => { const b = document.querySelector('.th .mc .mc-a .cpi'); return { label: b.getAttribute('aria-label'), name: b.closest('.mc').querySelector('.hb .hb-w b').textContent }; })()`);
+    const card = await app.run(`(() => { const b = document.querySelector('.th .crw-r .cpi'); return { label: b.getAttribute('aria-label'), name: b.closest('.crw-r').querySelector('.crw-n').textContent }; })()`);
     assert.equal(card.label, `Copy ID for ${card.name}`);
     const before = await app.run(`location.hash`);
-    await app.run(`window.__copied = []; document.querySelector('.th .mc .mc-a .cpi').click()`);
+    await app.run(`window.__copied = []; document.querySelector('.th .crw-r .cpi').click()`);
     await app.until(`${copied}.length === 1`);
     const helperId = (await app.run(copied))[0];
     const helper = threads.find((t) => t.id === helperId);

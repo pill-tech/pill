@@ -415,6 +415,22 @@ describe("the turn a hit is in, and the fold it hides in", () => {
     assert.equal(m.foldFor(turns[1], { seq: 6, last_seq: 7, block: 77 }), null);
     assert.equal(m.foldFor(turns[0], { seq: 3, last_seq: 3, block: 0 }), null);
   });
+  test("the block of an agent's turn a hit is in, words or work: none for one found by its time, or in no agent's turn", () => {
+    assert.equal(m.blockFor(turns[1], { seq: 9, last_seq: 9, block: 81 }).key, "w80");
+    assert.equal(m.blockFor(turns[1], { seq: 9, last_seq: 9, block: 0 }).key, "w80");
+    assert.equal(m.blockFor(turns[1], { seq: 6, last_seq: 7, block: 77 }).kind, "text");
+    assert.equal(m.blockFor(turns[1], { seq: 50, last_seq: 50, block: 999 }), null);
+    assert.equal(m.blockFor(turns[0], { seq: 3, last_seq: 3, block: 0 }), null);
+    assert.equal(m.blockFor(undefined, { seq: 3, last_seq: 3, block: 0 }), null);
+  });
+  test("a sub-agent's card, which keeps its call's block under a key of its own: its turn, its block and its node", () => {
+    const asked = { kind: "ag", key: "t60", at: 500, end: 600, blocks: [{ kind: "agent", key: "g90" }, { kind: "text", key: "b91" }] };
+    const hit = { seq: 70, last_seq: 70, block: 90, at: 9_000 };
+    assert.equal(m.turnFor([...turns, asked, { kind: "me", key: "m95", at: 8_000 }], hit), 5, "by its block, never the last turn before it in time");
+    assert.deepEqual(m.blockFor(asked, hit), { kind: "agent", key: "g90" });
+    assert.ok(m.hitSelectors(hit).includes('[data-mc-key="g90"]'));
+    assert.equal(m.blockFor(asked, { ...hit, block: 9 }), null, "a whole key, never the start of one");
+  });
   test("held pieces: by seq span (a joined piece's first) or block", () => {
     const pieces = [
       { seq: 20, first: 15, block: 5 },

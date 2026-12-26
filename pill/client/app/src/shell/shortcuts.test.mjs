@@ -711,6 +711,7 @@ const OFF_HEAD = {
 const OFF_HEAD_MATES = {
   "design/tablet-touch.css: .bd .app.r27:not(.phn) .s10e .tkbar>.xb": "Close task (outcome/Task.tsx): a plain .ib in the task's own .tkbar, never under .thh, .mh, .pgh or .sh",
   "design/tablet-touch.css: .bd .app.r27:not(.phn) .s10e .tkd>.ih>.cpi": "an open task's Copy ID (outcome/Task.tsx): a plain .ib in the task's own header.ih, never under .thh, .mh, .pgh or .sh",
+  "design/thread-unified.css: .th>.desk:not([data-wide])>.desk-band>.desk-dn": "Jump to latest over the thread's foot (thread/Desk.tsx): a plain .ib in the Desk's own band, never under .thh, .mh, .pgh or .sh",
   "design/tablet-touch.css: .bd .app.r27:not(.phn) .asx .amh>.btn.apreb": "the Assistant bar's Pre-approve in words (assistant/Assistant.tsx): a .btn, which takes no shade, in its own header.amh",
 };
 

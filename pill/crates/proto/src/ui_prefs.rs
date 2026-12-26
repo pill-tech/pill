@@ -2,9 +2,9 @@
 //! every device of his reads the same: the order and folding of Search's
 //! categories and of the sidebar's sections, the models he starred in
 //! the model picker, which Settled sections the sidebar hides, which of the
-//! sidebar's thread sections (Working, Waiting, Snoozed) it shows, and how
-//! the app looks to him ([`AppearancePrefs`]: theme, accent, fonts, code and
-//! his own themes).
+//! sidebar's thread sections (Working, Waiting, Snoozed) it shows, whether
+//! his threads are read as their answers only, and how the app looks to him
+//! ([`AppearancePrefs`]: theme, accent, fonts, code and his own themes).
 //!
 //! Changed with `member.set_ui_prefs` ([`MemberSetUiPrefs`]), a patch: a
 //! field left out is kept as it was.
@@ -231,8 +231,8 @@ impl<'de> Deserialize<'de> for AppearancePrefs {
 
 /// A member's UI preferences. Each left out is the default: Search's and
 /// the sidebar's default order, nothing folded, nothing starred, every
-/// Settled section shown, Working and Snoozed shown, Waiting not, the app as
-/// Pill comes.
+/// Settled section shown, Working and Snoozed shown, Waiting not, a thread
+/// drawn with all of its work, the app as Pill comes.
 ///
 /// As kept on the member row it reads whatever a later release wrote: a
 /// category or section this build does not know is dropped from an order
@@ -280,6 +280,11 @@ pub struct MemberUiPrefs {
     /// still finds snoozed threads.
     #[serde(default, skip_serializing_if = "is_false", deserialize_with = "tolerant_bool")]
     pub hide_snoozed_threads: bool,
+    /// A thread's finished replies are drawn as their answers, the work of
+    /// each folded to one line (only `true` is kept; none is off). Drawn
+    /// only where the hub says `feat:discussions_answers_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_on")]
+    pub answers_only: Option<bool>,
     /// How the app looks to him: theme, accent, fonts, code and his own
     /// themes. Left out, as Pill comes.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tolerant_appearance")]
@@ -344,6 +349,14 @@ where
 {
     let given = Option::<Tolerant<bool>>::deserialize(deserializer)?;
     Ok(matches!(given, Some(Tolerant::Known(true))))
+}
+
+/// A kept choice that is on or not set: [`tolerant_bool`], off read as none.
+fn tolerant_on<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(tolerant_bool(deserializer)?.then_some(true))
 }
 
 /// A kept appearance: what this build knows of it; nothing known, none.
@@ -468,6 +481,7 @@ impl MemberUiPrefs {
             && !self.show_waiting_section
             && !self.hide_working_section
             && !self.hide_snoozed_threads
+            && self.answers_only.is_none()
             && self.appearance.as_ref().is_none_or(AppearancePrefs::is_empty)
     }
 }
@@ -566,6 +580,10 @@ pub struct MemberSetUiPrefs {
     /// always finds snoozed threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_snoozed_threads: Option<bool>,
+    /// Fold (`true`) or show (`false`) the work of each finished reply in a
+    /// thread, its answer always shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers_only: Option<bool>,
     /// How the app looks: theme, accent, fonts, code and the member's own
     /// themes. A patch too: `null` in it goes back to the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -586,6 +604,7 @@ impl MemberSetUiPrefs {
             && self.show_waiting_section.is_none()
             && self.hide_working_section.is_none()
             && self.hide_snoozed_threads.is_none()
+            && self.answers_only.is_none()
             && self.appearance.as_ref().is_none_or(AppearancePrefsPatch::is_empty)
     }
 }
@@ -827,6 +846,9 @@ pub fn apply_patch(held: Option<&MemberUiPrefs>, patch: &MemberSetUiPrefs) -> Re
     if let Some(hide) = patch.hide_snoozed_threads {
         out.hide_snoozed_threads = hide;
     }
+    if let Some(on) = patch.answers_only {
+        out.answers_only = on.then_some(true);
+    }
     if let Some(appearance) = patch.appearance.as_ref().filter(|patch| !patch.is_empty()) {
         out.appearance = apply_appearance_patch(out.appearance.as_ref(), appearance)?;
     }
@@ -1003,6 +1025,45 @@ mod tests {
         assert_eq!(apply_patch(Some(&kept), &patch).unwrap().as_ref(), Some(&kept), "again: the same");
         let off = MemberSetUiPrefs { show_waiting_section: Some(false), hide_working_section: Some(false), hide_snoozed_threads: Some(false), hide_settled_threads: Some(false), ..Default::default() };
         assert_eq!(apply_patch(Some(&kept), &off).unwrap(), None, "the last switch off: no prefs");
+    }
+
+    /// Answers only is none until chosen: on is written, off goes back to
+    /// none, and a kept one reads anything a later release wrote.
+    #[test]
+    fn answers_only_is_kept_only_when_on_and_reads_anything() {
+        assert_eq!(MemberUiPrefs::default().answers_only, None);
+        let on: MemberUiPrefs = serde_json::from_value(json!({ "answers_only": true })).unwrap();
+        assert_eq!(on.answers_only, Some(true));
+        assert!(!on.is_empty());
+        assert_eq!(serde_json::to_value(&on).unwrap(), json!({ "answers_only": true }));
+        for odd in [json!(false), json!(null), json!("yes"), json!(1), json!({ "mode": "later" }), json!([true])] {
+            let kept: MemberUiPrefs = serde_json::from_value(json!({ "answers_only": odd.clone(), "hide_settled_threads": true })).unwrap_or_else(|e| panic!("{odd}: {e}"));
+            assert_eq!(kept.answers_only, None, "{odd}");
+            assert!(kept.hide_settled_threads, "{odd}: the rest still reads");
+            assert_eq!(serde_json::to_value(&kept).unwrap(), json!({ "hide_settled_threads": true }), "{odd}: never written back");
+        }
+        // A row from before it reads as it did.
+        let before: MemberUiPrefs = serde_json::from_value(json!({ "hide_snoozed_threads": true })).unwrap();
+        assert_eq!(before, MemberUiPrefs { hide_snoozed_threads: true, ..Default::default() });
+    }
+
+    #[test]
+    fn an_answers_only_patch_is_strict_leaves_the_rest_and_clears_to_none() {
+        for bad in [json!("true"), json!(1), json!({})] {
+            assert!(serde_json::from_value::<MemberSetUiPrefs>(json!({ "answers_only": bad.clone() })).is_err(), "{bad}");
+        }
+        assert!(serde_json::from_value::<MemberSetUiPrefs>(json!({ "answers_only": null })).unwrap().is_empty());
+        let on: MemberSetUiPrefs = serde_json::from_value(json!({ "answers_only": true })).unwrap();
+        let off: MemberSetUiPrefs = serde_json::from_value(json!({ "answers_only": false })).unwrap();
+        assert!(!on.is_empty() && !off.is_empty());
+        let held = MemberUiPrefs { hide_settled_threads: true, ..Default::default() };
+        let kept = apply_patch(Some(&held), &on).unwrap().unwrap();
+        assert_eq!(kept, MemberUiPrefs { hide_settled_threads: true, answers_only: Some(true), ..Default::default() });
+        assert_eq!(apply_patch(Some(&kept), &on).unwrap().as_ref(), Some(&kept), "again: the same");
+        let other = MemberSetUiPrefs { hide_snoozed_threads: Some(true), ..Default::default() };
+        assert_eq!(apply_patch(Some(&kept), &other).unwrap().unwrap().answers_only, Some(true), "left out, kept");
+        assert_eq!(apply_patch(Some(&kept), &off).unwrap(), Some(held));
+        assert_eq!(apply_patch(None, &off).unwrap(), None, "off with nothing kept: still nothing");
     }
 
     #[test]

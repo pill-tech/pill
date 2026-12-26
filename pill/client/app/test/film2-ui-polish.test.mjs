@@ -446,12 +446,12 @@ test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: stacked helper ca
     await app.run(`(Object.assign(window.__over, ${J(over)}), window.__inject[${J(D)}] = ${J(pieces)}, true)`);
     await app.until(synced(helpers[2]), 15_000);
     await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(D)} } })`);
-    // The phone draws each helper as one link into it (`.mc-link`), the wider screens as the card with its status.
-    await app.until(`document.querySelectorAll(${J(width > 600 ? ".th .mc[data-kind=helper] .hb.hbp .hb-t" : ".th .mc.mc-link[data-kind=helper]")}).length >= 3`, 20_000);
+    // One card for the three, a row each with its status, on every screen (CrewCard.tsx).
+    await app.until(`document.querySelectorAll(".th .crw-r .crw-s").length >= 3`, 20_000);
     for (const m of ["ink", "paper"]) {
       await mode(app, m);
       const got = await app.run(`(() => { ${R}
-        const cards = [...document.querySelectorAll('.th .mc[data-kind=helper]')].map((c) => { const t = c.querySelector('.hb-t'); return { name: (c.querySelector('.hb-w b, .mc-n')?.textContent ?? '').trim(), card: R(c), status: t ? R(t) : null, spill: c.scrollWidth - c.clientWidth, col: R(c.parentElement), colIn: ((p) => { const s = getComputedStyle(p); return p.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); })(c.parentElement) }; });
+        const cards = [...document.querySelectorAll('.th .crw-r')].map((c) => { const t = c.querySelector('.crw-s'); return { name: (c.querySelector('.crw-n')?.textContent ?? '').trim(), card: R(c), status: t ? R(t) : null, spill: c.scrollWidth - c.clientWidth, col: R(c.parentElement), colIn: ((p) => { const s = getComputedStyle(p); return p.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); })(c.parentElement) }; });
         return { cards, page: document.scrollingElement.scrollWidth - innerWidth };
       })()`);
       const cards = got.cards, tag = `${width} ${m}`;
@@ -464,7 +464,7 @@ test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: stacked helper ca
         assert.ok(Math.abs(c.card.w - c.colIn) <= 1, `${tag}: the column's whole width: ${J(c)}`);
         assert.ok(c.spill <= 1, `${tag}: ${c.name} spills ${c.spill}px past its own box`);
         assert.ok(c.card.left >= 0 && c.card.right <= width, `${tag}: ${c.name} inside the screen: ${J(c.card)}`);
-        if (width > 600) assert.ok(c.status && Math.abs(c.status.right - cards[0].status.right) <= 0.5, `${tag}: one right edge for the status: ${J(cards.map((x) => [x.name, x.status?.right]))}`);
+        assert.ok(c.status && Math.abs(c.status.right - cards[0].status.right) <= 0.5, `${tag}: one right edge for the status: ${J(cards.map((x) => [x.name, x.status?.right]))}`);
       }
       await shoot(app, `${view}-${m}-helper-cards`);
     }

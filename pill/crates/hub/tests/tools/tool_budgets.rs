@@ -494,8 +494,10 @@ mod budget {
         // Appearance Wave A1 (2026-12-25): `appearance`, its fonts and a
         // theme's whole palette (`AppearancePrefsPatch`), +2_792 B, sent only
         // by a hub that offers it (`Catalog::without_appearance`). Was 3072
-        // (3043).
-        ("member_set_ui_prefs", 5888), // 5835
+        // (3043). Since the Discussions redesign
+        // (itm_01MAN74PGXM2KX29RNV06MJ1VA) also `answers_only`. Was 5888
+        // (5835).
+        ("member_set_ui_prefs", 6080), // 6011
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).

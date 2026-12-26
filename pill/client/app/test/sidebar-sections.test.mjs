@@ -46,7 +46,7 @@ test("the folds in order, each under its switch; Settled as before", () => {
   const at = (s) => threads.indexOf(s);
   assert.ok(alone > 0 && alone < at('<Fold name="Working"'), "the folds travel with their half");
   assert.match(threads, /<Show when=\{sections\(\)\.working\}>\s*<Fold name="Working"/);
-  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\}>/);
+  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\} peek=\{current\(\)\}>/);
   assert.match(threads, /<Show when=\{!sections\(\)\.hideSnoozed\}>\s*<Fold name="Snoozed"/);
   assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold name="Settled"/);
   assert.ok(at('<Fold name="Working"') < at('<Fold name="Waiting"') && at('<Fold name="Waiting"') < at('<Fold name="Snoozed"') && at('<Fold name="Snoozed"') < at('<Fold name="Settled"'), "Working, Waiting, Snoozed, Settled");

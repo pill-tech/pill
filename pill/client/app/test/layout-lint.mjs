@@ -663,6 +663,15 @@ const AUDIT_EXPR = `(() => {
     const r = el.getBoundingClientRect();
     return r.width > 0.5 && r.height > 0.5;
   };
+  // What takes a tap at a point. The question docked over a discussion lets a finger through, so a swipe that begins on
+  // it scrolls the messages, and takes the tap that lands on them where it stands, 4px past its line (ReadingDock.tsx).
+  const tapAt = (x, y) => {
+    const h = document.elementFromPoint(x, y);
+    const q = h && h.closest('.msgs') ? h.closest('.th')?.querySelector(':scope > .rdk .rdk-q') : null;
+    if (!q || getComputedStyle(q).pointerEvents !== 'none') return h;
+    const r = q.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top - 4 && y <= r.bottom + 4 ? q : h;
+  };
   const labelOf = (el) => {
     const t = (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
     const cls = typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
@@ -818,28 +827,31 @@ const AUDIT_EXPR = `(() => {
           // foot (\`.ofl-acts\`) is the same: sticky on its page's foot, over the rows that scroll under it; and so is a Settings
           // page's bar where it stays while the page scrolls (the theme builder's, which holds Save). The Desk's band while the
           // reader is scrolled away (\`.desk-band.over\`) is one only as laid over the thread's foot (absolute), opaque over
-          // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not.
+          // the turns that scroll under it; kept in its row (over an open Terminal, or at the end too) it is not. So is the
+          // question docked over a discussion's messages (\`.rdk-in\`, thread/ReadingDock.tsx), and over nothing but them: they
+          // fade out under it. Meeting anything else of the pane (a preview's stop, moved there) is said.
           const FLOATING = ':popover-open, dialog[open], [role="dialog"], [role="alertdialog"], [data-slot=popover-content][data-open], [data-slot=menu-content][data-open], [data-slot=dialog-content][data-open], .u-toasts';
-          const floating = (e) => {
+          const floating = (e, other) => {
             try {
               if (e.matches(FLOATING)) return true;
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
+              if (e.matches('.rdk-in')) return getComputedStyle(e).position === 'absolute' && !!other.closest('.msgs');
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
               if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts, .us-page > .u-bar)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }
           };
-          const hit = document.elementFromPoint((Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2, (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2);
+          const hit = tapAt((Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2, (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2);
           const layered = (topEl, under) => {
             if (!hit) return false;
             let layer = null;
             for (let e = topEl.parentElement; e && e !== document.body; e = e.parentElement) {
               if (e.contains(under)) return false;
-              if (floating(e)) { layer = e; break; }
+              if (floating(e, under)) { layer = e; break; }
             }
             if (!layer || !layer.contains(hit)) return false;
             // The other's own layers, up to where the two meet: one there and the two layers collide.
-            for (let e = under.parentElement; e && !e.contains(layer); e = e.parentElement) if (floating(e)) return false;
+            for (let e = under.parentElement; e && !e.contains(layer); e = e.parentElement) if (floating(e, topEl)) return false;
             return true;
           };
           if (layered(aEl, bEl) || layered(bEl, aEl)) continue;
@@ -1007,6 +1019,15 @@ const FLOORS_EXPR = (phone) => `(() => {
     const t = (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
     const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
     return el.tagName.toLowerCase() + cls + (t ? ' ("' + t + '")' : '');
+  };
+  // What takes a tap at a point, as AUDIT_EXPR reads it (each is run alone). The question docked over a discussion lets a finger through, so a swipe that begins on
+  // it scrolls the messages, and takes the tap that lands on them where it stands, 4px past its line (ReadingDock.tsx).
+  const tapAt = (x, y) => {
+    const h = document.elementFromPoint(x, y);
+    const q = h && h.closest('.msgs') ? h.closest('.th')?.querySelector(':scope > .rdk .rdk-q') : null;
+    if (!q || getComputedStyle(q).pointerEvents !== 'none') return h;
+    const r = q.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top - 4 && y <= r.bottom + 4 ? q : h;
   };
   // Any CSS colour to sRGB 0-255 and alpha 0-1, through a canvas (it takes color-mix, oklch, color(srgb ..)).
   const cv = document.createElement('canvas'); cv.width = cv.height = 1;
@@ -1259,7 +1280,7 @@ const FLOORS_EXPR = (phone) => `(() => {
       // area (a later positioned box, an overlay) rather than the area simply ending at the target's edge. Said with
       // the finding, so a target that a cover takes now and then names its cover.
       let over = null;
-      const hits = (x, y) => { const h = document.elementFromPoint(x, y); const ok = !!h && (h === t || t.contains(h)); if (!ok && h && !over && !h.contains(t)) over = labelOf(h); return ok; };
+      const hits = (x, y) => { const h = tapAt(x, y); const ok = !!h && (h === t || t.contains(h)); if (!ok && h && !over && !h.contains(t)) over = labelOf(h); return ok; };
       const okH = r.height + 0.5 >= need || (hits(cxp, cyp - need / 2 + 1) && hits(cxp, cyp + need / 2 - 1));
       const okW = r.width + 0.5 >= need || (hits(cxp - need / 2 + 1, cyp) && hits(cxp + need / 2 - 1, cyp));
       if (!okH || !okW) say('touch-target', labelOf(el) + ' is ' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px (needs ' + need + 'x' + need + ')' + (over ? '; its tap area is covered by ' + over : ''));

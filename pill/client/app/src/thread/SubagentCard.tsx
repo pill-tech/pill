@@ -9,21 +9,17 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
-import { openThread, place } from "../route";
-import { STARTED_BY_MOST, hydrator, link, send, threadsStartedBy, useRow, useRowsLoaded, workingSetActive } from "../sync";
+import { openThread } from "../route";
+import { STARTED_BY_MOST, hydrator, link, threadsStartedBy, useRow, useRowsLoaded, workingSetActive } from "../sync";
 import { directChildrenMissing } from "../paging";
 import { indexThread } from "./lineage";
 import type { IndexThread } from "./lineage";
 import { Ic, Pg, ago, cap, isoTime, markOf, now, ran, spanTitle, str } from "../ui";
-import { CopyIdButton } from "../CopyId";
-import { StaticAvatar } from "../board/RoleBotAvatar";
-import { palSeedOf } from "../board/pillPal/traits";
 import { threadMark } from "../shell/grouping";
 import { modelWords } from "./modelWords";
-import { Inline, plain } from "../md/inline";
+import { Inline } from "../md/inline";
 import type { Mode, SubagentRun, WorkItem } from "./blocks";
 import { MindCard } from "./MindCard";
-import { isStopping, requestStop } from "./stopping";
 import { cleanActionLabel } from "./actionLanguage";
 
 /** The nested lists drawn open: depth 1 (what the card's agent started) and 2. A deeper list waits behind its fold. */
@@ -251,7 +247,7 @@ const nextId = (p: string) => `${p}-${++made}`;
  * What a card's status says on hover, its start known: when it started, and how long it took or has run (`spanTitle`).
  * Nothing without words or a start, as `Status` draws no `<time>` then.
  */
-function statusTitle(state: CardState, words: string, from: number | null | undefined, to: number | null | undefined): string | undefined {
+export function statusTitle(state: CardState, words: string, from: number | null | undefined, to: number | null | undefined): string | undefined {
   return words && from ? spanTitle(from, state === "running" ? null : (to ?? null), state === "running", now()) : undefined;
 }
 
@@ -260,7 +256,7 @@ function statusTitle(state: CardState, words: string, from: number | null | unde
  * its start known (`from`) it is a `<time>`, whose hover says when it started and how long it took or has run, as a
  * line of work's does.
  */
-function Status(props: { state: CardState; words: string; class: string; from?: number | null; to?: number | null }): JSX.Element {
+export function Status(props: { state: CardState; words: string; class: string; from?: number | null; to?: number | null }): JSX.Element {
   // The card's face (`.mc-hit`) carries the same hover (`statusTitle`): it lies over this one and opens the card.
   const bad = () => props.state === "failed" || props.state === "stuck";
   const cls = () => `${props.class} num${bad() ? " bad" : ""}`;
@@ -374,9 +370,10 @@ function Branch(props: { count: number; depth: number; folds?: Folds; fold: stri
 /** The threads `parent` started, each with the ones it started in turn: a card's or a task's nested list. */
 /**
  * The threads `parent` started, each with the ones it started in turn: a card's or a task's nested list. `folds` and
- * `scope` (its card's block key) keep what the reader opened across redraws; left out, each fold keeps its own.
+ * `scope` (its card's block key) keep what the reader opened across redraws; left out, each fold keeps its own. `byWork`:
+ * each named by the work it was given (its title), its role beside it (a crew's rows, CrewCard.tsx).
  */
-export function ChildThreadList(props: { parent: string; ancestors: ReadonlySet<string>; depth?: number; label: string; from: string; class?: string; folds?: Folds; scope?: string }): JSX.Element {
+export function ChildThreadList(props: { parent: string; ancestors: ReadonlySet<string>; depth?: number; label: string; from: string; class?: string; folds?: Folds; scope?: string; byWork?: boolean }): JSX.Element {
   const depth = () => props.depth ?? 1;
   const kids = useChildThreads(
     () => (depth() <= TREE_DEPTH ? props.parent : null),
@@ -388,7 +385,7 @@ export function ChildThreadList(props: { parent: string; ancestors: ReadonlySet<
   return (
     <Show when={kids().length > 0}>
       <Nest id={id} items={kids()} keyOf={(t) => str(t.id)} depth={depth()} label={props.label} from={props.from} class={props.class} folds={props.folds} fold={`${scope()}:m:`}>
-        {(t) => <ChildThread t={t()} depth={depth()} ancestors={props.ancestors} folds={props.folds} scope={scope()} path={str(t().id)} shared={roles()} />}
+        {(t) => <ChildThread t={t()} depth={depth()} ancestors={props.ancestors} folds={props.folds} scope={scope()} path={str(t().id)} shared={roles()} byWork={props.byWork} />}
       </Nest>
     </Show>
   );
@@ -407,7 +404,7 @@ function useSiblingRoles(kids: Accessor<Row[]>): Accessor<ReadonlyMap<string, nu
 }
 
 /** One thread in a nested list: its harness, who it is, where it stands, its latest line; a tap opens it. */
-function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<string>; folds?: Folds; scope: string; path: string; shared: ReadonlyMap<string, number> }): JSX.Element {
+function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<string>; folds?: Folds; scope: string; path: string; shared: ReadonlyMap<string, number>; byWork?: boolean }): JSX.Element {
   const m = useModel();
   const id = () => str(props.t.id);
   const role = useRow("role", () => str(props.t.role) || null);
@@ -415,8 +412,11 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
   const name = () => {
     const r = str(props.t.role);
     const title = str(props.t.title).trim();
+    if (props.byWork && title) return title;
     return r && (props.shared.get(r) ?? 0) > 1 && title ? title : nameOf(props.t, role(), "Helper");
   };
+  // Named by its work, it says who does it too.
+  const who = () => (props.byWork ? cap(str(role()?.name)) : "");
   const state = () => cardStateOf(props.t);
   const times = () => threadTimes(state(), props.t, 0, Number(props.t.last_at) || 0);
   const words = () => threadStatusWords(state(), props.t, 0, Number(props.t.last_at) || 0, now());
@@ -434,6 +434,9 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
         <Mark harness={str(props.t.harness)} />
         <span class="hb-w">
           <b>{name()}</b>
+          <Show when={who() && who() !== name()}>
+            <span class="q">{who()}</span>
+          </Show>
           <Show when={model()}>
             <span class="q">{model()}</span>
           </Show>
@@ -452,87 +455,11 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
         fold={`${props.scope}:b:${props.path}`}
         render={(nid) => (
           <Nest id={nid} items={kids()} keyOf={(t) => str(t.id)} depth={props.depth + 1} label={`Started by ${name()}`} from={name()} folds={props.folds} fold={`${props.scope}:m:${props.path}`}>
-            {(t) => <ChildThread t={t()} depth={props.depth + 1} ancestors={below()} folds={props.folds} scope={props.scope} path={`${props.path}/${str(t().id)}`} shared={roles()} />}
+            {(t) => <ChildThread t={t()} depth={props.depth + 1} ancestors={below()} folds={props.folds} scope={props.scope} path={`${props.path}/${str(t().id)}`} shared={roles()} byWork={props.byWork} />}
           </Nest>
         )}
       />
     </li>
-  );
-}
-
-/**
- * A helper or role thread this turn started: its own pal in the card's left bay, who it is, what it runs on, where it
- * stands, its latest line and the way into its thread; then the threads it started, to any depth. It is part of the
- * timeline, so it scrolls away with the turn and never follows the reader.
- */
-export function HelperCard(props: { thread: string; state: string; at: number; end: number; folds?: Folds; scope?: string; mode?: Mode | null; made?: boolean }): JSX.Element {
-  const t = useRow("thread", () => props.thread);
-  const role = useRow("role", () => str(t()?.role) || null);
-  const m = useModel();
-  const palRole = () => str(role()?.name) || str(t()?.handle).replace(/-[0-9a-z]+$/, "") || "workhorse";
-  const name = () => nameOf(t(), role(), "Helper");
-  const hue = () => (t()?.hue === undefined || t()?.hue === null ? null : Number(t()!.hue));
-  const state = () => cardStateOf(t(), props.state);
-  const times = () => threadTimes(state(), t(), props.at, props.end);
-  const words = () => threadStatusWords(state(), t(), props.at, props.end, now());
-  const line = () => activityOf(t(), name());
-  const model = () => modelSaid(t(), m.models());
-  // The way back up is never drawn as a child: the helper itself and the thread(s) it came from.
-  const ancestors = createMemo(() => {
-    const up = new Set([props.thread]);
-    for (const k of ["parent", "origin"]) {
-      const link = t()?.[k] as { thread?: unknown } | null | undefined;
-      if (typeof link?.thread === "string") up.add(link.thread);
-    }
-    return up as ReadonlySet<string>;
-  });
-  const open = () => openThread(props.thread, t() ? str(t()!.project) || null : place().project);
-  // Stop thread: the helper's own turn (`thread.interrupt` with its id), on the desktop while it holds this turn.
-  const stopping = () => isStopping(props.thread, state() === "running", str(t()?.turn) || null, null);
-  return (
-    <MindCard
-      kind={props.made ? "made" : "helper"}
-      mode={props.mode ?? null}
-      label={`${props.made ? "Thread for another role" : "Helper thread"}: ${name()}`}
-      name={name()}
-      line={plain(line()) || words()}
-      state={words()}
-      onOpen={open}
-      onStop={state() === "running" ? () => void requestStop(props.thread, str(t()?.turn) || null, send) : undefined}
-      stopping={stopping()}
-      title={statusTitle(state(), words(), times().from, times().to)}
-      scope={props.scope}
-      actions={<CopyIdButton id={props.thread} kind="thread" label={`Copy ID for ${name()}`} />}
-    >
-    <div class="hb hbp" data-running={state() === "running" ? "" : undefined} data-state={state()}>
-      <span class="hb-pal" aria-hidden="true">
-        <StaticAvatar
-          role={palRole()}
-          handle={str(t()?.handle) || undefined}
-          hue={hue()}
-          harness={str(t()?.harness) || str(role()?.harness) || null}
-          seed={palSeedOf(t(), palRole())}
-          size={40}
-          facing="right"
-        />
-      </span>
-      <div class="hb-bd">
-        <span class="hb-w">
-          <b>{name()}</b>
-          <Show when={model()}>
-            <span class="hb-m q">{model()}</span>
-          </Show>
-        </span>
-        <Show when={line()}>
-          <span class="hb-l">
-            <Inline text={line()} />
-          </span>
-        </Show>
-      </div>
-      <Status class="hb-t" state={state()} words={words()} from={times().from} to={times().to} />
-      <ChildThreadList parent={props.thread} ancestors={ancestors()} label={`Started by ${name()}`} from={name()} folds={props.folds} scope={props.scope} />
-    </div>
-    </MindCard>
   );
 }
 
@@ -622,8 +549,10 @@ export function HarnessSubagentCard(props: {
       mode={props.mode ?? null}
       label={`Sub-agent: ${name()}`}
       name={name()}
-      line={lastSaid(props.run, props.item) || runStatusWords(state(), props.run, true)}
+      line={lastSaid(props.run, props.item)}
       state={runStatusWords(state(), props.run, true)}
+      mark={() => <Mark harness={props.harness} />}
+      status={() => <Status class={state() === "running" ? "mc-s on" : "mc-s"} state={state()} words={runStatusWords(state(), props.run, true)} from={props.item.at} to={props.item.end} />}
       onOpen={() => props.onOpen(null)}
       title={statusTitle(state(), runStatusWords(state(), props.run, true), props.item.at, props.item.end)}
       scope={props.scope}

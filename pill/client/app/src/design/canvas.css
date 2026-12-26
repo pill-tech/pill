@@ -479,12 +479,12 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 .th .msgs>article.me-in>:not(.sr){animation:me-in var(--u-move) var(--u-ease) both}
 @media (prefers-reduced-motion:reduce){.th .msgs>article.me-in>:not(.sr){animation:none}}
 /* The fold: the words fade out just above the Desk (thread-reading.css, `.desk::before`). With Jump to latest offered, a
-   band laid over the thread's foot on a ground of its own (thread-unified.css `.over`) covers that fade, so the band
-   carries the same one at its own top edge: one fade seen, never two. Never on the band that is the button alone,
-   floating in a wide pane's gutter with no ground (thread-reading.css): the Desk's own shows there. It reaches 4px past
-   the rail, as a turn's icons do; on the phone, the screen's width past the Desk's inset. */
+   band laid over the thread's foot on a ground of its own (thread-unified.css `.over`, one that says something) covers
+   that fade, so the band carries the same one at its own top edge: one fade seen, never two. Never on the band that is
+   the button alone, with no ground: floating in a wide pane's gutter (thread-reading.css) the Desk's own shows, and over
+   the thread's foot it has a taller one behind it (thread-unified.css). It reaches 4px past the rail, as a turn's icons
+   do; on the phone, the screen's width past the Desk's inset. */
 @media (forced-colors:none){
-  .th:not(.home-th,.fresh)>.desk:not(.term~*):not([data-wide])>.desk-band.over::before,
   .th:not(.home-th,.fresh)>.desk:not(.term~*)>.desk-band.over[data-says]::before{content:"";position:absolute;inset-inline:-4px;bottom:100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none;animation:desk-dn-in var(--u-fast) linear}
   .bd .app.r27.phn>.th>.desk>.desk-band.over::before{inset-inline:calc(-1 * var(--phx))}
 }

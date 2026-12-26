@@ -27,7 +27,7 @@ import { foldCount } from "../paging";
 import { sendSaid } from "./sendSaid";
 import { viaWords } from "../hubConfig";
 import { toast } from "../kit/Toast";
-import { READING_PICK_FIELDS, hiddenThreadsReading, hiddenThreadsUnreadCount, readThread, tellHubSeen, useThreadReading } from "../seen";
+import { READING_PICK_FIELDS, hiddenThreadsReading, hiddenThreadsUnreadCount, readTeller, readThread, useHubMarks, useThreadReading, visited } from "../seen";
 import type { Reading } from "../seen";
 import { clearDraft, draftSummary, hasDraft, newDraftKey } from "../drafts";
 import type { DraftSummary } from "../drafts";
@@ -1286,18 +1286,18 @@ function useReadOnScreen(): void {
       return id && t && str(t.id) === id ? { id, t } : null;
     },
     (v) => {
+      visited(v?.id ?? null);
       if (v) readThread(v.id, v.t);
     },
   );
-  let told: string | null = null;
-  createEffect(shown, (id) => {
-    if (told && told !== id) tellHubSeen(told);
-    if (id && id !== told) tellHubSeen(id);
-    told = id;
-  });
-  const away = () => {
-    if (document.visibilityState === "hidden" && told) tellHubSeen(told);
-  };
+  const marksIn = useHubMarks();
+  const inFront = createMemo(shown);
+  const teller = readTeller();
+  createEffect(
+    () => [marksIn(), inFront()] as const,
+    ([known, id]) => teller.front(known, id),
+  );
+  const away = () => teller.away(document.visibilityState === "hidden");
   document.addEventListener("visibilitychange", away);
   onCleanup(() => document.removeEventListener("visibilitychange", away));
 }
@@ -1387,8 +1387,10 @@ const rowTall = (): number => (phone() || (typeof matchMedia === "function" && m
  * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time. `page`:
  * on a working set the fold's rows are read a page at a time from the hub (Settled): the fold stays while it may hold
  * some the device has not read, reads its first page as it opens, then "Load more"; it goes once the hub says none.
+ * `peek`: the thread on screen. While the fold is closed and holds it, its row alone stays drawn under the head, so the
+ * list always shows where the member is; the rest stay folded.
  */
-function Fold(props: { name: string; count: number; keys: string[]; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
+function Fold(props: { name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const id = `fold-${props.name.toLowerCase()}`;
   const paged = () => !!props.page?.active();
@@ -1451,6 +1453,7 @@ function Fold(props: { name: string; count: number; keys: string[]; page?: PageH
       if (rows && opening.rows()) openFold();
     },
   );
+  const peeked = createMemo(() => (!open() && props.peek && props.keys.includes(props.peek) ? [props.peek] : []), { equals: (a, b) => a[0] === b[0] });
   const toggle = () => {
     const next = !open();
     opening.toggled(next);
@@ -1475,6 +1478,13 @@ function Fold(props: { name: string; count: number; keys: string[]; page?: PageH
         <h3 class="cl">
           <FoldHead name={props.name} count={count()} open={open()} controls={id} onClick={toggle} />
         </h3>
+        <For each={peeked()}>
+          {(key) => (
+            <div class="tfl-body tfl-peek">
+              <ul>{props.children(key, { pos: () => props.keys.indexOf(key) + 1, size: () => props.keys.length, height: rowTall })}</ul>
+            </div>
+          )}
+        </For>
         <Show when={open()}>
           <div class="tfl-body">
             <Windowed id={id} keys={props.keys} rowHeight={rowTall()} pin={current()}>
@@ -2212,7 +2222,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           "Waiting" once turned on, "Snoozed" unless hidden (Search still finds them), "Settled" unless hidden. */}
       <Show when={!half().alone()}>
         <Show when={sections().working}>
-          <Fold name="Working" count={working().length} keys={working()}>
+          <Fold name="Working" count={working().length} keys={working()} peek={current()}>
             {(key, at) => (
               <HeldRow
                 id={key}
@@ -2231,7 +2241,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           </Fold>
         </Show>
         <Show when={sections().waiting}>
-          <Fold name="Waiting" count={waiting().length} keys={waiting()}>
+          <Fold name="Waiting" count={waiting().length} keys={waiting()} peek={current()}>
             {(key, at) => (
               <HeldRow
                 id={key}

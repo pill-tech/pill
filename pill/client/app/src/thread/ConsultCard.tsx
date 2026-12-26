@@ -137,19 +137,19 @@ export function ConsultCard(props: {
           <b>{model()}</b>
           <Show when={b().effort}>
             <span class="sr">, </span>
-            <span class="q">{b().effort} effort</span>
+            <span class="cns-k">{b().effort}<span class="sr"> effort</span></span>
           </Show>
           <Show when={b().roleName}>
             <span class="sr">, </span>
-            <span class="q">as {cap(b().roleName!)}</span>
+            <span class="cns-k"><span class="sr">as </span>{cap(b().roleName!)}</span>
           </Show>
           <Show when={b().turn > 1}>
             <span class="sr">, </span>
-            <span class="cns-turn q">Turn {b().turn}</span>
+            <span class="cns-turn cns-k num">Turn {b().turn}</span>
           </Show>
           <Show when={b().readOnly}>
             <span class="sr">, </span>
-            <span class="cns-ro q">Read-only</span>
+            <span class="cns-ro cns-k">Read-only</span>
           </Show>
           <Show when={running() && !b().blocking && !props.inMindCard}>
             <span class="sr">, </span>

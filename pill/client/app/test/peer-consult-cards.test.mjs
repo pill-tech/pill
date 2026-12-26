@@ -1006,10 +1006,11 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
         // Icons stand where v7 puts them: the head's 2px down, an answer line's 1px.
         assert.deepEqual(await page.run(`[getComputedStyle(document.querySelector('[data-case=answered] .xh > .ic')).marginTop, getComputedStyle(document.querySelector('[data-case=answered] .xa > .ic')).marginTop]`), ["2px", "1px"]);
         // Only an answer that is cut is faded: a short one is shown whole and plain; a long one, folded, fades.
-        const masks = await page.run(`[...document.querySelectorAll('.cns-a')].map((a) => [a.closest('[data-case]').dataset.case, getComputedStyle(a).maskImage, getComputedStyle(a).webkitMaskImage])`);
-        for (const [name, mask, webkit] of masks) {
-          // consult-rich: a table and its line, past six lines, so folded and faded as the long one is.
-          if (name === "consult-long" || name === "consult-rich") assert.notEqual(mask === "none" && webkit === "none", true, `${at}: ${name}, folded, fades`);
+        const masks = await page.run(`[...document.querySelectorAll('.cns-a')].map((a) => [a.closest('[data-case]').dataset.case, getComputedStyle(a).maskImage, getComputedStyle(a).webkitMaskImage, a.hasAttribute('data-long')])`);
+        for (const [name, mask, webkit, long] of masks) {
+          // consult-rich: a table and its line, past six lines by fewer than three with a mouse, so drawn whole (useClamp.ts
+          // `WORTH`), and by more with a finger's taller rows, so cut and faded: whichever it says it is (`data-long`).
+          if (name === "consult-long" || (name === "consult-rich" && long)) assert.notEqual(mask === "none" && webkit === "none", true, `${at}: ${name}, folded, fades`);
           else assert.deepEqual([mask, webkit], ["none", "none"], `${at}: ${name}, a short answer, is not faded`);
         }
         assert.equal(await page.run("document.querySelectorAll('.cns .hb-pal, .cns .hb-a, .cns .hb-n, .cns canvas, .cns .btn').length"), 0, "a consult is no helper card");

@@ -24,13 +24,16 @@
 // stays (2px): the enlarged frame has them (Wave N13 m3).
 // On the desktop at 1680 and 1920 (the Tile, beside the 768 column: TILE_PANE 1264), a metered session in the same thread draws its bar beside the Tile: the slot row keeps
 // its 8px above and below the bar, and the Tile's top is the bar's (Review 1 P2-1).
+//
+// The question docked over a long reply (`.rdk`, thread/ReadingDock.tsx) never covers a preview: not the Tile moved over
+// it, nor the enlarged view's stop and close, from the Tile or the Wide strip, under a mouse or a finger.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
-import { openApp } from "./browser.mjs";
+import { openApp, openAppWithRoom, ownThread } from "./browser.mjs";
 import { FLOORS_EXPR, UUX_EXPR } from "./layout-lint.mjs";
 import { told } from "./deliverables-inline-seed.mjs";
 
@@ -541,6 +544,72 @@ for (const view of VIEWS) {
         await app.until(`!document.querySelector('.th.pane .cua:not(.lsp)')`, 15_000).catch(() => {});
         for (const kind of ["android", "browser"]) await session(app, view, mode, thread, kind);
       }
+    } finally {
+      await hold(app, null).catch(() => {});
+      await app.close();
+    }
+  });
+}
+
+/** Five points across a control, and at each what a press there meets when it is not the control. */
+const REACH = (sel) => `(() => {
+  const el = document.querySelector(${J(sel)});
+  if (!el) return ['not drawn'];
+  const r = el.getBoundingClientRect();
+  return [0.1, 0.3, 0.5, 0.7, 0.9].map((x) => document.elementFromPoint(r.left + r.width * x, r.top + r.height / 2)).filter((h) => !h || !(h === el || el.contains(h))).map((h) => (h ? h.tagName + '.' + String(h.className?.baseVal ?? h.className) : 'nothing'));
+})()`;
+const DOCKED = `document.querySelector('.th.pane .rdk-q')`;
+
+for (const [name, form] of [
+  ["desktop-1680", "tile"],
+  ["desktop-1440", "wide"],
+  ["tablet-834", null],
+]) {
+  const view = VIEWS.find((v) => v.name === name);
+  test(`a docked question never covers a preview's stop or close (${name})`, { timeout: 240_000 }, async (t) => {
+    const app = await openAppWithRoom({ width: view.width, height: view.height, hover: !view.finger, chrome: view.finger ? FINGER : [], quiet: true, signal: t.signal });
+    try {
+      if (view.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      const { id } = await ownThread(app, "Checking the payout screens");
+      const asked = "Walk through the payout screens and say what is off.";
+      assert.equal((await app.run(`__pill.the().send("thread.send", { thread: ${J(id)}, text: ${J(asked)} }).answer`)).ok, true);
+      await app.until(`document.querySelectorAll('.th article.ag').length >= 1 && (() => { const r = __pill.the().row('thread', ${J(id)}); return !!r && !r.turn && r.state !== 'running' && r.state !== 'queued'; })()`, 60_000);
+      const long = Array.from({ length: 40 }, (_, n) => `Screen ${n + 1}: the totals line up with the ledger.`).join("\n\n");
+      const told = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread: id, entries: [{ kind: "text", text: long }] }) }).then((r) => r.json());
+      assert.equal(told.ok, true, J(told));
+      await hold(app, id);
+      await app.until(`!!document.querySelector('.th.pane .cua-pv .cua-open')`, 30_000);
+      await app.until(`${DOCKED}?.textContent === ${J(asked)}`, 20_000);
+      await new Promise((r) => setTimeout(r, 500));
+      if (form) assert.equal(await app.run(`document.querySelector('.th.pane .cua-pv').dataset.form`), form, name);
+      if (!view.finger) assert.deepEqual(await app.run(REACH(".th.pane .rdk-q")), [], "over the messages the question takes its own press");
+
+      if (form === "tile") {
+        // Moved over the question by its head, as a person moves it out of the way: the Tile is what is seen and pressed.
+        const from = await app.run(`(() => { const h = document.querySelector('.th.pane .cua-pv > .cua-hd').getBoundingClientRect(), q = ${DOCKED}.getBoundingClientRect(); return { x: Math.round(h.left + 24), y: Math.round(h.top + h.height / 2), by: Math.round(q.right - h.right - 8) }; })()`);
+        const mouse = (type, x) => app.send("Input.dispatchMouseEvent", { type, x, y: from.y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+        await mouse("mousePressed", from.x);
+        for (let i = 1; i <= 8; i++) await mouse("mouseMoved", from.x + Math.round((from.by * i) / 8));
+        await mouse("mouseReleased", from.x + from.by);
+        await app.until(`!!document.querySelector('.th.pane .cua-pv[data-moved]')`, 5_000);
+        const met = await app.run(`(() => { const a = document.querySelector('.th.pane .cua-pv').getBoundingClientRect(), b = ${DOCKED}.getBoundingClientRect(); return { x: Math.min(a.right, b.right) - Math.max(a.left, b.left), y: Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) }; })()`);
+        assert.ok(met.x > 20 && met.y > 8, `the Tile lies over the question: ${J(met)}`);
+        assert.deepEqual(await app.run(REACH(".th.pane .cua-pv > .cua-hd")), [], "the Tile's head, over the question");
+        assert.deepEqual(await app.run(REACH(".th.pane .cua-pv .cua-stop")), [], "and its stop");
+      }
+
+      await app.run(`(document.querySelector('.th.pane .cua-pv .cua-open').click(), true)`);
+      await app.until(`!!document.querySelector('.th.pane .cua-big[style]')`, 10_000);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(await app.run(`!!(${DOCKED})`), true, "the question is still the one being answered");
+      assert.deepEqual(await app.run(REACH(".th.pane .cua-big > .cua-hd .cua-stop")), [], "Stop computer use, all of it");
+      assert.deepEqual(await app.run(REACH(".th.pane .cua-big .cua-big-x")), [], "Close, all of it");
+      assert.equal(await app.run(`getComputedStyle(${DOCKED}).visibility`), "hidden", "under the enlarged view it is out of the Tab order");
+      assert.deepEqual(await lintCua(app, view.finger), [], "the linter finds nothing of computer use's");
+      await shot(app, view, `${view.name}-docked-expanded`);
+
+      await app.run(`(document.querySelector('.th.pane .cua-big-x').click(), true)`);
+      await app.until(`!document.querySelector('.th.pane .cua-big') && getComputedStyle(${DOCKED}).visibility === 'visible'`, 5_000);
     } finally {
       await hold(app, null).catch(() => {});
       await app.close();

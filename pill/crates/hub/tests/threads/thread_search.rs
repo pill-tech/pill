@@ -650,6 +650,13 @@ async fn on_the_wire_the_member_and_a_thread_search_and_prefs_reach_a_second_cli
     let mine = rows.as_array().unwrap().iter().find(|row| row["row"]["id"] == w.owner.as_str()).unwrap();
     assert_eq!(mine["row"]["ui_prefs"]["search_collapsed"], json!({ "tasks": true }));
     assert_eq!(mine["row"]["ui_prefs"]["sidebar_order"], json!(["discussions", "outcomes"]));
+    // Answers only, set on the second, is the first's too; off again, nothing of it is kept.
+    for on in [true, false] {
+        second.done("member.set_ui_prefs", json!({ "answers_only": on }));
+        let rows = w.member.get("rows", json!({ "kind": "member" }));
+        let mine = rows.as_array().unwrap().iter().find(|row| row["row"]["id"] == w.owner.as_str()).unwrap();
+        assert_eq!(mine["row"]["ui_prefs"].get("answers_only"), on.then_some(&json!(true)), "{mine}");
+    }
     w.hub.stop().await;
 }
 

@@ -4635,9 +4635,10 @@ pub(crate) fn whats_new_seen(ctx: &mut Ctx, a: &MemberWhatsNewSeen) -> R<Output>
 /// dropped: left out is unfolded), an order names each entry once with the
 /// rest following in the default order, the starred models are the whole
 /// list, and each switch (the hide-settled ones, `hide_settled_outcomes`,
-/// `hide_settled_threads`, `hide_settled_discussions`, and the sidebar
-/// section ones, `show_waiting_section`, `hide_working_section`,
-/// `hide_snoozed_threads`) is kept only when on.
+/// `hide_settled_threads`, `hide_settled_discussions`, the sidebar section
+/// ones, `show_waiting_section`, `hide_working_section`,
+/// `hide_snoozed_threads`, and a thread's `answers_only`) is kept only when
+/// on.
 /// Nothing changed, nothing is written; with nothing else kept, turning the
 /// last switch off leaves no `ui_prefs`.
 pub(crate) fn set_ui_prefs(ctx: &mut Ctx, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<Output> {

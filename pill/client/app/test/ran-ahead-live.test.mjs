@@ -251,13 +251,14 @@ test("the pane draws the wait only with nothing open, and the composer's Stop st
   // The transcript is read in its own memo (`readTurns`); the background and discussion lines are laid over it apart.
   assert.match(thread, /const readTurns = createMemo<Turn\[\]>\(\(was\) => \{[\s\S]*?const n = version\(\);[\s\S]*?shows\(vs, n, p\.seq\)/);
   // Wave S3b: a working set pairs discussion lines only once every discussion is known (`whole`).
-  assert.match(thread, /const turns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
+  assert.match(thread, /const laidTurns = createMemo<Turn\[\]>\(\(was\) => keepTurns\(was, withDiscussions\(withBackground\(readTurns\(\), jobs\(\)\), started\(\)(, \{ whole: !workingSetActive\(\)( \|\| originComplete\(\))? \})?\)\)\);/);
   // The live end: the wait only when the thread waits with nothing open; else Live, running while a turn streams.
   assert.match(thread, /const openSeq = createMemo\(\(\) => openTurnStart\(currentPieces\(\)\)\);/);
   assert.match(thread, /liveEndOf\(row\(\), running\(\), queued\(\) && openSeq\(\) !== null\)/);
   // Else the live end's own line (a question for the member, Stuck, a question to another thread: `ownLine`); else Live,
-  // unless the thread waits on its background group, which its group's line alone says (`trayWaits`).
-  assert.match(thread, /<Show when=\{liveEndKind\(\) === "waiting"\} fallback=\{\s*<Show when=\{ownLine\(\)\} fallback=\{<Show when=\{!trayWaits\(\)\}><Live turn=\{liveAg\(\)\} running=\{live\(\)\}/);
+  // unless the thread waits on its background group, which its group's line alone says (`trayWaits`);
+  // a command of its own running beside a sub-agent keeps its live line even then (`runsBeside`).
+  assert.match(thread, /<Show when=\{liveEndKind\(\) === "waiting"\} fallback=\{\s*<Show when=\{ownLine\(\)\} fallback=\{<Show when=\{!trayWaits\(\) \|\| runsBeside\(\)\}><Live turn=\{liveAg\(\)\} running=\{live\(\)\}/);
   // The live end's turn is the running version's: the opened one's turns when it is that version, else read anew.
   // Read as the transcript is: a channel's or a contact's thread keeps its old messages the member's (#41155).
   assert.match(thread, /const liveAg = createMemo\(\(\) => \{\s*const ts = picked\(\) === null \|\| picked\(\) === current\(\) \? turns\(\) : read\(currentPieces\(\), props\.id, \{ legacyChannel: legacyChannel\(\) \}\);/);

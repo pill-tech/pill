@@ -1854,3 +1854,33 @@ test("a landing in a page: the address and a shown landmark saying its words, or
     await p.close();
   }
 });
+
+// A discussion's docked question lets a finger through to the messages and takes the tap that lands there: it is measured
+// as what takes it, over a button of theirs too, and as covered by whatever is drawn over both.
+test("a docked question that lets a finger through is no overlap and no small target; one drawn over by a layer is", BROWSER, async () => {
+  const { audit, floors } = scraped();
+  const p = await page(390, 844);
+  try {
+    const draw = (docked, over = "") =>
+      p.run(`(document.body.innerHTML = '<main class="th" style="position:relative;color:#000;background:#fff"><div class="rdk" style="position:relative;z-index:30;height:0"><div class="rdk-in" style="position:absolute;top:0;left:0;right:0;padding-top:8px;pointer-events:none"><button class="rdk-q" style="display:block;margin:0 0 0 auto;width:163px;height:36px;border:0;color:#000;background:#fff;pointer-events:${docked}">The question</button></div></div><div class="msgs" style="height:600px;overflow:auto"><button style="display:block;width:100%;height:60px;border:0;color:#000;background:#fff">Under it</button></div>${over}</main>', true)`);
+    const found = async () => [...(await p.run(audit)), ...(await p.run(floors(true))).issues].filter((x) => /rdk-q/.test(x.detail)).map((x) => x.rule);
+    await draw("none");
+    assert.deepEqual(await found(), []);
+    await draw("none", '<div style="position:absolute;z-index:40;top:0;left:0;right:0;height:60px;background:#fff"></div>');
+    assert.ok((await found()).includes("touch-target"), "covered by a layer of its own, it is said");
+    // With a mouse it takes its own press: over the messages it is a layer; over anything else of the pane (a preview
+    // moved there, its stop) it is two controls that meet; under a dialog it is what lies under.
+    const over = (role, z) => `<div ${role} style="position:absolute;z-index:${z};top:0;right:0;width:216px;height:60px;background:#fff"><button class="cua-stop" style="display:block;margin:4px 8px;width:200px;height:44px;border:0;color:#000;background:#fff">Stop computer use</button></div>`;
+    const meets = async (what) => (await p.run(audit)).filter((x) => x.rule === "overlapping-controls" && /rdk-q/.test(x.detail) && x.detail.includes(what)).length;
+    await draw("auto");
+    assert.equal(await meets("Under it"), 0, "over a message's own control");
+    for (const z of [6, 40]) {
+      await draw("auto", over("", z));
+      assert.equal(await meets("Stop computer use"), 1, `a preview's stop met by the docked question, the preview at ${z}`);
+    }
+    await draw("auto", over('role="dialog"', 40));
+    assert.equal(await meets("Stop computer use"), 0, "a dialog laid over it");
+  } finally {
+    await p.close();
+  }
+});
