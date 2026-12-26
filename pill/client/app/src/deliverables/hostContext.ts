@@ -102,6 +102,8 @@ export interface DeliverableHost {
    * its own strip (an Office editor's, a PDF editor's) folds them into it instead, so no second row stacks over it.
    */
   toolsInRow?: () => boolean;
+  /** The surface's own bar shows Download now (Expanded, with the room for it): a view beside it offers no second one. */
+  downloadInBar?: () => boolean;
   saveSink: DeliverableSaveSink | null;
   /** Asks the person before unsaved edits are dropped; without one, the browser's own confirm is used. */
   confirmDiscard?: ConfirmDiscard;

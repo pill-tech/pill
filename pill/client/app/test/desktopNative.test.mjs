@@ -417,7 +417,7 @@ test("a stage reads over the line no more than its cap, only on a line the shell
   // Every staged drag out is gated so, and reads with the stage's cap, stop and noProbe.
   for (const [file, re] of [
     ["files/Files.tsx", /if \(!stagesForDrag\(\)\) return null;[\s\S]*?mintedStage\(\(r\) => nodeFileAddress\(node, path, null, \{ most: r\.most, stopped: r\.stopped, noProbe: true \}, "attachment"\)\)/],
-    ["deliverables/DeliverableView.tsx", /if \(!stagesForDrag\(\)\) return null;[\s\S]*?mintedStage\(\(read\) => mint\(rev, "attachment", read\.stopped, read\.most\)\)/],
+    ["deliverables/DeliverableView.tsx", /if \(!stagesForDrag\(\)\) return null;[\s\S]*?mintedStage\(\(read\) => mint\(rev, "attachment", \{ stopped: read\.stopped \}, read\.most\)\)/],
     ["thread/DeliverableCard.tsx", /!stagesForDrag\(\)\) return null;\s*return \{ kind: "stage"[^\n]*fileAddressOf\(d, head, "attachment", \{ most: r\.most, stopped: r\.stopped, noProbe: true \}\)/],
     ["attach/Sent.tsx", /drag\.available && stagesForDrag\(\)\s*\? \{ kind: "stage"[^\n]*keptFileAddress\(id, thread \?\? null, name, \{ most: r\.most, stopped: r\.stopped, noProbe: true \}, "attachment"\)/],
   ]) assert.match(code(read(file)), re, file);

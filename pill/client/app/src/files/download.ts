@@ -21,6 +21,8 @@ import type { ToastOptions } from "../kit/Toast";
 import { localFileOf } from "../deliverables/localBytes";
 import { blobOf } from "../md/imageRef";
 import { HEIF, MEDIA, PICTURE, extOf } from "./fileLinks";
+import { BAR_DELAY_MS, isStop, readBody, throttled } from "./progress";
+import type { OnProgress, StreamProgress } from "./progress";
 // Never `./stream` (nor `../sync` through it): a screen drawn on the server (the Deliverable Surface) imports this, and
 // the line's module reads the page as it loads. Saving by a ticket is `streamSave.ts`'s `saveStreamTarget`, which calls here.
 
@@ -31,7 +33,7 @@ import { HEIF, MEDIA, PICTURE, extOf } from "./fileLinks";
 export const IOS_SHARE_MAX_BYTES = 80 * 1024 * 1024;
 /** How long a `blob:` address stays after its link is clicked: the download has its bytes by then. */
 export const BLOB_REVOKE_MS = 60_000;
-/** How long a save runs before "Preparing…" is shown: a quick one never flashes it. */
+/** How long an app's own save runs before "Preparing…" is shown (and a transfer that has no bytes yet its bar). */
 export const PREPARING_DELAY_MS = 300;
 /** How long a file held for the next tap is kept. */
 export const HELD_FILE_MS = 5 * 60_000;
@@ -63,6 +65,7 @@ export interface DownloadEnv {
   createObjectURL: (b: Blob) => string;
   revokeObjectURL: (url: string) => void;
   toast: (opts: ToastOptions) => void;
+  updateToast: (id: string, patch: Partial<ToastOptions>) => void;
   dismissToast: (id: string) => void;
 }
 
@@ -110,6 +113,7 @@ function defaultEnv(): DownloadEnv {
     revokeObjectURL: (url) => URL.revokeObjectURL(url),
     // Already loaded by the app by the time anything is saved; each runs in the order it was asked.
     toast: (opts) => void import("../kit/Toast").then((m) => void m.toast(opts), () => {}),
+    updateToast: (id, patch) => void import("../kit/Toast").then((m) => void m.updateToast(id, patch), () => {}),
     dismissToast: (id) => void import("../kit/Toast").then((m) => m.dismissToast(id), () => {}),
   };
 }
@@ -303,10 +307,10 @@ const errName = (e: unknown): string => (e && typeof e === "object" && typeof (e
 let preparingShown = 0;
 
 /**
- * Shows "Preparing…" once a save runs past `PREPARING_DELAY_MS`; the returned function takes it down (or never shows it).
- * Also a caller's, for the time it reads a file over the line before it has bytes to save.
+ * Shows "Preparing…" once an app's own save runs past `PREPARING_DELAY_MS`; the returned function takes it down (or
+ * never shows it). Bytes Pill reads itself say how far they have got instead (`transfer`).
  */
-export function preparing(name: string): () => void {
+function preparing(name: string): () => void {
   const e = E();
   let shown = false;
   let timer: unknown = e.setTimeout(() => {
@@ -323,6 +327,98 @@ export function preparing(name: string): () => void {
       E().dismissToast(PREPARING_TOAST);
     }
     shown = false;
+  };
+}
+
+/** Bytes Pill is reading for a download, with its toast: how far it has got, and its Cancel. */
+export interface Transfer {
+  onProgress: OnProgress;
+  /** Cancelled from its toast: what reads the bytes stops at its next piece. */
+  stopped: () => boolean;
+  signal: AbortSignal;
+  /** The bytes are in, or the read ended some other way: the toast goes. */
+  done: () => void;
+  /** Its toast up again, where the person put it away (Download pressed once more): its figures and Cancel are back. */
+  raise: () => void;
+}
+
+/** Transfers so far, for each one's own toast. */
+let transfers = 0;
+
+/**
+ * A download whose bytes Pill reads itself (over the line, for the share sheet, into a Blob): a toast of its own with a
+ * bar that fills as they come in and Cancel, once it has run `BAR_DELAY_MS`; one that says nothing of its bytes yet
+ * waits `PREPARING_DELAY_MS`, so asking for an address flashes none. Put away (×), it stays away and the read goes on,
+ * until it is asked for again (`raise`).
+ * A file the browser or the app saves by itself has its own progress, and never one of these.
+ */
+export function transfer(name: string): Transfer {
+  const e = E();
+  const id = `download-progress-${++transfers}`;
+  const ctl = new AbortController();
+  let at: StreamProgress = { loaded: 0, total: null };
+  let shown = false;
+  let over = false;
+  let early = false;
+  /** Put away by the person. */
+  let away = false;
+  const show = () => {
+    if (over || shown || away) return;
+    shown = true;
+    E().toast({
+      id,
+      text: `Downloading ${name}`,
+      icon: "i-dl",
+      duration: 0,
+      progress: at,
+      actions: [{ label: "Cancel", run: cancel }],
+      onDismiss: () => {
+        shown = false;
+        away = true;
+      },
+    });
+  };
+  const timers = [
+    e.setTimeout(() => {
+      early = true;
+      if (at.loaded > 0) show();
+    }, BAR_DELAY_MS),
+    e.setTimeout(show, PREPARING_DELAY_MS),
+  ];
+  const done = () => {
+    if (over) return;
+    over = true;
+    move.stop();
+    for (const t of timers) e.clearTimeout(t);
+    if (shown) E().dismissToast(id);
+  };
+  const cancel = () => {
+    ctl.abort();
+    done();
+  };
+  const move = throttled(
+    (p) => {
+      if (shown) E().updateToast(id, { progress: p });
+      else if (early) show();
+    },
+    undefined,
+    { now: () => Date.now(), set: (fn, ms) => e.setTimeout(fn, ms), clear: (t) => e.clearTimeout(t) },
+  );
+  return {
+    onProgress: (p) => {
+      if (over) return;
+      at = p;
+      move(p);
+    },
+    stopped: () => ctl.signal.aborted,
+    signal: ctl.signal,
+    done,
+    raise: () => {
+      // Never put away: up already, or still in its first moment, where its own timers bring it.
+      if (!away) return;
+      away = false;
+      show();
+    },
   };
 }
 
@@ -417,48 +513,31 @@ function sameOrigin(url: string): boolean {
 const isHttp = (url: string) => /^https?:\/\//i.test(url);
 
 /** Thrown by `readUrl` when what it reads is over its most. */
-class TooLarge extends Error {}
+class OverMost extends Error {}
 
 /**
  * An `http(s)` address's bytes, read into the page: a hub address only when its answer is the file (`stream.ts`
  * `isFileAnswer`), and never more than `most`: refused by its length before any is read where it says one, else read a
  * piece at a time and let go the moment it passes `most` (a chunked answer says no length). Never a `blob:` or `data:`
- * address: the app's `connect-src` allows neither (`heldBytes` reads those).
+ * address: the app's `connect-src` allows neither (`heldBytes` reads those). `via`: the transfer its toast follows,
+ * whose Cancel lets go of the read (`AbortError`).
  */
-async function readUrl(url: string, most = Infinity): Promise<Blob> {
+async function readUrl(url: string, most = Infinity, via?: Transfer): Promise<Blob> {
   const f = E().fetch;
   if (!f || !isHttp(url)) throw new Error("not read");
   const hub = isStreamFileUrl(url);
-  const res = await f(url, { cache: "no-store", credentials: hub || !sameOrigin(url) ? "omit" : "same-origin", referrerPolicy: "no-referrer" });
+  const res = await f(url, { cache: "no-store", credentials: hub || !sameOrigin(url) ? "omit" : "same-origin", referrerPolicy: "no-referrer", ...(via ? { signal: via.signal } : {}) });
   // The hub's file, never a page in front of it answering its path (`stream.ts` `isFileAnswer`).
   if (hub ? !(res.ok && !!res.headers.get("content-disposition")) : !res.ok) throw new Error(`${res.status}`);
   const said = res.headers.get("content-length");
   const length = said !== null && /^\d+$/.test(said.trim()) ? Number(said) : null;
   if (length !== null && length > most) {
     await res.body?.cancel().catch(() => {});
-    throw new TooLarge();
+    throw new OverMost();
   }
-  // A length within the most (the hub always says one): read whole by the browser, never held twice in pieces here.
-  // With none to trust, a piece at a time, let go past the most.
-  if (length === null && Number.isFinite(most) && typeof res.body?.getReader === "function") {
-    const reader = res.body.getReader();
-    const parts: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > most) {
-        await reader.cancel().catch(() => {});
-        throw new TooLarge();
-      }
-      parts.push(value);
-    }
-    return new Blob(parts as BlobPart[], { type: res.headers.get("content-type") ?? "" });
-  }
-  const blob = await res.blob();
-  if (blob.size > most) throw new TooLarge();
-  return blob;
+  // A piece at a time (folded into the Blob as they come, `readBody`): said to its toast, let go past the most or by
+  // its Cancel.
+  return readBody(res, { most, over: () => new OverMost(), ...(via ? { onProgress: via.onProgress, signal: via.signal } : {}) });
 }
 
 /**
@@ -695,7 +774,7 @@ export async function saveDirectUrl(url: string, name: string, opts: DirectUrlOp
         // Refused because a sheet is already up: reading it over the line would only meet the same refusal.
         if (got === "failed" && opts.fallbackRead && !r.busy) got = await nativeSaveBlob(await opts.fallbackRead(), clean, type);
       } else {
-        const blob = await readUrl(url);
+        const blob = await transferring(clean, (via) => readUrl(url, Infinity, via));
         const t = inferMime(clean, opts.mime || blob.type);
         got = await nativeSaveBlob(blob, nameFor(clean, t), t);
       }
@@ -712,9 +791,10 @@ export async function saveDirectUrl(url: string, name: string, opts: DirectUrlOp
       }
     } else {
       // Another origin's address that may say `inline`: read here and saved as bytes, so the app is never left for it.
-      got = await readUrl(url).then(
+      got = await transferring(clean, (via) => readUrl(url, Infinity, via)).then(
         (blob) => clickBlob(blob, nameFor(clean, inferMime(clean, opts.mime || blob.type))),
-        async () => {
+        async (why: unknown) => {
+          if (isStop(why)) throw why;
           // Not read here: the bytes another way, else a tab of its own (never the app's).
           if (opts.fallbackRead) return clickBlob(await opts.fallbackRead(), clean);
           clickLink(url, clean, true);
@@ -722,23 +802,32 @@ export async function saveDirectUrl(url: string, name: string, opts: DirectUrlOp
         },
       );
     }
-  } catch {
-    got = "failed";
+  } catch (e) {
+    // Cancelled from its toast: nothing is saved, and nothing is said of it.
+    got = isStop(e) ? "cancelled" : "failed";
   }
   if (got === "failed") failedToast(clean);
   return got;
 }
 
-/** A hub file's bytes up to `IOS_SHARE_MAX_BYTES`, "Preparing…" while they are read; null past it, or not read. */
+/** Runs `read` with a transfer's toast up, taken down however it ends. */
+async function transferring<T>(name: string, read: (via: Transfer) => Promise<T>): Promise<T> {
+  const via = transfer(name);
+  try {
+    return await read(via);
+  } finally {
+    via.done();
+  }
+}
+
+/** A hub file's bytes up to `IOS_SHARE_MAX_BYTES`, said as they are read; null past it, or not read. Cancelled, it throws. */
 async function readNamed(url: string, name: string, size?: number): Promise<Blob | null> {
   if (size !== undefined && size > IOS_SHARE_MAX_BYTES) return null;
-  const done = preparing(name);
   try {
-    return await readUrl(url, IOS_SHARE_MAX_BYTES);
-  } catch {
+    return await transferring(name, (via) => readUrl(url, IOS_SHARE_MAX_BYTES, via));
+  } catch (e) {
+    if (isStop(e)) throw e;
     return null;
-  } finally {
-    done();
   }
 }
 
@@ -752,15 +841,7 @@ async function appleSaveUrl(url: string, name: string, mime: string, started: nu
   const sheet = typeof nav?.share === "function" && typeof nav.canShare === "function";
   const small = opts.size === undefined || opts.size <= IOS_SHARE_MAX_BYTES;
   if (small && (sheet || !opts.attachment)) {
-    const done = preparing(name);
-    let blob: Blob | null = null;
-    try {
-      blob = await readUrl(url, IOS_SHARE_MAX_BYTES);
-    } catch {
-      blob = null;
-    } finally {
-      done();
-    }
+    const blob = await readNamed(url, name);
     if (blob) {
       const t = opts.mime ? mime : inferMime(name, blob.type);
       return appleSaveBlob(blob, nameFor(name, t), t);

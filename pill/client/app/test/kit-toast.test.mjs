@@ -597,7 +597,7 @@ test("P1-4: while a toast that stays is up, the stack drops below the page's bar
   const src = read("kit/Toast.tsx");
   assert.match(src, /if \(up\.some\(\(t\) => t\.duration === 0\)\) stack\.dataset\.persistent = "1";\s*else delete stack\.dataset\.persistent;/);
   // Below the bar, and below the offline bar's measured foot when it is up (#20476 Note 1, shell/InitialSync.tsx).
-  assert.match(rules('.u-toast-stack[data-persistent="1"]'), /top: max\(calc\(max\(14px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px\), calc\(var\(--u-sy-off-foot, 0px\) \+ 14px\)\);/);
+  assert.match(rules('.u-toast-stack[data-persistent="1"]'), /top: max\(\s*calc\(max\(14px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px\),\s*calc\(var\(--u-sy-off-foot, 0px\) \+ 14px\),\s*calc\(var\(--u-dlv-tools-foot, 0px\) \+ 14px\)\s*\);/);
   assert.match(rules('html[data-u-at="phone"] .u-toast-stack[data-persistent="1"]'), /top: max\(calc\(max\(12px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 8px\), calc\(var\(--u-sy-off-foot, 0px\) \+ 8px\)\);/);
   assert.match(rules(".u-toast-stack"), /top: calc\(14px \+ var\(--u-safe-t\)\);\s*right: calc\(16px \+ var\(--u-safe-r\)\);/, "the corner otherwise");
 });
@@ -776,7 +776,7 @@ test("an open ask under a toast that stays: the ask starts clear of the deck, th
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
   assert.doesNotMatch(plain, /\.u-toast-stack\[data-persistent="1"\]:has\(/, "no persistent deck stepping under the head row");
   assert.doesNotMatch(plain, /u-toast-persistent/, "unified.css never reads it");
-  assert.match(rules('.u-toast-stack[data-persistent="1"]'), /top: max\(calc\(max\(14px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px\), calc\(var\(--u-sy-off-foot, 0px\) \+ 14px\)\);/);
+  assert.match(rules('.u-toast-stack[data-persistent="1"]'), /top: max\(\s*calc\(max\(14px, var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px\),\s*calc\(var\(--u-sy-off-foot, 0px\) \+ 14px\),\s*calc\(var\(--u-dlv-tools-foot, 0px\) \+ 14px\)\s*\);/);
   // An Undo's toast on the phone never moves the ask under it (#24074).
   assert.doesNotMatch(read("asks/ask-view.css").replace(/\/\*[\s\S]*?\*\//g, ""), /u-toast-phone-act/, "ask-view.css reads a toast that stays alone");
 });

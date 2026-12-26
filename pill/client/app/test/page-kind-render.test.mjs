@@ -446,8 +446,8 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(view, /const seen = \(\) => theme\(\) \?\? \(pageId\(\) \? null : "light"\);/);
   // In Source the page's own tools stay where they are, dimmed: Preview and Source never move under the pointer.
   assert.match(view, /off=\{source\(\) \|\| html\(\) === null \|\| !!live\(\)\?\.gone\}/);
-  // What the tracks say before a view is drawn (a large page not loaded yet): the theme it will be in, a desktop's width.
-  assert.match(view, /narrow=\{live\(\)\?\.narrow \?\? width\(\) === "mobile"\}\s*dark=\{live\(\)\?\.dark \?\? \(seen\(\) \?\? props\.theme\) === "dark"\}/);
+  // What the tracks say before a view is drawn (a large page not loaded yet): the theme it will be in, a desktop's width (a phone's, on a phone).
+  assert.match(view, /narrow=\{narrow\(\)\}\s*dark=\{live\(\)\?\.dark \?\? \(seen\(\) \?\? props\.theme\) === "dark"\}/);
   // Beside a thread the surface's own Expand, in the bar just above, is the one way to more room: one glyph for it,
   // never two stacked. Full screen stands in the tools once Expanded, and on a phone.
   assert.match(view, /full=\{props\.placement !== "panel"\}/);

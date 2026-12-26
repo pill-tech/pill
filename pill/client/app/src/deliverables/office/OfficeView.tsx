@@ -17,6 +17,8 @@ import { ChromeTools, IconTool, ToolGroup, ToolSep } from "../ChromeTools";
 import { confirmDiscard, useDeliverableHost } from "../hostContext";
 import FallbackCard from "../FallbackCard";
 import { localFileOf, localRangeOf, readHeldBounded } from "../localBytes";
+import { aborted, isStop, readBody, throttled } from "../../files/progress";
+import type { OnProgress, StreamProgress } from "../../files/progress";
 import { isSafeFileUrl } from "../types";
 import { CapabilityDisclosure } from "./CapabilityDisclosure";
 import { changeLine, officeCompareChanges } from "./diffWords";
@@ -27,7 +29,8 @@ import { deliverableExt } from "./officeFormats";
 import { disclosureItems, lockedTargets } from "./officeOps";
 import { ooxmlKindOf, type OfficeChangeSet, type OfficePatch } from "./officeTypes";
 import { OpJournal } from "./opJournal";
-import { DROPPED, useReread } from "../adapters/shared";
+import { DROPPED, FileTile, Streaming, useReread } from "../adapters/shared";
+import { CARD_MOST } from "../adapters/safety";
 import { OfficeSaveFlow } from "./saveFlow";
 import PresentationEditor from "./PresentationEditor";
 import { failureWords, REFUSAL_WORDS, SESSION_WORDS, unopenedBy, unopenedWords, type UnopenedWhy } from "./refusalWords";
@@ -52,11 +55,12 @@ export const OFFICE_WORDS = {
   changes: "What changed",
 } as const;
 
-/** The most bytes of a file read by range over pill.link that are read whole to be opened. */
-const OFFICE_RANGE_MOST = 64 << 20;
-
-/** A file past `OFFICE_RANGE_MOST`: said as one past the engine's own limits is. */
-class OfficeTooLarge extends Error {}
+/** A file larger than a card's glimpse reads (`CARD_MOST`): the card says what it is and how large. */
+class OfficeUnread extends Error {
+  constructor(readonly size: number) {
+    super("Not read for a card");
+  }
+}
 
 /** The read of a file's bytes broke off (the line dropped, the machine went away): worth Try again. */
 class OfficeDropped extends Error {}
@@ -64,26 +68,40 @@ class OfficeDropped extends Error {}
 /** Whether a file's bytes can be read from its address: one a browser may fetch, or a range read held here. */
 const readableUrl = (url: string): boolean => isSafeFileUrl(url) || !!localRangeOf(url);
 
-/** The bytes a file address holds: held on this device or read by range over the line, else read once. */
-async function readBytes(url: string, signal: AbortSignal): Promise<Uint8Array> {
+/**
+ * The bytes a file address holds, of any size: held on this device or read by range over the line, else read once; said
+ * as they come in, and let go by `signal`. `most`: a card's.
+ */
+async function readBytes(url: string, signal: AbortSignal, onProgress?: OnProgress, most = Infinity): Promise<Uint8Array> {
   const local = localFileOf(url);
   if (local) return new Uint8Array(await local.arrayBuffer());
-  const dropped = (): never => {
-    throw new OfficeDropped(OFFICE_WORDS.openFailed);
+  const dropped = (e: unknown): never => {
+    if (isStop(e) || signal.aborted) throw aborted();
+    throw e instanceof OfficeUnread ? e : new OfficeDropped(OFFICE_WORDS.openFailed);
   };
-  const ranged = localRangeOf(url) ? await readHeldBounded(url, OFFICE_RANGE_MOST, signal).catch(dropped) : null;
-  if (ranged?.s === "big") throw new OfficeTooLarge(OFFICE_WORDS.openFailed);
+  const ranged = localRangeOf(url) ? await readHeldBounded(url, most, signal, onProgress).catch(dropped) : null;
+  if (ranged?.s === "big") throw new OfficeUnread(ranged.size);
   if (ranged) return ranged.bytes;
-  const res = await fetch(new URL(url, location.href).href, { credentials: "same-origin" }).catch(dropped);
+  const res = await fetch(new URL(url, location.href).href, { credentials: "same-origin", signal }).catch(dropped);
   if (!res.ok) throw new Error(OFFICE_WORDS.openFailed);
-  return new Uint8Array(await res.arrayBuffer().catch(dropped));
+  const said = Number(res.headers.get("content-length") ?? 0);
+  if (said > most) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new OfficeUnread(said);
+  }
+  const blob = await readBody(res, { onProgress, signal, most, over: () => new OfficeUnread(said) }).catch(dropped);
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export default function OfficeView(props: DeliverableAdapterProps) {
   const host = useDeliverableHost();
   const wasm = sharedOfficeWasm();
   const compact = () => props.placement === "inline";
-  const [phase, setPhase] = createSignal<"opening" | "ready" | "large" | "unreadable" | "error" | "dropped">("opening", { ownedWrite: true });
+  const [phase, setPhase] = createSignal<"opening" | "ready" | "large" | "unreadable" | "error" | "dropped" | "unread">("opening", { ownedWrite: true });
+  /** How far the read of its bytes has got; null before the first, and once they are all in (the engine opens them). */
+  const [progress, setProgress] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
+  /** Its bytes not read (`phase` `unread`): cancelled by the person (`load`), or more than a card reads. */
+  const [unread, setUnread] = createSignal<{ size: number | null; load: boolean }>({ size: null, load: false }, { ownedWrite: true });
   const [error, setError] = createSignal("", { ownedWrite: true });
   const [state, setState] = createSignal<SessionState | null>(null, { ownedWrite: true });
   const [inFlight, setInFlight] = createSignal(0, { ownedWrite: true });
@@ -197,18 +215,35 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   /** Reads the file on after its read broke off, from the address given (a fresh one) or the one it had. */
   let readOn: ((fresh: string | null) => void) | null = null;
   const reread = useReread(() => phase() === "dropped", () => props.fileUrl, (fresh) => readOn?.(fresh), { follows: false });
-  /** The file's bytes; a read that broke off says so and waits for Try again, or a new line. */
+  /** Cancel: the read under way let go; Load file reads it anew (`readOn`). */
+  let cancelRead: (() => void) | null = null;
+  /**
+   * The file's bytes; a read that broke off says so and waits for Try again, or a new line, and one the person cancelled
+   * waits for Load file. Gone with the view (`signal`).
+   */
   const readUntilIn = async (url: string, signal: AbortSignal): Promise<Uint8Array> => {
     for (let at = url; ; ) {
+      const mine = new AbortController();
+      const gone = () => mine.abort();
+      signal.addEventListener("abort", gone, { once: true });
+      cancelRead = gone;
+      const said = throttled((p) => !mine.signal.aborted && void setProgress(p));
       try {
-        return await readBytes(at, signal);
+        return await readBytes(at, mine.signal, said, compact() ? CARD_MOST : Infinity);
       } catch (e) {
-        if (!(e instanceof OfficeDropped) || signal.aborted) throw e;
-        setPhase("dropped");
+        const cancelled = mine.signal.aborted && !signal.aborted;
+        if ((!(e instanceof OfficeDropped) && !cancelled) || signal.aborted) throw e;
+        if (cancelled) setUnread({ size: untrack(progress)?.total ?? null, load: true });
+        setPhase(cancelled ? "unread" : "dropped");
         const fresh = await new Promise<string | null>((next) => (readOn = next));
         readOn = null;
         if (fresh && readableUrl(fresh)) at = fresh;
         setPhase("opening");
+      } finally {
+        said.stop();
+        signal.removeEventListener("abort", gone);
+        cancelRead = null;
+        setProgress(null);
       }
     }
   };
@@ -257,7 +292,12 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       }
     })().catch((e: unknown) => {
       if (disposed) return;
-      const why = e instanceof OfficeTooLarge ? "large" : unopenedBy(e);
+      if (e instanceof OfficeUnread) {
+        setUnread({ size: e.size, load: false });
+        setPhase("unread");
+        return;
+      }
+      const why = unopenedBy(e);
       if (why) {
         setPhase(why);
         return;
@@ -647,7 +687,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   };
   const unopenedSaid = (why: UnopenedWhy) => {
     const ext = deliverableExt(props.deliverable);
-    // Nothing is wrong with a file that is only too large: its own glyph, never the fault's.
+    // Nothing is wrong with a file past the engine's own limits: its own glyph, never the fault's.
     const icon = why === "password" ? "i-lock" : why === "large" ? "i-doc" : "i-fault";
     return { icon, ...unopenedWords(why, ooxmlKindOf(ext, props.deliverable.media_type) ?? "xlsx", ext, host?.offersUpload?.() ?? false) };
   };
@@ -813,11 +853,27 @@ export default function OfficeView(props: DeliverableAdapterProps) {
           <FallbackCard {...props} said={{ icon: "i-fault", why: DROPPED.title, next: DROPPED.detail, action: { label: OFFICE_WORDS.tryAgain, run: reread } }} />
         </Match>
         <Match when={phase() === "opening"}>
-          <div class="dlv-state" role="status" aria-label={OFFICE_WORDS.opening}>
-            <span class="dlv-skel" />
-            <span class="dlv-skel" />
-            <span class="dlv-skel" />
-          </div>
+          <Streaming
+            name={props.deliverable.name}
+            progress={progress()}
+            onCancel={() => cancelRead?.()}
+            inline={compact()}
+            wait={
+              <div class="dlv-state" role="status" aria-label={OFFICE_WORDS.opening}>
+                <span class="dlv-skel" />
+                <span class="dlv-skel" />
+                <span class="dlv-skel" />
+              </div>
+            }
+          />
+        </Match>
+        <Match when={phase() === "unread"}>
+          <FileTile
+            kind={deliverableExt(props.deliverable).toUpperCase() || "Office"}
+            size={unread().size ?? props.revision?.byte_size ?? null}
+            inline={compact()}
+            action={unread().load ? { label: "Load file", run: reread } : undefined}
+          />
         </Match>
         <Match when={kind() === "xlsx"}>
           <SpreadsheetEditor {...props} api={api} compact={compact()} strip={strip} />

@@ -231,8 +231,8 @@ describe("loadReason / loadErrorMessage: why a file did not load, only in words 
       ["the synced copy was removed: Pull a copy from Google to inspect or co-edit in Pill", "Its synced copy is no longer kept here."],
       ["att_01ABCDEF is no longer kept", "It may have been moved or removed."],
       ["that file is kept on another machine", "This file is kept on another machine."],
-      ["Too large to show", "It is too large to show here."],
-      ["the file is over 64 MiB", "It is too large to show here."],
+      ["Too large to show", "It is past the hub's size limit."],
+      ["the file is over 64 MiB", "It is past the hub's size limit."],
       ["del_01ABCD has no revision rev_01WXYZ", "It may have been moved or removed."],
       ["/Users/me/a.docx: No such file or directory (os error 2)", "It may have been moved or removed."],
       ["/Users/me/a.docx: Permission denied (os error 13)", "Its machine refused to read it."],
@@ -301,7 +301,7 @@ describe("every host's reader trouble is given the reason", () => {
     const page = source("deliverables/DeliverablePage.tsx");
     assert.match(page, /fallback=\{\(why, retry, file\) => <ReaderTrouble why=\{why\} reason=\{deliverableReason\(why\)\} file=\{file\} onRetry=\{retry\} back=\{\{ label: backLabel\(\), run: back \}\} \/>\}/);
     const view = source("deliverables/DeliverableView.tsx");
-    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), steppedTo\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
+    assert.match(view, /props\.fallback \? \(\s*props\.fallback\(why\(\), retry, troubleFile\(why\(\), steppedTo\)\)\s*\) : props\.placement !== "inline" \? \(\s*<ReaderTrouble why=\{why\(\)\} machine=\{troubleMachine\(\)\} reason=\{deliverableReason\(why\(\)\)\} file=\{troubleFile\(why\(\), shelled\)\} onRetry=\{retry\} \/>\s*\) : tooLargeHere\(why\(\)\) \? \([^]*?<FileTile kind=\{stateKind\(\)\} icon=\{stateIcon\(\)\} size=\{wanted\(\)\?\.byte_size \?\? null\} inline \/>\s*\) : \(\s*<div class="dlv-state dlv-trouble" role="alert">\s*<p>\{loadErrorMessage\(record\(\)\?\.name, why\(\)\)\}<\/p>/);
     assert.doesNotMatch(view, /did not load`\}/, "no second title under the bar that names the file");
   });
 });

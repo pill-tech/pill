@@ -16,6 +16,8 @@ import { useThisComputer } from "../thread/thisComputer";
 import type { DragOut } from "../files/desktopNative";
 import { toast } from "../kit/Toast";
 import { ReaderTrouble, type TroubleFile } from "../files/ReaderTrouble";
+import { iconOf, tooLargeHere } from "../files/explorer";
+import { deliverableExt } from "./office/officeFormats";
 import { Ic } from "../ui";
 import { readPage } from "../asks/pageCache";
 import { pageKindOf } from "../asks/pageKind";
@@ -38,6 +40,8 @@ import {
   loadReason,
   troubleDownloads,
   localCopy,
+  cardCannotPlay,
+  TOO_LARGE_TO_SHOW,
   canStreamCrossOriginMedia,
   canStreamCrossOriginPdf,
   nodeFileAddress,
@@ -57,7 +61,12 @@ import type { DeliverableSaveSink } from "./hostContext";
 import { cardBack, machineAway, machinesUp, mintLands, readOrder, remintShown, replaceBefore, sameRevisionRecord } from "./viewGuards";
 import { behindMint, openTrouble } from "./openTrouble";
 import { dropLocalFile, holdLocalFile, localFileOf, sweepLocalFilesByDeliverable, tagLocalFile } from "./localBytes";
-import { preparing, saveDirectUrl, saveFileData } from "../files/download";
+import { saveDirectUrl, saveFileData, transfer } from "../files/download";
+import type { Transfer } from "../files/download";
+import { aborted, isStop, throttled, untilAborted } from "../files/progress";
+import type { OnProgress, StreamProgress } from "../files/progress";
+import { CARD_MOST } from "./adapters/safety";
+import { FileTile, Streaming } from "./adapters/shared";
 import { mimeOfName, revisedFileError, revisedFileTooLarge } from "./fileTypes";
 import { UPLOADED_REVISION_SUMMARY, heldEditsSummary, type UnreturnedEditsSummary } from "./notes/notesModel";
 import { markEditsReturned, returnedRevision } from "./returnedEdits";
@@ -319,6 +328,13 @@ export function DeliverableView(props: DeliverableViewProps) {
   const trouble = openTrouble(link, () => behindMint(mintKey(), view()));
   const { failed, setReadFailed, mintTries } = trouble;
   const [tries, setTries] = createSignal(0, { ownedWrite: true });
+  /**
+   * How far the file's bytes have got while its address is still made of them (read whole over the line, or copied into
+   * this device from another origin): null before the first, and once the surface mounts. `cancelled`: the person let go of
+   * that read; Load file starts it over.
+   */
+  const [opening, setOpening] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
+  const [cancelled, setCancelled] = createSignal<{ size: number | null } | null>(null, { ownedWrite: true });
   // A cloud provider's document (DL-4): its sync state, the mode the member picked (none: the copy when there is one),
   // the sync under way and the last refusal.
   const [provStatus, setProvStatus] = createSignal<ProviderStatus | null>(null, { ownedWrite: true });
@@ -548,6 +564,8 @@ export function DeliverableView(props: DeliverableViewProps) {
     setNotes([]);
     setHeldEdits(null);
     trouble.clear();
+    setOpening(null);
+    setCancelled(null);
     setProvStatus(null);
     setProvMode(null);
     setProvBusy(null);
@@ -667,15 +685,18 @@ export function DeliverableView(props: DeliverableViewProps) {
   };
 
   /**
-   * Mints the address of what a target shows at `rev` (a deliverable's head when null). `stopped`: a read over the line
-   * stops at its next piece once true (the view gone, or another mint since), never reading on for nothing.
+   * Mints the address of what a target shows at `rev` (a deliverable's head when null). `stop`: a read over the line
+   * stops at its next piece once `stopped` (the view gone, or another mint since), and one from an address at once by
+   * its `signal`, never reading on for nothing.
+   * `onProgress`: how far a read of the whole file has got, where making the address takes one.
    */
-  const mint = (rev: DeliverableRevisionRecord | null, disposition?: "inline" | "attachment", stopped?: () => boolean, most?: number): Promise<FileAddress> => {
+  const mint = (rev: DeliverableRevisionRecord | null, disposition?: "inline" | "attachment", stop?: { stopped: () => boolean; signal?: AbortSignal }, most?: number, onProgress?: OnProgress): Promise<FileAddress> => {
     const t = untrack(target);
     const r = untrack(record)!;
     // Its type, so a video, a recording or a PDF over the line is read by range as it is shown, never whole first. `most`:
     // a drag out's staging holds a read over the line to its cap (Wave N4).
-    const opts = { ...(stopped ? { stopped } : {}), mediaType: r.media_type ?? null };
+    const following = { ...(stop ? { stopped: stop.stopped } : {}), ...(stop?.signal ? { signal: stop.signal } : {}), ...(onProgress ? { onProgress } : {}) };
+    const opts = { ...following, mediaType: r.media_type ?? null };
     const read = most !== undefined ? { ...opts, most, noProbe: true } : untrack(isCard) ? { ...opts, card: true } : opts;
     const at: Promise<FileAddress> =
       t.kind === "deliverable"
@@ -692,14 +713,21 @@ export function DeliverableView(props: DeliverableViewProps) {
     // a time (`canStreamCrossOriginMedia`): a copy would hold all of it in the app's memory first.
     // A PDF on another origin is read by pdf.js a part at a time from its stream address (`canStreamCrossOriginPdf`):
     // a copy would hold every page of it in the app's memory before the first is drawn.
-    return at.then((a) =>
-      a.crossOrigin && disposition !== "attachment" && !canStreamCrossOriginMedia(r.media_type, a.url) && !canStreamCrossOriginPdf(r.media_type, a.url) ? localCopy(a.url, r.media_type) : a,
-    );
+    // A card copies no file past what a card reads: its adapter reads its first window from that address, or says what it
+    // is and how large. A video or a recording has no such viewer: the page refuses its address, so none is mounted.
+    const unread = untrack(isCard) && Number(rev?.byte_size ?? 0) > CARD_MOST;
+    return at.then((a) => {
+      if (unread && disposition !== "attachment" && cardCannotPlay(a, r)) throw new Error(TOO_LARGE_TO_SHOW);
+      return a.crossOrigin && disposition !== "attachment" && !unread && !canStreamCrossOriginMedia(r.media_type, a.url) && !canStreamCrossOriginPdf(r.media_type, a.url) ? localCopy(a.url, r.media_type, following) : a;
+    });
   };
 
   // What is drawn: minted once per revision, and set only with its own address, never one of another revision. A mint
   // overtaken by a later one, or landing once the View is gone, is dropped when it lands.
   let minted = 0;
+  /** Lets go of the mint under way at once: the view gone, a newer mint, or Cancel. */
+  let minting: AbortController | null = null;
+  onCleanup(() => minting?.abort());
   /**
    * What a mint is for, as words: a memo, so a read that sets a new record (or revision) object with the same ids mints
    * nothing again (an effect runs whenever its compute does: `engineering/solid-2-ui-hazards` §1, `#15123` P1-N2).
@@ -716,6 +744,8 @@ export function DeliverableView(props: DeliverableViewProps) {
       // Counted before the empty check (as `beforeKey`'s): a mint still out when the record is cleared (Try again)
       // is overtaken, so it lands or fails into nothing rather than over the cleared trouble.
       const n = ++minted;
+      minting?.abort();
+      minting = null;
       if (!k) return;
       // A provider's live frame draws from its provider: nothing of Pill's is minted for it.
       if (untrack(live)) {
@@ -732,21 +762,45 @@ export function DeliverableView(props: DeliverableViewProps) {
       // trouble; one for the same stays, with its Try again, while this one is out (never the skeleton every reread).
       const what = k.slice(0, k.lastIndexOf("|"));
       trouble.mintStarted(what);
-      mint(rev, undefined, () => !(alive && n === minted)).then(
+      setOpening(null);
+      setCancelled(null);
+      const said = throttled((p) => alive && n === minted && void setOpening(p));
+      const mine = (minting = new AbortController());
+      mint(rev, undefined, { stopped: () => !(alive && n === minted), signal: mine.signal }, undefined, untrack(isCard) ? undefined : said).then(
         (a) => {
+          said.stop();
           if (!mintLands(a, alive && n === minted, dropLocalFile)) return;
           trouble.mintLanded();
+          setOpening(null);
           const was = untrack(view);
           setView({ key: k, revision: rev, address: hold(a) });
           if (was?.address.local && was.address.url !== a.url) releaseHeld(was.address.url);
           tellLoaded();
         },
         (e: unknown) => {
-          if (alive && n === minted) trouble.mintRejected(what, e instanceof Error ? e.message : String(e));
+          said.stop();
+          if (!(alive && n === minted)) return;
+          const why = e instanceof Error ? e.message : String(e);
+          // A card whose newer version is not read says so of that one: never an older one still drawn under its name.
+          if (untrack(isCard) && tooLargeHere(why)) {
+            const was = untrack(view);
+            setView(null);
+            if (was?.address.local) releaseHeld(was.address.url);
+          }
+          trouble.mintRejected(what, why);
         },
       );
     },
   );
+  /** Cancel while its address is being made: that mint is overtaken, so its read stops and nothing of it lands. */
+  const cancelOpening = () => {
+    minted++;
+    minting?.abort();
+    const size = untrack(opening)?.total ?? null;
+    trouble.mintLanded();
+    setOpening(null);
+    setCancelled({ size });
+  };
   // The revision drawn is read again with every read (its state, its change set), its address kept. A read again that
   // hands back the same revision (new objects, every field equal) sets nothing: a new `view` would wake the Surface and
   // its adapter every `REREAD_MS` (`#38144`: an image's loaded size wiped while its `src` stayed, its wait never lifted).
@@ -775,13 +829,15 @@ export function DeliverableView(props: DeliverableViewProps) {
       if (!k) return void setOther(null);
       const base = compareBase(untrack(shown), untrack(revisions), (untrack(target) as { compare?: string | null }).compare);
       if (!base) return void setOther(null);
-      void mint(base, undefined, () => !(alive && n === mintedBefore)).then(
+      const mine = new AbortController();
+      void mint(base, undefined, { stopped: () => !(alive && n === mintedBefore), signal: mine.signal }).then(
         (a) => {
           if (!mintLands(a, alive && n === mintedBefore, dropLocalFile)) return;
           setOther({ revision: base, fileUrl: hold(a).url });
         },
         () => void (alive && n === mintedBefore && setOther(null)),
       );
+      return () => mine.abort();
     },
   );
 
@@ -925,32 +981,41 @@ export function DeliverableView(props: DeliverableViewProps) {
   const remint = (): Promise<string | null> =>
     // `releaseHeld`: a replaced stream (or a copy that lost) goes off `held` too, so nothing let go is dropped twice.
     remintShown({ read: () => (alive ? untrack(view) : null), write: (next) => void setView(next), mint: (rev) => mint(rev), hold, drop: releaseHeld });
+  /** A Download that failed, said by a toast: no surface is up to say it. */
+  const didNotDownload = (name: string, e: unknown) =>
+    void toast({ text: `${name} did not download. ${loadReason(e instanceof Error ? e.message : String(e)) ?? "Check the connection and try again."}`, tone: "fault" });
   /** A Download reading the file over the line now, one at a time: held plainly too, as a second press may come first. */
   const [downloading, setDownloading] = createSignal(false, { ownedWrite: true });
-  let readingOver = false;
-  /** `read` with the save's "Preparing…" up: a large file over a relay takes a while before there are bytes to save. */
-  const whileReading = async <T,>(name: string, read: () => Promise<T>): Promise<T> => {
-    const done = preparing(name);
-    readingOver = true;
+  let readingOver: Transfer | null = null;
+  /**
+   * `read` with the transfer's toast up (`files/download.ts` `transfer`): how far the bytes have got over the line before
+   * there are any to save, and its Cancel: the read stops at its next piece, and the person has Download back at once,
+   * never once what was still on its way has come in.
+   */
+  const whileReading = async <T,>(name: string, read: (via: Transfer) => Promise<T>): Promise<T> => {
+    const via = transfer(name);
+    readingOver = via;
     setDownloading(true);
     try {
-      return await read();
+      return await untilAborted(read(via), via.signal);
     } finally {
-      readingOver = false;
+      readingOver = null;
       setDownloading(false);
-      done();
+      via.done();
     }
   };
   /**
    * Download (5.6): a fresh address that says "attachment", or the bytes held here; never a link that leaves the app.
    * Saved the one way every screen saves a file (`files/download.ts`): a link, the share sheet, or the app's own save.
-   * With nothing drawn (its mint failed), the revision asked for. A press while one is reading over the line does nothing.
+   * With nothing drawn (its mint failed), the revision asked for. A press while one is reading over the line starts no
+   * second one: its toast comes back, where it was put away.
    */
   const download = async () => {
     const v = untrack(view);
     const r = untrack(record);
     const t = untrack(target);
-    if (!r || readingOver) return;
+    if (readingOver) return readingOver.raise();
+    if (!r) return;
     const rev = v ? v.revision : untrack(wanted);
     const started = Date.now();
     /**
@@ -964,7 +1029,22 @@ export function DeliverableView(props: DeliverableViewProps) {
     };
     // A stream or a range read holds no bytes here to save: the file is read again for its download, below.
     if (v?.address.local && !v.address.stream) return saveHeld(v.address.url);
-    const a = await whileReading(r.name, () => mint(rev, "attachment"));
+    let a: FileAddress;
+    try {
+      a = await whileReading(r.name, async (via) => {
+        const made = await mint(rev, "attachment", via, undefined, via.onProgress);
+        // Cancelled as its last piece came in: nothing of it is saved.
+        if (!via.stopped()) return made;
+        if (made.local) dropLocalFile(made.url);
+        throw aborted();
+      });
+    } catch (e) {
+      // Its own Cancel: nothing went wrong.
+      if (isStop(e)) return;
+      // Read on after this view was closed: no surface is left to say it failed, so a toast does.
+      if (!alive) return didNotDownload(r.name, e);
+      throw e;
+    }
     if (a.local) {
       // Held for this save alone: let go once its bytes are handed on.
       await saveHeld(a.url);
@@ -988,12 +1068,12 @@ export function DeliverableView(props: DeliverableViewProps) {
       },
       // The app could not fetch the address, or a page could not read it: the bytes over the line.
       fallbackRead: () =>
-        whileReading(r.name, () =>
+        whileReading(r.name, ({ stopped, onProgress }) =>
           t.kind === "node"
-            ? readOverLine({ kind: "node", path: t.path, ...(t.node ? { node: t.node } : {}), ...(t.thread ? { thread: t.thread } : {}) }, null)
+            ? readOverLine({ kind: "node", path: t.path, ...(t.node ? { node: t.node } : {}), ...(t.thread ? { thread: t.thread } : {}) }, null, null, { stopped, onProgress })
             : t.kind === "artifact"
-              ? readOverLine({ kind: "attachment", attachment: t.attachment, ...(t.thread ? { thread: t.thread } : {}) }, null)
-              : readOverLine({ kind: "deliverable_revision", deliverable: r.id, ...(rev ? { revision: rev.id } : {}) }, rev, r),
+              ? readOverLine({ kind: "attachment", attachment: t.attachment, ...(t.thread ? { thread: t.thread } : {}) }, null, null, { stopped, onProgress })
+              : readOverLine({ kind: "deliverable_revision", deliverable: r.id, ...(rev ? { revision: rev.id } : {}) }, rev, r, { stopped, onProgress }),
         ),
     });
   };
@@ -1119,7 +1199,7 @@ export function DeliverableView(props: DeliverableViewProps) {
     if (!stagesForDrag()) return null;
     const name = t.kind === "page" && !/\.[A-Za-z0-9]{1,8}$/.test(r.name) ? `${r.name}.md` : r.name;
     const key = t.kind === "node" ? `node:${t.node ?? ""}:${t.path}` : t.kind === "artifact" ? `att:${t.attachment}` : t.kind === "page" ? `page:${t.page}` : `dlv:${r.id}:${rev?.id ?? "live"}`;
-    return { kind: "stage", key, name, from: mintedStage((read) => mint(rev, "attachment", read.stopped, read.most)) };
+    return { kind: "stage", key, name, from: mintedStage((read) => mint(rev, "attachment", { stopped: read.stopped }, read.most)) };
   });
 
   /**
@@ -1162,6 +1242,7 @@ export function DeliverableView(props: DeliverableViewProps) {
       get name() {
         return named() ? null : r.name;
       },
+      kind: stateKind(),
       size: wanted()?.byte_size ?? null,
       // Read as it is drawn: a host's `fallback` is called once, and its Download still dims while the file is read.
       get busy() {
@@ -1169,10 +1250,15 @@ export function DeliverableView(props: DeliverableViewProps) {
       },
       ...(troubleDownloads(why) && !isRelease() && !live()
         ? {
-            onDownload: () => void download().catch((e: unknown) => toast({ text: `${r.name} did not download. ${loadReason(e instanceof Error ? e.message : String(e)) ?? "Check the connection and try again."}`, tone: "fault" })),
+            onDownload: () => void downloadSaid(),
           }
         : {}),
     };
+  };
+  /** Download where no surface is mounted to say why it failed. */
+  const downloadSaid = () => {
+    const name = untrack(record)?.name ?? "This file";
+    return download().catch((e: unknown) => didNotDownload(name, e));
   };
   /** The state shell's bar is drawn over the trouble: it names the file. */
   const shelled = () => props.placement !== "inline" && !!props.onClose && !props.fallback;
@@ -1184,12 +1270,39 @@ export function DeliverableView(props: DeliverableViewProps) {
    * card's crop is inert (its whole crop opens the file), so its words carry no Retry it could never press.
    */
   const stateBody = () => (
-    <Show when={failed()} fallback={<div class="dlv-state" role="status" aria-label="Opening"><span class="dlv-skel" /><span class="dlv-skel" /><span class="dlv-skel" /></div>}>
+    <Show
+      when={failed()}
+      fallback={
+        <Show
+          when={cancelled()}
+          fallback={
+            <Streaming
+              name={stateName()}
+              progress={opening()}
+              onCancel={cancelOpening}
+              inline={props.placement === "inline"}
+              wait={
+                <div class="dlv-state" role="status" aria-label="Opening">
+                  <span class="dlv-skel" />
+                  <span class="dlv-skel" />
+                  <span class="dlv-skel" />
+                </div>
+              }
+            />
+          }
+        >
+          {(c) => <FileTile kind={stateKind()} icon={stateIcon()} size={c().size ?? wanted()?.byte_size ?? null} action={{ label: "Load file", run: retry }} download={isRelease() ? undefined : { run: () => void downloadSaid(), busy: downloading }} />}
+        </Show>
+      }
+    >
       {(why) =>
         props.fallback ? (
           props.fallback(why(), retry, troubleFile(why(), steppedTo))
         ) : props.placement !== "inline" ? (
           <ReaderTrouble why={why()} machine={troubleMachine()} reason={deliverableReason(why())} file={troubleFile(why(), shelled)} onRetry={retry} />
+        ) : tooLargeHere(why()) ? (
+          // More than a card reads, or its hub's own limit: what the file is and how large, never an error.
+          <FileTile kind={stateKind()} icon={stateIcon()} size={wanted()?.byte_size ?? null} inline />
         ) : (
           <div class="dlv-state dlv-trouble" role="alert">
             <p>{loadErrorMessage(record()?.name, why())}</p>
@@ -1199,6 +1312,14 @@ export function DeliverableView(props: DeliverableViewProps) {
     </Show>
   );
   const stateName = () => record()?.name ?? props.siblings?.name ?? "Deliverable";
+  /** What the file is, in a word: its extension, else its type. */
+  const stateKind = () => {
+    const r = record();
+    return (r && deliverableExt(r).toUpperCase()) || r?.media_type || "File";
+  };
+  const stateIcon = () => iconOf({ name: stateName(), kind: "file" });
+  /** A file coming in before its surface can mount, or cancelled as it did: never a page with no name and no way back. */
+  const comingIn = createMemo(() => !failed() && (opening() !== null || cancelled() !== null));
   /** The branch drawn below, in its order: the surface once read and shown, else its trouble, else its skeleton. */
   const viewPhase = createMemo<DlvViewPhase>(() => (record() && view() ? "ready" : failed() ? "failed" : "opening"));
   createEffect(viewPhase, (ph) => {
@@ -1252,8 +1373,9 @@ export function DeliverableView(props: DeliverableViewProps) {
       fallback={
         <Show when={steppedTo()} fallback={
         // Until the surface mounts its own bar, a host that can close the file gets the same bar's way out: never a
-        // pane that is opening for ever, or failed, with nothing to press but Try again.
-        <Show when={props.placement !== "inline" && props.onClose && !props.fallback} fallback={stateBody()}>
+        // pane that is opening for ever, or failed, with nothing to press but Try again. A host with its own words for a
+        // failure (`fallback`) gets it while the file's bytes come in.
+        <Show when={props.placement !== "inline" && props.onClose && (!props.fallback || comingIn())} fallback={stateBody()}>
           <div class="dlv-state-shell" data-placement={props.placement}>
             <header class="dlv-bar">
               <div class="dlv-bar-slot" data-slot="left">

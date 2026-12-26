@@ -31,7 +31,7 @@ export const PDF_SESSION_WORDS = {
   crashed: "The PDF editor stopped. Try that again.",
   /** The same, where there is nothing to try again. */
   stopped: "The PDF editor stopped.",
-  tooLarge: "This PDF is too large to edit here.",
+  tooLarge: "PDFs over 256 MB can't be edited here.",
 } as const;
 
 /** Most steps one session keeps (and journals). */

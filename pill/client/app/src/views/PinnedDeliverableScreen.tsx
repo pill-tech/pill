@@ -128,9 +128,16 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
               }
             >
               <Empty
-                icon="i-fault"
-                title={readerTrouble(why).title}
-                facts={file?.size ? <span>{bytes(file.size)}</span> : undefined}
+                icon="i-doc"
+                title={readerTrouble(why, null, file).title}
+                facts={
+                  file?.size ? (
+                    <>
+                      <Show when={file.name && file.kind}>{(kind) => <span>{kind()}</span>}</Show>
+                      <span>{bytes(file.size)}</span>
+                    </>
+                  ) : undefined
+                }
                 actions={
                   <>
                     <Show when={file?.onDownload}>

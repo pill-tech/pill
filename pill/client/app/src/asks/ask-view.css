@@ -255,9 +255,9 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
 @media (pointer:coarse){.akp-file[data-placement="panel"] .dlv-body{margin-top:0}}
 /* A file's own tools are a band of the panel's tone at the well's top, so the well is seen to begin under them: its two
    top corners are drawn there, in the band's tone over the file, whatever stands next (a picture, a page, a grid).
-   Never a fill or a radius on the file itself: a diff's or a document's tools scroll away with it. */
+   Never a fill or a radius on the file itself: a diff's tools scroll away with it, a document's stay (adapters.css). */
 .akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome:not(:has(~.dlv-formula)),.dlv-formula,.dlv-docs-head)::after{content:"";position:absolute;z-index:1;inset:100% 0 auto;height:var(--_well-r);background:radial-gradient(circle at 100% 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 0 0/var(--_well-r) 100% no-repeat,radial-gradient(circle at 0 100%,transparent calc(var(--_well-r) - .5px),var(--u-panel) var(--_well-r)) 100% 0/var(--_well-r) 100% no-repeat;pointer-events:none}
-.akp-file[data-placement="panel"] :is(.dla>.dla-tools,.dlv-sheet-chrome){position:relative}
+.akp-file[data-placement="panel"] :is(.dla:not(.dla-md)>.dla-tools,.dlv-sheet-chrome){position:relative}
 /* A workbook's headers stick over its cells by their own order, never over the corners drawn on the grid. */
 .akp-file[data-placement="panel"] .dlv-grid-wrap{isolation:isolate}
 /* Notes beside the file: the file's side that meets the rail is no corner of the well. */
@@ -268,10 +268,8 @@ html[data-mode="paper"] .akp-file[data-placement="panel"] :is(.dlv-bar,.dlv-row,
 /* The file's place while it is over the window (PinFrame.tsx): as tall as the file in the column, here and for a sheet
    below, so the page behind keeps its length and its scroll. */
 .akp-hold{height:clamp(360px,58vh,560px)}
-/* A large page's card and a file that did not open stand in the middle of the pin: its height stays the file's own, so
-   Approve under it never moves as the file opens. */
-.akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto}
-@container dlv (max-width:400px){.akp-file[data-placement="panel"] .dla-html>.dla-page-gate{margin:auto 16px}}
+/* A file that did not open stands in the middle of the pin: its height stays the file's own, so Approve under it never
+   moves as the file opens. */
 .akp-file[data-placement="panel"]:has(>[data-reader-trouble]){display:grid;align-content:center}
 /* An editable sheet's pin on a phone or a tablet is the pane's height but a little: the sheet's tools, formula bar and
    tabs over the grid left it no height in 58vh on a phone (the formula bar drawn over the cells, no cell to pick) and

@@ -259,8 +259,8 @@ export function imageMime(ext: string, mime: string): string {
 
 /**
  * How a picture is shown: always as an `<img>` source, never as markup. A raster image streams straight from its own
- * address. An SVG is read (at most `SVG_MOST` bytes, after un-gzipping an `.svgz` within the same bound), told to be
- * an SVG by its own bytes, and shown from a `data:` address (`md/imageRef` `fileUrl`), never a `blob:` one.
+ * address. An SVG is read whole, of any size (an `.svgz` un-gzipped within `svgzMost`), told to be an SVG by its own
+ * bytes, and shown from a `data:` address (`md/imageRef` `fileUrl`), never a `blob:` one.
  */
 export type ImagePlan = { via: "url" } | { via: "data"; gz: boolean };
 export function imagePlan(ext: string, mime: string): ImagePlan {
@@ -274,7 +274,24 @@ export const isSvgBytes = (bytes: Uint8Array): boolean => sniff(bytes) === SVG;
 /** Whether bytes are gzipped (`1f 8b`). */
 export const isGzip = (bytes: Uint8Array): boolean => bytes[0] === 0x1f && bytes[1] === 0x8b;
 
-/** Gzipped bytes un-gzipped, stopping (and failing) once more than `most` bytes come out: a gzip bomb never fills memory. */
+/** An `.svgz` this large or less, un-gzipped, opens whatever it was squeezed from. */
+export const SVGZ_ANY = 64 << 20;
+/** Past `SVGZ_ANY`, how many times its own size an `.svgz` may open to: drawings squeeze to a tenth or so, a gzip bomb to a thousandth. */
+export const SVGZ_RATIO = 100;
+/** However large it is squeezed, no more than this: its base64 address stays well inside the longest text a browser holds (2^29 characters). */
+export const SVGZ_CEILING = 256 << 20;
+
+/** The most bytes an `.svgz` of `size` bytes may open to: a large drawing always fits, a gzip bomb never fills memory. */
+export const svgzMost = (size: number): number => Math.min(SVGZ_CEILING, Math.max(SVGZ_ANY, size * SVGZ_RATIO));
+
+/** Gzipped bytes that open to more than was asked for: nothing past that is kept. */
+export class OpensPast extends Error {
+  constructor() {
+    super("It opens to more than it should");
+  }
+}
+
+/** Gzipped bytes un-gzipped, stopping (and failing, `OpensPast`) once more than `most` bytes come out: a gzip bomb never fills memory. */
 export async function gunzipBounded(bytes: Uint8Array, most: number): Promise<Uint8Array> {
   const DS = (globalThis as { DecompressionStream?: typeof DecompressionStream }).DecompressionStream;
   if (!DS) throw new Error("This browser can’t open compressed SVG");
@@ -288,7 +305,7 @@ export async function gunzipBounded(bytes: Uint8Array, most: number): Promise<Ui
     total += value.byteLength;
     if (total > most) {
       await reader.cancel().catch(() => undefined);
-      throw new Error("Too large to show");
+      throw new OpensPast();
     }
     parts.push(value);
   }
@@ -302,6 +319,25 @@ export async function gunzipBounded(bytes: Uint8Array, most: number): Promise<Ui
 }
 
 /**
+ * An SVG file's own bytes: an `.svgz` (or any gzipped SVG) un-gzipped within `svgzMost`, and in a card's glimpse (`card`)
+ * to no more than a card reads (`CARD_MOST`), however small it is squeezed. Null for a card's past that: it says what the
+ * file is and how large. Anything else past its bound fails (`OpensPast`).
+ */
+export async function svgBytes(bytes: Uint8Array, card: boolean): Promise<Uint8Array | null> {
+  if (!isGzip(bytes)) return bytes;
+  const most = svgzMost(bytes.byteLength);
+  try {
+    return await gunzipBounded(bytes, card ? Math.min(CARD_MOST, most) : most);
+  } catch (e) {
+    if (card && e instanceof OpensPast) return null;
+    throw e;
+  }
+}
+
+/** An embedded buffer past the bound its reader set: never words for the screen. */
+const PAST_BOUND = "Past its bound";
+
+/**
  * A `data:` address's bytes, decoded here (base64 or percent-encoded), at most `most` of them. A 3D model's embedded
  * buffers are read this way rather than fetched: the app's `connect-src` allows neither `data:` nor `blob:`.
  */
@@ -312,15 +348,15 @@ export function decodeDataUri(uri: string, most: number): Uint8Array {
   const body = uri.slice(comma + 1);
   if (/;base64$/i.test(head)) {
     // Base64 is 4 characters for 3 bytes: refused before decoding when it could be larger than `most`.
-    if (Math.floor((body.length * 3) / 4) > most + 3) throw new Error("Too large to open");
+    if (Math.floor((body.length * 3) / 4) > most + 3) throw new Error(PAST_BOUND);
     const bin = atob(body.replace(/\s+/g, ""));
-    if (bin.length > most) throw new Error("Too large to open");
+    if (bin.length > most) throw new Error(PAST_BOUND);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
   const out = new TextEncoder().encode(decodeURIComponent(body));
-  if (out.byteLength > most) throw new Error("Too large to open");
+  if (out.byteLength > most) throw new Error(PAST_BOUND);
   return out;
 }
 
@@ -362,7 +398,11 @@ export function model3dState(ext: string, webgl: boolean): Model3dState {
   return { s: "unsupported" };
 }
 
-/** The most bytes a code file, a Markdown document, a diff or an HTML page is read on this device. */
+/**
+ * The most bytes a code file, a Markdown document, a diff or a page is read whole as text, to be edited and highlighted;
+ * past it, its text is read a window at a time. Never a most for what is shown: a page or a document of any size is read
+ * whole for its Preview.
+ */
 export const TEXT_MOST = 4 << 20;
 /** Text past this many characters is shown plain: highlighting it whole would hold the main thread too long. */
 export const HIGHLIGHT_MOST = 2 << 20;
@@ -372,19 +412,19 @@ export const HIGHLIGHT_MOST = 2 << 20;
  * its Preview (the browser's own parser draws it, and its size is mostly pictures written in it); its Source is plain.
  */
 export const PREVIEW_MOST = 1 << 20;
-/** The most bytes of an HTML page whose Preview loads unasked; past it, one press (Load preview). Its own, never `TEXT_MOST`. */
-export const HTML_PREVIEW_AUTO_MOST = 4 << 20;
 /**
- * The most bytes an HTML page's Preview is read: past `HTML_PREVIEW_AUTO_MOST` only once the reader asks, past this
- * never. Twice what a commit takes (`deliverable_commit`, 16 MiB), so every page an agent hands over can be seen.
+ * The most bytes a table (CSV, TSV, JSON Lines) is read whole, which is what lets it be edited; past it its first
+ * `DATA_WINDOW` bytes are read, cut after a whole row, and drawn at once. A JSON document has no first rows to read
+ * alone: it is read whole, of any size.
  */
-export const HTML_MOST = 32 << 20;
-/** The most bytes a picture read over the line, not by the browser from its address, is read whole. */
-export const PICTURE_MOST = 32 << 20;
-/** The most bytes a data file is read (the cell cap, `tabular.ts` `CELLS_MOST`, bounds what is kept of it). */
-export const DATA_MOST = 32 << 20;
-/** The most bytes a 3D model is read, and its embedded `data:` buffers together. */
-export const MODEL_MOST = 192 << 20;
+export const DATA_WHOLE_MOST = 32 << 20;
+/** How much of a table past `DATA_WHOLE_MOST` is read and drawn (the cell cap, `tabular.ts` `CELLS_MOST`, still holds). */
+export const DATA_WINDOW = 8 << 20;
+/**
+ * A card's glimpse (`placement: "inline"`) reads no more than this of a file, as it is scrolled to by itself: past it, a
+ * table's or a text's first window, else what the file is and how large, in a token each. Opened, any file is read whole.
+ */
+export const CARD_MOST = 8 << 20;
 /** The most bytes an audio file is downloaded whole for its waveform. */
 export const WAVEFORM_DECODE_MOST = 24 << 20;
 /** The waveform is decoded at this rate: plenty for bars, a fraction of the PCM a 44.1 kHz decode makes. */

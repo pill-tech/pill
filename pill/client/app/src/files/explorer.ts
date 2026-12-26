@@ -226,6 +226,12 @@ function reasonTail(reason: string): string {
 }
 
 /**
+ * What a read refused for the file's size alone is said as (an older hub's most, the most an app saves in pieces). The
+ * app itself shows a file of any size, so this is never said of one it could read.
+ */
+export const SIZE_LIMIT = "Past the size limit";
+
+/**
  * A node's or the hub's reason a read failed, in the app's words: never the backend's own sentence on screen. `node`:
  * the machine's name, when known. The hub's whole sentences are matched whole; a node's by what follows its path.
  */
@@ -243,11 +249,11 @@ export function readError(reason: string, node?: string | null): string {
   if (/that file is kept on another machine$/i.test(r)) return "Kept on another machine";
   // Past a most of the hub's or a machine's: an older hub reads a kept file only whole. The hub's own sentence goes on
   // after a colon ("that file is over 25 MiB: read it in pieces, with `offset` and `length`"), so it is matched first.
-  if (/^that file is over \d+(?:\.\d+)? ?[kmg]i?b(?=:|$)/i.test(r)) return "Too large to open here";
-  if (/\bis over \d+(?:\.\d+)? ?[kmg]i?b\b/i.test(reasonTail(r))) return "Too large to open here";
+  if (/^that file is over \d+(?:\.\d+)? ?[kmg]i?b(?=:|$)/i.test(r)) return SIZE_LIMIT;
+  if (/\bis over \d+(?:\.\d+)? ?[kmg]i?b\b/i.test(reasonTail(r))) return SIZE_LIMIT;
   if (/no file is kept under that id$/i.test(r)) return "Not found";
   const t = reasonTail(r).toLowerCase();
-  if (/too large/.test(t)) return "Too large to open here";
+  if (/too large/.test(t)) return SIZE_LIMIT;
   if (/^can't show|^no preview/.test(t)) return "No preview for this file";
   if (/no such file|not found|does not exist|enoent/.test(t)) return "Not found";
   if (/permission denied|operation not permitted|not allowed|eacces|eperm/.test(t)) return "No permission to read this";
@@ -259,24 +265,27 @@ export function readError(reason: string, node?: string | null): string {
 /**
  * Why a reader shows no file (DELIVERABLES_UNIFIED_SPEC 13), in the app's words: a file that is gone is "File not
  * found"; a machine away, this device offline, a line that dropped, a read refused or any other failure each says so,
- * and can be tried again. `machine`: the file's machine's name, when known.
+ * and can be tried again. `machine`: the file's machine's name, when known. `file`: what it is, which is all there is to
+ * say of one its hub refuses for its size alone.
  */
-export function readerTrouble(reason: string, machine?: string | null): { title: string; text: string; gone: boolean } {
+export function readerTrouble(reason: string, machine?: string | null, file?: { name?: string | null; kind?: string | null } | null): { title: string; text: string; gone: boolean } {
   const words = readError(reason, machine);
   if (words === "Not found") return { title: "File not found", text: "It may have been moved or removed.", gone: true };
   if (words === "You're offline" || words === "Connection dropped") return { title: words, text: "Check the connection and try again.", gone: false };
   if (/ is offline$/.test(words)) return { title: words, text: "The file shows again once it is back.", gone: false };
   if (words === "No permission to read this") return { title: words, text: `${machine || "The machine"} refused to read it.`, gone: false };
+  // Nothing is wrong with the file: its name, with its kind, its size and Download under it (`ReaderTrouble`).
+  if (words === SIZE_LIMIT) return { title: file?.name || file?.kind || "File", text: "", gone: false };
   if (words === "Can't read this here") return { title: "This file did not load", text: "Check the connection and try again.", gone: false };
   return { title: words, text: "", gone: false };
 }
 
 /**
- * Whether a reason is a file's size alone (`readError`'s "Too large to open here"): read again it is as large,
- * so its trouble offers Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
+ * Whether a reason is a file's size alone (`readError`'s `SIZE_LIMIT`): read again it is
+ * as large, so its trouble offers Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
  */
 export function tooLargeHere(reason: string): boolean {
-  return readError(reason) === "Too large to open here";
+  return readError(reason) === SIZE_LIMIT;
 }
 
 /** A reason that says the path is no folder: a link that names a file is then opened as one. */
@@ -1196,7 +1205,7 @@ export function stateWord(v: Pick<Volume, "status">): string {
 /**
  * A file's size, as a row says it (1 KB is 1024 bytes, as shipped). A size that would round to 1024 of a unit is said
  * in the next one ("1 MB", never "1024 KB"). The Deliverable Surface's readers say sizes the same way
- * (`deliverables/adapters/shared.tsx` `sizeWords`).
+ * (`files/progress.ts` `sizeWords`).
  */
 export function bytes(n: number): string {
   if (n < 1024) return `${n} B`;

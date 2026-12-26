@@ -5,6 +5,7 @@
 // load it as any `blob:` source (`img-src`/`media-src blob:`).
 
 import { heldType } from "./fileTypes";
+import type { OnProgress } from "../files/progress";
 
 const held = new Map<string, Blob>();
 /** Whose bytes each held address is, where that was said: a provider's synced copy is let go with it (DL-4B). */
@@ -78,8 +79,8 @@ export function localFileOf(url: string | null | undefined): Blob | null {
 export interface HeldRange {
   probe(signal?: AbortSignal | null): Promise<{ size: number; mime: string; block0: Uint8Array }>;
   /** The bytes from `start` up to (not with) `end`. */
-  readRange(start: number, end: number, signal?: AbortSignal | null): Promise<Uint8Array>;
-  readAll(signal?: AbortSignal | null): Promise<Blob>;
+  readRange(start: number, end: number, signal?: AbortSignal | null, onProgress?: OnProgress): Promise<Uint8Array>;
+  readAll(signal?: AbortSignal | null, onProgress?: OnProgress): Promise<Blob>;
 }
 
 const ranges = new Map<string, HeldRange>();
@@ -122,9 +123,9 @@ export function holdLocalStream(url: string, close: () => void, range?: HeldRang
 /**
  * The bytes an address held here names, at most `most` (past it, how large it is), stopped by `signal`: a held Blob,
  * or a range read or a stream's source read whole (`readAll`) once it is known to fit. Null for an address not held
- * here (the caller fetches it). Never a `fetch` of anything.
+ * here (the caller fetches it). Never a `fetch` of anything. `onProgress`: how far a range read has got, block by block.
  */
-export async function readHeldBounded(url: string, most: number, signal: AbortSignal): Promise<{ s: "ok"; bytes: Uint8Array } | { s: "big"; size: number } | null> {
+export async function readHeldBounded(url: string, most: number, signal: AbortSignal, onProgress?: OnProgress): Promise<{ s: "ok"; bytes: Uint8Array } | { s: "big"; size: number } | null> {
   const aborted = () => {
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   };
@@ -140,7 +141,7 @@ export async function readHeldBounded(url: string, most: number, signal: AbortSi
   const { size } = await range.probe(signal);
   aborted();
   if (size > Math.min(most, wholeMosts.get(url) ?? Infinity)) return { s: "big", size };
-  const buf = new Uint8Array(await (await range.readAll(signal)).arrayBuffer());
+  const buf = new Uint8Array(await (await range.readAll(signal, onProgress)).arrayBuffer());
   aborted();
   return { s: "ok", bytes: buf };
 }

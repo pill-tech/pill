@@ -311,3 +311,21 @@ html[data-u-at="phone"] .u-toasts .u-toast-det-link::after {
     transition: none;
   }
 }
+
+/* A file coming in: its bar and figures stand on the card's own tone, a little off the title above them, Cancel at the
+   end of the figures' row. */
+.u-toasts .u-toast-stream {
+  --u-stream-track: var(--u-toast-btn);
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+}
+.u-toasts .u-toast-stream > .u-stream-track {
+  height: 4px;
+}
+/* Under a finger Cancel's press reaches 6px past its face: the card's foot stands off the face. */
+@media (pointer: coarse) {
+  .u-toasts .u-toast-stream:not([data-compact]) {
+    margin-bottom: -6px;
+  }
+}

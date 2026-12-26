@@ -20,9 +20,13 @@ export interface Passage {
   from: TextPoint;
   /** Past its last character. */
   to: TextPoint;
+  /** How much of what the note kept around its words stands around this copy: 1 all of it (or none was kept), 0 none. */
+  match: number;
 }
 
 const SPACE = /\s/;
+/** `SPACE` told by a character's code: a long document is millions of them, nearly all ASCII. */
+const isSpace = (c: number): boolean => c === 32 || (c >= 9 && c <= 13) || (c >= 160 && SPACE.test(String.fromCharCode(c)));
 const bare = (s: string): string => s.replace(/\s+/g, "");
 
 /** The pieces as one run of characters with no white space, each knowing the piece and the offset it came from. */
@@ -39,11 +43,11 @@ export function runOf(pieces: readonly string[]): Run {
   let n = 0;
   pieces.forEach((p, k) => {
     for (let i = 0; i < p.length; i++) {
-      if (SPACE.test(p[i]!)) continue;
-      out.push(p[i]!);
+      if (isSpace(p.charCodeAt(i))) continue;
       piece[n] = k;
       at[n++] = i;
     }
+    out.push(bare(p));
   });
   return { text: out.join(""), piece, at };
 }
@@ -77,7 +81,7 @@ export function passageIn(run: Run, sel: { exact: string; prefix?: string; suffi
   }
   if (best < 0) return null;
   const last = best + want.length - 1;
-  return { from: { piece: run.piece[best]!, at: run.at[best]! }, to: { piece: run.piece[last]!, at: run.at[last]! + 1 } };
+  return { from: { piece: run.piece[best]!, at: run.at[best]! }, to: { piece: run.piece[last]!, at: run.at[last]! + 1 }, match: before.length + after.length ? score / (before.length + after.length) : 1 };
 }
 
 /** Numbers in the margin kept clear of each other: each at least `gap` under the one before, in the order drawn. */
@@ -165,6 +169,17 @@ export function pressOf(marks: readonly TextMark[], n: number): { above: number;
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** Of a long document, how much longer than it took the page is left alone before its notes are looked for again. */
+const REST = 9;
+/** How long (ms) a passage just reached in a long document is held in view, since a part round it last took its real height. */
+const SETTLE = 1000;
+
+/** How long (ms) after the reader's hand on a file its scrolling is taken for theirs. */
+const HAND = 1000;
+
+/** Of a document still arriving, the least a copy of a note's words matches what it kept around them to be gone to: a lesser one may be another's. */
+const LIKELY = 0.5;
+
 /** The air a passage in view keeps from the edges of what is seen (px). */
 const AIR = 8;
 
@@ -191,17 +206,27 @@ export function scrollFor(at: { top: number; bottom: number }, { top, seen }: Se
  * The notes of a drawn document (`root`) as marks: `marks` for the margin, `lost` for those whose words are not drawn,
  * `noteAt` for a press on a tinted passage. Placed again as the document's size or words change (a diagram landing, a
  * font, a resize), a frame later, never per change.
+ *
+ * A `long` document is drawn a part at a time, and its parts off the screen have a guessed height, those with a note on
+ * them aside (`data-noted`): where a passage stands in a part not laid out says nothing of the page. Its notes are looked
+ * for as its parts land, for at most a tenth of the time; one not found while parts are still `coming` is not lost.
  */
-export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: () => readonly TextNote[]; selected: () => string | null; on: () => boolean }) {
+export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: () => readonly TextNote[]; selected: () => string | null; on: () => boolean; long: () => boolean; coming: () => boolean }) {
   const [marks, setMarks] = createSignal<readonly TextMark[]>([], { ownedWrite: true });
   const [lost, setLost] = createSignal<readonly string[]>([], { ownedWrite: true });
-  let ranges: { id: string; range: Range }[] = [];
+  let ranges: { id: string; n: number; resolved: boolean; range: Range; match: number }[] = [];
   let shown: { range: Range; on: boolean }[] = [];
   /** The picked note already brought into view: placing the notes again (a resize, a diagram landing) never moves the page. */
   let reached: string | null = null;
   /** What was last seen of the document, and whether the reached passage stood in it: Notes opening takes room from it. */
   let look: Seen = { top: 0, seen: 0 };
   let inView = false;
+  /** When it was reached while the document was still arriving: another copy of its words, arriving later, may be the one it is on. */
+  let early: number | null = null;
+  /** Until when a passage reached in a long document is held in view as the parts round it take their real heights. */
+  let settles = 0;
+  /** When the reader's own hand was last on the file, its Notes aside: a page also scrolls by itself, as it grows or shrinks. */
+  let hand = Number.NEGATIVE_INFINITY;
   const untint = () => {
     for (const s of shown) tint(s.on ? NOTE_ON : NOTE)?.delete(s.range);
     shown = [];
@@ -223,7 +248,9 @@ export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: ()
     const notes = box.closest(".dlv-body")?.querySelector<HTMLElement>(":scope>.dlv-notes");
     const whole = notes?.dataset.detent === "full" && getComputedStyle(notes).position === "absolute";
     const view = box.getBoundingClientRect();
-    return { top: view.top, seen: whole ? 0 : view.height };
+    // Preview and Source stand over the page's top however far it is read (adapters.css): what is under them is not seen.
+    const under = Math.max(0, ...[...box.querySelectorAll<HTMLElement>(":scope>.dla-tools")].filter((t) => getComputedStyle(t).position === "sticky").map((t) => t.offsetHeight));
+    return { top: view.top + under, seen: whole ? 0 : Math.max(0, view.height - under) };
   };
   /**
    * The picked note's passage brought into view when it is out of it, once for each pick: as it is picked, or (`late`: a
@@ -234,14 +261,20 @@ export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: ()
     if (!id || id === reached) return;
     const at = placeOf(id);
     if (!at) return;
+    const coming = untrack(o.coming);
+    if (coming && ranges.find((x) => x.id === id)!.match < LIKELY) return;
     const box = boxOf(root);
     look = lookAt(box);
     // Nothing of it is seen yet (parked, or a whole sheet over it): it is reached once some is.
     if (look.seen === 0) return;
     reached = id;
+    early = coming ? performance.now() : null;
     inView = true;
     if (standsIn(at, look)) return;
-    const still = late || lessMotion();
+    // Nor on a glide through a long document: each part passed on the way changes height, and moves what it glides to.
+    const long = untrack(o.long);
+    if (long) settles = performance.now() + SETTLE;
+    const still = late || long || lessMotion();
     // By the passage itself, never its paragraph, which may be taller than what is seen.
     box.scrollBy({ top: scrollFor(at, look), behavior: still ? "auto" : "smooth" });
   };
@@ -259,59 +292,128 @@ export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: ()
   };
   /** The reader's own scrolling. Under a whole sheet none is theirs: there the box only settles to its new size. */
   const scrolled = () => {
+    // A note picked before its words arrived, and the reader read on: its words arriving never take the page back to them.
+    if (reached === null && untrack(o.coming) && performance.now() - hand < HAND) reached = untrack(o.selected);
+    if (performance.now() < settles) return;
     const at = look.seen > 0 && reached !== null ? placeOf(reached) : undefined;
     if (at) inView = standsIn(at, look);
   };
   const clear = () => {
     untint();
     ranges = [];
+    layOut();
     setMarks([]);
     setLost([]);
+  };
+  let noted = new Set<Element>();
+  /** The parts the found passages stand in, laid out wherever they are (adapters.css). */
+  const layOut = () => {
+    const now = new Set<Element>();
+    for (const { range } of ranges) {
+      const last = range.endContainer.parentElement?.closest(".dla-md-part") ?? null;
+      for (let p = range.startContainer.parentElement?.closest(".dla-md-part") ?? null; p; p = p === last ? null : p.nextElementSibling) now.add(p);
+    }
+    for (const p of noted) if (!now.has(p)) p.removeAttribute("data-noted");
+    for (const p of now) if (!noted.has(p)) p.setAttribute("data-noted", "");
+    noted = now;
+  };
+  /** The found passages' numbers put beside them, where they stand now. */
+  const put = (root: HTMLElement) => {
+    const box = root.getBoundingClientRect();
+    const next = marksOf(
+      ranges.map((r) => {
+        const line = r.range.getClientRects()[0] ?? r.range.getBoundingClientRect();
+        return { id: r.id, n: r.n, top: line.top - box.top + line.height / 2, resolved: r.resolved };
+      }),
+    );
+    const same = (a: readonly TextMark[], b: readonly TextMark[]) => a.length === b.length && a.every((x, i) => x.n === b[i]!.n && x.top === b[i]!.top && x.resolved === b[i]!.resolved && sameList(x.ids, b[i]!.ids));
+    if (!same(untrack(marks), next)) setMarks(next);
   };
   const place = (root: HTMLElement) => {
     const notes = untrack(o.notes);
     const nodes = textPieces(root);
     const run = runOf(nodes.map((t) => t.data));
-    const box = root.getBoundingClientRect();
-    const found: { id: string; n: number; top: number; resolved: boolean; range: Range }[] = [];
+    const coming = untrack(o.coming);
+    const found: typeof ranges = [];
     const gone: string[] = [];
     for (const m of notes) {
       const p = m.gone ? null : passageIn(run, m.sel);
       if (!p) {
-        gone.push(m.note.id);
+        if (m.gone || !coming) gone.push(m.note.id);
         continue;
       }
       const range = root.ownerDocument.createRange();
       range.setStart(nodes[p.from.piece]!, p.from.at);
       range.setEnd(nodes[p.to.piece]!, p.to.at);
-      const line = range.getClientRects()[0] ?? range.getBoundingClientRect();
-      found.push({ id: m.note.id, n: m.n, top: line.top - box.top + line.height / 2, resolved: m.note.status === "resolved", range });
+      found.push({ id: m.note.id, n: m.n, resolved: m.note.status === "resolved", range, match: p.match });
     }
-    ranges = found.map((f) => ({ id: f.id, range: f.range }));
+    // Reached while the document was arriving, and the copy it is on has come since: it is reached there, unless the
+    // reader's own hand has been on the file.
+    if (reached !== null && early !== null) {
+      const was = ranges.find((r) => r.id === reached)?.range;
+      const now = found.find((r) => r.id === reached)?.range;
+      if (hand > early) early = null;
+      else if (was && now && !was.collapsed && root.contains(was.startContainer) && (was.startContainer !== now.startContainer || was.startOffset !== now.startOffset)) reached = null;
+      if (!coming) early = null;
+    }
+    ranges = found;
+    layOut();
     paint();
-    const next = marksOf(found);
-    const same = (a: readonly TextMark[], b: readonly TextMark[]) => a.length === b.length && a.every((x, i) => x.n === b[i]!.n && x.top === b[i]!.top && x.resolved === b[i]!.resolved && sameList(x.ids, b[i]!.ids));
-    if (!same(untrack(marks), next)) setMarks(next);
+    put(root);
     if (!sameList(untrack(lost), gone)) setLost(gone);
     reach(root, true);
   };
   /** The notes as words, so a poll that reads the same ones again places nothing. */
   const key = createMemo(() => o.notes().map((m) => JSON.stringify([m.note.id, m.n, m.note.status, m.gone, m.sel.exact, m.sel.prefix, m.sel.suffix])).join());
+  const on = createMemo(o.on);
   createEffect(
-    () => ({ root: o.root(), on: o.on(), key: key() }),
+    () => ({ root: o.root(), on: on(), key: key() }),
     ({ root, on, key }) => {
       if (!root || !on || !key) return void clear();
       let frame = 0;
+      let rest: ReturnType<typeof setTimeout> | undefined;
+      /** When a long document's notes may be looked for again. */
+      let free = 0;
       const again = () => {
-        if (!frame) frame = requestAnimationFrame(() => ((frame = 0), root.isConnected && place(root)));
+        if (frame || rest !== undefined) return;
+        const wait = untrack(o.long) ? free - performance.now() : 0;
+        if (wait > 0) return void (rest = setTimeout(() => ((rest = undefined), again()), wait));
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (!root.isConnected) return;
+          const from = performance.now();
+          place(root);
+          const to = performance.now();
+          free = to + REST * (to - from);
+        });
       };
       again();
-      const sized = typeof ResizeObserver === "function" ? new ResizeObserver(again) : null;
+      let moving = 0;
+      /** The document's size changed. A long one's does as it is scrolled: its words are the same, only where they stand is not. */
+      const moved = () => {
+        if (!untrack(o.long)) return again();
+        moving ||= requestAnimationFrame(() => {
+          moving = 0;
+          if (!root.isConnected) return;
+          put(root);
+          const at = performance.now() < settles && reached !== null ? placeOf(reached) : undefined;
+          if (at) settles = performance.now() + SETTLE;
+          if (at && look.seen > 0 && !standsIn(at, look)) boxOf(root).scrollBy({ top: scrollFor(at, look) });
+        });
+      };
+      const sized = typeof ResizeObserver === "function" ? new ResizeObserver(moved) : null;
       sized?.observe(root);
       const room = typeof ResizeObserver === "function" ? new ResizeObserver(() => reseen(root)) : null;
       const box = boxOf(root);
       room?.observe(box);
       box.addEventListener("scroll", scrolled, { passive: true });
+      // The reader's own hand on the file, its bar or its Find too, ends the holding at once.
+      const theirs = (e: Event) => {
+        settles = 0;
+        if (!(e.target as Element | null)?.closest?.(".dlv-notes")) hand = performance.now();
+      };
+      const hands = box.closest(".dlv") ?? box;
+      for (const by of ["wheel", "touchmove", "keydown", "pointerdown"]) hands.addEventListener(by, theirs, { capture: true, passive: true });
       // A whole sheet put away leaves the box the size it was: only the surface's own word for the sheet says so.
       const sheet = typeof MutationObserver === "function" ? new MutationObserver(() => reseen(root)) : null;
       const surface = box.closest(".dlv");
@@ -320,6 +422,9 @@ export function useTextMarks(o: { root: () => HTMLElement | undefined; notes: ()
       words?.observe(root, { subtree: true, childList: true, characterData: true });
       return () => {
         cancelAnimationFrame(frame);
+        cancelAnimationFrame(moving);
+        clearTimeout(rest);
+        for (const by of ["wheel", "touchmove", "keydown", "pointerdown"]) hands.removeEventListener(by, theirs, { capture: true });
         sized?.disconnect();
         room?.disconnect();
         box.removeEventListener("scroll", scrolled);

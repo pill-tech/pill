@@ -520,7 +520,7 @@ test("`data-u-dlv-edge` stands for the frame `:has()` it replaced: the phases, t
   assert.match(view, /const viewPhase = createMemo<DlvViewPhase>\(\(\) => \(record\(\) && view\(\) \? "ready" : failed\(\) \? "failed" : "opening"\)\);/);
   assert.match(view, /createEffect\(viewPhase, \(ph\) => \{\s*props\.onPhase\?\.\(ph\);\s*\}\);/);
   assert.match(view, /<Show\s+when=\{record\(\) && view\(\)\}/, "ready is the branch that mounts the surface");
-  assert.match(view, /<Show when=\{failed\(\)\} fallback=\{<div class="dlv-state" role="status" aria-label="Opening">/, "failed, else the Opening skeleton");
+  assert.match(view, /<Show\s+when=\{failed\(\)\}\s+fallback=\{\s*<Show\s+when=\{cancelled\(\)\}\s+fallback=\{\s*<Streaming[^]*?<div class="dlv-state" role="status" aria-label="Opening">/, "failed, else the Opening skeleton");
 
   // The surface draws its toggle on `appSidebar`, outside a phone's, the panel's and a card's placements.
   const surface = src("deliverables/DeliverableSurface.tsx");

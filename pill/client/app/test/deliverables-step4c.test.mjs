@@ -558,8 +558,10 @@ function serveFilm(req, res, bytes, type = "video/webm") {
   res.writeHead(206, { "content-type": type, "accept-ranges": "bytes", "content-range": `bytes ${from}-${to}/${bytes.length}`, "content-length": String(to - from + 1) }).end(bytes.subarray(from, to + 1));
 }
 
-/** A web page past what its Preview loads unasked (`safety.ts` `HTML_PREVIEW_AUTO_MOST`, 4 MiB). */
+/** A web page past what is read whole as text (`safety.ts` `TEXT_MOST`, 4 MiB): its Preview streams, with Cancel. */
 const LARGE_PAGE = Buffer.from(`<!doctype html><title>Setup labels</title><h1>Setup labels</h1><!--${"x".repeat(5 << 20)}-->`);
+/** `held`: a read of it whole stops part way. */
+const largePage = { held: false };
 
 /** A small PDF of one page, as a stand-in hub serves it. */
 const PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
@@ -620,7 +622,12 @@ async function harness(files, plugins = [], { block = null } = {}) {
         const bytes = FILMS.get(path.slice(6));
         return void (bytes ? serveFilm(req, res, bytes) : res.writeHead(404).end());
       }
-      if (path.startsWith("/large-page/")) return void serveFilm(req, res, LARGE_PAGE, "text/html");
+      if (path.startsWith("/large-page/")) {
+        if (!largePage.held || req.headers.range) return void serveFilm(req, res, LARGE_PAGE, "text/html");
+        // Part of it, then no more: its bar stands with Cancel until the reader presses it.
+        res.writeHead(200, { "content-type": "text/html", "content-length": String(LARGE_PAGE.length) });
+        return void res.write(LARGE_PAGE.subarray(0, 1 << 20));
+      }
       if (path.startsWith("/log/")) {
         const range = req.headers.range ?? null;
         const ticket = path.slice(5);
@@ -1741,8 +1748,9 @@ describe("#58360: Load preview hands its focus on to the Preview tool, in Chrome
   });
   after(() => h?.close());
 
-  const LOAD = "window.__t.el.querySelector('.dla-page-gate [data-load]')";
-  const FRAME = "!window.__t.el.querySelector('.dla-page-gate') && !!window.__t.el.querySelector('iframe')";
+  const CANCEL = "window.__t.el.querySelector('.dla-stream [data-cancel]')";
+  const LOAD = "window.__t.el.querySelector('.dla-tile [data-load]')";
+  const FRAME = "!window.__t.el.querySelector('.dla-tile') && !!window.__t.el.querySelector('iframe')";
   /** Two frames on: the focus is handed on a frame after the page is drawn. */
   const settled = () => page.run("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
   /** What holds the focus: its word, whether it is the chosen one, and whether it stands in the page's tools. */
@@ -1751,9 +1759,13 @@ describe("#58360: Load preview hands its focus on to the Preview tool, in Chrome
       const e = document.activeElement;
       return { body: e === document.body, word: e.textContent.trim().slice(0, 40), chosen: e.getAttribute("aria-checked"), tools: !!e.closest(".dla-page-tools") };
     })()`);
-  /** The page mounted with its card, and Load preview pressed as a keyboard does: focused, then clicked. */
+  /** The page mounted, its read cancelled part way, and Load preview pressed as a keyboard does: focused, then clicked. */
   const pressLoad = async (id) => {
+    largePage.held = true;
     await page.run(`(window.__t = __p.mount(${JSON.stringify(id)}), true)`);
+    await page.until(`!!${CANCEL}`, 15_000);
+    largePage.held = false;
+    await page.run(`(${CANCEL}.click(), true)`);
     await page.until(`!!${LOAD}`, 15_000);
     assert.equal(await page.run(`(() => { const b = ${LOAD}; b.focus(); const held = document.activeElement === b; b.click(); return held; })()`), true, "the focus was on Load preview");
   };

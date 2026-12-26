@@ -12,7 +12,7 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { link } from "../sync";
 import { go, phone, place } from "../route";
-import { fileAddressOf, getDeliverable, listDeliverables, notifyDeliverableChanged, onDeliverableChanged, stagesForDrag } from "../deliverables/hubBridge";
+import { cardSaysSize, fileAddressOf, getDeliverable, listDeliverables, notifyDeliverableChanged, onDeliverableChanged, stagesForDrag } from "../deliverables/hubBridge";
 import { isLocalAbsolutePath, localNodeOr, mintedStage, useNativeFileDrag } from "../files/desktopNative";
 import { useThisComputer } from "./thisComputer";
 import type { DragOut } from "../files/desktopNative";
@@ -372,6 +372,14 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   // On a hub that does not offer that card it is a file as any other.
   const pr = () => isPullRequestDeliverable(props.deliverable) && !prCardHidden();
   const release = () => isReleaseDeliverable(props.deliverable) || pr();
+  /** The bytes of the revision the crop shows, once the hub said them; null until then, or for one it did not name. */
+  const cropBytes = (): number | null => {
+    const d = detail();
+    if (!d) return null;
+    const pin = pinned()?.id;
+    const r = pin ? [d.head, ...(d.proposed ?? [])].find((x) => x?.id === pin) : cropRev() ? proposal() : d.head;
+    return Number((r as DeliverableRevisionRecord | null | undefined)?.byte_size) || null;
+  };
   /**
    * Where its signature stands (NI-W6): every card of the thread asks in the same tick, so the shared store reads them
    * in one `deliverables.signature_status` (at most 50 a read), never one by one; a release or a pull request carries none.
@@ -383,6 +391,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   const drawn = () => previewable(props.deliverable.name, props.deliverable.media_type, props.deliverable.source);
   /** Whether there is a file to crop: a provider's document never pulled into Pill has none, nor a kind with no preview. */
   const hasCrop = () => release() || (props.deliverable.source.kind === "provider" ? Boolean(props.deliverable.head_revision || shownRev()) : drawn());
+  /** Its crop says the file's size alone (`cardSaysSize`): a strip as tall as those words. One nothing draws has no crop. */
+  const bare = createMemo(() => props.deliverable.source.kind !== "provider" && !release() && drawn() && cardSaysSize(props.deliverable, cropBytes()));
   // Its file dragged out into Finder, Mail or the desktop from the head's grip (the desktop app, a mouse; Wave N4): the
   // file where it is on this computer, else its latest revision staged from the hub first. Never a release.
   const drag = useNativeFileDrag();
@@ -418,6 +428,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
       data-release={release() && !pr() ? "true" : undefined}
       data-pr={pr() ? "true" : undefined}
       data-compact={hasCrop() ? undefined : "true"}
+      data-bare={bare() ? "true" : undefined}
       onClick={(e: MouseEvent) => !hasCrop() && !takePopoutClick(e, popout) && open(false)}
     >
       <header class="dlc-head">

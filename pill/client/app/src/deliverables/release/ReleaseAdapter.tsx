@@ -76,7 +76,8 @@ function useRelease(url: () => string): () => Read {
   return createMemo<Read>(() => {
     const b = bytes();
     if (b.s === "wait") return { s: "wait" };
-    if (b.s === "big") return { s: "no", why: "This build's details are larger than Pill reads" };
+    // A build's details are a page of words: anything this long was never made as one.
+    if (b.s === "big" || b.s === "stopped") return { s: "no", why: "This build's details couldn't be read" };
     if (b.s === "no") return { s: "no", why: b.why };
     const release = parseReleasePayload(b.bytes);
     return release ? { s: "ok", release } : { s: "no", why: "This build's details couldn't be read" };

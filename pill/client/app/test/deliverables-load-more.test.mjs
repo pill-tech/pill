@@ -1,11 +1,11 @@
 // A text file too large to read whole (past 4 MiB), opened from Files in the Deliverable Surface (`DeliverableView`,
 // `CodeAndDocsAdapter`): its start shows at once, plain, a 256 KiB window cut after its last whole line, with a bar under
 // it saying how much is shown, Load more (+256 KB) and Download full file. Load more adds the next window where the last
-// ended (every line once, in order), and the place being read and the focus on the button stay where they were; once
-// 4 MiB is on screen, only Download is offered and the focus moves on to it. Download full file saves the whole file
+// ended (every line once, in order), and the place being read and the focus on the button stay where they were, past
+// 4 MiB to the file's very end, where only Download is left and the focus moves on to it. Download full file saves the whole file
 // through the surface's own Download, never a link that leaves the app. Another file opened while a window is read
-// never shows that window. A Markdown document past 1 MiB opens on its Source, its Preview a press away; one past 4 MiB
-// has no Preview. On a phone, the bar is on screen with finger-sized buttons. A Markdown deliverable's Preview is not
+// never shows that window. A Markdown document past 1 MiB opens on its Source, its Preview a press away, one past
+// 4 MiB too: read whole and drawn a part at a time. On a phone, the bar is on screen with finger-sized buttons. A Markdown deliverable's Preview is not
 // drawn again by the 15 s re-read. (A ticket that ran out, and a reader who scrolls while a window is read, are
 // `deliverables-step4c.test.mjs`'s: the demo hub's line holds a file's bytes on the device, with no ticket to run out.)
 // (Replaces the retired FileSheet's `files-load-more.test.mjs`.)
@@ -26,7 +26,6 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const WINDOW = 256 << 10;
-const SHOWN_MOST = 4 << 20;
 
 /** `n` numbered lines (a dash that is more than one byte in each, so a window's edge is never a byte count alone). */
 const numbered = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix} ${String(i).padStart(6, "0")} — a step of the build, said in words\n`).join("");
@@ -101,7 +100,7 @@ test("a text past 4 MiB opens a window at a time: Load more keeps the place and 
     assert.ok(s.endsWholeLine && s.inOrder, say());
     assert.equal(s.more, "Load more (+256 KB)", say());
     assert.equal(s.download, "Download full file", say());
-    assert.match(s.readout, /^Showing 256 KB of \d\.\d MB$/, say());
+    assert.match(s.readout, /^256 KB \/ \d\.\d MBPlain text$/, say());
     assert.ok(s.scrollable, `the text scrolls inside its own box, the bar outside it: ${say()}`);
 
     // Load more: the next window below, the place being read and the focus kept.
@@ -112,15 +111,20 @@ test("a text past 4 MiB opens a window at a time: Load more keeps the place and 
     assert.ok(s.inOrder && s.endsWholeLine, `every line once, in order, the seam a whole line: ${say()}`);
     assert.equal(s.top, 2400, `the place being read stays: ${say()}`);
     assert.ok(s.focusMore, `the focus stays on Load more: ${say()}`);
-    assert.match(s.readout, /^Showing 512 KB of \d\.\d MB$/, say());
+    assert.match(s.readout, /^512 KB \/ \d\.\d MBPlain text$/, say());
 
-    // On to 4 MiB on screen: then only Download, and the focus moves on to it.
-    for (let i = 0; i < 20 && s.more; i++) s = await loadMore(app, s.bytes);
-    assert.equal(s.more, null, `no Load more past 4 MiB: ${say()}`);
-    assert.ok(s.bytes >= SHOWN_MOST - 200 && s.bytes < SHOWN_MOST + WINDOW, say());
+    // On past 4 MiB to the end of it: then only Download, and the focus moves on to it.
+    let past = false;
+    for (let i = 0; i < 40 && s.more; i++) {
+      s = await loadMore(app, s.bytes);
+      past ||= s.bytes > 4 << 20 && !!s.more;
+    }
+    assert.ok(past, `Load more past 4 MiB: ${say()}`);
+    assert.equal(s.more, null, say());
+    assert.equal(s.bytes, size, `all of it: ${say()}`);
     assert.ok(s.inOrder && s.endsWholeLine, say());
     assert.ok(s.focusDownload, `the focus moves on to Download full file: ${say()}`);
-    assert.match(s.readout, /Download the full file for the rest$/, say());
+    assert.match(s.readout, /^\d\.\d MBPlain text$/, say());
 
     // Download full file: the surface's own Download, the whole file, by a link that never takes the app away.
     await app.run(`(() => {
@@ -150,7 +154,7 @@ test("a text past 4 MiB opens a window at a time: Load more keeps the place and 
     s = await app.run(STATE);
     assert.equal(s.prefix, "row ", say());
     assert.ok(s.inOrder && s.bytes <= WINDOW, `only the new file's first window: ${say()}`);
-    assert.match(s.readout, /^Showing 256 KB of /, say());
+    assert.match(s.readout, /^256 KB \/ /, say());
   } finally {
     await app.close();
   }
@@ -162,7 +166,8 @@ test("a Markdown deliverable's Preview is not drawn again by the 15 s re-read", 
     const md = `# Release notes\n\n${Array.from({ length: 40 }, (_, i) => para(i)).join("")}\n\n\`\`\`mermaid\ngraph TD\nA-->B\n\`\`\`\n\nThe end.\n`;
     const w = seedTextDeliverable(app.hub, { name: "release-notes.md", mime: "text/markdown", text: md });
     await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(w.deliverable)} } })`);
-    await app.until(`!!document.querySelector('section.dlv .dla-md-body .dla-md-part')`, 45_000);
+    // Its last part too: they are drawn a few at once, and one still to come is no part drawn again.
+    await app.until(`document.querySelector('section.dlv .dla-md-body .dla-md-part:last-child')?.textContent.includes("The end.")`, 45_000);
     await app.run(`(window.__part = document.querySelector('section.dlv .dla-md-body .dla-md-part'), window.__parts = document.querySelectorAll('section.dlv .dla-md-part').length, true)`);
     // Every \`deliverables.get\` the view reads from here on, counted as it is asked and as its answer comes back, so a
     // re-read that never ran (a timer gone, a hidden page) can't pass this for one that ran and changed nothing (R1-M4).
@@ -193,7 +198,7 @@ test("a Markdown deliverable's Preview is not drawn again by the 15 s re-read", 
   }
 });
 
-test("a Markdown document past 1 MiB opens on its Source, Preview a press away; past 4 MiB, windowed with no Preview", async (t) => {
+test("a Markdown document past 1 MiB opens on its Source, Preview a press away; past 4 MiB, windowed, its Preview too", async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     const node = rows(app.hub, "node").find((n) => !n.revoked) ?? rows(app.hub, "node")[0];
@@ -215,9 +220,23 @@ test("a Markdown document past 1 MiB opens on its Source, Preview a press away; 
     await openFile(app, node.id, HUGE_MD);
     await app.until(`!!${q(".dla-md .dla-long .dla-plain")}`, 45_000);
     t = await app.run(tools("Document view"));
-    assert.equal(t.previewOff, true, `no Preview of a part: ${J(t)}`);
+    assert.equal(t.previewOff, false, J(t));
     assert.equal(t.source, "true", J(t));
+    assert.equal(t.note, "", `its size is the bar's to say, once: ${J(t)}`);
+    assert.match(await app.run(`${q(".dla-more-t")}?.textContent ?? ""`), /^256 KB \/ \d\.\d MB/);
     assert.equal(await app.run(`${q(".dla-more [data-more]")}?.textContent.trim()`), "Load more (+256 KB)");
+    await app.run(`([...${q('.dla-tools[aria-label="Document view"]')}.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Preview').click(), true)`);
+    await app.until(`!!${q(".dla-md-body .dla-md-part")}`, 60_000);
+    const drawnAt = await app.run(`${SURFACE}.querySelectorAll('.dla-md-part').length`);
+    // Drawn a part at a time: its last words come in after its first, the page answering meanwhile.
+    const began = Date.now();
+    await app.until(`${SURFACE}.querySelector('.dla-md-part:last-child')?.textContent.includes('The words of part 49999')`, 120_000).catch(async (e) => {
+      throw new Error(`${e.message}: ${await app.run(`${SURFACE}.querySelectorAll('.dla-md-part').length`)} parts after ${Date.now() - began} ms`);
+    });
+    console.log(`# drawn whole in ${Date.now() - began} ms`);
+    assert.ok((await app.run(`${SURFACE}.querySelectorAll('.dla-md-part').length`)) > drawnAt, "more parts than at first");
+    t = await app.run(tools("Document view"));
+    assert.equal(t.preview, "true", J(t));
   } finally {
     await app.close();
   }

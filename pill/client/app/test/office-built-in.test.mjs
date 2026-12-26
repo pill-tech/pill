@@ -1855,7 +1855,7 @@ describe("the real engine end to end (prebuilt pill-office-wasm)", { skip: exist
     assert.doesNotMatch(view, /capabilities\.reason \?\? OFFICE_WORDS\.openFailed/, "the engine's own sentence never stands in the body");
   });
 
-  test("a file past one of the engine's limits is too large to open here, never damaged: each limit, on a file past it", async () => {
+  test("a file past one of the engine's limits opens in its own program, never said damaged: each limit, on a file past it", async () => {
     const { engine, glue } = await realEngine();
     const book = glue.create_blank("xlsx");
     const open = (bytes) => S.OfficeEditSession.open(bytes, engine, new J.OpJournal({ ...KEY, deliverableId: "large" }, memoryStorage()));
@@ -1891,10 +1891,10 @@ describe("the real engine end to end (prebuilt pill-office-wasm)", { skip: exist
       assert.deepEqual(say(why, kind, ext, true), [title, step + upload]);
       assert.deepEqual(say(why, kind, ext, false), [title, `${step}.`]);
     }
-    // Saving a good file again never helps one that is only too large, wherever it is shown.
+    // Saving a good file again never helps one past the engine's limits, wherever it is shown.
     for (const offered of [true, false]) {
-      assert.deepEqual(say("large", "xlsx", "xlsx", offered), ["Too large to open here", "Download it to open it in Excel."]);
-      assert.deepEqual(say("large", "pptx", "pptx", offered), ["Too large to open here", "Download it to open it in PowerPoint."]);
+      assert.deepEqual(say("large", "xlsx", "xlsx", offered), ["Opens in Excel", ""]);
+      assert.deepEqual(say("large", "pptx", "pptx", offered), ["Opens in PowerPoint", ""]);
     }
     for (const why of ["password", "foreign", "large", "unreadable"]) for (const kind of ["xlsx", "docx", "pptx"]) assert.doesNotMatch(say(why, kind, kind, true).join(" "), /encrypt|Open XML|OOXML|zip|package|node/i);
     // One answer to whether upload is offered: the surface's own, which More's "Upload revised file" follows too.

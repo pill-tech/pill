@@ -14,7 +14,7 @@ export const REFUSAL_WORDS: Readonly<Record<RefusalCode, string>> = {
   preservation_failed: "That edit would change more than it should, so it wasn't made.",
   unreadable: "This file can't be read.",
   write_failed: "That edit couldn't be written.",
-  limit_exceeded: "That edit would make the file too large to open again.",
+  limit_exceeded: "That edit goes past what Pill Office can open again.",
 };
 
 export const SESSION_WORDS = {
@@ -45,7 +45,8 @@ const PROGRAM: Readonly<Record<Exclude<OfficeKind, "unknown">, { name: string; f
 
 /**
  * The engine's own limits (`crates/office` `PackageLimits`, `OfficeError`), by its words: it refuses a file past one
- * with the code it gives a damaged file. Nothing is wrong with such a file, so saving it again never helps.
+ * with the code it gives a damaged file. They bound what a file unpacks to (a crafted one would fill the page's memory),
+ * never how many bytes it is. Nothing is wrong with such a file, so saving it again never helps.
  * `office-built-in.test.mjs` opens a file past each limit with the real engine, so new words there fail here.
  */
 const PAST_LIMIT = [
@@ -67,7 +68,9 @@ export function unopenedBy(e: unknown): "large" | "unreadable" | null {
 /**
  * What a file that never opens says in the editor's place: what is wrong, then the way back in. It ends at More's own
  * "Upload revised file" only where the surface offers it (`upload`: never on a card, for an older version, in Compare, or
- * for a file in Files that is no deliverable). `kind` is what the file claims to be, `ext` the extension it is saved with.
+ * for a file in Files that is no deliverable). A file past the engine's limits has no way back in and nothing wrong with
+ * it: `next` is empty, and the card says its kind and size there. `kind` is what the file claims to be, `ext` the
+ * extension it is saved with.
  */
 export function unopenedWords(why: UnopenedWhy, kind: Exclude<OfficeKind, "unknown">, ext: string, upload: boolean): { why: string; next: string } {
   const { name, file } = PROGRAM[kind];
@@ -79,7 +82,7 @@ export function unopenedWords(why: UnopenedWhy, kind: Exclude<OfficeKind, "unkno
     case "foreign":
       return { why: `This isn't ${file}`, next: then(`Export it as ${as} from the app that made it`) };
     case "large":
-      return { why: "Too large to open here", next: `Download it to open it in ${name}.` };
+      return { why: `Opens in ${name}`, next: "" };
     case "unreadable":
       return { why: "This file can't be read", next: then(`Open it in ${name} and save it as ${as}`) };
   }

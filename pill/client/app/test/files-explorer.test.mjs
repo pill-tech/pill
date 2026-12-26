@@ -146,13 +146,18 @@ test("a backend's reason is said in the app's words, never as it came", () => {
   assert.equal(X.readError("Permission denied (os error 13)"), "No permission to read this");
   // A file the hub keeps (`attachment.file`).
   assert.equal(X.readError("that file is kept on another machine"), "Kept on another machine");
-  assert.equal(X.readError("that file is over 25 MiB"), "Too large to open here");
+  assert.equal(X.readError("that file is over 25 MiB"), "Past the size limit");
   // The hub's whole sentence (`visual_render.rs` `kept_bytes`): its size comes before the colon.
-  assert.equal(X.readError("that file is over 25 MiB: read it in pieces, with `offset` and `length`"), "Too large to open here");
+  assert.equal(X.readError("that file is over 25 MiB: read it in pieces, with `offset` and `length`"), "Past the size limit");
   assert.equal(X.readError("no file is kept under that id"), "Not found");
   // The app's own refusal, and a machine's: one wording for one problem, whoever refused it (#58361).
-  assert.equal(X.readError("Too large to show"), "Too large to open here");
-  assert.equal(X.readError("/a/b.html: too large"), "Too large to open here");
+  assert.equal(X.readError("Too large to show"), "Past the size limit");
+  assert.equal(X.readError("/a/b.html: too large"), "Past the size limit");
+  // The file itself is what is said, over its kind, its size and Download: nothing is wrong with it.
+  const said = (file) => X.readerTrouble("that file is over 25 MiB", "Studio", file);
+  assert.deepEqual(said({ name: "Setup.html", kind: "HTML" }), { title: "Setup.html", text: "", gone: false });
+  assert.deepEqual(said({ name: null, kind: "HTML" }), { title: "HTML", text: "", gone: false });
+  assert.equal(said(null).title, "File");
   // Its size alone: read again it is as large, so no Try again; anything else may pass.
   for (const why of ["Too large to show", "that file is over 25 MiB", "that file is over 25 MiB: read it in pieces, with `offset` and `length`", "that file is over 1.5 MiB: read it in pieces, with `offset` and `length`", "The file is over 64 MiB", "/a/b.html: too large"]) assert.equal(X.tooLargeHere(why), true, why);
   for (const why of ["offline", "the line dropped", "/w/this is over 5 MB.txt: No such file or directory", "/w/that file is over 25 MiB: No such file or directory", "no file is kept under that id", "/too large/b.html: Permission denied (os error 13)", "weird"]) assert.equal(X.tooLargeHere(why), false, why);

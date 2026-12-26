@@ -1,7 +1,9 @@
 // Data (`kind: "data"`): CSV and TSV (RFC 4180), JSON and JSON Lines read on this device (bounded, `tabular.ts`) into
 // a grid virtualized both ways: only the rows and the columns in view (plus a few) are ever in the page, so 10k+ rows
 // and 2,000 columns scroll without jank and the page's cell count stays bounded. Rows are kept as the file has them
-// (never padded) and the table stops at `CELLS_MOST` cells. Sort by a column, quick filter (applied a moment after
+// (never padded) and the table stops at `CELLS_MOST` cells. A table past `DATA_WHOLE_MOST` draws its first rows at once
+// (`DATA_WINDOW` bytes of it, cut after a whole row) with its whole size and Download; a JSON document of any size is read
+// whole, its progress said as it comes in. Sort by a column, quick filter (applied a moment after
 // typing stops), copy a cell or a row, rows and columns counted. A cell or a range of a CSV/TSV is a
 // `cells` selector in A1 notation; a JSON record (and a column of it) is a `record` selector by its primary key.
 // Parquet, SQLite and other binary data are recognised by their bytes and shown as a notice, with Download,
@@ -21,12 +23,13 @@ import type { DeliverableAdapter, DeliverableAdapterProps, DeliverableSelector, 
 import { capabilitiesFor, handles } from "./routing";
 import { compareTarget } from "../compareMark";
 import { deliverableExt } from "../office/officeFormats";
-import { DATA_MOST } from "./safety";
+import { CARD_MOST, DATA_WHOLE_MOST, DATA_WINDOW } from "./safety";
+import { TEXT_WINDOW, rangeReadOf } from "./longText";
 import { a1Bounds, cellsSelector, columnName, emitIfValid, recordSelector } from "./selectors";
-import { cellAt, numericColumns, readData, rowText, sniffFormat, viewOrder, visibleColumns, visibleWindow, widenToFit } from "./tabular";
+import { cellAt, numericColumns, readData, rowText, sniffFormat, viewOrder, visibleColumns, visibleWindow, wholeLines, widenToFit } from "./tabular";
 import type { ReadData } from "./tabular";
-import { DROPPED, Glyph, Notice, NoticeDownload, Tool, ToolGroup, ToolSep, isControl, sizeWords, useBytesAgain } from "./shared";
-import type { Bytes } from "./shared";
+import { DROPPED, FileTile, Glyph, Notice, NoticeDownload, Streaming, Tool, ToolGroup, ToolSep, fetchBounded, isControl, sizeWords, useBytesAgain } from "./shared";
+import type { Bytes, ReadBytes } from "./shared";
 import { useDeliverableHost } from "../hostContext";
 import { ChromeTools } from "../ChromeTools";
 import { GridEdit } from "./gridEdit";
@@ -49,10 +52,32 @@ type Draft = { row: number; col: number; head: boolean };
  */
 type GridResume = { focus: Cell | null; top: number; left: number; sort: Sort; query: string; focused: boolean; editor: GridEdit | null };
 
+/**
+ * How a data file is read: whole up to `whole` bytes; past it by what it is, told by its first bytes: a table's (CSV,
+ * TSV, JSON Lines) first `window` bytes cut after a whole row (`of`: the file's own size), binary data no further than
+ * those first bytes, and a JSON document whole however large it is, or not at all where a card shows it (`big`).
+ */
+function readerOf(ext: string, mime: string, card: boolean): ReadBytes {
+  const whole = card ? CARD_MOST : DATA_WHOLE_MOST;
+  const window = card ? TEXT_WINDOW : DATA_WINDOW;
+  return async (url, signal, onProgress) => {
+    const all = await fetchBounded(url, whole, signal, onProgress);
+    if (all.s !== "big") return all;
+    const head = await rangeReadOf(url, signal)(0, 4096);
+    const format = sniffFormat(head.bytes, ext, mime);
+    if (format === "json") return card ? all : fetchBounded(url, Infinity, signal, onProgress);
+    if (format !== "csv" && format !== "tsv" && format !== "jsonl") return { s: "ok", bytes: head.bytes, of: head.size };
+    const start = await rangeReadOf(url, signal, onProgress)(0, window);
+    return { s: "ok", bytes: start.bytes.subarray(0, wholeLines(start.bytes)), of: start.size };
+  };
+}
+
 /** The readout's rows: `1 row`, `12 rows`, or while filtered `3 of 12 rows` (counted by the table's, `1 of 1 row`). */
-export function rowsWord(shown: number, total: number): string {
+export function rowsWord(shown: number, total: number, first = false): string {
   const word = total === 1 ? "row" : "rows";
-  return shown === total ? `${total.toLocaleString()} ${word}` : `${shown.toLocaleString()} of ${total.toLocaleString()} ${word}`;
+  const all = `${total.toLocaleString()} ${word}`;
+  if (shown === total) return first ? `First ${all}` : all;
+  return `${shown.toLocaleString()} of ${first ? "first " : ""}${all}`;
 }
 
 /** The readout's columns: `1 column`, `4 columns`. */
@@ -107,17 +132,27 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
     },
     { defer: true },
   );
-  const { bytes: fetched, dropped, retry: reread } = useBytesAgain(() => (seed ? "" : readUrl()), DATA_MOST);
+  const { bytes: fetched, progress, cancel, dropped, retry: reread } = useBytesAgain(
+    () => (seed ? "" : readUrl()),
+    (u, signal, onProgress) => untrack(() => readerOf(ext(), props.deliverable.media_type, props.placement === "inline"))(u, signal, onProgress),
+  );
   const bytes = (): Bytes => (seed ? { s: "ok", bytes: seed } : fetched());
-  const data = createMemo<{ s: "wait" } | { s: "ok"; d: ReadData } | { s: "binary"; format: string } | { s: "big"; size: number } | { s: "no"; why: string }>(() => {
+  const data = createMemo<{ s: "wait" } | { s: "ok"; d: ReadData; of: number | null } | { s: "binary"; format: string } | { s: "tile"; size: number | null; load: boolean } | { s: "no"; why: string }>(() => {
     const b = bytes();
     if (b.s === "wait") return { s: "wait" };
-    if (b.s === "big") return { s: "big", size: b.size };
+    if (b.s === "big" || b.s === "stopped") return { s: "tile", size: b.size, load: b.s === "stopped" };
     if (b.s === "no") return { s: "no", why: b.why };
     // Kept to be written back only where a file may be edited (never a card's glimpse or Compare's other side).
     const keepSource = untrack(() => props.placement !== "inline" && props.placement !== "compare");
-    const d = readData(b.bytes, ext(), props.deliverable.name, props.deliverable.media_type, { keepSource });
-    return d ? { s: "ok", d } : { s: "binary", format: sniffFormat(b.bytes.subarray(0, 4096), ext(), props.deliverable.media_type) };
+    const of = b.of !== undefined && b.of > b.bytes.byteLength ? b.of : null;
+    let d: ReadData | null;
+    try {
+      d = readData(b.bytes, ext(), props.deliverable.name, props.deliverable.media_type, { keepSource, start: of !== null });
+    } catch {
+      // Longer than one text this browser holds: said, never a view that fell over.
+      return { s: "no", why: "Not enough memory on this device" };
+    }
+    return d ? { s: "ok", d, of } : { s: "binary", format: sniffFormat(b.bytes.subarray(0, 4096), ext(), props.deliverable.media_type) };
   });
 
   /**
@@ -136,14 +171,23 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
     if (!ed) return { ...r, editable: false };
     return { ...r, table: { ...r.table, columns: ed.columns(), rows: ed.rows }, editable: true };
   });
+  /** The whole file's size, where only its first rows are here; null for one read whole. */
+  const partOf = () => {
+    const d = data();
+    return d.s === "ok" ? d.of : null;
+  };
   const isRecords = () => {
     const f = table()?.format;
     return f === "json" || f === "jsonl";
   };
-  /** Why a CSV/TSV the surface could save stays view-only (the badge's second token); null when it edits (or isn't one). */
+  /**
+   * Why a CSV/TSV the surface could save stays view-only (the badge's second token; none for one whose first rows alone
+   * are here, as the facts beside it say); null when it edits (or isn't one).
+   */
   const viewOnly = (): string | null => {
     const t = table();
     if (!t || t.editable || isRecords() || !placeEdits()) return null;
+    if (partOf() !== null) return "";
     if (t.table.truncated) return "File truncated";
     if (t.table.clipped) return "Cell too long";
     return "Not UTF-8";
@@ -726,16 +770,27 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
       <Show
         when={table()}
         fallback={
-          <Show when={data().s !== "wait"} fallback={<p class="dla-wait">Reading the data</p>}>
+          <Show when={data().s !== "wait"} fallback={<Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening="Reading the data" inline={props.placement === "inline"} />}>
+            <Show
+              when={data().s !== "tile"}
+              fallback={
+                <FileTile
+                  kind={ext().toUpperCase() || "Data"}
+                  size={(data() as { size?: number | null }).size ?? props.revision?.byte_size ?? null}
+                  inline={props.placement === "inline"}
+                  action={(data() as { load?: boolean }).load ? { label: "Load data", run: reread } : undefined}
+                />
+              }
+            >
             <Show
               when={data().s === "binary"}
               fallback={
                 <Notice
-                  title={data().s === "big" ? "Too large to open here" : dropped() ? DROPPED.title : "This data can’t be read"}
-                  detail={data().s === "big" ? sizeWords((data() as { size: number }).size) : dropped() ? DROPPED.detail : (data() as { why?: string }).why}
+                  title={dropped() ? DROPPED.title : "This data can’t be read"}
+                  detail={dropped() ? DROPPED.detail : (data() as { why?: string }).why}
                   {...(dropped() && props.placement !== "inline" ? { action: { label: "Try again", run: reread } } : {})}
                 >
-                  <Show when={data().s === "big" && props.placement !== "inline"}>
+                  <Show when={!dropped() && props.placement !== "inline"}>
                     <NoticeDownload />
                   </Show>
                 </Notice>
@@ -749,6 +804,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                   <NoticeDownload />
                 </Show>
               </Notice>
+            </Show>
             </Show>
           </Show>
         }
@@ -768,24 +824,39 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
               </label>
               {/* What the table holds, each fact a token of its own: rows (of how many, filtered), columns, and whether only its first rows were read. */}
               <span class="dla-readout dla-facts" aria-live="polite">
-                <span>{rowsWord(order().length, t().table.rows.length)}</span>
+                <span>{rowsWord(order().length, t().table.rows.length, t().table.truncated)}</span>
                 <span>{columnsWord(t().table.columns.length)}</span>
-                <Show when={t().table.truncated}>
-                  <span>First rows only</span>
+                <Show when={partOf()}>
+                  {(n) => (
+                    <span>
+                      <bdi dir="ltr">{sizeWords(n())}</bdi>
+                    </span>
+                  )}
                 </Show>
               </span>
-              <Show when={viewOnly()}>
-                {(why) => (
-                  <span class="dla-badge">
-                    <b>View only</b> <span>{why()}</span>
-                  </span>
-                )}
+              <Show when={viewOnly() !== null}>
+                <span class="dla-badge">
+                  <b>View only</b>
+                  <Show when={viewOnly()}>
+                    {(why) => (
+                      <>
+                        {" "}
+                        <span>{why()}</span>
+                      </>
+                    )}
+                  </Show>
+                </span>
               </Show>
               <span class="dla-tools-end">
                 <ToolGroup label="Copy">
                   <Tool icon="i-copy" label="Copy cell" disabled={!focus()} onClick={copyCell} />
                   <Tool icon="i-row-copy" label="Copy row" disabled={!focus()} onClick={copyRow} />
                 </ToolGroup>
+                {/* Only its first rows are here: the rest is a press away, where the surface's bar has no Download of its own. */}
+                <Show when={partOf() !== null && host?.download && !host.downloadInBar?.()}>
+                  <ToolSep />
+                  <Tool icon="i-dl" label="Download full file" onClick={() => void host?.download?.()} />
+                </Show>
                 <Show when={canEdit()}>
                   <ToolSep />
                   <ToolGroup label="Rows and columns">

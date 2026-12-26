@@ -1,6 +1,6 @@
 // Why a reader shows no file, with a way on (DELIVERABLES_UNIFIED_SPEC 13): "File not found" when it is gone, else what
-// went wrong (a machine away, this device offline, a read refused, a line that dropped) and Try again. A file too large
-// to show is as large the next time: it says which file and how large, with Download and no Try again. The Files reader
+// went wrong (a machine away, this device offline, a read refused, a line that dropped) and Try again. A file its hub
+// refuses for its size is as large the next time: it says which file and how large, with Download and no Try again. The Files reader
 // and a deliverable's own page say it the same way.
 
 import type { JSX } from "@solidjs/web";
@@ -15,6 +15,8 @@ let made = 0;
 export interface TroubleFile {
   /** Left out where the host's own bar names it. */
   name?: string | null;
+  /** What it is, in a word (`HTML`). */
+  kind?: string | null;
   size?: number | null;
   /** Saves the file, where that is still worth offering (`hubBridge.ts` `troubleDownloads`). */
   onDownload?: () => void;
@@ -28,11 +30,15 @@ export interface TroubleFile {
  */
 export function ReaderTrouble(props: { why: string; machine?: string | null; reason?: string | null; file?: TroubleFile | null; onRetry?: () => void; back?: { label: string; run: () => void } }): JSX.Element {
   const t = () => {
-    const said = readerTrouble(props.why, props.machine);
+    const said = readerTrouble(props.why, props.machine, props.file);
     return props.reason && !said.gone && readError(props.why, props.machine) === "Can't read this here" ? { ...said, text: props.reason } : said;
   };
-  const retry = () => (t().gone || tooLargeHere(props.why) ? undefined : props.onRetry);
+  const retry = () => (t().gone || whole() ? undefined : props.onRetry);
   const save = () => (t().gone ? undefined : props.file?.onDownload);
+  /** Refused for its size alone: the file itself is what is said, never a fault. */
+  const whole = () => tooLargeHere(props.why);
+  /** What stands under the title: the file's name, or, where that is the title, its kind. */
+  const about = () => (whole() ? (props.file?.name ? props.file.kind : null) : props.file?.name);
   const size = () => (typeof props.file?.size === "number" && props.file.size > 0 ? bytes(props.file.size) : "");
   // A gone file with Back is said in no alert, so the focus on Back is what a screen reader hears: Back is described by
   // what went wrong ("File not found" and its line), or it is only "Back to notes, button". With no Back (a
@@ -45,12 +51,12 @@ export function ReaderTrouble(props: { why: string; machine?: string | null; rea
     <div class="u-col" role={role()} data-reader-trouble="">
       <Empty
         id={id}
-        icon={t().gone ? "i-doc" : "i-fault"}
+        icon={t().gone || whole() ? "i-doc" : "i-fault"}
         title={t().title}
         facts={
-          !t().gone && (props.file?.name || size()) ? (
+          !t().gone && (about() || size()) ? (
             <>
-              <Show when={props.file?.name}>{(name) => <span dir="auto">{name()}</span>}</Show>
+              <Show when={about()}>{(name) => <span dir="auto">{name()}</span>}</Show>
               <Show when={size()}>
                 <span>{size()}</span>
               </Show>

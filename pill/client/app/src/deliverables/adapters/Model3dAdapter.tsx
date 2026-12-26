@@ -6,7 +6,8 @@
 // was seen from.
 //
 // Under the app's own policy (`connect-src` allows neither `data:` nor `blob:`): the model's own bytes are read here
-// (at most `MODEL_MOST`, stopped when the model changes or the view leaves) and handed to the loader's `parse`, so no
+// (whole, of any size, said as they come in, stopped by Cancel or when the model changes or the view leaves; a card's
+// glimpse at most `CARD_MOST`) and handed to the loader's `parse`, so no
 // loader fetches the file; a glTF's embedded `data:` buffers are decoded in memory rather than fetched; and its
 // pictures load through `TextureLoader` (an `<img>`, under `img-src`, which allows `blob:` and `data:`) rather than
 // `ImageBitmapLoader` (a `fetch`). Any other address a model names (a texture on another host, a `.bin` beside it) is
@@ -19,10 +20,12 @@ import type * as ThreeNS from "three";
 import type { DeliverableAdapter, DeliverableAdapterProps } from "./types";
 import { capabilitiesFor, handles } from "./routing";
 import { deliverableExt } from "../office/officeFormats";
-import { MODEL_MOST, decodeDataUri, model3dState, webglAvailable } from "./safety";
+import { CARD_MOST, decodeDataUri, model3dState, webglAvailable } from "./safety";
 import type { Model3dState } from "./safety";
 import { emitIfValid, modelSelector } from "./selectors";
-import { DROPPED, Notice, Tool, ToolGroup, fetchBounded, notesOfKind, sizeWords, useReread, useViewerSaveState } from "./shared";
+import { DROPPED, FileTile, Notice, Streaming, Tool, ToolGroup, fetchBounded, notesOfKind, useReread, useViewerSaveState } from "./shared";
+import { throttled } from "../../files/progress";
+import type { StreamProgress } from "../../files/progress";
 import { pressOnNumberReach, reachTracker } from "./pinReach";
 
 type Three = typeof ThreeNS;
@@ -61,7 +64,7 @@ const arrayBufferOf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffse
 
 /**
  * A model parsed from its own bytes by the loader for its format. Nothing is fetched: a glTF's `data:` buffers are
- * decoded here (all of them together at most `MODEL_MOST`), its pictures load by `<img>` (`TextureLoader`), and any
+ * decoded here (all of them together no larger than the file they are written in), its pictures load by `<img>` (`TextureLoader`), and any
  * other address it names is refused.
  */
 async function parseModel(T: Three, format: Format, bytes: Uint8Array): Promise<ThreeNS.Object3D> {
@@ -83,7 +86,7 @@ async function parseModel(T: Three, format: Format, bytes: Uint8Array): Promise<
         files.load = ((url: string, onLoad?: (data: ArrayBuffer) => void, _progress?: unknown, onError?: (err: unknown) => void) => {
           try {
             if (!url.startsWith("data:")) throw new Error("A model's other files aren’t opened here");
-            const b = decodeDataUri(url, MODEL_MOST - decoded);
+            const b = decodeDataUri(url, bytes.byteLength - decoded);
             decoded += b.byteLength;
             queueMicrotask(() => onLoad?.(arrayBufferOf(b)));
           } catch (e) {
@@ -151,6 +154,10 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
   const webgl = typeof document !== "undefined" && webglAvailable(document as unknown as Parameters<typeof webglAvailable>[0]);
   const state = createMemo<Model3dState>(() => model3dState(deliverableExt(props.deliverable), webgl));
   const [loading, setLoading] = createSignal(false, { ownedWrite: true });
+  /** How far the read of its bytes has got; null before the first, and once they are all in. */
+  const [progress, setProgress] = createSignal<StreamProgress | null>(null, { ownedWrite: true });
+  /** Its bytes not read: cancelled by the reader (`load`), or more than a card's glimpse reads. */
+  const [tile, setTile] = createSignal<{ size: number | null; load: boolean } | null>(null, { ownedWrite: true });
   const [failed, setFailed] = createSignal<string | null>(null, { ownedWrite: true });
   /** The model's read broke off: Try again, and by itself on a new line. `turn`: bumped to read it anew. */
   const [dropped, setDropped] = createSignal(false, { ownedWrite: true });
@@ -247,16 +254,25 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
       setFailed(null);
       setDropped(false);
       setDims(null);
+      setProgress(null);
+      setTile(null);
       if (s.s !== "load" || !host || !url) return;
       const mine = gen;
       const ctl = new AbortController();
       reading = ctl;
       setLoading(true);
-      Promise.all([loadThree(), fetchBounded(url, MODEL_MOST, ctl.signal).catch((e: unknown) => Promise.reject(e instanceof Error && e.name === "AbortError" ? e : new Dropped()))])
+      const card = untrack(() => props.placement) === "inline";
+      const said = throttled((p) => mine === gen && void setProgress(p));
+      Promise.all([loadThree(), fetchBounded(url, card ? CARD_MOST : Infinity, ctl.signal, said).catch((e: unknown) => Promise.reject(e instanceof Error && e.name === "AbortError" ? e : new Dropped()))])
         .then(async ([{ T, Orbit }, got]) => {
+          said.stop();
           if (mine !== gen || !host) return;
+          setProgress(null);
           if (got.s === "no") throw new Error(got.why);
-          if (got.s === "big") throw new Error(`This model is ${sizeWords(got.size)}, too large to open here`);
+          if (got.s === "big") {
+            setLoading(false);
+            return void setTile({ size: got.size, load: false });
+          }
           if (got.s !== "ok") return;
           let renderer: ThreeNS.WebGLRenderer;
           try {
@@ -315,6 +331,7 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
           setLoading(false);
         })
         .catch((e: unknown) => {
+          said.stop();
           if (mine !== gen) return;
           // A model that didn't open lets go of its renderer and WebGL context at once, not at unmount.
           teardown();
@@ -323,10 +340,19 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
             setDropped(true);
             return void setFailed(DROPPED.title);
           }
-          setFailed(e instanceof Error && e.name !== "AbortError" && /large|available|aren’t opened/.test(e.message) ? e.message : "This model couldn’t be opened");
+          setFailed(e instanceof Error && e.name !== "AbortError" && /available|aren’t opened/.test(e.message) ? e.message : "This model couldn’t be opened");
         });
     },
   );
+
+  /** Cancel: the read let go; Load model starts it over. */
+  const cancel = () => {
+    const size = untrack(progress)?.total ?? null;
+    teardown();
+    setLoading(false);
+    setProgress(null);
+    setTile({ size, load: true });
+  };
 
   /**
    * Framed: the camera back far enough to see the whole model in the view's shape as it is now, looking at its center.
@@ -439,8 +465,12 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
   return (
     <div class="dla dla-3d" data-placement={props.placement}>
       <Show
-        when={state().s === "load" && !failed()}
+        when={state().s === "load" && !failed() && !tile()}
         fallback={
+          <Show
+            when={!tile()}
+            fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || "3D model"} size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: "Load model", run: reread } : undefined} />}
+          >
           <Notice
             title={failed() ?? (state().s === "nowebgl" ? "3D drawing isn’t available here" : "This model format can’t be shown here")}
             detail={
@@ -452,19 +482,21 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
             }
             {...(dropped() && props.placement !== "inline" ? { action: { label: "Try again", run: reread } } : {})}
           />
+          </Show>
         }
       >
+        {/* They do nothing until there is a model to use them on. */}
         <div class="dla-tools" role="toolbar" aria-label="Model tools">
           <ToolGroup label="View">
-            <Tool icon="i-reset" label="Reset view" onClick={reset} />
-            <Tool icon="i-mesh" label="Wireframe" pressed={wire()} onClick={() => setWire((w) => !w)} />
+            <Tool icon="i-reset" label="Reset view" disabled={!dims()} onClick={reset} />
+            <Tool icon="i-mesh" label="Wireframe" pressed={wire()} disabled={!dims()} onClick={() => setWire((w) => !w)} />
           </ToolGroup>
           <Show when={dims()}>{(d) => <span class="dla-readout dla-tools-end"><bdi dir="ltr">{`${d()[0]} × ${d()[1]} × ${d()[2]}`}</bdi></span>}</Show>
         </div>
         {/* A drag here turns the model: never the phone's swipe back from the screen's edge (shell/swipeBack.ts). */}
         <div class="dla-3d-host" data-no-swipe-back={props.placement === "inline" ? undefined : ""} ref={(el) => (host = el)} onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={onCancel} role="group" aria-label={props.deliverable.name}>
           <Show when={loading()}>
-            <p class="dla-wait">Opening the model</p>
+            <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening="Opening the model" inline={props.placement === "inline"} />
           </Show>
           <For each={notes()}>
             {(m) => {

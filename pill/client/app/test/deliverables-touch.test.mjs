@@ -422,7 +422,7 @@ describe("the Deliverable Surface under a finger", () => {
     const block = read("wiki/Mermaid.tsx");
     for (const cls of ['class="wk-blk wk-mmd"', 'class="wk-mmd-x"', 'class="wk-mmd-i"', 'class="wk-mmd-w"', 'class="wk-cap"', 'class="wk-cap-t"', 'class="u-ib wk-zoom"', 'class="wk-blk-x"', 'class="wk-blk-why"', 'class="wk-blk-src"'])
       assert.ok(block.includes(cls), `the diagram block draws ${cls}`);
-    assert.match(read("deliverables/adapters/CodeAndDocsAdapter.tsx"), /<div class="dla-md-part" data-at=\{String\(p\.start\)\}>\s*\{p\.t === "mermaid" \? <MermaidBlock source=\{p\.source\} \/> :/);
+    assert.match(read("deliverables/adapters/CodeAndDocsAdapter.tsx"), /<div class="dla-md-part" data-at=\{String\(p\.start\)\}[^\n]*>\s*\{p\.t === "mermaid" \? <MermaidBlock source=\{p\.source\} \/> :/);
   });
 });
 

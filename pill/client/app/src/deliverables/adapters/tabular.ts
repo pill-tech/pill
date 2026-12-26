@@ -63,6 +63,8 @@ export function parseDelimited(
   rowsMost = ROWS_MOST,
   cellsMost = CELLS_MOST,
   spans?: number[],
+  /** `text` is only the file's start: a last record it leaves unfinished is no record of the file's, and there is more. */
+  start = false,
 ): { rows: string[][]; truncated: boolean; cells: number; cut: boolean } {
   const rows: string[][] = [];
   let cells = 0;
@@ -132,8 +134,9 @@ export function parseDelimited(
     }
   }
   // A last record with no line end after it (and not a lone empty line at the very end).
-  if (field.length > 0 || row.length > 0 || quoted) end(n);
-  return { rows, truncated: false, cells, cut };
+  // Of a file's start, one still open is left out: its end is past what was read (a quoted cell's line ends are its own).
+  if ((field.length > 0 || row.length > 0 || quoted) && !(start && rows.length > 0)) end(n);
+  return { rows, truncated: start, cells, cut };
 }
 
 /** Header names made unique and never empty (`Column 3`, `name (2)`). */
@@ -151,8 +154,8 @@ export function uniqueColumns(names: readonly string[]): string[] {
  * Delimited text as a table, the first record its header. Rows are kept as they are (never padded: a cell past a
  * row's end reads as empty); the columns are as many as the widest row, named from the header where it names them.
  */
-export function readDelimited(text: string, delimiter = ",", rowsMost = ROWS_MOST, cellsMost = CELLS_MOST, spans?: number[]): Table {
-  const parsed = parseDelimited(text, delimiter, rowsMost + 1, cellsMost, spans);
+export function readDelimited(text: string, delimiter = ",", rowsMost = ROWS_MOST, cellsMost = CELLS_MOST, spans?: number[], start = false): Table {
+  const parsed = parseDelimited(text, delimiter, rowsMost + 1, cellsMost, spans, start);
   const rows = parsed.rows;
   const head = rows.shift() ?? [];
   const body = rows.length > rowsMost ? rows.slice(0, rowsMost) : rows;
@@ -428,8 +431,31 @@ export interface ReadData {
   errors: number;
 }
 
-/** Bytes of a data file read as a table; null for binary formats (Parquet, SQLite, others) this layer leaves alone. */
-export function readData(bytes: Uint8Array, ext: string, name = "Sheet1", mime = "", opts: { keepSource?: boolean } = {}): ReadData | null {
+/**
+ * How many of a large table's first bytes to keep, so they end with a whole line: just past their last line end, in the
+ * bytes' own encoding (a UTF-16 line end is two bytes). One line longer than all of them keeps what whole characters it can.
+ */
+export function wholeLines(bytes: Uint8Array): number {
+  const enc = encodingOf(bytes);
+  if (enc === "utf-8") {
+    const nl = bytes.lastIndexOf(0x0a);
+    if (nl >= 0) return nl + 1;
+    let i = bytes.length;
+    // Back over a character cut short: its continuation bytes, then its lead.
+    while (i > 0 && (bytes[i - 1]! & 0xc0) === 0x80) i--;
+    return i > 0 && bytes[i - 1]! >= 0xc0 ? i - 1 : bytes.length;
+  }
+  const even = bytes.length - (bytes.length % 2);
+  const low = enc === "utf-16le" ? 0 : 1;
+  for (let i = even - 2; i >= 0; i -= 2) if (bytes[i + low] === 0x0a && bytes[i + 1 - low] === 0) return i + 2;
+  return even;
+}
+
+/**
+ * Bytes of a data file read as a table; null for binary formats (Parquet, SQLite, others) this layer leaves alone.
+ * `start`: they are only the start of a larger table (`wholeLines`), never written back.
+ */
+export function readData(bytes: Uint8Array, ext: string, name = "Sheet1", mime = "", opts: { keepSource?: boolean; start?: boolean } = {}): ReadData | null {
   const format = sniffFormat(bytes.subarray(0, 4096), ext, mime);
   if (format === "parquet" || format === "sqlite" || format === "binary") return null;
   const text = decodeText(bytes);
@@ -449,14 +475,14 @@ export function readData(bytes: Uint8Array, ext: string, name = "Sheet1", mime =
   if (format === "jsonl") {
     const lines = parseJsonLines(text);
     const t = recordsTable(lines.records);
-    return { format, table: { ...t, truncated: t.truncated || lines.truncated }, name: base, key: primaryKeyColumn(t.columns, base), errors: lines.errors };
+    return { format, table: { ...t, truncated: t.truncated || lines.truncated || !!opts.start }, name: base, key: primaryKeyColumn(t.columns, base), errors: lines.errors };
   }
   // A name with no data extension read as CSV by its `text/csv` type is comma or semicolon, never tab or pipe.
   const hint = !textFormatOfExt(ext) && mimeOf(mime) === "text/csv" ? "csv" : ext;
   const delimiter = format === "tsv" ? "\t" : sniffDelimiter(text, hint);
   // Kept to be written back only when the bytes are UTF-8 (a UTF-16 file, or bytes that aren't text, stay as they are).
-  const spans = opts.keepSource && isUtf8(bytes) ? [] : undefined;
-  const table = readDelimited(text, delimiter, ROWS_MOST, CELLS_MOST, spans);
+  const spans = opts.keepSource && !opts.start && isUtf8(bytes) ? [] : undefined;
+  const table = readDelimited(text, delimiter, ROWS_MOST, CELLS_MOST, spans, opts.start);
   const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   return { format: delimiter === "\t" ? "tsv" : "csv", table, name: base, key: null, errors: 0, ...(spans ? { source: { text, spans, delimiter, bom } } : {}) };
 }

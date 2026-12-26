@@ -61,13 +61,13 @@ function world({ size = 10, keptSize = size, mime = "application/octet-stream" }
 
 describe("R3 over-the-line preview caps", () => {
   beforeEach(() => world());
-  test("overLineCap: 1 MiB of SVG and text, 8 MiB of pictures, Office and PDF, 32 MiB of the rest", () => {
+  test("overLineCap: 1 MiB of SVG and text, 8 MiB of pictures, models, Office and PDF, 32 MiB of the rest", () => {
     const cap = bridge.overLineCap;
     // Step 3 ruling N1: an SVG to SVG_MOST (4 MiB), structured data with pictures and documents at 8 MiB.
     for (const [name, type] of [["a.svg", null], ["x", "image/svg+xml"]]) assert.equal(cap(name, type), 4 * MiB, `${name} ${type}`);
     for (const [name, type] of [["main.rs", null], ["notes.md", null], ["d.diff", null], ["p.html", null], ["x", "text/plain"]]) assert.equal(cap(name, type), MiB, `${name} ${type}`);
-    for (const [name, type] of [["t.json", null], ["t.csv", null], ["t.tsv", null], ["l.ndjson", null], ["r.sarif", null], ["a.png", null], ["x", "image/jpeg"], ["r.pdf", null], ["Q3.xlsx", null], ["memo.docx", null], ["deck.pptx", null], ["old.doc", null], ["x", "application/vnd.oasis.opendocument.text"]]) assert.equal(cap(name, type), 8 * MiB, `${name} ${type}`);
-    for (const [name, type] of [["clip.mp4", null], ["a.mp3", null], ["m.glb", null], ["db.sqlite", null], ["x.bin", null], [null, null], ["x", "application/zip"]]) assert.equal(cap(name, type), 32 * MiB, `${name} ${type}`);
+    for (const [name, type] of [["t.json", null], ["t.csv", null], ["t.tsv", null], ["l.ndjson", null], ["r.sarif", null], ["m.glb", null], ["part.stl", null], ["a.png", null], ["x", "image/jpeg"], ["r.pdf", null], ["Q3.xlsx", null], ["memo.docx", null], ["deck.pptx", null], ["old.doc", null], ["x", "application/vnd.oasis.opendocument.text"]]) assert.equal(cap(name, type), 8 * MiB, `${name} ${type}`);
+    for (const [name, type] of [["clip.mp4", null], ["a.mp3", null], ["db.sqlite", null], ["x.bin", null], [null, null], ["x", "application/zip"]]) assert.equal(cap(name, type), 32 * MiB, `${name} ${type}`);
   });
 
   /** An address read by range, one block in: nothing whole, its size known; let go with `dropLocalFile`. */
@@ -104,9 +104,13 @@ describe("R3 over-the-line preview caps", () => {
     assert.deepEqual(globalThis.__dl.calls.at(-1), ["kept", "att_1", false, true]);
   });
 
-  test("a video with no player that reads a range, a drag out's own most, and a first block that fails all stay refused", async () => {
+  test("a video with no player that reads a range is read whole when opened, never for a card; a drag out's own most and a first block that fails stay refused", async () => {
     world({ keptSize: 64 * MiB, mime: "video/mp4" });
-    await assert.rejects(bridge.keptFileAddress("att_1", "thr_1", "clip.mp4"), /Too large to show/);
+    const played = await bridge.keptFileAddress("att_1", "thr_1", "clip.mp4");
+    assert.match(played.url, /^blob:/);
+    assert.deepEqual(globalThis.__dl.calls.at(-1), ["kept", "att_1", false, true], "all of it");
+    held.dropLocalFile(played.url);
+    await assert.rejects(bridge.keptFileAddress("att_1", "thr_1", "clip.mp4", { card: true }), /Too large to show/);
     await assert.rejects(bridge.keptFileAddress("att_1", "thr_1", "page.html", { most: MiB, noProbe: true }, "attachment"), /Too large to show/);
     world({ size: 2 * MiB });
     await assert.rejects(bridge.nodeFileAddress("nod_1", "/w/main.rs", null, { most: MiB }), /Too large to show/);
@@ -138,13 +142,19 @@ describe("R3 over-the-line preview caps", () => {
     held.dropLocalFile(card.url);
   });
 
-  test("a 3D model or a data file past its cap is shown by range but never read whole, in a card or out of one", async () => {
+  test("a 3D model or a data file past its cap is read whole once its viewer asks, said as it comes in; never in a card", async () => {
     const signal = new AbortController().signal;
     for (const [name, mime, size] of [["part.glb", "model/gltf-binary", 40 * MiB], ["orders.csv", "text/csv", 9 * MiB], ["log.ndjson", "application/x-ndjson", 9 * MiB]]) {
       world({ keptSize: size, mime });
-      const a = await bridge.keptFileAddress("att_1", "thr_1", name, { mediaType: mime });
-      assert.deepEqual(await held.readHeldBounded(a.url, 192 * MiB, signal), { s: "big", size }, name);
+      const card = await bridge.keptFileAddress("att_1", "thr_1", name, { mediaType: mime, card: true });
+      assert.deepEqual(await held.readHeldBounded(card.url, Infinity, signal), { s: "big", size }, name);
       assert.deepEqual(globalThis.__dl.calls.filter(([k]) => k === "block"), [["block", "att_1", 0]], `${name}: its first block alone`);
+      held.dropLocalFile(card.url);
+      const a = await bridge.keptFileAddress("att_1", "thr_1", name, { mediaType: mime });
+      const said = [];
+      const got = await held.readHeldBounded(a.url, Infinity, signal, (p) => said.push(p));
+      assert.equal(got.bytes.length, size, name);
+      assert.deepEqual(said.at(-1), { loaded: size, total: size }, name);
       held.dropLocalFile(a.url);
     }
     // A picture past its cap is still read whole as it mounts.
@@ -154,14 +164,14 @@ describe("R3 over-the-line preview caps", () => {
     held.dropLocalFile(picture.url);
   });
 
-  test("one rule for a file's size: what loadReason says is too large is what offers no Try again", () => {
+  test("one rule for a file's size: what loadReason says is a size limit is what offers no Try again", () => {
     const explorer = src("files/explorer.ts");
     assert.match(explorer, /The one rule for it/);
     for (const why of ["Too large to show", "that file is over 25 MiB: read it in pieces, with `offset` and `length`", "The file is over 64 MiB", "/w/a.html: is over 8 MiB"]) {
-      assert.equal(bridge.loadReason(why), "It is too large to show here.", why);
+      assert.equal(bridge.loadReason(why), "It is past the hub's size limit.", why);
       assert.equal(bridge.troubleDownloads(why), true, why);
     }
-    assert.notEqual(bridge.loadReason("/too large/b.html: Permission denied (os error 13)"), "It is too large to show here.", "a path is never read as the reason");
+    assert.notEqual(bridge.loadReason("/too large/b.html: Permission denied (os error 13)"), "It is past the hub's size limit.", "a path is never read as the reason");
   });
 
   test("troubleDownloads: a size, an address that ran out or no known reason; never a file a download can't reach either", () => {
@@ -169,7 +179,7 @@ describe("R3 over-the-line preview caps", () => {
     for (const why of [null, "", "offline", "the line dropped", "Studio is offline", "no file is kept under that id", "/w/a: Permission denied (os error 13)", bridge.OVER_LINE_REFUSAL, "that file is kept on another machine"]) assert.equal(bridge.troubleDownloads(why), false, String(why));
   });
 
-  test("a revision its record says is too large is never read whole to be shown; fallbackRead stays uncapped", async () => {
+  test("a revision its record says is large is never read whole before the surface mounts; fallbackRead stays uncapped", async () => {
     world({ keptSize: 3 * MiB });
     const d = { id: "del_1", name: "notes.md", media_type: "text/markdown", head_revision: "rev_2", source: { kind: "artifact", attachment: "att_s" } };
     const rev = { id: "rev_2", byte_size: 3 * MiB, content_ref: { kind: "attachment", attachment: "att_2" } };
@@ -177,7 +187,7 @@ describe("R3 over-the-line preview caps", () => {
     assert.equal(globalThis.__dl.calls.length, 1, "its first block alone crossed the line");
     const blob = await bridge.readOverLine({ kind: "deliverable_revision", deliverable: "del_1", revision: "rev_2" }, rev, d);
     assert.ok(blob.size > 0, "a download's read (no `most`) is any size");
-    assert.equal(bridge.loadReason("Too large to show"), "It is too large to show here.");
+    assert.equal(bridge.loadReason("Too large to show"), "It is past the hub's size limit.");
   });
 
   test("DeliverableView's fallbackRead passes no cap", () => {
@@ -185,8 +195,8 @@ describe("R3 over-the-line preview caps", () => {
     const at = view.indexOf("fallbackRead: () =>");
     assert.ok(at > 0);
     const fallback = view.slice(at, view.indexOf("});", at));
-    assert.match(fallback, /readOverLine\(\{ kind: "node"[\s\S]*?\}, null\)/);
-    assert.doesNotMatch(fallback, /most/);
+    assert.match(fallback, /readOverLine\(\{ kind: "node"[\s\S]*?\}, null, null, \{ stopped, onProgress \}\)/, "its Cancel and its bar, no most");
+    assert.doesNotMatch(fallback, /\bmost\b/);
   });
 });
 
@@ -411,10 +421,12 @@ describe("R9 minors", () => {
     assert.match(pinned, /onOpenThread=\{record\(\)\?\.thread \? openThread : undefined\}/);
     assert.match(pinned, /go\(\{ project: r\.project \?\? v\(\)\.project \?\? null, screen: \{ kind: "thread", id: r\.thread \} \}\)/);
     assert.match(pinned, /setRev\(null\);\s*setRecord\(null\);/, "another pinned file never offers the last one's thread");
-    // Too large to show (#57860 P2-B): its size, Download and Unpin, never Try again; any other trouble keeps Try again.
+    // Past its hub's size limit (#57860 P2-B): its size, Download and Unpin, never Try again; any other trouble keeps Try again.
     const [other, large] = pinned.slice(pinned.indexOf("<Show\n              when={tooLargeHere(why)}")).split(/\n {12}>\n/);
     assert.match(other, /title="Deliverable unavailable"[^]*?onClick=\{retry\}/);
-    assert.match(large, /title=\{readerTrouble\(why\)\.title\}\s*facts=\{file\?\.size \? <span>\{bytes\(file\.size\)\}<\/span>/);
+    // The file itself is what is said: its name, then its kind and size, with no fault's mark.
+    assert.match(large, /icon="i-doc"\s*title=\{readerTrouble\(why, null, file\)\.title\}/);
+    assert.match(large, /<Show when=\{file\.name && file\.kind\}>[^\n]*\s*<span>\{bytes\(file\.size\)\}<\/span>/);
     assert.match(large, /aria-disabled=\{file\?\.busy \? "true" : undefined\} onClick=\{\(\) => file\?\.onDownload\?\.\(\)\}>\s*Download/);
     assert.match(large, /onClick=\{\(\) => void unpin\(\)\}>\s*Unpin from sidebar/);
     assert.doesNotMatch(large, /Try again|retry/);

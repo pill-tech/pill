@@ -2583,9 +2583,14 @@ html[data-mode="paper"] .u-toasts {
 /* A toast that stays (an update, work under way) would sit over the page's bar for as long as it stays: while one is
    up the stack drops below the bar, clear of its controls. Words that go by themselves keep the corner. Offline, below
    the offline bar too (its foot measured, `--u-sy-off-foot`, shell/InitialSync.tsx), so "Try again" stays seen and
-   pressable under a header of one row or two. */
+   pressable under a header of one row or two; over a file with a second row of tools, below that row
+   (`--u-dlv-tools-foot`, deliverables/DeliverableSurface.tsx). */
 .u-toast-stack[data-persistent="1"] {
-  top: max(calc(max(14px, var(--u-safe-t)) + var(--u-bar) + 14px), calc(var(--u-sy-off-foot, 0px) + 14px));
+  top: max(
+    calc(max(14px, var(--u-safe-t)) + var(--u-bar) + 14px),
+    calc(var(--u-sy-off-foot, 0px) + 14px),
+    calc(var(--u-dlv-tools-foot, 0px) + 14px)
+  );
 }
 .u-toast-item {
   position: absolute;

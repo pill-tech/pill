@@ -158,7 +158,7 @@ test("each picture of one document has a name of its own, in the document's orde
   // The picture opens with the document's own name for it, the same the deliverable's notes and Notes' pick use.
   assert.match(img, /const label = shown\?\.dataset\.noteLabel \|\| noteLabel\(\);/);
   assert.match(img, /<span class="limg-v" data-note-base=\{noteLabel\(\)\} ref=\{\(el\) => \(shown = el\)\}>/);
-  assert.match(img, /<span class="limg-w" role="img" aria-busy="true" aria-label=\{label\(\)\} data-note-base=\{noteLabel\(\)\} \/>/, "counted where it stands while still read");
+  assert.match(img, /<span class="limg-w" data-note-base=\{noteLabel\(\)\}>/, "counted where it stands while still read");
   assert.match(src("files/threadFile.ts"), /return \{ \.\.\.to, label: label\?\.trim\(\) \|\| imageNoteLabel\(title, name\), subjectName: name, \.\.\.t \};/);
 });
 

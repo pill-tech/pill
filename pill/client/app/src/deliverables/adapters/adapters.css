@@ -66,6 +66,7 @@
 .dla-facts{display:inline-flex;gap:12px}
 .dla-mono{font:var(--u-t-code);font-variant-numeric:tabular-nums}
 .dla-hint{margin:6px 8px;color:var(--u-text-2)}
+.dla-hint.dla-facts{margin:8px 16px}
 .dla-wait{margin:24px;color:var(--u-text-2)}
 .dla-vh{position:absolute;inset-inline-start:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 /* A field of the row reads as a field on the panel, not as more panel: the ground's fill, a pill with no line round it. */
@@ -355,6 +356,14 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-tools-end{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px}
 .dla-badge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:999px;background:var(--u-control);color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dla-badge>b{color:var(--u-text);font-weight:500}
+/* A phone's table: the filter and the tools on one line, what the table holds under them. One that edits: the filter and
+   what it holds on one line where they fit, its many tools on a line under them. */
+.dla-data[data-placement="mobile"] .dla-filter{flex:1 1 200px}
+.dla-data[data-placement="mobile"] .dla-filter input{width:100%}
+.dla-data[data-placement="mobile"] .dla-tools-end{order:1}
+/* One that edits has a line of tools, from the row's own start. */
+.dla-data[data-placement="mobile"][data-editing] .dla-tools-end{margin-inline-start:0}
+.dla-data[data-placement="mobile"]:not([data-editing]) :is(.dla-tools>.dla-facts,.dla-badge){order:2}
 /* The cell bar: the chosen cell's address, then its whole value (as Pill Office's formula bar). One line at rest; a long
    or many-line value grows the field to a few lines while it has the keyboard, then scrolls. */
 .dla-cellbar{display:flex;flex:none;gap:8px;align-items:flex-start;padding:6px 8px;background:var(--u-panel)}
@@ -409,6 +418,8 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-line-note[data-selected]{background:color-mix(in srgb,var(--u-text) 12%,var(--u-panel))}
 .dla-line-note[data-resolved]{opacity:.6}
 .dla-md{overflow:auto}
+/* Preview or Source stays in reach however far a long document is read. */
+.dla-md>.dla-tools{position:sticky;top:0;z-index:2}
 .dla-md-body{box-sizing:border-box;max-width:var(--u-read-col);width:100%;margin:0 auto;padding:24px 28px;font:var(--u-t-read)}
 /* Beside a thread (under 520px of surface) the words keep the bar's gutter. */
 @container dlv (max-width:519px){.dla-md-body{padding:20px var(--u-gutter)}}
@@ -437,6 +448,17 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-md-body .limg-v[data-picked] .limg-b{outline:2px solid var(--u-text);outline-offset:2px}
 /* The words before a diagram, the diagram and the words after it are parts of one page: a block's gap apart. */
 .dla-md-part+.dla-md-part{margin-top:12px}
+/* One block of a long document drawn in several parts (`splitLong`): no gap where it goes on. */
+.dla-md-part+.dla-md-part[data-joins]{margin-top:0}
+/* A fenced block too long to draw as one: plain, its lines wrapped, its windows one box. */
+.dla-md-code{margin:0;padding:0 14px;background:var(--u-panel);font:var(--u-t-code);white-space:pre-wrap;overflow-wrap:anywhere}
+.dla-md-part:not([data-joins])>.dla-md-code{padding-top:12px;border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.dla-md-code[data-ends]{padding-bottom:12px;border-radius:0 0 var(--u-r-panel) var(--u-r-panel)}
+/* A document drawn a part at a time (`splitLong`): a part off the screen is not laid out until it nears it, so each one
+   added costs itself alone and a book of one scrolls as a page does. */
+.dla-md-body[data-long]>.dla-md-part{content-visibility:auto;contain-intrinsic-size:auto 4000px}
+/* One with a note on it is always laid out (`textMarks.ts`): its number and the way to it need where its words stand. */
+.dla-md-body[data-long]>.dla-md-part[data-noted]{content-visibility:visible}
 /* A file's diagram is framed as the wiki frames one (`wiki/Mermaid.tsx`, `wiki.css`): in its own box, which scrolls
    sideways when the diagram is wider than the column, so the page of words never does; a box holds its place while it
    is drawn. The box takes no ring: nothing here draws one (waves/active #14745). */
@@ -465,36 +487,39 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 .dla-diff-file{margin:8px}
 .dla-raw{margin:8px;white-space:pre-wrap;overflow:auto}
 .dla-plain{margin:0;padding:12px;font:var(--u-t-code);white-space:pre;overflow:auto}
+/* Opened, its words start where the row over it and the bar under it do. */
+.dla:not([data-placement="inline"]) .dla-plain{padding-inline:16px}
 /* A text too large to read whole: shown a window at a time, its bar under it (outside its scroll, so a window added on
    never moves the place being read or the button pressed). */
 .dla-long{display:flex;flex-direction:column;flex:1;min-height:0}
 .dla-long-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
-/* The text and the bar's words under it start on the one gutter (the readout has 6px of its own). */
+/* The text and the bar's words under it start on the one gutter. */
 .dla-long .dla-plain{overflow:visible;padding:12px var(--u-gutter)}
-.dla-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-block:8px max(8px,env(safe-area-inset-bottom));padding-inline:calc(var(--u-gutter) - 6px) var(--u-gutter);background:var(--u-panel)}
+/* Each window a block of its own, so one added on lays out itself alone (`useWindows`). */
+.dla-window{display:block}
+/* A read under way over a view that keeps its own stage (a picture's, a model's): in the middle of it. */
+:is(.dla-viewport,.dla-3d-host)>.dla-stream{position:absolute;inset:0;height:fit-content;cursor:default}
+:is(.dla-viewport,.dla-3d-host)>.dla-tile{position:absolute;inset:0;height:fit-content;margin:auto;cursor:default}
+.dla-more{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-block:8px max(8px,env(safe-area-inset-bottom));padding-inline:var(--u-gutter);background:var(--u-panel)}
+.dla-more>.dla-readout{padding-inline:0}
 .dla-more-t{flex:1 1 12ch;min-width:0;white-space:normal}
 .dla-more-err{flex-basis:100%;order:3;color:var(--u-fault,var(--u-text));font:var(--u-t-ui)}
 .dla-more-acts{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .dla-more-b{background-color:var(--u-step)}
 .dla-more-b[aria-disabled="true"]{opacity:.45;cursor:progress}
+/* A phone's bar: the figures on a line of their own, then its buttons across the whole of the next. */
+.dla[data-placement="mobile"] .dla-more-acts{flex:1 1 100%;margin:0}
+.dla[data-placement="mobile"] .dla-more-b{flex:1 1 auto}
 /* A thread card's crop (inline) is a glimpse: no Load more or Download in it, and no tools in any
    adapter (spec 11.1): a picture's zoom row, a PDF's pages, a grid's filter, a model's view, a document's or page's
    Preview and Source row all stay out of the card. */
 .dla[data-placement="inline"] .dla-more{display:none}
 .dla[data-placement="inline"] .dla-tools{display:none}
-/* A large page's Load preview and Download (`PageGate`), drawn as the surface's own card; a card's crop holds it centred. */
-.dla-html[data-placement="inline"]:has(>.dla-page-gate){justify-content:center;background:var(--u-panel)}
-/* As wide as its words, from the page's edge: never the no-preview card's width and centring (`.dlv-fallback`). */
-.dla-html:not([data-placement="inline"])>.dla-page-gate{width:auto;margin:24px}
-/* As wide while it loads, or once it failed, as it was with Load preview: neither press moves under the pointer. */
-.dla-html:not([data-placement="inline"])>.dla-page-gate:has([data-load]){min-width:min(344px,100% - 48px)}
-/* A phone's column: the card fills it, both presses on one line from the card's own edge, each filling its own where they
-   wrap (360px, larger text). A lone Download stays under the title. */
-@container dlv (max-width:400px){
-  .dla-html:not([data-placement="inline"])>.dla-page-gate{align-self:stretch;max-width:none;margin:16px;padding:16px}
-  .dla-page-gate>.dlv-fallback-actions:has([data-load]){grid-column:1/-1;justify-self:stretch}
-  .dla-page-gate>.dlv-fallback-actions:has([data-load])>.dlv-btn{flex:1 1 auto}
-}
+/* A picture's and a model's stage holds the tile: it fills the crop, on the step every other card's stands on. */
+.dla[data-placement="inline"] :is(.dla-viewport,.dla-3d-host)>.dla-tile{height:auto;align-content:center;background:var(--u-panel)}
+/* What a file is and how large, where its bytes are not read (`FileTile`; opened, its place and width are the bar's own,
+   deliverables.css). A thread card's crop holds it centred, whatever the file. */
+.dla[data-placement="inline"]:has(>.dla-tile){justify-content:center;background:var(--u-panel)}
 /* A web page in the app's interactive view (`LivePage`): the surface is its frame, so the view
    draws none of its own (no edge, corner, tint, gap or bar: its tools are the surface's, `PageTools`), and the page
    fills the surface edge to edge, its height the surface's. The stage is the page's window and never scrolls: the
@@ -659,6 +684,10 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
      state's fill inside it, never on a mouse, whose 32px tools paint their whole box. */
   .dla :is(.dla-tools,.pdfe-bar) .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dla :is(.dla-tools,.pdfe-bar) .dla-tool:not(.is-icon){padding-inline:6px}
+  .dla .dla-more .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box;padding-inline:8px}
+  /* The faces, not their clear borders, stand on the bar's edges and 12px apart. */
+  .dla .dla-more-acts{gap:0;margin-inline-end:-6px}
+  .dla[data-placement="mobile"] .dla-more-acts{margin-inline:-6px}
   .dla .dla-review-chip{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   .dla .dla-review-notes{gap:0;margin-inline-start:-6px}
   /* A choice on a track (Preview | Source, Unified | Split): a 28px thumb, 2px clear of it all round (deliverables.css). */

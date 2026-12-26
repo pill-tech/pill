@@ -22,12 +22,36 @@ test("a note's words are found across the pieces they are drawn in, white space 
   assert.equal(T.passageIn(run, { exact: "  \n " }), null, "blank words are nowhere");
 });
 
+test("every character is told for white space or not as the reader's selection has it", () => {
+  const all = Array.from({ length: 0x10000 }, (_, c) => String.fromCharCode(c));
+  const run = T.runOf(all);
+  const kept = all.flatMap((c, i) => (/\s/.test(c) ? [] : [i]));
+  assert.equal(run.text, kept.map((i) => all[i]).join(""));
+  assert.deepEqual([...run.piece.slice(0, kept.length)], kept, "each still knows the piece it came from");
+});
+
+test("a long document's notes are looked for as its parts arrive, and none is lost while some still are", () => {
+  const src = readFileSync(new URL("../src/deliverables/adapters/CodeAndDocsAdapter.tsx", import.meta.url), "utf8");
+  assert.match(src, /useTextMarks\(\{[^\n]*\blong, coming: \(\) => parts\(\)\.length > drawnParts\(\)\.length,/);
+  assert.match(readFileSync(new URL("../src/deliverables/textMarks.ts", import.meta.url), "utf8"), /if \(m\.gone \|\| !coming\) gone\.push\(m\.note\.id\);/);
+});
+
 test("of several copies, the one whose surroundings the note kept; the first where none tells them apart", () => {
   const pieces = ["Total 40, spent. ", "Total 40, left."];
   const run = T.runOf(pieces);
   assert.equal(T.passageIn(run, { exact: "Total 40" }).from.piece, 0);
   assert.equal(T.passageIn(run, { exact: "Total 40", suffix: ", left." }).from.piece, 1);
   assert.equal(T.passageIn(run, { exact: "Total 40", prefix: "spent. " }).from.piece, 1);
+});
+
+test("a copy says how much of what the note kept stands around it", () => {
+  const run = T.runOf(["Contents", "The orders", "The lamps", "All was well.", "The orders", "Round one."]);
+  const on = (sel) => { const p = T.passageIn(run, { exact: "The orders", ...sel }); return [p.from.piece, p.match]; };
+  assert.deepEqual(on({ prefix: "All was well.\n", suffix: "\nRound one." }), [4, 1], "its own copy");
+  assert.deepEqual(on({}), [1, 1], "nothing kept: the first will do");
+  const early = T.passageIn(T.runOf(["Contents", "The orders", "The lamps"]), { exact: "The orders", prefix: "All was well.\n", suffix: "\nRound one." });
+  assert.equal(early.from.piece, 1);
+  assert.ok(early.match < 0.5, `the contents' copy, its own not there yet: ${early.match}`);
 });
 
 test("numbers in the margin keep clear of each other, in order", () => {

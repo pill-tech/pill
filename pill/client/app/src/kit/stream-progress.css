@@ -1,0 +1,139 @@
+/* A file's bytes coming in (`StreamProgressBar`): a capsule track a flat tone off what it stands on, filled with the
+   text's own ink; its figures and pills on one line under it. No outline, no shadow. The track is `--u-float`: the
+   control's own tone on Ink, and on Paper, where a control is the page's own colour, the step that still shows on it.
+   What stands elsewhere (a toast's card) names its own (`--u-stream-track`). */
+.u-stream {
+  --_track: var(--u-stream-track, var(--u-float));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(360px, 100%);
+  min-width: 0;
+  color: var(--u-text);
+  text-align: start;
+}
+.u-stream-track {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--u-r-pill);
+  background: var(--_track, var(--u-stream-track, var(--u-float)));
+}
+.u-stream-fill {
+  display: block;
+  height: 100%;
+  min-width: 6px;
+  border-radius: inherit;
+  background: var(--u-text);
+}
+.u-stream-track[data-open] > .u-stream-fill {
+  width: 28%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .u-stream-fill {
+    transition: width 120ms linear;
+  }
+  .u-stream-track[data-open] > .u-stream-fill {
+    animation: u-stream-open 1.4s ease-in-out infinite;
+  }
+}
+@keyframes u-stream-open {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(360%);
+  }
+}
+.u-stream-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+/* Pills on the row: the figures keep the middle of their height, so nothing steps as an action comes or goes. */
+.u-stream:not([data-compact]) > .u-stream-row {
+  min-height: 32px;
+}
+.u-stream-n {
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.u-stream-acts {
+  display: flex;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+.u-stream-b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  margin: 0;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: var(--_track);
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .u-stream-b:hover:not([aria-disabled="true"]) {
+    background: color-mix(in srgb, var(--u-text) 8%, var(--_track));
+  }
+}
+.u-stream-b:active:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--u-text) 12%, var(--_track));
+}
+.u-stream-b:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: 2px;
+}
+.u-stream-b[aria-disabled="true"] {
+  opacity: var(--u-dim, 0.45);
+  cursor: progress;
+}
+/* Under a finger, 44px to press and a 32px face (as the file tools' are): its clear border holds the fill inside it, and
+   the row's end still meets the track's. */
+@media (pointer: coarse) {
+  .u-stream-b {
+    box-sizing: border-box;
+    height: 44px;
+    padding: 0 14px;
+    border: 6px solid transparent;
+    background-clip: padding-box;
+  }
+  .u-stream-acts {
+    gap: 0;
+    margin-inline-end: -6px;
+  }
+  .u-stream:not([data-compact]) > .u-stream-row {
+    min-height: 44px;
+  }
+}
+.u-stream[data-compact] {
+  gap: 6px;
+}
+.u-stream[data-compact] > .u-stream-track {
+  height: 4px;
+}
+/* High Contrast paints every ground one colour: the track keeps an edge and the fill the system's own highlight. */
+@media (forced-colors: active) {
+  .u-stream-track {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .u-stream-fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}

@@ -5,6 +5,7 @@
 // on the line alike (`@pill/sync`, `pace.ts`).
 
 import { WIDEST_FRAGMENT, base64Cost } from "../../../sync/src/pace.js";
+import type { OnProgress } from "../files/progress";
 
 /** The size of one piece: a file at most this is sent whole, one larger in pieces of this; also what a read asks. */
 export const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -511,6 +512,8 @@ export async function readKeptPieces(
     more?: (head: KeptHead) => boolean;
     stopped?: () => boolean;
     onHeld?: (pieces: number) => void;
+    /** How far the read has got, as each piece is taken; the whole's size once the first piece said it. */
+    onProgress?: OnProgress;
     probeLength?: number;
     relay?: boolean | (() => boolean);
     /** Through a relay, whether it holds 4 MiB a stream (`Status.relayWide`): RELAY_READS_AHEAD on it, else NARROW_RELAY_READS_AHEAD. */
@@ -585,6 +588,7 @@ export async function readKeptPieces(
       const size = typeof got.size === "number" && Number.isFinite(got.size) && got.size >= 0 ? got.size : pieces ? null : bytes.length;
       head = { mime: typeof got.media_type === "string" && got.media_type ? got.media_type : head.mime, name: typeof got.name === "string" ? got.name : "", size };
     }
+    opts.onProgress?.({ loaded: total, total: head.size });
     // Whole (an older hub), the last piece, or all its size in: done.
     return { bytes, end: got.eof !== false || (head.size !== null && total >= head.size) };
   };

@@ -524,8 +524,9 @@ test("under a finger: the Notes grab's whole 44px, a 360px phone's one-row strip
       await sleep(600);
     }
     await app.until(clear, 10_000);
-    // Scrolled away from by the reader, it is left there as Notes goes and comes.
-    await app.run(`(document.querySelector(${J(`${MAIN} .dla-md`)}).scrollTop = 0, true)`);
+    // Scrolled away from by the reader, it is left there as Notes goes and comes. The page has heard of the scroll before
+    // the sheet is pressed, as it has under a hand: pressed in the same frame, the passage still counts as in view.
+    await app.run(`(document.querySelector(${J(`${MAIN} .dla-md`)}).scrollTop = 0, new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))`);
     for (const to of ["full", "half"]) {
       await app.run(`(document.querySelector(${J(`${MAIN} .dlv-sheet-handle`)}).click(), true)`);
       await app.until(`document.querySelector(${J(`${MAIN} .dlv-notes`)}).dataset.detent === ${J(to)}`, 5_000);
