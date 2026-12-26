@@ -647,57 +647,375 @@ async fn a_providers_linux_job_ceilings_are_asked_at_the_door_even_on_his_word()
     }
     assert_eq!(asks_open(&mut member), before, "a refused change was asked");
 
-    // Each ceiling is asked on his direct word, and nothing changes.
-    let mut asks = Vec::new();
-    for (what, args, after) in [
-        ("size", json!({ "max_size": "xlarge" }), "Max job size: xlarge"),
-        ("vCPUs", json!({ "max_vcpu": 12 }), "Max vCPU: 12 vCPU"),
-        ("RAM", json!({ "max_ram_gb": 24 }), "Max RAM: 24 GiB"),
-        ("size with heavy jobs", json!({ "max_size": "large", "use_for_heavy_jobs": true }), "Max job size: large"),
-        ("all cleared", json!({ "max_size": "", "max_vcpu": 0, "max_ram_gb": 0 }), "Max job size: default"),
-    ] {
-        let mut args = args;
-        args["provider"] = json!(builds);
-        let sent = worker.cmd("sandbox_provider.update", args).unwrap_or_else(|refused| panic!("{what} was refused: {refused}"));
+    // As they are already: nothing to ask, even with no ceiling set. A
+    // provider past its reach is asked about all the same, as one not there
+    // is, so neither tells the thread what its ceilings are.
+    let as_it_is = json!({ "max_size": "", "max_vcpu": 0, "max_ram_gb": 0 });
+    let to = |provider: &str, args: &Value| {
+        let mut args = args.clone();
+        args["provider"] = json!(provider);
+        args
+    };
+    let skipped = worker.cmd("sandbox_provider.update", to(&builds, &as_it_is)).unwrap_or_else(|refused| panic!("refused: {refused}"));
+    assert_eq!(skipped["output"]["reason"], "it is set that way already", "{skipped}");
+    assert_eq!(asks_open(&mut member), before, "asked for what is so already");
+    let mut unseen = Vec::new();
+    for provider in [walled.as_str(), "sbx_01JD0000000000000000000000"] {
+        let sent = worker.cmd("sandbox_provider.update", to(provider, &as_it_is)).unwrap_or_else(|refused| panic!("refused: {refused}"));
+        assert!(asked(&sent), "{provider}: {sent}");
+        let ask = &sent["output"]["ask"];
+        unseen.push((ask["title"].clone(), ask["parts"][0]["spec"]["before"].clone(), ask["parts"][0]["spec"]["after"].clone()));
+    }
+    assert_eq!(unseen[0], unseen[1], "a provider past its reach told from one not there");
+
+    // Each ceiling is asked on his direct word, saying what one job may be
+    // now and once it is made, and changes nothing until his own yes, in the
+    // app; his assistant thread never says it for him.
+    let mut held = "default · 4c/8G";
+    for (n, (what, args, after, then, sizing)) in [
+        ("size", json!({ "max_size": "xlarge" }), "Max job size: xlarge", "xlarge · 16c/32G", json!({ "max_size": "xlarge" })),
+        ("vCPUs", json!({ "max_vcpu": 12 }), "Max vCPU: 12 vCPU", "xlarge · 12c/32G", json!({ "max_size": "xlarge", "max_vcpu": 12 })),
+        ("RAM", json!({ "max_ram_gb": 24 }), "Max RAM: 24 GiB", "xlarge · 12c/24G", json!({ "max_size": "xlarge", "max_vcpu": 12, "max_ram_gb": 24 })),
+        ("size with heavy jobs", json!({ "max_size": "large", "use_for_heavy_jobs": true }), "Max job size: large", "large · 8c/16G", json!({ "max_size": "large", "max_vcpu": 12, "max_ram_gb": 24 })),
+        ("all cleared", as_it_is.clone(), "Max job size: default", "default · 4c/8G", Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let was = providers(&mut member);
+        let sent = worker.cmd("sandbox_provider.update", to(&builds, &args)).unwrap_or_else(|refused| panic!("{what} was refused: {refused}"));
         assert!(asked(&sent), "{what} on his direct word was not asked: {sent}");
         assert!(sent.get("note").is_none(), "{what}: told to propose what it proposes: {sent}");
-        let ask = sent["output"]["ask"].clone();
-        let part = ask["parts"].as_array().unwrap().iter().find(|p| p["spec"]["kind"] == "change").unwrap_or_else(|| panic!("{what}: no change part: {ask}")).clone();
-        assert!(part["spec"]["before"].as_str().unwrap().ends_with(", max job size default · 4c/8G"), "{what}: {part}");
-        assert!(part["spec"]["after"].as_str().unwrap().contains(after), "{what}: {part}");
-        // And what one job may be once it is made, in the words he reads.
-        assert!(part["spec"]["after"].as_str().unwrap().contains("; Max job size after this: "), "{what}: {part}");
-        asks.push((what, ask["id"].clone(), part["id"].clone()));
+        let (ask, part) = change_of(&sent);
+        let spec = &part["spec"];
+        assert!(spec["before"].as_str().unwrap().ends_with(&format!(", max job size {held}")), "{what}: {part}");
+        assert!(spec["after"].as_str().unwrap().contains(after), "{what}: {part}");
+        assert!(spec["after"].as_str().unwrap().ends_with(&format!("; Max job size after this: {then}")), "{what}: {part}");
         // His word still holds on this turn: asked for the floor, not for want of it.
-        let tz = if asks.len() % 2 == 0 { "Europe/Paris" } else { "Asia/Dubai" };
-        let held = worker.cmd("workspace.set_timezone", json!({ "timezone": tz })).unwrap_or_else(|refused| panic!("{what}: refused: {refused}"));
-        assert!(!asked(&held), "{what}: his word was gone after it: {held}");
-    }
-    assert_eq!(providers(&mut member), now, "a ceiling moved before his yes");
-
-    // His assistant thread never says yes to one.
-    for (what, ask, part) in &asks {
-        let refused = mine.cmd("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "assistant" })).expect_err("the assistant's yes is refused").to_string();
+        let tz = if n % 2 == 0 { "Europe/Paris" } else { "Asia/Dubai" };
+        let zone = worker.cmd("workspace.set_timezone", json!({ "timezone": tz })).unwrap_or_else(|refused| panic!("{what}: refused: {refused}"));
+        assert!(!asked(&zone), "{what}: his word was gone after it: {zone}");
+        let refused = mine.cmd("ask.answer", json!({ "ask": ask, "part": part["id"], "value": { "kind": "yes" }, "through": "assistant" })).expect_err("the assistant's yes is refused").to_string();
         assert!(refused.contains("a sandbox provider's max job size") && refused.contains("the owner answers this himself, in the app"), "{what}: {refused}");
+        assert_eq!(providers(&mut member), was, "{what}: a ceiling moved before his own yes");
+        member.done("ask.answer", json!({ "ask": ask, "part": part["id"], "value": { "kind": "yes" } }));
+        assert_eq!(row(&providers(&mut member))["sizing"], sizing, "{what}: not what he was told it would be");
+        held = then;
     }
-    assert_eq!(providers(&mut member), now, "a ceiling moved on the assistant's yes");
 
-    // His own yes, in the app, sets each, and clears them.
-    let mut sizing = Vec::new();
-    for (_, ask, part) in &asks {
-        member.done("ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } }));
-        sizing.push(row(&providers(&mut member))["sizing"].clone());
+    // Two asked on the same ceilings: his yes to the first moves them, so
+    // his yes to the second would set what he never read. It lapses, spent,
+    // with nothing of it done. The same where he moved them in Settings.
+    let mut ask_for = |args: Value| {
+        let sent = worker.cmd("sandbox_provider.update", to(&builds, &args)).unwrap_or_else(|refused| panic!("{args}: refused: {refused}"));
+        assert!(asked(&sent), "{args}: {sent}");
+        change_of(&sent)
+    };
+    let (first, second) = (ask_for(json!({ "max_size": "xlarge" })), ask_for(json!({ "max_vcpu": 12 })));
+    let yes = |member: &mut Client, (ask, part): &(Value, Value)| member.done("ask.answer", json!({ "ask": ask, "part": part["id"], "value": { "kind": "yes" } }));
+    yes(&mut member, &first);
+    assert_eq!(row(&providers(&mut member))["sizing"], json!({ "max_size": "xlarge" }), "the first is done");
+    // Asked on what the first made: only his change in Settings moves it.
+    let third = ask_for(json!({ "max_size": "small", "max_jobs": 2 }));
+    for (what, stale, settings) in [("another ask's yes", &second, None), ("Settings", &third, Some(json!({ "max_size": "large" })))] {
+        if let Some(settings) = settings {
+            member.done("sandbox_provider.update", to(&builds, &settings));
+        }
+        let was = providers(&mut member);
+        yes(&mut member, stale);
+        assert_eq!(providers(&mut member), was, "{what}: a stale yes was done");
+        let lapsed = member.get("row", json!({ "kind": "ask", "id": stale.0 }))["row"].clone();
+        assert_eq!(lapsed["state"], "withdrawn", "{what}: {lapsed}");
+        assert_eq!(lapsed["withdrawn"]["note"], "The job size limits of Builds changed after this was asked, so the change was not made. The thread will propose it again if it still applies.", "{what}");
+        assert!(lapsed["parts"][0]["answer"]["used"].is_number(), "{what}: the yes was not spent: {lapsed}");
     }
-    assert_eq!(
-        sizing,
-        [
-            json!({ "max_size": "xlarge" }),
-            json!({ "max_size": "xlarge", "max_vcpu": 12 }),
-            json!({ "max_size": "xlarge", "max_vcpu": 12, "max_ram_gb": 24 }),
-            json!({ "max_size": "large", "max_vcpu": 12, "max_ram_gb": 24 }),
-            Value::Null,
-        ]
+    let told = member
+        .events()
+        .iter()
+        .filter(|e| e["row"]["id"] == setup.as_str() && e["detail"]["text"].as_str().is_some_and(|t| t.starts_with("Your change to the max job size of \"Builds\" was not made")))
+        .count();
+    assert_eq!(told, 2, "the thread is told of each on its turn");
+}
+
+/// The id of the ask a command raised, and its change part.
+fn change_of(sent: &Value) -> (Value, Value) {
+    let ask = &sent["output"]["ask"];
+    let part = ask["parts"].as_array().and_then(|parts| parts.iter().find(|p| p["spec"]["kind"] == "change")).unwrap_or_else(|| panic!("no change part: {sent}"));
+    (ask["id"].clone(), part.clone())
+}
+
+/// A hub with a sandbox provider "Builds" (`default · 4c/8G`) every thread
+/// reaches, and a thread on no turn that proposes its job ceilings.
+struct Proposing {
+    _scratch: Scratch,
+    hub: Hub,
+    member: Client,
+    worker: Client,
+    owner: String,
+    thread: String,
+    builds: String,
+}
+
+impl Proposing {
+    async fn new(name: &str) -> Self {
+        let (_scratch, hub, mut member, t0) = started(name).await;
+        member.harness("a-harness");
+        hub.keys.put_secret("insta-key", "ibk_0123456789abcdef0123456789", 1).unwrap();
+        member.done("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "instabox.sh", "name": "Builds", "credential": "insta-key" }));
+        let owner = member.get("rows", json!({ "kind": "member" }))[0]["row"]["id"].as_str().unwrap().to_owned();
+        let thread = member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" }));
+        let worker = connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0);
+        let mut p = Proposing { _scratch, hub, member, worker, owner, thread, builds: String::new() };
+        p.builds = p.provider()["id"].as_str().expect("the provider").to_owned();
+        p
+    }
+
+    fn provider(&mut self) -> Value {
+        self.member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["sandbox_providers"][0].clone()
+    }
+
+    /// The member's own change, in Settings.
+    fn settings(&mut self, mut args: Value) {
+        args["provider"] = json!(self.builds);
+        self.member.done("sandbox_provider.update", args);
+    }
+
+    /// The thread's proposal: its ask, its change part, and what one job may
+    /// be once it is made, as the ask says.
+    fn asks(&mut self, mut args: Value) -> (String, String, String) {
+        args["provider"] = json!(self.builds);
+        let sent = self.worker.done("sandbox_provider.update", args);
+        assert!(asked(&sent), "{sent}");
+        let (ask, part) = change_of(&sent);
+        let after = part["spec"]["after"].as_str().unwrap().rsplit_once("Max job size after this: ").map(|(_, then)| then.to_owned()).unwrap_or_default();
+        (ask.as_str().unwrap().to_owned(), part["id"].as_str().unwrap().to_owned(), after)
+    }
+
+    /// `command` as the member's, for the record or the way in.
+    fn his_command(&self, id: &str, name: &str, args: Value) -> Envelope {
+        let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+        Envelope::new(id, Actor::Member { member: self.owner.parse().unwrap() }, command)
+    }
+
+    fn a_yes(&self, id: &str, (ask, part, _): &(String, String, String)) -> Envelope {
+        self.his_command(id, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" } }))
+    }
+
+    /// His yes taken by the record alone, the hub stopped before it did
+    /// anything of it.
+    async fn left(&self, asked: &(String, String, String)) {
+        self.hub.record.apply(self.a_yes(&format!("left:{}", asked.0), asked)).await.unwrap();
+    }
+
+    /// Whether the yes to `ask` was spent, and why it was not done if so.
+    fn used(&mut self, ask: &str) -> Option<Option<String>> {
+        let events = self.member.events();
+        let used = events.iter().find(|e| e["kind"] == "ask.answer_used" && e["row"]["id"] == ask)?;
+        assert!(self.member.ask_row(ask)["parts"][0]["answer"]["used"].is_number(), "used in its event alone: {ask}");
+        Some(used["detail"]["unapplied"].as_str().map(str::to_owned))
+    }
+
+    /// The yes to `ask` was spent with nothing done, and neither the thread
+    /// nor any notice is told the provider's name.
+    async fn spent_undone(&mut self, ask: &str) {
+        let why = self.used(ask).expect("the yes was not spent").expect("the yes was used as done");
+        assert!(why.starts_with("was not done: the provider was changed or removed"), "{why}");
+        let thread = self.thread.clone();
+        let queued = self.hub.record.read(move |store| Ok(store.find::<pill_proto::Thread>(&thread)?.expect("the thread").queued)).await.unwrap();
+        let told: Vec<&str> = queued.iter().map(|m| m.text.as_str()).filter(|t| t.contains("was not made")).collect();
+        assert_eq!(told.len(), 1, "the thread is told once: {queued:?}");
+        let notices = self.member.get("rows", json!({ "kind": "notice" })).to_string();
+        for (what, said) in [("why", why.as_str()), ("the thread", told[0]), ("a notice", notices.as_str())] {
+            assert!(!said.contains("Builds") && !said.contains("instabox"), "{what} names the provider: {said}");
+        }
+        assert!(!self.member.events().iter().any(|e| e["kind"] == "setting.changed" && e["detail"]["ask"] == ask), "written as changed");
+    }
+}
+
+/// Two asks on the same ceilings said yes to in one answer: the record
+/// takes both before the hub does either. The first is done as its ask
+/// said; the second was read on what the first changed, so it is not, or
+/// the two would come to more than either ask showed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_job_ceilings_said_yes_to_at_once_never_come_to_more_than_either_showed() {
+    let mut p = Proposing::new("direct-authority-sizing-many").await;
+    p.settings(json!({ "max_size": "small" }));
+    let first = p.asks(json!({ "max_size": "" }));
+    let second = p.asks(json!({ "max_vcpu": 16, "max_ram_gb": 32 }));
+    assert_eq!((first.2.as_str(), second.2.as_str()), ("default · 4c/8G", "small · 2c/4G"), "the premise: what he reads");
+    let yes = |(ask, part, _): &(String, String, String)| json!({ "ask": ask, "part": part, "value": { "kind": "yes" } });
+    let answers = json!({ "answers": [yes(&first), yes(&second)] });
+    let refused = p.member.cmd("ask.answer_many", answers).expect_err("the member is told the second was not done").to_string();
+    assert!(refused.contains("was not done: the provider was changed or removed after this was asked"), "{refused}");
+    assert_eq!(p.provider()["sizing"], Value::Null, "the first alone is done");
+    assert_eq!(p.used(&first.0), Some(None), "the first is used as done");
+    p.spent_undone(&second.0).await;
+}
+
+/// His yes the hub was stopped in the middle of is weighed again as it is
+/// finished: ceilings he moved in Settings meanwhile are kept, and the yes
+/// is spent. Anything else he changed meanwhile stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_ceilings_yes_finished_later_is_weighed_on_the_ceilings_as_they_are_then() {
+    let mut p = Proposing::new("direct-authority-sizing-left").await;
+    let stale = p.asks(json!({ "max_size": "xlarge" }));
+    p.left(&stale).await;
+    assert_eq!(p.used(&stale.0), None, "the premise: left unfinished");
+    p.settings(json!({ "max_size": "large" }));
+    p.hub.way.finish_interrupted().await;
+    assert_eq!(p.provider()["sizing"], json!({ "max_size": "large" }), "a stale yes was done over his own change");
+    p.spent_undone(&stale.0).await;
+    let notices = p.member.get("rows", json!({ "kind": "notice" })).to_string();
+    assert!(notices.contains("was not done after the hub restarted: the provider was changed or removed"), "he is not told: {notices}");
+
+    let kept = p.asks(json!({ "max_size": "xlarge" }));
+    p.left(&kept).await;
+    p.settings(json!({ "max_jobs": 3 }));
+    p.member.done("workspace.set_timezone", json!({ "timezone": "Europe/Paris" }));
+    p.hub.way.finish_interrupted().await;
+    assert_eq!(p.provider()["sizing"], json!({ "max_size": "xlarge" }), "stopped by a change of something else");
+    assert_eq!(p.used(&kept.0), Some(None));
+}
+
+/// A yes the record did before the hub stopped is only marked used at the
+/// next start: its own change is never read as one made since, nor is one
+/// he made after it undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_ceilings_yes_the_record_did_already_is_used_as_done() {
+    for since in [None, Some("large")] {
+        let mut p = Proposing::new("direct-authority-sizing-done").await;
+        let done = p.asks(json!({ "max_size": "xlarge" }));
+        p.left(&done).await;
+        let inner = p.his_command(&format!("setting-approved:{}:{}", done.0, done.1), "sandbox_provider.update", json!({ "provider": p.builds, "max_size": "xlarge" }));
+        p.hub.record.apply(inner).await.unwrap();
+        assert_eq!(p.provider()["sizing"], json!({ "max_size": "xlarge" }), "the premise: done by the record");
+        assert_eq!(p.used(&done.0), None, "the premise: not marked used");
+        if let Some(size) = since {
+            p.settings(json!({ "max_size": size }));
+        }
+        p.hub.way.finish_interrupted().await;
+        assert_eq!(p.used(&done.0), Some(None), "{since:?}: read as stale");
+        assert_eq!(p.provider()["sizing"], json!({ "max_size": since.unwrap_or("xlarge") }), "{since:?}");
+    }
+}
+
+/// A yes to an unreached provider's ceilings describes nothing, so it is
+/// never read as stale however late it is finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_job_ceilings_yes_for_an_unreached_provider_is_never_read_as_stale() {
+    let mut p = Proposing::new("direct-authority-sizing-late-walled").await;
+    let office = p.member.created("project.create", json!({ "name": "The office move" }));
+    let target = json!({ "kind": "sandbox_provider", "provider": p.builds });
+    p.member.done("reach.set", json!({ "target": target, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+    let walled = p.asks(json!({ "max_size": "xlarge" }));
+    p.left(&walled).await;
+    p.settings(json!({ "max_size": "large" }));
+    p.hub.way.finish_interrupted().await;
+    assert_eq!(p.used(&walled.0), Some(None));
+    assert_eq!(p.provider()["sizing"], json!({ "max_size": "xlarge" }));
+}
+
+/// Two yeses racing, as from two devices: one is done and the other is not,
+/// whichever comes first. One racing a change of something else is done all
+/// the same, weighed again on the workspace as it became.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_ceilings_yes_racing_another_change_is_weighed_again() {
+    let mut p = Proposing::new("direct-authority-sizing-race").await;
+    // What `finish_held` tries again on: refused for the workspace moved
+    // on, the command is not kept, so its id is good for the next try.
+    let rev = |p: &mut Proposing| p.member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["rev"].as_u64().expect("its revision");
+    let read = rev(&mut p);
+    p.settings(json!({ "max_jobs": 5 }));
+    let at = |p: &Proposing, rev: u64| p.his_command("weighed", "sandbox_provider.update", json!({ "provider": p.builds, "max_jobs": 6 })).expecting(pill_proto::RowRef::new(pill_proto::RowKind::Workspace, pill_proto::WORKSPACE_KEY), pill_proto::Revision(rev));
+    let refused = p.hub.way.apply(at(&p, read)).await.expect_err("taken on a workspace that moved on");
+    assert!(matches!(refused, pill_proto::Rejected::Expect { .. }), "{refused:?}");
+    let now = rev(&mut p);
+    assert!(!p.hub.way.apply(at(&p, now)).await.expect("the same id again").replayed);
+
+    for round in 0..6 {
+        p.settings(json!({ "max_size": "" }));
+        let (one, other) = (p.asks(json!({ "max_size": "xlarge" })), p.asks(json!({ "max_size": "large" })));
+        let (a, b) = (p.a_yes(&format!("one-{round}"), &one), p.a_yes(&format!("other-{round}"), &other));
+        let _ = tokio::join!(p.hub.way.apply(a), p.hub.way.apply(b));
+        // The record itself lapses the later one where it took it after the
+        // first was done; else the hub does, as it finishes it.
+        let done = |p: &mut Proposing, ask: &str| {
+            let row = p.member.ask_row(ask);
+            assert!(row["parts"][0]["answer"]["used"].is_number(), "{round}: a yes left unspent: {row}");
+            row["state"] != "withdrawn" && p.used(ask) == Some(None)
+        };
+        let (first, second) = (done(&mut p, &one.0), done(&mut p, &other.0));
+        assert!(first != second, "{round}: both or neither done: {first} {second}");
+        assert_eq!(p.provider()["sizing"], json!({ "max_size": if first { "xlarge" } else { "large" } }), "{round}: not the one done");
+
+        p.settings(json!({ "max_size": "" }));
+        let alone = p.asks(json!({ "max_size": "xlarge" }));
+        let zone = p.his_command(&format!("zone-{round}"), "workspace.set_timezone", json!({ "timezone": if round % 2 == 0 { "Europe/Paris" } else { "Asia/Dubai" } }));
+        let (yes, zone) = tokio::join!(p.hub.way.apply(p.a_yes(&format!("alone-{round}"), &alone)), p.hub.way.apply(zone));
+        zone.unwrap();
+        yes.unwrap_or_else(|why| panic!("{round}: stopped by a change of something else: {why:?}"));
+        assert_eq!(p.provider()["sizing"], json!({ "max_size": "xlarge" }), "{round}");
+    }
+}
+
+/// Linux ceilings a sandbox provider past the thread's reach does not have
+/// are asked about as those of one not there are, never refused to the
+/// thread. The member's yes then fails: he is told why, by the provider's
+/// name; the thread is told only that it was refused, the yes is spent, and
+/// nothing moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_yes_to_an_unreached_providers_ceilings_tells_the_thread_nothing() {
+    let (_scratch, hub, mut member, t0) = started("direct-authority-sizing-walled").await;
+    member.harness("a-harness");
+    hub.keys.put_secret("boat-key", "boat-key-0123456789", 1).unwrap();
+    member.done("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev", "name": "Walled", "credential": "boat-key" }));
+    let providers = |member: &mut Client| member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"]["sandbox_providers"].clone();
+    let walled = providers(&mut member)[0]["id"].as_str().expect("the provider").to_owned();
+    let office = member.created("project.create", json!({ "name": "The office move" }));
+    member.done(
+        "reach.set",
+        json!({ "target": { "kind": "sandbox_provider", "provider": walled }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }),
     );
+    let was = providers(&mut member);
+    let thread = member.created("thread.create", json!({ "title": "Set up the sandboxes", "harness": "a-harness" }));
+    let mut worker = connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0);
+
+    for (args, why) in [(json!({ "max_size": "huge" }), "Walled has no size huge"), (json!({ "max_vcpu": 999 }), "its Max job size is set by name")] {
+        // Asked in the same words as one not there.
+        let mut asks = Vec::new();
+        for provider in [walled.as_str(), "sbx_01JD0000000000000000000000"] {
+            let mut args = args.clone();
+            args["provider"] = json!(provider);
+            let sent = worker.cmd("sandbox_provider.update", args).unwrap_or_else(|refused| panic!("{provider}: refused to the thread: {refused}"));
+            assert!(asked(&sent), "{provider}: {sent}");
+            assert!(!sent.to_string().contains("Walled") && !sent.to_string().contains("4c/8G"), "{provider}: {sent}");
+            let (ask, part) = change_of(&sent);
+            asks.push((ask, part["id"].clone(), part["spec"]["before"].clone(), part["spec"]["after"].clone()));
+        }
+        assert_eq!((&asks[0].2, &asks[0].3), (&asks[1].2, &asks[1].3), "{args}: told apart");
+
+        // His yes: refused to him with why.
+        let refused = member.cmd("ask.answer", json!({ "ask": asks[0].0, "part": asks[0].1, "value": { "kind": "yes" } })).expect_err("a ceiling it does not have was set").to_string();
+        assert!(refused.contains("Walled") && refused.contains(why), "{args}: the member is told why: {refused}");
+
+        // The thread: only that it was refused.
+        let (thread_id, ask_id) = (thread.clone(), asks[0].0.as_str().unwrap().to_owned());
+        let (ask, queued) = hub
+            .record
+            .read(move |store| {
+                let queued = store.find::<pill_proto::Thread>(&thread_id)?.map(|row| serde_json::to_string(&row.queued).unwrap_or_default()).unwrap_or_default();
+                Ok((store.find::<pill_proto::Ask>(&ask_id)?.expect("the ask"), queued))
+            })
+            .await
+            .unwrap();
+        let to_thread = format!("{queued}\n{}\n{}", serde_json::to_string(&ask.parts[0].answer).unwrap(), serde_json::to_string(&ask.updates).unwrap());
+        assert!(to_thread.contains("could not be done: it was refused"), "{args}: the thread was not told it was refused: {to_thread}");
+        for kept in ["Walled", "no size", "one of", "xlarge", "4c/8G"] {
+            assert!(!to_thread.contains(kept), "{args}: the thread was told `{kept}`: {to_thread}");
+        }
+        assert!(ask.parts[0].answer.as_ref().is_some_and(|a| a.used.is_some()), "{args}: the yes was not spent: {:?}", ask.parts[0].answer);
+        assert_eq!(providers(&mut member), was, "{args}: its ceilings moved on a refused yes");
+    }
 }
 
 /// A thread's sandbox provider or sandbox plugin names a key it reaches, or

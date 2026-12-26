@@ -1631,11 +1631,65 @@ pub(crate) fn linux_sizing_checked(ctx: &Ctx, mine: &Reaching, a: &SandboxProvid
     if !a.sets_linux_sizing() {
         return Ok(());
     }
-    let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| p.id == a.provider));
-    match found {
-        Some(p) if pill_proto::targets::provider_covers(Some(mine), &p) => linux_sizing(&p, a).map(|_| ()),
-        _ => Ok(()),
+    match reached_provider(ctx, mine, &a.provider)? {
+        Some(p) => linux_sizing(&p, a).map(|_| ()),
+        None => Ok(()),
     }
+}
+
+/// Whether a thread's proposal sets a provider's Linux ceilings alone, each
+/// as it is already: skipped, never asked (`setting::by_thread`). Weighed on
+/// the ceilings kept, not on the most they come to: one held under a smaller
+/// size changes no job now, but would once that size is cleared. Never said
+/// of a provider the thread's work does not reach (`mine`), which reads as
+/// one not there and is asked about, so a proposal never tells what its
+/// ceilings are.
+pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProviderUpdate) -> R<bool> {
+    // Every field named, so one added later is weighed here too.
+    let SandboxProviderUpdate {
+        provider,
+        name,
+        credential,
+        key,
+        use_for_heavy_jobs,
+        max_jobs,
+        overflow,
+        overflow_wait_s,
+        daily_minutes,
+        monthly_minutes,
+        max_size: _,
+        max_vcpu: _,
+        max_ram_gb: _,
+        allow_gpu,
+        max_gpu,
+        allow_macos,
+    } = a;
+    let more = name.is_some()
+        || credential.is_some()
+        || key.is_some()
+        || use_for_heavy_jobs.is_some()
+        || max_jobs.is_some()
+        || overflow.is_some()
+        || overflow_wait_s.is_some()
+        || daily_minutes.is_some()
+        || monthly_minutes.is_some()
+        || allow_gpu.is_some()
+        || max_gpu.is_some()
+        || allow_macos.is_some();
+    if more || !a.sets_linux_sizing() {
+        return Ok(false);
+    }
+    Ok(match reached_provider(ctx, mine, provider)? {
+        Some(p) => linux_sizing(&p, a)? == p.sizing,
+        None => false,
+    })
+}
+
+/// The sandbox provider by its id, where a thread's work reaches it
+/// (`mine`): one it does not reach and one not there are both none.
+fn reached_provider(ctx: &Ctx, mine: &Reaching, provider: &SandboxProviderId) -> R<Option<SandboxProvider>> {
+    let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
+    Ok(found.filter(|p| pill_proto::targets::provider_covers(Some(mine), p)))
 }
 
 /// A provider's max job size, GPUs and macOS changed as `a` asks, each

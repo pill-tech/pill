@@ -360,6 +360,16 @@ struct AfterYes {
     alone: bool,
 }
 
+/// How many times a yes to a sandbox provider's job ceilings is weighed
+/// before it is given up: again each time the workspace moved between the
+/// ceilings read and the change applied (`finish_held`).
+const SIZING_TRIES: usize = 4;
+
+/// What the thread that asked is told of its change to a sandbox provider's
+/// job ceilings when they moved before the hub finished the member's yes.
+/// Never by the provider's name: it may be kept from that thread since.
+const SIZING_MOVED: &str = "was not done: the provider was changed or removed after you proposed it, so read your sandbox providers again first";
+
 /// The setting a yes is finished with, applied again as the member, and
 /// what is done with its answer: none where the yes was finished before.
 type ToFinish = Option<(Envelope, Box<AfterYes>)>;
@@ -3740,7 +3750,11 @@ impl WayIn {
                 eprintln!("pill-hub: `{}` from a thread was acted on at the member's direct word, then asked of him: {:?}", command.name(), done.output);
                 return Err(Rejected::Conflict { reason: format!("`{}` from a thread was acted on at the member's direct word, but the record then asked him: his word no longer holds for it, so ask him again", command.name()) });
             }
-            let asked_anyway = !unasked_attach && (pill_proto::hard_floor_always_asked(&command) || !direct_applied);
+            // A sandbox provider's job ceilings as they are already: the
+            // record skips them (`places::linux_sizing_is_so`), with nothing
+            // to ask of him and nothing done. Never one that names a key too.
+            let sized_already = matches!(&command, Command::SandboxProviderUpdate(a) if a.sets_linux_sizing() && a.credential.is_none() && a.key.is_none()) && matches!(done.output, pill_proto::Output::Skipped { .. });
+            let asked_anyway = !unasked_attach && !sized_already && (pill_proto::hard_floor_always_asked(&command) || !direct_applied);
             if pill_proto::hub_acts_first(&command) && !raised && asked_anyway {
                 eprintln!("pill-hub: `{}` from a thread was not asked of the member: {:?}", command.name(), done.output);
                 return Err(Rejected::Conflict { reason: format!("`{}` from a thread is the member's to allow, and it was not asked of him: nothing was given", command.name()) });
@@ -6436,10 +6450,23 @@ impl WayIn {
     /// and what follows from that. Each half on the heap, so only pointers
     /// stay on the stack while `apply` runs again (wiki
     /// `engineering/hub-debug-stack-headroom`).
+    ///
+    /// A sandbox provider's job ceilings are set only on the workspace they
+    /// were weighed on (`before_finishing_unboxed`): moved on meanwhile, the
+    /// record changes nothing and the yes is weighed again, so an unrelated
+    /// change only delays it and one of the ceilings stops it.
     async fn finish_held(&self, member: &pill_proto::MemberId, ask: &pill_proto::AskId, part: &str, deliver: bool) -> Result<Option<pill_proto::Output>, String> {
-        let Some((envelope, after)) = self.before_finishing(member, ask, part, deliver).await? else { return Ok(None) };
-        let applied = self.apply_on_heap(envelope).await;
-        self.after_finishing(ask, part, deliver, *after, applied).await
+        let mut tries = 1;
+        loop {
+            let Some((envelope, after)) = self.before_finishing(member, ask, part, deliver).await? else { return Ok(None) };
+            let weighed_on = !envelope.expect.is_empty();
+            let applied = self.apply_on_heap(envelope).await;
+            if weighed_on && tries < SIZING_TRIES && matches!(applied, Err(Rejected::Expect { .. })) {
+                tries += 1;
+                continue;
+            }
+            return self.after_finishing(ask, part, deliver, *after, applied).await;
+        }
     }
 
     /// `before_finishing_unboxed`, on the heap.
@@ -6455,7 +6482,8 @@ impl WayIn {
         let id = format!("setting-approved:{ask}:{part}");
         let (of, look) = (ask.clone(), id.clone());
         // Each by its key alone, on the point look-ups' readers.
-        let (row, recorded, asker_gone) = self
+        let sized = part.to_owned();
+        let (row, recorded, asker_gone, sizing) = self
             .record
             .read_fast(move |store| {
                 let row = store.find::<pill_proto::Ask>(of.as_str())?;
@@ -6463,7 +6491,17 @@ impl WayIn {
                     Some(thread) => store.find::<pill_proto::Thread>(thread.as_str())?.is_none(),
                     None => false,
                 };
-                Ok((row, store.recorded(&look)?, gone))
+                let recorded = store.recorded(&look)?;
+                // A change of a sandbox provider's job ceilings not done yet:
+                // whether they moved since it was asked, and the workspace's
+                // revision that was read on. One done already is not weighed:
+                // its own change would read as one since.
+                let sets = row.as_ref().and_then(|row| setting_of(row, &sized)).is_some_and(|inner| matches!(inner, Command::SandboxProviderUpdate(a) if a.sets_linux_sizing()));
+                let sizing = match row.as_ref().and_then(|row| row.parts.iter().find(|p| p.id == sized)) {
+                    Some(asked) if sets && !recorded => store.find::<Workspace>(WORKSPACE_KEY)?.map(|ws| (pill_record::sandbox_sizing_moved(&ws, &asked.spec), ws.rev)),
+                    _ => None,
+                };
+                Ok((row, recorded, gone, sizing))
             })
             .await
             .map_err(|err| err.to_string())?;
@@ -6478,6 +6516,21 @@ impl WayIn {
         // provider's other account): the thread is told only that it was
         // refused (`answer_used_lines`); the member, why.
         let alone = refusal_told_member_alone(&inner);
+        // A sandbox provider's job ceilings moved since they were asked
+        // about (another ask's yes, given in the same step or on another
+        // device, or a change in Settings, the hub stopped in between): the
+        // record weighed the yes as he gave it, before that. Not done, and
+        // the yes spent. A notice is the workspace's to read, so neither it
+        // nor the thread is told the provider's name.
+        if let Some((true, _)) = sizing {
+            let when = if deliver { "" } else { " after the hub restarted" };
+            let text = format!("Your yes in {} was not done{when}: the provider was changed or removed after this was asked. The thread will propose it again if it still applies.", plain_setting(name));
+            if !deliver {
+                self.tell(ask, part, &text).await;
+            }
+            self.mark_yes_used(ask, part, name, SIZING_MOVED).await;
+            return Err(text);
+        }
         // A profile's secret staged for this ask: dropped once its yes is
         // done or refused, whichever way (`staged_for`).
         let staged = match &inner {
@@ -6627,7 +6680,11 @@ impl WayIn {
         // from (`retention_sources`), the hub's word for that one envelope:
         // the owner's own writes carry none.
         crate::retention::hold_for_approval(self, &id, row.thread.as_ref(), &inner);
-        let envelope = Envelope::new(id.clone(), Actor::Member { member: member.clone() }, inner);
+        let mut envelope = Envelope::new(id.clone(), Actor::Member { member: member.clone() }, inner);
+        // Set only on the workspace the ceilings were read on (`finish_held`).
+        if let Some((_, rev)) = sizing {
+            envelope = envelope.expecting(RowRef::new(RowKind::Workspace, WORKSPACE_KEY), rev);
+        }
         Ok(Some((envelope, Box::new(AfterYes { id, again, staged, job, spent, name, alone }))))
     }
 

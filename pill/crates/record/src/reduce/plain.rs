@@ -1075,7 +1075,7 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
             let Some(row) = sandbox_provider_seen(ctx, &a.provider, sight.as_ref())? else { return Ok(String::new()) };
             let words = sandbox_provider_words(&row, sight.is_some(), sight.is_none_or(|sight| !sight.reaching.sealed()));
             if a.sets_linux_sizing() {
-                format!("{words}, max job size {}", row.max_job_words())
+                format!("{words}{}", job_ceiling_now(&row))
             } else {
                 words
             }
@@ -1090,6 +1090,12 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
 fn sandbox_provider_seen(ctx: &Ctx, provider: &SandboxProviderId, sight: Option<&Sight>) -> R<Option<SandboxProvider>> {
     let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
     Ok(found.filter(|row| sight.is_none_or(|sight| pill_proto::targets::provider_covers(Some(&sight.reaching), row))))
+}
+
+/// The most one heavy job may be on a sandbox provider now, as the end of
+/// what an ask to change it says the provider is ([`before`]).
+fn job_ceiling_now(row: &SandboxProvider) -> String {
+    format!(", max job size {}", row.max_job_words())
 }
 
 /// What an ask calls the most one heavy job may be once a sandbox
@@ -1110,10 +1116,28 @@ fn job_ceiling_after(ctx: &Ctx, command: &Command, sight: Option<&Sight>) -> R<O
     if !a.sets_linux_sizing() {
         return Ok(None);
     }
-    let Some(mut row) = sandbox_provider_seen(ctx, &a.provider, sight)? else { return Ok(None) };
-    let Ok(sizing) = super::places::linux_sizing(&row, a) else { return Ok(None) };
-    row.sizing = sizing;
-    Ok(Some((JOB_CEILING_AFTER.to_owned(), row.max_job_words())))
+    let Some(row) = sandbox_provider_seen(ctx, &a.provider, sight)? else { return Ok(None) };
+    Ok(job_ceiling_once(row, a))
+}
+
+/// [`job_ceiling_after`]'s label and words, for `row` changed as `a` asks.
+/// None where the reducer would refuse it.
+fn job_ceiling_once(mut row: SandboxProvider, a: &pill_proto::command::SandboxProviderUpdate) -> Option<(String, String)> {
+    row.sizing = super::places::linux_sizing(&row, a).ok()?;
+    Some((JOB_CEILING_AFTER.to_owned(), row.max_job_words()))
+}
+
+/// Whether a sandbox provider's Linux ceilings moved since the ask to change
+/// them was raised: the most one heavy job may be now, or once `a` is made,
+/// is no longer what the ask said (`before` and `after`, as [`words`] gave
+/// them). Both are read: a ceiling set since under a smaller size leaves
+/// what holds now as it was, and still changes what clearing that size
+/// makes. A change it can no longer make has moved too; anything else of the
+/// provider changed since has not.
+pub(crate) fn job_ceilings_moved(row: &SandboxProvider, a: &pill_proto::command::SandboxProviderUpdate, before: &str, after: &str) -> bool {
+    // After the change's own fields, set apart as `words` sets it apart.
+    let after_as_said = job_ceiling_once(row.clone(), a).is_some_and(|ceiling| after.ends_with(&format!("; {}", joined(&[ceiling]))));
+    !before.ends_with(&job_ceiling_now(row)) || !after_as_said
 }
 
 /// The member's own themes a change of his screens leaves out of the list
@@ -2418,6 +2442,35 @@ mod tests {
         }
         // Another setting's field of the same name is said as it was.
         assert_eq!(fields_with("place.update", &serde_json::json!({ "max_vcpu": 0 }), &nobody).1, vec![is("Max vcpu", "0")]);
+    }
+
+    /// An ask's words of a sandbox provider's ceilings are read back against
+    /// the provider as it is: moved once what one job may be now, or once
+    /// the change is made, is another, or the change can no longer be made;
+    /// never by anything else of the provider.
+    #[test]
+    fn job_ceilings_moved_reads_both_what_holds_now_and_what_would() {
+        use pill_proto::places::{SandboxResources, SandboxSizeSpec};
+        let row: SandboxProvider = serde_json::from_value(serde_json::json!({ "id": "sbx_01JD0000000000000000000000", "name": "Lab", "kind": "custom", "plugin": "/opt/lab", "added_at": 1 })).unwrap();
+        let sizes = |all: &[(&str, u32, u32)]| SandboxResources { sizes: all.iter().map(|(n, c, g)| SandboxSizeSpec::new(n, *c, *g)).collect(), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+        let mut row = SandboxProvider { resources: sizes(&[("default", 2, 4), ("big", 8, 16)]), ..row };
+        row.sizing.max_size = Some("default".into());
+        let a: pill_proto::command::SandboxProviderUpdate = serde_json::from_value(serde_json::json!({ "provider": row.id, "max_size": "big" })).unwrap();
+        let (before, after) = ("name Lab, max job size default · 2c/4G", "Max job size: big; Max job size after this: big · 8c/16G");
+        assert!(!job_ceilings_moved(&row, &a, before, after));
+        let other = SandboxProvider { name: "Bench".into(), use_for_heavy_jobs: true, ..row.clone() };
+        assert!(!job_ceilings_moved(&other, &a, before, after), "nothing of its ceilings");
+        // What the change makes moved, and what holds now did not.
+        let grown = SandboxProvider { resources: sizes(&[("default", 2, 4), ("big", 16, 32)]), ..row.clone() };
+        assert!(job_ceilings_moved(&grown, &a, before, after));
+        // The size it asks for is gone.
+        let gone = SandboxProvider { resources: sizes(&[("default", 2, 4)]), ..row.clone() };
+        assert!(job_ceilings_moved(&gone, &a, before, after));
+        // What holds now moved, and what the change makes did not.
+        let raised = SandboxProvider { sizing: SandboxJobSizing { max_size: Some("big".into()), ..Default::default() }, ..row.clone() };
+        assert!(job_ceilings_moved(&raised, &a, before, after));
+        // The outcome is read as a field of its own, never as the end of another.
+        assert!(job_ceilings_moved(&row, &a, before, "Max job size: big, Max job size after this: big · 8c/16G"));
     }
 
     /// A change of a sandbox provider's ceilings on one heavy job says what
