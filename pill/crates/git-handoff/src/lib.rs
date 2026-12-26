@@ -202,6 +202,22 @@ const OWN_SETTINGS: [&str; 12] = [
     "log.showSignature=false",
 ];
 
+/// Where the hub's cache keeps a commit a branch of origin's was at and none
+/// has any more, as `<prefix><unix seconds>-<commit>`: the cache holding it
+/// is how it is known for dropped ([`Git::none_dropped`]). Never read as
+/// origin's.
+const DROPPED_PREFIX: &str = "refs/pill/dropped/";
+
+/// Where it keeps origin's branches, as last synced ([`Git::sync_cache`]).
+const ORIGIN_PREFIX: &str = "refs/remotes/origin/";
+
+/// How long it is kept there from when it was seen dropped: longer than a
+/// handoff published before then is. After, git cleans it up as it does
+/// anything no ref has, so what was purged from origin is not kept for good.
+/// (Git's own `gc.pruneExpire` cannot say this: it counts from when the pack
+/// a commit came in was written.)
+pub const DROPPED_PIN_TTL: Duration = Duration::from_secs(16 * 24 * 60 * 60);
+
 /// What the folder of a [`Joined`] repository is named by, beside the cache
 /// it borrows from: one left behind is swept by this.
 pub const JOINED_PREFIX: &str = ".pill-joined-";
@@ -873,6 +889,23 @@ pub struct FetchedRef {
     pub commit: String,
 }
 
+/// A tag that may be pushed ([`Git::check_push_tag`]).
+#[derive(Clone, Debug)]
+pub struct TagChecked {
+    /// Its short name.
+    tag: String,
+    /// None for a lightweight one.
+    noted: Option<TagNote>,
+}
+
+/// What an annotated tag says, and who tags it.
+#[derive(Clone, Debug)]
+struct TagNote {
+    message: String,
+    name: String,
+    email: String,
+}
+
 /// How a tag push went ([`Git::push_tag`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TagPushed {
@@ -1049,6 +1082,11 @@ pub fn private_dir(path: &Path) -> Result<(), String> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// The time, in unix seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// A folder removed with everything in it when dropped.
@@ -2842,6 +2880,14 @@ impl Git {
                 full.push(setting.into());
             }
         }
+        // No clean-up by a fetch itself: it may move the last ref off a
+        // commit that is to be kept first ([`Git::clean_up`] is run after).
+        if args.first() == Some(&"fetch") {
+            for setting in ["gc.auto=0", "maintenance.auto=false"] {
+                full.push("-c".into());
+                full.push(setting.into());
+            }
+        }
         if remote.allow_local {
             full.push("-c".into());
             full.push("protocol.file.allow=always".into());
@@ -2921,14 +2967,98 @@ impl Git {
     }
 
     /// Brings the hub's cache up to `remote`'s branches
-    /// (`refs/remotes/origin/*`).
+    /// (`refs/remotes/origin/*`), keeping for a while what none of them has
+    /// any more ([`DROPPED_PIN_TTL`]).
     pub fn sync_cache(&self, cache: &Path, remote: &Remote) -> Result<(), String> {
+        self.sync_cache_at(cache, remote, unix_now())
+    }
+
+    /// [`Git::sync_cache`], the time being `now` (unix seconds).
+    pub fn sync_cache_at(&self, cache: &Path, remote: &Remote, now: u64) -> Result<(), String> {
         self.ensure_cache(cache)?;
-        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--prune", "--quiet", "--", &remote.url, "+refs/heads/*:refs/remotes/origin/*"])?;
+        let before: BTreeSet<String> = self.refs_under(cache, &[ORIGIN_PREFIX])?.into_iter().map(|(sha, _)| sha).collect();
+        let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--prune", "--quiet", "--", &remote.url, "+refs/heads/*:refs/remotes/origin/*"]);
+        // Whatever the fetch came to: one that failed may have moved some.
+        let kept = self.uncancelled().keep_dropped(cache, &before, now);
+        let ran = ran?;
         if !ran.ok {
             return Err(format!("the hub could not fetch {}: {}", git_url_without_credentials(&remote.url), said(&ran.stderr)));
         }
+        kept?;
+        self.clean_up(cache);
         Ok(())
+    }
+
+    /// Of `before`, where origin's branches were, pins what none of them has
+    /// now; and lets go of each pin that is back on one, or past its time.
+    fn keep_dropped(&self, cache: &Path, before: &BTreeSet<String>, now: u64) -> Result<(), String> {
+        let (live, pins): (Vec<_>, Vec<_>) = self.refs_under(cache, &[ORIGIN_PREFIX, DROPPED_PREFIX])?.into_iter().partition(|(_, name)| name.starts_with(ORIGIN_PREFIX));
+        let live: HashSet<&str> = live.iter().map(|(sha, _)| sha.as_str()).collect();
+        let moved: BTreeSet<&str> = before.iter().map(String::as_str).filter(|sha| !live.contains(sha)).collect();
+        if moved.is_empty() && pins.is_empty() {
+            return Ok(());
+        }
+        let asked: BTreeSet<&str> = moved.iter().copied().chain(pins.iter().map(|(sha, _)| sha.as_str())).collect();
+        let revs: String = asked.iter().map(|sha| format!("{sha}\n")).collect();
+        let ran = self.hub_git_with(cache, &["rev-list", "--stdin", "--not", "--remotes=origin"], Input::Bytes(revs.into_bytes()))?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+        }
+        let text = ran.text();
+        let dropped: HashSet<&str> = text.lines().map(str::trim).filter(|sha| asked.contains(sha)).collect();
+        let mut edits: BTreeMap<String, String> = BTreeMap::new();
+        for (sha, name) in &pins {
+            let since = name[DROPPED_PREFIX.len()..].split('-').next().and_then(|at| at.parse::<u64>().ok());
+            let over = since.is_none_or(|since| now.saturating_sub(since) > DROPPED_PIN_TTL.as_secs());
+            // (One dropped again is pinned anew.)
+            if over || !dropped.contains(sha.as_str()) || moved.contains(sha.as_str()) {
+                edits.insert(name.clone(), format!("delete {name}\n"));
+            }
+        }
+        for sha in moved.iter().filter(|sha| dropped.contains(*sha)) {
+            let name = format!("{DROPPED_PREFIX}{now}-{sha}");
+            edits.insert(name.clone(), format!("update {name} {sha}\n"));
+        }
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let edits: String = edits.into_values().collect();
+        let ran = self.hub_git_with(cache, &["update-ref", "--stdin"], Input::Bytes(edits.into_bytes()))?;
+        if !ran.ok {
+            return Err(format!("git update-ref failed: {}", said(&ran.stderr)));
+        }
+        Ok(())
+    }
+
+    /// Pins `sha`, which origin had and a ref of the cache's is about to
+    /// leave or just left, if the cache holds it. The next sync lets go of
+    /// it where a branch of origin's has it still.
+    fn pin_dropped(&self, cache: &Path, sha: &str) -> Result<(), String> {
+        if !self.has_commit(cache, sha) {
+            return Ok(());
+        }
+        let ran = self.hub_git(cache, &["update-ref", &format!("{DROPPED_PREFIX}{}-{sha}", unix_now()), sha])?;
+        if !ran.ok {
+            return Err(format!("git update-ref failed: {}", said(&ran.stderr)));
+        }
+        Ok(())
+    }
+
+    /// Lets git clean the hub's cache up when it finds it due, in the
+    /// background as it does after a fetch of its own (best effort).
+    fn clean_up(&self, cache: &Path) {
+        let _ = self.hub_git(cache, &["gc", "--auto", "--quiet"]);
+    }
+
+    /// Every ref under `prefixes`: the object it is at, and its name.
+    fn refs_under(&self, cache: &Path, prefixes: &[&str]) -> Result<Vec<(String, String)>, String> {
+        let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+        args.extend(prefixes);
+        let ran = self.hub_git(cache, &args)?;
+        if !ran.ok {
+            return Err(format!("git for-each-ref failed: {}", said(&ran.stderr)));
+        }
+        Ok(ran.text().lines().filter_map(|line| line.split_once(' ')).filter(|(sha, _)| check_commit_sha(sha).is_ok()).map(|(sha, name)| (sha.to_owned(), name.to_owned())).collect())
     }
 
     /// Whether `commit` is on origin as the cache last synced it
@@ -3049,11 +3179,24 @@ impl Git {
     /// own ([`Joined`]) before the cache is given any of it.
     ///
     /// The handoffs under the last were found, not named by whoever pushes:
-    /// so a commit of theirs that the cache holds and origin does not (one
-    /// origin dropped, as a purged secret is) is never put back with it
-    /// ([`Git::none_dropped`]). What the last one's own bundle carries reads
-    /// as new work, as [`Git::import_bundle`] says.
+    /// so a commit of theirs that would go up, and that the cache holds and
+    /// origin does not (one origin dropped, as a purged secret is), is never
+    /// put back with it ([`Git::none_dropped`]). What the last one's own
+    /// bundle carries reads as new work, as [`Git::import_bundle`] says.
     pub fn import_bundle_chain(&self, cache: &Path, chain: &[BundleImport<'_>], into_ref: &str) -> Result<(), String> {
+        self.import_bundle_chain_if(cache, chain, into_ref, |_, _| Ok(()))
+    }
+
+    /// [`Git::import_bundle_chain`], a chain of more than one taken in only
+    /// if `fits` says so: asked last, of the repository it was checked in
+    /// (the git to run there, and its folder), which holds all the cache
+    /// would. So a push or tag that would be refused leaves none of the
+    /// lower handoffs' commits in the cache, where [`Git::none_dropped`]
+    /// would refuse the next try over them. Not asked of a single bundle,
+    /// whose own commits are never refused so: a push or tag of it that then
+    /// fails leaves them in the cache, and a handoff stacked on it is refused
+    /// over them until it is pushed itself or git cleans them up.
+    pub fn import_bundle_chain_if(&self, cache: &Path, chain: &[BundleImport<'_>], into_ref: &str, fits: impl FnOnce(&Git, &Path) -> Result<(), String>) -> Result<(), String> {
         check_git_ref_name(into_ref)?;
         for part in chain {
             check_git_ref_name(part.branch)?;
@@ -3062,7 +3205,7 @@ impl Git {
         let taken = match chain {
             [] => return Err("there is no handoff to take in".into()),
             [only] => self.take_bundle(cache, only.bundle, only.branch, into_ref, only.commit),
-            [.., last] => self.take_chain(cache, chain, last.commit, into_ref),
+            [.., last] => self.take_chain(cache, chain, last.commit, into_ref, fits),
         };
         if taken.is_err() {
             let _ = self.delete_ref(cache, into_ref);
@@ -3070,9 +3213,9 @@ impl Git {
         taken
     }
 
-    /// [`Git::import_bundle_chain`] of more than one, their names checked;
+    /// [`Git::import_bundle_chain_if`] of more than one, their names checked;
     /// `into_ref` may be left when it is refused.
-    fn take_chain(&self, cache: &Path, chain: &[BundleImport<'_>], tip: &str, into_ref: &str) -> Result<(), String> {
+    fn take_chain(&self, cache: &Path, chain: &[BundleImport<'_>], tip: &str, into_ref: &str, fits: impl FnOnce(&Git, &Path) -> Result<(), String>) -> Result<(), String> {
         let joined = self.join(cache)?;
         let mut own: BTreeSet<String> = BTreeSet::new();
         // Those the last does not carry itself.
@@ -3092,8 +3235,12 @@ impl Git {
             }
             own.extend(carried);
         }
-        self.none_dropped(cache, &under)?;
+        // Of those, the ones that would go up: a lower handoff may carry
+        // others, past the commit this one is built on.
+        let new = joined.git.not_on_origin(joined.path(), tip)?;
+        self.none_dropped(cache, &new.iter().map(String::as_str).filter(|sha| under.contains(*sha)).collect())?;
         joined.git.carries_all_new(joined.path(), tip, || Ok(own.clone()))?;
+        fits(&joined.git, joined.path())?;
         let from = joined.path().to_string_lossy();
         let fetched = self.hub_git(cache, &["fetch", "--no-tags", "--quiet", &from, &format!("+{}:{into_ref}", Joined::name(chain.len() - 1))])?;
         if !fetched.ok {
@@ -3106,24 +3253,19 @@ impl Git {
         self.carries_all_new(cache, tip, || Ok(own))
     }
 
-    /// Refuses `commits` (those of handoffs under one being pushed) when the
-    /// cache, just synced, holds one that is on no branch of origin's. The
-    /// cache is given commits by a sync of origin and by a push or tag taken
-    /// in alone, so origin had it and dropped it, or a push of it failed:
-    /// which of them is not told, so it never goes up unasked. One origin
-    /// had and dropped between two syncs was never in the cache, and is not
-    /// told from new work.
-    fn none_dropped(&self, cache: &Path, commits: &BTreeSet<String>) -> Result<(), String> {
-        let held = self.commits_held(cache, &commits.iter().map(String::as_str).collect())?;
-        if held.is_empty() {
-            return Ok(());
-        }
-        let revs: String = held.iter().map(|sha| format!("{sha}\n")).collect();
-        let ran = self.hub_git_with(cache, &["rev-list", "--stdin", "--not", "--remotes=origin"], Input::Bytes(revs.into_bytes()))?;
-        if !ran.ok {
-            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
-        }
-        match ran.text().lines().map(str::trim).find(|sha| held.contains(sha)) {
+    /// Refuses `new` (the commits a push would put on origin that handoffs
+    /// under the one pushed carry, none on a branch of origin's) when the
+    /// cache, just synced, holds one. The cache is given commits by a sync
+    /// or fetch of origin, and keeps those for a while once origin drops them
+    /// ([`DROPPED_PIN_TTL`]), and by a push or tag taken in: so origin had it
+    /// and dropped it, or a push of it failed. Which of them is not told, so
+    /// it never goes up unasked. One origin had and dropped between two
+    /// syncs, or dropped longer ago than it is kept (a handoff published
+    /// since from an old checkout may still carry it), is not told from new
+    /// work.
+    fn none_dropped(&self, cache: &Path, new: &BTreeSet<&str>) -> Result<(), String> {
+        let held = self.commits_held(cache, new)?;
+        match new.iter().find(|sha| held.contains(**sha)) {
             None => Ok(()),
             Some(dropped) => Err(format!(
                 "the handoff is stacked on commit {}, of an earlier handoff, which the hub's cache holds but which is not on origin: it was dropped or rewritten there, is on a tag alone, or an earlier push of it failed, so it is not put on origin along with this one: push the handoff that carries it first, by name (branch_push), if it belongs there; else fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`), publish again, and push",
@@ -3213,23 +3355,28 @@ impl Git {
     /// joins either to what the cache still holds of a history origin has
     /// replaced.
     fn carries_all_new(&self, dir: &Path, tip: &str, own: impl FnOnce() -> Result<BTreeSet<String>, String>) -> Result<(), String> {
-        let new = self.hub_git(dir, &["rev-list", tip, "--not", "--remotes=origin", "--"])?;
-        if !new.ok {
-            return Err(format!("git rev-list failed: {}", said(&new.stderr)));
-        }
-        let text = new.text();
-        let new: Vec<&str> = text.lines().map(str::trim).filter(|sha| !sha.is_empty()).collect();
+        let new = self.not_on_origin(dir, tip)?;
         if new.is_empty() {
             return Ok(());
         }
         let own = own()?;
-        match new.iter().find(|sha| !own.contains(**sha)) {
+        match new.iter().find(|sha| !own.contains(*sha)) {
             None => Ok(()),
             Some(stale) => Err(format!(
                 "the handoff is built on commit {}, which it does not carry and which is not on origin (only stale in the hub's cache), so it cannot be pushed from the hub: fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`, never a merge of the old history), publish again, and push",
                 stale.get(..12).unwrap_or(stale)
             )),
         }
+    }
+
+    /// The commits of `tip`'s history, in `dir`, that no branch of origin's
+    /// has: what a push of it would put there.
+    fn not_on_origin(&self, dir: &Path, tip: &str) -> Result<Vec<String>, String> {
+        let ran = self.hub_git(dir, &["rev-list", tip, "--not", "--remotes=origin", "--"])?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", said(&ran.stderr)));
+        }
+        Ok(ran.text().lines().map(str::trim).filter(|sha| !sha.is_empty()).map(str::to_owned).collect())
     }
 
     /// Takes a ref out of the hub's cache (a handoff taken in to push).
@@ -3310,20 +3457,46 @@ impl Git {
     /// now as at `old` (none: origin has no such branch), so origin is not
     /// asked again ([`Git::remote_branch_state`] read it).
     pub fn push_fast_forward_seen(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, old: Option<String>, options: PushOptions) -> Result<Pushed, String> {
+        let remote_branch = self.may_go_up(cache, commit, remote_branch, old.as_deref(), options)?;
+        self.push_seen(cache, remote, commit, remote_branch, old)
+    }
+
+    /// Whether [`Git::push_fast_forward_seen`] would push `commit`, held by
+    /// `dir` (the hub's cache just synced, or one joined to it), as far as
+    /// can be told before it does: refused as it would be, nothing asked of
+    /// origin.
+    pub fn check_fast_forward_seen(&self, dir: &Path, commit: &str, remote_branch: &str, old: Option<&str>, options: PushOptions) -> Result<(), String> {
+        let remote_branch = self.may_go_up(dir, commit, remote_branch, old, options)?;
+        old.map_or(Ok(()), |old| self.fast_forwards(dir, commit, remote_branch, old))
+    }
+
+    /// What a fast-forward of `remote_branch` (its short name said) to
+    /// `commit` is held to whatever origin's branch is at.
+    fn may_go_up<'b>(&self, dir: &Path, commit: &str, remote_branch: &'b str, old: Option<&str>, options: PushOptions) -> Result<&'b str, String> {
         check_commit_sha(commit)?;
         check_git_ref_name(remote_branch)?;
         let remote_branch = remote_branch.strip_prefix("refs/heads/").unwrap_or(remote_branch);
         check_git_ref_name(remote_branch)?;
-        if let Some(old) = &old {
+        if let Some(old) = old {
             check_commit_sha(old)?;
         }
-        if !self.has_commit(cache, commit) {
+        if !self.has_commit(dir, commit) {
             return Err("the hub does not hold the handoff's commit".into());
         }
         if options.no_ai_attribution {
-            self.no_ai_attribution(cache, commit, remote_branch)?;
+            self.no_ai_attribution(dir, commit, remote_branch)?;
         }
-        self.push_seen(cache, remote, commit, remote_branch, old)
+        Ok(remote_branch)
+    }
+
+    /// Refuses `commit` unless it is, or is built on, `old`, where origin's
+    /// `remote_branch` is.
+    fn fast_forwards(&self, dir: &Path, commit: &str, remote_branch: &str, old: &str) -> Result<(), String> {
+        if old == commit || (self.has_commit(dir, old) && self.is_ancestor(dir, old, commit)) {
+            return Ok(());
+        }
+        let replace = if !wip::is_protected_branch(remote_branch, None) { format!(" (or, rewritten on purpose, replace it: force_with_lease {old})") } else { String::new() };
+        Err(format!("not a fast-forward: origin's `{remote_branch}` is at {}, which {} is not built on; merge or rebase onto it, publish, and push again{replace}", &old[..12], &commit[..12]))
     }
 
     /// The fast-forward itself, origin's branch at `old`. A branch origin
@@ -3340,10 +3513,7 @@ impl Git {
             if !self.has_commit(cache, old) {
                 self.sync_cache(cache, remote)?;
             }
-            if !self.has_commit(cache, old) || !self.is_ancestor(cache, old, commit) {
-                let replace = if !wip::is_protected_branch(remote_branch, None) { format!(" (or, rewritten on purpose, replace it: force_with_lease {old})") } else { String::new() };
-                return Err(format!("not a fast-forward: origin's `{remote_branch}` is at {}, which {} is not built on; merge or rebase onto it, publish, and push again{replace}", &old[..12], &commit[..12]));
-            }
+            self.fast_forwards(cache, commit, remote_branch, old)?;
         }
         let refspec = format!("{commit}:refs/heads/{remote_branch}");
         let absent = format!("--force-with-lease=refs/heads/{remote_branch}:");
@@ -3392,30 +3562,9 @@ impl Git {
     /// ([`Git::check_shares_history_with_default`]; the cache synced first).
     /// Origin already at `commit`, as leased: nothing to do.
     pub fn push_with_lease(&self, cache: &Path, remote: &Remote, commit: &str, remote_branch: &str, expected: &str, options: PushOptions) -> Result<Pushed, String> {
-        check_commit_sha(commit)?;
-        check_lease(expected)?;
-        named_branch(remote_branch)?;
-        if !self.has_commit(cache, commit) {
-            return Err("the hub does not hold the handoff's commit".into());
-        }
-        // Origin's own default branch, asked of origin: fail-closed.
-        let default = self.remote_default_branch(cache, remote)?;
-        let remote_branch = rewritable_branch(remote_branch, default.as_deref())?;
-        // First: on an unrelated history the commits at fault are mostly
-        // not the caller's to rewrite.
-        self.check_shares_history_with_default(cache, default.as_deref(), commit)?;
-        if options.no_ai_attribution {
-            self.no_ai_attribution_with(cache, commit, &remote_branch, false)?;
-        }
-        let actual = match self.remote_head(cache, remote, &remote_branch)? {
-            None => return Err(format!("lease mismatch: origin has no branch `{remote_branch}`, so there is nothing to replace; push it without force_with_lease to make it")),
-            Some(actual) if actual != expected => {
-                return Err(format!("lease mismatch: origin's `{remote_branch}` is at {}, not the expected {}; nothing was pushed", &actual[..12], &expected[..12]));
-            }
-            Some(actual) => actual,
-        };
-        if actual == commit {
-            return Ok(Pushed { old: Some(actual), new: commit.to_owned(), pushed: false });
+        let remote_branch = self.check_push_with_lease(cache, remote, commit, remote_branch, expected, options)?;
+        if expected == commit {
+            return Ok(Pushed { old: Some(expected.to_owned()), new: commit.to_owned(), pushed: false });
         }
         let lease = format!("--force-with-lease=refs/heads/{remote_branch}:{expected}");
         let refspec = format!("{commit}:refs/heads/{remote_branch}");
@@ -3430,7 +3579,33 @@ impl Git {
                 format!("the push failed: {}", why.trim())
             });
         }
-        Ok(Pushed { old: Some(actual), new: commit.to_owned(), pushed: true })
+        Ok(Pushed { old: Some(expected.to_owned()), new: commit.to_owned(), pushed: true })
+    }
+
+    /// All [`Git::push_with_lease`] holds `commit` to before it pushes,
+    /// origin's branch read as at `expected` among it: of `dir`, the hub's
+    /// cache just synced or one joined to it. Says the branch's short name.
+    pub fn check_push_with_lease(&self, dir: &Path, remote: &Remote, commit: &str, remote_branch: &str, expected: &str, options: PushOptions) -> Result<String, String> {
+        check_commit_sha(commit)?;
+        check_lease(expected)?;
+        named_branch(remote_branch)?;
+        if !self.has_commit(dir, commit) {
+            return Err("the hub does not hold the handoff's commit".into());
+        }
+        // Origin's own default branch, asked of origin: fail-closed.
+        let default = self.remote_default_branch(dir, remote)?;
+        let remote_branch = rewritable_branch(remote_branch, default.as_deref())?;
+        // First: on an unrelated history the commits at fault are mostly
+        // not the caller's to rewrite.
+        self.check_shares_history_with_default(dir, default.as_deref(), commit)?;
+        if options.no_ai_attribution {
+            self.no_ai_attribution_with(dir, commit, &remote_branch, false)?;
+        }
+        match self.remote_head(dir, remote, &remote_branch)? {
+            None => Err(format!("lease mismatch: origin has no branch `{remote_branch}`, so there is nothing to replace; push it without force_with_lease to make it")),
+            Some(actual) if actual != expected => Err(format!("lease mismatch: origin's `{remote_branch}` is at {}, not the expected {}; nothing was pushed", &actual[..12], &expected[..12])),
+            Some(_) => Ok(remote_branch),
+        }
     }
 
     /// Deletes origin's `remote_branch` (any branch but a protected one,
@@ -3557,10 +3732,17 @@ impl Git {
 
     /// Forgets a branch deleted on origin in the hub's cache (best effort):
     /// its tracking ref, at the commit it was, and its `git_fetch` copy
-    /// (`refs/pill/origin/heads/<branch>`), wherever that was.
+    /// (`refs/pill/origin/heads/<branch>`), wherever that was. What they were
+    /// at is pinned first ([`Git::pin_dropped`]): a ref whose commit cannot be
+    /// stays, for the next sync to.
     fn forget_branch(&self, cache: &Path, branch: &str, was: &str) {
-        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/remotes/origin/{branch}"), was]);
-        let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/pill/origin/heads/{branch}")]);
+        let fetched = format!("refs/pill/origin/heads/{branch}");
+        for (name, at) in [(format!("{ORIGIN_PREFIX}{branch}"), Some(was.to_owned())), (fetched.clone(), self.resolve(cache, &fetched))] {
+            let Some(at) = at else { continue };
+            if self.pin_dropped(cache, &at).is_ok() {
+                let _ = self.hub_git(cache, &["update-ref", "-d", &name, &at]);
+            }
+        }
     }
 
     /// What origin says of itself ([`RemoteRefs`]), asked of origin with
@@ -3650,6 +3832,7 @@ impl Git {
         check_git_ref_name(&cache_ref)?;
         self.ensure_cache(cache)?;
         let refspec = format!("+{remote_ref}:{cache_ref}");
+        let was = self.resolve(cache, &cache_ref);
         let ran = self.read_remote(cache, remote, &["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "--", &remote.url, &refspec])?;
         if !ran.ok {
             let why = said(&ran.stderr);
@@ -3660,6 +3843,11 @@ impl Git {
             });
         }
         let commit = self.resolve(cache, &cache_ref).ok_or_else(|| format!("origin's {what} names no commit"))?;
+        // Moved off it, not on from it: dropped, as far as this ref tells.
+        if let Some(was) = was.filter(|was| *was != commit && !self.is_ancestor(cache, was, &commit)) {
+            self.pin_dropped(cache, &was)?;
+        }
+        self.clean_up(cache);
         Ok(FetchedRef { remote_ref, cache_ref, commit })
     }
 
@@ -3760,52 +3948,13 @@ impl Git {
     /// base) or a message that carries AI attribution. Origin refuses a tag
     /// made meanwhile itself (no `+`, no `--force`).
     pub fn push_tag(&self, cache: &Path, remote: &Remote, tag: &str, commit: &str, message: Option<&str>, options: PushOptions) -> Result<TagPushed, String> {
-        let tag = pushable_tag(tag)?;
-        check_commit_sha(commit)?;
-        if !self.has_commit(cache, commit) {
-            return Err("the hub does not hold that commit: publish it, or name one on origin".into());
-        }
-        let message = message.map(str::trim).filter(|m| !m.is_empty());
-        if let Some(message) = message {
-            if message.len() > TAG_MESSAGE_MOST || message.contains('\0') {
-                return Err(format!("a tag's message is at most {} KiB of text", TAG_MESSAGE_MOST >> 10));
-            }
-        }
-        if options.no_ai_attribution {
-            if let Some(line) = message.and_then(|m| m.lines().find(|line| wip::ai_trailer(line))) {
-                return Err(format!(
-                    "refused: the tag's message carries AI attribution (`{}`), and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed",
-                    line.trim().chars().take(120).collect::<String>()
-                ));
-            }
-            self.no_ai_attribution_with(cache, commit, &format!("tags/{tag}"), false)?;
-        }
+        let TagChecked { tag, noted } = self.check_push_tag(cache, remote, tag, commit, message, options)?;
         let remote_ref = format!("refs/tags/{tag}");
-        let refs = self.ls_remote(cache, remote, true, true)?;
-        if let Some(there) = refs.get(&remote_ref) {
-            return Err(format!("origin has tag `{tag}` already (at {}): a tag is never overwritten; delete it first (git_tag action delete), then push it again", &there.commit()[..12]));
-        }
-        // Never a tag that would shadow a branch in every clone that
-        // fetches tags (`git log main` reading `refs/tags/main`).
-        if refs.get(&format!("refs/heads/{tag}")).is_some() || wip::is_protected_branch(&tag, refs.default_branch.as_deref()) {
-            return Err(format!("`{tag}` names a branch on origin (or a protected one): a tag never takes a branch's name; name the tag otherwise"));
-        }
-        let object = match message {
+        let annotated = noted.is_some();
+        let object = match noted {
             None => commit.to_owned(),
-            Some(message) => {
-                let who = self.hub_git(cache, &["log", "-1", "--no-show-signature", "--format=%cn%x00%ce", commit, "--"])?;
-                if !who.ok {
-                    return Err(format!("the commit's committer could not be read: {}", said(&who.stderr)));
-                }
-                let who = who.line();
-                let (name, email) = who.split_once('\0').ok_or("the commit's committer could not be read")?;
-                if name.trim().is_empty() || name.contains(['<', '>', '\n']) || email.contains(['<', '>', '\n']) {
-                    return Err("the commit's committer cannot tag it: name it plainly".into());
-                }
-                if options.no_ai_attribution && wip::ai_identity(name, email) {
-                    return Err("refused: the commit's committer, who would tag it, is an AI identity, and this repository has `no_ai_attribution` enabled; nothing was pushed".into());
-                }
-                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            Some(TagNote { message, name, email }) => {
+                let at = unix_now();
                 let body = format!("object {commit}\ntype commit\ntag {tag}\ntagger {name} <{email}> {at} +0000\n\n{message}\n");
                 let made = self.hub_git_with(cache, &["mktag"], Input::Bytes(body.into_bytes()))?;
                 let sha = made.line();
@@ -3825,7 +3974,57 @@ impl Git {
                 format!("the push failed: {}", why.trim())
             });
         }
-        Ok(TagPushed { tag, object, commit: commit.to_owned(), annotated: message.is_some() })
+        Ok(TagPushed { tag, object, commit: commit.to_owned(), annotated })
+    }
+
+    /// All [`Git::push_tag`] holds a tag to before it makes and pushes it,
+    /// origin's own tags and branches read among it: of `dir`, the hub's
+    /// cache just synced or one joined to it.
+    pub fn check_push_tag(&self, dir: &Path, remote: &Remote, tag: &str, commit: &str, message: Option<&str>, options: PushOptions) -> Result<TagChecked, String> {
+        let tag = pushable_tag(tag)?;
+        check_commit_sha(commit)?;
+        if !self.has_commit(dir, commit) {
+            return Err("the hub does not hold that commit: publish it, or name one on origin".into());
+        }
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
+        if let Some(message) = message {
+            if message.len() > TAG_MESSAGE_MOST || message.contains('\0') {
+                return Err(format!("a tag's message is at most {} KiB of text", TAG_MESSAGE_MOST >> 10));
+            }
+        }
+        if options.no_ai_attribution {
+            if let Some(line) = message.and_then(|m| m.lines().find(|line| wip::ai_trailer(line))) {
+                return Err(format!(
+                    "refused: the tag's message carries AI attribution (`{}`), and this repository has `no_ai_attribution` enabled in its project repository settings; nothing was pushed",
+                    line.trim().chars().take(120).collect::<String>()
+                ));
+            }
+            self.no_ai_attribution_with(dir, commit, &format!("tags/{tag}"), false)?;
+        }
+        let remote_ref = format!("refs/tags/{tag}");
+        let refs = self.ls_remote(dir, remote, true, true)?;
+        if let Some(there) = refs.get(&remote_ref) {
+            return Err(format!("origin has tag `{tag}` already (at {}): a tag is never overwritten; delete it first (git_tag action delete), then push it again", &there.commit()[..12]));
+        }
+        // Never a tag that would shadow a branch in every clone that
+        // fetches tags (`git log main` reading `refs/tags/main`).
+        if refs.get(&format!("refs/heads/{tag}")).is_some() || wip::is_protected_branch(&tag, refs.default_branch.as_deref()) {
+            return Err(format!("`{tag}` names a branch on origin (or a protected one): a tag never takes a branch's name; name the tag otherwise"));
+        }
+        let Some(message) = message else { return Ok(TagChecked { tag, noted: None }) };
+        let who = self.hub_git(dir, &["log", "-1", "--no-show-signature", "--format=%cn%x00%ce", commit, "--"])?;
+        if !who.ok {
+            return Err(format!("the commit's committer could not be read: {}", said(&who.stderr)));
+        }
+        let who = who.line();
+        let (name, email) = who.split_once('\0').ok_or("the commit's committer could not be read")?;
+        if name.trim().is_empty() || name.contains(['<', '>', '\n']) || email.contains(['<', '>', '\n']) {
+            return Err("the commit's committer cannot tag it: name it plainly".into());
+        }
+        if options.no_ai_attribution && wip::ai_identity(name, email) {
+            return Err("refused: the commit's committer, who would tag it, is an AI identity, and this repository has `no_ai_attribution` enabled; nothing was pushed".into());
+        }
+        Ok(TagChecked { tag, noted: Some(TagNote { message: message.to_owned(), name: name.to_owned(), email: email.to_owned() }) })
     }
 
     /// Deletes origin's tag `tag`, leased to what it points at: `expected`

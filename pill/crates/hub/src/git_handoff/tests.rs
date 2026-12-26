@@ -9130,6 +9130,12 @@ impl StackWorld {
         self.store.cache_path(self.project.as_str(), &file_url(&self.bare))
     }
 
+    /// The cache brought up to origin, as any fetch or push of the hub's
+    /// brings it.
+    fn sync(&self) {
+        hub_git().sync_cache(&self.cache(), &Remote { url: file_url(&self.bare), auth: None, allow_local: true }).unwrap();
+    }
+
     /// The cache holds none of `commits`, no handoff's ref, and no joined
     /// repository is left beside it.
     fn cache_is_clean(&self, commits: &[&str]) {
@@ -9343,6 +9349,8 @@ async fn an_expired_changed_or_missing_handoff_is_never_stacked_on() {
 struct Headers {
     store: Store,
     carries: HashMap<String, BTreeSet<String>>,
+    /// How many bundles were looked into.
+    looked: std::cell::Cell<usize>,
     tmp: Tmp,
 }
 
@@ -9357,7 +9365,7 @@ fn nths(ns: &[usize]) -> Vec<String> {
 impl Headers {
     fn new() -> Headers {
         let tmp = Tmp::new();
-        Headers { store: Store::open(&tmp.0).unwrap(), carries: HashMap::new(), tmp }
+        Headers { store: Store::open(&tmp.0).unwrap(), carries: HashMap::new(), looked: std::cell::Cell::new(0), tmp }
     }
 
     /// Keeps `id`, of `branch` at `tip`, built on `needs` and carrying
@@ -9377,7 +9385,10 @@ impl Headers {
     /// nothing supplies (each with what it comes down to).
     fn under(&self, wanted: &[usize], limits: StackLimits) -> Result<(Vec<String>, Vec<Unresolved>), String> {
         let top = handoff("gho_top", "prj_a", "feat/top", &nth(900), 1);
-        let carried: Carried<'_> = &|_, part| Ok(self.carries[part.commit].clone());
+        let carried: Carried<'_> = &|_, part| {
+            self.looked.set(self.looked.get() + 1);
+            Ok(self.carries[part.commit].clone())
+        };
         let stack = self.store.stack_under(&top, &nths(wanted), 100, Look { held: &|commit| Ok(commit == nth(1)), carried: Some(carried), limits })?;
         Ok((stack.handoffs.into_iter().map(|s| s.handoff.id).collect(), stack.unresolved))
     }
@@ -9500,6 +9511,52 @@ fn a_miss_in_a_ring_or_for_one_branch_is_never_held_against_another() {
     assert_eq!(w.stacked(&[70, 60]), ["gho_80", "gho_70", "gho_60"]);
 }
 
+/// Rounds of one branch, two commits each, the lowest on one nothing
+/// supplies: whichever round is asked for, the newest or one with others
+/// above it, each is given up once, the missing commit said, never the
+/// search's own bound; and an older handoff of it all at the same tip is
+/// then taken.
+#[test]
+fn a_deep_stack_on_a_lost_base_says_which_or_falls_back_to_a_whole_one() {
+    const ROUNDS: usize = 8;
+    let (tip, lost) = (|round: usize| 10 * round + 2, 999);
+    let rounds = |w: &mut Headers| {
+        for round in 1..=ROUNDS {
+            let base = if round == 1 { lost } else { tip(round - 1) };
+            w.keep(&format!("gho_{round}"), "feat/top", tip(round), &[base], &[tip(round) - 1]);
+        }
+    };
+    // Every commit looked for once: each round's tip, and the lost one.
+    let once = StackLimits { sought: ROUNDS + 1, ..StackLimits::HUB };
+    let mut w = Headers::new();
+    rounds(&mut w);
+    for asked in 1..=ROUNDS {
+        assert_eq!(w.under(&[tip(asked)], once).unwrap(), (vec![], vec![Unresolved { commit: nth(tip(asked)), lacks: nth(lost) }]), "round {asked}");
+    }
+    for asked in [3, ROUNDS] {
+        let mut w = Headers::new();
+        let below: Vec<usize> = (1..=asked).flat_map(|round| [tip(round) - 1, tip(round)]).filter(|n| *n != tip(asked)).collect();
+        w.keep("gho_whole", "feat/top", tip(asked), &[1], &below);
+        rounds(&mut w);
+        assert_eq!(w.under(&[tip(asked)], once).unwrap(), (vec!["gho_whole".into()], vec![]), "round {asked}");
+    }
+}
+
+/// A handoff of one commit carries nothing below its tip: stacked, it is
+/// never looked into for another; one of more is.
+#[test]
+fn a_stacked_handoff_of_one_commit_is_never_looked_into() {
+    let mut w = Headers::new();
+    w.keep("gho_2", "feat/x", 2, &[1], &[]);
+    w.keep("gho_3", "feat/x", 3, &[2], &[]);
+    let missing = Unresolved { commit: nth(999), lacks: nth(999) };
+    assert_eq!(w.under(&[3, 999], StackLimits::HUB).unwrap(), (vec!["gho_2".into(), "gho_3".into()], vec![missing]));
+    assert_eq!(w.looked.get(), 0);
+    w.keep("gho_5", "feat/x", 5, &[3], &[4]);
+    assert_eq!(w.stacked(&[5, 4]), ["gho_2", "gho_3", "gho_5"]);
+    assert_eq!(w.looked.get(), 1);
+}
+
 /// A branch begun under another's tip that merges that tip needs both: one
 /// handoff, of another branch, carries them, whichever is asked for first.
 #[tokio::test]
@@ -9614,29 +9671,143 @@ async fn a_stack_never_puts_back_what_origin_purged_above_a_base_it_kept() {
     }
 }
 
-/// A stacked push refused once its stack was taken in leaves the lower
-/// commits in the cache, where they read as any origin dropped: the next is
-/// refused until the lower handoff is pushed by name, as it says.
+/// A stacked push or tag refused for what its caller got wrong (a tag's name
+/// taken, a branch that is no fast-forward, a lease at another commit, an AI
+/// trailer) leaves the cache none of the stack: put right, it goes up, the
+/// lower handoff never pushed by itself.
+#[tokio::test]
+async fn a_stacked_push_or_tag_got_wrong_goes_up_once_put_right() {
+    let stacked = async || {
+        let w = StackWorld::new();
+        let c1 = commit(&w.a, "one.txt", "1\n", "C1");
+        w.publish("gho_1", &w.b0).await;
+        let c2 = commit(&w.a, "two.txt", "2\n", "C2");
+        w.publish("gho_2", &c1).await;
+        (w, c1, c2)
+    };
+
+    let (w, c1, c2) = stacked().await;
+    sh(&w.dev, &["push", "-q", "origin", "main:refs/tags/taken", "main:refs/heads/dev"]);
+    let node = w.engine(&w.a);
+    let tag = async |name: &str, message: Option<&str>| tag_with(&project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), true, 3), &json!({ "action": "push", "tag": name, "handoff_id": "gho_2", "message": message })).await;
+    for (name, said) in [("taken", "never overwritten"), ("dev", "names a branch")] {
+        let why = tag(name, None).await.unwrap_err();
+        assert!(why.contains(said), "{why}");
+        w.cache_is_clean(&[&c1, &c2]);
+    }
+    let tagged = tag("free", Some("Said")).await.unwrap();
+    assert_eq!((tagged["annotated"].as_bool(), tagged["stacked_on"].as_array().map(Vec::len)), (Some(true), Some(1)), "{tagged}");
+    assert_eq!((tag_on(&w.bare, "free"), tag_on(&w.bare, "taken")), (Some(c2), Some(w.b0.clone())));
+
+    // `wip/x` was pushed from work since begun again: a worker's own, and
+    // whoever's for the Hive.
+    for hive in [false, true] {
+        let (w, c1, c2) = stacked().await;
+        sh(&w.a, &["checkout", "-q", "-b", "feat/before", &w.b0]);
+        let before = commit(&w.a, "before.txt", "before\n", "before");
+        w.publish("gho_before", &w.b0).await;
+        let node = w.engine(&w.a);
+        let push = async |id: &str, lease: Option<&str>, now: i64| push_with(&project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), hive, now), &json!({ "handoff": id, "remote_branch": "wip/x", "force_with_lease": lease }), format!("ghp_{now}")).await;
+        push("gho_before", None, 3).await.unwrap();
+        for (lease, said) in [(None, if hive { "not a fast-forward" } else { "not built on" }), (Some(w.b0.as_str()), if hive { "lease mismatch" } else { "not built on" })] {
+            let why = push("gho_2", lease, 4).await.unwrap_err();
+            assert!(why.contains(said), "hive {hive}, {lease:?}: {why}");
+            w.cache_is_clean(&[&c1, &c2]);
+        }
+        let pushed = push("gho_2", Some(&before), 5).await.unwrap();
+        assert_eq!((pushed["forced"].as_bool(), pushed["stacked_on"].as_array().map(Vec::len)), (Some(true), Some(1)), "{pushed}");
+        assert_eq!(on_origin(&w.bare, "wip/x"), Some(c2));
+    }
+
+    let (w, c1, c2) = stacked().await;
+    let ai = commit(&w.a, "ai.txt", "ai\n", "C3\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
+    w.publish("gho_ai", &c2).await;
+    let (node, strict) = (w.engine(&w.a), StrictOrigin(w.bare.clone()));
+    let push = async |id: &str, now: i64| push_with(&project_flow(&w.store, &w.project, &strict, &node, &thread_n(70), false, now), &json!({ "handoff": id, "remote_branch": "wip/s" }), format!("ghp_{now}")).await;
+    assert!(push("gho_ai", 3).await.unwrap_err().contains("AI attribution"));
+    w.cache_is_clean(&[&c1, &c2, &ai]);
+    push("gho_2", 4).await.unwrap();
+    assert_eq!(on_origin(&w.bare, "wip/s"), Some(c2));
+}
+
+/// A stacked push origin itself refused, its stack taken in by then, leaves
+/// the lower commits in the cache, where they read as any origin dropped:
+/// the next is refused until the lower handoff is pushed by name, as it
+/// says.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_stack_whose_push_failed_goes_up_once_its_lower_handoff_is_pushed() {
+    use std::os::unix::fs::PermissionsExt;
     let w = StackWorld::new();
     let c1 = commit(&w.a, "one.txt", "1\n", "C1");
     w.publish("gho_1", &w.b0).await;
-    commit(&w.a, "two.txt", "2\n", "C2\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
-    w.publish("gho_ai", &c1).await;
-    sh(&w.a, &["commit", "-q", "--amend", "-m", "C2"]);
-    let c2 = sh(&w.a, &["rev-parse", "HEAD"]);
+    let c2 = commit(&w.a, "two.txt", "2\n", "C2");
     w.publish("gho_2", &c1).await;
 
-    let (node, strict) = (w.engine(&w.a), StrictOrigin(w.bare.clone()));
-    let push = async |id: &str, to: &str, now: i64| push_with(&project_flow(&w.store, &w.project, &strict, &node, &thread_n(70), false, now), &json!({ "handoff": id, "remote_branch": to }), format!("ghp_{now}")).await;
-    assert!(push("gho_ai", "wip/s", 3).await.unwrap_err().contains("AI attribution"));
+    let hook = w.bare.join("hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let node = w.engine(&w.a);
+    let push = async |id: &str, to: &str, now: i64| push_with(&project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), false, now), &json!({ "handoff": id, "remote_branch": to }), format!("ghp_{now}")).await;
+    let why = push("gho_2", "wip/s", 3).await.unwrap_err();
+    assert!(why.contains("origin refused the push"), "{why}");
+    std::fs::remove_file(&hook).unwrap();
     let why = push("gho_2", "wip/s", 4).await.unwrap_err();
     assert!(why.contains("an earlier push of it failed") && why.contains("push the handoff that carries it first") && why.contains(&c1[..12]), "{why}");
     push("gho_1", "wip/one", 5).await.unwrap();
     let pushed = push("gho_2", "wip/s", 6).await.unwrap();
     assert!(pushed.get("stacked_on").is_none(), "on origin now, it is stacked on nothing: {pushed}");
     assert_eq!(on_origin(&w.bare, "wip/s"), Some(c2));
+}
+
+/// `H1` carries C1, P (a branch of its own, off the same base) and their
+/// merge; `H2` is built on C1 alone. P dropped by origin is no part of what
+/// `H2` puts up, and does not keep it back; C1 dropped is, and does,
+/// whichever way it goes up.
+#[tokio::test]
+async fn only_what_a_stacked_handoff_would_put_up_is_held_to_what_origin_dropped() {
+    let ways = ["a worker's push", "the Hive's", "a replace", "a tag"];
+    for (way, name) in ways.into_iter().enumerate() {
+        for dropped_under in [false, true] {
+            let w = StackWorld::new();
+            let c1 = commit(&w.a, "one.txt", "1\n", "C1");
+            sh(&w.a, &["checkout", "-q", "-b", "side", &w.b0]);
+            let beside = commit(&w.a, "secret.txt", "hunter2\n", "P");
+            sh(&w.a, &["checkout", "-q", "feat/x"]);
+            sh(&w.a, &["merge", "-q", "--no-ff", "-m", "M", &beside]);
+            w.publish("gho_1", &w.b0).await;
+            sh(&w.a, &["reset", "-q", "--hard", &c1]);
+            let c3 = commit(&w.a, "three.txt", "3\n", "C3");
+            w.publish("gho_2", &c1).await;
+
+            let dropped = if dropped_under { &c1 } else { &beside };
+            sh(&w.a, &["push", "-q", "origin", &format!("{dropped}:refs/heads/gone"), &format!("{}:refs/heads/wip/lease", w.b0)]);
+            w.sync();
+            sh(&w.dev, &["push", "-q", "origin", "--delete", "gone"]);
+            w.sync();
+            assert!(Git::default().has_commit(&w.cache(), dropped));
+
+            let node = w.engine(&w.a);
+            let flow = |hive| project_flow(&w.store, &w.project, &w.origin, &node, &thread_n(70), hive, 3);
+            let (done, up) = match way {
+                0 => (push_with(&flow(false), &json!({ "handoff": "gho_2", "remote_branch": "wip/w" }), "ghp_1".into()).await, "refs/heads/wip/w"),
+                1 => (push_with(&flow(true), &json!({ "handoff": "gho_2", "remote_branch": "wip/h" }), "ghp_1".into()).await, "refs/heads/wip/h"),
+                2 => (push_with(&flow(true), &json!({ "handoff": "gho_2", "remote_branch": "wip/lease", "force_with_lease": w.b0 }), "ghp_1".into()).await, "refs/heads/wip/lease"),
+                _ => (tag_with(&flow(true), &json!({ "action": "push", "tag": "snap", "handoff_id": "gho_2" })).await, "refs/tags/snap"),
+            };
+            if dropped_under {
+                let why = done.unwrap_err();
+                assert!(why.contains("dropped or rewritten there") && why.contains(&c1[..12]), "{name}: {why}");
+                assert_eq!(sh(&w.bare, &["for-each-ref", "--format=%(refname) %(objectname)"]), format!("refs/heads/main {b0}\nrefs/heads/wip/lease {b0}", b0 = w.b0), "{name}");
+            } else {
+                let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
+                assert_eq!(done["stacked_on"].as_array().map(Vec::len), Some(1), "{name}: {done}");
+                assert_eq!(sh(&w.bare, &["rev-list", &format!("{}..{up}", w.b0)]), format!("{c3}\n{c1}"), "{name}");
+            }
+            assert_eq!(taken_in(&w.cache()), "", "{name}");
+        }
+    }
 }
 
 /// A stacked handoff is pushed or tagged with what it is built on, which is

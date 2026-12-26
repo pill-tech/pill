@@ -126,7 +126,7 @@
 //!   (never over one origin has) or deletes (leased) one for the Hive alone,
 //!   a repository's `no_ai_attribution` held on the commit and the message.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::path::{Path, PathBuf};
@@ -135,7 +135,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
+use pill_git_handoff::{check_lease, is_local_origin_url, is_protected_branch, is_protected_tag, named_branch, named_tag, origin_branch, pushable_tag, release_tag_refused, sha256_file, unique_name, Auth, BaseCheck, BundleImport, Git, Joined, PushOptions, Remote, BRIDGE_COMMITS_MOST, DELETE_BATCH_MOST, DROPPED_PIN_TTL, JOINED_PREFIX, UNSHALLOW_COMMITS_MOST, ZERO_OID};
 use pill_proto::wire::{
     check_commit_prefix, check_commit_sha, check_git_ref_name, check_handoff_target_ref, check_sha256_hex, git_url_without_credentials, needs_git_fetch_refs, GitBridge, GitBundleApply, GitBundleCheckBase, GitBundleExport, GitBundleReadPiece, GitBundleStagePiece, GitCheckpointBranch, GitCheckpointBranches, GitExportInfo, GitPayload, GitStageKind, HubFrame,
     NodeFrame, ToolSpec, ATTACHMENT_PIECE_MOST, GIT_CHECKPOINT_BRANCHES_MOST, GIT_CHECKPOINT_OMITTED_MOST, GIT_HANDOFF_BRIDGE_MOST, GIT_HANDOFF_BUNDLE_MOST, GIT_HANDOFF_INLINE_MOST, GIT_HANDOFF_KNOWN_COMMITS_MOST, GIT_HANDOFF_PREREQUISITES_MOST, GIT_HANDOFF_REF_PREFIX, GIT_HANDOFF_SHALLOW_ROOTS_MOST,
@@ -161,6 +161,8 @@ pub const TOOLS: [&str; 8] = [PUBLISH, FETCH, LIST, PUSH, DELETE, REMOTE_REFS, G
 pub const DB_FILE: &str = "git_handoffs.sqlite3";
 /// How long a handoff is kept: 14 days.
 pub const TTL_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+// What origin drops is known for longer than any handoff kept by then is.
+const _: () = assert!(DROPPED_PIN_TTL.as_millis() > TTL_MS as u128);
 /// How long what a transfer or a git run left behind is kept.
 const STALE: Duration = Duration::from_secs(60 * 60);
 /// How often kept handoffs are swept.
@@ -661,11 +663,11 @@ impl Store {
             until: Instant::now() + look.limits.wait,
             look,
             stack: Vec::new(),
-            under: vec![(handoff.id.clone(), 0)],
+            under: vec![(handoff.id.clone(), 0, 0)],
             seeking: Vec::new(),
-            ring: false,
+            ring: BTreeSet::new(),
             sought: 0,
-            lost: HashSet::new(),
+            lost: HashMap::new(),
             short: HashMap::new(),
             there: HashMap::new(),
             read: HashMap::new(),
@@ -822,16 +824,20 @@ struct Stacking<'s> {
     until: Instant,
     stack: Vec<Stacked>,
     /// The handoffs whose needs are being looked for, the outermost first,
-    /// with their bundles' bytes: one met again among them is a ring.
-    under: Vec<(String, u64)>,
+    /// with their bundles' bytes and how many commits were being sought when
+    /// they were: one met again among them is a ring.
+    under: Vec<(String, u64, usize)>,
     seeking: Vec<String>,
-    /// A ring was met in the look under way: what it did not find may be
-    /// there once what it is under is.
-    ring: bool,
+    /// The rings met in the look under way, each by the search it came back
+    /// to (its place in `seeking`, from 1): what was not found may be there
+    /// once that one is over.
+    ring: BTreeSet<usize>,
     sought: usize,
-    /// Commits nothing supplies, by the branch that needed them: as the
-    /// stack is, so forgotten as it grows.
-    lost: HashSet<(String, String)>,
+    /// Commits nothing supplies, by the branch that needed them, each with
+    /// the searches its rings came back to: as the stack is, so forgotten as
+    /// it grows, and as those searches are under way, so forgotten as any of
+    /// them ends.
+    lost: HashMap<(String, String), BTreeSet<usize>>,
     /// What a handoff at a commit needs and nothing supplied.
     short: HashMap<String, String>,
     /// What [`Look::held`] said.
@@ -872,11 +878,12 @@ impl Stacking<'_> {
             return Ok(true);
         }
         let missed = (commit.to_owned(), branch.to_owned());
-        if self.lost.contains(&missed) {
+        if let Some(rings) = self.lost.get(&missed) {
+            self.ring.extend(rings);
             return Ok(false);
         }
-        if self.seeking.iter().any(|sought| sought == commit) {
-            self.ring = true;
+        if let Some(at) = self.seeking.iter().position(|sought| sought == commit) {
+            self.ring.insert(at + 1);
             return Ok(false);
         }
         self.sought += 1;
@@ -886,12 +893,16 @@ impl Stacking<'_> {
         self.seeking.push(commit.to_owned());
         let outer = std::mem::take(&mut self.ring);
         let found = self.at_tip(commit)? || (self.look.carried.is_some() && (self.in_stack(commit)? || self.below_tip(commit, branch)?));
+        let this = self.seeking.len();
         self.seeking.pop();
-        let ring = std::mem::replace(&mut self.ring, outer);
-        if !found && ring {
-            self.ring = true;
-        } else if !found {
-            self.lost.insert(missed);
+        let mut rings = std::mem::replace(&mut self.ring, outer);
+        self.lost.retain(|_, rings| !rings.contains(&this));
+        if !found {
+            // Those that came back to this search are over with it, and what
+            // the whole search is for (0) is under way throughout.
+            rings.retain(|at| (1..this).contains(at));
+            self.ring.extend(&rings);
+            self.lost.insert(missed, rings);
         }
         Ok(found)
     }
@@ -920,9 +931,13 @@ impl Stacking<'_> {
         Ok(false)
     }
 
-    /// Whether one stacked already carries `commit` below its tip.
+    /// Whether one stacked already carries `commit` below its tip: never one
+    /// of a single commit, which is not looked into.
     fn in_stack(&mut self, commit: &str) -> Result<bool, String> {
         for at in 0..self.stack.len() {
+            if self.stack[at].handoff.commit_count <= 1 {
+                continue;
+            }
             let stacked = self.stack[at].clone();
             if self.carries(&stacked, at, commit)? {
                 return Ok(true);
@@ -932,10 +947,15 @@ impl Stacking<'_> {
     }
 
     /// Whether a handoff of `branch` not stacked yet carries `commit` below
-    /// its tip, and now is.
+    /// its tip, and now is. One whose own needs are being looked for is
+    /// passed over as one stacked is, not taken for a ring: a branch's
+    /// rounds are each met again here from under every later one, so no miss
+    /// among them would be kept ([`Stacking::lost`]) and each would be looked
+    /// for once for every way to it. Once it is stacked the misses are
+    /// forgotten ([`Stacking::put`]), and what it carries is found.
     fn below_tip(&mut self, commit: &str, branch: &str) -> Result<bool, String> {
         for handoff in self.store.stackable(self.project, self.repo, "branch = ?4 AND commit_count > 1", branch, self.now)? {
-            if self.stack.iter().any(|s| s.handoff.id == handoff.id) {
+            if self.stack.iter().any(|s| s.handoff.id == handoff.id) || self.under.iter().any(|(id, ..)| *id == handoff.id) {
                 continue;
             }
             let mark = self.stack.len();
@@ -972,8 +992,8 @@ impl Stacking<'_> {
     /// (nothing found for the rest kept), its bundle is not the one
     /// published, or it is under itself.
     fn rooted(&mut self, handoff: Handoff) -> Result<Option<Stacked>, String> {
-        if self.under.iter().any(|(id, _)| *id == handoff.id) {
-            self.ring = true;
+        if let Some((.., sought)) = self.under.iter().find(|(id, ..)| *id == handoff.id) {
+            self.ring.insert(*sought);
             return Ok(None);
         }
         let bundle = self.store.bundle_path(&handoff.project, &handoff.id);
@@ -983,12 +1003,12 @@ impl Stacking<'_> {
         if self.stack.len() + self.under.len() > limits.handoffs {
             return Err(past_stack(&format!("it is stacked on more than {} handoffs never pushed, the most the hub joins", limits.handoffs)));
         }
-        let all = self.stack.iter().map(|s| s.bytes).chain(self.under.iter().map(|(_, bytes)| *bytes)).fold(bytes, u64::saturating_add);
+        let all = self.stack.iter().map(|s| s.bytes).chain(self.under.iter().map(|(_, bytes, _)| *bytes)).fold(bytes, u64::saturating_add);
         if all > limits.bytes {
             return Err(past_stack(&format!("the handoffs never pushed it is stacked on are past the {} MiB the hub joins", limits.bytes.div_ceil(1 << 20))));
         }
         let mark = self.stack.len();
-        self.under.push((handoff.id.clone(), bytes));
+        self.under.push((handoff.id.clone(), bytes, self.seeking.len()));
         let unsupplied = self.unsupplied(&needs, &handoff.branch)?;
         self.under.pop();
         if let Some(need) = unsupplied.first() {
@@ -4353,7 +4373,12 @@ fn unstacked(lost: &Unresolved, base: &str) -> String {
 /// tag, the cache just synced: with the live handoffs it is stacked on when
 /// it needs commits origin lacks ([`Git::import_bundle_chain`]), which are
 /// said. One those do not root on origin is refused as it is on its own.
-fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundle: &Path, into_ref: &str, now: i64) -> Result<Vec<Handoff>, String> {
+/// `fits` is what the push or tag is held to before it is made, asked before
+/// the cache is given a stack ([`Git::import_bundle_chain_if`]): a name
+/// taken, a branch moved or a lease gone wrong leaves nothing there to
+/// refuse the next try.
+#[allow(clippy::too_many_arguments)]
+fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundle: &Path, into_ref: &str, now: i64, fits: impl FnOnce(&Git, &Path) -> Result<(), String>) -> Result<Vec<Handoff>, String> {
     let limits = StackLimits::HUB;
     let looking = git.clone().with_wait_at_most(limits.wait);
     let carried: Carried<'_> = &|under, part| looking.bundle_commits(cache, under, part);
@@ -4363,7 +4388,7 @@ fn take_stacked(store: &Store, git: &Git, cache: &Path, handoff: &Handoff, bundl
     }
     let mut chain = stack.imports();
     chain.push(BundleImport { bundle, branch: &handoff.branch, commit: &handoff.commit });
-    git.import_bundle_chain(cache, &chain, into_ref)?;
+    git.import_bundle_chain_if(cache, &chain, into_ref, fits)?;
     Ok(stack.handoffs.into_iter().map(|stacked| stacked.handoff).collect())
 }
 
@@ -5044,25 +5069,46 @@ pub(crate) async fn push_with(flow: &Flow<'_>, args: &Value, push_id: String) ->
         };
         git.sync_cache(&cache, &remote)?;
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
+        // What it stands on, in the cache or one joined to it: its history
+        // origin's default branch's (`push_with_lease` asks that itself),
+        // and its line of work's last push of the branch.
+        let stands = |git: &Git, dir: &Path| match (&leased, &built_on) {
+            // A worker replaces only what stands on its own last push.
+            (Some(expected), Some(prior)) => lease_on(git, dir, &branch, prior, expected, capped),
+            (Some(_), None) => Ok(()),
+            (None, prior) => {
+                git.check_shares_history_with_default(dir, default.as_deref(), &h.commit)?;
+                match prior {
+                    // A closed item's follow-up moves its branch on only with
+                    // a commit built on its last push: never a slug it
+                    // collides on.
+                    Some(prior) if check_commit_sha(&prior.new).is_err() => Err(format!("{} (its last push names no commit)", another_line(&branch, prior, capped))),
+                    Some(prior) if !git.is_ancestor(dir, &prior.new, &h.commit) => Err(format!("{} (not built on {})", another_line(&branch, prior, capped), &prior.new[..12])),
+                    _ => Ok(()),
+                }
+            }
+        };
+        let fits = |git: &Git, dir: &Path| {
+            stands(git, dir)?;
+            match &leased {
+                Some(expected) => git.check_push_with_lease(dir, &remote, &h.commit, &branch, expected, push).map(drop),
+                None => git.check_fast_forward_seen(dir, &h.commit, &branch, there.as_deref(), push),
+            }
+        };
         // Its base on origin now (or that of the handoffs it is stacked on,
         // which go up with it, but never one origin has dropped), and its
         // history origin's default branch's: never one origin has since
         // replaced, which the cache may still hold.
-        let imported = take_stacked(&store, &git, &cache, &h, &bundle, &taken, now).and_then(|stacked| match &leased {
-            None => git.check_shares_history_with_default(&cache, default.as_deref(), &h.commit).map(|()| stacked),
-            Some(_) => Ok(stacked),
-        });
-        let put_up = || match (&leased, &built_on) {
-            // A worker replaces only what stands on its own last push.
-            (Some(expected), Some(prior)) => lease_on(&git, &cache, &branch, prior, expected, capped).and_then(|()| git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push)),
-            (Some(expected), None) => git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push),
-            // A closed item's follow-up moves its branch on only with a
-            // commit built on its last push: never a slug it collides on.
-            (None, Some(prior)) if check_commit_sha(&prior.new).is_err() => Err(format!("{} (its last push names no commit)", another_line(&branch, prior, capped))),
-            (None, Some(prior)) if !git.is_ancestor(&cache, &prior.new, &h.commit) => Err(format!("{} (not built on {})", another_line(&branch, prior, capped), &prior.new[..12])),
-            // Absent a moment ago: made leased as absent, so a branch made
-            // meanwhile is refused by origin, never moved on and taken.
-            (None, _) => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, there.clone(), push),
+        let imported = take_stacked(&store, &git, &cache, &h, &bundle, &taken, now, fits);
+        let put_up = || {
+            stands(&git, &cache)?;
+            match &leased {
+                Some(expected) => git.push_with_lease(&cache, &remote, &h.commit, &branch, expected, push),
+                // Absent a moment ago: made leased as absent, so a branch
+                // made meanwhile is refused by origin, never moved on and
+                // taken.
+                None => git.push_fast_forward_seen(&cache, &remote, &h.commit, &branch, there.clone(), push),
+            }
         };
         let pushed = imported.and_then(|stacked| put_up().map(|pushed| (pushed, stacked)));
         // The ref it was taken in under goes, whatever the push came to.
@@ -5610,10 +5656,15 @@ pub(crate) async fn tag_with(flow: &Flow<'_>, args: &Value) -> Result<Value, Str
             return Err(format!("handoff {}'s bundle on the hub no longer matches what was published: publish it again", h.id));
         }
         let taken = format!("refs/pill/handoffs/{}", safe_part(&h.id));
-        let pushed = take_stacked(&store, &git, &cache, h, path, &taken, now)
-            .and_then(|stacked| git.remote_default_branch(&cache, &remote).map(|default| (default, stacked)))
-            .and_then(|(default, stacked)| git.check_shares_history_with_default(&cache, default.as_deref(), &at).map(|()| stacked))
-            .and_then(|stacked| tagged().map(|pushed| (pushed, stacked)));
+        let stands = |git: &Git, dir: &Path| git.check_shares_history_with_default(dir, git.remote_default_branch(dir, &remote)?.as_deref(), &at);
+        let fits = |git: &Git, dir: &Path| {
+            stands(git, dir)?;
+            git.check_push_tag(dir, &remote, &named, &at, message.as_deref(), push).map(drop)
+        };
+        let pushed = take_stacked(&store, &git, &cache, h, path, &taken, now, fits).and_then(|stacked| {
+            stands(&git, &cache)?;
+            tagged().map(|pushed| (pushed, stacked))
+        });
         // The ref it was taken in under goes, whatever the tag came to.
         let _ = git.delete_ref(&cache, &taken);
         pushed
