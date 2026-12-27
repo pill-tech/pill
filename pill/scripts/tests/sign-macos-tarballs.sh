@@ -689,7 +689,7 @@ exits "sums: one source for the macOS tarballs, and its condition in every state
 import itertools, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 needs = re.search(r"^    needs: \[(.*)\]$", text, re.M).group(1).split(", ")
-want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke", "connect-matrix"}
+want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke", "brand-icons", "connect-matrix"}
 assert set(needs) == want, needs
 
 def evaluate(expr, results, dry, cancelled=False):
