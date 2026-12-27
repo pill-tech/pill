@@ -52,10 +52,10 @@ const PART = "integration_dev_clis_native_login";
 const FIVE = { flyctl: "Fly.io", railway: "Railway", netlify: "Netlify", heroku: "Heroku", planetscale: "PlanetScale" };
 const IDS = Object.keys(FIVE);
 
-/** The app on a hub as a Stable build is, which holds the five back; with `offered`, on one that offers them. `signal` (the test's own) stops it. */
+/** The app on a hub as a Stable build is, which offers the five; with `offered: false`, on one told to hold them back. `signal` (the test's own) stops it. */
 async function world({ offered = true, signal }) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J(offered ? { PILL_HUB_FEATURES: PART } : {});
+  process.env.PILL_DEMO_HUB_ENV = J(offered ? {} : { PILL_HUB_FEATURES: `-${PART}` });
   const app = await openApp({ width: 1440, height: 900, plugins: true, signal }).finally(() => {
     if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
     else process.env.PILL_DEMO_HUB_ENV = had;

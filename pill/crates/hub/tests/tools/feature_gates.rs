@@ -43,9 +43,13 @@ async fn welcomed(name: &str, env: &[(&str, &str)], features: &[&str]) -> (Welco
 }
 
 /// Lived with on Redpill, and on every hub since.
-const GRADUATED: [&str; 14] = [
+const GRADUATED: [&str; 32] = [
     "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login", "media_renders",
     "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
+    "sandbox_capacity_limits", "views_ux_v2", "vault_password", "integration_dev_clis_native_login", "integration_subscriptions", "routines_ux_v2",
+    "settings_search_ask_agent", "deliverable_thread_stepper", "ask_dismiss_attachments", "update_controls_v2", "roles_ux_v2",
+    "docx_track_changes_ui", "inbox_row_chooser", "composer_ux_v2", "deliverables_library_v2",
+    "sent_paste_chips", "agent_vault_writes", "local_signin_adopt",
 ];
 
 /// `feat:<id>` for each feature at one of `stages`, in the table's order.
@@ -128,15 +132,16 @@ async fn a_hub_told_by_name_offers_unfinished_parts_and_logs_a_name_it_does_not_
     assert!(warned[0].contains("no_such_part") && !warned[0].contains("inbox_history"), "{}", warned[0]);
 }
 
-/// The Vault password is lived with on Redpill: a Stable hub says it only
-/// where it is told to, by its own setting or by name.
+/// The Vault password is said on every hub but one told to leave it out by
+/// name; its own setting says it there all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_vault_password_is_said_on_redpill_and_on_stable_only_when_told() {
+async fn the_vault_password_is_said_on_every_track_unless_left_out_by_name() {
     let (stable, redpill) = (("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_APP_VERSION", "0.1.1-redpill.46+abc123"));
     for (name, env, says) in [
-        ("gates-vp-stable", vec![stable], false),
-        ("gates-vp-stable-set", vec![stable, ("PILL_HUB_VAULT_PASSWORD", "1")], true),
-        ("gates-vp-stable-named", vec![stable, ("PILL_HUB_FEATURES", "vault_password")], true),
+        ("gates-vp-stable", vec![stable], true),
+        ("gates-vp-stable-out", vec![stable, ("PILL_HUB_FEATURES", "-vault_password")], false),
+        ("gates-vp-stable-set", vec![stable, ("PILL_HUB_FEATURES", "-vault_password"), ("PILL_HUB_VAULT_PASSWORD", "1")], true),
+        ("gates-vp-stable-named", vec![stable, ("PILL_HUB_FEATURES", "none,vault_password")], true),
         ("gates-vp-redpill", vec![redpill], true),
         ("gates-vp-redpill-out", vec![redpill, ("PILL_HUB_FEATURES", "-vault_password")], false),
     ] {
@@ -145,14 +150,15 @@ async fn the_vault_password_is_said_on_redpill_and_on_stable_only_when_told() {
     }
 }
 
-/// Agents' vault writes are lived with on Redpill: a Stable hub says them
-/// only where it is told to by name.
+/// Agents' vault writes are said on every hub but one told to leave them out
+/// by name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn agent_vault_writes_are_said_on_redpill_and_on_stable_only_when_told() {
+async fn agent_vault_writes_are_said_on_every_track_unless_left_out_by_name() {
     let (stable, redpill) = (("PILL_APP_VERSION", "0.1.1+abc123"), ("PILL_APP_VERSION", "0.1.1-redpill.46+abc123"));
     for (name, env, says) in [
-        ("gates-avw-stable", vec![stable], false),
-        ("gates-avw-stable-named", vec![stable, ("PILL_HUB_FEATURES", "agent_vault_writes")], true),
+        ("gates-avw-stable", vec![stable], true),
+        ("gates-avw-stable-out", vec![stable, ("PILL_HUB_FEATURES", "-agent_vault_writes")], false),
+        ("gates-avw-stable-named", vec![stable, ("PILL_HUB_FEATURES", "none,agent_vault_writes")], true),
         ("gates-avw-redpill", vec![redpill], true),
         ("gates-avw-redpill-out", vec![redpill, ("PILL_HUB_FEATURES", "-agent_vault_writes")], false),
     ] {

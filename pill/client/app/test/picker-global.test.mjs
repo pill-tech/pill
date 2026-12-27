@@ -20,6 +20,10 @@ import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { MP, chipEffort, chipName, closePicker, isOpen, openPicker, pickRow, rowOf } from "./model-picker-ui.mjs";
 
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
 

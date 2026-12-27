@@ -4777,9 +4777,10 @@ async function main() {
     const findings = [];
     return report(findings, await terminalWalk(findings), { partial: true });
   }
-  // Its hub is told to leave the rebuilt setup guide out: the guide walked here (onboardingViews) is the one from before it.
+  // Its hub is told to leave out the rebuilt setup guide and Capacity: the guide walked here (onboardingViews) and Cloud
+  // sandboxes' Jobs section (placesSandboxJobs) are the ones from before them (sandbox-capacity-live.test.mjs holds what Capacity does; nothing walks its layout here yet).
   const told = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
-  const walked = { ...told, PILL_HUB_FEATURES: [told.PILL_HUB_FEATURES, "-onboarding_flow"].filter(Boolean).join(",") };
+  const walked = { ...told, PILL_HUB_FEATURES: [told.PILL_HUB_FEATURES, "-onboarding_flow,-sandbox_capacity_limits"].filter(Boolean).join(",") };
   const app = externalUrl ? guarded(await connectExternal(externalUrl), 15_000) : guarded(await withHubEnv(walked, () => openApp({ hover: true })), 10_000);
   await stillCapsules(app);
   const findings = [];

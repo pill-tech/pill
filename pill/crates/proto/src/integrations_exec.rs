@@ -16777,7 +16777,7 @@ mod tests {
         }
         assert_eq!(serde_json::from_value::<LocalSigninFault>(json!("a_newer_one")).unwrap(), LocalSigninFault::Unknown);
         assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_LOCAL_SIGNIN_ADOPT_FEATURE));
-        assert!(crate::features::PRODUCT_FEATURES.iter().any(|feature| feature.id == LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE && feature.stage == crate::features::FeatureStage::Redpill));
+        assert!(crate::features::PRODUCT_FEATURES.iter().any(|feature| feature.id == LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE && feature.stage == crate::features::FeatureStage::Stable));
         for command in [LOCAL_SIGNIN_DETECT_COMMAND, PROFILE_LOCAL_SIGNIN_ADOPT_COMMAND, PROFILE_LOCAL_SIGNIN_CANCEL_COMMAND] {
             assert!(UNRECORDED_SETUP_COMMANDS.contains(&command) && UNRECORDED_INTEGRATION_COMMANDS.contains(&command), "{command}");
         }

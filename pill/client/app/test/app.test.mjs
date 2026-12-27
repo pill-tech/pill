@@ -757,12 +757,12 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     const sendWords = (words) => `(() => { const t = document.querySelector('#msg'); (t instanceof HTMLTextAreaElement ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${JSON.stringify(words)}) : (t.value = ${JSON.stringify(words)})); t.dispatchEvent(new Event('input', { bubbles: true })); (document.querySelector('.comp .snd-start') ?? document.querySelector('.comp .snd')).click(); return true; })()`;
     // A role's Refine with Hive: the new discussion's card names it and what it is now; nothing is sent until Send.
     await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "settings", part: "Roles" } })`);
-    await app.until(`[...document.querySelectorAll('.main .rlc .rlb .rlh > b')].some((b) => b.textContent === 'Tester')`);
+    await app.until(`!!document.querySelector('.main.rlp [aria-label="More for Tester"]')`);
     assert.ok(!(await app.run(`[...document.querySelectorAll('.main button')].some((b) => b.textContent.trim() === 'Ask Hive')`)), "no Ask Hive left");
     // The member's own: the demo's agents go on starting helpers of theirs meanwhile.
     const made = () => rows(app.hub, "thread").filter((t) => t.origin?.kind === "member").map((t) => t.id).sort();
     const madeBefore = made();
-    await app.run(`[...document.querySelectorAll('.main .rlc')].find((li) => li.querySelector('.rlb .rlh > b')?.textContent === 'Tester').querySelector('[aria-label="More for Tester"]').click()`);
+    await app.run(`document.querySelector('.main.rlp [aria-label="More for Tester"]').click()`);
     await app.until(`[...document.querySelectorAll('[data-slot=menu-content] .mi')].some((m) => m.textContent.trim() === 'Refine with Hive')`);
     await app.run(`[...document.querySelectorAll('[data-slot=menu-content] .mi')].find((m) => m.textContent.trim() === 'Refine with Hive').click()`);
     await app.until(`location.hash.endsWith('/new') && document.querySelector('.brc .brk')?.textContent === 'Refine role' && document.querySelector('.brc h2')?.textContent === 'Tester'`);

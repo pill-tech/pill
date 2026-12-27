@@ -205,17 +205,8 @@ test("About this view, measured", { skip: !live && "needs CHROME and target/rele
 });
 
 test("About this view with its datasets filled: they stand as its actions do", { skip: !live && "needs CHROME and target/release/pill-hub", timeout: 300_000 }, async (t) => {
-  // How each dataset stands is said only by a hub that offers `views_ux_v2`, as Redpill's does.
-  const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_REDPILL: "1" });
-  let on;
-  try {
-    on = await open(t, { data: true });
-  } finally {
-    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
-    else process.env.PILL_DEMO_HUB_ENV = had;
-  }
-  const { app, project, seeded, about, stand } = on;
+  // How each dataset stands is said by a hub that offers `views_ux_v2`, as every hub does.
+  const { app, project, seeded, about, stand } = await open(t, { data: true });
   assert.ok(seeded.data, seeded.said.join("; "));
   await app.until("typeof __pill !== 'undefined' && __pill.the().status.caughtUp === true", 30_000);
   await awaitQuotas(app.run, app.hub, project);

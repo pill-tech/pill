@@ -206,7 +206,7 @@ async function stepper(t) {
 }
 
 test("a hub that says neither part: a picture's Compare and an Expanded file as they were; the rest of the redesign under a hand", { skip, timeout: 600_000 }, async ({ signal }) => {
-  const t = await world("stable", signal);
+  const t = await world("stable,-deliverable_thread_stepper", signal);
   const { app, w } = t;
   try {
     await noSlider(t);
@@ -284,7 +284,7 @@ test("a hub that says neither part: a picture's Compare and an Expanded file as 
 });
 
 test("a hub that says both: the slider and the stepper under a hand", { skip, timeout: 600_000 }, async ({ signal }) => {
-  const t = await world("stable,deliverable_image_compare_slider,deliverable_thread_stepper", signal);
+  const t = await world("stable,deliverable_image_compare_slider", signal);
   try {
     await stepper(t);
     await slider(t);
@@ -293,9 +293,9 @@ test("a hub that says both: the slider and the stepper under a hand", { skip, ti
   }
 });
 
-test("each part is its own: a hub that says the slider alone has no stepper, and one that says the stepper alone no slider", { skip, timeout: 600_000 }, async ({ signal }) => {
-  for (const [said, on, off] of [["deliverable_image_compare_slider", slider, noStepper], ["deliverable_thread_stepper", stepper, noSlider]]) {
-    const t = await world(`stable,${said}`, signal);
+test("each part is its own: a hub that says the slider alone has no stepper, and one that says the stepper alone, as every hub does, no slider", { skip, timeout: 600_000 }, async ({ signal }) => {
+  for (const [told, on, off] of [["stable,deliverable_image_compare_slider,-deliverable_thread_stepper", slider, noStepper], ["stable", stepper, noSlider]]) {
+    const t = await world(told, signal);
     try {
       await off(t);
       await on(t);
@@ -688,7 +688,7 @@ test("Notes put away from whole: the passage picked under it is in view, and one
 });
 
 test("the stepper: a file two threads share keeps the reader's list, the keyboard keeps its button, and it never leaves the bar", { skip, timeout: 600_000 }, async ({ signal }) => {
-  const t = await world("stable,deliverable_thread_stepper", signal);
+  const t = await world("stable", signal);
   const { app, w } = t;
   try {
     const newThread = (title) => {

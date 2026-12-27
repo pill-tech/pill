@@ -19,7 +19,7 @@ import { createLatencyProxy } from "./latency-proxy.mjs";
 
 const J = JSON.stringify;
 // The demo's hub is told to offer Inbox History by name (`features.ts`), so it is there at whatever stage it is, beside any
-// hub settings given (the same walk where an answer changes on its row: "inbox_history,inbox_row_chooser").
+// hub settings given (the same walk where no answer changes on its row: "inbox_history,-inbox_row_chooser").
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "inbox_history", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const step = (what) => console.log(`step: ${what}`);

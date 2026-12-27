@@ -5,8 +5,8 @@
 //! project made, and over nothing else; never a payment card. The version
 //! before is kept sealed for the owner, who puts it back
 //! (`secret.restore_version`) or says whose it is (`secret.set_owner`). No
-//! value is told, logged or left in a transcript, and all of it is dark
-//! until the hub offers `agent_vault_writes`.
+//! value is told, logged or left in a transcript, and all of it is dark on a
+//! hub that does not offer `agent_vault_writes`.
 //!
 //! Run with `cargo test -p pill-hub --test vault agent_vault_writes::`.
 
@@ -39,14 +39,14 @@ struct Hubbed {
     _scratch: Scratch,
 }
 
-async fn start_hub_with(name: &str, features: Option<&str>) -> Hubbed {
+async fn start_hub_with(name: &str, offered: bool) -> Hubbed {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
-    config.features_override = features.map(str::to_owned);
+    config.features_override = (!offered).then(|| "-agent_vault_writes".to_owned());
     config.vault_password_enabled = true;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
@@ -56,7 +56,7 @@ async fn start_hub_with(name: &str, features: Option<&str>) -> Hubbed {
 }
 
 async fn start_hub(name: &str) -> Hubbed {
-    start_hub_with(name, Some("agent_vault_writes")).await
+    start_hub_with(name, true).await
 }
 
 /// Why it was refused, as the hub said it.
@@ -808,7 +808,7 @@ async fn a_new_vault_key_takes_every_earlier_version_with_it() {
 /// kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_does_not_offer_it_has_none_of_it() {
-    let h = start_hub_with("avw-dark", None).await;
+    let h = start_hub_with("avw-dark", false).await;
     let (_, thread) = h.project("Ops");
     assert!(!h.hub.way.offers_feature("agent_vault_writes"));
     assert!(h.store(&thread, json!({ "name": "acme", "kind": "api_key", "value": KEY })).await.unwrap_err().contains("not turned on"));

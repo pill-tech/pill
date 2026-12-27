@@ -6,9 +6,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { chipName, chipOf, closePicker, openPicker, pickRow } from "./model-picker-ui.mjs";
 
 const J = JSON.stringify;
+// The @ list as it was, tags alone: drawn only on a hub that does not offer the redesigned composer, whose list also cites
+// threads, outcomes and tasks (composer-ux-v2.test.mjs). The hubs of the tests that read the list whole are told to leave that out.
+const OLDER = { PILL_HUB_FEATURES: "-composer_ux_v2" };
 const step = (what) => console.log(`step: ${what}`);
 /** Types the field's words as a keyboard does: the field emptied, then each word inserted at the caret. */
 async function typed(app, value) {
@@ -75,7 +79,7 @@ async function discussionOf(app) {
 }
 
 test("@ tags a project's roles in its discussion, and a model in a thread outside any project", async (t) => {
-  const app = await openApp({ signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ signal: t.signal }));
   try {
     await app.run(spy);
     step("a discussion lists its project's roles");
@@ -211,7 +215,7 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
 });
 
 test("@ lists the projects under their own group, in a discussion and outside any project; a sent tag opens its project", async (t) => {
-  const app = await openApp({ signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ signal: t.signal }));
   try {
     await app.run(spy);
     step("a discussion lists Roles, then Projects, each project under its own icon");
@@ -312,7 +316,7 @@ test("@ lists the projects under their own group, in a discussion and outside an
 });
 
 test("at the phone's width the @ list fits the screen, its rows a thumb can take, in both modes", async (t) => {
-  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ width: 390, height: 844, signal: t.signal }));
   try {
     await discussionOf(app);
     for (const mode of ["ink", "paper"]) {
@@ -410,7 +414,7 @@ test("a draft scrolled in its box takes its capsules with it, and one out of sig
 });
 
 test("on a tablet with a finger the @ list's rows are a thumb's size", async (t) => {
-  const app = await openApp({ width: 834, height: 1194, signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ width: 834, height: 1194, signal: t.signal }));
   try {
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }] });

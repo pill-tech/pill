@@ -953,10 +953,8 @@ start, so the key goes to `<data>/master.key`. Or keep the key elsewhere and pas
 ## Secrets agents keep
 
 An agent can keep a credential it was given or made (a service login, an API key, a one-time code's
-key) in your Vault instead of in a file or a chat. It is still being tested, so a hub on the Redpill
-track offers it (a Redpill build, or a Stable one started with `PILL_HUB_REDPILL=1` or
-`PILL_HUB_FEATURES=redpill`), and any other only when started with
-`PILL_HUB_FEATURES=agent_vault_writes`.
+key) in your Vault instead of in a file or a chat. Every hub offers it, unless it was started with
+`PILL_HUB_FEATURES=-agent_vault_writes`.
 
 - **What it may write.** A new secret, or a new version of one that an agent of the same project (or
   of Home) made, of the same kind. Never a payment card, and never over a secret you made, one your
@@ -1301,9 +1299,10 @@ again.
 
 The master key lets the hub open every secret by itself. A Vault password takes that away for the
 items in your Vault: cards, logins, one-time codes, API keys and custom secrets. It is optional and
-off until you set one. It is still being tested, so a hub on the Redpill track offers it, and a Stable
-one only when started with `PILL_HUB_VAULT_PASSWORD=1`, or with `PILL_HUB_FEATURES=vault_password`. A
-vault that is already locked stays locked, and can still be opened, on a hub that does not offer it.
+off until you set one. Every hub offers it, unless it is started with
+`PILL_HUB_FEATURES=-vault_password` and without `PILL_HUB_VAULT_PASSWORD=1`, which offers it whatever
+the first says. A vault that is already locked stays locked, and can still be opened, on a hub that
+does not offer it.
 
 **What is locked.** Every Vault item except what the hub itself must read to run: its own secrets,
 the sign-ins it holds, and any secret that something you set up signs in with (an account, a

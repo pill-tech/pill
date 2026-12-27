@@ -42,9 +42,9 @@ pub const INTAKE_TOKEN_PREFIX: &str = "sit_";
 pub const VAULT_CARD_FILL_FEATURE: &str = "vault_card_fill";
 /// What a hub that offers the Vault password says in its welcome
 /// ([`crate::client::Welcome::features`]): `vault_password` in
-/// [`crate::features::PRODUCT_FEATURES`], offered on Redpill; a Stable hub
-/// offers it only where it is told to (`PILL_HUB_FEATURES=vault_password`, or
-/// `PILL_HUB_VAULT_PASSWORD=1`).
+/// [`crate::features::PRODUCT_FEATURES`], offered by every hub but one told
+/// to leave it out (`PILL_HUB_FEATURES=-vault_password`, unless
+/// `PILL_HUB_VAULT_PASSWORD=1` turns it on by itself).
 pub const VAULT_PASSWORD_FEATURE: &str = "feat:vault_password";
 /// A Vault password at least, in bytes.
 pub const VAULT_PASSWORD_LEAST: usize = 8;

@@ -50,7 +50,8 @@ async fn start_hub_with(name: &str, offered: bool) -> Hubbed {
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
-    config.vault_password_enabled = offered;
+    // Every hub offers it unless told to leave it out.
+    config.features_override = (!offered).then(|| "-vault_password".to_owned());
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
     Hubbed { hub, config, owner, clock, data, _scratch: scratch }
@@ -380,7 +381,7 @@ async fn on_every_item_is_locked_and_what_the_hub_runs_on_is_not() {
     // Still locked after a restart, and offered even where it is no longer
     // turned on for new ones, so it can always be opened.
     let mut h = h;
-    h.config.vault_password_enabled = false;
+    h.config.features_override = Some("-vault_password".into());
     let h = h.again().await;
     assert!(h.hub.keys.vault_lock_on() && h.hub.keys.test_secret("TRAVEL_CARD").is_none());
     assert_eq!(pill_hub::vault_unlock::advertised(vec![VAULT_PASSWORD_FEATURE.into()], &h.config, &h.hub.keys), [VAULT_PASSWORD_FEATURE], "said once");

@@ -323,6 +323,8 @@ function focusShots(phone, all, own) {
 }
 
 async function main() {
+  // Roles as it was and Cloud sandboxes' Jobs section are what is pictured: drawn only on a hub that does not offer what took their place.
+  process.env.PILL_DEMO_HUB_ENV ??= JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2,-sandbox_capacity_limits" });
   const out = resolve(process.argv[2] ?? "high-contrast-keyboard-shots");
   mkdirSync(out, { recursive: true });
   const only = new RegExp(process.argv[3] ?? "");

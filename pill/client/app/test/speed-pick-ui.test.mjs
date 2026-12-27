@@ -14,6 +14,10 @@ import { openApp } from "./browser.mjs";
 import { MP, closePicker, isOpen, openPicker, pickRow, pickWithEffort, rowOf, rowWords, search } from "./model-picker-ui.mjs";
 import { EIGHT, HARNESS, SEVEN, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
 
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
 const chip = `document.querySelector('.comp .u-mp-chip')`;

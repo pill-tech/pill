@@ -11,6 +11,10 @@ import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { addChain, must, rows } from "./failover-world.mjs";
 
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV ??= JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+
 const out = resolve(process.argv[2] ?? "shots/failover");
 mkdirSync(out, { recursive: true });
 const J = JSON.stringify;

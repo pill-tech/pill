@@ -21,6 +21,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { awayFromFiles, still } from "./minimal-chrome-probe.mjs";
 import { reloaded } from "./office-menu-bars-probe.mjs";
 import { MAIN, ROOM, SIZES, STRIP, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
@@ -33,7 +34,8 @@ const dist = process.env.DOCS_PIN_DIST ? resolve(process.env.DOCS_PIN_DIST) : ""
 const DESKTOPS = [...SIZES.map(([width, height]) => ({ name: String(width), width, height })), { name: "1920", width: 1920, height: 1000 }];
 const FINGERS = [{ name: "tablet", width: 834, height: 1194, mobile: false }, { name: "phone", width: 390, height: 844, mobile: true }];
 
-const app = await openApp({ width: 1440, height: 900, hover: true, ...(dist ? { dist } : {}) });
+// The strip of a hub that does not offer the review of tracked changes: where it does, the eye is in the review's bar.
+const app = await withHubEnv({ PILL_HUB_FEATURES: "-docx_track_changes_ui" }, () => openApp({ width: 1440, height: 900, hover: true, ...(dist ? { dist } : {}) }));
 const facts = [];
 const faults = [];
 const fault = (s) => {

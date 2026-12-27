@@ -1,5 +1,5 @@
-// The Vault password end to end (VP-2): the real app on a real hub told to offer it (`PILL_HUB_VAULT_PASSWORD=1`), and on
-// one that does not. Pinned here:
+// The Vault password end to end (VP-2): the real app on a real hub that offers it, as every hub does, and on one
+// told to leave it out (`-vault_password`). Pinned here:
 // - with the feature off, nothing of it is drawn, and Settings' Vault and a card's purchase are as they were;
 // - set in Settings, its recovery key told once and kept on the screen until it is said to be saved: Back, a link and the
 //   app's own Back stay on it till then; and another hub takes it off the screen;

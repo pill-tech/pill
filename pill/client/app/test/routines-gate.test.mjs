@@ -80,7 +80,7 @@ const offered = `(__pill.the().status.features ?? []).includes("feat:routines_ux
 for (const [name, env, on] of [
   ["a hub that offers Routines' new parts draws each of the five", ON, true],
   ["a hub that does not offers none of them, keeps nothing, and has the test there was before", OFF, false],
-  ["a Stable hub told nothing is one that does not", {}, false],
+  ["a Stable hub told nothing is one that offers them", {}, true],
 ]) {
   test(name, { skip: !process.env.CHROME && "CHROME is not set", timeout: 300_000 }, async (t) => {
     const app = await appOn(t, env);

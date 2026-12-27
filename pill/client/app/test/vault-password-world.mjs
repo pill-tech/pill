@@ -10,10 +10,10 @@ export { J, cmd, rows, sleep };
 export const PASSWORD = "a long vault password";
 export const NEXT = "an even longer vault password";
 
-/** The app on a demo hub that offers a Vault password; `offered: false`, one that does not. `features`: the parts it is told to offer by name. */
+/** The app on a demo hub that offers a Vault password, as every hub does; `offered: false`, one told to leave it out. `features`: the parts it is told to offer by name. */
 export async function vaultApp({ offered = true, features = "vault_sync_ui", signal, ...opts } = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features, ...(offered ? { PILL_HUB_VAULT_PASSWORD: "1" } : {}) });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? features : `${features},-vault_password` });
   try {
     const app = await openApp({ width: 1440, height: 900, ...opts, signal });
     // The form of a direct link dials the hub at `/`; the demo's server passes only `/feed` on to it.

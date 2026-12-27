@@ -5654,13 +5654,14 @@ async fn a_built_in_held_back_is_listed_where_it_is_used_and_never_suggested_whe
     use pill_hub::integrations::{is_withheld_built_in, Catalog, HIDDEN_BUILT_IN_INTEGRATIONS, STAGED_BUILT_IN_INTEGRATIONS};
     use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_SANDBOX_FEATURE};
     let shipped = Catalog::load_embedded();
-    // The hidden ones, then those staged: a stable hub (`1.0.1`) says none of
-    // their features, so it holds them back alike.
+    // The hidden ones, then those staged: a stable hub told to leave the
+    // hosting CLIs out says none of their features, so it holds them back
+    // alike.
     let held = HIDDEN_BUILT_IN_INTEGRATIONS.iter().copied().chain(STAGED_BUILT_IN_INTEGRATIONS.iter().map(|(id, _)| *id));
     let programs: Vec<&str> = held.filter(|id| shipped.get(id).is_some_and(|e| e.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::Cli)).collect();
     let [kept, .., unconnected] = programs[..] else { panic!("two held back that are programs: {programs:?}") };
 
-    let mut m = setup_many("sandbox-held-back", &[("Mock Cloud", CLOUD)]).await;
+    let mut m = setup_many_with("sandbox-held-back", &[("Mock Cloud", CLOUD)], |config| config.features_override = Some("-integration_dev_clis_native_login".into())).await;
     let studio_id = NodeId::parse("nod_01JD0000000000000000000073").unwrap();
     let key = "the-key-of-the-held-back-studio";
     m.member.done("node.pair", json!({ "id": studio_id, "name": "the studio", "public_key": pill_hub::keys::digest(key) }));

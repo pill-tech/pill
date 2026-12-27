@@ -11,6 +11,10 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { addChain, must, rows } from "./failover-world.mjs";
 
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+
 const J = JSON.stringify;
 const VIEWS = [
   ["desktop", 1440, 900, false],

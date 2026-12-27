@@ -1,12 +1,12 @@
-// The Deliverables Library where the hub does not offer its grid (`deliverables_library_v2`, `src/features.ts`): a Stable
-// hub told nothing, as a hub from before it is. The list, whole, with where each file stands; no choice of Grid; and no
+// The Deliverables Library where the hub does not offer its grid (`deliverables_library_v2`, `src/features.ts`): one told
+// to leave it out, as a hub from before it is. The list, whole, with where each file stands; no choice of Grid; and no
 // file opened, nor what opens one loaded, whatever this device chose before. Then the same page as its hub becomes a
-// Redpill one, which offers the grid unasked, and a Stable one again.
+// Stable one told nothing, which offers the grid unasked, and one told to leave it out again.
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { seedLibrary } from "./deliverables-library-seed.mjs";
+import { GRID_OFF, seedLibrary } from "./deliverables-library-seed.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 
 const J = JSON.stringify;
@@ -26,7 +26,7 @@ const watchReads = () =>
 const readsOf = (name) => app.run(`window.__reads.filter((r) => r === ${J(name)}).length`);
 
 before(async () => {
-  app = await withHubEnv(null, () => openApp({ width: 1440, height: 2600, webgl: true, hover: true, restartable: true, signal: stop.signal }));
+  app = await withHubEnv(GRID_OFF, () => openApp({ width: 1440, height: 2600, webgl: true, hover: true, restartable: true, signal: stop.signal }));
   world = await seedLibrary(app.hub);
   await app.run(`(localStorage.setItem("pill.deliverables.view", "grid"), true)`);
   await app.watchFrames();
@@ -91,10 +91,10 @@ test("a row opens its file", async () => {
   await app.until(`location.hash.includes(${J(world.files["Launch plan.md"])})`, 10_000);
 });
 
-test("the hub becomes a Redpill one: the grid is there with nothing told; Stable again, and it is gone", async () => {
+test("the hub is told nothing: the grid is there on a Stable one; told to leave it out again, and it is gone", async () => {
   await app.run(`(localStorage.removeItem("pill.deliverables.view"), true)`);
   await app.send("Page.navigate", { url: "about:blank" });
-  await app.restartHub("1.0.1-redpill.1", { PILL_HUB_FEATURES: " " });
+  await app.restartHub("1.0.1", { PILL_HUB_FEATURES: " " });
   await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/` });
   await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 60_000);
   await open();
@@ -103,6 +103,6 @@ test("the hub becomes a Redpill one: the grid is there with nothing told; Stable
   assert.ok(opened().some((u) => /\/files\/stream\//.test(u)) && opened().some((u) => /\/assets\/sittings/.test(u)), "and this is how the test above would have seen a file opened");
 
   // The page open all the while.
-  await app.restartHub("1.0.0", { PILL_HUB_FEATURES: " " });
+  await app.restartHub("1.0.1", GRID_OFF);
   await app.until(`document.querySelectorAll(".dlx-r").length >= 30 && !document.querySelector(".dlx-c, .dlx-vw, .sp")`, 60_000);
 });

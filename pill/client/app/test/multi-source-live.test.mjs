@@ -27,7 +27,8 @@ async function start(t, features = "") {
   const router = await startRouter();
   // As the app is stopped with a test timed out (`signal`), so is what it routes through: no `finally` of its runs.
   t.signal.addEventListener("abort", router.close, { once: true });
-  if (features) process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
+  // Roles as it was is what is read here: drawn only on a hub that does not offer the redesigned one.
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: [features, "-roles_ux_v2"].filter(Boolean).join(",") });
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal }).finally(() => delete process.env.PILL_DEMO_HUB_ENV);
   const cli = (...args) => JSON.parse(execFileSync(HUB, [...args, "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }).toString());
   const cmd = (name, args) => {

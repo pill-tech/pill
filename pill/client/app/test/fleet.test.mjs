@@ -250,7 +250,7 @@ test("Updates: the hub's version, the release and its notes, Update that asks be
     step("running, the release, its notes a page of their own");
     await app.until(`!!${AVAIL}`);
     // "Running" with the version and never "Up to date" while a release waits, What's new, then Check for updates.
-    assert.deepEqual(await app.run(`[...${SEC("Version")}.querySelectorAll('.us-rows > li .us-row-n')].map((n) => n.textContent)`), ["Running", "What's new", "Auto-update"]);
+    assert.deepEqual(await app.run(`[...${SEC("Version")}.querySelectorAll('.us-rows > li .us-row-n')].map((n) => n.textContent)`), ["Running", "What's new", "Auto-update", "Notifications"]);
     assert.equal(await app.run(`${RUN}.textContent`), "Running0.2.4");
     assert.equal(await app.run(`!!${SEC("Version")}.querySelector('.us-acts [data-check]')`), true, "no Check for updates");
     // What it touches beside when it was released: the hub and its nodes; Update.
@@ -1578,7 +1578,7 @@ test("Auto-update: always in Version, off until picked, each pick kept by the hu
     assert.equal(saved(), "off");
     assert.deepEqual(await app.run(auto), { checked: "Off", said: "Check automatically; start updates manually", shown: "Off", labelled: true });
     const order = await app.run(`[...${SEC("Version")}.querySelectorAll('.us-rows > li .us-row-n')].map((n) => n.textContent)`);
-    assert.deepEqual(order, ["Running", "What's new", "Auto-update"], J(order));
+    assert.deepEqual(order, ["Running", "What's new", "Auto-update", "Notifications"], J(order));
 
     step("Non-interrupting only, then All updates: shown at once, kept by the hub, focus left on the choice");
     assert.equal(await choose("Non-interrupting only"), true);

@@ -2871,7 +2871,8 @@ ends after `ttl_secs` (two hours unless it says, a day at most) or
 `max_events`, when its thread is archived, or when the thread may no longer
 use the profile. No one is asked for a yes: only what the manifest declares
 runs, on a profile the thread may use already. A hub offers it by the product
-feature `integration_subscriptions` (on Redpill for now).
+feature `integration_subscriptions`, which every hub says unless told to
+leave it out.
 
 There, a trigger runs once on its machine for everyone who listens to it with
 the same parameters: routines, Views and threads. The hub reads each one's

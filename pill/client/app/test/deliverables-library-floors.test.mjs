@@ -6,7 +6,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { GRID_ON, seedLibrary } from "./deliverables-library-seed.mjs";
+import { GRID_OFF, GRID_ON, seedLibrary } from "./deliverables-library-seed.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 import { AUDIT_EXPR, COPY_FLOOR, FLOORS_EXPR, GLOSSARY_FLOOR, UUX_EXPR, settleAnimations } from "./layout-lint.mjs";
 
@@ -16,7 +16,7 @@ const apps = {};
 // The apps outlive `before`, whose own signal node:test never aborts: `after` aborts this one.
 const stop = new AbortController();
 before(async () => {
-  for (const [hub, env] of [["grid", GRID_ON], ["list alone", null]]) {
+  for (const [hub, env] of [["grid", GRID_ON], ["list alone", GRID_OFF]]) {
     const app = await withHubEnv(env, () => openApp({ width: 1440, height: 900, webgl: true, hover: true, signal: stop.signal }));
     apps[hub] = { app };
     apps[hub].world = await seedLibrary(app.hub);

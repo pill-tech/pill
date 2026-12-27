@@ -87,7 +87,7 @@ const press = async (el, finger) => {
 before(async () => {
   if (!live) return;
   // No Appearance area, on any release track: General keeps the mode's own row, the short choice S6 and S7 press.
-  app = await appOn({ PILL_HUB_FEATURES: `${ASK},-appearance_customization` }, stop.signal);
+  app = await appOn({ PILL_HUB_FEATURES: "-appearance_customization" }, stop.signal);
 }, { timeout: 180_000 });
 after(async () => {
   await app?.close();
@@ -324,8 +324,8 @@ test("S10: a search handed to an agent opens a new thread that holds the words, 
   assert.equal(rows("thread").length, before, "no thread is made before Start");
 });
 
-test("S10: a hub that does not offer it, as a public build's does not, ends a search with what it found", opts, async () => {
-  assert.equal(await app.run(`__pill.the().status.features.includes('feat:${ASK}')`), true, "this one was told to");
+test("S10: a hub told to leave it out ends a search with what it found", opts, async () => {
+  assert.equal(await app.run(`__pill.the().status.features.includes('feat:${ASK}')`), true, "every hub offers it");
   const offering = app;
   const ASKS = `[...document.querySelectorAll('.us-side-ask, .us-find-ask')].length + [...document.querySelectorAll('.us-find button')].filter((b) => /Ask an agent/.test(b.textContent)).length`;
   try {
@@ -336,7 +336,7 @@ test("S10: a hub that does not offer it, as a public build's does not, ends a se
       await search("");
     }
     await frameAs("desktop");
-    app = await appOn({}, stop.signal);
+    app = await appOn({ PILL_HUB_FEATURES: `-${ASK}` }, stop.signal);
     assert.equal(await app.run(`__pill.the().status.features.includes('feat:${ASK}')`), false);
     for (const frame of Object.keys(FRAMES)) {
       await frameAs(frame);

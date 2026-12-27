@@ -1,5 +1,5 @@
 // What Settings' Vault shows and changes of the credentials agents keep (AVW-2; wiki `security/agent-vault-writes`), on the
-// real app and a real hub told to offer it (`PILL_HUB_FEATURES=agent_vault_writes`), and on one that does not. Pinned here:
+// real app and a real hub that offers it (`agent_vault_writes`), and on one told not to. Pinned here:
 // - with the feature off, nothing of it is drawn, and `secret.history` is never asked for;
 // - the list says whose agents made each, what is kept by hand and what is synced, and filters to those agents made;
 // - an entry says who made it and who wrote it last, each thread a press away; never a value;

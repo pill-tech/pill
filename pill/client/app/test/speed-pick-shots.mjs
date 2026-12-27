@@ -29,6 +29,10 @@ import { MP, openPicker, pickRow, search, rowOf, showView } from "./model-picker
 import { HARNESS, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
 import { load } from "./ts.mjs";
 
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV ??= JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+
 const { DICTATION_SIGNATURE } = await load("dictation/signature");
 
 const out = resolve(process.argv[2] ?? "speed-pick-shots");

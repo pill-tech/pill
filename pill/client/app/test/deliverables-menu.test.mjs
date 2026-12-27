@@ -11,6 +11,10 @@ import { join } from "node:path";
 import { openApp } from "./browser.mjs";
 import { cmd, rows, seedDeliverables, seedTextDeliverable } from "./deliverables-seed.mjs";
 
+// The Library as a list is what is read here: drawn unasked only on a hub that does not offer its grid
+// (`deliverables/DeliverablesIndex.tsx`), so the demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-deliverables_library_v2" });
+
 const J = JSON.stringify;
 /** The scope's own page off a phone: Home's briefing, and a project's. */
 const HOME_PAGE = ".home-th";

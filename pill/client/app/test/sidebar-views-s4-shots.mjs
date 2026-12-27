@@ -230,8 +230,8 @@ try {
         return missing;
       },
     },
-    // With its datasets filled, and how each stands: only a hub that offers `views_ux_v2` says so
-    // (PILL_DEMO_HUB_ENV='{"PILL_HUB_REDPILL":"1"}').
+    // With its datasets filled, and how each stands: a hub that offers `views_ux_v2` says so, as
+    // every hub does.
     { name: "view-about-data", open: () => (about.data ? viewSheet("pipeline", "About this view", ".vw-about ul[aria-label=Data]") : `no pipeline View: ${about.said.join("; ")}`) },
     {
       name: "view-about-data-end",

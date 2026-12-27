@@ -213,6 +213,10 @@ test("Step 4b P2-3: a brief on a phone keeps Not sent in sight, folded and opene
     const newView = "[...document.querySelectorAll('.vw-index button')].find((b) => b.getAttribute('aria-label') === 'New view' || b.textContent.trim() === 'New view')";
     await app.until(`!!document.querySelector('.app.phn') && !!(${newView})`, 20_000);
     await app.run(`((${newView}).click(), true)`);
+    // The shapes a new one starts from, then the brief with none of them.
+    const blank = "[...document.querySelectorAll('.vw-new button')].find((b) => b.textContent.trim() === 'Start blank')";
+    await app.until(`!!(${blank})`, 10_000);
+    await app.run(`((${blank}).click(), true)`);
     await app.until("document.querySelector('.brc .brk')?.textContent === 'New view'", 15_000);
     // The header as a phone draws it: each part in sight, none over another, none past the screen's edge.
     const measure = `(() => {

@@ -31,6 +31,11 @@
 //     from `CHROME` in `npm test`'s browser lane, WebKit (or Firefox) with `PLAYWRIGHT_DIR=<a folder with playwright>
 //     BROWSER=webkit`.
 //
+// That is the strip of a hub that does not offer the review of tracked changes (`docx_track_changes_ui`): the hubs of the
+// two tests that hold it are told to leave that out. Where it is offered, as on every hub, the host's eye stands with the
+// review's tools at the menu bar's end instead (`DocumentEditor.tsx` `reviewBar`): whole and pressed there at 1440 and 1366,
+// in Dark and in Light, its list naming the field, and the strip under it holds no eye and still ends in the switch.
+//
 // Skipped where there is no built hub or no browser, as the other suites measured in a page are.
 
 import { test } from "node:test";
@@ -39,6 +44,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { BROWSER } from "./playwright-launch.mjs";
 import { awayFromFiles, still } from "./minimal-chrome-probe.mjs";
 import { reloaded } from "./office-menu-bars-probe.mjs";
@@ -46,6 +52,8 @@ import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
 import { AFTER_EYE, BESIDE, EDGE, FADE, FOOT_ENDS, LAYOUT, LENGTHS, MAIN, ROOM, ROW, SIZES, SLIM, STRIP, SWITCH, focusTool, pressEye, scrollStrip } from "./docs-view-switch-pin-probe.mjs";
 
 const J = JSON.stringify;
+/** What a hub that does not offer the review of tracked changes is told. */
+const NO_REVIEW = { PILL_HUB_FEATURES: "-docx_track_changes_ui" };
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
 const ready = existsSync(HUB) && !!process.env.CHROME;
@@ -180,7 +188,7 @@ async function pinned({ run, picture, at, room = ROOM, eye = false }) {
 test("in Chrome, under a mouse: a document's Edit | Pages switch stays whole at the strip's end at 1440, 1366 and 1280, the tools and the host's eye passing under it, in Dark and in Light, and right to left", { skip, timeout: 600_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { seedLetterWithField, seedShowcase, seedSignedLetter } = await import("../demo/deliverables-showcase.mjs");
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const app = await withHubEnv(NO_REVIEW, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     const w = await seedShowcase(app.hub, { log: () => {} });
     // The same letter with a page-number field: the editor keeps a field as it is, so its strip carries the host's eye.
@@ -331,13 +339,48 @@ test("in Chrome, under a mouse: a document's Edit | Pages switch stays whole at 
   }
 });
 
+test("on a hub that offers the review of tracked changes, the host's eye stands in the review's bar: whole, pressed, its list naming the field, at 1440 and 1366, in Dark and in Light", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const { seedLetterWithField, seedShowcase } = await import("../demo/deliverables-showcase.mjs");
+  const app = await withHubEnv(null, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
+  try {
+    const w = await seedShowcase(app.hub, { log: () => {} });
+    const field = await seedLetterWithField(app.hub, w);
+    const EYE = `${MAIN} .dlv-rl-bar > .dlv-cap-pill`;
+    for (const mode of ["dark", "light"]) {
+      await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), true)`);
+      for (const [width, height] of SIZES.slice(0, 2)) {
+        const at = (what) => `${mode}, ${width}×${height}: ${what}`;
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+        await reloaded(app);
+        await awayFromFiles(app);
+        await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "deliverable", id: ${J(field.deliverable)} } })`);
+        await app.until(`!!document.querySelector(${J(EYE)}) && !!document.querySelector(${J(SWITCH)})`, 45_000);
+        const v = await still(app, `(() => {
+          const e = document.querySelector(${J(EYE)}), r = e?.getBoundingClientRect(), s = document.querySelector(${J(SWITCH)}), run = s?.parentElement;
+          if (!r) return null;
+          const on = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+          return { word: e.getAttribute("aria-label"), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 0 && r.right <= innerWidth && r.width >= 28 && r.height >= 28, hit: e.contains(on), eyes: document.querySelectorAll(${J(`${MAIN} .dlv-cap-pill`)}).length, last: run.lastElementChild === s };
+        })()`, { ok: (x) => !!x, scope: `${MAIN} .dlv-docs-head`, what: at("the review's bar as the file opens"), reads: 4 });
+        assert.ok(v.word.startsWith("Some parts view only") && v.inside && v.hit, at(`the eye is whole in the bar, and a press reaches it (${J(v)})`));
+        assert.deepEqual([v.eyes, v.last], [1, true], at(`one eye, and the strip still ends in the switch (${J(v)})`));
+        await app.run(`(document.querySelector(${J(EYE)}).click(), true)`);
+        await app.until("!!document.querySelector('.dlv-cap-pop .dlv-cap-list li')", 5_000);
+        assert.deepEqual(await app.run("[...document.querySelectorAll('.dlv-cap-pop .dlv-cap-list strong')].map((e) => e.textContent.trim())"), ["Fields"], at("its list names what is kept as it is"));
+      }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test(`in ${BROWSER}, under a mouse at 1366×768: the switch stays whole at the strip's end, the tools and the host's eye pass under it and the keys stop clear of it, left to right and right to left, in Dark and in Light`, { skip: skipEngine, timeout: 420_000 }, async (t) => {
   const { demoEnv, ephemeralTmpdir, parseAppPort } = await import("./browser.mjs");
   const { seedLetterWithField, seedShowcase } = await import("../demo/deliverables-showcase.mjs");
   const { launchBrowser } = await import("./playwright-launch.mjs");
   const tmp = ephemeralTmpdir();
   const dir = mkdtempSync(join(tmp, "pill-pin-"));
-  const demo = spawn(process.execPath, [resolve(HERE, "../demo/run.mjs"), "--port", "0", "--dir", dir, "--threads", "0"], { env: demoEnv(tmp), stdio: ["ignore", "pipe", "pipe"] });
+  const demo = spawn(process.execPath, [resolve(HERE, "../demo/run.mjs"), "--port", "0", "--dir", dir, "--threads", "0"], { env: { ...demoEnv(tmp), PILL_DEMO_HUB_ENV: J(NO_REVIEW) }, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   demo.stderr.on("data", (d) => (log += d));
   let browser;

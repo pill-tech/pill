@@ -1,5 +1,5 @@
 // The Inbox's rows and its keys on the live app against a real hub, where the hub offers the row's menu
-// (`inbox_row_chooser`, on Redpill) and where it does not (a public build).
+// (`inbox_row_chooser`, as every hub does) and where it is told to leave it out.
 //   Notices stand first, above the asks, and J and K step through them first, then the asks; a group folded away is
 //   passed over; E dismisses a notice, with Undo, and steps on; A answers an ask and never a notice.
 //   Offered: another answer picked on the row, by its menu or a digit, is held and sent by the tick (or A) alone.
@@ -140,7 +140,7 @@ async function walkKeys(app, s, d) {
 }
 
 for (const offered of [true, false]) {
-  const hubSays = offered ? "a hub that offers the row's menu" : "a public build's hub";
+  const hubSays = offered ? "a hub that offers the row's menu" : "a hub told to leave it out";
   test(`Notices first, and the keys over the whole list, on ${hubSays}`, { skip: !live && "needs CHROME and a built pill-hub", timeout: 170_000 }, async (t) => {
     const app = await appOn(offered, { width: 1440, height: 900, hover: true, signal: t.signal });
     try {

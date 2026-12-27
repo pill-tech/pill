@@ -11,6 +11,10 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { MEASURE, PROBE, ROUTES, VIEWS, at, faults, opened, seed } from "./input-counter-sizing.mjs";
 
+// Cloud sandboxes' Jobs section is drawn only on a hub that does not offer Capacity in its place
+// (`settings/Sandboxes.tsx`): the demo's is told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-sandbox_capacity_limits" });
+
 const J = JSON.stringify;
 
 for (const v of VIEWS) {

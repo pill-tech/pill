@@ -15,9 +15,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { load } from "./ts.mjs";
 
 const J = JSON.stringify;
+// The @ list as it was, tags alone: drawn only on a hub that does not offer the redesigned composer, whose list also cites
+// threads, outcomes and tasks (composer-ux-v2.test.mjs). The hubs whose list is read whole are told to leave that out.
+const OLDER = { PILL_HUB_FEATURES: "-composer_ux_v2" };
 const step = (what) => console.log(`step: ${what}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LIST = ".col section[aria-label=Discussions]";
@@ -332,7 +336,7 @@ test("a thread's reading: read, running, running with new lines, a turn ended un
 });
 
 test("desktop: the composer's Attach and @ list, and each discussion's name weighs what is unread", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ width: 1440, height: 900, signal: t.signal }));
   try {
     await composerChecks(app, false);
     await composerChecks(app, false, "paper");
@@ -426,7 +430,7 @@ test("desktop: the composer's Attach and @ list, and each discussion's name weig
 });
 
 test("iPad: a trackpad hovers as a Mac does, a finger alone keeps the swipe; the composer's Attach and @ list", async (t) => {
-  const app = await openApp({ width: 834, height: 1112, signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ width: 834, height: 1112, signal: t.signal }));
   try {
     const project = app.world.projects[0];
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
@@ -476,7 +480,7 @@ test("iPad: a trackpad hovers as a Mac does, a finger alone keeps the swipe; the
 });
 
 test("phone: the root list's column on the bottom edge, no dot on a project's icon, the composer's Attach and @ list", async (t) => {
-  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  const app = await withHubEnv(OLDER, () => openApp({ width: 390, height: 844, signal: t.signal }));
   try {
     const project = app.world.projects[0];
     const foot = `(() => { const f = document.querySelector('.app > .col'); const r = f.getBoundingClientRect(); const a = document.querySelector('.app').getBoundingClientRect(); const app = document.querySelector('.app'); const dock = document.querySelector('.u-dock'); return { bottom: Math.round(r.bottom), h: innerHeight, room: app.classList.contains('dock') ? parseFloat(getComputedStyle(app).paddingBottom) : 0, dockTop: dock ? Math.round(dock.getBoundingClientRect().top) : null, pad: parseFloat(getComputedStyle(f).paddingBottom), appH: document.documentElement.style.getPropertyValue('--app-h'), app: [Math.round(a.top), Math.round(a.bottom)], vv: visualViewport.height, tail: [...document.querySelector('.app').children].slice(-5).map((e) => e.className + ':' + Math.round(e.getBoundingClientRect().top) + '-' + Math.round(e.getBoundingClientRect().bottom) + ':' + getComputedStyle(e).display) }; })()`;

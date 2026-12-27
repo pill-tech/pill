@@ -115,7 +115,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("inbox_history", "Inbox History: its link in the Inbox and its page"),
     // Unsaid, a row still says its answer and its tick sends it; another is
     // picked on the ask.
-    redpill("inbox_row_chooser", "Another answer to an ask, picked from its row in the Inbox: the answer's menu, and 1 to 9"),
+    stable("inbox_row_chooser", "Another answer to an ask, picked from its row in the Inbox: the answer's menu, and 1 to 9"),
     // Claude Code, Codex and OpenCode (from 2.3.1) compact in the background
     // unless their row says otherwise
     // (`wire::HarnessSettings::effective_background_compaction`), whatever
@@ -137,7 +137,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("macos_native_permissions", "A Mac's permissions, asked for by Pill Node and opened in Privacy & Security from an integration's setup"),
     // The record takes the limits and holds to them whatever is said here;
     // a hub from before them reads none, so the app shows Jobs alone there.
-    redpill("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
+    stable("sandbox_capacity_limits", "Max sandboxes, threads and jobs of cloud sandboxes, in all and by provider"),
     // The record holds an SMS in the owner's name, and takes the setting that
     // lets them in, whatever is said here; a hub from before it drops the
     // setting unsaid, so the app offers the switch only where this is said.
@@ -156,7 +156,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Read from what the hub has long answered (a View's kept versions and
     // its datasets, `sidebar_page.read`): unsaid, All views and a View's
     // screen draw none of the four, and ask for none of it.
-    redpill("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
+    stable("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
     // The hub and its nodes open terminals whatever is said here: unsaid, a
@@ -171,10 +171,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("vault_lease", "Bitwarden & OpenBao single-item secret lease & per-lease inbox unlock (NI-W4)"),
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
-    redpill("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
+    stable("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
-    redpill("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
+    stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
     redpill("disk_retention_ui", "A machine's disk retention and clean-up in Settings"),
     hidden("role_context_window_ui", "A role's context window and cold compaction in Settings"),
     // The hub takes and keeps each of these settings whatever is said here;
@@ -192,7 +192,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Fly.io, Railway, Netlify, Heroku and PlanetScale: unsaid, the hub lists
     // and suggests none of them and connects none, and the app draws none
     // (`pill-hub`'s `integrations::STAGED_BUILT_IN_INTEGRATIONS`).
-    redpill("integration_dev_clis_native_login", "Fly.io, Railway, Netlify, Heroku and PlanetScale, signed in through the browser"),
+    stable("integration_dev_clis_native_login", "Fly.io, Railway, Netlify, Heroku and PlanetScale, signed in through the browser"),
     // The hub answers without it too: Telegram's one way in from before
     // (`pill-hub`'s `integrations::before_in_app_login`).
     stable("telegram_in_app_login", "Telegram in-app QR and phone sign-in"),
@@ -215,7 +215,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // (`WayIn::offers_feature`), and a hub that does not say it lists none of
     // them (`integration_subscribe`, `integration_unsubscribe`,
     // `integration_subscriptions`) nor any trigger in `integration_catalog`.
-    redpill("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
+    stable("integration_subscriptions", "A thread's live subscriptions to its integrations' events"),
     // A hub that does not say it runs no `mcp_poll` trigger, names none in
     // `integration_catalog` or on an integration's page, and refuses one to
     // a routine (`crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE`). Hidden
@@ -231,7 +231,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub reads a sent paste's marks whatever is said here
     // ([`crate::attach::sent_pastes`]); one from before shows them in a
     // title or a last line, so the app writes them only where said.
-    redpill("sent_paste_chips", "A long paste kept as its chip in the message once sent"),
+    stable("sent_paste_chips", "A long paste kept as its chip in the message once sent"),
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
@@ -239,11 +239,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // here: this is only whether the app offers them. The rest of the
     // redesign (the list's groups, a routine's page, its form's order) is
     // drawn on every hub.
-    redpill("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
-    // The rest of the composer's redesign is drawn on every hub: these two
-    // are lived with first. What they put in the words is a reference as a
-    // drag makes, which a hub from before takes too.
-    redpill("composer_ux_v2", "The composer's @ citing threads, outcomes and tasks, and a long draft expanded to the thread's height"),
+    stable("routines_ux_v2", "Routines UX v2: All projects on Home's list, Duplicate routine, safe one-shot Test run, next-runs preview with daily-limit warning, and unsaved draft restore"),
+    // The rest of the composer's redesign is drawn whatever is said here.
+    // What these two put in the words is a reference as a drag makes, which a
+    // hub from before takes too.
+    stable("composer_ux_v2", "The composer's @ citing threads, outcomes and tasks, and a long draft expanded to the thread's height"),
     // The hub takes both whatever is said here (`ask.edit` of an outward
     // draft, `integration.secret_lease_unlock`); one from before refuses
     // them once the ask is answered, so the app offers them only where said.
@@ -251,7 +251,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("onboarding_flow", "The rebuilt setup guide: five screens over one capsule, in place of the tour and its sample workspace"),
     // The hub refuses both commands where this is unsaid, and the app asks
     // for neither.
-    redpill("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
+    stable("local_signin_adopt", "Use existing sign-in on a machine, in an integration's setup"),
     // The hub catches nothing where this is unsaid: no machine is sent a
     // listener, and every address is pasted as before.
     redpill("oauth_loopback_capture", "Automatic local OAuth loopback callback capture across Desktop, Web/Node, Mobile, and pill.link"),
@@ -270,10 +270,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // desktop shell's and asks nothing of a hub.
     hidden("onboarding_join", "Connecting this computer to another device's Pill, from the setup guide and Settings"),
     // The app alone: a new thread's first message, written and not sent.
-    redpill("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
+    stable("settings_search_ask_agent", "A search of Settings handed to an agent, in a new thread not sent until Start"),
     // The app's alone: nothing is asked of the hub for either.
     redpill("deliverable_image_compare_slider", "Two revisions of a picture compared under one divider"),
-    redpill("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
+    stable("deliverable_thread_stepper", "A thread's files stepped through, one after another, while one is Expanded"),
     // The app's alone: it reads the archive's own bytes by the ways it reads
     // any file's. Unsaid, a zip or a tar is a file with no preview.
     redpill("deliverable_archive_browser", "A zip or tar opened in place: its files listed, filtered, previewed and downloaded one by one"),
@@ -284,16 +284,16 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes them whatever is said here (`ask.withdraw`'s
     // `note_files`, `note_refs`); one from before drops them unsaid, so the
     // app offers no way to attach one where this is unsaid.
-    redpill("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
+    stable("ask_dismiss_attachments", "Files and references on the note an ask is dismissed with"),
     // The record takes the schedule, the downloads ahead of time and the
     // `updates` notification choices whatever is said here; a hub from
     // before them refuses each, so the app draws and sends them only where
     // this is said.
-    redpill("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
-    redpill("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
+    stable("update_controls_v2", "Update notifications (in-app and push), scheduled auto-updates, and updates downloaded in the background"),
+    stable("roles_ux_v2", "A project's Roles redesigned: a tighter list, and a page for each role with what it is doing now"),
     // The hub answers everything it reads whatever is said here: unsaid, the
     // app keeps to the list, and opens no file to draw it.
-    redpill("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
+    stable("deliverables_library_v2", "The Deliverables Library as a grid, each file shown by what is in it, and the choice of grid or list"),
     // The choice is the member's own (`ui_prefs.answers_only`), which the
     // hub takes whatever is said here: unsaid, the app neither offers it,
     // reads it nor folds a thing.
@@ -301,7 +301,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its agents' tools read and write a Word file's tracked
     // changes and margin comments whatever is said here: unsaid, the app
     // draws neither on the page, and says both are kept as they are.
-    redpill("docx_track_changes_ui", "A Word file's tracked changes and margin comments, reviewed in the app"),
+    stable("docx_track_changes_ui", "A Word file's tracked changes and margin comments, reviewed in the app"),
     // The record takes a View's badge and its own icon whatever is said here,
     // its standard icon kept beside them; a hub from before them reads neither,
     // so the app draws and sends them only where this is said, and agents are
@@ -471,25 +471,6 @@ mod tests {
         assert_eq!(resolve_features(Stable, Some("all")).tokens, all);
     }
 
-    /// Lived with on Redpill first: a public build's Settings search ends
-    /// with what it found, unless told to.
-    #[test]
-    fn a_settings_search_goes_to_an_agent_on_a_redpill_build_and_no_public_one() {
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "settings_search_ask_agent").map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:settings_search_ask_agent");
-        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-settings_search_ask_agent")));
-        assert!(!offers("0.1.1", None) && offers("0.1.1", Some("settings_search_ask_agent")));
-    }
-
-    /// A long paste goes marked only to a hub that says it reads the marks.
-    #[test]
-    fn a_sent_pastes_chip_is_offered_by_a_redpill_build_and_no_public_one() {
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:sent_paste_chips");
-        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-sent_paste_chips")));
-        assert!(!offers("0.1.1", None) && offers("0.1.1", Some("sent_paste_chips")));
-        assert!(!offers("0.1.1", Some("composer_superpowers")), "never by the composer's word");
-    }
-
     /// Lived with on Redpill and approved: a public build offers each as a
     /// Redpill one does, and `-<id>` turns off that one and no other.
     #[test]
@@ -497,6 +478,10 @@ mod tests {
         for id in [
             "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login",
             "media_renders", "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
+            "sandbox_capacity_limits", "views_ux_v2", crate::vault::VAULT_PASSWORD_FEATURE.trim_start_matches(FEATURE_PREFIX), "integration_dev_clis_native_login",
+            crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE, "routines_ux_v2", "settings_search_ask_agent", "deliverable_thread_stepper",
+            "ask_dismiss_attachments", "update_controls_v2", "roles_ux_v2", "docx_track_changes_ui", "inbox_row_chooser", "composer_ux_v2",
+            "deliverables_library_v2", "sent_paste_chips", "agent_vault_writes", crate::integrations_exec::LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE,
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -509,17 +494,6 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
-        }
-    }
-
-    /// The five hosting CLIs, until real accounts have signed in to each on
-    /// Redpill.
-    #[test]
-    fn the_hosting_clis_are_offered_by_a_redpill_build_and_no_public_one() {
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:integration_dev_clis_native_login");
-        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1-redpill.49", Some("-integration_dev_clis_native_login")));
-        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some("integration_dev_clis_native_login")), "{public}");
         }
     }
 
@@ -547,16 +521,21 @@ mod tests {
         }
     }
 
-    /// The two are lived with on Redpill first: a public build says neither
-    /// unless told to, and each is told apart from the other.
+    /// The slider is lived with on Redpill first: a public build says it only
+    /// when told to by its own name, never by the stepper's, which every build
+    /// says.
     #[test]
-    fn a_deliverables_slider_and_stepper_are_offered_by_a_redpill_build_and_no_public_one() {
-        const BOTH: [&str; 2] = ["deliverable_image_compare_slider", "deliverable_thread_stepper"];
+    fn a_deliverables_slider_is_offered_by_a_redpill_build_and_no_public_one() {
+        const SLIDER: &str = "deliverable_image_compare_slider";
+        const STEPPER: &str = "deliverable_thread_stepper";
+        let stage = |id: &str| PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage);
+        assert_eq!((stage(SLIDER), stage(STEPPER)), (Some(FeatureStage::Redpill), Some(FeatureStage::Stable)));
         let offers = |version: &str, told: Option<&str>, id: &str| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
-        for (id, other) in [(BOTH[0], BOTH[1]), (BOTH[1], BOTH[0])] {
-            assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill), "{id}");
-            assert!(offers("1.0.1-redpill.1", None, id) && !offers("1.0.1-redpill.1", Some(&format!("-{id}")), id), "{id}");
-            assert!(!offers("1.0.0", None, id) && offers("1.0.0", Some(id), id) && !offers("1.0.0", Some(other), id), "{id}");
+        assert!(offers("1.0.1-redpill.1", None, SLIDER) && !offers("1.0.1-redpill.1", Some("-deliverable_image_compare_slider"), SLIDER));
+        assert!(!offers("1.0.0", None, SLIDER) && offers("1.0.0", Some(SLIDER), SLIDER) && !offers("1.0.0", Some(STEPPER), SLIDER));
+        for version in ["1.0.0", "1.0.1-redpill.1"] {
+            assert!(offers(version, None, STEPPER) && offers(version, Some("-deliverable_image_compare_slider"), STEPPER), "{version}");
+            assert!(!offers(version, Some("-deliverable_thread_stepper"), STEPPER), "{version}");
         }
     }
 
@@ -627,27 +606,6 @@ mod tests {
         }
     }
 
-    /// Until it has been lived with on Redpill, a public build's rows only
-    /// say their answer.
-    #[test]
-    fn the_inboxs_row_chooser_is_offered_by_a_redpill_build_and_no_public_one() {
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:inbox_row_chooser");
-        assert!(offers("0.1.1-redpill.48", None) && !offers("0.1.1-redpill.48", Some("-inbox_row_chooser")));
-        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some("inbox_row_chooser")), "{public}");
-        }
-    }
-
-    /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
-    #[test]
-    fn docx_track_changes_ui_is_offered_on_redpill_and_not_stable() {
-        let feature = PRODUCT_FEATURES.iter().find(|feature| feature.id == "docx_track_changes_ui").expect("in the table");
-        assert_eq!(feature.stage, FeatureStage::Redpill);
-        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:docx_track_changes_ui");
-        assert!(says(Redpill, None) && !says(Redpill, Some("-docx_track_changes_ui")));
-        assert!(!says(Stable, None) && says(Stable, Some("docx_track_changes_ui")) && says(Stable, Some("redpill")));
-    }
-
     /// Signed off for Redpill: offered on Redpill builds, and on public builds only when named.
     #[test]
     fn appearance_customization_is_offered_on_redpill_and_not_stable() {
@@ -678,43 +636,6 @@ mod tests {
         assert!(!cards(Stable, None));
         assert!(cards(Stable, Some("pill_link_cards")));
         assert!(!cards(Redpill, Some("-pill_link_cards")));
-    }
-
-    /// Being lived with on Redpill: a public build offers it only when told
-    /// to, by name or with the whole track.
-    #[test]
-    fn live_subscriptions_are_a_redpill_hubs_alone() {
-        let id = crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE;
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let token = format!("{FEATURE_PREFIX}{id}");
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
-        assert!(offers("0.1.1-redpill.49", None) && !offers("0.1.1", None) && !offers("1.0.0", None));
-        assert!(offers("1.0.0", Some(id)) && offers("1.0.0", Some("redpill")) && !offers("0.1.1-redpill.49", Some("-integration_subscriptions")));
-    }
-
-    /// Being lived with on Redpill: a public build's agents keep nothing in
-    /// Vault unless it is told to, by name or with the whole track.
-    #[test]
-    fn agent_vault_writes_are_a_redpill_hubs_alone() {
-        let id = "agent_vault_writes";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:agent_vault_writes");
-        assert!(offers("0.1.1-redpill.50", None) && !offers("0.1.1-redpill.50", Some("-agent_vault_writes")));
-        for public in ["0.1.1", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
-        }
-    }
-
-    /// Being lived with: a Redpill hub says it, a Stable one only when told.
-    #[test]
-    fn the_library_grid_is_said_on_redpill_alone() {
-        let token = format!("{FEATURE_PREFIX}deliverables_library_v2");
-        let says = |version: &str, redpill: bool, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, redpill), told).tokens.contains(&token);
-        assert!(says("1.0.1-redpill.1", false, None));
-        assert!(says("1.0.0", true, None));
-        assert!(!says("1.0.0", false, None));
-        assert!(says("1.0.0", false, Some("deliverables_library_v2")));
-        assert!(!says("1.0.1-redpill.1", false, Some("-deliverables_library_v2")));
     }
 
     #[test]

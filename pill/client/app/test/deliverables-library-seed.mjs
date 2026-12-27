@@ -10,8 +10,10 @@ import { crc32, deflateRawSync, deflateSync } from "node:zlib";
 import { cmd, hubRead, registerKept, rows, uploadKept } from "./deliverables-seed.mjs";
 import { showcaseFiles } from "../demo/deliverables-showcase.mjs";
 
-/** The settings of a Stable hub told to offer the Library's grid (`features.rs`): one told nothing has the list alone. */
+/** The settings of a hub told by name to offer the Library's grid (`features.rs`), as one told nothing does. */
 export const GRID_ON = { PILL_HUB_FEATURES: "deliverables_library_v2" };
+/** And one told to leave it out, as a hub from before it is. */
+export const GRID_OFF = { PILL_HUB_FEATURES: "-deliverables_library_v2" };
 
 const J = JSON.stringify;
 const sha = (b) => createHash("sha256").update(b).digest("hex");

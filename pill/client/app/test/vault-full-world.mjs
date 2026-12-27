@@ -110,7 +110,7 @@ export async function fullVaultApp({ sync = true, lock = false, many = 0, signal
   writeFileSync(join(dir, "bw"), `#!${process.execPath}\nconst a = process.argv.slice(2).join(" ");\nprocess.stdout.write(a.startsWith("unlock") ? "a-session" : a.startsWith("list items") ? ${J(J(items))} : a.startsWith("list") ? "[]" : a.startsWith("--version") ? "2026.11.0" : "ok");\n`);
   chmodSync(join(dir, "bw"), 0o755);
   process.env.PATH = `${dir}${delimiter}${process.env.PATH}`;
-  process.env.PILL_DEMO_HUB_ENV = J({ ...(sync ? { PILL_HUB_FEATURES: "vault_sync_ui" } : {}), ...(lock ? { PILL_HUB_VAULT_PASSWORD: "1" } : {}) });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: [sync ? "vault_sync_ui" : "-vault_sync_ui", lock ? "vault_password" : "-vault_password"].join() });
   process.env.PILL_STAND_IN_LOGINS = file;
   try {
     return await openApp({ width: 1440, height: 900, realistic: true, quiet: true, webgl: true, ...opts, signal });

@@ -1,6 +1,6 @@
-// Views UX V1–V10 in the running app, on a Redpill hub and on a Stable one (`views_ux_v2`): an earlier version looked at
+// Views UX V1–V10 in the running app, on a hub that offers `views_ux_v2` and on one told to leave it out: an earlier version looked at
 // (read only, whatever its own code tries), another View reached from the open one's name, the age of a View's data and
-// the shapes a new one starts from, each drawn on Redpill alone; and what every hub has: All views' groups, field and
+// the shapes a new one starts from, each drawn on the first alone; and what every hub has: All views' groups, field and
 // moves, the projects Move to lists, and a kit table of several numbers in a narrow pane.
 //
 //   CHROME=… node --test test/views-ux-v2-browser.test.mjs   (needs pill/target/release/pill-hub and a vite build)
@@ -363,11 +363,11 @@ function everywhere() {
   });
 }
 
-// ---- Redpill: the four gated parts drawn
+// ---- Offered: the four gated parts drawn
 
-describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
+describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
   const stop = new AbortController();
-  before(() => start({ PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "stock_view_updates" }, stop.signal));
+  before(() => start({ PILL_HUB_FEATURES: "stock_view_updates" }, stop.signal));
   after(async () => {
     await app?.close();
     stop.abort();
@@ -779,11 +779,11 @@ describe("a hub that offers views_ux_v2 (Redpill)", { skip: !process.env.CHROME 
   everywhere();
 });
 
-// ---- Stable: none of the four, and nothing asked for them
+// ---- Left out: none of the four, and nothing asked for them
 
-describe("a hub that does not offer views_ux_v2 (Stable)", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
+describe("a hub told to leave views_ux_v2 out", { skip: !process.env.CHROME && "CHROME is not set", timeout: 600_000 }, () => {
   const stop = new AbortController();
-  before(() => start({}, stop.signal));
+  before(() => start({ PILL_HUB_FEATURES: "-views_ux_v2" }, stop.signal));
   after(async () => {
     await app?.close();
     stop.abort();

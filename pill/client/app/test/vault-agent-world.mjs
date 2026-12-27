@@ -1,4 +1,4 @@
-// A vault agents keep their own credentials in (AVW-2), on a real hub that offers it (`agent_vault_writes`): what threads
+// A vault agents keep their own credentials in (AVW-2), on a real hub that offers it, as every hub does (`agent_vault_writes`): what threads
 // of two projects and of Home stored and rotated (`secret.store`, as an agent calls it), what the owner keeps by hand,
 // and logins synced from a password manager: the hub's own 1Password adapter, with `op` itself stood in by a script that
 // answers with two made-up items. Every name, key and number is made up.
@@ -31,7 +31,7 @@ else if (at[0] === "item" && at[1] === "get") console.log(ITEMS.filter((i) => at
 else process.exit(1);
 `;
 
-/** The app on such a hub; `offered: false`, on one that does not offer agents' writes. */
+/** The app on such a hub; `offered: false`, on one told to leave agents' writes out. */
 export async function agentVaultApp({ offered = true, password = false, ...opts } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "pill-op-"));
   writeFileSync(join(bin, "op"), OP);
@@ -39,7 +39,7 @@ export async function agentVaultApp({ offered = true, password = false, ...opts 
   const path = process.env.PATH;
   process.env.PATH = `${bin}${delimiter}${path ?? ""}`;
   try {
-    return await vaultApp({ offered: password, features: offered ? FEATURES : "vault_sync_ui", ...opts });
+    return await vaultApp({ offered: password, features: offered ? FEATURES : "vault_sync_ui,-agent_vault_writes", ...opts });
   } finally {
     process.env.PATH = path;
   }

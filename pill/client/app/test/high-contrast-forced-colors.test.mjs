@@ -24,6 +24,10 @@ import { LOCKUPS, STOP, compose, openPr, key, keyTo, openMenu, places } from "./
 import { askOf, cmd, madeId, seedAsks } from "./asks-interactive-world.mjs";
 import { typed } from "./forced-colors-pixels.mjs";
 
+// Roles as it was and Cloud sandboxes' Jobs section are drawn only on a hub that does not offer what took their place
+// (`roles/RolesScreen.tsx`, `settings/Sandboxes.tsx`): the demo's is told to leave both out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2,-sandbox_capacity_limits" });
+
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const J = JSON.stringify;
 const live = !!process.env.CHROME;

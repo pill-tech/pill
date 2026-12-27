@@ -83,7 +83,7 @@ struct World {
 fn config(data: &Path, offered: bool) -> Config {
     let mut config = Config::at(data);
     config.tick_ms = 50;
-    config.features_override = offered.then(|| OFFERED.to_owned());
+    config.features_override = (!offered).then(|| format!("-{OFFERED}"));
     config
 }
 

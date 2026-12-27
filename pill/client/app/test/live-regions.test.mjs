@@ -287,7 +287,10 @@ test("#7826 N1: the @ list's count is said from the page's body, never from a li
     await app.run(`(document.querySelector('#msg').focus(), true)`);
     await app.send("Input.insertText", { text: "@" });
     await app.until(`!!document.querySelector('.mnp .mni')`, 10_000).catch(async () => assert.fail(`the @ list opens: ${J(await app.run(`document.querySelector('#msg')?.textContent ?? document.querySelector('#msg')?.value`))}`));
-    await app.until(`/^\\d+ suggestions?\\. Up and Down to choose, Enter to insert/.test(${S}.textContent)`, 5_000).catch(async () => assert.fail(`the count is said: ${J(await app.run(`${S}.textContent`))}`));
+    // By the list's own region, or by the app's announcer once all it can cite is read (`Composer.tsx` `citeRead`): both on the page's body.
+    const said = `[${S}, document.querySelector('[data-announcer=polite]')].map((e) => e?.textContent.trim() ?? '')`;
+    await app.until(`(${said}).some((w) => /^\\d+ suggestions?\\. Up and Down to choose, Enter to insert/.test(w))`, 10_000).catch(async () => assert.fail(`the count is said: ${J(await app.run(said))}`));
+    assert.equal(await app.run(`!!document.querySelector('[data-announcer=polite]')?.closest('.cmp, .th, .col, .rail, .main')`), false, "the announcer stands outside every pane");
     assert.deepEqual(await app.run(liveIn(".cmp")), [], "no live region in the composer");
     await key(app, "Escape", 27);
   } finally {

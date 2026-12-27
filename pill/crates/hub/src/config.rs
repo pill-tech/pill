@@ -1609,26 +1609,32 @@ mod tests {
         assert_eq!(told.unknown, ["no_such_part"]);
     }
 
-    /// The Vault password is a part of the table like any other: lived with
-    /// on Redpill, and dark on Stable unless told on there, or by itself.
+    /// The Vault password is a part of the table like any other: offered on
+    /// either track, unless the hub is told to leave it out; and by itself,
+    /// whatever else it is told.
     #[test]
-    fn the_vault_password_is_offered_on_redpill_and_elsewhere_only_where_it_is_told_to() {
+    fn the_vault_password_is_offered_on_every_track_unless_it_is_left_out_by_name() {
         let mut config = Config::at("/nowhere");
         config.app_version = "0.1.1+abc123".into();
-        assert!(!config.offers_vault_password(), "dark on Stable");
+        assert!(config.offers_vault_password(), "Stable");
+        config.features_override = Some("-vault_password".into());
+        assert!(!config.offers_vault_password(), "left out by name on Stable");
         config.vault_password_enabled = true;
         assert!(config.offers_vault_password(), "PILL_HUB_VAULT_PASSWORD=1");
+        config.features_override = None;
         config.vault_password_enabled = false;
         config.redpill_enabled = true;
         assert!(config.offers_vault_password(), "PILL_HUB_REDPILL=1");
         config.features_override = Some("-vault_password".into());
-        assert!(!config.offers_vault_password(), "left out by name");
+        assert!(!config.offers_vault_password(), "left out by name on Redpill");
         config.features_override = None;
         config.redpill_enabled = false;
         config.app_version = "0.1.1-redpill.46+abc123".into();
         assert!(config.offers_vault_password(), "a Redpill build");
         config.app_version = "0.1.1+abc123".into();
-        config.features_override = Some("vault_password".into());
+        config.features_override = Some("none".into());
+        assert!(!config.offers_vault_password(), "told to offer nothing");
+        config.features_override = Some("none,vault_password".into());
         assert!(config.offers_vault_password() && config.resolve_advertised_features().unknown.is_empty(), "the table has it");
         config.features_override = Some("all, -vault_password".into());
         assert!(!config.offers_vault_password());

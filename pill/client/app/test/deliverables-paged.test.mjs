@@ -2,7 +2,7 @@
 // as every hub does unless told to leave it out): agents' pages beside deliverables, a search and a kind that reach past
 // what is loaded, Load more to the list's end, a look again that keeps the depth, and a page that opens as what it is.
 // Then what a cold load, a hub updated under the open screen and one told to leave it out make of it, and the filter
-// under a finger. The real app on a real hub, over more than one page of rows. A Redpill hub offers the Library's grid too
+// under a finger. The real app on a real hub, over more than one page of rows. Every hub offers the Library's grid too
 // (`feat:deliverables_library_v2`), which a device sees until it picks the list: the list is picked here, and the last test
 // is the grid's, over the same pages.
 

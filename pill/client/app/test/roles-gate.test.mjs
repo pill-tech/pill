@@ -1,6 +1,7 @@
 // Which Roles a project has (`feat:roles_ux_v2`, roles/RolesScreen.tsx): the redesigned ones only where the
 // hub says so, and Roles as it was, whole, everywhere else. Read as source, then on a real hub in Chrome: a Stable hub
-// told nothing, a Redpill one, one told by name, and a page left open while its hub is told one and then the other.
+// and a Redpill one told nothing, each told to leave it out, and a page left open while its hub is told one and then the
+// other.
 //
 //   CHROME=… node --test test/roles-gate.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -94,10 +95,10 @@ const menuOf = async (app, name) => {
 };
 
 for (const [name, env, on] of [
-  ["a Stable hub told nothing", {}, false],
+  ["a Stable hub told to leave it out", { PILL_HUB_FEATURES: "-roles_ux_v2" }, false],
   ["a Redpill hub told to leave it out", { PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: "-roles_ux_v2" }, false],
   ["a Redpill hub told nothing", { PILL_HUB_REDPILL: "1" }, true],
-  ["a hub told to by name", { PILL_HUB_FEATURES: "roles_ux_v2" }, true],
+  ["a Stable hub told nothing", {}, true],
 ]) {
   test(`${name}: ${on ? "the redesigned Roles, and a role's address is its page" : "Roles as it was, and a role's address is its list"}`, chrome, async (t) => {
     const app = await open(t, env, { listen: true });
@@ -144,7 +145,7 @@ for (const [name, env, on] of [
 }
 
 test("on a phone, a role's address on a hub that does not offer it: the list, and one Back leaves it", chrome, async (t) => {
-  const app = await open(t, {}, { width: 390, height: 844 });
+  const app = await open(t, { PILL_HUB_FEATURES: "-roles_ux_v2" }, { width: 390, height: 844 });
   try {
     await ready(app);
     const project = app.world.projects[0];
