@@ -68,6 +68,8 @@
 
 /* A phone's spoken draft: the wave and its x, no word, and no @ button, so the row keeps its place chip whole. */
 .bd .phn form.comp:has(>.comp-bar>.has-vcd)>.comp-bar>.tools>.comp-at{display:none}
+/* Nor beside a place that is locked, which says its whole name (typing @ opens the list all the same). */
+.bd .phn form.comp:has(>.comp-bar>.comp-r>[data-locked])>.comp-bar>.tools>.comp-at{display:none}
 .bd .phn form.comp>.comp-bar>.comp-r>.vcd-pill>.vcd-l{display:none}
 
 /* Dictation takes the row of controls over, never the words: what was typed stays in view above the wave. */
