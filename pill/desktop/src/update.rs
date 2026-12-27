@@ -678,6 +678,8 @@ pub struct UpdaterService {
     relaunch: AtomicBool,
     /// Nothing goes in as Pill ends ([`UpdaterService::stand_down`]).
     stood_down: AtomicBool,
+    /// Pill could not start, and has not since ([`UpdaterService::boot_failed`]).
+    boot_failed: AtomicBool,
 }
 
 /// While there is one, the updater neither downloads a build nor restarts Pill for one ([`UpdaterService::hold`]).
@@ -723,6 +725,7 @@ impl UpdaterService {
             looping: AtomicBool::new(false),
             relaunch: AtomicBool::new(false),
             stood_down: AtomicBool::new(false),
+            boot_failed: AtomicBool::new(false),
         }
     }
 
@@ -824,6 +827,7 @@ impl UpdaterService {
     }
 
     fn start_with(self: &Arc<Self>, checks_off: bool) {
+        self.boot_failed.store(false, Ordering::SeqCst);
         if self.looping.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -879,26 +883,28 @@ impl UpdaterService {
     /// A build staged before (by an earlier launch, or before a change of
     /// channel and back): ready at once, checked again. One the swap could not
     /// put in place says so, once, and so does one the swap itself refused and
-    /// dropped.
+    /// dropped. The note either left goes only once that is said: where the
+    /// page has moved on by itself meanwhile, the next launch says it.
     fn take_staged(&self) {
         let (channel, turn) = {
             let inner = lock(&self.inner);
             (inner.channel.clone(), inner.turn)
         };
         let refused = folder(&self.data).join(SWAP_REFUSED);
-        let dropped = std::fs::read_to_string(&refused).ok().map(|said| said.trim().to_owned());
-        let _ = std::fs::remove_file(&refused);
-        let (version, swap_failed) = match self.held(&channel, |_| true) {
+        let (version, failed) = match self.held(&channel, |_| true) {
             Some(build) => {
                 let failed = build.file.with_file_name(SWAP_FAILED);
-                let swap_failed = failed.exists();
-                let _ = std::fs::remove_file(&failed);
-                (build.version, swap_failed)
+                (build.version, failed.exists().then_some(failed))
             }
             None => {
+                let dropped = std::fs::read_to_string(&refused).ok().map(|said| said.trim().to_owned());
                 let newer = |said: &String| matches!((Version::parse(said), Version::parse(&self.current)), (Ok(v), Ok(own)) if v > own);
-                let Some(version) = dropped.filter(newer) else { return };
-                (version, true)
+                let Some(version) = dropped.filter(newer) else {
+                    // Of a version this one is at or past: nothing to say any more.
+                    let _ = std::fs::remove_file(&refused);
+                    return;
+                };
+                (version, Some(refused.clone()))
             }
         };
         let mut inner = lock(&self.inner);
@@ -906,12 +912,16 @@ impl UpdaterService {
             return;
         }
         inner.version = Some(version);
-        if swap_failed {
+        if failed.is_some() {
             inner.at(Phase::Error, Some(Fault::SwapFailed));
         } else {
             inner.at(Phase::Ready, None);
         }
         self.told(&inner);
+        // Said now; and a build in hand leaves nothing to say of one dropped before it.
+        for note in failed.iter().chain([&refused]) {
+            let _ = std::fs::remove_file(note);
+        }
     }
 
     /// The person asked to look now, on `channel` when they named one.
@@ -969,9 +979,10 @@ impl UpdaterService {
                 match decision {
                     Decision::Stage(artifact) => {
                         // What will go wrong again by itself stays said until the person tries it; a download the network cut
-                        // short is offered again.
+                        // short is offered again. Tried while this looked (Retry), it stands as that left it.
                         let stuck = matches!(was_fault, Some(Fault::VerifyFailed | Fault::NoSpace | Fault::SwapFailed));
-                        let fault = was_fault.filter(|_| stuck && !asked && was == Phase::Error && knew.as_deref() == Some(manifest.version.as_str()));
+                        let still = was == Phase::Error && inner.phase == Phase::Error;
+                        let fault = was_fault.filter(|_| stuck && !asked && still && knew.as_deref() == Some(manifest.version.as_str()));
                         let ready = held.as_deref() == Some(manifest.version.as_str());
                         inner.offer = Some(Offer { version: manifest.version, published_at: manifest.published_at, notes: manifest.notes, artifact, signed });
                         inner.at(if fault.is_some() { Phase::Error } else if ready { Phase::Ready } else { Phase::Available }, fault);
@@ -1299,6 +1310,17 @@ impl UpdaterService {
         self.stood_down.store(true, Ordering::SeqCst);
     }
 
+    /// Pill could not start, and says so in a window with no word of updates:
+    /// the build an earlier launch staged goes in as it quits, for it may be
+    /// what mends it. So does one whose swap failed before, which only the page
+    /// that is not there could try again. Until Pill has started
+    /// ([`UpdaterService::start`]); nothing, once it had.
+    pub fn boot_failed(&self) {
+        if !self.looping.load(Ordering::SeqCst) {
+            self.boot_failed.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Whether Pill opens again after this quit, for the update.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn reopens(&self) -> bool {
@@ -1314,7 +1336,9 @@ impl UpdaterService {
 
     /// [`UpdaterService::quitting`], for the process `pid` to end. Exactly the
     /// version said to be ready goes in: never one a newer look has passed by
-    /// or taken back, whatever else is on the disk.
+    /// or taken back, whatever else is on the disk. Where Pill never started,
+    /// nothing was said and nothing looked: the newest staged does
+    /// ([`UpdaterService::boot_failed`]).
     fn quitting_as(&self, pid: u32, reopen: bool) -> Option<std::process::Child> {
         if self.stood_down.load(Ordering::SeqCst) {
             return None;
@@ -1324,7 +1348,12 @@ impl UpdaterService {
             (inner.channel.clone(), inner.known().filter(|_| matches!(inner.phase, Phase::Ready | Phase::Restarting)))
         };
         let relaunch = reopen && self.relaunch.load(Ordering::SeqCst);
-        let build = version.filter(|_| !self.unproven()).and_then(|version| self.held_as(&channel, &version));
+        let build = match version {
+            _ if self.unproven() => None,
+            Some(version) => self.held_as(&channel, &version),
+            None if self.boot_failed.load(Ordering::SeqCst) => self.held(&channel, |_| true),
+            None => None,
+        };
         apply_on_quit(&self.data, &self.current, build, self.target().as_deref(), |target| self.source.requirement(target), relaunch, pid)
     }
 
@@ -1363,7 +1392,8 @@ pub const BUSY: &str = "busy";
 fn tidy(data: &Path, current: &str) {
     let Ok(entries) = std::fs::read_dir(folder(data)) else { return };
     let Ok(own) = Version::parse(current) else { return };
-    for entry in entries.flatten().filter(|e| e.path().is_dir()) {
+    // A folder itself, never a link to one: as `staged`.
+    for entry in entries.flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
         let past = entry.file_name().to_str().and_then(|name| Version::parse(name).ok()).is_some_and(|v| v <= own);
         if past {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -1513,9 +1543,10 @@ pub fn swap_target() -> Option<PathBuf> {
     }
 }
 
-/// The AppImage this program (`exe`) runs from: the file `$APPIMAGE` names,
-/// itself and never a link to it, when `exe` lies in the folder that AppImage
-/// is mounted at (`$APPDIR`). A Pill installed from a package and opened by
+/// The AppImage this program (`exe`) runs from: the file `$APPIMAGE` names, or
+/// the one it leads to when it names a link (so the swap replaces that file
+/// and the link still opens it), when `exe` lies in the folder that AppImage is
+/// mounted at (`$APPDIR`). A Pill installed from a package and opened by
 /// another program's AppImage has that one's two variables, and is not in it:
 /// what they name is never Pill's to replace.
 #[cfg_attr(windows, allow(dead_code))]
@@ -2547,6 +2578,8 @@ pub(crate) mod tests {
         Slowly(Vec<u8>),
         /// Its length said, and the line cut half way.
         Cut(Vec<u8>),
+        /// Whole, once the test says so.
+        Held(Vec<u8>, Arc<AtomicBool>),
     }
 
     #[derive(Clone, Default)]
@@ -2586,10 +2619,13 @@ pub(crate) mod tests {
                 let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
                 return;
             };
-            let (Answer::Whole(body) | Answer::Slowly(body) | Answer::Cut(body)) = &answer;
+            if let Answer::Held(_, go) = &answer {
+                until("the test lets it answer", || go.load(Ordering::SeqCst));
+            }
+            let (Answer::Whole(body) | Answer::Slowly(body) | Answer::Cut(body) | Answer::Held(body, _)) = &answer;
             let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
             match &answer {
-                Answer::Whole(body) => drop(stream.write_all(body)),
+                Answer::Whole(body) | Answer::Held(body, _) => drop(stream.write_all(body)),
                 Answer::Cut(body) => drop(stream.write_all(&body[..body.len() / 2])),
                 Answer::Slowly(body) => {
                     for piece in body.chunks(CHUNK) {
@@ -2604,6 +2640,15 @@ pub(crate) mod tests {
 
         fn put(&self, path: &str, answer: Answer) {
             lock(&self.paths).insert(path.to_owned(), answer);
+        }
+
+        /// What `path` is answered with waits for what this gives to be set.
+        fn hold(&self, path: &str) -> Arc<AtomicBool> {
+            let go = Arc::new(AtomicBool::new(false));
+            let mut paths = lock(&self.paths);
+            let Some(Answer::Whole(body)) = paths.get(path).cloned() else { panic!("{path}: nothing whole to hold") };
+            paths.insert(path.to_owned(), Answer::Held(body, go.clone()));
+            go
         }
 
         /// How many times `path` was asked for.
@@ -3686,6 +3731,132 @@ pub(crate) mod tests {
         server.put("/build.tar.gz", Answer::Whole(build));
         assert_eq!(service.download().unwrap().phase, Phase::Downloading);
         assert_eq!(settled(&service).phase, Phase::Ready);
+    }
+
+    /// A swap that failed, or that refused its build, is said even when the
+    /// page looked first: what says so stays until it is said, and no longer.
+    #[test]
+    fn a_failed_swap_is_said_by_the_next_launch_when_the_page_looked_first() {
+        let said = |s: UpdaterState| (s.phase, s.version, s.error_code);
+        let failed = (Phase::Error, Some("0.2.0".to_owned()), Some("swap_failed"));
+        for refused in [false, true] {
+            let scratch = Scratch::new(&format!("said-late-{refused}"));
+            let (server, source) = Server::start();
+            let note = if refused {
+                std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+                folder(&scratch.data()).join(SWAP_REFUSED)
+            } else {
+                stage_by_hand(&scratch, "0.2.0").join(SWAP_FAILED)
+            };
+            std::fs::write(&note, b"0.2.0\n").unwrap();
+            server.publish(&source, "stable", "0.2.0", 2, Some(&scratch.build("0.2.0")));
+            let service = scratch.service(&source);
+            let first = service.check(None).unwrap();
+            assert_eq!(first.phase, if refused { Phase::Available } else { Phase::Ready });
+            service.take_staged();
+            assert_eq!(service.state(), first, "refused {refused}: what the page was told stands");
+            assert!(note.exists(), "refused {refused}: not said yet");
+
+            let next = scratch.service(&source);
+            next.take_staged();
+            assert_eq!(said(next.state()), failed, "refused {refused}");
+            assert!(!note.exists(), "refused {refused}: said once");
+        }
+        // Of the version that runs by now: nothing to say, and not kept.
+        let scratch = Scratch::new("said-past");
+        std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+        let note = folder(&scratch.data()).join(SWAP_REFUSED);
+        std::fs::write(&note, b"0.1.0\n").unwrap();
+        let service = scratch.service(&Server::start().1);
+        service.take_staged();
+        assert_eq!((service.state().phase, note.exists()), (Phase::Idle, false));
+    }
+
+    /// Retry on a failed swap while the launch's own look is still out: ready
+    /// stays ready as that look ends, and a release it finds taken back is let
+    /// go all the same.
+    #[test]
+    fn a_retry_stands_past_the_look_it_was_pressed_during() {
+        for taken_back in [false, true] {
+            let scratch = Scratch::new(&format!("retry-{taken_back}"));
+            let (server, source) = Server::start();
+            let at = stage_by_hand(&scratch, "0.2.0");
+            std::fs::write(at.join(SWAP_FAILED), b"").unwrap();
+            let build = std::fs::read(at.join("build.tar.gz")).unwrap();
+            if taken_back {
+                server.publish(&source, "stable", "0.1.0", 3, None);
+            } else {
+                server.publish(&source, "stable", "0.2.0", 3, Some(&build));
+            }
+            let go = server.hold("/channels/stable.json");
+            let service = scratch.service(&source);
+            service.take_staged();
+            assert_eq!(service.state().error_code, Some("swap_failed"));
+            let looking = service.clone();
+            let look = std::thread::spawn(move || looking.look(false));
+            until("the look is out", || server.asked("/channels/stable.json") == 1);
+            assert_eq!(service.download().unwrap().phase, Phase::Ready);
+            go.store(true, Ordering::SeqCst);
+            look.join().unwrap();
+            let state = service.state();
+            let stands = if taken_back { (Phase::Idle, None, None) } else { (Phase::Ready, Some("0.2.0"), None) };
+            assert_eq!((state.phase, state.version.as_deref(), state.error_code), stands, "taken back {taken_back}");
+            assert_eq!(at.exists(), !taken_back);
+            assert_eq!(server.asked("/build.tar.gz"), 0);
+        }
+    }
+
+    /// Pill could not start: what an earlier launch staged goes in as it
+    /// quits, one whose swap failed before too. Not without that, nor while
+    /// this version is on probation, nor once Pill has started after all.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_build_goes_in_at_the_quit_when_pill_could_not_start() {
+        for failed_before in [false, true] {
+            let scratch = Scratch::new(&format!("no-start-{failed_before}"));
+            let (_, source) = Server::start();
+            let at = stage_by_hand(&scratch, "0.2.0");
+            if failed_before {
+                std::fs::write(at.join(SWAP_FAILED), b"").unwrap();
+            }
+            let service = scratch.service(&source);
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "still starting");
+            service.boot_failed();
+            let old = old_of(&scratch.app());
+            scratch.program(&old, "0.0.9");
+            assert!(service.quitting_as(gone_pid(), true).is_none(), "on probation");
+            std::fs::remove_dir_all(&old).unwrap();
+            assert_eq!(service.state().phase, Phase::Idle, "nothing is said of it");
+            assert_eq!(at.join(SWAP_FAILED).exists(), failed_before, "nor is what is still to say let go");
+            assert!(service.quitting_as(gone_pid(), true).unwrap().wait().unwrap().success());
+            assert_eq!(scratch.version(), "0.2.0");
+        }
+        // "Try again" started it: as any launch from then on.
+        let scratch = Scratch::new("no-start-then");
+        let (server, source) = Server::start();
+        std::fs::write(stage_by_hand(&scratch, "0.2.0").join(SWAP_FAILED), b"").unwrap();
+        let service = scratch.service(&source);
+        service.boot_failed();
+        service.start_with(true);
+        until("the failed swap is said", || service.state().error_code == Some("swap_failed"));
+        service.boot_failed();
+        assert!(service.quitting_as(gone_pid(), true).is_none(), "the person has not tried it again");
+        assert_eq!((scratch.version().as_str(), server.asked("/channels/stable.json")), ("0.1.0", 0));
+    }
+
+    /// A link among the staged builds is not one of them: what it leads to is
+    /// left alone.
+    #[cfg(unix)]
+    #[test]
+    fn tidying_follows_no_link() {
+        let scratch = Scratch::new("tidy-link");
+        let elsewhere = scratch.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("mine.part"), b"x").unwrap();
+        std::fs::create_dir_all(folder(&scratch.data())).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder(&scratch.data()).join("0.3.0")).unwrap();
+        tidy(&scratch.data(), "0.1.0");
+        assert!(elsewhere.join("mine.part").is_file());
     }
 
     /// Whatever is asked with nothing to act on is answered, never left

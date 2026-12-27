@@ -1559,7 +1559,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         title={t("settings.updates.restartUpdate")}
         lead={t("settings.updates.pillReopens", { plainVersion: plainVersion(own()?.version) })}
         ok={t("settings.updates.restart")}
-        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
+        stops={stopsNow()}
         busy={ownBusy() || adding()}
         onOk={() => void restartOwn()}
         onCancel={() => setAsking("")}

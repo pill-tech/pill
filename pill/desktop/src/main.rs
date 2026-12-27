@@ -314,6 +314,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
                     put_back(&app, &target, Some(finish));
                     return;
                 }
+                shell.updater.boot_failed();
                 let _ = app.run_on_main_thread(move || {
                     show_failure(&handle);
                     drop(finish);
@@ -390,6 +391,7 @@ fn boot_with_no_hub(app: AppHandle, finish: FinishBoot, saved: &workspace::Saved
             if let Some(target) = probation {
                 return put_back(&app, &target, Some(finish));
             }
+            shell.updater.boot_failed();
             let _ = app.run_on_main_thread(move || {
                 show_failure(&handle);
                 drop(finish);

@@ -1839,7 +1839,7 @@ test("The desktop app's update that did not go says why and is tried again; one 
     step("staged, over Home: a toast with Restart, which asks on Updates while threads run");
     await close(app);
     await move(app, { phase: "ready", bytes_done: null });
-    const toast = await app.until(`(() => { const c = [...document.querySelectorAll('.u-toast-card')].find((x) => /0\\.3\\.0 ready to install/.test(x.textContent)); return c ? [...c.querySelectorAll('button')].map((b) => b.textContent.trim()) : false; })()`, 10_000);
+    const toast = await app.until(`(() => { const c = [...document.querySelectorAll('.u-toast-card')].find((x) => /0\\.3\\.0 ready/.test(x.textContent)); return c ? [...c.querySelectorAll('button')].map((b) => b.textContent.trim()) : false; })()`, 10_000);
     assert.ok(toast.includes("Restart"), J(toast));
     await app.run(`[...document.querySelectorAll('.u-toast-card button')].find((b) => b.textContent.trim() === 'Restart').click()`);
     await app.until(`location.hash === '#/settings/updates' && ${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`, 15_000);
@@ -1939,18 +1939,18 @@ test("The desktop app's toasts: a staged update leaves by itself and is not put 
     await app.until(`${ownPhase} === 'ready'`);
     await close(app);
     await sleep(800);
-    await noToast(app, "ready to install");
+    await noToast(app, "0.3.0 ready");
     await move(app, { version: "0.3.1" });
-    await toastUp(app, "0.3.1 ready to install");
+    await toastUp(app, "0.3.1 ready");
 
     step("it leaves by itself, as any toast with an action, and stays away");
-    await app.until(`![...document.querySelectorAll('.u-toast-card')].some((c) => /ready to install/.test(c.textContent))`, 12_000);
+    await app.until(`![...document.querySelectorAll('.u-toast-card')].some((c) => /0\\.3\\.1 ready/.test(c.textContent))`, 12_000);
     await app.run(`(location.hash = '#/settings/general', true)`);
     await sleep(500);
     await close(app).catch(() => {});
     await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
     await sleep(800);
-    await noToast(app, "ready to install");
+    await noToast(app, "0.3.1 ready");
   } finally {
     await app.close();
   }
@@ -2020,10 +2020,43 @@ test("Connected to another device's hub, the desktop app keeps its own track and
 
     step("ready: its toast restarts at once, for that hub's threads go on without it");
     await move(app, { phase: "ready" });
-    await toastUp(app, "0.3.0 ready to install");
-    await pressToast(app, "0.3.0 ready to install", "Restart");
+    await toastUp(app, "0.3.0 ready");
+    await pressToast(app, "0.3.0 ready", "Restart");
     await app.until(`__updater.state.phase === 'restarting'`, 5_000);
     assert.equal(await app.run(`!!${CONFIRM}`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The running threads' list as a slow worker leaves it: not read until `__heldThreads()`. Set before Updates opens. */
+const HOLD_THREADS = `(() => {
+  const p = __pill.the(), list = p.list.bind(p), watchList = p.watchList.bind(p), waiting = [];
+  const held = (s) => !window.__threadsRead && s?.kind === 'thread' && s.where?.state === 'running';
+  p.list = (s) => (held(s) ? undefined : list(s));
+  p.watchList = (s, cb) => {
+    if (!held(s)) return watchList(s, cb);
+    let stop = () => {}, gone = false;
+    waiting.push(() => { if (gone) return; stop = watchList(s, cb); const now = list(s); if (now) cb(now); });
+    return () => { gone = true; stop(); };
+  };
+  window.__heldThreads = () => { window.__threadsRead = true; waiting.forEach((go) => go()); return waiting.length; };
+  return true;
+})()`;
+
+test("Restart to update before the running threads are read: the confirm says it is checking, never that nothing stops", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await withShell(app, { phase: "ready", version: "0.3.0" });
+    await app.run(HOLD_THREADS);
+    await updates(app);
+    await app.until(`${ownPhase} === 'ready'`, 15_000);
+    await app.run(click(OWN, "Restart to update"));
+    await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`);
+    assert.deepEqual(await app.run(`[!!${CONFIRM}.querySelector('.us-stops-wait'), /Nothing else stops/.test(${CONFIRM}.textContent)]`), [true, false]);
+    assert.ok((await app.run(`__heldThreads()`)) > 0, "nothing was held");
+    await app.until(`!${CONFIRM}.querySelector('.us-stops-wait') && /Running threads/.test(${CONFIRM}.textContent)`, 10_000);
+    assert.deepEqual(await asked(app), [], "restarted before it was agreed to");
   } finally {
     await app.close();
   }
@@ -2034,8 +2067,8 @@ test("With no thread running, the desktop app's toast restarts at once", async (
   try {
     await withShell(app, { phase: "ready", version: "0.3.0" });
     assert.equal(rows(app.hub, "thread").filter((r) => r.state === "running").length, 0);
-    await toastUp(app, "0.3.0 ready to install", 15_000);
-    await pressToast(app, "0.3.0 ready to install", "Restart");
+    await toastUp(app, "0.3.0 ready", 15_000);
+    await pressToast(app, "0.3.0 ready", "Restart");
     await app.until(`__updater.state.phase === 'restarting'`, 5_000);
     assert.deepEqual((await asked(app)).map(([n]) => n), ["restart"]);
   } finally {

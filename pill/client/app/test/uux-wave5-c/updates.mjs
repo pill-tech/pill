@@ -672,10 +672,10 @@ test("the desktop app's own update: taken from the shell alone, never by a rollo
   // running, it goes at once.
   assert.match(S, /const threads = useRowsLoaded\("thread", \(\) => \(\{ kind: "thread", where: \{ state: "running" \} \}\)\);/);
   assert.match(S, /const askRestart = \(\) => \(ownHub\(\) && \(!threads\.loaded\(\) \|\| runningThreads\(\)\.length > 0\) \? \(setWhy\(""\), setAsking\("restart"\)\) : void restartOwn\(\)\);/);
-  assert.match(S, /open=\{asking\(\) === "restart"\}[\s\S]{0,260}ok="Restart"\s+stops=\{updateStops\(/);
+  assert.match(S, /open=\{asking\(\) === "restart"\}[\s\S]{0,260}ok="Restart"\s+stops=\{\{ \.\.\.updateStops\([^\n]*\), busy: !threads\.loaded\(\) \}\}/, "nothing said of threads not read yet");
   // The toast: staged, said once, and never over Updates (the one card's rules).
   const banner = source("shell/Update.tsx");
-  assert.match(banner, /`\$\{plainVersion\(version\)\} ready to install`/);
+  assert.match(banner, /`\$\{plainVersion\(version\)\} ready`/);
   assert.match(banner, /action: \{ label: "Restart", primary: true, keepOpen: true, disabled: wait, run: \(\) => void restart\(\) \}/);
   // The app's file is moved into Applications or updated, never both: Update, Retry and Restart wait, here and there.
   assert.match(S, /const adding = \(\) => appImageMoving\(appImage\(\)\);/);
