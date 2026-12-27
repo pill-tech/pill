@@ -3496,7 +3496,7 @@ dependencies = [
 
 [[package]]
 name = "pill-coalition"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -3507,7 +3507,7 @@ dependencies = [
 
 [[package]]
 name = "pill-files"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "ignore",
@@ -3521,14 +3521,14 @@ dependencies = [
 
 [[package]]
 name = "pill-git-confine"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "pill-git-handoff"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "libc",
  "pill-git-confine",
@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "pill-macpkg"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "roxmltree",
@@ -3547,7 +3547,7 @@ dependencies = [
 
 [[package]]
 name = "pill-node"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "pill-platform"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "libc",
  "pill-proto",
@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "pill-proto"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "memchr",
  "schemars",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "pill-release"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -3650,7 +3650,7 @@ dependencies = [
 
 [[package]]
 name = "pill-shim"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "pill-trigger-engine"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "pill-platform",
  "pill-proto",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "pill-vault-sync"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

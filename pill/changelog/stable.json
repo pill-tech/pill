@@ -3,6 +3,206 @@
   "channel": "stable",
   "releases": [
     {
+      "version": "1.0.2",
+      "released_at": "2026-12-27",
+      "title": "Full Desktop in-app updater, redesigned Routines, Roles, Vault, and Isolated VMs, Word review UI, and Deliverables Library Grid",
+      "summary": "Pill 1.0.2 introduces a full Desktop in-app updater with live progress and one-click restart, scheduled auto-updates, redesigned Routines, project Roles, Vault, and Isolated VMs settings, in-app Word tracked changes and margin comments review, a visual Deliverables Library Grid, inline Inbox answer switching, and Cloud Sandbox capacity limits with InstaBox t3os templates. It also brings an optional Vault password and agent Vault credential writes, Views upgrades, Expanded Deliverable stepping, @ citations and sent paste chips in the Composer, live integration subscriptions, browser sign-in for five hosting CLIs, local sign-in adoption, unified Your Browser with Dia, Dropbox Sign, an Open Source Licenses viewer, faster web launch, and broad security hardening.",
+      "highlights": [
+        {
+          "id": "desktop-in-app-updater-and-update-controls",
+          "title": "Full Desktop in-app updater, scheduled auto-updates, and update alerts",
+          "description": "Update the Pill Desktop app right in place with live download progress, hardened signature and checksum verification, plain-language errors with Retry, one-click Restart to update with automatic reopen on macOS and Linux AppImage, and release-track sync with your Hub. You can also turn on in-app and push update notifications with deep links, schedule automatic update windows under Settings, Updates, Advanced, and download verified releases quietly in the background."
+        },
+        {
+          "id": "word-track-changes-review-and-deliverables-grid",
+          "title": "In-app Word tracked changes review, Deliverables Library Grid, and streamed previews",
+          "description": "Review Word (.docx) tracked changes and margin comments right inside Pill with All, Simple, and Clean markup modes, author filters, one-click accept or reject, tracked editing with undo, and threaded comment replies. Switch the Deliverables Library between a visual Grid with tailored per-file previews and List view, step through a thread's Deliverables one by one while Expanded, and open large files smoothly with streaming progress bars."
+        },
+        {
+          "id": "redesigned-routines-roles-and-isolated-vms",
+          "title": "Redesigned Routines, project Roles, and dedicated Isolated VMs settings",
+          "description": "Routines now group into Needs attention, On, and Paused (with an All projects view on Home), feature day-grouped run history, and add Duplicate routine, safe one-shot Test runs, next-runs preview with daily-limit warnings, and unsaved draft restore. Project Roles gain a fleet summary strip and dedicated per-role pages with live activity, while Isolated VMs move into their own top-level Settings section with hardware-aware presets, Memory and CPU headroom bars, and one-click Fit."
+        },
+        {
+          "id": "vault-redesign-optional-password-and-agent-writes",
+          "title": "Redesigned Vault, optional Vault password, and agent credential saving",
+          "description": "Settings, Vault is rebuilt as a full-width scannable table with recognized service icons, multi-select bulk actions, a slide-in inspector, and an always-open From vault finder on secret asks. You can now protect your Vault with an optional end-to-end encrypted password and recovery key, and let agents save newly created credentials into Vault or rotate agent-created ones with sealed storage, provenance, scope controls, and owner-only version history."
+        },
+        {
+          "id": "inbox-row-chooser-composer-citations-and-paste-chips",
+          "title": "Inline Inbox answer switching, Composer @ citations, and sent paste chips",
+          "description": "Inbox pins Notices at the top of a flatter row layout, adds Home scope filtering, lets you switch an Ask's answer directly from its row via menu or keys 1 to 9, and lets you attach files, references, or voice notes when dismissing an Ask. The streamlined Composer expands long drafts to full thread height, lets you @ cite threads, Outcomes, and tasks, and keeps long pastes as clean clickable chips inside sent messages."
+        },
+        {
+          "id": "cloud-sandbox-limits-instabox-templates-and-views",
+          "title": "Cloud Sandbox capacity limits, InstaBox t3os templates, and Views upgrades",
+          "description": "Drag to reorder cloud sandbox providers for failover priority, set overall and per-provider caps for max sandboxes, active threads, and concurrent jobs, and start cloud threads or heavy jobs from InstaBox t3os templates with a Default template picker in Settings, Sandboxes. Views add a title-bar switcher for pinned Views, data freshness indicators, earlier version previews, and six starter templates."
+        },
+        {
+          "id": "live-subscriptions-hosting-sign-in-local-adopt-and-browser",
+          "title": "Live integration subscriptions, five hosting CLIs, local sign-in adoption, Your Browser, and Dropbox Sign",
+          "description": "Let threads subscribe directly to live integration events through shared watchers, sign in through your browser to Fly.io, Railway, Netlify, Heroku, and PlanetScale, or adopt an existing CLI sign-in already on your Machine in one step. Dia and Chromium browsers now unify under one Your Browser page with automatic detection, Dropbox Sign joins built-in integrations, and Settings search can hand any query straight to an agent in a draft thread."
+        }
+      ],
+      "sections": [
+        {
+          "id": "updates-sandboxes-vms-and-roles",
+          "title": "Updates, Cloud Sandboxes, Isolated VMs & Roles",
+          "items": [
+            {
+              "id": "full-desktop-in-app-updater",
+              "title": "Full Desktop in-app updater with live progress and one-click restart",
+              "description": "Downloads and verifies Pill Desktop updates inside the app with live progress, hardened signature and checksum verification, plain-language errors with Retry, one-click Restart to update with automatic reopen on macOS and Linux AppImage, and automatic release-track synchronization with your Hub."
+            },
+            {
+              "id": "update-notifications-schedules-and-background-downloads",
+              "title": "Update alerts, scheduled auto-update windows, and background downloads",
+              "description": "Adds in-app and push notifications with deep links when new Pill releases arrive, plus Settings, Updates, Advanced controls to schedule automatic updates (Immediately, At night, Early morning, Evening, or Custom hours in your time zone) and download verified releases quietly in the background with Ready to install status."
+            },
+            {
+              "id": "cloud-sandbox-ordering-capacity-and-waiting",
+              "title": "Cloud Sandbox failover priority, capacity limits, and live waiting status",
+              "description": "Lets you drag to reorder cloud sandbox providers in Settings to control failover priority, set overall and per-provider limits for maximum sandboxes, active threads, and concurrent jobs, and follow clear waiting status in the Queue and on threads whenever work waits for an open slot."
+            },
+            {
+              "id": "instabox-t3os-templates-and-rollout-continuity",
+              "title": "InstaBox t3os templates, live rollout status, and out-of-memory diagnostics",
+              "description": "Adds InstaBox template discovery and selection (including t3os) for cloud threads and heavy jobs with a Default template picker in Settings, Sandboxes and automatic failover when a template is unsupported. Active cloud sandbox turns and warm bases stay running during Pill release rollouts, threads and the sidebar show Updating cloud sandbox while rollouts apply, draining Machines report clear update-drain status, stalled launches reconcile cleanly, and out-of-memory job failures report the exact memory peak and limit."
+            },
+            {
+              "id": "dedicated-isolated-vms-settings-section",
+              "title": "Dedicated Isolated VMs Settings section with presets and one-click Fit",
+              "description": "Moves Isolated VMs into a dedicated top-level Settings, System, Isolated VMs section with adaptive single- and multi-machine layouts, hardware-aware Light, Balanced, and Heavy presets, collapsed custom limits, a dual Memory and CPU headroom bar with one-click Fit, plain-English Network access choices, Use Isolated VMs by default with Undo, live Active VMs with Stop confirmations, and Who can use these VMs controls."
+            },
+            {
+              "id": "redesigned-roles-list-and-activity-page",
+              "title": "Redesigned project Roles list and per-role live activity page",
+              "description": "Replaces the older project Roles screen with a fleet overview strip and scannable rows displaying each role's model, failover count, run location, and active concurrency, opening into dedicated per-role pages grouped into Engine, Execution, and Access beside a live activity panel with High Contrast and touch polish."
+            }
+          ]
+        },
+        {
+          "id": "deliverables-office-views-and-routines",
+          "title": "Deliverables, Pill Office, Views & Routines",
+          "items": [
+            {
+              "id": "word-track-changes-and-margin-comments-ui",
+              "title": "In-app Word tracked changes and margin comments review UI",
+              "description": "Adds native review controls for Word (.docx) Deliverables across Deliverable views, Compare, and the Side Panel: switch between All, Simple, and Clean markup modes, filter revisions by author, accept or reject individual or all changes in one click, make tracked edits with undo and redo, and read or reply to threaded margin comments in a unified composer with balanced Light-mode review bar contrast."
+            },
+            {
+              "id": "deliverables-library-grid-and-thread-stepper",
+              "title": "Visual Deliverables Library Grid and Expanded thread stepper",
+              "description": "Adds a Grid and List toggle to the Deliverables Library with tailored miniature content previews for documents, Pages, spreadsheets, syntax-colored code and diffs, images, audio waveforms, video strips, PDFs, slides, HTML, and 3D models, plus automatic tile recovery after disconnects. While viewing any Deliverable Expanded, use Previous and Next controls to step cleanly through the rest of that thread's files."
+            },
+            {
+              "id": "streamed-deliverables-pr-cards-and-spreadsheets",
+              "title": "Streamed Deliverable previews, Pull Request card fixes, and Spreadsheets polish",
+              "description": "Removes too-large-to-preview dead-ends across HTML, Markdown, plain text, images, SVG, spreadsheets, Office documents, and 3D models with smooth streaming and download progress bars. Refines Pull Request cards at narrow widths and edge cases (fork markers, Checks failed wording, Compare capsule bars, and changed reviewer verdicts), fixes Spreadsheets frozen panes, zoomed WebKit grids, wide-cell drags, Firefox Escape paste, grid seams, and active-cell scroll tracking, aligns Compare headers on one level line, and polishes phone Deliverable headers, Notice filename wrapping, and right-to-left Docs navigation."
+            },
+            {
+              "id": "views-title-switcher-freshness-and-templates",
+              "title": "Views title switcher, data freshness, version previews, and starter templates",
+              "description": "Lets you switch between pinned Views directly from the open View's title menu, displays dataset freshness in the top bar and a redesigned About this view sheet (grouped into Facts, Data, and Actions), previews earlier View versions before restoring, starts new Views from six starter templates without auto-sending, and draws whole-number gridlines on View charts for whole-number counts."
+            },
+            {
+              "id": "redesigned-routines-history-and-test-run",
+              "title": "Grouped Routines, day-grouped run history, Duplicate, and safe Test runs",
+              "description": "Groups routines into Needs attention, On, and Paused (with an All projects view on Home), rebuilds each routine's run history into a day-grouped list that folds skipped checks and jumps straight to the thread a run started, and introduces a task-first form with Duplicate routine, safe one-shot Test runs, next-runs preview with daily-limit warnings, and unsaved draft restore."
+            }
+          ]
+        },
+        {
+          "id": "inbox-discussions-composer-and-interface",
+          "title": "Inbox, Discussions, Composer & Interface",
+          "items": [
+            {
+              "id": "redesigned-inbox-row-chooser-and-home-scope",
+              "title": "Redesigned Inbox, inline row answer switching, Home scope, and Dismiss-Ask attachments",
+              "description": "Pins Notices at the top of a flatter Inbox row layout with concise single-line answers, subtle comment icons, unified sweep counts, and a Home option in the Inbox scope picker. Switch an Ask's answer directly from its row via the answer menu or number keys 1 to 9, attach files, references, or voice notes when dismissing an Ask, copy IDs in one tap with inline Notice chips, and avoid accidental whole-screen selection during long-press or drag-to-approve or unexpected scroll jumps on All clear."
+            },
+            {
+              "id": "composer-citations-expand-drafts-and-sent-paste-chips",
+              "title": "Streamlined Composer, @ citations, expandable drafts, and sent paste chips",
+              "description": "Gives your text the full width of the composer above one clean control row, lets you @ cite threads, Outcomes, and tasks, expands long drafts to full thread height (press Escape to shrink back), keeps long pastes as clickable inline chips showing kind and line count inside sent messages, and rests quietly on phones until typing. Also redesigns the Snippets modal across devices, moves mobile Cite into native iOS and Android selection menus with keyboard-up polish, and refines the selection toolbar, note editor, and citation popovers."
+            },
+            {
+              "id": "discussions-reading-header-crew-cards-and-smooth-scroll",
+              "title": "Docked Discussions header, helper crew cards, unread divider, and flash-free scrolling",
+              "description": "Docks a clickable one-line prompt header as you scroll through long replies, groups helper subagents started by a turn into a single scannable crew card named by their task, marks newly arrived messages with a New divider, defers code-block folding while replies stream, eliminates long-thread scroll blank flashes and Turn Outline filter stutter, and closes the Discussions menu cleanly after checkbox toggles."
+            },
+            {
+              "id": "settings-agents-search-handoff-and-licenses-viewer",
+              "title": "Settings Agents page, Settings search handoff, Open Source Licenses viewer, and Discord links",
+              "description": "Organizes workspace-wide Approvals and Auto-settle onto a dedicated Settings, Agents page, lets you hand any Settings search straight to an agent in an unsent draft thread, adds an in-app Open Source Licenses viewer under Settings, General with all bundled license texts, updates time zone pickers with friendly location names and immediate Routine rescheduling, puts Overview first in Home and project menus, and links the Pill Discord community from sign-in, Settings, General, and the F-Droid page."
+            },
+            {
+              "id": "faster-launch-unified-icons-and-accessibility",
+              "title": "Faster web launch, unified Pill icons, High Contrast, and cross-surface touch polish",
+              "description": "Cuts initial web app download size by more than half for faster startup, rolls out the unified Pill icon system (seven hallmark icons, consistent line weights, and a speech-bubble Ask icon), stops in-app chat from panning sideways on phones, iPads, and installed web apps, improves Android touch pan handling and Outcome split-pane headers, expands Windows High Contrast coverage across Turn Scrubber, Outline, drawer, Assistant bars, and Find sheets (fixing reversed Turn Scrubber taps past 41 landmarks), and refines right-to-left order, Light-mode control surfaces, phone dock transitions, and pop-out headers."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-assistant",
+          "title": "Integrations & Assistant",
+          "items": [
+            {
+              "id": "live-thread-integration-subscriptions-and-triggers",
+              "title": "Live thread integration subscriptions and new built-in triggers",
+              "description": "Lets agents in a thread subscribe directly to live events from connected integrations through one shared watcher per trigger on your Machine — keeping idle cloud-sandbox thread subscriptions listening and pausing or cleaning up automatically when projects pause or archive — and adds new read-only triggers across GitLab, Resend, Dropbox Sign, AWS, Netlify, Sanity, OpenBao, Tailscale, Argo CD, Hugging Face, Vultr, and DigitalOcean."
+            },
+            {
+              "id": "hosting-cli-browser-sign-in-and-local-adopt",
+              "title": "Browser sign-in for five hosting CLIs and local CLI sign-in adoption",
+              "description": "Adds browser sign-in under Settings, Integrations for Fly.io, Railway, Netlify, Heroku, and PlanetScale (keeping API tokens available as a secondary option with plain-English permission explanations), and offers an opt-in Use existing sign-in step during integration setup whenever the chosen Machine already has an active CLI sign-in, importing and verifying it live in one step."
+            },
+            {
+              "id": "unified-your-browser-dropbox-sign-and-mcp-2026",
+              "title": "Unified Your Browser with Dia, Dropbox Sign, and hosted MCP 2026-07-28 support",
+              "description": "Unifies Dia and Chromium browsers under one Your Browser integration page with automatic Chromium detection, an updated Dia bridge, and clearer pairing and closed-browser messages. Adds built-in Dropbox Sign (with Read-only protection and free test requests), speaks the MCP 2026-07-28 protocol to hosted servers (routing multi-round prompts to Inbox), fixes ElevenLabs, Attio, and Descript hosted OAuth sign-in audiences, recommends Google Workspace and Microsoft 365 during Email setup, and refines ElevenLabs render cost estimates."
+            },
+            {
+              "id": "setup-waits-finance-verification-and-custom-plugins",
+              "title": "Clearer setup waits, live finance verification, and safer custom plugins",
+              "description": "Shows a consistent Setting up and Still setting up progress panel during first-time tool installs and harness or dictation downloads, distinguishes TLS and unreachable connection errors from rejected keys, preserves selected access levels on retry, and confirms before re-signing in raises a profile's permissions. Verifies live server records (amounts, payees, currencies, recipients) fail-closed before running approved Stripe, PayPal, Ramp, Mercury, Brex, and PandaDoc actions; names what a custom plugin will run inside its thread Ask; supports owner-only in-place custom plugin updates, fixed request headers, and cleaner review disclosures; and streams large integration file outputs up to 64 MiB."
+            },
+            {
+              "id": "assistant-spoofed-sms-protection-and-group-naming",
+              "title": "Spoofed-SMS protection for your number and contacts, plus inline group naming",
+              "description": "Holds untrusted SMS messages sent in your own number's name or a contact's name for explicit review instead of letting them through automatically, with clear switches under Assistant New senders and Contact pages, an always-visible Approve explanation on phones, and a clear Add button on held messages. You can also name unnamed group chat senders inline in Assistant with live Approved chat refreshes and scoped contact thread sends."
+            }
+          ]
+        },
+        {
+          "id": "vault-harnesses-performance-and-security",
+          "title": "Vault, Harnesses, Performance & Security",
+          "items": [
+            {
+              "id": "redesigned-vault-password-and-agent-writes",
+              "title": "Redesigned Vault table, optional Vault password, and agent credential writes",
+              "description": "Rebuilds Settings, Vault into a full-width scannable table with recognized service icons, multi-select bulk actions, a slide-in inspector, cleaner paused grant rows across Vault and Project Settings, and an always-open From vault finder with search, category tabs, and top suggestions on secret asks. Adds an optional end-to-end encrypted Vault password with recovery key, timed single-use Inbox unlock leases (including combined Spend and Unlock cards), and encrypted unlock links — and lets agents save new credentials into Vault and rotate agent-created ones with sealed storage, provenance, scope controls, and owner-only version history."
+            },
+            {
+              "id": "antigravity-failover-opencode-and-turn-reliability",
+              "title": "Antigravity failover and recovery, OpenCode compaction checks, and steadier turns",
+              "description": "Automatically moves Antigravity turns to another available account when one lacks the requested model, retires rotated leases before turns fail, auto-resumes turns that stall on silence or bare post-tool errors, fails fast on content blocks, and strips trailing raw stream errors. Also guards OpenCode auto-compaction on version 2.3.1+, hardens fresh-machine harness installs, steers opened-file notes into active turns, bounds Computer Use tool timeouts with driver recovery, restores refused first messages back to the composer, fixes a freeze when editing a message mid-turn, undoes Ask answers cleanly in order, keeps claims alive while waiting on your Ask answer, refreshes open Asks older than 12 hours on Hive check-ins, and steadies offline sync and Memory reconnects."
+            },
+            {
+              "id": "lower-idle-memory-faster-reads-and-large-git-transfers",
+              "title": "Lower idle memory, faster indexed queries, 1 GiB Git transfers, and safer worktree cleanup",
+              "description": "Reclaims idle daemon memory on Pill Hub and connected Machines, speeds up job listings and Hive check-in state reads with indexed lookups, supports multi-pack Git transfers up to 1 GiB (handling stacked handoffs and Git 2.54 worktree lock updates cleanly), and protects archived thread folders with your files and worktrees containing .env files by default during automatic machine cleanup."
+            },
+            {
+              "id": "desktop-file-safety-and-end-to-end-security",
+              "title": "Safer desktop file opening, cross-client hardening, and stricter confinement",
+              "description": "Restricts direct desktop file opening to verified safe file types (including resolved MIME checks on Linux) and reveals executables, scripts, installers, or unrecognized files in Finder or Explorer instead of launching them, alongside authenticated Android local-network bridging, stricter iOS share and redirect validation, and verified web hub addresses. Requires owner approval before a View or page published from a cloud sandbox runs a script on your Machine, enforces paired-device authentication across local Vault, integration setup, skills, and approval commands, pins Claude Code provider endpoints, AWS and container credentials, and federation roots, scrubs OAuth callback URLs, transcript keys, and sandbox job tokens, resolves Git and executable paths safely, hardens containment across mid-turn VM and sandbox switches, and wipes encrypted relay keys after use."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.1",
       "released_at": "2026-12-26",
       "title": "Rebuilt Setup Guide, Composer slash commands, redesigned Pull Request cards, and refreshed Settings",
