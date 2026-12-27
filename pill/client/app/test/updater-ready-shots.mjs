@@ -26,19 +26,24 @@ const SHELL = `(() => {
   const as = () => Promise.resolve({ ...u.state });
   window.__PILL_TEST_UPDATER__ = { version: 1, getState: as, checkNow: as, download: as, cancel: as, restartToUpdate: as, setChannel: as, onState: (cb) => (heard.add(cb), () => heard.delete(cb)) };
 })();`;
-/** The running threads' list, not read until `__read()`. */
+/** The running threads' list, not read until `__read()`; then three of the demo's own threads, for a quiet demo runs none. */
 const HOLD = `(() => {
   const p = __pill.the(), list = p.list.bind(p), watchList = p.watchList.bind(p), waiting = [];
-  let read = false;
-  const held = (s) => !read && s?.kind === 'thread' && s.where?.state === 'running';
-  p.list = (s) => (held(s) ? undefined : list(s));
+  let keys;
+  const held = (s) => s?.kind === 'thread' && s.where?.state === 'running';
+  p.list = (s) => (held(s) ? keys : list(s));
   p.watchList = (s, cb) => {
     if (!held(s)) return watchList(s, cb);
-    let stop = () => {}, gone = false;
-    waiting.push(() => { if (gone) return; stop = watchList(s, cb); const now = list(s); if (now) cb(now); });
-    return () => { gone = true; stop(); };
+    let gone = false;
+    waiting.push(() => gone || cb(keys));
+    if (keys) queueMicrotask(() => gone || cb(keys));
+    return () => void (gone = true);
   };
-  window.__read = () => { read = true; waiting.forEach((go) => go()); return true; };
+  window.__read = () => new Promise((done) => {
+    const take = (all) => { if (keys || !all?.length) return; keys = all.slice(0, 3); waiting.forEach((go) => go()); done(true); };
+    watchList({ kind: 'thread' }, take);
+    take(list({ kind: 'thread' }));
+  });
   return true;
 })()`;
 
@@ -74,6 +79,7 @@ for (const finger of [false, true]) {
           await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${data}&load=${load}#/` });
           await app.until(`location.search.includes(${J(load)}) && typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(data)} && !!__pill.the?.()?.status?.caughtUp`, 40_000);
           await app.run(`document.fonts.ready.then(() => true)`);
+          await app.run(`(__pill.fleet.fixture({ state: "none", desktopManaged: true, nodes: 0 }), true)`);
           await app.run(HOLD);
           await app.run(`__up.move({ phase: "ready", version: ${J(VERSION)} })`);
           await app.until(`!!(${TOAST})`, 15_000);
@@ -92,6 +98,7 @@ for (const finger of [false, true]) {
           await app.until(`!${CONFIRM}.querySelector('.us-stops-wait')`, 10_000);
           await wait(300);
           await shot("confirm-read", { words: await words() });
+          if (!said[`confirm-read-${v.name}-${mode}`].words.includes("Running threads")) missed.push(`confirm-read ${v.name} ${mode}: no threads listed`);
         } catch (e) {
           missed.push(`${v.name} ${mode}: ${String(e?.message ?? e).split("\n")[0]}`);
           await app.shot(join(out, `FAILED-${v.name}-${mode}.png`)).catch(() => {});

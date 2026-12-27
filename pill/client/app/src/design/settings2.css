@@ -774,7 +774,7 @@ html[data-u-at="phone"] .u-sheet-b > .u-search::after {
   display: block;
   height: 16px;
   border-radius: var(--u-r-hover);
-  background: var(--u-step);
+  background: var(--u-control); /* on the confirm's panel, whose own tone --u-step is there: unseen */
 }
 
 /* ── General before its first answers: the kit's flat bars on the column's own start edge, on every frame ──────── */

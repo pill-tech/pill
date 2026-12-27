@@ -2048,12 +2048,16 @@ test("Restart to update before the running threads are read: the confirm says it
   const app = await openApp({ signal: t.signal });
   try {
     await withShell(app, { phase: "ready", version: "0.3.0" });
+    await app.run(`__pill.fleet.fixture({ state: "available", desktopManaged: true, nodes: 0 })`);
     await app.run(HOLD_THREADS);
     await updates(app);
     await app.until(`${ownPhase} === 'ready'`, 15_000);
     await app.run(click(OWN, "Restart to update"));
     await app.until(`${CONFIRM}?.querySelector('h2')?.textContent === 'Restart to update?'`);
     assert.deepEqual(await app.run(`[!!${CONFIRM}.querySelector('.us-stops-wait'), /Nothing else stops/.test(${CONFIRM}.textContent)]`), [true, false]);
+    const tones = await app.run(`[${CONFIRM}, ...${CONFIRM}.querySelectorAll('.us-stops-wait > .u-sk')].map((e) => getComputedStyle(e).backgroundColor)`);
+    assert.equal(tones.length, 4);
+    assert.ok(tones.slice(1).every((c) => c !== tones[0] && c !== "rgba(0, 0, 0, 0)"), `the bars are the confirm's own tone: ${J(tones)}`);
     assert.ok((await app.run(`__heldThreads()`)) > 0, "nothing was held");
     await app.until(`!${CONFIRM}.querySelector('.us-stops-wait') && /Running threads/.test(${CONFIRM}.textContent)`, 10_000);
     assert.deepEqual(await asked(app), [], "restarted before it was agreed to");
