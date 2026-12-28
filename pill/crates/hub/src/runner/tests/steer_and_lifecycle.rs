@@ -3737,6 +3737,23 @@ impl Orphaned {
         tokio::time::timeout(Duration::from_secs(20), swept).await.expect("the loop takes messages").expect("answered");
     }
 
+    /// A turn of `thread` is about to be handed in `harness`.
+    async fn hands(&self, thread: &ThreadId, harness: &str) {
+        let (answer, looked) = oneshot::channel();
+        self.tell(Msg::PutBackBeforeDispatch { thread: thread.clone(), harness: harness.into(), answer });
+        tokio::time::timeout(Duration::from_secs(20), looked).await.expect("the loop takes messages").expect("answered");
+    }
+
+    /// What the hub noted `thread` runs on, as a handoff to `b-harness` notes
+    /// it at its dispatch.
+    fn noted_on_b(&self, thread: &ThreadId) {
+        self.hub.transcripts.runs_on(thread, Some("b-harness".into()), Some("m-2".into()));
+    }
+
+    fn noted(&self, thread: &ThreadId) -> (Option<String>, Option<String>) {
+        (self.hub.transcripts.runs_on_harness(thread), self.hub.transcripts.runs_on_model(thread))
+    }
+
     /// The loop, answering in time whatever is read off it.
     async fn probe(&self) -> ChunkedProbe {
         let (answer, probe) = oneshot::channel();
@@ -4062,6 +4079,66 @@ async fn a_look_at_a_turns_end_starts_where_the_last_one_found_none_open() {
     assert_eq!([&running, &handed, &done].map(swept), [0, 0, 0], "never past one found running");
     assert_eq!([&known, &clear, &done].map(|thread| rig.view(thread).handoff_owed), [true, true, false], "paid by the one found done alone");
     assert_eq!(rig.probe().await.handoffs_swept, [known, partly, clear, running, handed, done].into_iter().collect());
+    rig.stop().await;
+}
+
+/// Review 1 P1 (#84620): a handoff an earlier run of the hub left running,
+/// its new harness having written nothing, puts back what the hub notes the
+/// thread runs on, whichever finds it: the sweep of its node's idle threads,
+/// its turn's end, or the next turn about to be handed there, so that turn is
+/// a handoff again. One that got somewhere stays where it is, as does a note
+/// that names another harness since, a turn still open, and what a dispatch
+/// under way has noted already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handoff_an_earlier_run_left_failed_puts_back_where_its_thread_runs() {
+    let was = (Some("a-harness".to_owned()), Some("m-1".to_owned()));
+    let moved = (Some("b-harness".to_owned()), Some("m-2".to_owned()));
+    let mut rig = Orphaned::new("put-back").await;
+
+    // About to be handed a turn, its node not even connected.
+    let (next, wrote, open, elsewhere) = (rig.orphan(1).await, rig.orphan(2).await, rig.orphan(3).await, rig.orphan(4).await);
+    rig.says(&wrote, 3).await;
+    for thread in [&next, &wrote, &open] {
+        rig.noted_on_b(thread);
+    }
+    rig.hub.transcripts.runs_on(&elsewhere, Some("c-harness".into()), Some("m-3".into()));
+    let began = wire::EntryFrame { thread: open.clone(), seq: 3, at: 3, block: 0, open: false, entry: None, detail: None, turn: Some(wire::TurnMark::Started { harness: Some("b-harness".into()), model: None, member: false, grant: None }), ask: None, retract: false };
+    assert_eq!(rig.hub.transcripts.take(&rig.node, &began), crate::transcripts::Taken::Next);
+    rig.hub.transcripts.write(&rig.node, began).await;
+    rig.hub.transcripts.flush().await;
+    for thread in [&next, &wrote, &open, &elsewhere] {
+        rig.hands(thread, "b-harness").await;
+    }
+    assert_eq!(rig.noted(&next), was, "its next turn is a handoff again");
+    assert_eq!(rig.noted(&wrote), moved, "it got somewhere there");
+    assert_eq!(rig.noted(&open), moved, "its turn still runs there");
+    rig.hands(&elsewhere, "c-harness").await;
+    assert_eq!(rig.noted(&elsewhere).0.as_deref(), Some("c-harness"), "a newer note is never clobbered");
+
+    // As its turn ends, and as a turn is being handed.
+    let (ended, handed) = (rig.orphan(5).await, rig.orphan(6).await);
+    rig.noted_on_b(&ended);
+    rig.noted_on_b(&handed);
+    // Two in a row, neither got anywhere: back to where it last ran.
+    let chained = rig.orphan(7).await;
+    let on = |model: &str, harness: &str| crate::handoff::end(Some(model), Some(harness), None);
+    let second = pill_proto::transcript::EntryBody::Handoff { from: on("m-2", "b-harness"), to: on("m-3", "c-harness"), state: pill_proto::transcript::Progress::Running, carried: Vec::new(), left_out: Vec::new(), mode: None, carried_tokens: None, target_window: None, generation: Some(8), from_slot: None, to_slot: None };
+    rig.writes(&chained, 3, second).await;
+    rig.hub.transcripts.runs_on(&chained, Some("c-harness".into()), Some("m-3".into()));
+    let _heard = rig.opens(1);
+    rig.sweeps(&ended, false).await;
+    rig.sweeps(&handed, true).await;
+    rig.sweeps(&chained, false).await;
+    assert_eq!(rig.noted(&ended), was);
+    assert_eq!(rig.noted(&handed), moved, "what the turn being handed noted stands");
+    assert_eq!(rig.noted(&chained), was, "past both");
+
+    // Idle, as its node is back.
+    let idle = rig.orphan(9).await;
+    rig.noted_on_b(&idle);
+    let heard = rig.connects(2);
+    rig.settled(&heard).await;
+    assert_eq!(rig.noted(&idle), was);
     rig.stop().await;
 }
 

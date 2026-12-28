@@ -484,6 +484,11 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     SweepOrphans { thread: ThreadId, handing: Option<NodeId>, answer: oneshot::Sender<()> },
+    /// For tests alone: a turn of `thread` is about to be handed in
+    /// `harness` ([`Runner::put_back_before_dispatch`]).
+    #[cfg(test)]
+    #[doc(hidden)]
+    PutBackBeforeDispatch { thread: ThreadId, harness: String, answer: oneshot::Sender<()> },
     /// For tests alone: how many turns were prepared off the loop so far,
     /// and which are now.
     #[cfg(test)]
@@ -581,6 +586,8 @@ impl Msg {
             Msg::SweepIdle { .. } => "msg:sweep_idle",
             #[cfg(test)]
             Msg::SweepOrphans { .. } => "msg:sweep_orphans",
+            #[cfg(test)]
+            Msg::PutBackBeforeDispatch { .. } => "msg:put_back_before_dispatch",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
             #[cfg(test)]
@@ -2351,6 +2358,11 @@ impl Runner {
                 Msg::SweepOrphans { thread, handing, answer } => {
                     let link = handing.as_ref().and_then(|node| self.outbox.link(node));
                     Box::pin(self.sweep_orphan_handoffs(&thread, handing.as_ref().zip(link))).await;
+                    let _ = answer.send(());
+                }
+                #[cfg(test)]
+                Msg::PutBackBeforeDispatch { thread, harness, answer } => {
+                    Box::pin(self.put_back_before_dispatch(&thread, &harness)).await;
                     let _ = answer.send(());
                 }
                 #[cfg(test)]

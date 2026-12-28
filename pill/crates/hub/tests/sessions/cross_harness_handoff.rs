@@ -20,6 +20,8 @@
 //! runs once more, tightened a tier down, and only once; progress after a
 //! lost acceptance settles done; a transcript that cannot be read fails
 //! the turn closed; and background work defers a move until it is done.
+//! A turn stopped, or failed past a restart of the hub, before its new
+//! harness wrote anything is handed over again.
 //!
 //!
 //! NH-3: on a node that keeps slots draining, every turn runs on its slot's
@@ -581,6 +583,127 @@ async fn progress_settles_a_handoff_done_without_its_acceptance() {
     let (_turn, entries) = next_turn_within(&mut node, &thread, QUICK, false).await;
     let _ = run_ending(&mut node, &thread, seq, vec![(None, said(member(), "Go on in b")), (None, EntryBody::Text { text: "Progress in b.".into() })], TurnOutcome::Failed).await;
     assert_eq!(handoff_state(&settled(&mut node, &thread, &entries[0].key).await), Progress::Done, "its progress settles it");
+}
+
+/// The start a node says of a turn meant for `harness`, whether or not a
+/// session of it ever began.
+fn started_in(harness: &str) -> TurnMark {
+    TurnMark::Started { harness: Some(harness.into()), model: None, member: false, grant: None }
+}
+
+/// The member stops the turn that runs, and its node says it ended so.
+async fn stopped(client: &mut Client, node: &mut StandIn, created: &str, thread: &ThreadId, seq: u64) -> u64 {
+    client.done("thread.interrupt", json!({ "thread": created }));
+    let stop = tokio::time::timeout(
+        QUICK,
+        node.until("a stop", |frame| match frame {
+            HubFrame::Interrupt(order) if &order.thread == thread => Some(order.id.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("a stop in time");
+    node.applied(&stop).await;
+    send(node, thread, mark_piece(thread, seq, ended(TurnOutcome::Interrupted))).await;
+    seq + 1
+}
+
+/// Review 1 P1 (#84620): a turn stopped after its node took it, but before
+/// the harness it moved to wrote anything, leaves its handoff failed, though
+/// its start names that harness: the next turn is a handoff again, with the
+/// conversation. Stopped once that harness wrote something, it is done, and
+/// the next turn goes on there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_before_the_new_harness_wrote_anything_hands_the_conversation_over_again() {
+    let (_scratch, _hub, mut client, mut node, created, thread) = rig("handoff-early-stop", &["a-harness", "b-harness"], "m-1").await;
+    client.done("thread.send", json!({ "thread": created, "text": "Start" }));
+    let _ = next_turn(&mut node, &thread).await;
+    send(&mut node, &thread, mark_piece(&thread, 1, started_in("a-harness"))).await;
+    send(&mut node, &thread, piece(&thread, 2, said(member(), "Start"))).await;
+    send(&mut node, &thread, piece(&thread, 3, EntryBody::Text { text: "Started.".into() })).await;
+    send(&mut node, &thread, mark_piece(&thread, 4, ended(TurnOutcome::Completed))).await;
+    client.at_rest(&created, 3, QUICK);
+
+    client.done("thread.handoff", json!({ "thread": created, "model": "m-1", "harness": "b-harness" }));
+    client.done("thread.send", json!({ "thread": created, "text": "Go on in b" }));
+    let (first, entries) = next_turn(&mut node, &thread).await;
+    assert!(first.handoff.is_some(), "handed over");
+    send(&mut node, &thread, mark_piece(&thread, 5, started_in("b-harness"))).await;
+    send(&mut node, &thread, piece(&thread, 6, said(member(), "Go on in b"))).await;
+    let seq = stopped(&mut client, &mut node, &created, &thread, 7).await;
+    assert_eq!(handoff_state(&settled(&mut node, &thread, &running(&entries).key).await), Progress::Failed, "nothing was written there");
+    client.at_rest(&created, seq - 2, QUICK);
+
+    client.done("thread.send", json!({ "thread": created, "text": "Where were we?" }));
+    let (again, entries) = next_turn(&mut node, &thread).await;
+    assert_eq!(again.harness.as_deref(), Some("b-harness"));
+    let carried = again.handoff.clone().expect("handed over again");
+    assert_eq!(carried.from_harness.as_deref(), Some("a-harness"), "from where it last ran");
+    assert!(carried.earlier.contains("Agent: Started.") && carried.earlier.contains("Go on in b"), "{}", carried.earlier);
+    send(&mut node, &thread, mark_piece(&thread, seq, started_in("b-harness"))).await;
+    send(&mut node, &thread, piece(&thread, seq + 1, said(member(), "Where were we?"))).await;
+    send(&mut node, &thread, piece(&thread, seq + 2, EntryBody::Text { text: "We had started.".into() })).await;
+    let seq = stopped(&mut client, &mut node, &created, &thread, seq + 3).await;
+    assert_eq!(handoff_state(&settled(&mut node, &thread, &running(&entries).key).await), Progress::Done, "it wrote something there");
+    client.at_rest(&created, seq - 2, QUICK);
+
+    client.done("thread.send", json!({ "thread": created, "text": "Go on" }));
+    let (on, _) = next_turn(&mut node, &thread).await;
+    assert!(on.handoff.is_none(), "its session there has the conversation");
+}
+
+/// Review 1 P1 (#84620): the hub restarts with a handoff's turn running, and
+/// that turn fails before its new harness wrote anything. What the hub noted
+/// at its dispatch outlives the restart; the handoff itself does not. The
+/// next turn is a handoff again all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_that_fails_after_a_restart_of_the_hub_is_handed_over_again() {
+    let scratch = Scratch::new("handoff-restart-fails");
+    let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "a-harness")]);
+    let mut client = hub.client();
+    for harness in ["a-harness", "b-harness"] {
+        client.harness(harness);
+    }
+    let (id, key) = hub.pair("the machine");
+    let features: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE];
+    let address = hub.address();
+    let mut node = match StandIn::hello_full(&address, &id, &key, None, false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let created = client.created("thread.create", json!({ "title": "Restarted", "harness": "a-harness", "model": "m-1" }));
+    let thread: ThreadId = created.parse().unwrap();
+    client.done("thread.send", json!({ "thread": created, "text": "Start" }));
+    let _ = next_turn(&mut node, &thread).await;
+    let seq = run(&mut node, &thread, 1, vec![said(member(), "Start"), EntryBody::Text { text: "Started.".into() }]).await;
+    client.at_rest(&created, seq - 2, QUICK);
+
+    client.done("thread.handoff", json!({ "thread": created, "model": "m-1", "harness": "b-harness" }));
+    client.done("thread.send", json!({ "thread": created, "text": "Go on in b" }));
+    let (first, entries) = next_turn(&mut node, &thread).await;
+    assert!(first.handoff.is_some(), "handed over");
+    // As a node writes them: the handoff's entry, then the turn's start.
+    send(&mut node, &thread, piece(&thread, seq, running(&entries).entry.clone())).await;
+    send(&mut node, &thread, mark_piece(&thread, seq + 1, started_in("b-harness"))).await;
+    send(&mut node, &thread, piece(&thread, seq + 2, said(member(), "Go on in b"))).await;
+
+    drop(client);
+    drop(node);
+    hub.kill();
+    hub.start_again();
+    let mut client = hub.client();
+    let mut node = match StandIn::hello_full(&address, &id, &key, Some(std::slice::from_ref(&thread)), false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed again: {why}"),
+    };
+    send(&mut node, &thread, mark_piece(&thread, seq + 3, ended_with(TurnOutcome::Failed, "its session never began"))).await;
+    wait("the turn, ended", QUICK, || (client.thread(&created).0["state"] != "running").then_some(()));
+
+    client.done("thread.send", json!({ "thread": created, "text": "Where were we?" }));
+    let (again, _) = next_turn(&mut node, &thread).await;
+    assert_eq!(again.harness.as_deref(), Some("b-harness"));
+    let carried = again.handoff.clone().expect("handed over again");
+    assert!(carried.earlier.contains("Agent: Started."), "{}", carried.earlier);
 }
 
 /// A transcript that cannot be read fails the turn closed: never a

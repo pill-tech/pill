@@ -1858,6 +1858,7 @@ impl Runner {
             if open.is_empty() {
                 self.transcripts.set(&thread, Meta::HandoffSwept(through));
             }
+            self.put_back_orphaned(&thread, &open);
             self.settle_orphan_handoffs(&thread, &on, link, false, open);
         }
         let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) else { return };
