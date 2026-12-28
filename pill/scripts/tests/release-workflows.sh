@@ -290,6 +290,11 @@ for name, out in (("build", "out"), ("rebuild", "second")):
     assert ("        working-directory: rebuild/source\n" in step) == (name == "rebuild")
     assert "build-release.sh" in steps[at[0] - 1] and f"          path: ${{{{ runner.temp }}}}/{out}/dist/*\n" in steps[at[0] + 1], name
 assert text.count("pack-web-ui.py") == 2
+# The first side's web app comes by an artifact, the second's from its own
+# dist/: with what is hidden there (.well-known/) in both, or they differ.
+upload = [s for s in re.split(r"^      - ", jobs["app"].text, flags=re.M) if s.startswith("uses: actions/upload-artifact@")]
+assert len(upload) == 1 and "          name: app-dist\n" in upload[0] and "          include-hidden-files: true\n" in upload[0], upload
+assert '          cp -R pill/client/app/dist/. "$RUNNER_TEMP/app-dist/"\n' in jobs["rebuild"].text
 # Held to the oldest mobile app it is offered to before any of it is built, and
 # that version, the commit's own, said to whoever signs: CI signs nothing.
 assert "      min_native_version: ${{ steps.mobile.outputs.min_native_version }}\n" in prepare

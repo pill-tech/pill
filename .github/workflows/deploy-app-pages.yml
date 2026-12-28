@@ -161,6 +161,9 @@ jobs:
         with:
           name: app-pages-dist
           path: pill/client/app/dist
+          # `.well-known/`, which the action leaves out unless told. The form
+          # has no hidden file, and may have none.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 

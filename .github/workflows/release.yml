@@ -619,6 +619,9 @@ jobs:
         with:
           name: app-dist
           path: pill/client/app/dist
+          # `.well-known/`, which the action leaves out unless told: rebuild
+          # copies its own dist/ whole, and reproduce compares the two.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 35
 

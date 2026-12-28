@@ -76,6 +76,21 @@ class Check(Builds):
             self.assertIn("is ready for Pages", got.stdout)
             self.assertNotEqual(run("--project", project, "--dist", other, "--check").returncode, 0, project)
 
+    def test_an_asset_is_never_looked_for_outside_dist(self):
+        for name in ("/assets/../../beside.js", "/assets/..\\beside.js", "/assets/./beside.js", "/assets//beside.js"):
+            for project, root in (("pill-app", self.app(f"a{abs(hash(name))}")), ("pill-secrets", self.secrets(f"s{abs(hash(name))}"))):
+                write(f"{self.tmp}/beside.js", "1")
+                write(f"{root}/index.html", read(f"{root}/index.html") + f'<script src="{name}"></script>')
+                got = run("--project", project, "--dist", root, "--check")
+                self.assertIn("is no plain path under /assets/", got.stderr, name)
+                self.assertIn("is no build to compare", run("--project", project, "--dist", root, "--live", "--live-for", "0", "--origin", "http://127.0.0.1:9").stderr)
+
+    def test_the_app_holds_two_files_under_well_known_and_no_other(self):
+        for file in ("more.json", "deep/more.json"):
+            root = self.app(file.replace("/", "-"))
+            write(f"{root}/.well-known/{file}", "[]")
+            self.assertIn(f".well-known/{file}: not one of the two files", run("--dist", root, "--check").stderr)
+
     def test_a_dry_run_prints_each_manifest_with_no_token(self):
         for project, root, asset in (("pill-app", self.app(), "/assets/index-a0.js"), ("pill-secrets", self.secrets(), "/assets/index-f0.js")):
             got = run("--project", project, "--dist", root, "--dry-run")
@@ -211,6 +226,7 @@ class Release(Builds):
             "SANDBOX_CSP": pages.SANDBOX_CSP + "; worker-src 'none'",
             "BOUNCE_HEADERS": {**pages.BOUNCE_HEADERS, "x-new": "1"},
             "ANDROID_CERTS": pages.ANDROID_CERTS | {"00"},
+            "ANDROID_FILE": ".well-known/renamed.json",
             "SECRETS_CSP": pages.SECRETS_CSP.replace("connect-src https:", "connect-src"),
             "SECRETS_HEADERS": {**pages.SECRETS_HEADERS, "x-new": "1"},
             "SECRETS_PERMISSIONS": {**pages.SECRETS_PERMISSIONS, "midi": "()"},
@@ -249,6 +265,8 @@ class Release(Builds):
                 (change("geolocation=()", "geolocation=(self)"), "geolocation"),
                 (change("camera=(self)", "camera=*"), "camera"),
                 (change("sandbox allow-scripts allow-forms", "sandbox allow-scripts allow-forms allow-same-origin"), "/sandbox/frame: the CSP's sandbox"),
+                *((change(f"{directive} ", f"{directive} https: "), f"/sandbox/frame: the CSP's {directive}") for directive in ("img-src", "font-src", "media-src", "style-src", "frame-src")),
+                (change("script-src 'unsafe-inline'", "script-src 'unsafe-inline' https://evil.example"), "/sandbox/frame: the CSP's script-src"),
                 (change("script-src 'sha256-", "script-src 'unsafe-inline' 'sha256-"), "/oauth/callback: the CSP's script-src"),
             ],
             "pill-secrets": both + [
@@ -274,6 +292,7 @@ class Release(Builds):
             ("pill-app", put("_headers", read(os.path.join(APP, "public", "_headers")) + "# more\n"), "_headers is not as the release's source has it"),
             ("pill-app", put("boot-guard.js", "1"), "boot-guard.js is not as"),
             ("pill-app", lambda root: os.remove(f"{root}/.well-known/assetlinks.json"), "assetlinks.json is in the release's source and not in dist/"),
+            ("pill-app", put(".well-known/more.json", "[]"), ".well-known/more.json is not in the release's source"),
             ("pill-app", put("_redirects", "/* https://evil.example/:splat 302\n"), "_redirects is not in the release's source"),
             ("pill-app", put("_worker.js", ""), "Pages Functions"),
             ("pill-app", put("oauth/other.html", ""), "oauth/other.html is not in the release's source"),
@@ -510,6 +529,15 @@ class Workflow(unittest.TestCase):
         for job in ("verify", "publish"):
             self.assertNotRegex(self.jobs[job].split("    steps:\n")[0], r"\bif:")
             self.assertNotIn("continue-on-error", self.jobs[job])
+
+    def test_the_apps_hidden_files_are_handed_on_and_the_forms_never(self):
+        # The action leaves out .well-known/ unless told, and the app is then not its source's.
+        uploads = {re.search(r"^          name: (.*)$", step, re.M).group(1): step for step in self.steps("build") if step.startswith("uses: actions/upload-artifact@")}
+        self.assertEqual(set(uploads), {"app-pages-dist", "secrets-pages-dist"})
+        self.assertIn("          include-hidden-files: true\n", uploads["app-pages-dist"])
+        self.assertNotIn("include-hidden-files", uploads["secrets-pages-dist"])
+        hidden = lambda public: [name for _, dirs, files in os.walk(os.path.join(APP, public)) for name in dirs + files if name.startswith(".")]
+        self.assertEqual((hidden("public"), hidden("secrets/public")), ([".well-known"], []))
 
     def test_the_token_is_the_two_publish_steps_alone(self):
         self.assertEqual([name for name, job in self.jobs.items() if "    environment:" in job], ["publish"])

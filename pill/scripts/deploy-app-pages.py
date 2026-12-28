@@ -349,12 +349,15 @@ FLOOR_SECRETS = {
     "permissions": {"camera": ("()",), "geolocation": ("()",), "microphone": ("()",)},
 }
 # The app's two pages with a policy of their own, where a release has them. The
-# sandbox host page never keeps the app's origin or reaches the network; the
-# sign-in return page runs nothing but the script it holds (its hash is added).
+# sandbox host page never keeps the app's origin, and loads nothing from the
+# network, whichever directive would let it; the sign-in return page runs
+# nothing but the script it holds (its hash is added).
 FLOOR_SANDBOX = {
     "sandbox": {"allow-scripts", "allow-forms"},
     "frame-ancestors": {"'self'", "'none'"},
-    **{directive: {"'none'"} for directive in ("default-src", "connect-src", "object-src", "base-uri", "form-action")},
+    **{directive: {"'unsafe-inline'", "'none'"} for directive in ("script-src", "style-src")},
+    **{directive: {"data:", "blob:", "'none'"} for directive in ("img-src", "font-src", "media-src")},
+    **{directive: {"'none'"} for directive in ("default-src", "connect-src", "frame-src", "object-src", "base-uri", "form-action")},
 }
 FLOOR_BOUNCE = {directive: {"'none'"} for directive in ("default-src", "base-uri", "form-action", "frame-ancestors")}
 FLOOR_SECRETS_NEVER = (
@@ -589,7 +592,10 @@ def bounce_csp(root, wrong):
 
 def link_files(root, wrong):
     """What is wrong with the two files that give the sign-in return page's
-    link to the phone apps, each said in `wrong`."""
+    link to the phone apps, each said in `wrong`, and any other beside them."""
+    for rel in files_in(root):
+        if rel.startswith(WELL_KNOWN + "/") and rel not in (APPLE_FILE, ANDROID_FILE):
+            wrong.append(f"{rel}: not one of the two files published under {WELL_KNOWN}/")
     held = {}
     for rel in (APPLE_FILE, ANDROID_FILE):
         try:
@@ -640,7 +646,10 @@ def read_index(root, build, wrong):
     if not any(n.endswith(".js") for n in named):
         wrong.append("index.html names no /assets/*.js: not a Vite build")
     for n in named:
-        if not os.path.isfile(os.path.join(root, n.lstrip("/"))):
+        # Read from under dist/, and never from beside it.
+        if "\\" in n or not {"", ".", ".."}.isdisjoint(n.split("/")[1:]):
+            wrong.append(f"index.html names {n}, which is no plain path under /assets/")
+        elif not os.path.isfile(os.path.join(root, n.lstrip("/"))):
             wrong.append(f"index.html names {n}, which is not in dist/")
     return html, named
 
@@ -651,8 +660,9 @@ def entry_assets(html):
 
 
 def check_tree(root, well_known, wrong):
-    """What dist/ may not hold whichever site it is: a link, a dotfile (but the
-    two under `.well-known/`, where `well_known`), Functions, or a 404.html."""
+    """What dist/ may not hold whichever site it is: a link, a dotfile (but
+    `.well-known/`, where `well_known`: what is in it is link_files' to say, or
+    as_source's of a release), Functions, or a 404.html."""
     for dirpath, dirnames, filenames in os.walk(root):
         for name in dirnames + filenames:
             full = os.path.join(dirpath, name)
@@ -661,8 +671,6 @@ def check_tree(root, well_known, wrong):
                 wrong.append(f"{rel} is a symlink: refused, so nothing outside dist/ is published")
             elif name.startswith(".") and name not in SKIP_NAMES and not (well_known and rel == WELL_KNOWN):
                 wrong.append(f"{rel}: a dotfile, refused")
-            elif well_known and os.path.dirname(rel).split(os.sep)[0] == WELL_KNOWN and rel.replace(os.sep, "/") not in (APPLE_FILE, ANDROID_FILE):
-                wrong.append(f"{rel}: not one of the two files published under {WELL_KNOWN}/")
             elif rel in ("_worker.js", "_routes.json"):
                 wrong.append(f"{rel}: Pages Functions are not deployed by this script")
         if "404.html" in filenames:
