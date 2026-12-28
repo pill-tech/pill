@@ -666,14 +666,14 @@ if (!only || only.has("checks")) {
     await busy?.close();
   }
   try {
-    // A hub that does not offer it, and one of the Stable track: the bridge is there, and nothing of it is drawn.
-    for (const features of ["redpill,-linux_appimage_integration", ""]) {
+    // A hub that does not offer it, on either track: the bridge is there, and nothing of it is drawn.
+    for (const features of ["redpill,-linux_appimage_integration", "-linux_appimage_integration"]) {
       off = await start("quiet", false, features);
       await open(off, "ink", HASH, {});
-      check(`no card on a hub that does not say it (${features || "stable"})`, await none(off));
+      check(`no card on a hub that does not say it (${features})`, await none(off));
       await open(off, "ink", GENERAL, {});
       await off.until(`!!document.querySelector('[data-sec-name="About"]')`, 20_000);
-      check(`no section there (${features || "stable"})`, !(await off.run(`!!${SECTION}`)));
+      check(`no section there (${features})`, !(await off.run(`!!${SECTION}`)));
       await off.close();
     }
     // A new workspace's Home: "Set up Pill" is fetched after the first screen, and what a machine has installed is read

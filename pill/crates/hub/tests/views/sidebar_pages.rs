@@ -1844,9 +1844,9 @@ async fn a_view_badges_its_own_row_alone_through_its_bridge() {
     command(&mut client, "sidebar_page.badge_set", json!({ "page": prs, "badge": { "count": 12, "tone": "neutral" } }));
     assert_eq!(badge_of(&prs).await, Some(SidebarPageBadge { tone: SidebarPageBadgeTone::Neutral, count: Some(12), ..Default::default() }));
 
-    let Started { _scratch: _other, hub: plain, member: mut plain_member, .. } = start("sidebar-pages-no-badge", t0).await;
+    let Started { _scratch: _other, hub: plain, member: mut plain_member, .. } = start_with("sidebar-pages-no-badge", t0, Some("-sidebar_view_badges")).await;
     let guide = read(&mut plain_member, "sidebar_page.guide", json!({}));
-    assert!(guide.get("brand_icons").is_none() && !guide.to_string().contains("badge"), "a public hub says nothing of badges");
+    assert!(guide.get("brand_icons").is_none() && !guide.to_string().contains("badge"), "a hub told to leave them out says nothing of badges");
     drop(plain);
 }
 

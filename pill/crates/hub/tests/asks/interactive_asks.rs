@@ -258,12 +258,12 @@ async fn a_bundled_routine_is_held_to_the_catalog() {
 }
 
 /// What a project's Hive is told `settings_propose` takes is as its hub
-/// offers it: one project and twelve changes on a Stable hub, several
-/// projects and thirty-two where bundles across them are on. The record
+/// offers it: several projects and thirty-two changes on a hub told nothing,
+/// one project and twelve where bundles across them are left out. The record
 /// takes such a bundle on either, and says where each change is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hive_is_told_of_bundles_across_projects_only_where_they_are_offered() {
-    for (name, features, most) in [("asks-bundle-stable", None, 12), ("asks-bundle-across", Some("cross_project_settings_propose"), 32)] {
+    for (name, features, most) in [("asks-bundle-stable", None, 32), ("asks-bundle-left-out", Some("-cross_project_settings_propose"), 12)] {
         let mut w = World::start_with(name, features).await;
         let hive = w.discussion("Audits");
         // In no list a thread opens with: found with `tool_find`, whole.

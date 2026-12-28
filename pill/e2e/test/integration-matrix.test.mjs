@@ -61,16 +61,15 @@ test("the built-ins the hub holds back are read from its source, each a shipped 
   assert.throws(() => heldBack([DEV_CLIS], none), /no STAGED_BUILT_IN_INTEGRATIONS/);
   assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &[("d", GONE)];`), /no GONE/);
   assert.throws(() => heldBack([], `${none}pub const STAGED_BUILT_IN_INTEGRATIONS: &[(&str, &str)] = &["d"];`), /is not read/);
-  // The hosting CLIs are tried on either track; Calendar & Contacts on Redpill's, as the release gate runs unless told, and is held back on a Stable one.
+  // The hosting CLIs and Calendar & Contacts are tried on either track: a Stable hub holds none of them back.
   const five = ["flyctl", "heroku", "netlify", "planetscale", "railway"];
   const staged = [...five, "vdirsyncer"];
   const stable = heldBack(trackOf("stable").features);
   assert.ok(staged.every((id) => !held.has(id) && ids.includes(id)));
-  assert.deepEqual(staged.filter((id) => stable.has(id)), ["vdirsyncer"], "all a Stable hub holds back of them");
+  assert.deepEqual([...stable], [...held], "a Stable hub holds back what a Redpill one does, and no more");
   const neither = trackOf("stable").features.filter((id) => id !== DEV_CLIS && id !== VDIRSYNCER);
   const on = (...features) => { const back = heldBack([...neither, ...features]); return staged.filter((id) => !back.has(id)); };
   assert.deepEqual([on(), on(DEV_CLIS), on(VDIRSYNCER), on(DEV_CLIS, VDIRSYNCER)], [[], five, ["vdirsyncer"], staged], "neither, the hosting CLIs only, Calendar & Contacts only, both");
-  await assert.rejects(main(["--static-only", "--track", "stable", "--only", "vdirsyncer"]), /held back, not offered to connect/);
   const [one] = held;
   if (one) await assert.rejects(main(["--static-only", "--only", one]), /held back, not offered to connect/);
 });

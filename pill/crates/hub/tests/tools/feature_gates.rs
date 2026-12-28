@@ -43,13 +43,17 @@ async fn welcomed(name: &str, env: &[(&str, &str)], features: &[&str]) -> (Welco
 }
 
 /// Lived with on Redpill, and on every hub since.
-const GRADUATED: [&str; 32] = [
+const GRADUATED: [&str; 47] = [
     "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login", "media_renders",
     "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
     "sandbox_capacity_limits", "views_ux_v2", "vault_password", "integration_dev_clis_native_login", "integration_subscriptions", "routines_ux_v2",
     "settings_search_ask_agent", "deliverable_thread_stepper", "ask_dismiss_attachments", "update_controls_v2", "roles_ux_v2",
     "docx_track_changes_ui", "inbox_row_chooser", "composer_ux_v2", "deliverables_library_v2",
     "sent_paste_chips", "agent_vault_writes", "local_signin_adopt",
+    "appearance_customization", "token_efficiency_settings_ui", "discussions_answers_only", "vault_sync_ui", "disk_retention_ui",
+    "integration_vdirsyncer", "integration_profile_import", "deliverable_archive_browser", "oauth_loopback_capture",
+    "cross_project_settings_propose", "synced_snippets", "synced_drafts", "spotlight_exclusions_ui", "linux_appimage_integration",
+    "sidebar_view_badges",
 ];
 
 /// `feat:<id>` for each feature at one of `stages`, in the table's order.
@@ -75,6 +79,7 @@ async fn a_stable_hub_offers_only_what_is_stable_even_to_a_client_that_names_mor
     assert!(!welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "cards are Redpill's alone");
     assert!(!welcome.features.iter().any(|f| f == "feat:outward_email_cal_drafts"), "no draft's card, and no send held for one");
     assert!(!welcome.features.iter().any(|f| f == "feat:terminal"), "named by the client, and Redpill's alone all the same");
+    assert!(!welcome.features.iter().any(|f| f == "feat:vault_sync_dashlane"), "password manager sync brings no Dashlane");
     assert!(CLIENT_FEATURES.iter().all(|wire| welcome.features.iter().any(|f| f == wire)), "what both have is still said: {:?}", welcome.features);
     assert!(!log.contains("PILL_FEATURES"), "{log}");
     for graduated in GRADUATED {
@@ -116,9 +121,6 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
         // Lived with on Redpill alone until real accounts have used it.
         assert!(welcome.features.iter().any(|f| f == "feat:outward_email_cal_drafts"), "{name}");
         assert!(welcome.features.iter().any(|f| f == "feat:terminal"), "{name}");
-        for synced in ["feat:synced_snippets", "feat:synced_drafts"] {
-            assert!(welcome.features.iter().any(|f| f == synced), "{name}: {synced} is lived with on Redpill");
-        }
         for unfinished in at(&[FeatureStage::Hidden]) {
             assert!(!welcome.features.contains(&unfinished), "{name} offers {unfinished}");
         }

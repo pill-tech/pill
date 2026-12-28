@@ -545,7 +545,7 @@ const IPAD = "Mozilla/5.0 (iPad; CPU OS 19_0 like Mac OS X) AppleWebKit/605.1.15
 const only = (env, name) => !process.env[env] || process.env[env].split(",").includes(name);
 const VIEWS = [["desktop", 1440, 900, ""], ["tablet", 834, 1194, IPAD], ["phone", 390, 844, IPHONE]].filter(([view]) => only("SHOTS_VIEWS", view));
 for (const offered of [true, false]) {
-  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "oauth_loopback_capture,onboarding_flow" : " " });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? "oauth_loopback_capture,onboarding_flow" : "-oauth_loopback_capture" });
   for (const [view, width, height, ua] of offered ? VIEWS : VIEWS.slice(0, 1)) {
     const finger = !!ua;
     const app = await openApp({ width, height, hover: !finger, plugins: true });

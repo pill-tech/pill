@@ -197,7 +197,7 @@ impl Home {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_does_not_offer_the_page_offers_no_thread_its_tools() {
     const NOT_OFFERED: &str = "does not offer a Mac's Spotlight exclusions";
-    let mut home = Home::start("spotlight-dark", None).await;
+    let mut home = Home::start("spotlight-dark", Some("-spotlight_exclusions_ui")).await;
     assert!(!home.hub.way.offers_feature("spotlight_exclusions_ui"));
     let (on, refresh) = (json!({ "node": home.mac, "enabled": true }), json!({ "node": home.mac }));
     let found = home.call("tool_find", json!({ "query": "spotlight exclusions of a mac" })).await.unwrap();
@@ -218,8 +218,9 @@ async fn a_hub_that_does_not_offer_the_page_offers_no_thread_its_tools() {
     assert_eq!(home.settings()["enabled"], true);
     home.hub.stop().await;
 
-    // Offered, both are there: a change is asked of the member.
-    let mut home = Home::start("spotlight-lit", Some("spotlight_exclusions_ui")).await;
+    // Offered, as a hub told nothing does, both are there: a change is asked
+    // of the member.
+    let mut home = Home::start("spotlight-lit", None).await;
     let found = home.call("tool_find", json!({ "query": "spotlight exclusions of a mac" })).await.unwrap();
     assert!(found.contains("node_spotlight_configure"), "{found}");
     let mut socket = connect_thread(&home.hub, &thread_id(&home.thread), T0);

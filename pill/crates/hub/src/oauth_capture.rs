@@ -1,5 +1,5 @@
 //! A sign-in's return caught on the member's own machine, so nobody pastes
-//! an address (feature `oauth_loopback_capture`, Redpill).
+//! an address (feature `oauth_loopback_capture`).
 //!
 //! Many OAuth clients send the browser back to a loopback address
 //! (`http://127.0.0.1:51180/`, Codex's `http://localhost:1455/auth/callback`):

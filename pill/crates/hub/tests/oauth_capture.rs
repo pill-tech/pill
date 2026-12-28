@@ -1,5 +1,5 @@
 //! A sign-in's return caught on the member's own machines, so nobody pastes
-//! an address (`oauth_loopback_capture`, Redpill), end to end on a real hub:
+//! an address (`oauth_loopback_capture`), end to end on a real hub:
 //!
 //! - An account's sign-in (`account.sign_in`) that comes back to a loopback
 //!   address: every machine that catches is given one order, with the
@@ -632,6 +632,7 @@ async fn a_sign_ins_return_is_caught_on_the_members_machines_and_finished_by_the
     std::fs::create_dir_all(&data).unwrap();
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.features_override = Some("-oauth_loopback_capture".into());
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock).await.unwrap();
     hub.way.remote_mcp_oauth_flows().set_transport(vendor.clone());
@@ -735,7 +736,7 @@ async fn a_programs_own_sign_in_elsewhere_is_caught_here_and_handed_to_its_machi
         let clock = Arc::new(ManualClock::at(now_ms()));
         let mut config = Config::at(&data);
         config.tick_ms = 50;
-        config.features_override = offered.then(|| "oauth_loopback_capture".into());
+        config.features_override = (!offered).then(|| "-oauth_loopback_capture".into());
         let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
         let hub = Hub::start(config, clock).await.unwrap();
         let who = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });

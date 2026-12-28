@@ -1254,7 +1254,7 @@ test("the Settings inventory on the phone (390x844, Ink and Paper): no line and 
 });
 
 test("Vault: every kind of secret says its Kind on its own page, the list all but a plain Secret's; with no word of password manager sync from the hub, nothing of it; a project's Cards 8 under their name; the pointer's tone", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-vault_sync_ui" }, () => openApp({ width: 1440, height: 900, hover: true, signal: t.signal }));
   try {
     await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
     const secrets = [
@@ -1277,7 +1277,7 @@ test("Vault: every kind of secret says its Kind on its own page, the list all bu
       // never a chip: a login says whose it is; on a phone, where no group's column stands over it, a key says its kind.
       const listed = await app.run(`Object.fromEntries(${J(secrets.slice(1).map(([name]) => name))}.map((n) => [n, [...document.querySelectorAll('.us-page [data-secret="' + n + '"] :is(.vt-c-acc, .vi-s > *)')].map((e) => e.textContent.trim()).filter(Boolean)]))`);
       assert.deepEqual(listed, phone ? { STRIPE_KEY: ["API key"], GITHUB_LOGIN: ["sam", "github.com"], DEPLOY_NOTE: ["Secret"] } : { STRIPE_KEY: [], GITHUB_LOGIN: ["sam"], DEPLOY_NOTE: [] }, `the list's facts (phone ${phone})`);
-      // This hub says nothing of password manager sync (`feat:vault_sync_ui`), as any hub does until it is turned on.
+      // This hub says nothing of password manager sync (`feat:vault_sync_ui`): it was told to leave that out.
       assert.deepEqual(await app.run(`[...document.querySelectorAll('.vt-tab .um-int-tab-t')].map((t) => t.textContent)`), ["All", "Passwords", "Keys", "Cards"]);
       assert.equal(await app.run(`document.querySelectorAll('.vt-strip, .vt-c-src').length`), 0, "no source, and nothing that offers one");
       for (const [name, , word] of secrets) {

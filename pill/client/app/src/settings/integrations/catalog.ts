@@ -62,8 +62,8 @@ export const hidden = (id: string): boolean => HIDDEN_CATALOG_IDS.has(id);
 
 /**
  * Built-ins drawn only where the hub says it offers each one's own feature (`feat:<feature>`): anywhere else (an older
- * hub, one on Stable, before the first welcome) held back as the ones above are, since that hub refuses to connect
- * them. The same ones, by the same features, as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
+ * hub, one told to leave it out, before the first welcome) held back as the ones above are, since that hub refuses to
+ * connect them. The same ones, by the same features, as the hub's `STAGED_BUILT_IN_INTEGRATIONS`.
  */
 export const STAGED_BUILT_INS: ReadonlyArray<readonly [id: string, feature: ProductFeatureId]> = [
   ["flyctl", "integration_dev_clis_native_login"],

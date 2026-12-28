@@ -1,12 +1,13 @@
 //! The composer's prompt snippets (C12) and the member's drafts not sent
 //! (C13), through a running hub.
 //!
-//! - A hub that does not offer `synced_snippets` (a public build, until it
-//!   is told to) tells no thread of them: neither tool is listed nor found,
+//! - A hub that does not offer `synced_snippets` (one told to leave them
+//!   out) tells no thread of them: neither tool is listed nor found,
 //!   `record_rows` names no `snippets`, and a call of either tool, by name
 //!   or through `tool_run`, over the node or the socket, is refused, as is
 //!   reading them. The member's own commands and reads work all the same.
-//! - A hub told to offers a thread both, within its compartment.
+//! - One that does, as every other, offers a thread both, within its
+//!   compartment.
 //! - A member's draft goes to each of his screens and no further: no tool,
 //!   no read and no command of a thread's reaches one; sent from the
 //!   composer of one screen, it is gone from the other, and any other
@@ -120,8 +121,8 @@ fn titles(rows: &Value) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_does_not_offer_snippets_tells_no_thread_of_them() {
-    let mut w = World::start("composer-dark", None).await;
-    assert!(!w.hub.way.offers_feature("synced_snippets") && !w.hub.way.offers_feature("synced_drafts"), "on Redpill alone: a public build is off until told");
+    let mut w = World::start("composer-dark", Some("-synced_snippets,-synced_drafts")).await;
+    assert!(!w.hub.way.offers_feature("synced_snippets") && !w.hub.way.offers_feature("synced_drafts"), "told to leave both out");
     let (project, _) = w.client.project_with("Spring launch", json!({ "harness": "a-harness" }));
     let thread = w.client.created("thread.create", json!({ "title": "Print run", "project": project }));
 

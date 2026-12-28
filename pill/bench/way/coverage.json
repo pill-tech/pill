@@ -3916,7 +3916,7 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Offered only where the hub draws Views' badges (`sidebar_view_badges` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
+      "exempt": "Sets the badge on a View's sidebar row; no scenario has a View whose row says something yet: a probe for the bench's next version."
     },
     "sidebar_page_call": {
       "kind": "read",
@@ -4113,13 +4113,13 @@
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Offered only where the hub keeps the composer's snippets (`synced_snippets` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
+      "exempt": "Keeps or removes one of the composer's prompt snippets; no scenario asks a thread for one yet: a probe for the bench's next version."
     },
     "snippet_save": {
       "kind": "command",
       "core": null,
       "flat": false,
-      "exempt": "Offered only where the hub keeps the composer's snippets (`synced_snippets` is Redpill), so a bench world on the public track refuses it. To be mapped to a scenario when the feature is Stable."
+      "exempt": "Keeps or removes one of the composer's prompt snippets; no scenario asks a thread for one yet: a probe for the bench's next version."
     },
     "source_add": {
       "kind": "command",

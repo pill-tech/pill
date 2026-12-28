@@ -1797,7 +1797,7 @@ async fn a_members_own_client_comes_back_by_the_route_its_screen_is_connected_by
         let clock = Arc::new(ManualClock::at(now_ms()));
         let mut config = Config::at(&data);
         config.tick_ms = 50;
-        config.features_override = offered.then(|| "oauth_loopback_capture".to_owned());
+        config.features_override = (!offered).then(|| "-oauth_loopback_capture".to_owned());
         let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
         let hub = Hub::start(config, clock.clone()).await.unwrap();
         let vendor = Arc::new(Tenants::default());

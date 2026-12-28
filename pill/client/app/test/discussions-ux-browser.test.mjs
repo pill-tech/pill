@@ -583,10 +583,10 @@ test("a long discussion: one card of helpers, the question docked, one width, it
 });
 
 test("answers only on a hub that does not say it: no item, no folding, and nothing written, whatever the member's row keeps", { timeout: 600_000 }, async (t) => {
-  const app = await appOn(t, {}, { rich: true });
+  const app = await appOn(t, { PILL_HUB_FEATURES: `-${FLAG}` }, { rich: true });
   try {
     const { D, project } = await tour(app, 1);
-    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes(${J(`feat:${FLAG}`)})`), false, "a Stable hub");
+    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes(${J(`feat:${FLAG}`)})`), false, "a hub told to leave it out");
     // Chosen on a Redpill hub before this one was put back on Stable.
     cmd(app.hub, "member.set_ui_prefs", { answers_only: true });
     await app.run(`(() => { const p = __pill.the(); const send = p.send; window.__sent = []; p.send = (name, ...rest) => { window.__sent.push(name); return send.call(p, name, ...rest); }; return true; })()`);

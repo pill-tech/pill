@@ -27,7 +27,7 @@ async function open(t, features, opts = {}) {
     await app.run(`location.hash = ${J(`#/p/${encodeURIComponent(w.project)}/views`)}`);
     // The five seeded first, in their order: until they are all here the column holds the demo's own.
     await app.until(`JSON.stringify([...document.querySelectorAll('.col li.vw-li > button.vw-row[data-view] .one')].map((n) => n.textContent)) === ${J(J(FIRST))}`, 30_000);
-    if (features.includes("sidebar_view_badges")) {
+    if (features.split(",").includes("sidebar_view_badges")) {
       await app.until("document.querySelectorAll('.col li.vw-li > button.vw-row[data-view] .vw-emblem').length >= 2", 15_000);
     }
     return { app, w };
@@ -245,7 +245,7 @@ test("Rename gives a View a brand, an SVG or a picture, by the keyboard too, and
 });
 
 test("on a hub that does not offer them the rows and Rename are as they were, and follow the hub when it does", chrome, async (t) => {
-  const { app } = await open(t, "views_ux_v2", { restartable: true });
+  const { app } = await open(t, "views_ux_v2,-sidebar_view_badges", { restartable: true });
   const was = await app.run(ROWS);
   assert.ok(was.every((r) => r.icon === null && r.badge === null && r.trail), J(was));
   assert.equal(await app.run("document.querySelectorAll('.vw-badge, .vw-emblem, .col li.vw-li > .nvw').length"), 0);

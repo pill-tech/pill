@@ -5145,15 +5145,10 @@ async fn a_setup_step_on_the_members_direct_word_runs_and_the_record_keeps_its_l
 
 // ------------------------------------------------------------ NI-W1 web deploys
 
-/// Whether a Stable hub told nothing offers `id` to no one: of the staged
-/// built-ins it offers the hosting CLIs alone.
+/// Whether a Stable hub told nothing offers `id` to no one: it offers every
+/// staged built-in, so the hidden ones alone.
 fn withheld_on_stable(id: &str) -> bool {
-    is_withheld_built_in(id, |feature| feature == DEV_CLIS_SIGN_IN)
-}
-
-/// How many staged built-ins such a hub withholds.
-fn staged_past_stable() -> usize {
-    STAGED_BUILT_IN_INTEGRATIONS.iter().filter(|(_, feature)| *feature != DEV_CLIS_SIGN_IN).count()
+    is_withheld_built_in(id, |_| true)
 }
 
 /// Vercel and Netlify beside the eight, as bundled.
@@ -6776,11 +6771,10 @@ async fn the_whole_catalog_lists_what_a_thread_may_use_and_what_is_connected_bef
     .await;
     let bundled = Catalog::load(&plugins());
     // The held-back built-ins are listed to no agent, nor a staged one where
-    // the hub does not offer it: this one, told nothing, offers the hosting
-    // CLIs and no other.
+    // the hub does not offer it: this one, told nothing, offers them all.
     let ids: Vec<&str> = bundled.iter().map(|e| e.id.as_str()).filter(|id| !withheld_on_stable(id)).collect();
-    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len() - staged_past_stable());
-    assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|(id, feature)| ids.contains(id) == (*feature == DEV_CLIS_SIGN_IN)), "{ids:?}");
+    assert_eq!(ids.len(), bundled.len() - HIDDEN_BUILT_IN_INTEGRATIONS.len());
+    assert!(STAGED_BUILT_IN_INTEGRATIONS.iter().all(|(id, _)| ids.contains(id)), "{ids:?}");
     let past_the_cut = |id: &str| ids.iter().position(|i| *i == id).is_some_and(|at| at >= CATALOG_MOST);
     assert!(["docker", "github", "vercel"].into_iter().all(past_the_cut), "each sorts past the first {CATALOG_MOST}: {ids:?}");
 
@@ -7328,7 +7322,7 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
     let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
     let shipped = Catalog::load(&plugins()).len();
     let ids = ids_in(&read["entries"]);
-    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len() - staged_past_stable());
+    assert_eq!(ids.len(), shipped - HIDDEN_BUILT_IN_INTEGRATIONS.len());
     assert!(!ids.iter().any(|id| withheld_on_stable(id)), "{ids:?}");
     assert!(["cloudflare", "figma", "figma-code-connect", "stripe-link", "github", "datadog", "neon", "posthog", "stripe", "todoist"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
     let setup = w.answered("integration_catalog", json!({ "setup": true })).await;
@@ -7439,17 +7433,18 @@ async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
     }
 }
 
-/// Calendar & Contacts is offered by a hub that says `integration_vdirsyncer`
-/// and by no other, whatever it says of the hosting CLIs (a Stable one told
-/// nothing offers those, and not it): elsewhere in neither catalog, never suggested, and refused a connection by either id;
-/// there listed, suggested and connected as any other.
+/// Calendar & Contacts is offered by a hub that says `integration_vdirsyncer`,
+/// as a Stable one told nothing does, and by no other, whatever it says of the
+/// hosting CLIs: elsewhere in neither catalog, never suggested, and refused a
+/// connection by either id; there listed, suggested and connected as any
+/// other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calendar_and_contacts_is_offered_only_by_a_hub_that_says_so() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
     let has = |listed: &Value, id: &str| ids_in(listed).iter().any(|i| i == id);
     for (name, told, clis, offered) in
-        [("stable", None, true, false), ("neither", Some("-integration_dev_clis_native_login"), false, false), ("own", Some("-integration_dev_clis_native_login,integration_vdirsyncer"), false, true), ("both", Some("integration_vdirsyncer"), true, true)]
+        [("stable", None, true, true), ("neither", Some("-integration_dev_clis_native_login,-integration_vdirsyncer"), false, false), ("own", Some("-integration_dev_clis_native_login"), false, true), ("clis", Some("-integration_vdirsyncer"), true, false)]
     {
         let mut w = World::open_with(&format!("integrations-proxy-calendar-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
             every_bundled(plugins);
@@ -7498,8 +7493,8 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
     const JOBS: [(&str, &str); 5] = [("flyctl", "deploy machines on fly.io"), ("heroku", "scale heroku dynos and check logs"), ("netlify", "netlify site deploy"), ("planetscale", "planetscale deploy request"), ("railway", "railway deploy logs")];
     let ids_in = |listed: &Value| -> Vec<String> { listed.as_array().unwrap_or_else(|| panic!("{listed}")).iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect() };
-    // Calendar & Contacts is staged by a feature of its own: offered here, it offers none of the five.
-    for (name, told, offered) in [("stable", None, true), ("off", Some("-integration_dev_clis_native_login,integration_vdirsyncer"), false), ("on", Some("none,integration_dev_clis_native_login"), true)] {
+    // Calendar & Contacts is staged by a feature of its own: offered or not, it says nothing of the five.
+    for (name, told, offered) in [("stable", None, true), ("off", Some("-integration_dev_clis_native_login"), false), ("on", Some("none,integration_dev_clis_native_login"), true)] {
         let mut w = World::open_with(&format!("integrations-proxy-hosting-clis-{name}"), &features, Runs::Laptop, |hub, plugins, _studio| {
             every_bundled(plugins);
             hub.stop();
@@ -7514,7 +7509,7 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
         let read = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
         let ids = ids_in(&read["entries"]);
         for (id, feature) in STAGED_BUILT_IN_INTEGRATIONS {
-            let said = if *feature == DEV_CLIS_SIGN_IN { offered } else { name == "off" };
+            let said = if *feature == DEV_CLIS_SIGN_IN { offered } else { name != "on" };
             assert_eq!(ids.iter().any(|i| i == id), said, "{name}: {id}");
         }
         assert!(ids.iter().any(|i| i == "vercel") && !ids.iter().any(|i| is_hidden_built_in(i)), "{name}: {ids:?}");
