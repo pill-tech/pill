@@ -804,7 +804,8 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.run(`[...document.querySelectorAll('.us-page .acx-add button')].find((b) => b.textContent.trim() === 'Cancel').click()`);
     await app.until(`location.hash === '#/settings/models'`);
 
-    // OpenRouter: its base URL is fixed (said under its name, no field), it speaks two wires, its keys page is linked, its models prefilled.
+    // OpenRouter: its base URL is fixed (said under its name, no field), it speaks two wires, its keys page is linked,
+    // and no models are asked for: they are picked once it is added.
     await pick("OpenRouter");
     const or = `document.querySelector('.us-page form[aria-label="Add OpenRouter"]')`;
     await app.until(`!!${or}`);
@@ -814,7 +815,7 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     assert.deepEqual(await app.run(`[...${row("Format")}.querySelectorAll('option')].map((o) => o.textContent.trim().split(/\\s+/).join(' '))`), ["Anthropic Messages /v1/messages", "OpenAI Responses /v1/responses"]);
     assert.equal(await app.run(`${row("API key")}.querySelector('a').href.startsWith('https://openrouter.ai')`), true);
     assert.equal(await app.run(`${row("API key")}.querySelector('input').type`), "password");
-    assert.ok((await app.run(`${row("Models")}.querySelector('input').value`)).includes("anthropic/"));
+    assert.equal(await app.run(`!!${row("Models")}`), false);
     assert.ok(!BAD.test(await app.run(`${or}.textContent`)));
     await leave(or, "openrouter");
 
@@ -861,10 +862,11 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.until(`[...${zen}.querySelectorAll('.acx-m .u-row-n')].some((n) => n.textContent === 'zen-mini')`);
     await app.run(`[...${zen}.querySelectorAll('.acx-m')].find((m) => m.querySelector('.u-row-n').textContent === 'zen-mini').querySelector('[role=switch]').click()`);
     assert.ok(await settle(() => rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]?.enabled === false));
-    // Changing its capabilities in place is a part this hub does not offer (`multimodal_input_controls`, Hidden): no button
-    // for it on any model. On a hub that does: multimodal-live.test.mjs.
+    // Each model of an API provider's has the button that changes its capabilities in place (`provider_model_picker`), closed.
+    // What this hub does not offer there (PDFs, audio and video: `multimodal_input_controls`, Hidden): multimodal-live.test.mjs.
     assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), false);
-    assert.equal(await app.run(`document.querySelectorAll('.us-page [aria-label^="Capabilities of"], .us-page .acx-edit').length`), 0);
+    assert.deepEqual(await app.run(`[...${zen}.querySelectorAll('.acx-m')].filter((m) => m.querySelectorAll('button[aria-label^="Capabilities of"][aria-expanded=false]').length !== 1).map((m) => m.dataset.model)`), []);
+    assert.equal(await app.run(`document.querySelectorAll('.us-page .acx-edit').length`), 0);
 
     // Claude Code on Zen: its page, API Provider, Zen picked. The hub is told with harness.set_auth and keeps it.
     // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
