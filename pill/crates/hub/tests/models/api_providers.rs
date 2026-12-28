@@ -41,8 +41,10 @@ struct Hubbed {
     _scratch: Scratch,
 }
 
+/// A hub that reads no models.dev: only the tests of that do, each of a
+/// stand-in it names ([`MODELS_DEV`]), on a hub as it comes.
 async fn start_hub(name: &str) -> Hubbed {
-    start_hub_with(name, |_| {}).await
+    start_hub_with(name, |config| config.features_override = Some("-provider_model_picker".into())).await
 }
 
 async fn start_hub_with(name: &str, change: impl FnOnce(&mut Config)) -> Hubbed {
@@ -589,6 +591,45 @@ async fn a_provider_that_lists_no_models_asks_for_one_and_goes_by_its_own_name()
     h.hub.stop().await;
 }
 
+/// OpenCode and Pi, each on one source as the hub comes: a custom provider
+/// added for one, in either format they speak, is its alone; it is put on it,
+/// and has on what was picked there. One is as the other, all the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_provider_added_for_opencode_is_as_one_added_for_pi() {
+    use pill_proto::api::{auth_ready, harness_auth, harness_model_enabled, provider_fits, served_by, EffectiveAuth};
+    for wire in ["openai_compatible", "anthropic"] {
+        let mut told = Vec::new();
+        for harness in ["opencode", "pi"] {
+            let h = start_hub(&format!("one-source-{harness}-{wire}")).await;
+            let p = provider(&["house-1", "house-2", "house-3"]).await;
+            h.feed("cmd-o-1", "api_provider.add", json!({ "name": "QA House", "preset": "custom", "base_url": p.url, "wire": wire, "harnesses": [harness], "key": "sk-house-1" })).await.expect("added");
+            for _ in 0..200 {
+                if h.account("QA House").await.unwrap().catalog.models.len() == 3 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            h.feed("cmd-o-2", "harness.set_auth", json!({ "harness": harness, "mode": "api", "provider": "QA House" })).await.expect("put on it");
+            h.feed("cmd-o-3", "harness.set_models", json!({ "harness": harness, "source": "api:QA House", "models": { "house-1": true, "house-2": true } })).await.expect("picked");
+            h.feed("cmd-o-4", "harness.set_model", json!({ "harness": harness, "source": "api:QA House", "model": "house-2", "enabled": false })).await.expect("switched off");
+            let row = h.account("QA House").await.unwrap();
+            let routing = h.hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().routing;
+            let accounts = [row.clone()];
+            let api = row.api.as_ref().unwrap();
+            assert_eq!((api.label.as_str(), api.harnesses.as_slice()), ("QA House", [harness.to_owned()].as_slice()), "its own name, and this harness's alone");
+            assert_eq!(routing.harnesses.keys().collect::<Vec<_>>(), [harness], "no other harness was put anywhere");
+            assert_eq!(harness_auth(harness, &routing, &accounts), EffectiveAuth::Api { provider: Some("QA House".into()) });
+            let everyone = ["claude-code", "codex", "antigravity", "muse", "opencode", "pi"].map(str::to_owned);
+            assert_eq!(served_by("QA House", &everyone, &routing, &accounts), [harness]);
+            let on = ["house-1", "house-2", "house-3"].map(|model| harness_model_enabled(harness, "api:QA House", model, &routing, &accounts, None));
+            told.push((provider_fits(&row, harness), auth_ready(harness, &routing, &accounts), on, row.format.clone()));
+            h.hub.stop().await;
+        }
+        assert_eq!(told[0], told[1], "{wire}");
+        assert_eq!((told[0].0, told[0].1, told[0].2), (true, true, [true, false, false]), "{wire}");
+    }
+}
+
 /// Where the hub offers the picker, bare ids take what models.dev knows of
 /// them, read with nothing of the provider's; what a member set stands, and
 /// so does whether each is on. Elsewhere models.dev is never read.
@@ -600,7 +641,7 @@ async fn a_providers_bare_ids_are_filled_in_from_models_dev_where_the_picker_is_
     let p = provider(&["kimi-k3", "house-model"]).await;
     let add = json!({ "name": "Lab", "preset": "custom", "base_url": p.url, "wire": "openai_compatible", "key": "sk-lab-2" });
 
-    let off = start_hub("models-dev-off").await;
+    let off = start_hub_with("models-dev-off", |config| config.features_override = Some("-provider_model_picker".into())).await;
     off.feed("cmd-d-0", "api_provider.add", add.clone()).await.expect("added");
     for _ in 0..200 {
         if off.account("Lab").await.unwrap().catalog.models.len() == 2 {
@@ -613,7 +654,7 @@ async fn a_providers_bare_ids_are_filled_in_from_models_dev_where_the_picker_is_
     assert!(asked.lock().unwrap().is_empty(), "never read where the picker is not offered");
     off.hub.stop().await;
 
-    let h = start_hub_with("models-dev-on", |config| config.features_override = Some("provider_model_picker".into())).await;
+    let h = start_hub_with("models-dev-on", |_| {}).await;
     h.feed("cmd-d-1", "api_provider.add", add).await.expect("added");
     let mut row = h.account("Lab").await.unwrap();
     for _ in 0..200 {
@@ -694,7 +735,7 @@ async fn what_models_dev_filled_in_stands_when_its_copy_is_old_and_it_is_down() 
     });
     std::env::set_var("PILL_MODELS_DEV_URL", &dev);
     let p = provider(&["kimi-k3"]).await;
-    let h = start_hub_with("models-dev-old", |config| config.features_override = Some("provider_model_picker".into())).await;
+    let h = start_hub_with("models-dev-old", |_| {}).await;
     h.feed("cmd-o-1", "api_provider.add", json!({ "name": "Lab", "preset": "custom", "base_url": p.url, "wire": "openai_compatible", "key": "sk-lab-3" })).await.expect("added");
     let window = || async { h.account("Lab").await.unwrap().catalog.models.get("kimi-k3").and_then(|m| m.caps.context_window) };
     for _ in 0..200 {

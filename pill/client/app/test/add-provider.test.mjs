@@ -34,6 +34,14 @@ test("a format is offered only where the harness speaks it: Pi is never offered 
   assert.deepEqual(["openai_compatible", "anthropic", "gemini"].map(P.wirePath), ["/v1/responses", "/v1/messages", "/v1beta/models"]);
 });
 
+test("OpenCode is offered every provider, format and first model Pi is, and is as open to be a provider's default", () => {
+  for (const p of A.API_PRESETS) {
+    const of = (h) => [p.harnesses.includes(h), P.wiresOf(p, h), P.wiresOf(p, h).map((w) => P.startsWith(p, w, h))];
+    assert.deepEqual(of("opencode"), of("pi"), p.preset);
+  }
+  assert.ok(["opencode", "pi"].every((h) => A.SCOPE_HARNESSES.includes(h) && H.isMultiSource(h)));
+});
+
 test("a preset starts with its own few models, less another maker's", () => {
   assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "pi"), ["openai/gpt-6-sol"]);
   assert.deepEqual(P.startsWith(preset("openrouter"), "openai_compatible", "muse"), []);

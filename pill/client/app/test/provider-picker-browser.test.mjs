@@ -7,7 +7,9 @@
 //   - a refused Model ID is tied to its field;
 //   - Done leaves the focus on Continue, by mouse and by keyboard, whether the hub's rows come before its answer or
 //     after, in the rebuilt guide and the older one;
-//   - Ctrl+A with no match of the sources' own clears nothing; a list that failed says so in Settings too.
+//   - Ctrl+A with no match of the sources' own clears nothing; a list that failed says so in Settings too;
+//   - OpenCode, which has an account of its own besides, is set up on an API provider and has its models picked and
+//     switched as Pi does, in the guide and in Settings, on a hub that offers it one source at a time (as it comes).
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -54,8 +56,9 @@ const hub = ((globalThis as any).__hub = {
   answerAfter: 0,
   refuse: "",
   noList: false,
+  takes: "",
   reset(change?: (t: Record<string, Row[]>) => void) {
-    Object.assign(hub, { sent: [], rowsAfter: 0, answerAfter: 0, refuse: "", noList: false });
+    Object.assign(hub, { sent: [], rowsAfter: 0, answerAfter: 0, refuse: "", noList: false, takes: "" });
     truth = start();
     rev = 1;
     change?.(truth);
@@ -91,6 +94,7 @@ function run(name: string, args: Row): any {
   if (name === "api_provider.add") {
     const ids = Object.keys(args.models ?? {});
     if (hub.noList && !ids.length) return { ok: false, reason: "it lists no models", rejected: { why: "key_refused", field: "models" } };
+    if (hub.noList && ids.includes(hub.takes)) return wrote((t) => void t.account!.push(provider(args.name, ids, args.wire, false)));
     if (hub.noList) return { ok: false, reason: "model_not_found", rejected: { why: "key_refused", field: "models" } };
     return wrote((t) => void t.account!.push(provider(args.name, names(12), args.wire, true, false)));
   }
@@ -113,6 +117,7 @@ export const send = (name: string, args: Row) => line.send(name, args) as any;
 export const read = (name: string, args: Row = {}) => line.read(name, args) as any;
 export const useRows = (kind: string) => createMemo(() => copy()[kind] ?? []) as any;
 export const useRowsLoaded = (kind: string) => ({ rows: useRows(kind), loaded: () => true }) as any;
+export const useRowsIn = (kind: string) => ({ rows: useRows(kind), loaded: () => true }) as any;
 export const useRowsOf = () => (() => []) as any;
 export const useRow = (kind: string, key: () => string | null | undefined) => createMemo(() => (copy()[kind] ?? []).find((r) => r.id === key())) as any;
 export const useHealth = () => (() => null) as any;
@@ -143,7 +148,8 @@ function World(props: { children: any }) {
   return <ModelContext value={model}>{props.children}</ModelContext>;
 }
 const [path, setPath] = createSignal<string[]>([]);
-const Settings = () => <World><ModelsArea path={path()} go={(_area: string, to: string[]) => void setPath(to)} /></World>;
+// In what Settings draws an area in: a section's count and its button stand apart by its rules.
+const Settings = () => <World><div class="us-page"><ModelsArea path={path()} go={(_area: string, to: string[]) => void setPath(to)} /></div></World>;
 function Setup(props: { flow: boolean }) {
   const s = useSetup();
   return (
@@ -227,7 +233,24 @@ async function openChrome(url) {
   };
   const click = async (el) => {
     await until(`!!(${el})`);
-    const at = await run(`(() => { const e = ${el}; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    // Where it is once it stands still (a row opening moves what is in it), and what a hand would press there.
+    const at = await run(`(async () => {
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const mid = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+      (${el}).scrollIntoView({ block: "center" });
+      let was = null;
+      for (let still = 0, n = 0; still < 3 && n < 120; n++) {
+        await frame();
+        const now = ${el} && mid(${el});
+        still = now && was && Math.abs(now.x - was.x) + Math.abs(now.y - was.y) < 0.5 ? still + 1 : 0;
+        was = now;
+      }
+      const e = ${el};
+      const top = document.elementFromPoint(was.x, was.y);
+      return { ...was, over: top && (e.contains(top) || top.contains(e)) ? "" : (top?.outerHTML ?? "nothing").slice(0, 300) };
+    })()`);
+    if (at.over) throw new Error(`${el.slice(0, 200)} is covered by ${at.over}`);
+    delete at.over;
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
     await send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button: "left", buttons: 1, clickCount: 1 });
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button: "left", buttons: 0, clickCount: 1 });
@@ -259,6 +282,8 @@ const model = (name) => `document.querySelector('li[data-model="${name}"]')`;
 const SHEET = `document.querySelector(".am-sh .am")`;
 const DONE = btn("Done", 'document.querySelector(".am-sh")');
 const toasts = `[...document.querySelectorAll(".u-toast-item:not([data-leaving])")].map((e) => e.textContent).join("|")`;
+/** OpenCode added to the stand-in's harnesses, in a change to its rows (`t`). */
+const WITH_OPENCODE = `t.harness.push({ id: "opencode", name: "opencode", state: "ready", rev: 1 })`;
 const focus = `(document.activeElement === document.body ? "BODY" : document.activeElement.textContent.trim())`;
 
 describe("the provider and model screens, used", () => {
@@ -272,7 +297,7 @@ describe("the provider and model screens, used", () => {
     const stand = join(dir, "sync-stand.ts");
     writeFileSync(stand, STAND);
     writeFileSync(join(dir, "entry.tsx"), ENTRY);
-    writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><style>html:root,:root>body{height:auto;overflow:visible}:root>body{position:static}</style></head><body><script type="module" src="./entry.tsx"></script></body></html>');
+    writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en" data-u-at="desk"><head><meta charset="utf-8"><style>html:root,:root>body{height:auto;overflow:visible}:root>body{position:static}</style></head><body><script type="module" src="./entry.tsx"></script></body></html>');
     const swap = {
       name: "hub-stand-in",
       enforce: "pre",
@@ -314,8 +339,8 @@ describe("the provider and model screens, used", () => {
     assert.equal(await page.run(toasts), "", "nothing of QA Atlas over QA Keyboard");
   });
 
-  test("with Show: On, a model switched off stays until Show or the search changes, though the hub's rows come at once", async () => {
-    await page.run(`(__hub.reset((t) => (t.workspace[0].routing.harnesses["claude-code"] = { mode: "api", provider: "QA Atlas" })), __hub.answerAfter = 600, __t.settings(["claude-code"]))`);
+  for (const [harness, label] of [["claude-code", "Claude Code"], ["opencode", "OpenCode"]]) test(`${label}, with Show: On: a model switched off stays until Show or the search changes, though the hub's rows come at once`, async () => {
+    await page.run(`(__hub.reset((t) => (${WITH_OPENCODE}, t.workspace[0].routing.harnesses[${J(harness)}] = { mode: "api", provider: "QA Atlas" })), __hub.answerAfter = 600, __t.settings([${J(harness)}]))`);
     const show = `document.querySelector('.u-set-bar [aria-label="Show"], .u-set-bar select')`;
     const pickShow = async (name) => {
       const native = await page.until(`!!${show} && (${show}.matches("select") ? "select" : "button")`);
@@ -343,25 +368,34 @@ describe("the provider and model screens, used", () => {
     await page.until(`!${model("cobalt-1-chat")} && !!${model("delta-1-chat")}`);
   });
 
-  // Pi's own row: another harness's has an `Add` too.
-  const PI = `document.querySelector('.onb-hr[data-harness="pi"]')`;
-  const ADD = btn("Add", PI);
-  /** The setup guide up to a custom provider's form for Pi, filled in; `press` presses what an expression names. */
-  const custom = async (flow, press) => {
-    await page.run(`__t.guide(${flow})`);
-    await page.until(`!!${PI}`);
-    if (!(await page.run(`${PI}.classList.contains("open")`))) await press(`${PI}.querySelector(".onb-hb")`);
-    await press(btn("Add provider", PI));
+  /** A harness's own row in the guide: another's has an `Add` too. */
+  const rowOf = (harness) => `document.querySelector('.onb-hr[data-harness="${harness}"]')`;
+  const ADD = btn("Add", rowOf("pi"));
+  /** A custom provider's form, filled in from the presets on. */
+  const fill = async (press, name) => {
     await press(`document.querySelector('.acx-preset[data-preset="custom"] button')`);
-    await page.type(labelled("Name"), "QA Pi");
+    await page.type(labelled("Name"), name);
     await page.type(labelled("Base URL"), "http://127.0.0.1:9");
     await page.type(labelled("API key"), "demo-key");
+  };
+  /** A harness's row in the guide, open. */
+  const opened = async (flow, press, harness) => {
+    await page.run(`__t.guide(${flow})`);
+    await page.until(`!!${rowOf(harness)}`);
+    if (!(await page.run(`${rowOf(harness)}.classList.contains("open")`))) await press(`${rowOf(harness)}.querySelector(".onb-hb")`);
+  };
+  /** The setup guide up to a custom provider's form for Pi, filled in; `press` presses what an expression names. */
+  const custom = async (flow, press) => {
+    await opened(flow, press, "pi");
+    await press(btn("Add provider", rowOf("pi")));
+    await fill(press, "QA Pi");
   };
   const mouse = (el) => page.click(el);
   const keyboard = async (el) => {
     await page.until(`!!(${el})`);
-    await page.run(`(${el}.focus(), true)`);
-    await page.key("Enter");
+    // Enter presses a button; one of a set (a way in) is picked with the space bar.
+    const one = await page.run(`(() => { const e = ${el}; e.focus(); return e.getAttribute("role") === "radio" || e.type === "radio"; })()`);
+    await page.key(one ? " " : "Enter");
   };
 
   test("a refused Model ID is tied to its field, beside its hint, until it is typed again", async () => {
@@ -436,6 +470,154 @@ describe("the provider and model screens, used", () => {
     await mouse(btn("Refresh models", 'document.querySelector(".am-list")'));
     await page.until(`document.querySelectorAll(".am-row").length === 2`);
     assert.equal(await page.run(`!!${none}`), false);
+  });
+
+  // What was sent to the hub, OpenCode's and Pi's told alike.
+  const SENT = `__hub.sent.filter((c) => c.name !== "accounts.list").map((c) => JSON.parse(JSON.stringify(c).replaceAll('"opencode"', '"<it>"').replaceAll('"pi"', '"<it>"')))`;
+  const ROUTING = `__hub.truth().workspace[0].routing`;
+  const COUNTS = `document.querySelector(".am-counts").textContent.trim()`;
+  const segment = (words) => `[...document.querySelectorAll('[role="radio"], .u-seg button, .onb-seg button')].find((e) => e.textContent.trim() === ${J(words)} && e.getClientRects().length)`;
+  const pickTwo = async (press) => {
+    await page.until(`document.querySelectorAll(".am-row").length === 12`);
+    if (press === mouse) for (const n of [0, 1]) await mouse(`document.querySelectorAll(".am-row")[${n}]`);
+    else for (const k of ["ArrowDown", " ", "ArrowDown", " "]) await page.key(k);
+    await page.until(`${COUNTS} === "2 selected"`);
+  };
+  const says = (harness, ...words) => page.until(`${J(words)}.every((w) => ${rowOf(harness)}.textContent.includes(w))`);
+  /** A harness with no API provider there: its way to an API key, the presets, a custom one's form, filled in. */
+  const fromNothing = async (flow, press, harness) => {
+    await page.run(`(__hub.reset((t) => (${WITH_OPENCODE}, t.account.splice(0))), __hub.answerAfter = 300, true)`);
+    await opened(flow, press, harness);
+    // OpenCode has an account too: an API key is the other way in, and in the rebuilt guide leads to the presets at once.
+    if (harness === "opencode") await press(flow ? btn("Use an API key", rowOf(harness)) : segment("API provider"));
+    if (harness === "pi" || !flow) await press(btn("Add provider", rowOf(harness)));
+    await page.until(`document.querySelectorAll(".acx-preset").length`);
+    assert.deepEqual(await page.run(`[...document.querySelectorAll(".acx-preset")].map((e) => e.dataset.preset)`), ["anthropic", "openai", "openrouter", "opencode", "meta", "custom"]);
+    await fill(press, "QA House");
+    assert.deepEqual(await page.run(`[...${labelled("Format", "select")}.options].map((o) => o.value)`), ["openai_compatible", "anthropic"]);
+  };
+
+  for (const [guide, flow] of [["the rebuilt guide", true], ["the older guide", false]])
+    for (const [how, press] of [["mouse", mouse], ["keyboard", keyboard]])
+      test(`${guide}, by ${how}: OpenCode goes from an API key to Ready and Continue, all as Pi does`, async () => {
+        const told = [];
+        for (const harness of ["pi", "opencode"]) {
+          await fromNothing(flow, press, harness);
+          await press(btn("Add", rowOf(harness)));
+          await pickTwo(press);
+          await press(DONE);
+          await page.until(`!${SHEET}`);
+          await says(harness, "QA House", "2 models", "Ready");
+          await page.until(`${focus} === "Continue"`, 3000).catch(async () => assert.equal(await page.run(focus), "Continue", harness));
+          assert.equal(await page.run(`document.activeElement.getAttribute("aria-disabled")`), null);
+          assert.deepEqual(await page.run(`Object.keys(${ROUTING}.harnesses)`), [harness], "no other harness is touched");
+          told.push(await page.run(SENT));
+        }
+        assert.deepEqual(told[1], told[0]);
+        const [add, auth, ...rest] = told[1];
+        assert.deepEqual([add.name, add.args.harnesses, add.args.models, add.args.label, "caps" in add.args], ["api_provider.add", ["<it>"], {}, "QA House", false]);
+        assert.deepEqual([auth.name, auth.args.harness, auth.args.mode, auth.args.provider], ["harness.set_auth", "<it>", "api", "QA House"]);
+        assert.deepEqual(rest.map((c) => [c.name, c.args.harness, c.args.source, Object.values(c.args.models)]), [["harness.set_models", "<it>", "api:QA House", [true, true]]]);
+      });
+
+  test("OpenCode on a provider that lists no models: one is named by its ID, and it is Ready on that, as Pi is", async () => {
+    const told = [];
+    for (const harness of ["pi", "opencode"]) {
+      await fromNothing(true, mouse, harness);
+      await page.run(`(__hub.noList = true, __hub.takes = "house-1", true)`);
+      await mouse(btn("Add", rowOf(harness)));
+      const id = labelled("Model ID");
+      await page.until(`document.activeElement === ${id}`);
+      await page.type(id, "house-1");
+      await mouse(btn("Add", rowOf(harness)));
+      await says(harness, "QA House", "1 model", "Ready");
+      assert.equal(await page.run(`!!${SHEET}`), false, "nothing to pick from");
+      assert.deepEqual(await page.run(`Object.keys(${ROUTING}.harnesses)`), [harness]);
+      told.push(await page.run(SENT));
+    }
+    assert.deepEqual(told[1], told[0]);
+    assert.deepEqual(told[1].map((c) => c.name), ["api_provider.add", "api_provider.add", "harness.set_auth"]);
+  });
+
+  test("OpenCode signed in, with providers there already: it goes to a new one, back to its account and to a provider again", async () => {
+    const HERE = rowOf("opencode");
+    await page.run(`(__hub.reset((t) => (${WITH_OPENCODE}, t.account.push({ id: "acc_opencode", name: "opencode", kind: "sign_in", provider: "opencode", state: "ok", credential: "kept", rev: 1, catalog: { models: {} } }))), __hub.answerAfter = 60, true)`);
+    await opened(true, mouse, "opencode");
+    await says("opencode", "Ready");
+    await mouse(btn("Use an API key", HERE));
+    // Those there are offered, and nothing is moved by looking.
+    const select = `${HERE}.querySelector('select[aria-label="API provider for OpenCode"]')`;
+    await page.until(`!!${select}`);
+    assert.deepEqual(await page.run(`[...${select}.options].map((o) => o.value).filter(Boolean)`), ["QA Atlas", "QA Keyboard"]);
+    assert.deepEqual(await page.run(`Object.keys(${ROUTING}.harnesses)`), []);
+    await mouse(btn("Add provider", HERE));
+    await fill(mouse, "QA House");
+    // It runs already: the button says what else it does.
+    await mouse(btn("Add and switch", HERE));
+    await pickTwo(mouse);
+    await mouse(DONE);
+    await page.until(`!${SHEET}`);
+    await says("opencode", "QA House", "2 models", "Ready");
+    await page.until(`${focus} === "Continue"`, 3000);
+    const way = () => page.run(`${ROUTING}.harnesses.opencode`);
+    assert.deepEqual(await way(), { mode: "api", provider: "QA House" });
+    const again = async (words) => {
+      if (!(await page.run(`${HERE}.classList.contains("open")`))) await mouse(`${HERE}.querySelector(".onb-hb")`);
+      await mouse(btn(words, HERE));
+    };
+    await again("Use your OpenCode account");
+    await page.until(`${ROUTING}.harnesses.opencode.mode === "account"`);
+    await says("opencode", "Signed in", "Ready");
+    await again("Use an API key");
+    await page.until(`!!${select}`);
+    await page.run(`(() => { const e = ${select}; e.value = "QA House"; e.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    await says("opencode", "QA House", "2 models", "Ready");
+    assert.deepEqual(await way(), { mode: "api", provider: "QA House" });
+    assert.deepEqual(await page.run(`Object.keys(${ROUTING}.harnesses)`), ["opencode"]);
+  });
+
+  test("Settings, OpenCode: a provider is added for it, its models picked, and each switched where it stands, as Pi's are", async () => {
+    const told = [];
+    for (const harness of ["pi", "opencode"]) {
+      await page.run(`(__hub.reset((t) => (${WITH_OPENCODE}, t.account.splice(0))), __hub.answerAfter = 200, __t.settings([${J(harness)}]))`);
+      if (harness === "opencode") await mouse(segment("API Provider"));
+      await mouse(btn("Add provider"));
+      await fill(mouse, "QA House");
+      await mouse(btn("Add"));
+      await pickTwo(mouse);
+      await mouse(DONE);
+      await page.until(`!${SHEET}`);
+      const note = `document.querySelector(".ms-models .u-set-note")?.textContent.trim()`;
+      // The page lists what was picked for it; more are picked from its own button, those on ticked there already.
+      await page.until(`${note} === "2 of 2 on"`);
+      await mouse(btn("Add models"));
+      await page.until(`document.querySelectorAll(".am-row").length === 12`);
+      const unticked = `[...document.querySelectorAll(".am-row")].filter((e) => e.getAttribute("aria-selected") !== "true")`;
+      assert.equal(await page.run(`${unticked}.length`), 10, `${harness}: the two on are ticked`);
+      for (let n = 9; n > 5; n--) {
+        await mouse(`${unticked}[0]`);
+        await page.until(`${unticked}.length === ${n}`);
+      }
+      await mouse(btn("Apply", 'document.querySelector(".am-sh")'));
+      await page.until(`!${SHEET}`);
+      await page.until(`${note} === "6 of 6 on"`);
+      const rows = `[...document.querySelectorAll("li[data-model]")]`;
+      const tops = await page.run(`${rows}.map((e) => e.getBoundingClientRect().top)`);
+      assert.deepEqual([...new Set(tops.slice(1).map((t, i) => Math.round(t - tops[i])))], [48], `${harness}: its rows are 48 px apart`);
+      const order = await page.run(`${rows}.map((e) => e.dataset.model)`);
+      // Three pressed one after another, none waited for: each is off at once, in its place, and none is held.
+      const three = order.slice(1, 4);
+      for (const name of three) {
+        await mouse(`${model(name)}.querySelector("[role=switch]")`);
+        assert.equal(await page.run(`${model(name)}.querySelector("[role=switch]").getAttribute("aria-checked")`), "false", `${harness}: ${name} at once`);
+      }
+      await page.until(`${J(three)}.every((m) => ${ROUTING}.harness_models[${J(harness)}]["api:QA House"][m] === false)`);
+      await page.until(`${note} === "3 of 6 on"`);
+      assert.deepEqual(await page.run(`${rows}.map((e) => e.dataset.model)`), order, "no row moves");
+      assert.deepEqual(await page.run(`Object.keys(${ROUTING}.harnesses)`), [harness]);
+      told.push(await page.run(SENT));
+    }
+    assert.deepEqual(told[1], told[0]);
   });
 
   test("the page threw nothing", () => assert.deepEqual(page.said, []));
