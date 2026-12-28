@@ -2580,7 +2580,8 @@ async fn a_project_made_with_no_models_runs_its_hive_and_workhorse_on_the_worksp
 /// start and leases Antigravity's account from it; asked anything (its
 /// `/v1/capabilities` at start), it answers not found. The models the
 /// leased account serves are Antigravity's shipped list, by base name:
-/// `gemini-3.1-flash-image`, `gemini-3.1-pro`, `gemini-4-neon` and the rest.
+/// `gemini-3.1-pro`, `gemini-4-neon` and the rest that chat, never
+/// `gemini-3.1-flash-image`.
 async fn a_grant_broker() -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2624,20 +2625,22 @@ async fn brokered_hub(name: &str) -> (Scratch, HubProcess, Client) {
     let scratch = Scratch::new(name);
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_ANTIGRAVITY_GRANT_BROKER_URL", broker.as_str())]);
     let mut client = hub.client();
-    for model in ["gemini-3.1-flash-image", "gemini-3.1-pro", "gemini-4-neon"] {
+    for model in ["gemini-3.1-pro", "gemini-4-neon"] {
         wait(&format!("{model}, up from the broker"), QUICK, || {
             let row = client.try_get("row", json!({ "kind": "model", "id": model })).ok()?;
             model_up(&row["row"]).then_some(())
         });
     }
+    // The shipped list names it, and it only makes pictures: not offered.
+    let drawn = client.try_get("row", json!({ "kind": "model", "id": "gemini-3.1-flash-image" }));
+    assert!(!drawn.as_ref().is_ok_and(|row| model_up(&row["row"])), "never up from the broker: {drawn:?}");
     (scratch, hub, client)
 }
 
 /// The Antigravity grant broker's models come up before any harness is
-/// added, the one that only makes pictures (`gemini-3.1-flash-image`)
-/// earliest. A project made with no models is never refused for one no
-/// added harness runs, nor given one that does not chat: before any
-/// harness its roles have none; with Claude Code alone, Claude Code's.
+/// added. A project made with no models is never refused for one no added
+/// harness runs: before any harness its roles have none; with Claude Code
+/// alone, Claude Code's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_project_made_beside_the_grant_brokers_models_gets_a_model_that_runs_or_none() {
     let (_scratch, _hub, mut client) = brokered_hub("project-models-brokered").await;
