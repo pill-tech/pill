@@ -3045,6 +3045,10 @@ pub(crate) fn antigravity_base(name: &str) -> Option<(String, Option<usize>)> {
         return None;
     }
     let (base, dashed) = split_effort(slug);
+    // An effort alone is no model's name (`gemini-high`).
+    if !base.starts_with("gemini-") {
+        return None;
+    }
     Some((base.to_owned(), dashed.or(bracketed).and_then(pill_proto::catalog::effort_rank)))
 }
 
@@ -3668,6 +3672,7 @@ mod broker_tests {
             ("claude-opus-5-5-high", ""),
             ("gpt-oss-120b-medium", ""),
             ("mystery-model", ""),
+            ("gemini-high", ""),
         ]
         .into_iter()
         .map(|(name, there)| (name.to_owned(), there.to_owned()))

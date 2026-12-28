@@ -220,8 +220,10 @@ pub fn from_models(answer: &Value, models: &BTreeMap<String, String>, known: &BT
     }
     let mut windows = Vec::new();
     for (name, there) in models {
-        let own = listed.get(there).or_else(|| listed.get(name)).and_then(|m| m.get("quotaInfo"));
-        let Some(info) = own.or_else(|| slugs.get(name).copied()) else { continue };
+        // By base name first: Cloud Code may list the bare name beside its
+        // slugs, and it is one of those weighed there.
+        let own = || listed.get(there).or_else(|| listed.get(name)).and_then(|m| m.get("quotaInfo"));
+        let Some(info) = slugs.get(name).copied().or_else(own) else { continue };
         windows.push(Window {
             name: format!("{name}-quota"),
             kind: WindowKind::Scoped { models: vec![name.clone()] },
@@ -396,5 +398,18 @@ mod tests {
         let used: Vec<(&str, i64)> = windows.iter().map(|w| (w.name.as_str(), (w.used * 100.0).round() as i64)).collect();
         assert_eq!(used, [("gemini-3.1-pro-quota", 60), ("gemini-3.7-flash-quota", 50), ("gemini-4-neon-quota", 80)]);
         assert!(covers(named(&windows, "gemini-4-neon-quota"), "gemini-4-neon"));
+
+        // Listed bare as well: the least left still says it, whichever has it.
+        let helium = BTreeMap::from([("gemini-helium".to_owned(), "gemini-helium".to_owned())]);
+        for (bare, high, used) in [(0.9, 0.1, 90), (0.3, 0.8, 70)] {
+            let answer = json!({ "models": { "gemini-helium": quota(bare), "gemini-helium-high": quota(high), "gemini-helium-low": quota(0.95) } });
+            let windows = from_models(&answer, &helium, &known, 1);
+            assert_eq!(windows.len(), 1);
+            assert_eq!((windows[0].used * 100.0).round() as i64, used);
+        }
+        // Still by its slug: that slug's own.
+        let slug = BTreeMap::from([("gemini-4-neon-high".to_owned(), "gemini-4-neon-high".to_owned())]);
+        let answer = json!({ "models": { "gemini-4-neon-high": quota(0.6), "gemini-4-neon-low": quota(0.1) } });
+        assert_eq!((from_models(&answer, &slug, &known, 1)[0].used * 100.0).round() as i64, 40);
     }
 }

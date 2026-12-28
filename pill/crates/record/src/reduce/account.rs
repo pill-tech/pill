@@ -902,15 +902,16 @@ pub(crate) fn migrate_direct_antigravity(ctx: &mut Ctx, account: &str) -> R<bool
 /// Takes what an Antigravity catalog held from before its models went by
 /// base name out of it, as its list (`found`) comes in by base name: each
 /// slug of a model listed (`gemini-4-neon-high`, `gemini-pro-agent`), and
-/// every other maker's model (Claude, GPT, GPT-OSS), whoever named it. A base
-/// name new to the catalog starts off where every slug of it was off, and
-/// with what a member said one of them can do.
+/// every other maker's model (Claude, GPT, GPT-OSS), one that draws and an
+/// internal one (`tab_...`), whoever named it. A base name is on where it or
+/// any slug of it was on (new to the catalog, off where every slug was off),
+/// and has what a member said it or one of them can do.
 fn fold_legacy_antigravity(catalog: &mut Catalog, found: &[FoundModel]) {
     let bases: BTreeMap<String, String> = found.iter().map(|f| (f.name.clone(), String::new())).collect();
     let mut folded: BTreeMap<String, CatalogModel> = BTreeMap::new();
     let foreign = |name: &str| {
         let name = name.to_ascii_lowercase();
-        name.starts_with("claude-") || name.starts_with("gpt-")
+        name.starts_with("claude-") || name.starts_with("gpt-") || name.starts_with("tab_") || ["-image", "imagen", "banana"].iter().any(|draws| name.contains(draws))
     };
     catalog.models.retain(|name, entry| {
         if bases.contains_key(name) {
@@ -936,7 +937,19 @@ fn fold_legacy_antigravity(catalog: &mut Catalog, found: &[FoundModel]) {
         entry.id = base.clone();
         entry.source = ModelSource::Discovered;
         entry.display_name = None;
-        catalog.models.entry(base).or_insert(entry);
+        let Some(there) = catalog.models.get_mut(&base) else {
+            catalog.models.insert(base, entry);
+            continue;
+        };
+        // Listed by both forms before (Carbon, 3.8 Flash): the base may be
+        // off with a slug of it on, which the member runs.
+        entry.enabled |= there.enabled;
+        if entry.caps_set && !there.caps_set {
+            (entry.id, entry.source, entry.display_name) = (there.id.clone(), there.source, there.display_name.take());
+            *there = entry;
+        } else {
+            there.enabled = entry.enabled;
+        }
     }
 }
 

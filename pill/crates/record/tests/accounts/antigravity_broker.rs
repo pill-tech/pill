@@ -648,6 +648,40 @@ fn a_listing_clears_a_direct_sign_ins_slugs_and_other_makers_models() {
     assert!(events_of(&again.events, EventKind::ThreadHandedOff).is_empty(), "nothing left to move");
 }
 
+/// Review 1 P2-1 (#84620): a sign-in listed both by base name and by slug
+/// (Carbon was), its base off and a slug of it on, keeps the model on, with
+/// what a member said that slug can do, and the thread that runs it goes on.
+/// Off in every form it stays off. What a member named by hand that draws or
+/// is internal goes too.
+#[test]
+fn a_slug_that_was_on_turns_on_the_base_name_listed_beside_it() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-carbon", "gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-3.8-flash", "gemini-3.8-flash-high"]));
+    let set = |model: &str, more: serde_json::Value| {
+        let mut args = serde_json::json!({ "account": "Antigravity", "model": model });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        Command::AccountSetModel(serde_json::from_value(args).unwrap())
+    };
+    for model in ["gemini-4-carbon", "gemini-4-carbon-low", "gemini-3.8-flash", "gemini-3.8-flash-high"] {
+        w.ok(w.member(), set(model, serde_json::json!({ "enabled": false })));
+    }
+    for model in ["gemini-3.1-flash-image", "imagen-4", "gemini-nano-banana-3", "tab_flash_lite_preview"] {
+        w.ok(w.member(), set(model, serde_json::json!({ "enabled": true })));
+    }
+    w.ok(w.member(), set("gemini-4-carbon-high", serde_json::json!({ "caps": { "supports_vision": false } })));
+    let carbon: ThreadId = made(&thread_with(&mut w, "gemini-4-carbon-high", Some("antigravity")).unwrap());
+
+    listed(&mut w, "Antigravity", &[("gemini-4-carbon", &["low", "medium", "high"]), ("gemini-3.8-flash", &["low", "medium", "high"])]);
+    let row = account(&w, "Antigravity");
+    assert_eq!(row.catalog.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-3.8-flash", "gemini-4-carbon"]);
+    assert_eq!(row.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-4-carbon"], "on, as its slug was; 3.8 Flash off in both");
+    let kept = &row.catalog.models["gemini-4-carbon"];
+    assert!(kept.caps_set && !kept.caps.supports_vision, "as the member said of its slug: {kept:?}");
+    assert_eq!(runs(&w, &carbon), on("antigravity", "gemini-4-carbon", Some("high")));
+    assert_eq!(model(&w, "gemini-4-carbon").unwrap().accounts, ["Antigravity"], "served");
+}
+
 /// A slug another source serves as a model of its own keeps the work that
 /// runs it there: only Antigravity's own goes on the base name.
 #[test]
