@@ -5,7 +5,7 @@
 //! catches to finish a sign-in goes to the provider and is written nowhere:
 //! not in a row, not in an event.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use pill_proto::command::*;
 use pill_proto::*;
