@@ -512,9 +512,10 @@ if command -v cpio >/dev/null 2>&1; then
   case "$(uname -s)-$(uname -m)" in Linux-x86_64 | Linux-aarch64) elves=1 ;; *) elves=0 ;; esac
   if [ "$elves" = 1 ] && command -v readelf >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     cat >"$root/elf.py" <<'PY'
-# elf.py <out> <what it does: an exit code, or crash> [interp] [needed] [runpath]
+# elf.py <out> <what it does: an exit code, or crash> [exec | [interp] [needed] [runpath[=<path>]] [rpath[=<path>]]]
 # A program with a dynamic section and no interpreter, as a static-pie one is,
-# unless told otherwise.
+# unless told otherwise. exec: a static one that is not a pie, at an address of
+# its own and with no dynamic section (pill-vm-net, and aarch64's sidecars).
 import os, struct, sys
 out, does, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
 x86 = os.uname().machine == "x86_64"
@@ -524,7 +525,14 @@ elif x86:  # exit(does)
     code = b"\xb8\x3c\0\0\0\xbf" + struct.pack("<I", int(does)) + b"\x0f\x05"
 else:
     code = struct.pack("<3I", 0xD2800BA8, 0xD2800000 | int(does) << 5, 0xD4000001)
-names = b"\0libc.so.6\0$ORIGIN/../lib\0"
+static_exec = "exec" in extra
+assert not static_exec or extra == ["exec"]
+base = 0x400000 if static_exec else 0
+names, paths = b"\0libc.so.6\0", []
+for what, _, path in (e.partition("=") for e in extra):
+    if what in ("runpath", "rpath"):
+        paths.append(({"runpath": 29, "rpath": 15}[what], len(names)))
+        names += (path or "$ORIGIN/../lib").encode() + b"\0"
 interp = b"/nowhere/ld.so\0"
 at = 64 + 56 * 3
 code_at, at = at, at + len(code) + -len(code) % 8
@@ -532,12 +540,13 @@ names_at, at = at, at + len(names) + -len(names) % 8
 interp_at, at = at, at + len(interp) + -len(interp) % 8
 tags = [(5, names_at), (10, len(names))]
 if "needed" in extra: tags.append((1, 1))
-if "runpath" in extra: tags.append((29, 11))
+tags += paths
 dyn = b"".join(struct.pack("<2Q", *t) for t in tags + [(0, 0)])
 end = at + len(dyn)
-seg = lambda kind, off, size: struct.pack("<2I6Q", kind, 5 if kind == 1 else 4, off, off, off, size, size, 0x10000 if kind == 1 else 8)
-segs = seg(1, 0, end) + seg(2, at, len(dyn)) + (seg(3, interp_at, len(interp)) if "interp" in extra else seg(0, 0, 0))
-head = b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<2HI3QI6H", 3, 62 if x86 else 183, 1, code_at, 64, 0, 0, 64, 56, 3, 64, 0, 0)
+seg = lambda kind, off, size: struct.pack("<2I6Q", kind, 5 if kind == 1 else 4, off, base + off, base + off, size, size, 0x10000 if kind == 1 else 8)
+none = seg(0, 0, 0)
+segs = seg(1, 0, end) + (none if static_exec else seg(2, at, len(dyn))) + (seg(3, interp_at, len(interp)) if "interp" in extra else none)
+head = b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<2HI3QI6H", 2 if static_exec else 3, 62 if x86 else 183, 1, base + code_at, 64, 0, 0, 64, 56, 3, 64, 0, 0)
 body = bytearray(end)
 for where, what in ((0, head + segs), (code_at, code), (names_at, names), (interp_at, interp), (at, dyn)):
     body[where:where + len(what)] = what
@@ -558,13 +567,36 @@ PY
     }
     statics="pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks pill-dropbox-sign"
     for b in $statics; do elf "$root/tree/usr/bin/$b" 0; done
-    elf "$root/tree/usr/bin/pill-hub" crash interp needed
+    elf "$root/tree/usr/bin/pill-vm-net" 0 exec
+    for b in pill-hub pill-desktop; do elf "$root/tree/usr/bin/$b" crash interp needed; done
     cp -R "$root/tree" "$root/deb-tree"
     # What a bundler does to a program that is not static, and has to.
-    elf "$root/tree/usr/bin/pill-hub" crash interp needed runpath
+    for b in pill-hub pill-desktop; do elf "$root/tree/usr/bin/$b" crash interp needed runpath; done
     lp_says "linux packages: static sidecars that are the .deb's and run pass, and a dynamic one may differ" ""
-    n=0; for b in $statics; do grep -qxF "ok   .AppImage's static $b is the .deb's, byte for byte" "$tmp/linux-static.out" && grep -q "^ok   .AppImage's static $b runs (" "$tmp/linux-static.out" && n=$((n + 1)); done
-    [ "$n" = 6 ] && ! grep -q "static pill-hub" "$tmp/linux-static.out" && ok "  ... each compared and run, the dynamic one not" || bad "  ... $n of 6 compared and run"
+    n=0; for b in $statics pill-vm-net; do grep -qxF "ok   .AppImage's static $b is the .deb's, byte for byte" "$tmp/linux-static.out" && grep -q "^ok   .AppImage's static $b runs (" "$tmp/linux-static.out" && n=$((n + 1)); done
+    [ "$n" = 7 ] && ! grep -q "static pill-hub" "$tmp/linux-static.out" && ok "  ... each compared and run, the dynamic one not" || bad "  ... $n of 7 compared and run"
+    grep -qxF "ok   .AppImage's pill-desktop has the rpath \$ORIGIN/../lib" "$tmp/linux-static.out" && ok "  ... and pill-desktop's rpath is looked at" || bad "  ... pill-desktop's rpath is not looked at"
+    # pill-desktop with no rpath: what a patchelf that fails leaves, linuxdeploy exiting 0.
+    elf "$root/tree/usr/bin/pill-desktop" crash interp needed
+    lp_says "linux packages: a pill-desktop with no rpath fails" ".AppImage's pill-desktop has no rpath \$ORIGIN/../lib: none"
+    for p in 'runpath=$ORIGIN/../lib64' 'runpath=/x/$ORIGIN/../lib' 'rpath=/usr/lib'; do
+      elf "$root/tree/usr/bin/pill-desktop" crash interp needed "$p"
+      got=0; lp_run || got=$?
+      [ "$got" = 1 ] && [ "$(grep -c '^FAIL' "$tmp/linux-static.out")" = 1 ] && grep "^FAIL .AppImage's pill-desktop has no rpath " "$tmp/linux-static.out" | grep -qF "[${p#*=}]" && ok "linux packages: a pill-desktop with another rpath fails ($p)" || bad "linux packages: a pill-desktop with $p: exit $got: $(grep '^FAIL' "$tmp/linux-static.out")"
+    done
+    printf x >"$root/tree/usr/bin/pill-desktop"
+    got=0; lp_run || got=$?
+    [ "$got" = 1 ] && grep -q "^FAIL .AppImage's pill-desktop has no rpath " "$tmp/linux-static.out" && ok "linux packages: a pill-desktop that is ELF in the .deb alone fails" || bad "linux packages: a pill-desktop that is ELF in the .deb alone: exit $got"
+    for p in rpath 'runpath=/x:$ORIGIN/../lib' 'runpath=$ORIGIN/../lib:/x'; do
+      elf "$root/tree/usr/bin/pill-desktop" crash interp needed "$p"
+      lp_says "linux packages: a pill-desktop with the rpath passes ($p)" ""
+    done
+    # A static program that is not a pie, changed, then dying of a signal.
+    printf x >>"$root/tree/usr/bin/pill-vm-net"
+    lp_says "linux packages: a static EXEC sidecar the AppImage changed fails" ".AppImage's static pill-vm-net is not the .deb's"
+    elf "$root/tree/usr/bin/pill-vm-net" crash exec; cp "$root/tree/usr/bin/pill-vm-net" "$root/deb-tree/usr/bin/"
+    lp_says "linux packages: a static EXEC sidecar that dies of a signal fails" ".AppImage's static pill-vm-net --help was killed by signal 11"
+    elf "$root/tree/usr/bin/pill-vm-net" 0 exec; cp "$root/tree/usr/bin/pill-vm-net" "$root/deb-tree/usr/bin/"
     printf x >>"$root/tree/usr/bin/pill-shim"
     lp_says "linux packages: a static sidecar the AppImage changed fails" ".AppImage's static pill-shim is not the .deb's"
     elf "$root/tree/usr/bin/pill-shim" 0 runpath; cp "$root/tree/usr/bin/pill-shim" "$root/deb-tree/usr/bin/"
@@ -576,16 +608,21 @@ PY
     elf "$root/tree/usr/bin/pill-node" 3; cp "$root/tree/usr/bin/pill-node" "$root/deb-tree/usr/bin/"
     lp_says "linux packages: a static sidecar that exits 3 fails" ".AppImage's static pill-node --version exited 3: "
     rm -rf "$root/deb-tree"
-    for b in $statics pill-hub; do printf x >"$root/tree/usr/bin/$b"; done
+    for b in $statics pill-vm-net pill-hub pill-desktop; do printf x >"$root/tree/usr/bin/$b"; done
 
     # appimage-patchelf.sh, with a patchelf that says how it was called.
     pe="$tmp/patchelf"; mkdir -p "$pe/bin" "$pe/deploy"
     printf '#!/bin/sh\necho "path $*"\n' >"$pe/bin/patchelf"; printf '#!/bin/sh\necho "own $*"\n' >"$pe/deploy/patchelf"
     chmod +x "$pe/bin/patchelf" "$pe/deploy/patchelf"
-    elf "$pe/static-pie" 0; elf "$pe/library" 0 needed; elf "$pe/program" 0 interp; cp "$pe/static-pie" "$pe/before"
+    elf "$pe/static-pie" 0; elf "$pe/static-exec" 0 exec; elf "$pe/library" 0 needed; elf "$pe/program" 0 interp
     pe_run() { PATH="$pe/bin:$PATH" "$here/appimage-patchelf.sh" "$@" 2>"$pe/err"; }
-    got="$(pe_run --set-rpath '$ORIGIN/../lib' "$pe/static-pie")"; rc=$?
-    [ "$rc" = 0 ] && [ -z "$got" ] && cmp -s "$pe/static-pie" "$pe/before" && ok "appimage-patchelf: no rpath on a static program" || bad "appimage-patchelf: a static program: exit $rc: $got $(cat "$pe/err")"
+    # The two static shapes, by readelf: a DYN with a dynamic section, an EXEC with none.
+    readelf -hlW "$pe/static-pie" | grep -q 'Type: *DYN' && readelf -lW "$pe/static-pie" | grep -q '^ *DYNAMIC ' && readelf -hW "$pe/static-exec" | grep -q 'Type: *EXEC' && ! readelf -lW "$pe/static-exec" | grep -Eq '^ *(DYNAMIC|INTERP) ' && ok "appimage-patchelf: the static programs tried are a static-pie and an EXEC" || bad "appimage-patchelf: the static programs tried are not a static-pie and an EXEC"
+    for f in static-pie static-exec; do
+      cp "$pe/$f" "$pe/before"
+      got="$(pe_run --set-rpath '$ORIGIN/../lib' "$pe/$f")"; rc=$?
+      [ "$rc" = 0 ] && [ -z "$got" ] && cmp -s "$pe/$f" "$pe/before" && ok "appimage-patchelf: no rpath on a $f program" || bad "appimage-patchelf: a $f program: exit $rc: $got $(cat "$pe/err")"
+    done
     for f in library program; do
       got="$(pe_run --set-rpath '$ORIGIN/../lib' "$pe/$f")"
       [ "$got" = "path --set-rpath \$ORIGIN/../lib $pe/$f" ] && ok "appimage-patchelf: a $f gets its rpath" || bad "appimage-patchelf: a $f: $got $(cat "$pe/err")"

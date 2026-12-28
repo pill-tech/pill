@@ -21,7 +21,10 @@ set -euo pipefail
 export LC_ALL=C
 
 if [ "$#" = 3 ] && [ "$1" = --set-rpath ]; then
-  # A file that cannot be read stops the bundling: it is never guessed about.
+  # A file that cannot be read is never guessed about: this fails, and the file
+  # is left with no rpath. That does not stop the bundling: linuxdeploy logs
+  # "Failed to set rpath in ELF file", goes on and exits 0. So
+  # check-linux-packages.sh looks for the rpath in the AppImage's pill-desktop.
   segments="$(readelf -lW "$3")" && dynamic="$(readelf -dW "$3")" || { echo "appimage-patchelf.sh: readelf cannot read $3" >&2; exit 1; }
   if ! grep -Eq '^ *INTERP ' <<<"$segments" && ! grep -q '(NEEDED)' <<<"$dynamic"; then
     echo "appimage-patchelf.sh: $3 is static: left as it is" >&2
