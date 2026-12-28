@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
@@ -163,6 +164,146 @@ class Check(Builds):
         self.assertIn("/accounts/acc/pages/projects/pill-secrets/upload-token", got.stderr)
         self.assertNotIn("tok-secret-123", got.stderr)
         self.assertIn("not published to production", run("--project", "pill-secrets", "--dist", f"{self.tmp}/dist-secrets", "--account", "acc").stderr)
+
+
+class Release(Builds):
+    """A release's build (`--source`): of a commit the default branch has moved past."""
+
+    def cut(self, project, name, headers=None, without=()):
+        """A build of `project` and the public/ folder it was built from, with
+        that folder's _headers rewritten and some of its files not there yet."""
+        root = self.secrets(name) if project == "pill-secrets" else self.app(name)
+        public = os.path.join(self.tmp, f"{name}-source")
+        shutil.copytree(os.path.join(APP, "secrets", "public") if project == "pill-secrets" else os.path.join(APP, "public"), public)
+        for at in (root, public):
+            for gone in without:
+                shutil.rmtree(f"{at}/{gone}")
+            if headers:
+                text = headers(read(f"{at}/_headers"))
+                self.assertNotEqual(text, read(f"{at}/_headers"), "the case changes nothing")
+                write(f"{at}/_headers", text)
+        return root, public
+
+    def refused(self, project, root, public, why):
+        wrong = pages.check(root, project, public)
+        self.assertTrue(any(why in line for line in wrong), (why, wrong))
+
+    def test_a_release_from_before_a_rule_was_made_still_goes_out(self):
+        # As v1.0.2 was: no .well-known/, no camera for the sign-in page, no word on the pages that may ask for nothing.
+        before = lambda text: text.replace("camera=(self)", "camera=()").replace("  ! Permissions-Policy\n  Permissions-Policy: camera=(), geolocation=(), microphone=()\n", "")
+        root, public = self.cut("pill-app", "v102", before, without=[".well-known"])
+        self.assertTrue(pages.check(root, "pill-app"), "today's rules refuse it")
+        self.assertEqual(pages.check(root, "pill-app", public), [])
+        got = run("--project", "pill-app", "--dist", root, "--source", public, "--check", "--built-from", COMMIT)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        # And is published: past every check, to Cloudflare, which is out of reach here.
+        env = {"GITHUB_ACTIONS": "true", "CLOUDFLARE_API_TOKEN": "t", "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
+        self.assertIn("/pill-app/upload-token", run("--project", "pill-app", "--dist", root, "--source", public, "--account", "acc", **env).stderr)
+
+    def test_the_exact_rules_growing_never_reach_a_release(self):
+        # Every exact rule made stricter than today's sources, one at a time and then all at once.
+        tighter = {
+            "REQUIRED": {**pages.REQUIRED, "x-frame-options": "DENY", "cross-origin-opener-policy": "same-origin"},
+            "CSP_NEEDS": {**pages.CSP_NEEDS, "img-src": "https://new.example"},
+            "CSP_EXACT": {**pages.CSP_EXACT, "frame-ancestors": {"'none'"}, "form-action": {"'none'"}},
+            "SCRIPT_SRC": ("'self'",),
+            "APP_PERMISSIONS": {**pages.APP_PERMISSIONS, "usb": "()"},
+            "SANDBOX_CSP": pages.SANDBOX_CSP + "; worker-src 'none'",
+            "BOUNCE_HEADERS": {**pages.BOUNCE_HEADERS, "x-new": "1"},
+            "ANDROID_CERTS": pages.ANDROID_CERTS | {"00"},
+            "SECRETS_CSP": pages.SECRETS_CSP.replace("connect-src https:", "connect-src"),
+            "SECRETS_HEADERS": {**pages.SECRETS_HEADERS, "x-new": "1"},
+            "SECRETS_PERMISSIONS": {**pages.SECRETS_PERMISSIONS, "midi": "()"},
+            "SECRETS_FILES": re.compile(r"index\.html"),
+            "SECRETS_HOLDS": (*pages.SECRETS_HOLDS, "a-new-field"),
+            "SECRETS_NEVER": (*pages.SECRETS_NEVER, "secret_intake"),
+            "SECRETS_SCRIPT_MOST": 1,
+        }
+        cuts = {project: self.cut(project, project) for project in ("pill-app", "pill-secrets")}
+        for names in (*([name] for name in tighter), list(tighter)):
+            with self.subTest(names), mock.patch.multiple(pages, **{name: tighter[name] for name in names}):
+                self.assertTrue(any(pages.check(root, project) for project, (root, _) in cuts.items()), "a rule that refuses neither is not tightened")
+                for project, (root, public) in cuts.items():
+                    self.assertEqual(pages.check(root, project, public), [], project)
+
+    def test_the_floor_holds_whatever_the_release_says_of_itself(self):
+        # Its source says the same: only the floor is there to refuse it.
+        change = lambda a, b: lambda text: text.replace(a, b)
+        both = [
+            (change("max-age=31536000; includeSubDomains", "max-age=60"), "strict-transport-security"),
+            (change("  X-Content-Type-Options: nosniff\n", ""), "x-content-type-options"),
+            (change("Referrer-Policy: no-referrer", "Referrer-Policy: unsafe-url"), "referrer-policy"),
+            (change("script-src 'self'", "script-src 'self' 'unsafe-inline'"), "script-src"),
+            (change("script-src 'self'", "script-src 'self' https://evil.example"), "script-src"),
+            (change("script-src 'self'", "script-src-elem 'unsafe-inline'; script-src 'self'"), "script-src-elem"),
+            (change("base-uri 'none'", "base-uri 'self'"), "base-uri"),
+            (change("object-src 'none'; ", ""), "object-src"),
+            (change("no-store, no-cache, must-revalidate", "public, max-age=60"), "may be stored"),
+            (lambda text: text + "\nhttps://:project.pages.dev/*\n  ! Content-Security-Policy\n", "pages.dev/: the CSP's default-src"),
+            (lambda text: text + "\n/*\n  X-Robots-Tag: noindex\n", "is named again"),
+        ]
+        cases = {
+            "pill-app": both + [
+                (change("X-Frame-Options: SAMEORIGIN", "X-Frame-Options: ALLOWALL"), "x-frame-options"),
+                (change("frame-ancestors 'self'", "frame-ancestors 'self' https:"), "frame-ancestors"),
+                (change("geolocation=()", "geolocation=(self)"), "geolocation"),
+                (change("camera=(self)", "camera=*"), "camera"),
+                (change("sandbox allow-scripts allow-forms", "sandbox allow-scripts allow-forms allow-same-origin"), "/sandbox/frame: the CSP's sandbox"),
+                (change("script-src 'sha256-", "script-src 'unsafe-inline' 'sha256-"), "/oauth/callback: the CSP's script-src"),
+            ],
+            "pill-secrets": both + [
+                (change("X-Frame-Options: DENY", "X-Frame-Options: SAMEORIGIN"), "x-frame-options"),
+                (change("  X-Robots-Tag: noindex\n", ""), "x-robots-tag"),
+                (change("default-src 'none'", "default-src 'self'"), "default-src"),
+                (change("form-action 'none'", "form-action https:"), "form-action"),
+                (change("camera=()", "camera=(self)"), "camera"),
+            ],
+        }
+        for project, changes in cases.items():
+            for i, (headers, why) in enumerate(changes):
+                with self.subTest(project=project, why=why):
+                    root, public = self.cut(project, f"{project}-{i}", headers)
+                    self.refused(project, root, public, why)
+                    self.assertTrue(pages.check(root, project), "nor does this checkout's own rule take it")
+
+    def test_a_build_that_is_not_its_sources_is_refused(self):
+        def put(file, text):
+            return lambda root: write(f"{root}/{file}", text)
+
+        cases = [
+            ("pill-app", put("_headers", read(os.path.join(APP, "public", "_headers")) + "# more\n"), "_headers is not as the release's source has it"),
+            ("pill-app", put("boot-guard.js", "1"), "boot-guard.js is not as"),
+            ("pill-app", lambda root: os.remove(f"{root}/.well-known/assetlinks.json"), "assetlinks.json is in the release's source and not in dist/"),
+            ("pill-app", put("_redirects", "/* https://evil.example/:splat 302\n"), "_redirects is not in the release's source"),
+            ("pill-app", put("_worker.js", ""), "Pages Functions"),
+            ("pill-app", put("oauth/other.html", ""), "oauth/other.html is not in the release's source"),
+            ("pill-app", put("other.html", ""), "other.html is not in the release's source"),
+            ("pill-app", put("404.html", ""), "404.html: Pages would serve it"),
+            ("pill-app", put("index.html", '<script src="/assets/index-a0.js"></script><script>1</script>'), "an inline <script>"),
+            ("pill-secrets", put("_headers", read(os.path.join(APP, "public", "_headers"))), "_headers is not as the release's source has it"),
+            ("pill-secrets", put("whats-new-stable.json", "{}"), "whats-new-stable.json is not in the release's source"),
+            ("pill-secrets", put("_redirects", ""), "_redirects is not in the release's source"),
+            ("pill-secrets", put("404.html", ""), "404.html: Pages would serve it"),
+            *(("pill-secrets", put("assets/chunk.js", f"/* {word} */"), f"hold {word!r}") for word in pages.FLOOR_SECRETS_NEVER),
+        ]
+        for i, (project, change, why) in enumerate(cases):
+            with self.subTest(project=project, why=why):
+                root, public = self.cut(project, f"case-{i}")
+                self.assertEqual(pages.check(root, project, public), [])
+                change(root)
+                self.refused(project, root, public, why)
+        # Another commit's folder, the other site's, a link in it, or none at all.
+        root, public = self.cut("pill-app", "app-own")
+        _, form = self.cut("pill-secrets", "form-own")
+        self.refused("pill-app", root, form, "not as the release's source has it")
+        self.refused("pill-app", root, os.path.join(self.tmp, "nowhere"), "has no _headers")
+        os.symlink("/etc/passwd", f"{public}/linked")
+        self.refused("pill-app", root, public, "is a symlink in the release's source")
+
+    def test_every_commit_of_main_is_above_the_floor(self):
+        for project in pages.SITES:
+            root, public = self.cut(project, project)
+            self.assertEqual((pages.check(root, project), pages.check(root, project, public)), ([], []))
 
 
 class Pages:
@@ -365,28 +506,51 @@ class Workflow(unittest.TestCase):
         gate = "        run: bash trusted/pill/scripts/ci/app-pages-newest.sh"
         self.assertIn(gate, self.steps("verify")[-1])
         at = [i for i, step in enumerate(self.steps("publish")) if gate in step]
-        self.assertEqual(at, [2], "after the checkout and the tools")
+        self.assertEqual(at, [3], "after the checkouts and the tools")
         for job in ("verify", "publish"):
             self.assertNotRegex(self.jobs[job].split("    steps:\n")[0], r"\bif:")
             self.assertNotIn("continue-on-error", self.jobs[job])
 
-    def test_the_token_is_the_publish_steps_alone(self):
+    def test_the_token_is_the_two_publish_steps_alone(self):
         self.assertEqual([name for name, job in self.jobs.items() if "    environment:" in job], ["publish"])
         holds = [step.splitlines()[0] for name in self.jobs for step in self.steps(name) if "secrets.CLOUDFLARE" in step]
-        self.assertEqual(holds, ["name: Publish"])
-        for job in ("verify", "publish"):
-            self.assertNotRegex(self.jobs[job], r"\bnpm\b", "nothing of the tag's runs here")
+        self.assertEqual(holds, ["name: Publish the app", "name: Publish the secret form"])
 
-    def test_both_sites_are_checked_then_published_then_asked(self):
+    def test_nothing_of_the_tags_is_run_once_it_may_be_near_a_token(self):
+        for job in ("verify", "publish"):
+            text = self.jobs[job]
+            self.assertNotRegex(text, r"\bnpm\b|\bnode\b")
+            # The tag's files: two folders of static ones, taken once the tag is proved.
+            tag = [step for step in self.steps(job) if re.search(r"^          path: tag$", step, re.M)]
+            self.assertEqual(len(tag), 1)
+            folders = re.search(r"          sparse-checkout: \|\n((?:            .*\n)+)", tag[0]).group(1).split()
+            self.assertEqual(folders, ["/pill/client/app/public/", "/pill/client/app/secrets/public/"])
+            self.assertIn("          sparse-checkout-cone-mode: false\n", tag[0])
+            self.assertIn("          ref: ${{ " + ("steps.signed" if job == "verify" else "needs.verify") + ".outputs.tag_sha }}\n", tag[0])
+            # Named only as what the default branch's script compares with.
+            for line in text.splitlines():
+                for at in re.finditer(r"(?<![\w/-])(?:\./)?tag/", line):
+                    self.assertTrue(line[:at.start()].endswith("--source "), line)
+            for script in re.findall(r"(?:python3 -I|bash) (\S+)", text):
+                self.assertTrue(script.startswith(("trusted/pill/scripts/", "pill/scripts/ci/setup-rust.sh")), script)
+        verify = self.steps("verify")
+        at = lambda what: next(i for i, step in enumerate(verify) if what in step)
+        self.assertLess(at("the release's YubiKey-signed manifest names its commit"), at("          path: tag\n"))
+
+    def test_both_builds_are_checked_then_each_is_published_and_asked(self):
         steps = self.steps("publish")
-        at = {what: [i for i, step in enumerate(steps) if what in step] for what in ("--check --built-from \"$TAG_SHA\"", "--branch main", "--live")}
-        order = [i for found in at.values() for i in found]
-        self.assertTrue(all(len(found) == 1 for found in at.values()) and order == sorted(order), at)
-        for i in order:
-            for project in ("--project pill-app --dist dist ", "--project pill-secrets --dist dist-secrets "):
-                self.assertEqual(steps[i].count(project), 1, (project, steps[i]))
-        for project in ("pill-app", "pill-secrets"):
-            self.assertRegex(self.jobs["verify"], rf'--project {project} --dist \S+ --check --built-from "\$TAG_SHA"')
+        script = "deploy-app-pages.py --project "
+        did = [(m.group(1), m.group(2)) for step in steps for m in re.finditer(re.escape(script) + r"(\S+) .*?(--check|--branch main|--live)", step)]
+        self.assertEqual(did, [(project, what) for what in ("--check",) for project in ("pill-app", "pill-secrets")] + [
+            ("pill-app", "--branch main"), ("pill-app", "--live"), ("pill-secrets", "--branch main"), ("pill-secrets", "--live")])
+        sources = {"pill-app": ("dist", "tag/pill/client/app/public"), "pill-secrets": ("dist-secrets", "tag/pill/client/app/secrets/public")}
+        for job in ("verify", "publish"):
+            for line in self.jobs[job].splitlines():
+                if script not in line or "--live" in line:
+                    continue
+                project = re.search(r"--project (\S+)", line).group(1)
+                self.assertIn("--dist {} --source {} ".format(*sources[project]), line, "held to the tag's own rules")
+                self.assertTrue("--branch main" in line or '--check --built-from "$TAG_SHA"' in line, line)
 
 
 if __name__ == "__main__":

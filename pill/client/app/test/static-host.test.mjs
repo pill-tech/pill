@@ -186,6 +186,9 @@ test("deploy-app-pages.py --check takes this dist/ and refuses one Pages would m
   const ok = spawnSync("python3", ["-I", DEPLOY, "--dist", DIST, "--check"], { encoding: "utf8" });
   assert.equal(ok.status, 0, ok.stderr + ok.stdout);
   assert.match(ok.stdout, /is ready for Pages/);
+  // As a release's build is checked (deploy-app-pages.yml): against its own public/ folder, byte for byte.
+  const released = spawnSync("python3", ["-I", DEPLOY, "--dist", DIST, "--check", "--source", resolve(here, "../public")], { encoding: "utf8" });
+  assert.equal(released.status, 0, released.stderr);
   const copy = mkdtempSync(join(tmpdir(), "pill-pages-"));
   try {
     cpSync(DIST, copy, { recursive: true });

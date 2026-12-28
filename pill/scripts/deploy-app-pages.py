@@ -38,6 +38,15 @@ file but its page, icon, fonts and hashed assets; and in its scripts nothing of
 the app and nothing that keeps anything on the device, as
 pill/client/app/test/secret-bundle.test.mjs holds the build to.
 
+That is what a build of this very checkout is held to. A release's build is of
+an earlier commit, and what is asked here may have grown since: with
+`--source`, the site's own `public/` folder at the release's commit, dist/ is
+held to that instead, file by file, byte for byte (read, never run), and to
+the floor under every release (FLOOR_*), which does not move with the rest:
+never stored, never framed by another site, no script but its own files', no
+Functions, redirects or 404.html its source does not have, and in the secret
+form nothing of the app and nothing kept on the device.
+
 `--live` asks the site itself, once it is published, whether it serves this
 dist/: 200, every header _headers gives its page, the entry assets index.html
 names and their very bytes. It asks again for a while, as Pages takes some
@@ -48,10 +57,13 @@ account), else the OAuth token of `cf --profile <profile>` (a maintainer's
 machine). The account is CLOUDFLARE_ACCOUNT_ID or --account.
 
 usage:
-  deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] --check [--built-from COMMIT]
+  deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] --check [--built-from COMMIT] [--source DIR]
   deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] --dry-run
   deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] --live [--live-for SECONDS]
-  deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] [--account ID] [--branch main] [--profile main] [--force]
+  deploy-app-pages.py [--project pill-app|pill-secrets] [--dist DIR] [--source DIR] [--account ID] [--branch main] [--profile main] [--force]
+
+A release runs the workflow as it was at its tag, with this script as it is on
+the default branch: an option that workflow gives is never taken away here.
 
 `--check` and `--dry-run` need no auth and send nothing; `--dry-run` also
 prints the manifest it would upload, as JSON. `--live` needs no auth and only
@@ -306,6 +318,49 @@ SECRETS_NEVER = (
 )
 SECRETS_HOLDS = ("secret_intake", "cc-number", "otpauth")
 SECRETS_SCRIPT_MOST = 200_000
+
+# The floor under every release's build (`--source`), whatever its commit: what
+# no release may ever be without. Apart from the rules above on purpose. Those
+# follow this checkout's sources and grow with them; a release is cut from a
+# commit the default branch has since moved past, so one that was right when it
+# was tagged must not be refused by a rule made after it. Raise one of these
+# only when no release still to come, or to go back to, is below it.
+FLOOR_HSTS = 31_536_000
+FLOOR_HEADERS = {"x-content-type-options": ("nosniff",), "referrer-policy": ("no-referrer",)}
+FLOOR_APP = {
+    "headers": {**FLOOR_HEADERS, "x-frame-options": ("SAMEORIGIN", "DENY")},
+    # Each directive there, with no source but these.
+    "csp": {
+        "default-src": {"'self'", "'none'"},
+        "script-src": {"'self'", "'wasm-unsafe-eval'", "'none'"},
+        "object-src": {"'none'"},
+        "base-uri": {"'none'"},
+        "frame-ancestors": {"'self'", "'none'"},
+    },
+    "permissions": {"camera": ("(self)", "()"), "geolocation": ("()",), "microphone": ("(self)", "()")},
+}
+FLOOR_SECRETS = {
+    "headers": {**FLOOR_HEADERS, "x-frame-options": ("DENY",), "x-robots-tag": ("noindex",)},
+    "csp": {
+        "default-src": {"'none'"},
+        "script-src": {"'self'", "'none'"},
+        **{directive: {"'none'"} for directive in ("worker-src", "object-src", "base-uri", "form-action", "frame-ancestors")},
+    },
+    "permissions": {"camera": ("()",), "geolocation": ("()",), "microphone": ("()",)},
+}
+# The app's two pages with a policy of their own, where a release has them. The
+# sandbox host page never keeps the app's origin or reaches the network; the
+# sign-in return page runs nothing but the script it holds (its hash is added).
+FLOOR_SANDBOX = {
+    "sandbox": {"allow-scripts", "allow-forms"},
+    "frame-ancestors": {"'self'", "'none'"},
+    **{directive: {"'none'"} for directive in ("default-src", "connect-src", "object-src", "base-uri", "form-action")},
+}
+FLOOR_BOUNCE = {directive: {"'none'"} for directive in ("default-src", "base-uri", "form-action", "frame-ancestors")}
+FLOOR_SECRETS_NEVER = (
+    "localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker(", "IdbDisk",
+    "Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine",
+)
 
 # The two sites: where each is served, the folder it is built into, and how. A
 # project of any other name is the app's, for a trial of it.
@@ -656,6 +711,28 @@ def check_sizes(root, wrong):
         wrong.append(f"{count} files: over Pages' {FILES_MOST} a deployment")
 
 
+def files_in(root):
+    """Every file under `root` that is no link, by its path from there, in order."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_NAMES]
+        found += [os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/") for name in filenames
+                  if name not in SKIP_NAMES and not os.path.islink(os.path.join(dirpath, name))]
+    return sorted(found)
+
+
+def scripts_of(root):
+    """Every script under `root` as one text, and their size in bytes."""
+    texts, size = [], 0
+    for rel in files_in(root):
+        if rel.endswith((".js", ".mjs")):
+            with open(os.path.join(root, rel), "rb") as f:
+                raw = f.read()
+            size += len(raw)
+            texts.append(raw.decode("utf-8", "replace"))
+    return "\n".join(texts), size
+
+
 def hosts_of(project):
     """Every address a deployment is served at: the domain, the project's own,
     and a deployment's or a preview's."""
@@ -670,21 +747,10 @@ def check_secrets(root, project=SECRETS_PROJECT):
     if html is None:
         return wrong
     check_tree(root, False, wrong)
-    scripts, size = [], 0
-    for dirpath, _, filenames in os.walk(root):
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, root).replace(os.sep, "/")
-            if os.path.islink(full) or name in SKIP_NAMES or rel in ("_headers", STAMP):
-                continue
-            if not SECRETS_FILES.fullmatch(rel):
-                wrong.append(f"{rel} is no file of the secret form's (its page, favicon.svg, fonts/ and assets/ alone)")
-            elif name.endswith((".js", ".mjs")):
-                with open(full, "rb") as f:
-                    raw = f.read()
-                size += len(raw)
-                scripts.append(raw.decode("utf-8", "replace"))
-    script = "\n".join(scripts)
+    for rel in files_in(root):
+        if rel not in ("_headers", STAMP) and not SECRETS_FILES.fullmatch(rel):
+            wrong.append(f"{rel} is no file of the secret form's (its page, favicon.svg, fonts/ and assets/ alone)")
+    script, size = scripts_of(root)
     for word in SECRETS_NEVER:
         if word in script:
             wrong.append(f"the secret form's scripts hold {word!r}: the app's code, or something kept on the device")
@@ -722,9 +788,105 @@ def check_secrets(root, project=SECRETS_PROJECT):
     return wrong
 
 
-def check(root, project="pill-app"):
+def as_source(root, source, secrets, wrong):
+    """dist/ against `source`, the site's public/ folder at the release's commit:
+    a build copies it whole, so every file of it is in dist/ as it is there, and
+    beside them dist/ holds only what a build makes."""
+    if not os.path.isfile(os.path.join(source, "_headers")):
+        wrong.append(f"{source} has no _headers: not the site's public/ folder")
+        return
+    held = set()
+    for dirpath, dirnames, filenames in os.walk(source):
+        for name in dirnames + filenames:
+            if os.path.islink(os.path.join(dirpath, name)):
+                wrong.append(f"{os.path.relpath(os.path.join(dirpath, name), source)} is a symlink in the release's source: refused")
+    for rel in files_in(source):
+        held.add(rel)
+        built = os.path.join(root, rel)
+        if not os.path.isfile(built) or os.path.islink(built):
+            wrong.append(f"{rel} is in the release's source and not in dist/")
+            continue
+        with open(os.path.join(source, rel), "rb") as a, open(built, "rb") as b:
+            if a.read() != b.read():
+                wrong.append(f"{rel} is not as the release's source has it")
+    for rel in files_in(root):
+        if rel in held or rel in ("index.html", STAMP) or rel.startswith("assets/"):
+            continue
+        # The app's build writes its What's New beside its page.
+        if secrets or "/" in rel or rel in SPECIAL or not rel.endswith(".json"):
+            wrong.append(f"{rel} is not in the release's source, and nothing the build makes")
+
+
+def hold_csp(csp, floor, where, wrong):
+    """A policy against its floor: each directive there, with no source but its own."""
+    policy = parse_csp(csp, where, wrong)
+    for directive, may in floor.items():
+        have = policy.get(directive)
+        # A hash is compared as written; keywords and schemes in any case.
+        over = None if have is None else [w for w in have if w not in may and w.lower() not in may]
+        if have is None or over:
+            wrong.append(f"_headers {where}: the CSP's {directive} is {'missing' if have is None else ' '.join(have)!r}: every release's holds {' or '.join(sorted(may)) or 'nothing'} alone")
+    for directive, what in SCRIPT_OVERRIDES.items():
+        if directive in policy:
+            wrong.append(f"_headers {where}: the CSP names {directive}, which takes script-src's place for {what}")
+
+
+def check_release(root, project, source):
+    """Everything wrong with the build of a release, as lines; none when it can
+    go: it is its own source's (`source`), and nothing is below the floor."""
+    secrets = project == SECRETS_PROJECT
+    floor = FLOOR_SECRETS if secrets else FLOOR_APP
+    wrong = []
+    html, _ = read_index(root, SITES.get(project, APP_SITE)["build"], wrong)
+    if html is None:
+        return wrong
+    check_tree(root, not secrets, wrong)
+    as_source(root, source, secrets, wrong)
+    if secrets:
+        script, _ = scripts_of(root)
+        for word in FLOOR_SECRETS_NEVER:
+            if word in script:
+                wrong.append(f"the secret form's scripts hold {word!r}: the app's code, or something kept on the device")
+    pages, own = (SECRETS_PAGES if secrets else APP_PAGES), {}
+    if not secrets and os.path.isfile(os.path.join(root, SANDBOX_FILE)):
+        own.update(dict.fromkeys(SANDBOX_PATHS, FLOOR_SANDBOX))
+    if not secrets and os.path.isfile(os.path.join(root, BOUNCE_FILE)):
+        with open(os.path.join(root, BOUNCE_FILE), encoding="utf-8", errors="replace", newline="") as f:
+            held = re.findall(r"<script>(.*?)</script>", f.read(), re.DOTALL)
+        hashes = {f"'sha256-{base64.b64encode(hashlib.sha256(text.encode()).digest()).decode()}'" for text in held}
+        own.update(dict.fromkeys(BOUNCE_PATHS, {**FLOOR_BOUNCE, "script-src": hashes | {"'none'"}}))
+    # A sign-in's one-time code is in the return page's address; the app's routes are its page by another name.
+    never_stored = pages if secrets else ("/", "/index.html", *(page for page in BOUNCE_PATHS if page in own))
+    rules = read_rules(root, "in the release's build", wrong)
+    for host in hosts_of(project) if rules is not None else ():
+        at = (lambda page: page) if host == hosts_of(project)[0] else (lambda page, host=host: f"https://{host}{page}")
+        for page in (*pages, *own):
+            got = served_headers(rules, host, page)
+            age = re.search(r"(?:^|[;\s])max-age=(\d+)", got.get("strict-transport-security", ""))
+            if not age or int(age.group(1)) < FLOOR_HSTS:
+                wrong.append(f"_headers {at(page)}: strict-transport-security is {got.get('strict-transport-security')!r}, under {FLOOR_HSTS} seconds")
+            for name, may in floor["headers"].items():
+                if got.get(name) not in may:
+                    wrong.append(f"_headers {at(page)}: {name} is {got.get(name)!r}, not {' or '.join(may)}")
+            hold_csp(got.get("content-security-policy", ""), own.get(page, floor["csp"]), at(page), wrong)
+            if page in never_stored and "no-store" not in got.get("cache-control", ""):
+                wrong.append(f"_headers: {at(page)} may be stored (its Cache-Control lacks no-store)")
+            if page in pages:
+                asks = parse_permissions(got.get("permissions-policy", "")) or {}
+                for feature, may in floor["permissions"].items():
+                    if asks.get(feature) not in may:
+                        wrong.append(f"_headers {at(page)}: Permissions-Policy gives {feature} {asks.get(feature)!r}, not {' or '.join(may)}")
+    check_page(html, wrong)
+    check_sizes(root, wrong)
+    return wrong
+
+
+def check(root, project="pill-app", source=None):
     """Everything wrong with dist/ for Pages, as lines; none when it can go.
-    Its headers are checked at each address the deployment is served at."""
+    Its headers are checked at each address the deployment is served at. With
+    `source`, as a release's build (check_release); else as this checkout's."""
+    if source is not None:
+        return check_release(root, project, source)
     if project == SECRETS_PROJECT:
         return check_secrets(root, project)
     hosts = hosts_of(project)
@@ -1115,6 +1277,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="check dist/ only; send nothing")
     ap.add_argument("--dry-run", action="store_true", help="check dist/ and print the manifest; send nothing")
     ap.add_argument("--built-from", metavar="COMMIT", help="refuse a dist/ that is not a clean build of this full commit")
+    ap.add_argument("--source", metavar="DIR", help="dist/ is a release's: hold it to this, the site's public/ folder at the release's commit, and to every release's floor")
     ap.add_argument("--live", action="store_true", help="ask the published site whether it serves dist/; send nothing")
     ap.add_argument("--live-for", type=int, default=180, metavar="SECONDS", help="how long --live asks again (default 180)")
     ap.add_argument("--origin", help="where --live asks instead of the project's domain (the tests)")
@@ -1135,7 +1298,7 @@ def main():
             fail(str(e))
         print(f"{origin} serves this build")
         return
-    wrong = check(root, a.project)
+    wrong = check(root, a.project, a.source)
     if wrong:
         fail(f"{root} is not ready for Pages:\n  " + "\n  ".join(wrong))
     if a.built_from is not None:

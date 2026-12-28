@@ -23,12 +23,20 @@
 #   hand has none: the release's manifest, signed on the YubiKey and checked
 #   by the default branch's pill-release, must then name the tag's commit),
 #   both builds must say they were built, clean, from the tag's commit and pass
-#   the default branch's pill/scripts/deploy-app-pages.py, and, last, the
-#   release must be the newest stable one (pill/scripts/ci/app-pages-newest.sh:
-#   a prerelease, or an older line's patch, never replaces what is live).
+#   the default branch's pill/scripts/deploy-app-pages.py (see below), and,
+#   last, the release must be the newest stable one
+#   (pill/scripts/ci/app-pages-newest.sh: a prerelease, or an older line's
+#   patch, never replaces what is live).
 # - publish: the `app-pages` environment. Asks again whether the release is the
-#   newest, checks both builds again, publishes both, then asks both sites
-#   until they serve them (`deploy-app-pages.py --live`): red if they do not.
+#   newest, checks both builds again, then publishes each and asks its site
+#   until it serves it (`deploy-app-pages.py --live`): red if it does not.
+#
+# A release is cut from a commit the default branch has since moved past, so
+# its builds are not held to the headers and files the default branch asks for
+# today. They are held to the tag's own (`--source`: its public/ folders,
+# checked out as files to compare, never run, once the tag is proved) and to
+# the floor under every release, which the default branch's script keeps. No
+# script of the tag's is ever run by `verify` or `publish`.
 #
 # One publish at a time, and none waits for an older one. The concurrency
 # group is the publish job's alone, and a run that takes it cancels who holds
@@ -60,9 +68,9 @@
 # `gh workflow run deploy-app-pages.yml --ref vX.Y.Z -f tag=vX.Y.Z`, and is
 # refused unless the ref is that tag. Rollback to an older stable release:
 # the same with `-f rollback=true`, or the Pages dashboard (each project's
-# Deployments, Rollback). GitHub runs this file as it is at the tag, but the
-# checks are the default branch's of today: a release from before a header
-# they now ask for is refused here, and is rolled back to in the dashboard.
+# Deployments, Rollback). GitHub runs this file as it is at the tag: a tag from
+# before `--source` (v1.0.2 and older) still asks for the default branch's
+# headers of today, is refused, and is rolled back to in the dashboard.
 # A published prerelease, a Redpill build (`-redpill.N`) among
 # them, or a mobile app's release (`mobile-vX.Y.Z`) skips every job cleanly.
 
@@ -260,6 +268,18 @@ jobs:
             || { echo "::error::$TAG is not signed, and its signed manifest names the commit '$commit', not the tag's $TAG_SHA"; exit 1; }
           echo "$TAG is not signed; its YubiKey-signed manifest names its commit $TAG_SHA"
 
+      # The tag's own headers and static files, to compare its builds with:
+      # these two folders alone, so nothing here of the tag's could be run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.signed.outputs.tag_sha }}
+          path: tag
+          sparse-checkout: |
+            /pill/client/app/public/
+            /pill/client/app/secrets/public/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       # The tag says whether it has the secret form, never the build: one that
       # left it out would leave secrets.pill.link behind in silence.
       - name: Whether the tag has the secret form
@@ -286,11 +306,11 @@ jobs:
           path: dist-secrets
 
       - name: The app is a clean build of the tag, and ready for Pages
-        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
+        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --source tag/pill/client/app/public --check --built-from "$TAG_SHA"
 
       - name: The secret form is a clean build of the tag, and ready for Pages
         if: steps.form.outputs.has_form == 'true'
-        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
+        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --source tag/pill/client/app/secrets/public --check --built-from "$TAG_SHA"
 
       # Last: whoever passes this takes the publish group at once (see the
       # header), so nothing slow comes after it.
@@ -326,6 +346,18 @@ jobs:
       - name: Tools
         run: bash trusted/pill/scripts/ci/apt-install.sh git gh jq python3
 
+      # The tag's own headers and static files, to compare its builds with:
+      # these two folders alone, so nothing here of the tag's could be run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag_sha }}
+          path: tag
+          sparse-checkout: |
+            /pill/client/app/public/
+            /pill/client/app/secrets/public/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Still the newest stable release, or a rollback asked for
         env:
           GH_TOKEN: ${{ github.token }}
@@ -349,30 +381,43 @@ jobs:
           HAS_FORM: ${{ needs.verify.outputs.has_form }}
         run: |
           set -euo pipefail
-          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
-          [ "$HAS_FORM" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --source tag/pill/client/app/public --check --built-from "$TAG_SHA"
+          [ "$HAS_FORM" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --source tag/pill/client/app/secrets/public --check --built-from "$TAG_SHA"
 
-      - name: Publish
+      # Each site is asked as a visitor asks, with no token: 200, no-store, each
+      # header _headers gives, and this build's own entry assets. The app's at
+      # once, so what becomes of the form never leaves it unasked.
+      - name: Publish the app
+        id: app
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          HAS_FORM: ${{ needs.verify.outputs.has_form }}
         run: |
           set -euo pipefail
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::CLOUDFLARE_API_TOKEN (secret) and CLOUDFLARE_ACCOUNT_ID (variable) are needed in the app-pages environment"; exit 1; }
-          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --branch main | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --source tag/pill/client/app/public --branch main | tee -a "$GITHUB_STEP_SUMMARY"
           echo "published $TAG's app to https://app.pill.link" >>"$GITHUB_STEP_SUMMARY"
-          if [ "$HAS_FORM" = true ]; then
-            python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --branch main | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "published $TAG's secret form to https://secrets.pill.link" >>"$GITHUB_STEP_SUMMARY"
-          fi
 
-      # What visitors get, with no token: 200, no-store, each header _headers
-      # gives, and this build's own entry assets.
-      - name: Both sites serve it
-        env:
-          HAS_FORM: ${{ needs.verify.outputs.has_form }}
+      - name: app.pill.link serves it
         run: |
           set -euo pipefail
           python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --live | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$HAS_FORM" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --live | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Though the app's site was not seen to serve it: one being slow is no
+      # reason to leave the other behind. Never after a run was cancelled.
+      - name: Publish the secret form
+        id: form
+        if: ${{ !cancelled() && steps.app.outcome == 'success' && needs.verify.outputs.has_form == 'true' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --source tag/pill/client/app/secrets/public --branch main | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "published $TAG's secret form to https://secrets.pill.link" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: secrets.pill.link serves it
+        if: ${{ !cancelled() && steps.form.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --live | tee -a "$GITHUB_STEP_SUMMARY"

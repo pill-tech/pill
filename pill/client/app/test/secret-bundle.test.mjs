@@ -42,6 +42,9 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   const deploy = (...args) => spawnSync("python3", ["-I", DEPLOY, "--project", "pill-secrets", "--dist", DIST, ...args], { encoding: "utf8" });
   const checked = deploy("--check");
   assert.equal(checked.status, 0, checked.stderr);
+  // As a release's build is checked: against its own public/ folder.
+  const released = deploy("--check", "--source", join(APP, "secrets/public"));
+  assert.equal(released.status, 0, released.stderr);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(DIST, "pill-build.json"), "utf8"))).sort(), ["app_version", "commit", "dirty"]);
   const manifest = JSON.parse(deploy("--dry-run").stdout);
   assert.ok(manifest["/index.html"] && !manifest["/pill-build.json"] && !manifest["/_headers"]);
