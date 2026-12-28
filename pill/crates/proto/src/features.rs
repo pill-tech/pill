@@ -198,7 +198,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub waits for it too: unsaid, it reads no models.dev for an API
     // provider's models, answers no `models.search`, and offers its agents
     // no `models_search` ([`crate::reads::MODELS_SEARCH_FEATURE`]).
-    hidden("provider_model_picker", "An API provider's models picked in the Add models sheet as it is added, with what models.dev knows of each"),
+    stable("provider_model_picker", "An API provider's models picked in the Add models sheet as it is added, with what models.dev knows of each"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).
@@ -517,7 +517,7 @@ mod tests {
             crate::ui_prefs::APPEARANCE_FEATURE, "token_efficiency_settings_ui", "discussions_answers_only", "vault_sync_ui", "disk_retention_ui",
             "integration_vdirsyncer", "integration_profile_import", "deliverable_archive_browser", "oauth_loopback_capture",
             crate::command::CROSS_PROJECT_SETTINGS_FEATURE, crate::composer::SYNCED_SNIPPETS_FEATURE, crate::composer::SYNCED_DRAFTS_FEATURE,
-            crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
+            crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges", crate::reads::MODELS_SEARCH_FEATURE,
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {

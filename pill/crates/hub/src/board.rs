@@ -3396,6 +3396,7 @@ mod tests {
                 "pill_proto::reads::DOWNLOAD_LINK_READ" => vec![reads::DOWNLOAD_LINK_READ],
                 "pill_proto::reads::SIGNATURE_STATUS_READ" => vec![reads::SIGNATURE_STATUS_READ],
                 "pill_proto::reads::SECRET_HISTORY_READ" => vec![reads::SECRET_HISTORY_READ],
+                "pill_proto::reads::MODELS_SEARCH_READ" => vec![reads::MODELS_SEARCH_READ],
                 "pill_proto::reads::VIEW_CONTRACT_READS" => reads::VIEW_CONTRACT_READS.to_vec(),
                 "pill_proto::reads::VIEW_OFFER_READS" => reads::VIEW_OFFER_READS.to_vec(),
                 "pill_proto::reads::PARITY_READS" => reads::PARITY_READS.to_vec(),

@@ -9771,7 +9771,7 @@ mod held_from_threads {
         // F3): refused across a sealed wall by its handler, tried here, or
         // answered of what the caller itself may see, as said of each. One it
         // gains later fails until its handler was read and it is said here.
-        const REFUSED_SEALED: [&str; 6] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "node.detect_local_skills", "pill_router.probe"];
+        const REFUSED_SEALED: [&str; 7] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "models.search", "node.detect_local_skills", "pill_router.probe"];
         const HELD_TO_ITS_SIGHT: [(&str, &str); 12] = [
             ("channel.in_app_feed", "the member's, or his assistant thread's alone"),
             ("hub.reset_plan", "the accounts its work reaches (`reach::reaching`)"),

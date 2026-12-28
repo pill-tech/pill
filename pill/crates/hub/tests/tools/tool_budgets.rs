@@ -1521,8 +1521,9 @@ mod ceilings {
     // `dictation_vocab`, `dictation_status` and `memory_import_sessions` are
     // walls too. Its core list, all it is sent unasked, is not a byte longer
     // (`a_hives_core_is_no_larger_for_what_it_finds`).
-    pub const HIVE_TOOLS: usize = 529;
-    pub const HIVE_BYTES: usize = 551_500;
+    // models.dev searched (`models_search`, +1, see home's note): Hive 530.
+    pub const HIVE_TOOLS: usize = 530;
+    pub const HIVE_BYTES: usize = 552_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1697,10 +1698,8 @@ mod ceilings {
     // main `1fcb3d2c` (`job_01MAWWZ6HP1D23PHJFEPYNR72D`): home 543_949 B,
     // owner 619_662 B, each ceiling to the next 500 B (542_500 -> 544_000,
     // 618_500 -> 620_000).
-    // models.dev searched (`models_search`, +1, deferred, never core; neither
-    // a worker's nor the Hive's), on a hub that offers it alone
-    // (`provider_model_picker`), counted here as the most there is: home 527,
-    // owner 608.
+    // models.dev searched (`models_search`, +1 to the Hive, home and owner,
+    // deferred, never core, none of a worker's): home 527, owner 608.
     pub const HOME_TOOLS: usize = 527;
     pub const HOME_BYTES: usize = 545_000;
     pub const OWNER_TOOLS: usize = 608;

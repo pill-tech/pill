@@ -2898,7 +2898,9 @@ pub const SANDBOX_PREVIEW: &str = "sandbox_preview";
 
 /// The tool that searches models.dev, where the hub offers it
 /// ([`crate::models_dev::FEATURE`]): Home's and the owner's, who may set an
-/// account's models with what it finds; a project's Hive may not.
+/// account's models with what it finds, and a project's Hive's as all of
+/// Home's are (found, never in its core list). It reads a public catalog
+/// alone; a sealed thread is refused.
 pub const MODELS_SEARCH: &str = "models_search";
 
 /// The tool that ends the links [`SANDBOX_PREVIEW`] gave to a port early.
@@ -16260,7 +16262,9 @@ pub(crate) mod tests {
                 let hives = !allowed(name, caller) && allowed(name, &AssistantCaller::Hive) && !name.starts_with("notice_");
                 assert_eq!(hive_only_hint(name, &built_in, caller), hives.then(|| told(name)), "{caller:?}");
                 if hives {
-                    assert_eq!(lookup_hint(name, &held, caller), None, "{name}");
+                    // But one: what models there are, a worker reads as rows.
+                    let rows = (name == MODELS_SEARCH).then(|| "use `record_rows` with `collection: \"models\"`".to_owned());
+                    assert_eq!(lookup_hint(name, &held, caller), rows, "{name}");
                 }
             }
             // One this hub does not offer is not said to be the Hive's.

@@ -49,6 +49,8 @@ async fn started(name: &str) -> Hubbed {
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+    // What these providers list is looked up nowhere else.
+    config.features_override = Some("-provider_model_picker".into());
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock).await.unwrap();
     let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));

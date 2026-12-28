@@ -2598,7 +2598,7 @@
       "kind": "read",
       "core": null,
       "flat": false,
-      "exempt": "Dark: no hub reads models.dev for a thread unless told to (`provider_model_picker` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+      "exempt": "Searches the hub's copy of models.dev's public catalog, fetched over the network at the first search; the isolated bench reaches no network, so a call there measures only that models.dev is out of reach."
     },
     "node_capacity": {
       "kind": "read",
