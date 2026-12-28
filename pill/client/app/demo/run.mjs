@@ -309,13 +309,15 @@ let hubStarts = 0;
 // watch would wake them after 2 minutes and release their claims after 7. A day for both, so a demo left open keeps
 // them as seeded; set before the hub settings given (PILL_DEMO_HUB_ENV, a restart's), which still win.
 const ORPHAN_CLAIMS = { PILL_ORPHAN_CLAIM_GRACE_MS: "86400000", PILL_ORPHAN_CLAIM_RELEASE_MS: "86400000" };
+/** models.dev is not read by a demo's hub on this machine, which the tests run on, unless given a stand-in: nothing answers here. */
+const NO_MODELS_DEV = CONTAINER ? {} : { PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json" };
 async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, more = {}) {
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(DATA, f))) writeFileSync(join(DATA, f), "");
   hubLog?.close();
   let said = "";
   const log = (hubLog = stderrFile("hub.log", "[hub]", (d) => (said = (said + d).slice(-4000))));
   hub = spawn(HUB, ["run"], {
-    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
+    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
     stdio: ["ignore", "ignore", log.fd],
   });
   hub.on("exit", (code) => {

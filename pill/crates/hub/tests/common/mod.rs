@@ -433,6 +433,8 @@ impl HubProcess {
             .env("PILL_HUB_HARNESSES", "off")
             // Never asks releases.pill.dev, unless the test says otherwise.
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
+            // Nor models.dev, unless the test names a stand-in: nothing answers here.
+            .env("PILL_MODELS_DEV_URL", "http://127.0.0.1:9/api.json")
             // Never reconciles connected built-ins on mock nodes, unless the test asks for it.
             .env("PILL_HUB_INTEGRATION_RECONCILE", "off")
             .envs(env.iter().copied())
@@ -481,6 +483,9 @@ impl HubProcess {
             // Never asks releases.pill.dev for a release, unless the test
             // names a check (and, with it, a mirror of its own).
             .env("PILL_HUB_RELEASE_CHECK_MS", "0")
+            // Nor models.dev for a provider's models, unless the test names a
+            // stand-in: nothing answers here.
+            .env("PILL_MODELS_DEV_URL", "http://127.0.0.1:9/api.json")
             // Never reconciles connected built-ins on mock nodes, unless the test asks for it.
             .env("PILL_HUB_INTEGRATION_RECONCILE", "off")
             .envs(self.env.iter().map(|(name, value)| (name.as_str(), value.as_str())))

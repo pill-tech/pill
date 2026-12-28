@@ -105,6 +105,8 @@ export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, h
     PILL_ENGINE_PORT: "0",
     // Never asks releases.pill.dev for a release; a lane that tests updates names a check (and its mirror) in extraEnv.
     PILL_HUB_RELEASE_CHECK_MS: "0",
+    // Nor models.dev for what a provider's models can do; a lane that tests that names a stand-in in extraEnv.
+    PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json",
     // Never installs a connected built-in's pinned version on a machine; a lane that tests it opts in through extraEnv.
     PILL_HUB_INTEGRATION_RECONCILE: "off",
     ...ISOLATED_MAC_ENV,
