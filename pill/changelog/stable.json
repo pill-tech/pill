@@ -3,6 +3,216 @@
   "channel": "stable",
   "releases": [
     {
+      "version": "1.0.3",
+      "released_at": "2026-12-28",
+      "title": "Linux AppImage startup fix, Appearance & Themes, Password Manager Sync, Synced Drafts & Snippets, Calendar & Contacts, Archive Browser, and Searchable Model Picker",
+      "summary": "Pill 1.0.3 fixes the Linux x86_64 AppImage startup crash from 1.0.2 and introduces one-click Add to Applications integration alongside a unified one-line installer chooser and interactive terminal dashboard. It also brings synced Appearance and custom themes, Password Manager Sync for five managers, cross-device synced Composer snippets and unsent drafts, built-in Calendar and Contacts with one-click account import, an inline ZIP and TAR Archive Browser, zero-paste OAuth sign-in, Answers-only Discussions, bundled cross-project settings proposals, Machine storage cleanup, macOS Spotlight exclusions, sidebar View badges and icons, streamlined Pi and OpenCode provider setup with a searchable Add models picker, cleaner Antigravity model lists and thread handoffs, advanced token-efficiency settings, real-time Deliverables updates, and broad reliability and security improvements.",
+      "highlights": [
+        {
+          "id": "linux-appimage-crash-fix-and-applications",
+          "title": "Linux x86_64 AppImage startup crash fix and Add to Applications",
+          "description": "Fixes the startup crash affecting Pill 1.0.2 on Linux x86_64 AppImages caused by bundled runtime packaging, and keeps external browsers, file managers, and system openers launching cleanly outside the AppImage environment. Also adds one-click Add to Applications from Home and Settings, General, Applications — relocating Pill into its standard user folder, keeping its desktop launcher and icon synced across updates, protecting newer installed copies, and offering Remove with Undo."
+        },
+        {
+          "id": "appearance-themes-fonts-and-custom-builder",
+          "title": "Synced Appearance, 12 built-in themes, offline fonts, and Custom Theme Builder",
+          "description": "Personalize Pill under Settings, Appearance with 12 Dark and Light themes, quiet accent colors, seven bundled offline fonts, separate interface, reading, and code sizing (Cmd/Ctrl +, -, 0), density and reading-width controls, reduced motion, synced code and in-thread terminal palettes, and a Custom Theme Builder with Pill and VS Code JSON import and export — synced across all your devices with zero launch flash."
+        },
+        {
+          "id": "vault-password-manager-sync-five-managers",
+          "title": "Password manager sync in Vault for five managers",
+          "description": "Connect 1Password, Bitwarden or Vaultwarden, Proton Pass, Keeper, and KeePassXC under Settings, Vault, Sources with automatic daily sync, selectable pull-only or two-way sync where supported, conflict resolution, embedded one-time codes, and origin-pinned browser login fill."
+        },
+        {
+          "id": "synced-snippets-and-unsent-drafts",
+          "title": "Cross-device synced prompt snippets and unsent drafts",
+          "description": "Store your composer prompt snippets on your Hub so they sync across Desktop, iPad, Phone, and Web and stay usable by agents — with automatic one-time migration of existing local snippets. Up to 200 unsent composer drafts also sync across your devices with active-typing protection so you can start writing on one device and pick up cleanly on another."
+        },
+        {
+          "id": "calendar-contacts-account-import-and-zero-paste-oauth",
+          "title": "Built-in Calendar & Contacts, one-click account import, and zero-paste OAuth sign-in",
+          "description": "Connect Apple iCloud, Fastmail, Google, Nextcloud, or any CalDAV and CardDAV server under Settings, Integrations with guided setup and Read-only or Read and write access — or reuse an already-connected Email or Google Workspace profile on the same Machine in one click. Sign-ins across Accounts, Integrations, and the Setup Guide now capture your browser's callback automatically across Desktop, Web, iPad, and Mobile without pasting redirect URLs."
+        },
+        {
+          "id": "inline-archive-browser-and-sidebar-view-badges",
+          "title": "Inline ZIP and TAR Archive Browser, real-time Deliverables, and sidebar View badges",
+          "description": "Open .zip, .tar.gz, .tgz, and .tar Deliverables right inside Pill across Asks, Notices, threads, Side Panel, Expanded view, and Compare — walk the folder tree, filter files, preview inner files inline, and download one file or the whole archive — while the Deliverables Library now refreshes in real time as files arrive. Sidebar Views gain leading icons, trailing status badges, and an Icons, Brands, and Custom picture or SVG picker with 269 contrast-checked brand marks."
+        },
+        {
+          "id": "answers-only-discussions-and-cross-project-proposals",
+          "title": "Answers-only Discussions, bundled cross-project proposals, and full-column Ask expand",
+          "description": "Turn on Answers only in Discussions and threads to fold completed work in finished replies into a single expandable summary line synced across your devices while keeping active or failed turns open. Agents can bundle up to 32 related changes across multiple projects and workspace settings into one Place-grouped Inbox proposal for one-click approval, and you can expand any single Ask to the full column with Quick review keyboard shortcuts."
+        },
+        {
+          "id": "pi-opencode-provider-picker-and-antigravity",
+          "title": "Pi & OpenCode searchable Add models picker and Antigravity model fixes",
+          "description": "Connecting API providers for Pi and OpenCode during onboarding and in Settings now uses harness-scoped presets, a searchable Add models picker showing context windows, pricing, and capabilities, and steady per-model switches. Direct Google Antigravity sign-ins now list clean canonical Gemini coding models with effort levels folded under each base model, and switching an active thread from Pi to Antigravity hands off cleanly without stale provider state."
+        },
+        {
+          "id": "machine-storage-spotlight-token-controls-and-installer",
+          "title": "Machine storage cleanup, macOS Spotlight exclusions, token controls, and unified installer",
+          "description": "Inspect In use versus Reclaimable space on each Machine under Settings, Places with collapsible Retention rules and a Does this delete my work? safety sheet confirming your Hub, Memory, and archived thread folders stay intact — and optionally exclude code and AI folders from macOS Spotlight on each Mac's page. Tune idle auto-compaction, check-in coalescing, warm Wiki compaction, role rotation, and Claude prompt cache lifetimes under Settings, Agents, Advanced, or use the new unified one-line installer chooser and interactive pill terminal dashboard for headless setup and QR pairing."
+        }
+      ],
+      "sections": [
+        {
+          "id": "linux-desktop-installer-and-places",
+          "title": "Linux Desktop, Installer & Machine Places",
+          "items": [
+            {
+              "id": "linux-appimage-x86-64-startup-crash-hotfix",
+              "title": "Linux x86_64 AppImage startup crash hotfix and clean external launchers",
+              "description": "Fixes the startup crash affecting Pill 1.0.2 on Linux x86_64 AppImages by leaving bundled static helper binaries intact during packaging. Launches external browsers, file managers, and system openers cleanly outside the AppImage environment from verified system paths, preserves AppImage integration state across reboots, and holds the update toast Restart button while an AppImage update finishes."
+            },
+            {
+              "id": "linux-appimage-add-to-applications-menu",
+              "title": "Linux AppImage Add to Applications integration",
+              "description": "Adds a first-launch Home card and a dedicated Settings, General, Applications section whenever Pill runs from its Linux AppImage. Moves Pill into its standard user location, keeps its desktop launcher and icon synced across updates, protects newer installed copies from accidental replacement, restarts cleanly offline, and offers Remove from Applications with one-click Undo while leaving your AppImage file on disk."
+            },
+            {
+              "id": "unified-one-line-installer-and-terminal-dashboard",
+              "title": "Unified one-line installer chooser and interactive pill terminal dashboard",
+              "description": "Running the one-line install script in a terminal now opens an interactive chooser to install the signed Desktop app (macOS .dmg or Linux .deb, .rpm, or .AppImage), an always-on headless Hub, a remote Machine node, or CLI binaries only — with signature and SHA-256 verification and clean Ctrl-C interrupt handling on bash 5.2. Running pill in a terminal opens a guided dashboard for one-Enter Hub setup, scannable terminal QR pairing with in-screen device approval, Node joining, live Tailscale refresh without restart, preserved manual service edits, and active-agent stop warnings."
+            },
+            {
+              "id": "machine-storage-retention-and-safety-guide",
+              "title": "Machine storage breakdown, automatic disk cleanup, and safety guide",
+              "description": "Adds Storage and Disk cleanup controls to each Machine's page under Settings, Places showing In use versus Reclaimable space, on-demand cleanup, collapsible Retention rules that sync automatically whenever a Machine connects, and a Does this delete my work? safety sheet confirming that your Hub record, Memory, and archived thread folders remain intact."
+            },
+            {
+              "id": "macos-spotlight-folder-exclusions",
+              "title": "Optional macOS Spotlight exclusions for code and AI folders",
+              "description": "Adds an optional Mac-only Spotlight section (off by default) on each Mac's page under Settings, Places to keep code and AI working folders out of macOS Spotlight and Finder search, with a grouped folder checklist, custom folder additions, automatic sync when your Mac connects, and clean indexing restoration whenever switched off."
+            }
+          ]
+        },
+        {
+          "id": "appearance-discussions-composer-and-views",
+          "title": "Appearance, Discussions, Composer & Views",
+          "items": [
+            {
+              "id": "synced-appearance-themes-fonts-and-builder",
+              "title": "Settings, Appearance with 12 themes, offline fonts, and Custom Theme Builder",
+              "description": "Introduces Settings, Appearance synced across all your devices with zero launch flash: 12 WCAG-verified Dark and Light themes (Pill Default, Catppuccin, Tokyo Night, Gruvbox, Nord, Rosé Pine, Dracula, Solarized, GitHub, One, True Black, and High Contrast), quiet accent colors, seven bundled offline fonts (Instrument Sans, Inter, Newsreader, Atkinson Hyperlegible Next, JetBrains Mono, IBM Plex Mono, and Fira Code), separate interface, reading, and code sizing (Cmd/Ctrl +, -, 0), density and reading-width options, reduced motion, synced code and in-thread terminal palettes, a Custom Theme Builder with contrast guardrails, and Pill or VS Code JSON theme import and export."
+            },
+            {
+              "id": "discussions-answers-only-and-smooth-send-glide",
+              "title": "Answers-only mode in Discussions, smooth send glide, and scroll-anywhere wheels",
+              "description": "Adds a synced Answers-only view mode across Discussions and threads that folds completed work in finished replies down to a single expandable summary line while keeping active, failed, and work-only turns open. Sending from higher up in a thread or tapping Jump to latest now glides smoothly (respecting Reduced Motion), sole unconfirmed sends stay calm without bouncing into Queued 1 after 15 seconds, and mouse wheels and trackpads scroll Settings, Project Settings, Usage, Setup Guide, and thread screens from anywhere."
+            },
+            {
+              "id": "cross-device-synced-snippets-and-drafts",
+              "title": "Cross-device synced prompt snippets and unsent composer drafts",
+              "description": "Stores composer prompt snippets on your Hub so they stay synced across Desktop, iPad, Phone, and Web and remain usable by agents, with one-time automatic migration of local snippets, quiet Not synced indicators with retry and slug-conflict guidance, and backup-restore recovery. Keeps up to 200 unsent composer drafts synced across devices with fast post-launch catch-up, active-typing and input-method protection, immediate flush on screen switch or tab close, send-clear across devices, and clean sign-out cache clearing."
+            },
+            {
+              "id": "deliverables-archive-browser-realtime-and-pages",
+              "title": "Inline ZIP and TAR Archive Browser, live Deliverables Library, and Pill Pages glyph fixes",
+              "description": "Opens .zip, .tar.gz, .tgz, and .tar Deliverables right inside Pill across Asks, Notices, threads, Side Panel, Expanded view, and Compare — with folder tree navigation, filename filtering, hidden-files toggle, inline read-only inner-file previews, and single-file or full-archive download. Refreshes the Deliverables Library in real time from the Hub as files arrive, updates Pill Pages bundled fonts so symbols like the Arabic percent sign, Urdu full stop, and Bitcoin symbol render cleanly with faster opens, and restores PDF auto-save cleanly after failed saves."
+            },
+            {
+              "id": "sidebar-view-badges-wiki-headers-and-code-mode",
+              "title": "Sidebar View badges and icons, redesigned Wiki headers, and inline Code Mode images",
+              "description": "Adds leading icons, trailing status badges (attention icon or count pills and clean tabular counts), and an Icons, Brands, and Custom picture or SVG picker with 269 contrast-checked brand marks to sidebar Views. Moves Updated age and author metadata below Wiki headings on desktop and iPad (and into About this doc on phone) so titles never crowd while gliding into the top bar on scroll, renders Code Mode script images inline with tap-to-open previews and an overflow count past 32 steps, and keeps sidebar Other task counts and single-page Load more accurate."
+            }
+          ]
+        },
+        {
+          "id": "inbox-assistant-and-cross-surface-polish",
+          "title": "Inbox, Assistant & Cross-Surface Polish",
+          "items": [
+            {
+              "id": "bundled-cross-project-settings-proposals",
+              "title": "Bundled cross-project and workspace settings proposals",
+              "description": "Lets agents group up to 32 related changes spanning multiple projects and workspace settings into a single Inbox proposal, organized by Place in the review sheet and thread card for one-click approval, enforcing sealed-project boundaries and linking directly to any part that cannot apply."
+            },
+            {
+              "id": "full-column-ask-expand-and-inbox-polish",
+              "title": "Full-column Ask expand, Inbox All clear placement, and cleaner approval formatting",
+              "description": "Lets you expand any single Ask to the full reading column from Inbox split view, inline thread cards, or Access Requests across Desktop, iPad, Phone, and Web — complete with Quick review keyboard shortcuts (1 through 9, Enter, S to snooze, N to comment, Esc to return) and Snooze in the title bar. Moves Inbox All clear cleanly below Notices clear of approval toasts, wraps non-file code blocks inside approval asks with ligatures off so flags stay exact, and enforces short currency codes on spend asks."
+            },
+            {
+              "id": "web-qr-signin-and-assistant-requests-polish",
+              "title": "Web Sign-In QR scanner, Memory review indexing, and refined Assistant Requests",
+              "description": "Adds an offline camera Scan QR code flow directly to app.pill.link and web or PWA Sign-In with front and back camera switching while keeping camera access locked off sandbox, callback, and Vault pages. Indexes attachment review comments (crediting authors), references, and attached files in Memory, Find, and Recall; holds pre-approved Assistant senders whose assigned Place is gone with an inline Place picker before confirmation; and refines Assistant Requests with scoped undo, fuller hold context, in-card refusals, and confirmed Not them handling."
+            },
+            {
+              "id": "safari-webkit-high-contrast-and-mobile-polish",
+              "title": "Safari PWA, older WebKit, High Contrast, Spreadsheets, and accessibility polish",
+              "description": "Keeps Safari home-screen web apps on iPad and iPhone properly sized when tapping text fields, and fixes oversized dialogs, expandable detail styling, and placeholder contrast on Safari 26 and Linux WebKitGTK. Expands High Contrast polish across carets, Find bars, switches, and focus rings; stops wide spreadsheet cells from jumping on click and anchors zoomed filter popovers on WebKit 18; highlights returning rows on Outcome Back and phone swipe-back; hides empty sidebar Settled folds; aligns Settings relative timestamps with distinct phone device screen-reader labels; wraps full Memory source folder paths; and keeps local Hub updates reloading cleanly offline."
+            }
+          ]
+        },
+        {
+          "id": "vault-integrations-and-oauth",
+          "title": "Vault, Integrations & Sign-In",
+          "items": [
+            {
+              "id": "vault-sync-five-password-managers",
+              "title": "Password manager sync in Vault for five managers",
+              "description": "Adds Settings, Vault, Sources to sync credentials from 1Password, Bitwarden and Vaultwarden, Proton Pass, Keeper, and KeePassXC with automatic daily sync, selectable pull-only or two-way sync where supported, conflict resolution, misplaced-source moves, KeePassXC saving, batched Bitwarden write-back, embedded one-time codes, and origin-pinned browser login fill."
+            },
+            {
+              "id": "builtin-calendar-contacts-and-account-import",
+              "title": "Built-in Calendar & Contacts and one-click connected account import",
+              "description": "Adds built-in Calendar & Contacts under Settings, Integrations with guided setup for Apple iCloud, Fastmail, Google, Nextcloud, and custom CalDAV and CardDAV servers, automatic per-account sync, and separate Read-only and Read and write access levels. Lets you set up a compatible integration in one click from an already-connected Email or Google Workspace profile on the same Machine without exposing credentials on screen, with expandable Details whenever a sign-in step fails."
+            },
+            {
+              "id": "zero-paste-oauth-loopback-and-connected-callbacks",
+              "title": "Zero-paste automatic OAuth sign-in across devices and connected routes",
+              "description": "Automatically captures your browser's OAuth callback across Accounts, Integrations, and the Setup Guide on Desktop, Web, iPad, Mobile, and pill.link without pasting redirect URLs — complete with remote-node callback forwarding, reconnect grace, and strict URL scrubbing out of page titles, browser addresses, and error screens. Supports direct connected-route sign-in callbacks for WHOOP and bring-your-own OAuth apps (Asana, BambooHR, Box, Front, HubSpot, PagerDuty, Slack, Xero, and Zoom), and lets threads start remote MCP OAuth sign-ins safely without overwriting newer flows."
+            },
+            {
+              "id": "shopify-triggers-permissions-and-readonly-allowlists",
+              "title": "Shopify order triggers, clearer permissions, and stricter Read-only safety",
+              "description": "Adds live read-only Shopify triggers for New order and Order changed with clean proxy support on Node.js 22.12+, updates plain-English permission descriptions across 31 built-in integrations, hides contradicting sign-in rows on no-sign-in hosted integrations, and revokes hosted OAuth tokens automatically on disconnect, profile removal, or permission downgrade. Locks Read-only access on Docker, Helm, WP-CLI, NotesMD, Alibaba Cloud, Resend, and Marimo to verified read-only commands (naming the required access level when blocked), removes misleading Read-only tiers on OpenTofu, Web Browser, Playwright, and Blender, and hardens CLI flag checks against whitespace bypasses."
+            },
+            {
+              "id": "cloudflare-staging-macos-fixes-and-computer-use",
+              "title": "Confined Cloudflare file staging, macOS integration fixes, and upgraded Computer Use",
+              "description": "Lets Cloudflare receive opt-in prebuilt folders cleanly inside its isolated run directory (blocking repository configs and top-level package.json from inheriting credentials) for safe Workers and static deploys. Updates ImageMagick to 7.1.2-39, fixes macOS ScanCode Toolkit file-type detection and Uber background status checks, polishes Your Browser dialogs, upgrades bundled Computer Use with GPU-scaled live frames and secret-safe summaries, and steadies Live Session Previews including inline video playback on iOS."
+            }
+          ]
+        },
+        {
+          "id": "efficiency-sync-reliability-and-security",
+          "title": "Models, Efficiency, Sync, Reliability & Security",
+          "items": [
+            {
+              "id": "pi-opencode-provider-setup-and-model-picker",
+              "title": "Pi & OpenCode provider setup and searchable Add models picker",
+              "description": "Streamlines connecting API providers for Pi and OpenCode during onboarding and in Settings with harness-scoped presets, a searchable Add models picker enriched with model metadata (context windows, pricing, and capabilities), and steady per-model switches that hold their state cleanly — removing the old blanket capability prompt and raw model list box."
+            },
+            {
+              "id": "antigravity-model-list-and-pi-handoff-fixes",
+              "title": "Cleaner Antigravity model list and reliable Pi-to-Antigravity thread switching",
+              "description": "Direct Google Antigravity account sign-ins now show a clean canonical list of Gemini coding models (with effort levels folded cleanly under each base model) instead of raw effort-suffixed slugs, internal aliases, image-generation models, or cross-vendor models. Switching an active thread from Pi to an Antigravity account now completes the harness handoff cleanly before sending, clears stale Pi provider state, attributes the turn accurately to Antigravity, and snaps the model picker back cleanly if a handoff is rejected."
+            },
+            {
+              "id": "token-efficiency-and-prompt-cache-settings",
+              "title": "Advanced token-efficiency and Claude prompt cache controls",
+              "description": "Adds collapsible, searchable Advanced settings under Settings, Agents (and across Workspace, Project, Role, and Thread settings) to tune pre-expiry idle thread auto-compaction without reordering your list, Hive check-in event batching, task-owner routing, empty-check-in pauses, and stale-work wakes, Wiki review refresh timing, warm compaction, and fresh discussion rotation, per-role rotation thresholds, and opt-in Automatic, 1-hour, or 5-minute Claude prompt cache lifetimes."
+            },
+            {
+              "id": "low-bandwidth-opus-adaptive-sync-and-sandbox-pulls",
+              "title": "Low-bandwidth Opus dictation, latency-adaptive sync, and faster sandbox transfers",
+              "description": "Automatically records voice dictation at 24 kb/s Opus (with WAV fallback and reconnect retries) and adapts sync timers, relay timeouts, and 128 KiB file chunks to real connection latency so remote and cellular pill.link sessions stay responsive. Lightens initial web boot further, speeds up file downloads with pipelined prefetch and retries, fixes cloud sandbox gateway tunnel stalls, and accelerates cloud sandbox job pulls with fast compressed parallel transfers, live progress, stall watchdogs, and automatic timeout retries."
+            },
+            {
+              "id": "steadier-agents-dictation-hubs-and-rollbacks",
+              "title": "Coalesced agent queues, steadier dictation, quicker reconnects, and cleaner rollbacks",
+              "description": "Coalesces up to 50 consecutive queued agent messages with UTC timestamps, wakes claiming threads promptly when task waits clear, nudges proactive follow-up on external waits, deduplicates wakes, stops infinite retry loops on unavailable harnesses, and preserves records from finished check-in workers. Moves orphan-handoff cleanup off startup for snappier Hub restarts, uses bounded update-check retry backoff (starting at one minute), waits out brief gateway health blips before rolling back updates while reconciling jobs and wakes across rollbacks, attributes gateway or relay resumes accurately, purges chat-owned pictures on retention runs, fixes Linux dictation startup races and shared socket cleanup, fixes non-background mobile resumes, orders queued harness installs, respects systemd user lingering, and reports clearer sanitized pairing errors."
+            },
+            {
+              "id": "aws-helper-vm-confinement-and-privacy-hardening",
+              "title": "AWS helper hardening, tighter VM and folder walls, OAuth scrubbing, and privacy fixes",
+              "description": "Protects Claude Code AWS credential helpers and wrapped Unix helpers against hijacked PATH, dynamic-linker preload, library-path, and shell-function environment variables while pinning AWS signing accounts on keyless ECS, EKS, and EC2 hosts, and restricts Git helpers, plugins, SSH, and Linux openers strictly to absolute system paths. Closes Isolated VM boundary gaps across descendant helpers, host Git checkpoints, and Computer Use checks; blocks agent writes to internal skill and Git metadata inside thread folders; tightens routine script environment denylists; scrubs one-time OAuth callback codes across all path variants; closes device-revocation reconnect races; blanks secrets split across review comments in search indexes; redacts locked Vault policy names on local diagnostics; enforces sealed-project privacy across Git handoffs, task rows, and unseen claim holders; keeps profile removals sibling-safe; and blocks read-only roles from View store writes."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.2",
       "released_at": "2026-12-27",
       "title": "Full Desktop in-app updater, redesigned Routines, Roles, Vault, and Isolated VMs, Word review UI, and Deliverables Library Grid",
