@@ -2140,8 +2140,8 @@ impl Merge {
                     self.push(now, block, false, Some(EntryBody::Note { text, divider: None }), None, None);
                 }
             }
-            "textDelta" => self.streamed(false, text_of("text").unwrap_or_default(), seq, now),
-            "reasoningDelta" => self.streamed(true, text_of("text").unwrap_or_default(), seq, now),
+            "textDelta" => self.streamed(false, text_of("text").unwrap_or_default(), seq, now, who),
+            "reasoningDelta" => self.streamed(true, text_of("text").unwrap_or_default(), seq, now, who),
             "toolCall" => {
                 let id = text_of("id").unwrap_or_default();
                 let call = event.get("call").cloned().unwrap_or(Value::Null);
@@ -2336,6 +2336,18 @@ impl Merge {
         self.open_turn(now, harness, model);
     }
 
+    /// What a harness does (its words, a call, an ask) opens its turn where
+    /// nothing said it began: on what the thread runs on now, as one that
+    /// began in a live session is ([`Merge::live_turn_began`]). Nothing, and
+    /// nothing read, while a turn is open.
+    fn open_unsaid(&mut self, now: Millis, who: &dyn Senders) {
+        if self.st.turn_open {
+            return;
+        }
+        let (harness, model) = self.moved_to(who.runs_on());
+        self.open_turn(now, harness, model);
+    }
+
     /// The harness and model of a turn that opens with no `sessionStarted` of
     /// its own, from what it was to run on (`on`): said where that is another
     /// harness than the last session's, which no turn of the thread has said
@@ -2525,14 +2537,14 @@ impl Merge {
         self.push(now, action.block, false, Some(entry), detail, None);
     }
 
-    fn streamed(&mut self, thinking: bool, text: String, seq: u64, now: Millis) {
+    fn streamed(&mut self, thinking: bool, text: String, seq: u64, now: Millis, who: &dyn Senders) {
         if text.is_empty() {
             return;
         }
         if !text.trim().is_empty() {
             self.background_commands();
         }
-        self.open_turn(now, None, None);
+        self.open_unsaid(now, who);
         if self.text.as_ref().is_some_and(|open| open.thinking != thinking) {
             self.close_text(now);
         }
@@ -2787,7 +2799,7 @@ impl Merge {
     }
 
     fn action_started(&mut self, id: String, call: Value, now: Millis, who: &dyn Senders) {
-        self.open_turn(now, None, None);
+        self.open_unsaid(now, who);
         self.close_text(now);
         self.attempt_stands();
         let (call, keeps) = kept_out(call);
@@ -3522,7 +3534,7 @@ impl Merge {
             self.own_answers.push((request, answers));
             return;
         }
-        self.open_turn(now, None, None);
+        self.open_unsaid(now, who);
         self.close_text(now);
         self.attempt_stands();
         let kind = if who.asks_leave(&questions, origins) { AskKind::Approve } else { AskKind::Input };
@@ -6965,6 +6977,32 @@ mod tests {
         let (mut merge, _who) = moved_off_pi();
         assert!(merge.answered_already(5));
         assert_eq!(starts(&merge.take().unwrap().pieces), [(Some("pi"), None)]);
+    }
+
+    /// Whatever a harness does first with no start of its own said (its
+    /// words, its thinking, a call, an ask), the turn it opens is that of the
+    /// harness the thread runs on; in the same one, the session's.
+    #[test]
+    fn a_turn_opened_by_what_its_harness_does_says_what_it_runs_on() {
+        let firsts = [
+            json!({ "type": "textDelta", "text": "hello" }),
+            json!({ "type": "reasoningDelta", "text": "hm" }),
+            json!({ "type": "toolCall", "id": "t1", "call": { "kind": "commandExecution", "command": "ls" } }),
+            json!({ "type": "inputRequested", "requestId": "r1", "questions": [{ "id": "q1", "header": "h", "question": "Which?", "options": [{ "label": "a", "description": "" }] }] }),
+        ];
+        for first in firsts {
+            let (mut merge, who) = moved_off_pi();
+            merge.journal(4, &first, 5, &who);
+            merge.flush_text();
+            assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY], "{first}");
+            assert_eq!(merge.state().harness.as_deref(), Some("antigravity"), "its session is the one that runs");
+
+            let (mut merge, who) = moved_off_pi();
+            *who.runs_on.lock().unwrap() = Some(RunsOn { harness: "pi".into(), model: Some("gpt-6-sol".into()) });
+            merge.journal(4, &first, 5, &who);
+            merge.flush_text();
+            assert_eq!(starts(&merge.take().unwrap().pieces), [(Some("pi"), None)], "{first}");
+        }
     }
 
     /// A steer that begins a turn in a live session of another harness says
