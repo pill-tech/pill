@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pill_release::manifest::{is_native_version, native_floor, OTA_COMPAT};
+use pill_release::manifest::{is_native_version, native_floor, web_ui_name, OTA_COMPAT, WEB_UI_KIND};
 use pill_release::trust::{Check, TrustState};
 use pill_release::{keys, Manifest, ProtocolRange, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
 use serde_json::{json, Value};
@@ -483,6 +483,7 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     if manifest.version != version || manifest.channel != keys::STABLE_CHANNEL || manifest.commit != commit || manifest.manifest_seq != seq || manifest.protocol_range != protocol || manifest.min_native_version != oldest || manifest.artifacts.is_empty() {
         return Err("pill-release made another manifest than the one asked for".into());
     }
+    names_the_web_ui(&manifest)?;
     // Everything the tap signs for: the artifacts, then the installers
     // pill.dev serves, which the manifest names apart from them.
     let mut files: Vec<Value> = manifest.artifacts.iter().map(|a| json!({ "name": a.name, "size": a.size, "sha256": a.sha256 })).collect();
@@ -493,6 +494,21 @@ async fn check(app: &App, id: &str, version: &str, wanted: Wanted) -> Result<Ope
     }
     let summary = json!({ "commit": commit, "seq": seq, "expires_at": manifest.expires_at, "protocol_range": manifest.protocol_range, "min_native_version": manifest.min_native_version, "files": files, "notes": notes });
     Ok(Open { dir, manifest: bytes, feed, summary, manifest_by: None, feed_by: None, tries: 0 })
+}
+
+/// Refuses a manifest without the mobile apps' web UI, once and for every
+/// system: they would be offered no update by this release. `pill-release sign`
+/// leaves a file it does not know out of the manifest and still succeeds, so
+/// only the manifest says what a release ships (`pill-redpill-release` holds
+/// Redpill's to the same).
+fn names_the_web_ui(manifest: &Manifest) -> Result<(), String> {
+    let want = web_ui_name(&manifest.version);
+    let named: Vec<_> = manifest.artifacts.iter().filter(|a| a.kind == WEB_UI_KIND).collect();
+    match named[..] {
+        [one] if one.name == want && one.os == "any" && one.arch == "any" => Ok(()),
+        [] => Err(format!("the manifest leaves out {want}, which the mobile apps update from: it is not in the draft, or this console's pill-release does not know it")),
+        _ => Err(format!("the manifest's web UI is not {want} for every system, once")),
+    }
 }
 
 /// The oldest app the release's web UI is offered to: what its own commit says

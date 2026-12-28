@@ -741,6 +741,10 @@ mkdir -p "$tmp/sums/dist" "$tmp/rt/tools"
 printf '#!/bin/sh\n[ "$*" = "sums --dist dist" ] && ls dist >dist/SHA256SUMS\n' >"$tmp/rt/tools/pill-release"
 sums() { (cd "$tmp/sums" && RUNNER_TEMP="$tmp/rt" GITHUB_STEP_SUMMARY="$tmp/summary" VERSION="$version" DRY_RUN="${1:-false}" "$BASH" -e "$tmp/sums.sh"); }
 cp "$signed"/* "$tmp/sums/dist/"
+exits "sums: without the mobile apps' web UI" 1 sums
+has "  ... naming it" "$tmp/out" "no pill-web-ui-v$version.zip"
+exits "sums: without it, in a dry run" 1 sums true
+echo ui >"$tmp/sums/dist/pill-web-ui-v$version.zip"
 exits "sums: with all three" 0 sums
 has "  ... and the unsigned ones' SHA-256" "$tmp/sums/dist/SHA256SUMS" "pill-v$version-macos-unsigned.sha256"
 rm "$tmp/sums/dist/pill-v$version-macos-unsigned.sha256"

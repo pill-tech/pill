@@ -91,7 +91,7 @@ fn site(name: &str) -> Site {
     let feed = json!({ "schema": 1, "channel": "stable", "releases": [{ "version": "1.2.3", "released_at": "2026-12-23", "title": "Smoother updates", "summary": "Updates arrive on their own.",
         "highlights": [{ "id": "auto", "title": "Updates on their own", "description": "No more checking by hand." }], "sections": [] }] });
     std::fs::write(gh.join("stable.json"), feed.to_string()).unwrap();
-    for file in ["pill-v1.2.3-linux-x86_64.tar.gz", "Pill-v1.2.3-macos-universal.dmg"] {
+    for file in [WEB_UI, DMG] {
         std::fs::write(gh.join("dist").join(file), file).unwrap();
     }
     assert!(Command::new(pill_release()).args(["sums", "--dist"]).arg(gh.join("dist")).status().unwrap().success());
@@ -563,7 +563,7 @@ async fn how_far_a_release_is_is_told_while_it_is_checked_and_published() {
     let site = site("progress");
     let (gh, key) = (site.dir.join("gh"), test::webauthn_primary());
     let size = |name: &str| std::fs::metadata(gh.join("dist").join(name)).unwrap().len();
-    let total: u64 = ["SHA256SUMS", DMG, TAR].iter().map(|name| size(name)).sum();
+    let total: u64 = ["SHA256SUMS", DMG, WEB_UI].iter().map(|name| size(name)).sum();
     // All there but for the end of the disk image.
     let there = total - size(DMG) + 4;
 
@@ -900,7 +900,8 @@ async fn a_draft_that_is_not_right_is_never_offered_to_sign() {
 }
 
 const DMG: &str = "Pill-v1.2.3-macos-universal.dmg";
-const TAR: &str = "pill-v1.2.3-linux-x86_64.tar.gz";
+/// The mobile apps' web UI, which every release has.
+const WEB_UI: &str = "pill-web-ui-v1.2.3.zip";
 
 /// Has the tries at a draft's file go as `lines` say, one each.
 fn faults(site: &Site, file: &str, lines: &[&str]) {
@@ -925,7 +926,7 @@ async fn a_download_cut_short_goes_on_from_what_it_has() {
     assert_eq!(said["stage"], "sign_manifest", "{said}");
     // The second was a stream reset: no HTTP/2 after it.
     assert_eq!(tries(&site, DMG), [(false, false), (true, false), (true, true)]);
-    assert_eq!(tries(&site, TAR), [(false, false)], "the other is asked for once");
+    assert_eq!(tries(&site, WEB_UI), [(false, false)], "the other is asked for once");
 
     // Nothing is left of the parts, and no file but the draft's.
     let work = std::fs::read_dir(site.dir.join("work")).unwrap().next().unwrap().unwrap().path();
@@ -1018,6 +1019,29 @@ async fn a_part_there_is_no_going_on_from_is_begun_again() {
     assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains("SHA-256"), "{said}");
 }
 
+/// `pill-release sign` leaves out what it is not given, or does not know, and
+/// succeeds: a manifest without the mobile apps' web UI is not one to sign.
+#[tokio::test]
+async fn a_draft_without_the_mobile_apps_web_ui_is_never_signed() {
+    let site = site("no-web-ui");
+    let dist = site.dir.join("gh/dist");
+    let sums = || assert!(Command::new(pill_release()).args(["sums", "--dist"]).arg(&dist).status().unwrap().success());
+    for other in [None, Some("pill-web-ui-v1.2.2.zip")] {
+        let _ = std::fs::remove_file(dist.join(WEB_UI));
+        if let Some(other) = other {
+            std::fs::write(dist.join(other), other).unwrap();
+        }
+        sums();
+        let said = site.prepare(json!({})).await;
+        assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains(&format!("leaves out {WEB_UI}")), "{other:?}: {said}");
+        assert!(said.get("ask").is_none(), "{said}");
+        assert_eq!(site.works(), 0);
+    }
+    std::fs::write(dist.join(WEB_UI), WEB_UI).unwrap();
+    sums();
+    assert_eq!(site.prepare(json!({})).await["stage"], "sign_manifest");
+}
+
 #[tokio::test]
 async fn an_empty_file_comes_once_github_gives_it() {
     let site = site("empty");
@@ -1047,7 +1071,7 @@ async fn a_file_github_refuses_ends_the_download_at_once() {
         let site = site(&format!("refused-{status}"));
         faults(&site, DMG, &[&format!("0 22 {status}")]);
         // The other would hold it up for a minute, more than is waited here.
-        faults(&site, TAR, &["hang"]);
+        faults(&site, WEB_UI, &["hang"]);
         let said = site.prepare(json!({})).await;
         assert!(said["stage"] == "failed" && said["error"].as_str().unwrap().contains(&format!("download {DMG} failed: GitHub answered {status}")), "{said}");
         assert_eq!(tries(&site, DMG).len(), 1);

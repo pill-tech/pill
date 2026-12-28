@@ -1,28 +1,51 @@
-# Publishes a published release's web app to Cloudflare Pages, project
-# pill-app, served at https://app.pill.link: where pill.link's pairing links
-# land (`/pair/<hub>` answers 303 to `app.pill.link/?relay=…&hub=…#k=…&t=…`).
+# Publishes a published release's two hosted pages to Cloudflare Pages, as part
+# of the release itself:
+# - project pill-app, https://app.pill.link: the web app, where pill.link's
+#   pairing links land (`/pair/<hub>` answers 303 to
+#   `app.pill.link/?relay=…&hub=…#k=…&t=…`);
+# - project pill-secrets, https://secrets.pill.link: the secret intake form
+#   (`npm run build:secrets`), a site of its own holding nothing of the app. A
+#   tag from before that script publishes the app alone.
 #
-# Two jobs, so nothing the tag's build runs ever sees the Pages token:
+# Nobody approves a run: publishing the release is the approval (the owner's
+# rule). What stands in for one is the tag. The `app-pages` environment lets in
+# `v*.*.*` tags alone, and the tag is a maintainer's signed one or the commit
+# the release's YubiKey-signed stable manifest names.
+#
+# Three jobs, so nothing the tag's build runs ever sees the Pages token:
 # - build: no environment, no secrets. Builds pill/client/app from the tag
-#   (its code and every build dependency run here) and hands dist/ on as an
-#   artifact.
-# - publish: the `app-pages` environment. As mirror.yml, its tooling and the
+#   (its code and every build dependency run here) and hands dist/ and
+#   dist-secrets/ on as artifacts.
+# - verify: no environment, no secrets. As mirror.yml, its tooling and the
 #   maintainer keys come from the default branch, though the tag may be on the
 #   protected release/vX.Y.Z branch named as it is: the tag's signature is
 #   checked against them (a tag GitHub made on publishing a release started by
 #   hand has none: the release's manifest, signed on the YubiKey and checked
 #   by the default branch's pill-release, must then name the tag's commit),
-#   the release must be the newest stable one (a
-#   prerelease, or an older line's patch, never replaces app.pill.link), and
-#   dist/ must say it was built, clean, from the tag's commit. Then the
-#   default branch's pill/scripts/deploy-app-pages.py checks dist/ and
-#   publishes it.
+#   both builds must say they were built, clean, from the tag's commit and pass
+#   the default branch's pill/scripts/deploy-app-pages.py, and, last, the
+#   release must be the newest stable one (pill/scripts/ci/app-pages-newest.sh:
+#   a prerelease, or an older line's patch, never replaces what is live).
+# - publish: the `app-pages` environment. Asks again whether the release is the
+#   newest, checks both builds again, publishes both, then asks both sites
+#   until they serve them (`deploy-app-pages.py --live`): red if they do not.
 #
-# Both run on GitHub's hosted ubuntu-24.04 once the repository is public
-# (free; each job is light), on Boat CI VMs (build on boat, publish on
+# One publish at a time, and none waits for an older one. The concurrency
+# group is the publish job's alone, and a run that takes it cancels who holds
+# it, running or waiting: a run held up by the environment (reviewers put back
+# on it, say) once kept every later release from going out. That is safe as
+# only what `verify` has just found to be the newest release, or a rollback
+# asked for by hand, takes the group: an older line's patch stops before it,
+# where a group on the whole workflow would have let it cancel the newer run
+# and then be refused itself. Each site changes in one request to Cloudflare,
+# so a cancelled run leaves a site as it was or as published, never between,
+# and the run that took its place publishes both.
+#
+# All run on GitHub's hosted ubuntu-24.04 once the repository is public
+# (free; each job is light), on Boat CI VMs (build on boat, the others on
 # boat-small) while it is private, so they spend no Actions minutes.
-# publish's git, gh, jq and python3 are checked, and installed if missing,
-# from the default branch's pill/scripts/ci/apt-install.sh.
+# git, gh, jq and python3 are checked, and installed if missing, from the
+# default branch's pill/scripts/ci/apt-install.sh.
 #
 # Built with no PILL_APP_VERSION: one static app serves hubs of every
 # version, so it takes the version its hub's first welcome names, as a dev
@@ -30,14 +53,18 @@
 # another, and reloading would bring back the same bundle.
 #
 # The Cloudflare token lives in the `app-pages` environment
-# (CLOUDFLARE_API_TOKEN, a token with Pages Edit on the account; the account
-# id as the variable CLOUDFLARE_ACCOUNT_ID). Keep its deployment rule at
-# "Selected tags: v*.*.*" with required reviewers. A run by hand is
+# (CLOUDFLARE_API_TOKEN, a token with Pages Edit on the account, so for both
+# projects; the account id as the variable CLOUDFLARE_ACCOUNT_ID). Keep its
+# deployment rule at "Selected tags: v*.*.*", with no required reviewers and no
+# wait timer. A run by hand is
 # `gh workflow run deploy-app-pages.yml --ref vX.Y.Z -f tag=vX.Y.Z`, and is
 # refused unless the ref is that tag. Rollback to an older stable release:
-# the same with `-f rollback=true`, or the Pages dashboard (Deployments,
-# Rollback). A published prerelease, a Redpill build (`-redpill.N`) among
-# them, or a mobile app's release (`mobile-vX.Y.Z`) skips both jobs cleanly.
+# the same with `-f rollback=true`, or the Pages dashboard (each project's
+# Deployments, Rollback). GitHub runs this file as it is at the tag, but the
+# checks are the default branch's of today: a release from before a header
+# they now ask for is refused here, and is rolled back to in the dashboard.
+# A published prerelease, a Redpill build (`-redpill.N`) among
+# them, or a mobile app's release (`mobile-vX.Y.Z`) skips every job cleanly.
 
 name: deploy-app-pages
 
@@ -57,10 +84,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-app-pages
-  cancel-in-progress: false
-
 env:
   # GitHub's hosted Linux runners run in C.UTF-8 (Boat CI VMs set
   # en_US.UTF-8): one collation (sort, ls, Node's default locale) wherever
@@ -71,7 +94,7 @@ env:
 
 jobs:
   build:
-    name: Build the tag's app
+    name: Build the tag's app and secret form
     runs-on: ${{ github.event.repository.private && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     # A Redpill build (`-redpill.N`, published to R2 alone) or any other
@@ -85,6 +108,7 @@ jobs:
         !github.event.release.prerelease ) }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      secrets: ${{ steps.build.outputs.secrets }}
     steps:
       - name: Tag
         id: tag
@@ -109,6 +133,7 @@ jobs:
           package-manager-cache: false
 
       - name: Build
+        id: build
         run: |
           set -euo pipefail
           unset PILL_APP_VERSION
@@ -116,6 +141,13 @@ jobs:
           npm --prefix pill/client/app ci --ignore-scripts --no-audit --no-fund
           npm --prefix pill/client/app run build
           cat pill/client/app/dist/pill-build.json
+          # A tag from before the secret form had a build of its own has none.
+          secrets="$(node -p '"build:secrets" in require("./pill/client/app/package.json").scripts')"
+          if [ "$secrets" = true ]; then
+            npm --prefix pill/client/app run build:secrets
+            cat pill/client/app/dist-secrets/pill-build.json
+          fi
+          echo "secrets=$secrets" >>"$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -124,15 +156,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    name: Check, publish to app.pill.link
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.secrets == 'true'
+        with:
+          name: secrets-pages-dist
+          path: pill/client/app/dist-secrets
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Check the tag, the builds and that it is the newest
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
     # Room to build pill-release, for a tag that is not signed.
     timeout-minutes: 30
     needs: build
-    # The Pages token lives in this environment's secrets, with its own
-    # reviewers, and it is restricted to v*.*.* tags (see the header).
-    environment: app-pages
+    outputs:
+      tag_sha: ${{ steps.signed.outputs.tag_sha }}
+      secrets: ${{ steps.form.outputs.secrets }}
     env:
       TAG: ${{ needs.build.outputs.tag }}
       RUSTUP_TOOLCHAIN: "1.100.1"
@@ -183,6 +223,7 @@ jobs:
             signed=true
           fi
           echo "TAG_SHA=$tag_sha" >>"$GITHUB_ENV"
+          echo "tag_sha=$tag_sha" >>"$GITHUB_OUTPUT"
           echo "signed=$signed" >>"$GITHUB_OUTPUT"
 
       - name: Toolchain
@@ -219,55 +260,119 @@ jobs:
             || { echo "::error::$TAG is not signed, and its signed manifest names the commit '$commit', not the tag's $TAG_SHA"; exit 1; }
           echo "$TAG is not signed; its YubiKey-signed manifest names its commit $TAG_SHA"
 
-      # Only the newest stable release replaces app.pill.link for every relay
-      # client. A prerelease, a release on another channel, or an older
-      # line's patch published after a newer release is refused; a rollback
-      # to an older stable release is asked for by hand (`rollback`).
-      - name: The newest stable release, or a rollback asked for
+      # The tag says whether it has the secret form, never the build: one that
+      # left it out would leave secrets.pill.link behind in silence.
+      - name: Whether the tag has the secret form
+        id: form
+        working-directory: trusted
         env:
-          GH_TOKEN: ${{ github.token }}
-          ROLLBACK: ${{ inputs.rollback }}
+          BUILT: ${{ needs.build.outputs.secrets }}
         run: |
           set -euo pipefail
-          read -r draft pre < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
-          [ "$draft" = false ] || { echo "::error::$TAG is still a draft"; exit 1; }
-          [ "$pre" = false ] || { echo "::error::$TAG is a prerelease: app.pill.link takes stable releases only"; exit 1; }
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir "$RUNNER_TEMP/release"
-          channel="$(jq -r .channel "$RUNNER_TEMP/release/manifest.json")"
-          version="$(jq -r .version "$RUNNER_TEMP/release/manifest.json")"
-          [ "v$version" = "$TAG" ] || { echo "::error::the manifest is v$version, the release $TAG"; exit 1; }
-          [ "$channel" = stable ] || { echo "::error::$TAG is on the $channel channel: app.pill.link takes stable releases only"; exit 1; }
-          newest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
-          if [ "$newest" != "$TAG" ]; then
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$ROLLBACK" = true ]; then
-              echo "::warning::$newest is newer; publishing $TAG as a rollback"
-            else
-              echo "::error::$newest is the newest stable release, not $TAG: nothing published (a rollback is -f rollback=true)"
-              exit 1
-            fi
-          fi
+          package="$(git show "$TAG_SHA:pill/client/app/package.json")"
+          secrets="$(jq -r '.scripts | has("build:secrets")' <<<"$package")"
+          [ "$secrets" = "$BUILT" ] || { echo "::error::$TAG has the secret form's build: $secrets, but the build job says '$BUILT'"; exit 1; }
+          echo "secrets=$secrets" >>"$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: app-pages-dist
           path: dist
 
-      - name: dist/ is a clean build of the tag
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.form.outputs.secrets == 'true'
+        with:
+          name: secrets-pages-dist
+          path: dist-secrets
+
+      - name: The app is a clean build of the tag, and ready for Pages
+        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
+
+      - name: The secret form is a clean build of the tag, and ready for Pages
+        if: steps.form.outputs.secrets == 'true'
+        run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
+
+      # Last: whoever passes this takes the publish group at once (see the
+      # header), so nothing slow comes after it.
+      - name: The newest stable release, or a rollback asked for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK: ${{ inputs.rollback }}
+        run: bash trusted/pill/scripts/ci/app-pages-newest.sh
+
+  publish:
+    name: Publish to app.pill.link and secrets.pill.link
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    needs: [build, verify]
+    # Only a verified newest release, or a rollback, gets here (see the header).
+    concurrency:
+      group: deploy-app-pages
+      cancel-in-progress: true
+    # The Pages token lives in this environment's secrets, and it is restricted
+    # to v*.*.* tags (see the header).
+    environment: app-pages
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
+    steps:
+      # The default branch: the deploy script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Tools
+        run: bash trusted/pill/scripts/ci/apt-install.sh git gh jq python3
+
+      - name: Still the newest stable release, or a rollback asked for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK: ${{ inputs.rollback }}
+        run: bash trusted/pill/scripts/ci/app-pages-newest.sh
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-pages-dist
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.verify.outputs.secrets == 'true'
+        with:
+          name: secrets-pages-dist
+          path: dist-secrets
+
+      # Both, before either is published.
+      - name: Both are what was checked
+        env:
+          SECRETS: ${{ needs.verify.outputs.secrets }}
         run: |
           set -euo pipefail
-          built="$(jq -r .commit dist/pill-build.json)"
-          dirty="$(jq -r .dirty dist/pill-build.json)"
-          [ "$built" = "$TAG_SHA" ] || { echo "::error::dist/ says it was built from $built, not $TAG ($TAG_SHA)"; exit 1; }
-          [ "$dirty" = false ] || { echo "::error::dist/ says it was built with changes on top of $TAG"; exit 1; }
-          python3 -I trusted/pill/scripts/deploy-app-pages.py --dist dist --check
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
+          [ "$SECRETS" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
 
       - name: Publish
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          SECRETS: ${{ needs.verify.outputs.secrets }}
         run: |
           set -euo pipefail
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::CLOUDFLARE_API_TOKEN (secret) and CLOUDFLARE_ACCOUNT_ID (variable) are needed in the app-pages environment"; exit 1; }
-          python3 -I trusted/pill/scripts/deploy-app-pages.py --dist dist --project pill-app --branch main | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --branch main | tee -a "$GITHUB_STEP_SUMMARY"
           echo "published $TAG's app to https://app.pill.link" >>"$GITHUB_STEP_SUMMARY"
+          if [ "$SECRETS" = true ]; then
+            python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --branch main | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "published $TAG's secret form to https://secrets.pill.link" >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      # What visitors get, with no token: 200, no-store, each header _headers
+      # gives, and this build's own entry assets.
+      - name: Both sites serve it
+        env:
+          SECRETS: ${{ needs.verify.outputs.secrets }}
+        run: |
+          set -euo pipefail
+          python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --live | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$SECRETS" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --live | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,7 +1,9 @@
 // The secret intake form's own build (VC-3, Spec Addendum): `secrets/index.html` and what it imports alone (the form,
 // the typed fields, the end-to-end client of `@pill/sync/secretIntake` and the checks of `@pill/sync/vault`), into
 // `dist-secrets/`, with `secrets/public/_headers` (a strict policy of its own) beside it. Deployed as its own Pages
-// project at https://secrets.pill.link. test/secret-bundle.test.mjs builds it and checks it holds nothing of the app.
+// project at https://secrets.pill.link, with every stable release (.github/workflows/deploy-app-pages.yml), which reads
+// what it was built from in `pill-build.json`, as the app's says it, and never publishes that file.
+// test/secret-bundle.test.mjs builds it and checks it holds nothing of the app.
 //
 //   npx vite build -c vite.secrets.config.ts
 
@@ -10,6 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { buildStamp } from "./vite.config.ts";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
@@ -32,7 +35,7 @@ function ownSprite(): Plugin {
 export default defineConfig({
   root: here("./secrets"),
   publicDir: here("./secrets/public"),
-  plugins: [ownSprite(), solid()],
+  plugins: [ownSprite(), solid(), buildStamp()],
   resolve: {
     alias: [
       { find: /^@pill\/sync\/(.+)$/, replacement: `${here("../sync/src/")}$1.ts` },

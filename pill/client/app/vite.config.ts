@@ -52,7 +52,7 @@ export function stampOf(git: (...args: string[]) => string | null, env: Record<s
  * `app_version`, the version the bundle is built as (`APP_VERSION`, empty when none): a release checks it is the one
  * its hub says (`pill/scripts/pill-redpill-release`).
  */
-function buildStamp(): Plugin {
+export function buildStamp(): Plugin {
   const git = (...args: string[]): string | null => {
     try {
       return execFileSync("git", ["-C", fileURLToPath(new URL(".", import.meta.url)), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();

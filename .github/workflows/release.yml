@@ -1994,6 +1994,8 @@ jobs:
           for arch in aarch64 x86_64 universal; do
             [ -f "dist/pill-v$VERSION-macos-$arch.tar.gz" ] || { echo "::error::no pill-v$VERSION-macos-$arch.tar.gz to release"; exit 1; }
           done
+          # The mobile apps' over-the-air update.
+          [ -f "dist/pill-web-ui-v$VERSION.zip" ] || { echo "::error::no pill-web-ui-v$VERSION.zip to release"; exit 1; }
           # What the signed ones hashed to before they were signed: a dry
           # run's are not signed.
           [ "$DRY_RUN" = true ] || [ -f "dist/pill-v$VERSION-macos-unsigned.sha256" ] || { echo "::error::no pill-v$VERSION-macos-unsigned.sha256 to release"; exit 1; }
