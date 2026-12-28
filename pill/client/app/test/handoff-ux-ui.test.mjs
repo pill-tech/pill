@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom as openApp } from "./browser.mjs";
-import { chipOf, closePicker, isOpen, openPicker, pickRow } from "./model-picker-ui.mjs";
+import { chipOf, closePicker, isOpen, openPicker, pickRow, rowOf } from "./model-picker-ui.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -85,6 +85,89 @@ test("a staged pick queues stamped, a row for another model offers no Send now, 
       throw new Error(`${e.message}: ${J({ model: row()?.model, why: await app.run(`document.querySelector('.cmp .cmpw')?.textContent ?? null`) })}`);
     });
     await app.until(`!document.querySelector('.cmp .snd-q')`, 10_000);
+  } finally {
+    await app.close();
+  }
+});
+
+// The hub's answer to `thread.handoff` held until the test gives it (`__answer(why)`, none for the hub's own), and every
+// command sent, by name.
+const HOLD = `(() => {
+  const p = __pill.the();
+  const real = p.send.bind(p);
+  window.__sent = [];
+  p.send = (name, args, opts) => {
+    window.__sent.push(name);
+    if (name !== 'thread.handoff') return real(name, args, opts);
+    return { id: 'held', answer: new Promise((done) => { window.__answer = (why) => { window.__answer = null; done(why ? { ok: false, reason: why } : real(name, args, opts).answer); }; }) };
+  };
+  return true;
+})()`;
+const held = `!!window.__answer`;
+const answer = (app, why) => app.run(`(window.__answer(${J(why ?? null)}), true)`);
+const gone = `window.__sent.filter((n) => ['thread.send', 'thread.send_attached', 'thread.steer'].includes(n)).length`;
+const type = (words) => `(() => { const t = document.querySelector('#msg'); t.focus(); t.value = ${J(words)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
+const press = `(document.querySelector('.cmp button.snd').click(), true)`;
+const lastUsed = `localStorage.getItem('pill.model.last') ?? ''`;
+const isChosen = (model) => `${rowOf(model, "Claude Code")}?.querySelector('.u-mp-pick')?.getAttribute('aria-current') === 'true'`;
+
+test("words sent behind a handoff wait for the hub's word: refused, they never go; taken, they follow the thread", async (t) => {
+  const app = await openApp({ hover: true, signal: t.signal });
+  try {
+    const made = await app.run(`__pill.the().send("thread.create", { project: null, title: "Handoff in flight", harness: "claude-code", model: "Sonnet 5.5" }).answer`);
+    assert.ok(made.ok, J(made));
+    const id = made.output.row.id;
+    const row = () => rows(app.hub, "thread").find((r) => r.id === id);
+    await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+    await app.until(`!!document.querySelector('#msg') && !!${chipOf(".cmp")}`, 15_000);
+    assert.ok(await app.run(HOLD));
+    const bubble = `document.querySelector('.me-up')`;
+
+    // Refused with the picker still open: it goes back to what the thread runs on.
+    await openPicker(app, chipOf(".cmp"));
+    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await app.until(held, 5_000);
+    assert.equal(await app.run(isOpen), true, "Haiku has efforts: the picker stays open on them");
+    await app.until(isChosen("Haiku 5.5"), 5_000);
+    assert.doesNotMatch(await app.run(lastUsed), /Haiku 5\.5/, "not taken yet: new work does not start on it");
+    await answer(app, "Haiku is signed out");
+    await app.until(`!(${isChosen("Haiku 5.5")})`, 5_000);
+    await app.until(`document.querySelector('.cmp')?.textContent.includes('Haiku is signed out')`, 5_000);
+    assert.doesNotMatch(await app.run(lastUsed), /Haiku 5\.5/);
+    await closePicker(app);
+
+    // Sent while the next one is on its way: nothing goes, and refused, nothing ever does.
+    await openPicker(app, chipOf(".cmp"));
+    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await app.until(held, 5_000);
+    await closePicker(app);
+    await app.run(type("for haiku alone"));
+    await app.run(press);
+    await app.until(`!!${bubble}`, 5_000);
+    await wait(500);
+    assert.equal(await app.run(gone), 0, "it waits for the handoff");
+    await answer(app, "Haiku is signed out");
+    await app.until(`${bubble}?.dataset.phase === 'error'`, 5_000);
+    assert.match(await app.run(`${bubble}.textContent`), /Haiku is signed out/);
+    await wait(500);
+    assert.equal(await app.run(gone), 0, "never on the model the thread was on");
+    assert.equal(row().model, "Sonnet 5.5");
+    await app.run(`(${bubble}.querySelector('.me-up-x').click(), true)`);
+    await app.until(`!${bubble}`, 5_000);
+
+    // Taken: it goes once the thread moved.
+    await openPicker(app, chipOf(".cmp"));
+    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await app.until(held, 5_000);
+    await closePicker(app);
+    await app.run(type("now for haiku"));
+    await app.run(press);
+    await app.until(`!!${bubble}`, 5_000);
+    assert.equal(await app.run(gone), 0);
+    await answer(app);
+    await app.until(`${gone} === 1`, 10_000);
+    await eventually(() => row()?.model === "Haiku 5.5", "the thread moved");
+    await app.until(`/Haiku 5\\.5/.test(${lastUsed})`, 5_000);
   } finally {
     await app.close();
   }

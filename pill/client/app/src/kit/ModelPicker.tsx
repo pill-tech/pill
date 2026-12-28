@@ -176,6 +176,8 @@ export interface ModelPickerProps {
   /** The catalogue: one entry a row. A function is read as the picker opens, and watched while it is open with no rows. */
   rows: readonly PickRow[] | (() => readonly PickRow[]);
   value: Partial<PickValue> | null | undefined;
+  /** Counts the picks refused: each new count puts an open picker back on `value`, which a refusal leaves as it was. */
+  revert?: number;
   /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
   onChange: (v: PickValue) => void;
   /** The chip's words with no model: "Choose a model", "Auto", "Default model", "Add". */
@@ -404,6 +406,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
           <PickPanel
             rows={rows()}
             value={value()}
+            revert={props.revert}
             onChange={props.onChange}
             clear={props.clear}
             unset={props.unset}
@@ -439,6 +442,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
 interface PanelProps {
   rows: readonly PickRow[];
   value: PickValue;
+  /** Counts the picks refused (`ModelPicker`'s `revert`). */
+  revert?: number;
   onChange: (v: PickValue) => void;
   clear?: string;
   unset?: string;
@@ -462,10 +467,10 @@ interface PanelProps {
 export function PickPanel(props: PanelProps): JSX.Element {
   const rows = () => props.rows;
   const [v, setV] = createSignal<PickValue>(untrack(() => props.value));
-  // A value given from outside is drawn, and calls nothing.
+  // A value given from outside is drawn, and calls nothing. So is the same one again once a pick was refused.
   createEffect(
-    () => props.value,
-    (nv) => {
+    () => ({ nv: props.value, refused: props.revert }),
+    ({ nv }) => {
       if (!sameValue(nv, untrack(v))) setV(nv);
     },
   );

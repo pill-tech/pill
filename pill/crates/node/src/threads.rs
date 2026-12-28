@@ -244,11 +244,18 @@ pub struct TurnGiven {
     /// without having read it ([`Merge::next_start_of`]).
     into_running: bool,
     at: Instant,
+    /// What the turn it begins was given to run on, as the thread stood then.
+    on: Option<crate::entries::RunsOn>,
 }
 
 impl TurnGiven {
     pub(crate) fn new(chat: &str, message: &str, command: String, after: u64) -> Self {
-        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now() }
+        Self { chat: chat.to_owned(), message: message.to_owned(), command, after, into_running: false, at: Instant::now(), on: None }
+    }
+
+    /// One given to run on `harness`, on `model` where one is named.
+    pub(crate) fn on(self, harness: &str, model: Option<&str>) -> Self {
+        Self { on: Some(crate::entries::RunsOn { harness: harness.to_owned(), model: model.map(str::to_owned) }), ..self }
     }
 
     /// One given into a turn that ran.
@@ -320,7 +327,7 @@ pub(crate) fn begin_given(given: &mut Vec<TurnGiven>, merge: &mut Merge, now: i6
                 // Shown running before it is resolved: over by now, what it
                 // said is still to be read, and opens it.
                 if live && running() {
-                    merge.live_turn_began(now, who);
+                    merge.live_turn_began(now, given.on.clone(), who);
                     began = true;
                 }
                 false
@@ -2832,6 +2839,15 @@ impl Senders for Who<'_> {
 
     fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
         crate::grants::active_turn_grant(self.chat)
+    }
+
+    /// The row's: each turn's harness and model are written there before its
+    /// run is given ([`crate::store::Store::set_turn_settings`]). Not where
+    /// the thread's foreground is another chat by now (NH-3): a turn of the
+    /// one it left is that harness's own.
+    fn runs_on(&self) -> Option<crate::entries::RunsOn> {
+        let row = self.node.store().thread(self.thread).ok().flatten().filter(|row| row.chat == self.chat)?;
+        Some(crate::entries::RunsOn { harness: row.harness, model: row.model })
     }
 
     fn integration_of_server(&self, server: &str) -> Option<String> {

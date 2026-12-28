@@ -52,6 +52,20 @@ fn failed_turns(hub: &Hub, thread: &ThreadId) -> Vec<String> {
     })
 }
 
+/// The harness the thread's last turn said it started in.
+fn last_start(hub: &Hub, thread: &ThreadId) -> Option<String> {
+    hub.seen(|seen| {
+        seen.list(thread)
+            .iter()
+            .rev()
+            .find_map(|piece| match &piece.turn {
+                Some(TurnMark::Started { harness, .. }) => Some(harness.clone()),
+                _ => None,
+            })
+            .flatten()
+    })
+}
+
 fn prompts(path: &Path) -> usize {
     std::fs::read_to_string(path).unwrap_or_default().lines().filter(|line| !line.trim().is_empty()).count()
 }
@@ -121,6 +135,7 @@ async fn a_turn_in_another_harness_runs_there_and_moves_the_thread_with_it() {
     assert!(failed_turns(&hub, &thread).iter().any(|why| why.contains("no-devin-here")), "it ran in Devin: {:?}", failed_turns(&hub, &thread));
     assert_eq!(prompts(&log), 2, "never in the stand-in");
     assert_eq!(row_of(&node, &thread).0, "devin");
+    assert_eq!(last_start(&hub, &thread).as_deref(), Some("devin"), "said as Devin's, never the stand-in's that ran before");
     assert_eq!(chat_harness(&mut engine, title).await.as_deref(), Some("devin"));
 
     // And to the stand-in again.

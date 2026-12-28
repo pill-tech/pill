@@ -10600,6 +10600,7 @@ pub(crate) fn retarget(ctx: &Ctx, row: &mut Thread, model: Option<&String>, harn
     if let Some(harness) = harness {
         named(harness, "the harness")?;
     }
+    let (was_model, was_harness) = (row.model.clone(), row.harness.clone());
     let same_harness = |row: &Thread, harness: &String| {
         row.harness.as_deref().map(pill_proto::api::harness_id) == Some(pill_proto::api::harness_id(harness))
     };
@@ -10651,6 +10652,12 @@ pub(crate) fn retarget(ctx: &Ctx, row: &mut Thread, model: Option<&String>, harn
         stopped_following = row.follows_assistant == Some(true);
         if row.follows_assistant.is_some() {
             row.follows_assistant = Some(false);
+        }
+        // The source goes with the model and the harness it was picked for
+        // (`Thread::source`): one of Pi's is never left on a turn of
+        // Antigravity's. `thread.handoff` puts on the one it names after.
+        if row.model != was_model || !same_harness_id(row.harness.as_deref(), was_harness.as_deref()) {
+            row.source = None;
         }
         changed = true;
     }
@@ -10778,11 +10785,12 @@ pub(crate) fn head_retarget(ctx: &Ctx, row: &Thread) -> R<Option<(Thread, serde_
 }
 
 /// What [`head_retarget`] moved of a copy of `row`, taken into `row`
-/// itself as the turn that takes the message starts: its harness, model
-/// and effort, and that the member chose them.
+/// itself as the turn that takes the message starts: its harness, model,
+/// source and effort, and that the member chose them.
 pub(crate) fn take_target(row: &mut Thread, moved: Thread) {
     row.harness = moved.harness;
     row.model = moved.model;
+    row.source = moved.source;
     row.effort = moved.effort;
     row.speed = moved.speed;
     row.chosen = moved.chosen;

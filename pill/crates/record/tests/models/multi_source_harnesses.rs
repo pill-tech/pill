@@ -678,3 +678,35 @@ fn a_model_named_by_hand_before_a_sign_in_listed_its_own_survives_its_looks() {
     assert!(invalid(w.refused(w.member(), set("my-sonnet"))).contains("none is added by hand"));
     w.ok(w.member(), Command::AccountSetModel(AccountSetModel { account: "Claude Max".into(), model: "my-opus".into(), id: None, enabled: Some(false), caps: None, display_name: None }));
 }
+
+/// A Pi thread on a source it chose, moved to Antigravity: by the member
+/// (`thread.handoff`), or by the message that heads its queue. The source is
+/// Pi's: none is left on Antigravity's turn.
+#[test]
+fn a_thread_moved_off_pi_leaves_pis_source_behind() {
+    for queued in [false, true] {
+        let mut w = World::new();
+        for harness in ["pi", "antigravity"] {
+            w.harness(harness);
+        }
+        w.place("The office machine", 4);
+        w.ok(w.member(), provider("Router", ApiWire::OpenaiCompatible, &[], &["claude-sonnet-4-6"]));
+        pill_router(&mut w, &["claude-sonnet-4-6"]);
+        w.ok(w.member(), sources("pi", false, true, &["Router"]));
+        sign_in(&mut w, "Antigravity", "google-antigravity", "gemini", &["gemini-4-neon"]);
+        let applied = thread_on(&mut w, "claude-sonnet-4-6", "pi", Some("pill_router")).unwrap();
+        let id: ThreadId = made(&applied);
+        assert_eq!(thread(&w, &applied).source.as_deref(), Some("pill_router"));
+        if queued {
+            let to = ExecutionTarget { harness: Some("antigravity".into()), model: Some("gemini-4-neon".into()), effort: Some("high".into()), speed: None };
+            w.ok(w.member(), Command::ThreadSend(ThreadText { thread: id.clone(), text: "Go on there".into(), mentions: Vec::new(), execution_target: Some(to), draft: None }));
+            assert_eq!(thread(&w, &applied).source.as_deref(), Some("pill_router"), "queued: nothing moved yet");
+            w.hub(Command::HubTurnWanted(TurnWanted { thread: id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+        } else {
+            w.ok(w.member(), Command::ThreadHandoff(ThreadHandoff { thread: id.clone(), model: Some("gemini-4-neon".into()), harness: Some("antigravity".into()), place: None, effort: Some("high".into()), speed: None, source: None }));
+        }
+        let now = thread(&w, &applied);
+        assert_eq!((now.harness.as_deref(), now.model.as_deref(), now.effort.as_deref()), (Some("antigravity"), Some("gemini-4-neon"), Some("high")), "{queued}");
+        assert_eq!(now.source, None, "queued: {queued}");
+    }
+}

@@ -2630,10 +2630,10 @@ async fn give_until_told(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow
     if new_turn {
         *new_turn_command = queued.get("commandId").and_then(Value::as_str).map(str::to_owned);
         if let (Some(command), Some(after)) = (new_turn_command.clone(), after) {
-            threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after)));
+            threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command, after).on(&row.harness, row.model.as_deref())));
         }
     } else if let (Some(command), Some(after)) = (queued.get("commandId").and_then(Value::as_str), into_turn) {
-        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).into_running()));
+        threads::note(node, &row.thread, threads::Note::TurnGiven(threads::TurnGiven::new(&row.chat, &message.id, command.to_owned(), after).on(&row.harness, row.model.as_deref()).into_running()));
     }
     // A run the engine takes is only queued: one it then refuses (its
     // harness not resolved, its session not started) begins no turn and

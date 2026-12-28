@@ -1418,6 +1418,14 @@ fn clip_words(value: &Value, most: usize) -> Value {
     Value::String(format!("{}\u{2026}", &words[..end]))
 }
 
+/// What the node runs a thread's turn on, as the turn's order said: its
+/// harness, and the model where it named one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunsOn {
+    pub harness: String,
+    pub model: Option<String>,
+}
+
 /// Who a message is from. The merge knows the engine's ids only; the node
 /// knows which thread each belongs to and what the hub sent.
 pub trait Senders {
@@ -1459,6 +1467,12 @@ pub trait Senders {
     /// ([`crate::grants::active_turn_grant`]): what a turn opening now runs
     /// on. None where it runs on no lease, or nothing is known of it.
     fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
+        None
+    }
+    /// What the node runs the thread on now: what a turn that opens with no
+    /// session of its own said runs on (one that failed as it started, say,
+    /// after the thread moved to another harness). None: not known.
+    fn runs_on(&self) -> Option<RunsOn> {
         None
     }
     /// The integration a tool server the thread's turn was given serves
@@ -2217,7 +2231,7 @@ impl Merge {
                     }
                     self.turn_stop_asked = asked;
                     self.last_end = Some((seq, outcome == TurnOutcome::Completed));
-                    self.end_turn(outcome, error, how, now);
+                    self.end_turn(outcome, error, how, now, who.runs_on());
                 }
             }
             // Billing usage and the rest are not entries of a transcript.
@@ -2311,13 +2325,29 @@ impl Merge {
     /// already: no event of the journal says it began, and what it says
     /// first (a model may think for long) is its first only for the list.
     /// It is open from now, so the hub knows it runs before it calls
-    /// anything. Nothing while a turn is open.
-    pub fn live_turn_began(&mut self, now: Millis, who: &dyn Senders) {
+    /// anything. Nothing while a turn is open. `on`: what the message was
+    /// given to run on; left out, what the thread runs on now.
+    pub fn live_turn_began(&mut self, now: Millis, on: Option<RunsOn>, who: &dyn Senders) {
         if self.st.turn_open {
             return;
         }
         self.run_grant = who.run_grant();
-        self.open_turn(now, None, None);
+        let (harness, model) = self.moved_to(on.or_else(|| who.runs_on()));
+        self.open_turn(now, harness, model);
+    }
+
+    /// The harness and model of a turn that opens with no `sessionStarted` of
+    /// its own, from what it was to run on (`on`): said where that is another
+    /// harness than the last session's, which no turn of the thread has said
+    /// yet, so a turn moved off Pi that fails as it starts is never called
+    /// Pi's. In the same harness, nothing: it is the session's already, and
+    /// its model is not said again.
+    fn moved_to(&self, on: Option<RunsOn>) -> (Option<String>, Option<String>) {
+        let same = |on: &RunsOn| self.st.harness.as_deref().is_some_and(|last| pill_proto::api::harness_id(last) == pill_proto::api::harness_id(&on.harness));
+        match on.filter(|on| !on.harness.trim().is_empty() && !same(on)) {
+            Some(RunsOn { harness, model }) => (Some(harness), model),
+            None => (None, None),
+        }
     }
 
     /// Mark a turn begun, none being open. What waits on a compaction's fall
@@ -2349,7 +2379,8 @@ impl Merge {
         self.push(now, 0, false, None, None, Some(TurnMark::Started { harness, model, member, grant }));
     }
 
-    fn end_turn(&mut self, outcome: TurnOutcome, error: Option<String>, how: TurnEnd, now: Millis) {
+    /// `on`: what the turn was to run on, for one that opens only to end.
+    fn end_turn(&mut self, outcome: TurnOutcome, error: Option<String>, how: TurnEnd, now: Millis, on: Option<RunsOn>) {
         // A turn the harness began on its own (a wake when background work
         // ended) opens here, at its end: what it said went wrong came before
         // it opened, and is its reason, so opening it must not lose it.
@@ -2360,7 +2391,13 @@ impl Merge {
         // already) made no request to report a compaction's fall: what waits
         // on that fall waits on, for the next turn that runs.
         if !self.st.turn_open {
-            self.begin_turn(now, None, None);
+            // Said of this turn alone: no session began in that harness, so
+            // the last session's stays the last (its figures, and what waits
+            // on a compaction's fall, are let go as one in another begins).
+            let last = self.st.harness.clone();
+            let (harness, model) = self.moved_to(on);
+            self.begin_turn(now, harness, model);
+            self.st.harness = last;
         }
         self.st.error = said;
         self.close_text(now);
@@ -2414,7 +2451,7 @@ impl Merge {
     /// End a turn whose end the engine never wrote: its process is gone.
     pub fn end_cut_turn(&mut self, now: Millis) {
         if self.st.turn_open {
-            self.end_turn(TurnOutcome::Interrupted, Some("the turn's process ended without a result".into()), TurnEnd::Cut, now);
+            self.end_turn(TurnOutcome::Interrupted, Some("the turn's process ended without a result".into()), TurnEnd::Cut, now, None);
         }
     }
 
@@ -2432,9 +2469,9 @@ impl Merge {
         }
         let completed = matches!((completed_at, self.st.turn_opened_at), (Some(done), Some(opened)) if done >= opened);
         if completed {
-            self.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now);
+            self.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now, None);
         } else {
-            self.end_turn(TurnOutcome::Interrupted, Some(LOST_TURN_WHY.into()), TurnEnd::Failed, now);
+            self.end_turn(TurnOutcome::Interrupted, Some(LOST_TURN_WHY.into()), TurnEnd::Failed, now, None);
         }
     }
 
@@ -2445,7 +2482,7 @@ impl Merge {
         if self.st.turn_open {
             return false;
         }
-        self.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now);
+        self.end_turn(TurnOutcome::Completed, None, TurnEnd::Done, now, None);
         true
     }
 
@@ -2475,7 +2512,7 @@ impl Merge {
         let outcome = if how == TurnEnd::Failed { TurnOutcome::Failed } else { TurnOutcome::Interrupted };
         // No process ran it: it ran on no grant, whatever the last did.
         self.run_grant = None;
-        self.end_turn(outcome, Some(why.to_owned()), how, now);
+        self.end_turn(outcome, Some(why.to_owned()), how, now, who.runs_on());
         true
     }
 
@@ -3893,6 +3930,8 @@ mod tests {
         grant: std::sync::Mutex<Option<pill_proto::wire::TurnGrant>>,
         /// The hub reads a message of the system's as one.
         speaks_system: std::sync::atomic::AtomicBool,
+        /// What the node's row runs the thread on.
+        runs_on: std::sync::Mutex<Option<RunsOn>>,
     }
 
     impl Senders for Who {
@@ -3956,6 +3995,9 @@ mod tests {
         fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
             self.grant.lock().unwrap().clone()
         }
+        fn runs_on(&self) -> Option<RunsOn> {
+            self.runs_on.lock().unwrap().clone()
+        }
         fn answers_itself(&self, questions: &[AskQuestion], _: &[QuestionOrigin]) -> Option<Vec<AskAnswer>> {
             let [only] = questions else { return None };
             (only.header == "own tool").then(|| vec![AskAnswer { question: only.id.clone(), labels: vec![only.options[0].clone()] }])
@@ -3965,7 +4007,7 @@ mod tests {
     fn setup() -> (Merge, Who, ThreadId) {
         let mut ids = IdGen::new();
         let thread: ThreadId = ids.id(1);
-        let who = Who { hub: vec![("m1".into(), "hello".into())], other: ids.id(2), me: thread.clone(), stop: false.into(), grant: Default::default(), speaks_system: true.into() };
+        let who = Who { hub: vec![("m1".into(), "hello".into())], other: ids.id(2), me: thread.clone(), stop: false.into(), grant: Default::default(), speaks_system: true.into(), runs_on: Default::default() };
         (Merge::new(thread.clone(), None, MergeState::default(), HashSet::new()), who, thread)
     }
 
@@ -6858,6 +6900,91 @@ mod tests {
         // While a turn is open, its own end is the one that counts.
         merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 5, &who);
         assert!(!merge.never_began("m1", "refused", TurnEnd::Failed, 6, &who));
+    }
+
+    /// The harness and model each turn's start says.
+    fn starts(pieces: &[EntryFrame]) -> Vec<(Option<&str>, Option<&str>)> {
+        pieces
+            .iter()
+            .filter_map(|piece| match &piece.turn {
+                Some(TurnMark::Started { harness, model, .. }) => Some((harness.as_deref(), model.as_deref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A thread whose Pi turn is over, moved to Antigravity by the node's
+    /// row, its next message (`m2`, or the steer `s2`) known.
+    fn moved_off_pi() -> (Merge, Who) {
+        let (mut merge, mut who, _) = setup();
+        who.hub = vec![("m1".into(), "first".into()), ("m2".into(), "second".into()), ("s2".into(), "steered".into())];
+        merge.transcript(&user("m1", "first", None), 1, &who);
+        merge.journal(1, &json!({ "type": "sessionStarted", "harness": "pi", "model": "gpt-6-sol" }), 2, &who);
+        merge.journal(2, &json!({ "type": "textDelta", "text": "hi" }), 3, &who);
+        merge.journal(3, &json!({ "type": "done", "status": "completed" }), 4, &who);
+        merge.take();
+        *who.runs_on.lock().unwrap() = Some(RunsOn { harness: "antigravity".into(), model: Some("gemini-4-neon-high".into()) });
+        (merge, who)
+    }
+
+    const ON_ANTIGRAVITY: (Option<&str>, Option<&str>) = (Some("antigravity"), Some("gemini-4-neon-high"));
+
+    /// Moved from Pi to Antigravity, a turn that fails, is refused or is cut
+    /// before any session says it started is Antigravity's, never the last
+    /// session's Pi.
+    #[test]
+    fn a_turn_that_fails_to_start_in_another_harness_is_that_harnesss() {
+        // The engine wrote its end with no session begun.
+        let (mut merge, who) = moved_off_pi();
+        merge.transcript(&user("m2", "second", Some("m1")), 5, &who);
+        merge.journal(4, &json!({ "type": "done", "status": "failed", "error": "sign in again" }), 6, &who);
+        assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY]);
+        // No session began there: the next one's start is what moves on.
+        assert_eq!(merge.state().harness.as_deref(), Some("pi"));
+        merge.journal(5, &json!({ "type": "sessionStarted", "harness": "antigravity", "model": "gemini-4-neon-high" }), 7, &who);
+        assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY]);
+        assert_eq!(merge.state().harness.as_deref(), Some("antigravity"));
+
+        // Refused by the engine, or cut by the node stopping first.
+        for how in [TurnEnd::Failed, TurnEnd::Cut] {
+            let (mut merge, who) = moved_off_pi();
+            assert!(merge.never_began("m2", "it did not start", how, 5, &who));
+            assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY], "{how:?}");
+        }
+    }
+
+    /// In the harness the last session ran in (however it is written), a turn
+    /// with no start of its own is that session's, its model not said again.
+    #[test]
+    fn a_turn_in_the_same_harness_says_the_sessions_and_no_model() {
+        let (mut merge, who) = moved_off_pi();
+        *who.runs_on.lock().unwrap() = Some(RunsOn { harness: "Pi".into(), model: Some("gpt-6-sol".into()) });
+        assert!(merge.never_began("m2", "it did not start", TurnEnd::Failed, 5, &who));
+        assert_eq!(starts(&merge.take().unwrap().pieces), [(Some("pi"), None)]);
+        // An answered message asked for again ran where it was answered.
+        let (mut merge, _who) = moved_off_pi();
+        assert!(merge.answered_already(5));
+        assert_eq!(starts(&merge.take().unwrap().pieces), [(Some("pi"), None)]);
+    }
+
+    /// A steer that begins a turn in a live session of another harness says
+    /// what it was given to run on, else what the row runs on.
+    #[test]
+    fn a_live_turn_in_another_harness_says_what_it_was_given_to_run_on() {
+        for given_on in [true, false] {
+            let (mut merge, who) = moved_off_pi();
+            if given_on {
+                // The row has moved on since: the turn is the one given.
+                *who.runs_on.lock().unwrap() = Some(RunsOn { harness: "codex".into(), model: None });
+            }
+            merge.transcript(&user("s2", "steered", Some("m1")), 5, &who);
+            merge.take();
+            let turn = crate::threads::TurnGiven::new("chat", "s2", "c1".into(), 3);
+            let mut given = vec![if given_on { turn.on("antigravity", Some("gemini-4-neon-high")) } else { turn }];
+            assert!(crate::threads::begin_given(&mut given, &mut merge, 6, &who, |_| Ok(Some(true)), || true));
+            assert_eq!(starts(&merge.take().unwrap().pieces), [ON_ANTIGRAVITY], "{given_on}");
+            assert_eq!(merge.state().harness.as_deref(), Some("antigravity"), "its session is the one that runs");
+        }
     }
 
     #[test]

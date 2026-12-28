@@ -51,6 +51,7 @@ import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
 import { NoModel, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
+import { handOff, handedOff, handingOff } from "./handingOff";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
@@ -2318,6 +2319,10 @@ export function Composer(props: {
           );
         });
       };
+      // A handoff picked before it, not answered yet: sent once the thread moved, never on what it ran before. Refused,
+      // it is not sent: its bubble says why, with Retry and Edit.
+      const goes = dispatch;
+      dispatch = async (...a) => (handingOff(thread) ? await handedOff(thread) : null) ?? goes(...a);
     } else {
       placement = "strip";
       const p = the();
@@ -2549,8 +2554,9 @@ export function Composer(props: {
     const b = carried();
     const x = extras();
     const citedNow = editing() ? [] : cites();
-    // A file still on its way, or a message sent before this one still waiting on its own: the composer empties at once
-    // and the message waits, drawn where it will land, until every file it carries is kept (`uploadSend.ts`).
+    // A file still on its way, a message sent before this one still waiting on its own, or the thread's handoff to what
+    // was just picked not answered yet (`handingOff.ts`): the composer empties at once and the message waits, drawn where
+    // it will land, until every file it carries is kept and the thread has moved (`uploadSend.ts`).
     const uploading = !editing() && !!field?.serialized().pending;
     // A new discussion's send already on its way to the hub: one at a time, deferred or not.
     if (!props.thread && inFlight) return;
@@ -2572,7 +2578,7 @@ export function Composer(props: {
       sendLater(how, { spoken, citedNow, x, b, pasted, dictation });
       return true;
     }
-    if (!editing() && field && (uploading || (lane !== null && waitsBehind(lane)))) {
+    if (!editing() && field && (uploading || (lane !== null && (waitsBehind(lane) || handingOff(lane))))) {
       if (!said0 && !b && !hasExtras() && !uploading) return;
       return void sendLater(how, { spoken, citedNow, x, b, pasted });
     }
@@ -3090,6 +3096,8 @@ export function Composer(props: {
   // Only the latest handoff's answer is said.
   const [whyHandoff, setWhyHandoff] = createSignal("");
   let handoffs = 0;
+  // Counts the handoffs refused: an open picker goes back to what the thread runs on.
+  const [handoffsRefused, setHandoffsRefused] = createSignal(0);
   const change = (c: Choice) => {
     if (!props.thread) {
       // The default's speed shown until a model is picked is never carried onto the new thread unasked: a pick that
@@ -3123,18 +3131,26 @@ export function Composer(props: {
     // An effort alone is a handoff too; none goes back to the model's own default.
     const handoff = handoffOf(props.thread, c, from, inProject());
     if (handoff) {
-      if (!inProject()) rememberModel(c);
+      const remembers = !inProject();
       const sent = ++handoffs;
       setWhyHandoff("");
       const fallback = "Model did not change";
-      const said = (why: string) => {
-        if (sent === handoffs) setWhyHandoff(why);
+      const refused = (why: string) => {
+        if (sent === handoffs) (setWhyHandoff(why), setHandoffsRefused((n) => n + 1));
+        return why;
       };
-      send("thread.handoff", handoff)
-        .answer.then((a) => {
-          if (!a.ok) said(cap(str((a as { reason?: unknown }).reason)) || fallback);
-        })
-        .catch(() => said(fallback));
+      handOff(
+        props.thread,
+        send("thread.handoff", handoff).answer.then(
+          (a) => {
+            if (!a.ok) return refused(cap(str((a as { reason?: unknown }).reason)) || fallback);
+            // What new work starts on (`startModel.ts`): only a model the hub took.
+            if (remembers) rememberModel(c);
+            return null;
+          },
+          () => refused(fallback),
+        ),
+      );
     }
     setTarget(c, was);
   };
@@ -3716,6 +3732,7 @@ export function Composer(props: {
             <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
               <Picker
                 value={current()}
+                revert={handoffsRefused()}
                 onChange={change}
                 allowSource={sourcesOn()}
                 modelless={inProject()}
