@@ -25,3 +25,7 @@ export async function handedOff(thread: string): Promise<string | null> {
   }
   return why;
 }
+
+/** The thread's handoff as it is on its way now, for what is sent behind it: taken as Send is pressed, since a refused one
+ *  is no longer on its way by the time the message could go. None on its way: null. */
+export const onceHandedOff = (thread: string): Promise<string | null> | null => (handingOff(thread) ? handedOff(thread) : null);

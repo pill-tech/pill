@@ -421,6 +421,15 @@ export interface OutgoingInput {
    * message leaves its bubble or strip row, so what draws it next takes its place with no frame between them.
    */
   dispatch: (text: string, inline: InlineCarried, gone: (run: () => void) => void) => Promise<string | null>;
+  /**
+   * What it waits on besides its files: its thread's handoff on its way (`handingOff.ts`), null for none. Asked as Send is
+   * pressed, so one answered before the message could go is still heard, and again as it would go, for one picked since.
+   * Why it was refused: the message is not sent, and says so, until Retry, Edit or Cancel. It waits as on a file.
+   */
+  waitsFor?: () => Promise<string | null> | null;
+  /** Keeps its words (`text` as `dispatch` is given it) on the device from when it first waits so until it goes or is let
+   *  go (`waitingWords.ts`): the page may be closed before the handoff is answered. */
+  kept?: { put: (text: string) => void; drop: () => void };
 }
 
 export interface OutgoingSend extends OutgoingInput {
@@ -441,6 +450,10 @@ interface Inner {
   release: (() => void) | null;
   /** Its dictation came back as spoken: said once. */
   warned: boolean;
+  /** The handoff it waits on now (`waitsFor`). */
+  gate: Promise<string | null> | null;
+  /** Its words are kept on the device (`kept`): it waited on a handoff. */
+  safe: boolean;
 }
 
 let seq = 0;
@@ -503,14 +516,49 @@ export function sendWhenUploaded(input: OutgoingInput): OutgoingSend {
   const sendFailed = cell(false);
   for (const h of input.handles) h.owner = "outgoing";
   const item: OutgoingSend = { ...input, id: `ups_${++seq}`, at: Date.now(), phase: phase.get, error: error.get, sendFailed: sendFailed.get };
-  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(heldAs(item)), warned: false };
+  const st: Inner = { item, setPhase: phase.set, setError: error.set, setSendFailed: sendFailed.set, unlisten: [], release: holdReload(heldAs(item)), warned: false, gate: null, safe: false };
   st.unlisten = input.handles.map((h) => h.listen(() => settleUploads(item.id)));
   if (input.dictation) st.unlisten.push(input.dictation.handle.listen(() => settleUploads(item.id)));
   inner.set(item.id, st);
   setItems((all) => [...all, item]);
+  waits(st);
   // Files already kept (or none at all: a message sent behind another): ready at once, in turn.
   queueMicrotask(() => settleUploads(item.id));
   return item;
+}
+
+/** Whether it waits on a handoff: the one it took before, or one on its way now, taken here. */
+function waits(st: Inner): boolean {
+  if (st.gate) return true;
+  const on = st.item.waitsFor?.() ?? null;
+  if (!on) return false;
+  st.gate = on;
+  st.safe = true;
+  keepWords(st);
+  const answered = (why: string | null) => {
+    const { id } = st.item;
+    if (st.gate !== on || inner.get(id) !== st) return;
+    st.gate = null;
+    if (why === null) return settleUploads(id);
+    if (st.item.phase() === "uploading") return fail(id, why, true);
+    // Failed already on a file or its dictation: why it was refused is said over that, so Retry is never pressed unaware.
+    st.setError(why);
+    st.setSendFailed(true);
+  };
+  on.then(answered, () => answered("Not sent"));
+  return true;
+}
+
+/** Its words kept on the device as they are now: a file not kept by the hub yet is left out, its bytes being only here. */
+function keepWords(st: Inner): void {
+  if (!st.safe || !st.item.kept) return;
+  const by = new Map(st.item.handles.map((h) => [h.id, h]));
+  const now = spokenValue(st.item).flatMap((seg): Value => {
+    if (!isChip(seg) || seg.status !== "pending") return [seg];
+    const r = by.get(seg.value)?.resolved();
+    return r ? [attChip(r.id, r.name, r.mime)] : [];
+  });
+  st.item.kept.put(serialize(now).text);
 }
 
 /** Its hold on a reload, its listeners and its place in the store let go. */
@@ -518,6 +566,7 @@ function drop(id: string): void {
   const st = inner.get(id);
   if (!st) return;
   inner.delete(id);
+  if (st.safe) st.item.kept?.drop();
   for (const u of st.unlisten) u();
   st.release?.();
   st.release = null;
@@ -548,6 +597,7 @@ function settleUploads(id: string): void {
   const st = inner.get(id);
   if (!st) return;
   const { item } = st;
+  keepWords(st);
   const spoke = dictationFailed(item);
   if (spoke && item.phase() === "uploading") {
     st.setError(spoke);
@@ -591,6 +641,9 @@ function pump(lane: string): void {
   if (item.dictation && item.dictation.handle.state() !== "done") return;
   // A file stopped elsewhere (not by this message): nothing to send it with.
   if (item.handles.some((h) => h.state() === "cancelled" && !h.empty)) return fail(item.id, "Upload stopped", false);
+  // Its thread is on its way to what was picked: it goes once that is answered, never on what the thread ran before.
+  const st = inner.get(item.id);
+  if (st && waits(st)) return;
   void dispatchNow(item.id);
 }
 
@@ -601,6 +654,7 @@ function fail(id: string, why: string, atSend: boolean): void {
   st.setSendFailed(atSend);
   // Still held against a reload until Retry, Edit or Cancel (`drop`).
   st.setPhase("error");
+  keepWords(st);
   announce(atSend ? "Not sent" : "Upload failed");
 }
 
@@ -625,7 +679,10 @@ async function dispatchNow(id: string): Promise<void> {
   let why: string | null;
   const then: Array<() => void> = [];
   try {
-    why = await item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files }, (run) => void then.push(run));
+    const going = item.dispatch(s.text, { refs: s.refs, attachments: s.attachments, files: s.files }, (run) => void then.push(run));
+    // Sent: the device's outbox has it from here on, and would send it again beside words given back.
+    if (st.safe) item.kept?.drop();
+    why = await going;
   } catch (err) {
     console.error("a message sent while its files uploaded", err);
     why = "Not sent";

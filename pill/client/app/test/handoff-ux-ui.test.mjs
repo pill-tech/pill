@@ -2,7 +2,8 @@
 // aimed at another model shows its switch and no Send now (a steer would run it on the turn's own model), a plain one
 // keeps Send now; a model picked in the picker is staged, Send becomes Queue, and what is sent is queued stamped with
 // the pick (`execution_target`), never steered; and once the turn ends with nothing queued, the thread is handed off to
-// the staged pick.
+// the staged pick. Words sent behind a handoff on its way wait for the hub's word on it: cancelled or edited meanwhile,
+// given back by a page closed before it came, and a refusal said in its own thread alone.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -168,6 +169,70 @@ test("words sent behind a handoff wait for the hub's word: refused, they never g
     await app.until(`${gone} === 1`, 10_000);
     await eventually(() => row()?.model === "Haiku 5.5", "the thread moved");
     await app.until(`/Haiku 5\\.5/.test(${lastUsed})`, 5_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("words waiting on a handoff: Edit and Cancel take them back, a page closed gives them back, and its refusal is said in its own thread alone", async (t) => {
+  const app = await openApp({ hover: true, signal: t.signal });
+  try {
+    const make = async (title) => {
+      const made = await app.run(`__pill.the().send("thread.create", ${J({ project: null, title, harness: "claude-code", model: "Sonnet 5.5" })}).answer`);
+      assert.ok(made.ok, J(made));
+      return made.output.row.id;
+    };
+    const [a, b] = [await make("Handoff here"), await make("Another thread")];
+    const open = async (id) => {
+      await app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+      await app.until(`__pill.route?.()?.screen?.id === ${J(id)} || location.hash.includes(${J(id)}) || location.pathname.includes(${J(id)})`, 5_000);
+      await app.until(`!!document.querySelector('#msg') && !!${chipOf(".cmp")}`, 15_000);
+    };
+    const bubble = `document.querySelector('.me-up')`;
+    const words = `document.querySelector('#msg').value`;
+    const pickHaiku = async () => {
+      await openPicker(app, chipOf(".cmp"));
+      await pickRow(app, "Haiku 5.5");
+      await app.until(held, 5_000);
+      await closePicker(app);
+    };
+    const sendWords = async (text) => {
+      await app.run(type(text));
+      await app.run(press);
+      await app.until(`!!${bubble}`, 5_000);
+    };
+    await open(a);
+    assert.ok(await app.run(HOLD));
+
+    // Nothing of it is sent yet: both are offered, and work.
+    await pickHaiku();
+    await sendWords("to edit");
+    assert.equal(await app.run(`${bubble}.dataset.phase`), "uploading");
+    await app.run(`(${bubble}.querySelector('.me-up-b').click(), true)`);
+    await app.until(`!${bubble} && ${words} === 'to edit'`, 5_000);
+    await app.run(press);
+    await app.until(`!!${bubble}`, 5_000);
+    await app.run(`(${bubble}.querySelector('.me-up-x').click(), true)`);
+    await app.until(`!${bubble}`, 5_000);
+
+    // Another thread is opened before the answer: the refusal is not said there.
+    await open(b);
+    await answer(app, "Haiku is signed out");
+    await wait(500);
+    assert.doesNotMatch(await app.run(`document.querySelector('.cmp').textContent`), /Haiku is signed out/);
+    await open(a);
+    await wait(300);
+    assert.equal(await app.run(gone), 0, "taken back: never sent");
+
+    // The page closed before any answer: the words are the thread's draft again.
+    await pickHaiku();
+    await sendWords("not lost");
+    assert.equal(await app.run(words), "");
+    await app.run(`(window.__old = true, setTimeout(() => location.reload(), 0), true)`).catch(() => {});
+    await app.until(`!window.__old && typeof __pill !== 'undefined' && !!document.querySelector('#msg')`, 30_000);
+    await app.until(`${words} === 'not lost'`, 10_000);
+    assert.equal(await app.run(`Object.keys(localStorage).some((k) => k.includes('waiting:'))`), false, "given back once");
+    assert.equal(rows(app.hub, "thread").find((r) => r.id === a).model, "Sonnet 5.5");
   } finally {
     await app.close();
   }
