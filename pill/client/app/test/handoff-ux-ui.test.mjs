@@ -109,7 +109,7 @@ const gone = `window.__sent.filter((n) => ['thread.send', 'thread.send_attached'
 const type = (words) => `(() => { const t = document.querySelector('#msg'); t.focus(); t.value = ${J(words)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
 const press = `(document.querySelector('.cmp button.snd').click(), true)`;
 const lastUsed = `localStorage.getItem('pill.model.last') ?? ''`;
-const isChosen = (model) => `${rowOf(model, "Claude Code")}?.querySelector('.u-mp-pick')?.getAttribute('aria-current') === 'true'`;
+const isChosen = (model) => `${rowOf(model)}?.querySelector('.u-mp-pick')?.getAttribute('aria-current') === 'true'`;
 
 test("words sent behind a handoff wait for the hub's word: refused, they never go; taken, they follow the thread", async (t) => {
   const app = await openApp({ hover: true, signal: t.signal });
@@ -125,7 +125,7 @@ test("words sent behind a handoff wait for the hub's word: refused, they never g
 
     // Refused with the picker still open: it goes back to what the thread runs on.
     await openPicker(app, chipOf(".cmp"));
-    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await pickRow(app, "Haiku 5.5");
     await app.until(held, 5_000);
     assert.equal(await app.run(isOpen), true, "Haiku has efforts: the picker stays open on them");
     await app.until(isChosen("Haiku 5.5"), 5_000);
@@ -138,7 +138,7 @@ test("words sent behind a handoff wait for the hub's word: refused, they never g
 
     // Sent while the next one is on its way: nothing goes, and refused, nothing ever does.
     await openPicker(app, chipOf(".cmp"));
-    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await pickRow(app, "Haiku 5.5");
     await app.until(held, 5_000);
     await closePicker(app);
     await app.run(type("for haiku alone"));
@@ -157,7 +157,7 @@ test("words sent behind a handoff wait for the hub's word: refused, they never g
 
     // Taken: it goes once the thread moved.
     await openPicker(app, chipOf(".cmp"));
-    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await pickRow(app, "Haiku 5.5");
     await app.until(held, 5_000);
     await closePicker(app);
     await app.run(type("now for haiku"));
