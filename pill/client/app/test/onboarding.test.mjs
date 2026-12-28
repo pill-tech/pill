@@ -210,7 +210,7 @@ test("adding a phone: the way a way that cannot pair falls back to, and the one 
 
 test("the live checklist: each line from the workspace's own rows, and what only the person can do", async () => {
   const s = await load("onboarding/state");
-  const facts = { wantName: "Fern", name: "Pill-E", ready: [], signInWaiting: false, unready: 0, named: false, relayOn: false, relayReady: false, paired: [], pairWaiting: false };
+  const facts = { wantName: "Fern", name: "Pill-E", ready: [], signInWaiting: false, unready: [], named: false, relayOn: false, relayReady: false, paired: [], pairWaiting: false };
   const at = (f) => Object.fromEntries(s.checklist(f).map((r) => [r.id, r]));
   let r = at(facts);
   assert.deepEqual(Object.keys(r), ["name", "harness", "relay", "pair"]);
@@ -224,9 +224,10 @@ test("the live checklist: each line from the workspace's own rows, and what only
   assert.equal(r.pair.need, "approve");
   assert.equal(r.relay.state, "Connecting");
   // Added but not able to run yet: the person's sign-in, in place.
-  r = at({ ...facts, unready: 1 });
+  r = at({ ...facts, unready: ["Pi"] });
   assert.equal(r.harness.need, "sign-in");
-  assert.equal(r.harness.state, "Added, set up to use it");
+  assert.equal(r.harness.state, "Pi added, not set up", "by its name: the form under it says only what it is set up with");
+  assert.equal(at({ ...facts, unready: ["Pi", "Codex"] }).harness.state, "Pi and Codex added, not set up");
   // The name as the prompt sends it: an apostrophe it drops still ticks; the default ticks only once named.
   assert.equal(at({ ...facts, wantName: "O'Neil", name: "ONeil" }).name.done, true);
   assert.equal(at({ ...facts, wantName: "", name: "Pill-E" }).name.done, false, "the default before the agent ran");

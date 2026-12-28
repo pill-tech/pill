@@ -1277,7 +1277,6 @@ button.hb{border:0;text-align:start;font:inherit;color:inherit}
 /* round 41 (S15): the header names the block's file, Pierre's icon before its path, then Copy and Open beside, the last
    icon's glyph on the header's right text edge */
 
-.pz-w .pz-cp{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .pz-w [data-markdown=code-header] .ib{display:grid;place-items:center;width:32px;padding:0;color:var(--text-2)}
 /* round 41 (S16): a block longer than 20 lines shows 20, and "Show N more lines" under them */

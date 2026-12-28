@@ -1697,10 +1697,14 @@ mod ceilings {
     // main `1fcb3d2c` (`job_01MAWWZ6HP1D23PHJFEPYNR72D`): home 543_949 B,
     // owner 619_662 B, each ceiling to the next 500 B (542_500 -> 544_000,
     // 618_500 -> 620_000).
-    pub const HOME_TOOLS: usize = 526;
-    pub const HOME_BYTES: usize = 544_000;
-    pub const OWNER_TOOLS: usize = 607;
-    pub const OWNER_BYTES: usize = 620_000;
+    // models.dev searched (`models_search`, +1, deferred, never core; neither
+    // a worker's nor the Hive's), on a hub that offers it alone
+    // (`provider_model_picker`), counted here as the most there is: home 527,
+    // owner 608.
+    pub const HOME_TOOLS: usize = 527;
+    pub const HOME_BYTES: usize = 545_000;
+    pub const OWNER_TOOLS: usize = 608;
+    pub const OWNER_BYTES: usize = 621_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

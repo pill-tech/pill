@@ -188,7 +188,7 @@ const STR = 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : St
 
 test("a harness's own switch for each model: gated on the hub's record of settings, defaulting as the hub does (#9980)", () => {
   const H = tsx.Harnesses;
-  assert.match(H, /act\("harness\.set_model", \{ harness: harnessId\(props\.harness\), source: source\(\), model: str\(m\.name\), enabled \}\)/);
+  assert.match(H, /name: "harness\.set_model", args: \{ harness: harnessId\(props\.harness\), source: source\(\), model, enabled \}/);
   // P1-3: shown only where the hub's record of settings lists harness.set_model with `source` in its args, never by a
   // constant or by sending to see.
   assert.doesNotMatch(H, /HARNESS_MODELS_ON/);
@@ -207,13 +207,18 @@ test("a harness's own switch for each model: gated on the hub's record of settin
   assert.match(H, /const source = \(\) => sourceKey\(props\.harness, props\.auth\);/);
   // Nor "0 of 0 on" with a source but no model it could run, or has its own word on: a provider turned off (whatever
   // its catalog), or pill-router with every model off (#28877).
-  assert.match(H, /<Show when=\{showsHarnessModels\(ready\(\), source\(\), listed\(\)\.length\)\}>/);
+  assert.match(H, /<Show when=\{showsHarnessModels\(ready\(\), source\(\), listed\(\)\.length, picks\(\)\)\}>/);
+  assert.match(H, /<Show when=\{listed\(\)\.length\}>\s*<span class="u-set-note">/, "with none, no count");
   const S = pick(H, ["showsHarnessModels"]);
   assert.equal(S.showsHarnessModels(true, "api:openrouter", 0), false, "a source with no model it could run, or has its own word on");
   assert.equal(S.showsHarnessModels(true, "account", 0), false);
   assert.equal(S.showsHarnessModels(true, null, 3), false, "no source");
   assert.equal(S.showsHarnessModels(false, "api:openrouter", 3), false, "the hub takes no switch");
   assert.equal(S.showsHarnessModels(true, "api:openrouter", 1), true);
+  // Where its models are picked in the Add models sheet, the way back to it stays with none on.
+  assert.equal(S.showsHarnessModels(true, "api:openrouter", 0, true), true);
+  assert.equal(S.showsHarnessModels(true, null, 0, true), false);
+  assert.equal(S.showsHarnessModels(false, "api:openrouter", 0, true), false);
   // Auto on Naming and Memory re-reads with each input the hub's pick reads (R1 M2): routing and pill-router's switches.
   assert.match(H, /\|\$\{JSON\.stringify\(m\.workspace\(\)\?\.routing \?\? null\)\}\|\$\{pillRouterSwitches\(m\.workspace\(\)\)\}`/);
   assert.match(read("settings/Memory.tsx"), /\$\{JSON\.stringify\(m\.workspace\(\)\?\.routing \?\? null\)\}\\u0001\$\{pillRouterSwitches\(m\.workspace\(\)\)\}`/);
@@ -248,9 +253,9 @@ test("P1-2: a sign-in account opens the account's own page, never an API provide
   const H = tsx.Harnesses;
   // The choice is made by the row's kind, once the accounts are read.
   assert.match(H, /const isAccount = \(\) => !!acct\(\) && !isApiProvider\(acct\(\)!\);/);
-  assert.match(H, /<Show\s+when=\{isAccount\(\)\}\s+fallback=\{\s*<Show when=\{!arriving\(\)\} fallback=\{<p class="us-none" role="status">Adding this account…<\/p>\}>\s*<ProviderPage [^>]*\/>\s*<\/Show>\s*\}\s*>\s*<AccountPage name=\{props\.name\} d=\{props\.d\} \/>/);
+  assert.match(H, /<Show\s+when=\{isAccount\(\)\}\s+fallback=\{\s*<Show when=\{!arriving\(\)\} fallback=\{<p class="us-none" role="status">\{adding\(\) \? "Adding provider" : "Adding this account…"\}<\/p>\}>\s*<ProviderPage [^>]*\/>\s*<\/Show>\s*\}\s*>\s*<AccountPage name=\{props\.name\} d=\{props\.d\} \/>/);
   // An account on its way (its sign-in link before its row) is neither page: no Remove that would send api_provider.remove.
-  assert.match(H, /const arriving = \(\) => !acct\(\) && !!links\(\)\[props\.name\];/);
+  assert.match(H, /const arriving = \(\) => !acct\(\) && \(adding\(\) \|\| !!links\(\)\[props\.name\]\);/);
   // Everything the account's page draws: its own body, and the parts it mounts from Auth.tsx and Resets.tsx.
   const body = (src, name) => {
     const at = src.search(new RegExp(`export function ${name}\\b`));

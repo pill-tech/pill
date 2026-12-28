@@ -24,7 +24,7 @@ const onTab = (list: Row[], tab: string) => list.filter((s) => str(s.scope) !== 
  */
 const FINDS: Record<string, string[]> = {
   // System and Memory are General's and Memory's pages now: each is found by its area's own index (`areas`).
-  Harnesses: ["Harnesses", "Accounts", "Claude Code", "Codex", "OpenCode", "Gemini", "Antigravity", "Muse Code", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add a provider", "Models", "Refresh models"],
+  Harnesses: ["Harnesses", "Accounts", "Claude Code", "Codex", "OpenCode", "Gemini", "Antigravity", "Muse Code", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add provider", "Add a provider", "Models", "Refresh models"],
   Dictation: ["Dictation", "Transcription", "Cleanup", "Vocabulary", "Read aloud", "Voice"],
   Places: ["Hub", "Machines", "Cloud sandboxes", "Updates", "How screens reach the hub", "Where new runs start"],
   // Integrations (spec 2): the area, Add custom plugin, each category and each built-in, from the bundled catalog; one

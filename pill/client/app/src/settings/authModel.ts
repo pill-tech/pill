@@ -54,8 +54,8 @@ export interface ProvidersList {
 
 /** The presets until the hub says its own (R4B `api_presets`): their fixed base URLs, wires and keys pages. */
 export const API_PRESETS: ApiPresetInfo[] = [
-  { preset: "anthropic", label: "Anthropic API", wires: [{ wire: "anthropic", base_url: "https://api.anthropic.com" }], harnesses: ["claude-code", "opencode"], models: [{ wire: "anthropic", id: "claude-opus-5-6" }, { wire: "anthropic", id: "claude-sonnet-5-6" }, { wire: "anthropic", id: "claude-haiku-5-5" }], keys_at: "https://console.anthropic.com/settings/keys" },
-  { preset: "openai", label: "OpenAI API", wires: [{ wire: "openai_compatible", base_url: "https://api.openai.com" }], harnesses: ["codex", "opencode", "codex-security"], models: [{ wire: "openai_compatible", id: "gpt-6-sol" }, { wire: "openai_compatible", id: "gpt-6-luna" }], keys_at: "https://platform.openai.com/api-keys" },
+  { preset: "anthropic", label: "Anthropic API", wires: [{ wire: "anthropic", base_url: "https://api.anthropic.com" }], harnesses: ["claude-code", "opencode", "pi"], models: [{ wire: "anthropic", id: "claude-opus-5-6" }, { wire: "anthropic", id: "claude-sonnet-5-6" }, { wire: "anthropic", id: "claude-haiku-5-5" }], keys_at: "https://console.anthropic.com/settings/keys" },
+  { preset: "openai", label: "OpenAI API", wires: [{ wire: "openai_compatible", base_url: "https://api.openai.com" }], harnesses: ["codex", "opencode", "codex-security", "pi"], models: [{ wire: "openai_compatible", id: "gpt-6-sol" }, { wire: "openai_compatible", id: "gpt-6-luna" }], keys_at: "https://platform.openai.com/api-keys" },
   {
     preset: "openrouter",
     label: "OpenRouter",
@@ -63,7 +63,7 @@ export const API_PRESETS: ApiPresetInfo[] = [
       { wire: "anthropic", base_url: "https://openrouter.ai/api" },
       { wire: "openai_compatible", base_url: "https://openrouter.ai/api" },
     ],
-    harnesses: ["claude-code", "codex", "opencode"],
+    harnesses: ["claude-code", "codex", "opencode", "pi"],
     models: [
       { wire: "anthropic", id: "anthropic/claude-opus-5.6" },
       { wire: "anthropic", id: "anthropic/claude-sonnet-5.6" },
@@ -78,7 +78,7 @@ export const API_PRESETS: ApiPresetInfo[] = [
       { wire: "anthropic", base_url: "https://opencode.ai/zen" },
       { wire: "openai_compatible", base_url: "https://opencode.ai/zen" },
     ],
-    harnesses: ["opencode", "claude-code", "codex"],
+    harnesses: ["opencode", "claude-code", "codex", "pi"],
     models: [
       { wire: "anthropic", id: "claude-sonnet-5-6" },
       { wire: "openai_compatible", id: "gpt-6-sol" },
@@ -86,11 +86,11 @@ export const API_PRESETS: ApiPresetInfo[] = [
     keys_at: "https://opencode.ai/auth",
   },
   {
-    // OpenCode alone where none is linked: a Meta key never moves a Muse Code signed in on its account onto metered API.
+    // OpenCode and Pi alone where none is linked: a Meta key never moves a Muse Code signed in on its account onto metered API.
     preset: "meta",
     label: "Meta API",
     wires: [{ wire: "openai_compatible", base_url: "https://api.meta.ai" }],
-    harnesses: ["opencode"],
+    harnesses: ["opencode", "pi"],
     models: [
       { wire: "openai_compatible", id: "muse-wonder-1.0" },
       { wire: "openai_compatible", id: "muse-wonder-full-1.0" },
@@ -120,8 +120,8 @@ const HARNESS_NAMES: Record<string, string> = {
   muse: "Muse Code",
 };
 export const harnessName = (h: string) => HARNESS_NAMES[h] ?? h;
-/** Harnesses an API provider can be scoped to, when the preset names none (a custom provider). */
-export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "antigravity", "muse"];
+/** The harnesses an API provider may be the default for: each is offered where it speaks the provider's format. */
+export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "pi", "antigravity", "muse"];
 
 // ------------------------------------------------------------ sign-in
 
@@ -224,6 +224,16 @@ export function modelsMapOf(entries: readonly string[]): Record<string, string> 
   return out;
 }
 
+/** What an address with no list of models asks for. */
+export const WANTS_MODEL = "This provider doesn't list its models. Name one to check the key.";
+/** What is said of a model the provider answered for and turned down. */
+export const REFUSED_MODEL = "The provider didn't take this model";
+
+/** The longest label the hub takes (its `API_LABEL_MOST`). */
+const API_LABEL_MOST = 80;
+/** A provider's name as its label: a longer one cut to what the hub takes, as the hub cuts it itself. */
+export const labelFrom = (name: string): string => [...name.trim()].slice(0, API_LABEL_MOST).join("").trimEnd();
+
 export type ProviderField = "name" | "address" | "key" | "models" | "form";
 
 /** A refused `api_provider.*`, said on the field it is about. */
@@ -232,6 +242,10 @@ export function providerRefusal(answer: { rejected?: { why?: unknown; field?: un
   const reason = typeof answer?.reason === "string" ? answer.reason : "";
   if (r?.why === "key_refused") {
     if (r.field === "key") return { field: "key", words: "The provider turned this key down" };
+    // Nothing is wrong with the key or the address: it has no list, and wants a model named (an older hub says so of
+    // the address), or it answered and turned the model named down.
+    if (/lists no models/i.test(reason)) return { field: "models", words: WANTS_MODEL };
+    if (r.field === "models") return { field: "models", words: REFUSED_MODEL };
     return { field: "address", words: r.retry_later ? "Couldn't reach it. Try again in a moment." : "Nothing answered at that address" };
   }
   if (r?.why === "exists") return { field: "name", words: "An account already has that name" };
@@ -410,11 +424,14 @@ export function addedByHand(m: Pick<CatalogModel, "source" | "learned_hidden">):
   return m.source === "custom" && !m.learned_hidden;
 }
 
+/** A model an API provider lists itself: most of what its page has. */
+export const LISTED = "Listed by provider";
+
 /** Where a model in a catalog came from, in words. */
 export function sourceWords(m: Pick<CatalogModel, "source" | "learned_hidden">, from: string, api: boolean): string {
   if (m.learned_hidden) return "Hidden";
   if (m.source === "custom") return "Custom";
-  return api ? "Listed by provider" : from ? `From ${from}` : "Discovered";
+  return api ? LISTED : from ? `From ${from}` : "Discovered";
 }
 
 /** Why a model that is off is off where its provider refused it to the account, as the hub says it; "" otherwise. */
@@ -426,7 +443,7 @@ export function refusedWords(m: Pick<CatalogModel, "enabled" | "refused">): stri
 export function discoveryWords(d: Discovery | null | undefined, now: number): { words: string; bad: boolean } | null {
   if (!d) return null;
   if (!d.ok) return { words: plainWords(d.cause, "Couldn't list its models"), bad: true };
-  return { words: `${d.found === 1 ? "1 model" : `${d.found} models`} found ${agoWords(d.at, now)}`, bad: false };
+  return { words: d.found ? `Listed ${agoWords(d.at, now)}` : "No models found", bad: false };
 }
 
 /** A context window typed as `200K`, `1M` or `200000`; 0 forgets it. Null when it isn't a number. */

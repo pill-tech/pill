@@ -21,6 +21,7 @@ import { the } from "../sync";
 import { Pg, now, str } from "../ui";
 import { shortAgo } from "../shell/threadOrder";
 import { FormRow, Sheet, TextIn, Why, uid, useAct } from "./Form";
+import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { Confirm } from "./Overlay";
 import { Btn } from "../kit/Button";
 import { Row as LRow, Sec } from "../kit/Row";
@@ -357,6 +358,19 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
   const version = () => str(status()?.version);
   const conn = () => connectionLine(pr());
   const models = createMemo(() => pillRouterModels(pr()));
+  const ws = useModel();
+  const switches = createModelSwitches({
+    lane: () => "pill_router",
+    command: (model, on) => ({ name: "pill_router.set_model", args: { model, enabled: on } }),
+    rev: () => Number(ws.workspace()?.rev ?? 0),
+    named: (model) => model,
+  });
+  const modelOn = (m: Row) => switches.on(str(m.id), m.enabled !== false);
+  const [q, setQ] = createSignal("");
+  const listed = createMemo(() => {
+    const w = q().trim().toLowerCase();
+    return w ? models().filter((m) => str(m.id).toLowerCase().includes(w)) : models();
+  });
   const rows = useRows("model", () => ({ kind: "model" }));
   const byApi = createMemo(() => (props.several ? routerApiEntries(pr(), rows()) : []));
   const origins = (m: Row) => (props.several ? tierKinds(m) : []);
@@ -478,17 +492,30 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
           </Show>
           <AddModelsModal open={adding()} onClose={() => setAdding(false)} entries={byApi()} harness={null} by="ability" onRefresh={lookAgain} />
           <Show when={models().length}>
-            <span class="u-set-note">{`${models().filter((m) => m.enabled !== false).length} of ${models().length} on`}</span>
+            <span class="u-set-note">{`${models().filter(modelOn).length} of ${models().length} on`}</span>
+          </Show>
+          <Show when={models().length > 8}>
+            <div class="u-set-bar">
+              <label class="u-set-find">
+                <span class="sr">Search models</span>
+                <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder="Search models" onInput={(e) => setQ(e.currentTarget.value)} />
+              </label>
+            </div>
+          </Show>
+          <Show when={q().trim() && models().length && !listed().length}>
+            <p class="u-set-none" role="status">{`No model called ${q().trim()}`}</p>
           </Show>
           <Show when={models().length} fallback={<p class="u-set-none">No models synced yet</p>}>
             <ul class="u-list acx-rows acx-ml" aria-labelledby={modelsId}>
-              <For each={models()} keyed={(m) => str(m.id)}>
-                {(m) => (
-                  <li class="acx-m">
+              <For each={listed()} keyed={(m) => str(m.id)}>
+                {(m) => {
+                  const said = uid("prm");
+                  return (
+                  <li class="acx-m" data-model={str(m().id)}>
                     <LRow
                       name={str(m().id)}
                       second={
-                        wireTags(m()).length || inputs(m()).length || origins(m()).length || m().available === false ? (
+                        wireTags(m()).length || inputs(m()).length || origins(m()).length || m().available === false || switches.why(str(m().id)) || switches.saving(str(m().id)) ? (
                           <span class={props.several ? "acx-mt acx-quiet" : "acx-mt"}>
                             <For each={origins(m())}>{(k) => <span class="tag pr-origin">{k === "api" ? "API" : "Subscription"}</span>}</For>
                             <span class="ms-words">
@@ -497,13 +524,15 @@ export function PillRouterPage(props: { harnesses: string[]; routes?: RouteRow[]
                             <Show when={m().available === false}>
                               <span class="tag pr-off">Unavailable</span>
                             </Show>
+                            <SwitchSays of={switches} model={str(m().id)} id={said} />
                           </span>
                         ) : undefined
                       }
-                      trail={<RowSwitch checked={m().enabled !== false} label={`${str(m().id)} on`} disabled={busy()} onCheckedChange={(on: boolean) => void act("pill_router.set_model", { model: str(m().id), enabled: on }).then(() => readAccounts())} />}
+                      trail={<RowSwitch checked={modelOn(m())} label={`${str(m().id)} on`} describedBy={switches.why(str(m().id)) ? said : undefined} onCheckedChange={(on: boolean) => switches.press(str(m().id), on)} />}
                     />
                   </li>
-                )}
+                  );
+                }}
               </For>
             </ul>
           </Show>

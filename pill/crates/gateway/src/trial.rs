@@ -38,6 +38,11 @@ const MOST: usize = 4 * 1024 * 1024;
 /// The most of a provider's reason given back.
 const REASON: usize = 300;
 
+/// Why a key is not tried at an address with no list of models where the
+/// account names none: nothing is wrong with the key or the address, a
+/// model named is all that is missing ([`Refused::wants_model`]).
+const WANTS_MODEL: &str = "the address lists no models, and the account names no model to try one request with";
+
 /// What is tried.
 #[derive(Clone, Debug)]
 pub struct Trial {
@@ -112,15 +117,27 @@ pub struct Refused {
     /// answer in time, was busy or failed on its own side. False: the key
     /// or the address is wrong as given.
     pub later: bool,
+    /// The address took the one smallest request for what it is and turned
+    /// down the model it named: neither the key nor the address is at
+    /// fault. False where that is not plain from its answer (a page not
+    /// found, by a server that serves no models).
+    pub model: bool,
 }
 
 impl Refused {
+    /// Whether a model named is all the trial wanted: the address answered
+    /// that it has no list, and the account names none to ask one of.
+    pub fn wants_model(&self) -> bool {
+        self.origin == Origin::Gateway && self.reason == WANTS_MODEL
+    }
+
     fn gateway(reason: impl Into<String>, later: bool) -> Refused {
         Refused {
             reason: reason.into(),
             status: None,
             origin: Origin::Gateway,
             later,
+            model: false,
         }
     }
 }
@@ -212,10 +229,7 @@ impl Trier {
         }
 
         let Some(model) = trial.models.first() else {
-            return Err(Refused::gateway(
-                "the address lists no models, and the account names no model to try one request with",
-                false,
-            ));
+            return Err(Refused::gateway(WANTS_MODEL, false));
         };
         let (status, body) = tokio::time::timeout_at(
             by,
@@ -234,7 +248,7 @@ impl Trier {
                 model: model.clone(),
             })
         } else {
-            Err(refused(status, &body, trial))
+            Err(Refused { model: turns_down_model(status, &body, model), ..refused(status, &body, trial) })
         }
     }
 
@@ -297,6 +311,7 @@ impl Trier {
                 status: Some(status),
                 origin: Origin::Gateway,
                 later: true,
+                model: false,
             })?
             .to_bytes();
         Ok((status, body))
@@ -458,6 +473,24 @@ fn refused(status: u16, body: &[u8], trial: &Trial) -> Refused {
         status: Some(status),
         origin: Origin::Provider,
         later: status == 408 || status == 429 || status >= 500,
+        model: false,
+    }
+}
+
+/// Whether the answer to the one smallest request turns down the model it
+/// named, rather than being any server's to a path it does not know. A
+/// provider says so in JSON, with a reason: of a 400 or 422 that is enough,
+/// the path being right; a 404 has to speak of the model, as anything else
+/// may answer 404 in JSON too.
+fn turns_down_model(status: u16, body: &[u8], model: &str) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else { return false };
+    let Some(said) = value.is_object().then(|| reason_in(body)).flatten() else { return false };
+    let code = ["code", "type"].iter().filter_map(|k| value.get("error").unwrap_or(&value).get(*k)?.as_str()).any(|c| c.contains("model"));
+    let said = said.to_ascii_lowercase();
+    match status {
+        400 | 422 => true,
+        404 => code || said.contains("model") || said.contains(&model.trim().to_ascii_lowercase()),
+        _ => false,
     }
 }
 

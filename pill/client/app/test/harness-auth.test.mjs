@@ -306,7 +306,7 @@ test("a harness's row says which provider or sign-in is switched off, in Setting
   assert.match(readFileSync(join(SRC, "onboarding/onboarding.css"), "utf8"), /\.onb \.onb-hr \.st2\.onb-fault\{color:var\(--fault\)\}/);
   // The panel: the off cue, in offWords' words, right over the picker while on API.
   assert.match(guide, /return a\.mode === "api" && a\.provider\?\.state === "off" \? offWords\(name\(\), props\.label, a, s\.pillRouter\(\), s\.rowOf\(props\.harness\)\?\.settings, s\.accounts\(\)\) : "";/);
-  assert.match(guide, /<Show when=\{shown\(\) === "api" && providerOff\(\)\}>\s*<p class="onb-prst onb-fault" role="status">\s*\{providerOff\(\)\}\s*<\/p>\s*<\/Show>\s*<div class="stk s10g acx">\s*<ApiPicker/);
+  assert.match(guide, /<Show when=\{shown\(\) === "api" && providerOff\(\)\}>\s*<p class="onb-prst onb-fault" role="status">\s*\{providerOff\(\)\}\s*<\/p>\s*<\/Show>\s*<div class="stk s10g acx">\s*<ApiSources/);
 });
 
 test("a harness's way in: one card and one 16 rhythm on both steps, Settings' forms one column inside it", () => {

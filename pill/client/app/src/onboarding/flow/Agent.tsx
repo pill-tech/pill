@@ -25,7 +25,7 @@ export const agentRows = (s: Setup) =>
     name: s.name(),
     ready: s.ready().map((h) => harnessName(str(h.name))),
     signInWaiting: s.signInHarnesses().length > 0,
-    unready: s.unready().length,
+    unready: s.unready().map(harnessName),
     named: s.named(),
     relayOn: s.conn().relayOn,
     relayReady: s.conn().relayReady,

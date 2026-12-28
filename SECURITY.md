@@ -365,8 +365,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   alone, and neither it nor any debugging address is logged, kept or sent to the hub.
 - **Model catalog.** To list an OpenCode account's models, the hub reads the public catalog at
   `models.dev` (`https://models.dev/api.json`) at most every 15 minutes, with no token, no org and
-  nothing of the account, only OpenCode's user agent. `PILL_MODELS_DEV_URL` points it at another
-  HTTPS address (or one on the hub's own machine) instead.
+  nothing of the account, only OpenCode's user agent. Where the hub offers the model picker for API
+  providers (`provider_model_picker`), it reads the same catalog, at most every 15 minutes, once an
+  API provider has listed its models, to fill in what that list leaves out (a model's name, context
+  window and what it can do), and when you search for a model that provider does not list. That read
+  is one plain request for the whole catalog, with no user agent, no key, and nothing of the provider
+  or of what you typed: the search runs on the hub's own copy. `PILL_MODELS_DEV_URL` points both at
+  another HTTPS address (or one on the hub's own machine) instead.
 - **Usage and limits.** For accounts you connect, the hub and the node read usage and limits from
   that provider (Anthropic, OpenAI and ChatGPT, Google, OpenCode, Cursor, xAI, Nous, Codeium and
   the others you add).

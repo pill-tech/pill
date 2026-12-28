@@ -143,8 +143,6 @@ const HELD = (s) => {
     [`:is(.onb-hx, .onb-pairw) .btn${OFF}`, ...dead],
     [":is(.onb-hx, .onb-pairw) .btn.pri", ...made],
     [":is(.onb-hx, .onb-pairw) .btn", ...face],
-    ['.onb-hx .pks .chip[aria-pressed="true"]', ...made],
-    [".onb-hx .pks .chip", ...face],
     [`.onb-hx .sel.hx-sel > select${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
     [".onb-hx .sel.hx-sel > select", s.Field, s.FieldText, HAIR(s.ButtonBorder)],
     [`.onb-hx .stf .sel > select${OFF}`, s.Field, s.GrayText, HAIR(s.GrayText)],
@@ -161,7 +159,7 @@ const FRAMES = [
   [".onb-solo .onb-phone", "6px 6px 6px 6px"],
 ];
 /** The app's own controls in the guide's panels, and the miniature's that answer a mouse: pointed at where they stand. */
-const POINTED = /\.btn|\.pks|select|\.onb-snd/;
+const POINTED = /\.btn|select|\.onb-snd/;
 
 /** Every state a control has, most of which no scene is in, set down in the step's own pane. */
 const item = (attrs) => `<button type="button" role="radio" data-slot="segmented-control-item" ${attrs}><svg class="onb-ic s"></svg><span>Choice</span><small>Why</small></button>`;

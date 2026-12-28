@@ -105,12 +105,11 @@ test("the Meta API preset is the hub's: OpenCode alone by default, so a Meta key
   assert.equal(meta.label, block[1].match(/label: "([^"]+)"/)[1]);
   assert.deepEqual(meta.wires, [{ wire: "openai_compatible", base_url: block[1].match(/wires: vec!\[\(OpenaiCompatible, "([^"]+)"\)\]/)[1] }]);
   assert.deepEqual(meta.harnesses, [...block[1].match(/harnesses: vec!\[([^\]]*)\]/)[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]));
-  assert.deepEqual(meta.harnesses, ["opencode"], "never Muse Code unless the member links it");
+  assert.deepEqual(meta.harnesses, ["opencode", "pi"], "never Muse Code unless the member links it");
   assert.deepEqual(meta.models.map((m) => m.id), [...block[1].match(/models: vec!\[([\s\S]*?)\],/)[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]));
   assert.equal(meta.keys_at, block[1].match(/keys_at: Some\("([^"]+)"\)/)[1]);
   assert.equal(A.API_PRESETS.at(-1).preset, "custom", "custom last");
-  // A custom provider may be scoped to Muse Code (`SCOPE_HARNESSES`, read where a provider names no harnesses); a Meta
-  // preset key is chosen for Muse from Settings, Harnesses, Muse Code, API Provider.
+  // Any provider that speaks its format may be Muse Code's default (`SCOPE_HARNESSES`), where the member says so.
   assert.ok(A.SCOPE_HARNESSES.includes("muse"));
 });
 

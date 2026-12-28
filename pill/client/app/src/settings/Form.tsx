@@ -116,7 +116,7 @@ export function Why(props: { why: string }): JSX.Element {
  * A form that adds or changes one thing: its rows, a refusal, Cancel and its own button. `class`: its own, after `stf`.
  * `holdCancel`: Cancel waits too, while what was sent must finish where it was started (Connect pill-router's moves).
  */
-export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; holdCancel?: boolean; noOk?: boolean; children: JSX.Element }): JSX.Element {
+export function Sheet(props: { title?: string; label: string; ok: string; why: string; busy?: boolean; can?: boolean; class?: string; onSubmit: () => void; onCancel?: () => void; /** What leaving it is called, where it is a step back. */ cancel?: string; holdCancel?: boolean; noOk?: boolean; children: JSX.Element }): JSX.Element {
   return (
     <form
       class={props.class ? `stf ${props.class}` : "stf"}
@@ -134,11 +134,11 @@ export function Sheet(props: { title?: string; label: string; ok: string; why: s
       <div class="set stfa">
         <Show when={props.onCancel}>
           <button type="button" class="btn ton" disabled={props.holdCancel} onClick={() => props.onCancel!()}>
-            Cancel
+            {props.cancel ?? "Cancel"}
           </button>
         </Show>
         <Show when={!props.noOk}>
-          <button type="submit" class="btn pri" disabled={props.busy || props.can === false}>
+          <button type="submit" class="btn pri" aria-busy={props.busy ? "true" : undefined} disabled={props.busy || props.can === false}>
             {props.ok}
           </button>
         </Show>
@@ -181,8 +181,11 @@ export function FormRow(props: { label: string; help?: string; hint?: string; wh
   );
 }
 
-/** `why` names the element that says what is wrong with the value: the field is then invalid and described by it. */
-export function TextIn(props: { id: string; value: string; onInput: (v: string) => void; placeholder?: string; type?: string; inputMode?: "url" | "text" | "numeric"; list?: string; required?: boolean; code?: boolean; why?: string }): JSX.Element {
+/**
+ * `why` names the element that says what is wrong with the value: the field is then invalid and described by it. `hint`:
+ * the element of a line that describes it whatever is wrong.
+ */
+export function TextIn(props: { id: string; hint?: string; value: string; onInput: (v: string) => void; placeholder?: string; type?: string; inputMode?: "url" | "text" | "numeric"; list?: string; required?: boolean; code?: boolean; why?: string }): JSX.Element {
   return (
     <label class={props.code ? "fld cd" : "fld"}>
       <input
@@ -193,7 +196,7 @@ export function TextIn(props: { id: string; value: string; onInput: (v: string) 
         list={props.list}
         aria-labelledby={props.id}
         aria-invalid={props.why ? "true" : undefined}
-        aria-describedby={props.why}
+        aria-describedby={[props.hint, props.why].filter(Boolean).join(" ") || undefined}
         // A token or a key is the hub's to keep, not the browser's: no offer to save it, no password manager fill.
         autocomplete={props.type === "password" ? "new-password" : "off"}
         data-1p-ignore={props.type === "password" ? "true" : undefined}

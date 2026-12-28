@@ -18,7 +18,7 @@
 // Every change is a record command (`account.*`, `api_provider.*`,
 // `harness.set_auth`), so an agent changes the same things as tools.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Provider, Row } from "@pill/sync";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
@@ -43,6 +43,9 @@ import { toast } from "../kit/Toast";
 import {
   API_PRESETS,
   SCOPE_HARNESSES,
+  LISTED,
+  WANTS_MODEL,
+  labelFrom,
   WIRES,
   addedByHand,
   baseUrlProblem,
@@ -64,8 +67,13 @@ import {
   signInMode,
   sourceWords,
   testedWords,
+  wireName,
 } from "./authModel";
 import type { ApiPresetInfo, ApiWire, CatalogEntry, ModelCapsPatch, ProviderField, ProviderInfo, ProvidersList, SignInMode, SignInWay } from "./authModel";
+import { bareAddress, customWhere, freeName, presetsFor, startsWith, wirePath, wiresOf } from "./addProvider";
+import type { Added, ForHarness } from "./addProvider";
+import { createPinned } from "./steady";
+import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { copyText } from "../clipboard";
 import { CaptureStatus, NotWorking, PasteHelp, helpTitle } from "./CaptureStatus";
 import { accountCapture, captureOffered, followFinish, forgetCapture, holdAccount, openCaught, opensHere, pageOpened, startCaught } from "./accountCapture";
@@ -74,6 +82,7 @@ import { finishedElsewhere, linkMiss, linkRefused, loopbackOf, offersHelp, openP
 import { LEASED_WORDS, accountProviderOf, hadSignIn, isAiLabSignIn, isApiProvider, isLeased, isSignIn, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
 import { sourcesOn } from "./sourcesOn";
 import { hubAccounts, mediaCaps, readAccounts, useAuthOf } from "./accountsRead";
+import { picksModels } from "./picksModels";
 import "../design/accounts.css";
 import "../design/r5b-accounts-usage.css";
 
@@ -793,11 +802,11 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
 
 // ------------------------------------------------------------ adding
 
-/** A field's refusal, said under it. */
-function FieldWhy(props: { why: string }): JSX.Element {
+/** A field's refusal, said under it. `id`: what its field is described by meanwhile. */
+function FieldWhy(props: { why: string; id?: string }): JSX.Element {
   return (
     <Show when={props.why}>
-      <p class="why acx-fw" role="alert">
+      <p class="why acx-fw" role="alert" id={props.id}>
         {props.why}
       </p>
     </Show>
@@ -859,100 +868,130 @@ function capsPatchOf(caps: ModelCapsPatch, context: string): ModelCapsPatch | nu
   return out;
 }
 
+/** The keyboard is in use: the focus follows what it pressed. A finger's never brings its keys up unasked. */
+const byKeys = () => document.documentElement.dataset.kbd !== undefined;
+/** The focus on `find()` once it is drawn, where nothing else has it. */
+function focusSoon(find: () => HTMLElement | null | undefined): void {
+  requestAnimationFrame(() => {
+    const at = document.activeElement;
+    if (!at || at === document.body || !(at as HTMLElement).matches("input, select, textarea")) find()?.focus();
+  });
+}
+
+interface AddingFor {
+  /** The harness it is added for, whose card or page names it: no harness is asked for. */
+  harness?: ForHarness;
+  /** Adding it takes that harness off what it runs on now: the button says so. */
+  switches?: boolean;
+  onAdded: (added: Added) => void;
+}
+
 /**
  * An API provider added with its key (`api_provider.add`, `verify: true`). A preset fixes its base URL; a custom
  * one names its own and its wire. The hub tries the key first and keeps it, under a name of its own, only when the
- * provider takes it. Refused, the field it is about says why.
+ * provider takes it. Refused, the field it is about says why; a provider that lists no models is asked for one by its
+ * ID. Its models are picked once it is there (AddModelsModal.tsx): a preset starts with its own few.
  */
-function ApiProviderSheet(props: { preset: ApiPresetInfo; done: () => void }): JSX.Element {
+function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () => void }): JSX.Element {
   const p = props.preset;
   const custom = p.preset === "custom";
-  const [name, setName] = createSignal(custom ? "" : p.label);
+  const accounts = useRows("account", () => ({ kind: "account", order: [{ field: "name" }] }));
+  const [typedName, setTypedName] = createSignal<string | null>(null);
+  const name = () => typedName() ?? (custom ? "" : freeName(p.label, accounts()));
   const [address, setAddress] = createSignal("");
-  const [wire, setWire] = createSignal<ApiWire>(p.wires[0]?.wire ?? "openai_compatible");
+  const wires = wiresOf(p, props.harness?.id);
+  const [wire, setWire] = createSignal<ApiWire>(wires[0] ?? "openai_compatible");
   const [key, setKey] = createSignal("");
-  const suggested = (w: ApiWire) => p.models.filter((m) => m.wire === w).map((m) => m.id).join(", ");
-  const [models, setModels] = createSignal(suggested(wire()));
-  const [modelsTouched, setModelsTouched] = createSignal(false);
+  const suggested = (w: ApiWire) => startsWith(p, w, props.harness?.id);
+  // A hub whose models are not picked after it is added: they are named here, as before.
+  const [models, setModels] = createSignal<string | null>(null);
+  const typedModels = () => models() ?? suggested(wire()).join(", ");
+  /** It lists no models: one is named by its ID, to check the key with. */
+  const [asked, setAsked] = createSignal(false);
+  const [model, setModel] = createSignal("");
   const [harnesses, setHarnesses] = createSignal<string[]>([...p.harnesses]);
-  const [caps, setCaps] = createSignal<ModelCapsPatch>({});
-  const [context, setContext] = createSignal("");
-  const [trying, setTrying] = createSignal<"" | "trying" | "works">("");
+  const [trying, setTrying] = createSignal(false);
   const [err, setErr] = createSignal<{ field: ProviderField; words: string } | null>(null);
   const id = uid("ap");
   const at = (f: ProviderField) => (err()?.field === f ? err()!.words : "");
   const base = () => (custom ? address().trim() : (p.wires.find((w) => w.wire === wire())?.base_url ?? ""));
+  // Another address, or format, may well list its models: one is asked for only where that is known of it.
+  const elsewhere = () => (setAsked(false), setModel(""), setErr(null));
   const pickWire = (w: string) => {
     setWire(w as ApiWire);
     setHarnesses((hs) => hs.filter((h) => speaks(h, w)));
-    if (!modelsTouched()) setModels(suggested(w as ApiWire));
+    elsewhere();
   };
-  const can = () => !!name().trim() && !!key().trim() && (!custom || !!address().trim()) && !trying();
+  const can = () => !!name().trim() && !!key().trim() && (!custom || !!address().trim()) && (!asked() || !!model().trim()) && !trying();
   const save = async () => {
     setErr(null);
     if (custom) {
       const bad = baseUrlProblem(address());
       if (bad) return void setErr({ field: "address", words: bad });
     }
-    const served = modelsMapOf(idsOf(models()));
-    const names = Object.keys(served);
-    const patch = capsPatchOf(caps(), context());
-    if (patch === null) return void setErr({ field: "models", words: "Write the context window as tokens, like 200K" });
-    setTrying("trying");
+    const named = asked() ? model().trim() : "";
+    if (/\s/.test(named)) return void setErr({ field: "models", words: "Model IDs have no spaces" });
+    setTrying(true);
+    const provider = name().trim();
     const args: Record<string, unknown> = {
-      name: name().trim(),
+      name: provider,
       preset: p.preset,
       wire: wire(),
-      models: served,
-      harnesses: scopedHarnesses(asRow(), harnesses()),
+      // Named as the workspace names it, so a harness knows a router's `vendor/model`; the ID typed is what is sent there.
+      models: modelsMapOf(named ? [named] : picksModels() ? suggested(wire()) : idsOf(typedModels())),
+      harnesses: scopedHarnesses(asRow(), props.harness ? [props.harness.id] : harnesses()),
       verify: true,
       key: key().trim(),
-      ...(custom ? { base_url: base() } : {}),
-      ...(Object.keys(patch).length && names.length ? { caps: Object.fromEntries(names.map((m) => [m, patch])) } : {}),
+      // An older hub calls one with no label "Custom provider".
+      ...(custom ? { base_url: base(), label: labelFrom(provider) } : {}),
     };
     try {
       const a = await send("api_provider.add", args).answer;
       if (a.ok) {
         setKey("");
-        setTrying("works");
-        readAccounts();
-        setTimeout(props.done, 900);
-        return;
+        void readAccounts();
+        return props.onAdded({ provider, named: !!named });
       }
-      setTrying("");
-      setErr(providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown }));
+      const why = providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown });
+      // It wants one named, or turned down the one it was given: either way its ID is asked for.
+      const ask = why.field === "models" && picksModels();
+      if (ask) setAsked(true);
+      if (!ask || why.words !== WANTS_MODEL) setErr(why);
+      requestAnimationFrame(() => {
+        if (ask) form?.querySelector<HTMLElement>(`input[aria-labelledby="${id}-m"]`)?.focus();
+        // What was refused may have made the form longer: its buttons stay in sight.
+        form?.querySelector(".stfa")?.scrollIntoView({ block: "nearest" });
+      });
     } catch {
-      setTrying("");
       setErr({ field: "form", words: "Couldn't reach your hub. Try again." });
+    } finally {
+      setTrying(false);
     }
   };
+  let form: HTMLDivElement | undefined;
+  onSettled(() => {
+    if (byKeys()) focusSoon(() => form?.querySelector<HTMLElement>("input"));
+  });
   // Codex Security is never offered to an Antigravity or Google provider (the owner's anti-ban rule), by its name too.
   const asRow = () => ({ name: name().trim(), provider: p.preset, api: { wire: wire(), base_url: base() } });
-  const scope = () => scopedHarnesses(asRow(), (p.harnesses.length ? p.harnesses : SCOPE_HARNESSES).filter((h) => speaks(h, wire()))).map((h) => ({ value: h, name: harnessName(h) }));
-  return (
-    <Sheet title={presetName(p)} label={`Add ${presetName(p)}`} ok="Add" why={at("form")} busy={!!trying()} can={can()} onSubmit={() => void save()} onCancel={props.done}>
+  const scope = () => scopedHarnesses(asRow(), SCOPE_HARNESSES.filter((h) => speaks(h, wire()))).map((h) => ({ value: h, name: harnessName(h) }));
+  const NameField = () => (
+    <>
       <FormRow label="Name" id={`${id}-n`}>
-        <TextIn id={`${id}-n`} value={name()} onInput={(v) => (setName(v), setErr(null))} placeholder="My provider" required />
+        <TextIn id={`${id}-n`} value={name()} onInput={(v) => (setTypedName(v), setErr(null))} placeholder="My provider" required />
       </FormRow>
       <FieldWhy why={at("name")} />
-      <Show
-        when={custom}
-        fallback={
-          <FormRow label="Base URL" id={`${id}-u`}>
-            <span class="vt cd acx-url">{base()}</span>
-          </FormRow>
-        }
-      >
-        <FormRow label="Base URL" id={`${id}-u`}>
-          <TextIn id={`${id}-u`} type="url" value={address()} onInput={(v) => (setAddress(v), setErr(null))} placeholder="https://api.example.com" code required /> {/* taste-skill-ignore: the shape of a base URL, not data */}
-        </FormRow>
-      </Show>
-      <FieldWhy why={at("address")} />
-      <Show when={custom || p.wires.length > 1}>
-        <FormRow label="Format" id={`${id}-f`} help={wire() === "openai_compatible" ? "OpenAI-compatible servers must offer /v1/responses." : wire() === "gemini" ? "Gemini-compatible servers must offer /v1beta/models." : undefined}>
-          <SelectIn id={`${id}-f`} value={wire()} options={custom ? WIRES : WIRES.filter((w) => p.wires.some((x) => x.wire === w.value))} onChange={pickWire} />
-        </FormRow>
-      </Show>
+    </>
+  );
+  const FormatField = () => (
+    <Show when={wires.length > 1}>
+      <FormRow label="Format" id={`${id}-f`}>
+        <SelectIn id={`${id}-f`} value={wire()} options={wires.map((w) => ({ value: w, name: `${wireName(w)}\u2002\u2002${wirePath(w)}` }))} onChange={pickWire} />
+      </FormRow>
+    </Show>
+  );
+  const KeyField = () => (
+    <>
       <FormRow label="API key" id={`${id}-k`}>
         <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setErr(null))} placeholder="Paste the key" code required />
         <Show when={p.keys_at}>
@@ -962,42 +1001,83 @@ function ApiProviderSheet(props: { preset: ApiPresetInfo; done: () => void }): J
         </Show>
       </FormRow>
       <FieldWhy why={at("key")} />
-      <FormRow label="Models" id={`${id}-m`} help="Model IDs at the provider, separated by commas.">
-        <TextIn id={`${id}-m`} value={models()} onInput={(v) => (setModels(v), setModelsTouched(true), setErr(null))} placeholder="Optional" code />
-      </FormRow>
-      <FieldWhy why={at("models")} />
-      <Show when={custom}>
-        <details class="psx acx-capsx">
-          <summary>
-            <Ic i="i-chev" class="ic s" />
-            Capabilities
-          </summary>
-          <div class="psxb">
-            <CapsFields id={`${id}-cp`} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
-          </div>
-        </details>
+      <Show when={asked()}>
+        <FormRow label="Model ID" id={`${id}-m`} hint={WANTS_MODEL}>
+          <TextIn id={`${id}-m`} hint={`${id}-m-h`} why={at("models") ? `${id}-m-w` : undefined} value={model()} onInput={(v) => (setModel(v), setErr(null))} placeholder="llama-4-70b" code required />
+        </FormRow>
+        <FieldWhy why={at("models")} id={`${id}-m-w`} />
       </Show>
-      <FormRow label="Harnesses" id={`${id}-h`} help={custom ? "None picked: any harness." : undefined}>
-        <Picks label="Harnesses" options={scope()} value={harnesses()} onChange={setHarnesses} />
-      </FormRow>
-      <p class={trying() === "works" ? "q acx-try ok" : "q acx-try"} role="status" aria-live="polite">
-        {trying() === "trying" ? "Trying the key…" : trying() === "works" ? "Key works" : ""}
-      </p>
-    </Sheet>
+    </>
+  );
+  return (
+    <div ref={(el) => (form = el)}>
+      <Sheet title={presetName(p)} label={props.harness ? `Add provider to ${props.harness.label}` : `Add ${presetName(p)}`} ok={props.switches ? "Add and switch" : "Add"} why={at("form")} busy={trying()} can={can()} onSubmit={() => void save()} cancel="Back" holdCancel={trying()} onCancel={props.back}>
+        <Show
+          when={custom}
+          fallback={
+            <>
+              <code class="acx-url acx-at">{bareAddress(base())}</code>
+              <KeyField />
+              <NameField />
+              <FormatField />
+            </>
+          }
+        >
+          <NameField />
+          <FormRow label="Base URL" id={`${id}-u`}>
+            <TextIn id={`${id}-u`} type="url" value={address()} onInput={(v) => (setAddress(v), elsewhere())} placeholder="https://api.example.com" code required /> {/* taste-skill-ignore: the shape of a base URL, not data */}
+          </FormRow>
+          <FieldWhy why={at("address")} />
+          <FormatField />
+          <KeyField />
+        </Show>
+        <Show when={!custom}>
+          <FieldWhy why={at("address")} />
+        </Show>
+        <Show when={!picksModels()}>
+          <FormRow label="Models" id={`${id}-ms`} help="Model IDs at the provider, separated by commas.">
+            <TextIn id={`${id}-ms`} value={typedModels()} onInput={(v) => (setModels(v), setErr(null))} placeholder="Optional" code />
+          </FormRow>
+          <FieldWhy why={at("models")} />
+        </Show>
+        <Show when={!props.harness}>
+          <DefaultFor id={`${id}-h`} options={scope()} value={harnesses()} onChange={setHarnesses} />
+        </Show>
+        <p class="q acx-try" role="status" aria-live="polite">
+          {trying() ? "Checking key" : ""}
+        </p>
+      </Sheet>
+    </div>
+  );
+}
+
+/** The harnesses a provider is the default for: what the hub reads the list for, and all it does (`single_harness_auth`). */
+function DefaultFor(props: { id: string; options: Array<{ value: string; name: string }>; value: string[]; onChange: (v: string[]) => void }): JSX.Element {
+  return (
+    <FormRow label="Default for" id={props.id} hint="If nothing else is set up">
+      <Picks label="Default for" options={props.options} value={props.value} onChange={props.onChange} />
+    </FormRow>
   );
 }
 
 /**
- * Adding an API provider from a preset, or a custom one by its base URL (`Add a provider`): a ledger like every page of
+ * Adding an API provider from a preset, or a custom one by its base URL (`Add provider`): a ledger like every page of
  * Models (section 7.12, "A page is a ledger"), a row a preset with where it lands, then Cancel; the preset's sheet takes
- * the page's place once one is picked. Onboarding draws the same flow. With `onPillRouter` (pill-router not connected
- * yet), pill-router is offered first, above the presets: the one way in that serves every harness.
+ * the page's place once one is picked, and Back is to that row. Onboarding draws the same flow. Added for one harness
+ * (`harness`), it offers only what that harness can run on. With `onPillRouter` (pill-router not connected yet),
+ * pill-router is offered first, above the presets: the one way in that serves every harness.
  */
-export function AddProviderFlow(props: { done: () => void; onPillRouter?: () => void }): JSX.Element {
+export function AddProviderFlow(props: AddingFor & { done: () => void; onPillRouter?: () => void }): JSX.Element {
   const [preset, setPreset] = createSignal<ApiPresetInfo | null>(null);
   const id = uid("apl");
+  let root: HTMLDivElement | undefined;
+  const back = () => {
+    const was = preset()?.preset;
+    setPreset(null);
+    focusSoon(() => root?.querySelector<HTMLElement>(`.acx-preset[data-preset="${was}"] button`));
+  };
   return (
-    <div class="u-set-col u-set-models acx acx-add">
+    <div class="u-set-col u-set-models acx acx-add" ref={(el) => (root = el)}>
       <Show
         when={preset()}
         fallback={
@@ -1015,10 +1095,10 @@ export function AddProviderFlow(props: { done: () => void; onPillRouter?: () => 
             </Show>
             <Sec title="API providers" id={id} class="u-set-sec">
               <ul class="u-list acx-rows" aria-label="API providers">
-                <For each={apiPresets()}>
+                <For each={presetsFor(apiPresets(), props.harness?.id)}>
                   {(p) => (
-                    <li class="acx-preset">
-                      <LRow name={presetName(p)} second={p.wires[0]?.base_url.replace(/^https?:\/\//, "") || "Any base URL"} chevron onClick={() => setPreset(p)} />
+                    <li class="acx-preset" data-preset={p.preset}>
+                      <LRow name={presetName(p)} second={bareAddress(p.wires[0]?.base_url) || "Any base URL"} chevron onClick={() => setPreset(p)} />
                     </li>
                   )}
                 </For>
@@ -1030,7 +1110,7 @@ export function AddProviderFlow(props: { done: () => void; onPillRouter?: () => 
           </>
         }
       >
-        {(p) => <ApiProviderSheet preset={p()} done={props.done} />}
+        {(p) => <ApiProviderSheet preset={p()} harness={props.harness} switches={props.switches} back={back} onAdded={props.onAdded} />}
       </Show>
     </div>
   );
@@ -1157,54 +1237,79 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
     if (ok) (setAdding(""), setModelId(""), setDisplay(""), setCaps({}), setContext(""), readAccounts());
   };
   const labels = createMemo(() => modelLabels(cat().models));
+  const switches = createModelSwitches({
+    lane: () => `account:${name()}`,
+    command: (model, on) => ({ name: "account.set_model", args: { account: name(), model, enabled: on } }),
+    rev: () => Number(props.account.rev ?? 0),
+    named: (model) => labels().get(model) ?? model,
+  });
+  // On first, then by name, as the page opens; then each stays where it is, whatever is switched, and those a refresh
+  // finds join at the end.
+  const pinned = createPinned(name, () => cat().models, (m) => m.name, (a, b) => a.name.localeCompare(b.name));
+  const count = () => cat().models.filter((m) => switches.on(m.name, m.enabled)).length;
+  const [q, setQ] = createSignal("");
+  const listed = createMemo(() => {
+    const w = q().trim().toLowerCase();
+    return w ? pinned().filter((m) => `${m.name} ${m.id} ${labels().get(m.name) ?? ""}`.toLowerCase().includes(w)) : pinned();
+  });
+  // What each can do is changed by hand on its row: where models are picked as a provider is added, or a member sets
+  // PDFs, audio and video too.
+  const edits = () => hasFeature("multimodal_input_controls") || (api() && picksModels());
   /** The model whose capabilities are open to change, under its row. */
   const [changing, setChanging] = createSignal("");
   // Closed for good where the hub stops offering them: offered again on the same page, it does not open by itself.
   createEffect(
-    () => hasFeature("multimodal_input_controls"),
+    edits,
     (offered) => {
       if (!offered) setChanging("");
     },
   );
   const row = (m: () => CatalogEntry) => {
     const label = () => labels().get(m().name) ?? m().name;
-    const refused = () => refusedWords(m());
+    const on = () => switches.on(m().name, m().enabled);
+    const refused = () => (on() || switches.why(m().name) ? "" : refusedWords(m()));
+    // On a provider's own page every model is one it lists: only what is not is said.
+    const from = () => (api() && sourceWords(m(), "", true) === LISTED ? "" : sourceWords(m(), fromWords(props.sub), api()));
+    // Open to change, what its switches say is not said twice.
+    const tags = () => (open() ? [] : capsTags(m(), hasFeature("multimodal_input_controls")));
+    const says = () => !!refused() || !!switches.why(m().name);
     const whyId = uid("mr");
     const editId = uid("me");
-    const open = () => hasFeature("multimodal_input_controls") && changing() === m().name;
+    const open = () => edits() && changing() === m().name;
     // A row a model: its name over where it came from and what it can do (and why the provider refuses it, in the
     // fault colour), its switch and the button that removes it at the row's end.
     return (
-      <li class="acx-m">
+      <li class="acx-m" data-model={m().name}>
         <LRow
           name={<span title={label() !== m().name ? (m().id !== m().name ? `${m().name} (${m().id})` : m().name) : m().id !== m().name ? m().id : undefined}>{label()}</span>}
           second={
             <>
-              <span class={sourcesOn() ? "acx-mt acx-quiet" : "acx-mt"}>
-                <span class={addedByHand(m()) ? "tag acx-src own" : "tag acx-src"}>{sourceWords(m(), fromWords(props.sub), api())}</span>
-                {/* Open to change, what its switches say is not said twice. */}
-                <For each={open() ? [] : capsTags(m(), hasFeature("multimodal_input_controls"))}>{(t) => <span class="tag">{t}</span>}</For>
-              </span>
+              <Show when={from() || tags().length}>
+                <span class={sourcesOn() ? "acx-mt acx-quiet" : "acx-mt"}>
+                  <Show when={from()}>{(w) => <span class={addedByHand(m()) ? "tag acx-src own" : "tag acx-src"}>{w()}</span>}</Show>
+                  <For each={tags()}>{(t) => <span class="tag">{t}</span>}</For>
+                </span>
+              </Show>
               <Show when={refused()}>
                 <span class="acx-why fault" id={whyId}>
                   {refused()}
                 </span>
               </Show>
+              <SwitchSays of={switches} model={m().name} id={whyId} />
             </>
           }
           trail={
             <span class="u-set-acts acx-mx">
-              <Show when={hasFeature("multimodal_input_controls")}>
+              <Show when={edits()}>
                 <button type="button" id={`${editId}-b`} class="u-ib" aria-label={`Capabilities of ${label()}`} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
                   <Ic i="i-edit" class="u-ic" />
                 </button>
               </Show>
               <RowSwitch
-                checked={m().enabled}
+                checked={on()}
                 label={`${label()} on`}
-                describedBy={refused() ? whyId : undefined}
-                disabled={busy()}
-                onCheckedChange={(on: boolean) => void act("account.set_model", { account: name(), model: m().name, enabled: on }).then(() => readAccounts())}
+                describedBy={says() ? whyId : undefined}
+                onCheckedChange={(v: boolean) => switches.press(m().name, v)}
               />
               <Show when={addedByHand(m()) || api()} fallback={<span class="acx-nb" aria-hidden="true" />}>
                 <button type="button" class="u-ib" aria-label={`Remove ${label()} from ${shown()}`} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
@@ -1223,6 +1328,10 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
     );
   };
   return (
+    <>
+    <Show when={cat().models.length}>
+      <span class="u-set-note">{`${count()} of ${cat().models.length} on`}</span>
+    </Show>
     <div class="acx-models" role="group" aria-labelledby={props.labelledBy}>
       <Show when={props.discovers}>
         <div class="acx-mh">
@@ -1234,8 +1343,19 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
           </Btn>
         </div>
       </Show>
+      <Show when={cat().models.length > 8}>
+        <div class="u-set-bar">
+          <label class="u-set-find">
+            <span class="sr">Search models</span>
+            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder="Search models" onInput={(e) => setQ(e.currentTarget.value)} />
+          </label>
+        </div>
+      </Show>
+      <Show when={q().trim() && !listed().length}>
+        <p class="u-set-none" role="status">{`No model called ${q().trim()}`}</p>
+      </Show>
       <ul class="u-list acx-rows acx-ml" aria-labelledby={props.labelledBy}>
-        <For each={cat().models} keyed={(m) => m.name}>
+        <For each={listed()} keyed={(m) => m.name}>
           {(m) => row(m)}
         </For>
         {/* An AI lab's sign-in takes no model by hand: its harness lists its own, and runs nothing else. OpenCode's takes
@@ -1295,6 +1415,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
         onOk={() => removing() && removeModel(removing()!)}
       />
     </div>
+    </>
   );
 }
 
@@ -1302,24 +1423,22 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
 function ApiEditSheet(props: { account: Row; done: () => void }): JSX.Element {
   const api = (props.account.api ?? {}) as Row;
   const name = str(props.account.name);
-  const [label, setLabel] = createSignal(str(api.label));
-  const [harnesses, setHarnesses] = createSignal<string[]>([...((api.harnesses as string[] | undefined) ?? [])]);
+  // One an older hub called "Custom provider" has no label of its own yet.
+  const [label, setLabel] = createSignal(providerLabel(props.account) === name && str(api.label) !== name ? "" : str(api.label));
+  const saved = (api.harnesses as string[] | undefined) ?? [];
+  const [harnesses, setHarnesses] = createSignal<string[]>([...saved]);
   const { why, busy, act } = useAct("Not saved", (r) => providerRefusal({ rejected: undefined, reason: r }).words);
   const id = uid("ax");
-  const preset = () => apiPresets().find((p) => p.preset === str(api.preset));
-  const options = () =>
-    scopedHarnesses(props.account, [...new Set([...(preset()?.harnesses.length ? preset()!.harnesses : SCOPE_HARNESSES).filter((h) => speaks(h, api.wire)), ...harnesses()])]).map((h) => ({ value: h, name: harnessName(h) }));
+  const options = () => scopedHarnesses(props.account, [...new Set([...SCOPE_HARNESSES.filter((h) => speaks(h, api.wire)), ...saved])]).map((h) => ({ value: h, name: harnessName(h) }));
   const save = async () => {
     if (await act("api_provider.update", { name, label: label().trim(), harnesses: scopedHarnesses(props.account, harnesses()), verify: false })) (readAccounts(), props.done());
   };
   return (
     <Sheet label={`Change ${name}`} ok="Save" why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
       <FormRow label="Label" id={`${id}-l`}>
-        <TextIn id={`${id}-l`} value={label()} onInput={setLabel} placeholder={str(api.label)} />
+        <TextIn id={`${id}-l`} value={label()} onInput={setLabel} placeholder={providerLabel(props.account)} />
       </FormRow>
-      <FormRow label="Harnesses" id={`${id}-h`} help="None picked: any harness.">
-        <Picks label="Harnesses" options={options()} value={harnesses()} onChange={setHarnesses} />
-      </FormRow>
+      <DefaultFor id={`${id}-h`} options={options()} value={harnesses()} onChange={setHarnesses} />
     </Sheet>
   );
 }
@@ -1337,7 +1456,9 @@ function RotateKeySheet(props: { account: Row; done: () => void }): JSX.Element 
     try {
       const a = await send("api_provider.update", { name, key: key().trim(), verify: true }).answer;
       if (a.ok) return void (setKey(""), readAccounts(), props.done());
-      setWhy(providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown }).words);
+      const r = providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown });
+      // Checked with a model it has on, and named on its page: this sheet has no field for one.
+      setWhy(r.field === "models" ? (r.words === WANTS_MODEL ? "This provider doesn't list its models. Add one under Models first." : "The provider didn't take the model this key was checked with") : r.words);
     } catch {
       setWhy("Couldn't reach your hub. Try again.");
     } finally {
@@ -1816,6 +1937,9 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
     }
   };
   const label = () => (providerLabel(a()) !== name ? providerLabel(a()) : "");
+  // What starts on it with nothing else set up (Edit's `Default for`), where that is not what runs on it now.
+  const starts = () => [...new Set(((api().harnesses as string[] | undefined) ?? []).map((h) => harnessName(h)))].sort();
+  const alike = () => starts().join("\u0001") === [...props.harnesses].sort().join("\u0001");
   const line = () => providerLine(a());
   const running = () => runningOn(name);
   const ids = { p: uid("pp"), m: uid("pm") };
@@ -1860,6 +1984,9 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
             <Fact name="Base URL" value={str(a().address)} code title={str(a().address)} />
             <Fact name="Format" value={WIRES.find((w) => w.value === api().wire)?.name ?? ""} />
             <Fact class="acx-wrap" name="Harnesses" value={props.harnesses.length ? props.harnesses.join(", ") : "None"} title={props.harnesses.join(", ") || undefined} />
+            <Show when={!alike()}>
+              <Fact class="acx-wrap" name="Default for" value={starts().join(", ") || "None"} title={starts().join(", ") || undefined} />
+            </Show>
             <Fact
               class="acx-conn"
               name="Connection"
@@ -1966,6 +2093,16 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
   );
 }
 
+/** Where a custom provider is and the format it speaks, a word each: its name says neither. Nothing for a preset. */
+export function whereSays(a: Row): JSX.Element | undefined {
+  const words = customWhere(a);
+  return words.length ? (
+    <span class="ms-says ms-where" title={str(a.address)}>
+      <For each={words}>{(w) => <span class="ms-tok">{w}</span>}</For>
+    </span>
+  ) : undefined;
+}
+
 /**
  * The API provider a harness runs on: one of the hub's that can serve it (Claude Code's speak Anthropic, Codex's
  * OpenAI's Responses), picked with `harness.set_auth`. With none yet, the way to add one.
@@ -1992,6 +2129,7 @@ export function ApiPicker(props: { harness: string; label: string; options: Row[
           <Fact
             class="u-set-choice"
             name="Provider"
+            second={chosen() ? whereSays(chosen()!) : undefined}
             trail={
               <Select
                 class="hx-sel"
@@ -2011,7 +2149,7 @@ export function ApiPicker(props: { harness: string; label: string; options: Row[
         </ul>
       </Show>
       <div class="u-set-foot">
-        <Btn onClick={props.onAdd}>Add a provider</Btn>
+        <Btn onClick={props.onAdd}>Add provider</Btn>
       </div>
     </div>
   );

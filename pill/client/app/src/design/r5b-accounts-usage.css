@@ -125,6 +125,11 @@
 .acx .acx-fw{margin:-4px 0 0;color:var(--fault)}
 .acx .acx-url{overflow-wrap:anywhere;color:var(--text)}
 .acx .acx-keys{flex:none;font:var(--t-ui);text-underline-offset:3px}
+/* The harnesses a provider is the default for, under a finger: 36 painted inside the 44 that takes the tap, and never
+   taller than wide (`Pi`), as the Add models sheet's filters are. */
+@media (pointer:coarse){
+  .us-page .acx .pks.pks .chip.chip.chip{box-sizing:border-box;justify-content:center;min-width:44px;height:44px;padding:0 16px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
 
 /* What a model can do: four switches and a context window, in a wrapping row. */
 .acx .acx-caps{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}

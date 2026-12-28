@@ -125,7 +125,7 @@ export function Seg<T extends string>(props: { label: string; value: T; options:
  * `<label>` round the switch, as the lab's `U.toggle` is, so a press anywhere on it presses the switch (Review 1, P2-2).
  * Its words are each a `<bdi>`: an English line keeps its full stop at its own end on a right-to-left page.
  */
-export function Toggle(props: { label: string; hint?: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; busy?: boolean; class?: string }): JSX.Element {
+export function Toggle(props: { label: string; hint?: string; /** Said under it of its last press, and the id of what of that describes the switch. */ note?: JSX.Element; describedBy?: string; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; busy?: boolean; class?: string }): JSX.Element {
   const id = fieldId("u-t");
   return (
     <label class={props.class ? `u-toggle ${props.class}` : "u-toggle"} data-disabled={props.disabled ? "" : undefined}>
@@ -138,13 +138,14 @@ export function Toggle(props: { label: string; hint?: string; checked: boolean; 
             <bdi>{props.hint}</bdi>
           </span>
         </Show>
+        {props.note}
       </span>
       <Switch
         class="u-switch"
         checked={props.checked}
         disabled={props.disabled}
         aria-labelledby={id}
-        aria-describedby={props.hint ? `${id}-h` : undefined}
+        aria-describedby={[props.hint ? `${id}-h` : "", props.describedBy ?? ""].filter(Boolean).join(" ") || undefined}
         aria-busy={props.busy ? "true" : undefined}
         onCheckedChange={(v: boolean) => props.onChange(v)}
       >

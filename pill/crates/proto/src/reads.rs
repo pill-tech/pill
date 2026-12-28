@@ -2414,6 +2414,32 @@ pub struct PillRouterProbeArgs {
     pub url: Option<String>,
 }
 
+/// `models.search`: models.dev's public catalog, searched in the copy the
+/// hub keeps, so nothing typed leaves it. Answered, and offered to agents,
+/// only by a hub that says [`MODELS_SEARCH_FEATURE`].
+pub const MODELS_SEARCH_READ: &str = "models.search";
+/// The product feature `models.search` waits for.
+pub const MODELS_SEARCH_FEATURE: &str = "provider_model_picker";
+/// The most models one search answers.
+pub const MODELS_SEARCH_MOST: usize = 50;
+/// The longest a search is, in characters.
+pub const MODELS_SEARCH_Q_MOST: usize = 120;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsSearchArgs {
+    /// Words of a model's id or name, at least 2 characters.
+    pub q: String,
+    /// The most to answer, 1 to 50 (left out: 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+impl ModelsSearchArgs {
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(MODELS_SEARCH_MOST).clamp(1, MODELS_SEARCH_MOST)
+    }
+}
+
 /// The whole schema of `T`, the types it names among them.
 pub fn schema_of<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
@@ -2850,6 +2876,11 @@ pub fn reads() -> Vec<ReadSpec> {
             name: "providers.list",
             description: "List model and subscription providers the hub can sign in to: each one's id, name, request format, address, how it signs in (`oauth` or `paste`), plans, default models and any risk notice. Add an account with `account_add` (kind `sign_in`, its id as the provider) and sign it in with `account_sign_in`.\n\nList the subscription providers the hub knows how to sign in and reach: each one's id, name, request format, address, how it is signed in (`oauth` through the hub, or `paste`), its plans, the models a new account of it serves by default, and whether its terms carry a risk notice. Add an account of one with `account_add` (kind `sign_in`, its id as the provider) and sign it in with `account_sign_in`.",
             args: schema_of::<ReadAll>(),
+        },
+        ReadSpec {
+            name: MODELS_SEARCH_READ,
+            description: "Search models.dev's public catalog by a model's id or name, in the hub's own copy: each match's `id`, name, context window and whether it calls tools, reasons and sees, what is not known left out. To name a model an API provider serves but does not list (`account_set_model`).",
+            args: schema_of::<ModelsSearchArgs>(),
         },
         ReadSpec {
             name: "dictation.status",
@@ -3432,7 +3463,7 @@ mod tests {
             assert!(spec.description.ends_with('.'), "{}", spec.name);
             assert_eq!(spec.args["type"], "object", "{}", spec.name);
         }
-        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
+        let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "models.search", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
         expected.extend(PARITY_READS);
         assert_eq!(read_names(), expected);
     }

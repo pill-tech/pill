@@ -495,9 +495,14 @@ export function onOffArgs(account: Row, on: boolean): { name: "account.turn_on" 
   return { name: on ? "account.turn_on" : "account.turn_off", args: { account: str(account.name) } };
 }
 
+/** The label an older hub gave a custom provider added with none: it says less than its name. */
+const CUSTOM_LABEL = "Custom provider";
+
 /** An API provider's name on screen: its label, else the name it was added under. */
 export function providerLabel(a: Row): string {
-  return str((a.api as Row | undefined)?.label) || str(a.name);
+  const api = a.api as Row | undefined;
+  const label = str(api?.label);
+  return (api?.preset === "custom" && label === CUSTOM_LABEL ? "" : label) || str(a.name);
 }
 
 /** API providers by their label, the name added under beside a label two share (`OpenRouter (Acme)`). */
@@ -914,6 +919,10 @@ export function sourcesNow(harness: string, accounts: readonly Row[], routing: u
 }
 
 export const sourcesCount = (s: HarnessSources) => Number(s.account) + Number(s.pill_router) + s.providers.length;
+/** What a harness runs on now, told apart from anything else it could: its sources, or its one way in. */
+export const waysKey = (auth: Auth, sources: HarnessSources | undefined): string =>
+  sources ? JSON.stringify([sources.account, sources.pill_router, ...sources.providers]) : JSON.stringify([auth.mode, auth.mode === "api" ? auth.name : ""]);
+
 export const sameSources = (a: HarnessSources, b: HarnessSources) => a.account === b.account && a.pill_router === b.pill_router && a.providers.join("\u0001") === b.providers.join("\u0001");
 
 /** One source on or off: `account`, `pill_router`, or an API provider by name (a new one tried last). */
@@ -949,19 +958,9 @@ export function routerSourceArgs(harness: string, s: HarnessSources, on: boolean
 }
 
 /**
- * An API provider picked from a dropdown that says one, the first (the guide's): in place of that one where providers
- * are all the harness runs on, else beside its account and pill-router. First of the providers either way, so it is
- * the one tried and the one the dropdown says.
- */
-export function pickProvider(s: HarnessSources, provider: string): HarnessSources {
-  const kept = s.account || s.pill_router ? s.providers : s.providers.slice(1);
-  return { ...s, providers: [provider, ...kept.filter((p) => p !== provider)] };
-}
-
-/**
  * What a one-tap way in sends (the guide, the connect page): `harness.set_auth`, or for a harness on several sources
- * (`sources`: what it is on) the way added to them, as `harness.set_auth` would drop the rest (an API provider by
- * `pickProvider`). Null where the hub would refuse it.
+ * (`sources`: what it is on) the way added to them, as `harness.set_auth` would drop the rest: a second API provider
+ * joins the first, never takes its place. Null where the hub would refuse it.
  */
 export function wayInCommand(harness: string, mode: AuthMode, sources: HarnessSources | undefined, provider?: string): { name: "harness.set_auth" | "harness.set_sources"; args: Record<string, unknown> } | null {
   if (!sources) {
@@ -969,7 +968,7 @@ export function wayInCommand(harness: string, mode: AuthMode, sources: HarnessSo
     return args && { name: "harness.set_auth", args };
   }
   if (mode === "api" && !provider) return null;
-  const args = setSourcesArgs(harness, mode === "api" ? pickProvider(sources, provider!) : withSource(sources, mode, true));
+  const args = setSourcesArgs(harness, withSource(sources, mode === "api" ? { provider: provider! } : mode, true));
   return args && { name: "harness.set_sources", args: { ...args } };
 }
 

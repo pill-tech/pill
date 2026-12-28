@@ -12,10 +12,13 @@ import { Ic, Pg, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { Why, uid, useAct } from "../settings/Form";
 import { toast } from "../kit/Toast";
-import { AccountPanel, AddProviderFlow, ApiPicker, readAccounts } from "../settings/Auth";
+import { AccountPanel, AddProviderFlow, readAccounts } from "../settings/Auth";
+import { ApiSources } from "./ApiSources";
+import { apiSays } from "./providers";
+import { picksModels } from "../settings/picksModels";
 import { captureOffered } from "../settings/accountCapture";
 import { AddressProblem, useRouterConnect } from "../settings/PillRouter";
-import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, setAuthArgs, signInOf, wayInCommand } from "../settings/harnessAuth";
+import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, providerNameFor, setAuthArgs, severalAuths, signInOf, wayInCommand } from "../settings/harnessAuth";
 import { HARNESSES, shippedHarness } from "./data";
 import { squash } from "../home/installedHarnesses";
 import type { Setup } from "./live";
@@ -99,7 +102,10 @@ export function HarnessAuth(props: {
   // On pill-router, alone or beside its other sources.
   const routed = () => s.sourcesOf(name())?.pill_router ?? auth().mode === "pill_router";
   const [side, setSide] = createSignal<Way | null>(null, { ownedWrite: true });
-  const [adding, setAdding] = createSignal(false, { ownedWrite: true });
+  // Which harness a provider is being added to is the guide's to know: its row never folds meanwhile.
+  const adding = () => s.api.adding() === props.harness;
+  const setAdding = (on: boolean) => (on ? s.api.setAdding(props.harness) : adding() && s.api.setAdding(""));
+  onCleanup(() => setAdding(false));
   // Not set up yet, with pill-router connected and serving it: pill-router first, the way in that needs no sign-in.
   const runsOn = (): Way => {
     const mode = auth().mode;
@@ -254,14 +260,34 @@ export function HarnessAuth(props: {
           </Show>
         </Show>
         <Show when={shown() === "api" || (shown() === "account" && !account())}>
-          <Show when={!adding()} fallback={<AddProviderFlow done={() => (setAdding(false), void readAccounts())} />}>
+          <Show when={s.api.missed(props.harness)}>
+            {(provider) => (
+              <div class="onb-missed" role="alert">
+                <p class="onb-prst onb-fault">{`${props.label} didn't switch to ${provider()}`}</p>
+                <button type="button" class="onb-btn sm" disabled={s.api.connecting()} onClick={s.api.retry}>
+                  Try again
+                </button>
+              </div>
+            )}
+          </Show>
+          <Show
+            when={!adding()}
+            fallback={
+              <AddProviderFlow
+                harness={{ id: name(), label: props.label }}
+                switches={!s.sourcesOf(name()) && auth().mode !== "none" && s.isReady(props.harness)}
+                done={() => (setAdding(false), void readAccounts())}
+                onAdded={(added) => void s.api.added({ row: props.harness, harness: name(), label: props.label }, added)}
+              />
+            }
+          >
             <Show when={shown() === "api" && providerOff()}>
               <p class="onb-prst onb-fault" role="status">
                 {providerOff()}
               </p>
             </Show>
             <div class="stk s10g acx">
-              <ApiPicker harness={name()} label={props.label} options={providers()} current={(() => { const a = auth(); return a.mode === "api" ? a.name : (s.sourcesOf(name())?.providers[0] ?? ""); })()} onPick={pick} onAdd={() => setAdding(true)} />
+              <ApiSources harness={name()} label={props.label} s={s} onPick={pick} onAdd={() => setAdding(true)} />
             </div>
           </Show>
         </Show>
@@ -407,6 +433,13 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
     const a = auth();
     return (a.mode === "api" && a.provider?.state === "off") || (a.mode === "account" && a.account?.state === "off");
   };
+  // On API providers, where their models are picked here: what it runs on and how many it has on, a word each.
+  const says = () => {
+    if (!added() || switchedOff() || waiting() || !picksModels()) return null;
+    const ways = severalAuths(name(), s.accounts(), s.api.routing()) ?? [auth()];
+    if (!ways.some((a) => a.mode === "api" && a.provider)) return null;
+    return apiSays(name(), ways, s.api, (p) => providerNameFor(p, { harness: name(), accounts: s.accounts() }));
+  };
   const sub = () => {
     if (ready()) return auth().mode === "api" ? "On an API provider" : auth().mode === "pill_router" ? "On pill-router" : "Signed in";
     if (switchedOff()) return harnessRowWords(auth(), s.pillRouter(), null, { harness: name(), accounts: s.accounts() }).words;
@@ -426,12 +459,18 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
       <Pg harness={h().id} />
       <button type="button" class="onb-hb" aria-expanded={props.open ? "true" : "false"} onClick={props.onToggle}>
         <span class="nm">{h().label}</span>
-        <span class={switchedOff() ? "st2 onb-fault" : "st2"}>{sub()}</span>
+        <Show when={says()} fallback={<span class={switchedOff() ? "st2 onb-fault" : "st2"}>{sub()}</span>}>
+          {(w) => (
+            <span class="st2 ms-says">
+              <For each={w().words}>{(x) => <span class="ms-tok">{x}</span>}</For>
+            </span>
+          )}
+        </Show>
       </button>
       <Show
         when={ready()}
         fallback={
-          <Show when={!added()} fallback={<Show when={!props.open}><button type="button" class="onb-btn sm" aria-label={`Set up ${h().label}`} onClick={props.onToggle}>Set up</button></Show>}>
+          <Show when={!added()} fallback={<Show when={!props.open && !says()?.looking}><Show when={says()?.none} fallback={<button type="button" class="onb-btn sm" aria-label={`Set up ${h().label}`} onClick={props.onToggle}>Set up</button>}><button type="button" class="onb-btn sm onb-pick" aria-haspopup="dialog" aria-label={`Add models to ${h().label}`} onClick={() => s.api.pick({ harness: name(), label: h().label, setup: true })}>Add models</button></Show></Show>}>
             <button type="button" class="onb-btn sm onb-add" aria-label={`Add ${h().label}`} disabled={busy()} onClick={add}>
               {busy() ? "Adding" : "Add"}
             </button>

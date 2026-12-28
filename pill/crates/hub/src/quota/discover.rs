@@ -122,18 +122,11 @@ fn catalogs() -> &'static Catalogs {
     KEPT.get_or_init(Default::default)
 }
 
-/// models.dev's catalog at `url`, cut to OpenCode's own providers and
-/// those `wanted`: as read in the last [`MODELS_DEV_FOR`] where that read
-/// was cut to every one wanted, else read now. A public read: no token, no
-/// org, nothing of the account is sent, only OpenCode's user agent.
-pub(crate) async fn models_dev(client: &crate::decisions::Https, url: &str, user_agent: Option<&str>, wanted: &[String]) -> Result<std::sync::Arc<Value>, String> {
+/// models.dev's whole catalog at `url`, as it answers: a public read with
+/// no token and nothing of an account, and no user agent but the one given.
+pub(crate) async fn models_dev_answer(client: &crate::decisions::Https, url: &str, user_agent: Option<&str>) -> Result<Bytes, String> {
     if !catalog_address_ok(url) {
         return Err("models.dev's catalog is read over HTTPS only".into());
-    }
-    if let Some(kept) = catalogs().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(url) {
-        if kept.at.elapsed() < MODELS_DEV_FOR && wanted.iter().all(|w| kept.providers.contains(w)) {
-            return Ok(kept.catalog.clone());
-        }
     }
     let mut request = hyper::Request::get(url).header("accept", "application/json");
     if let Some(agent) = user_agent {
@@ -144,6 +137,20 @@ pub(crate) async fn models_dev(client: &crate::decisions::Https, url: &str, user
     if !(200..300).contains(&status) {
         return Err(format!("models.dev answered {status}"));
     }
+    Ok(answer)
+}
+
+/// models.dev's catalog at `url`, cut to OpenCode's own providers and
+/// those `wanted`: as read in the last [`MODELS_DEV_FOR`] where that read
+/// was cut to every one wanted, else read now. A public read: no token, no
+/// org, nothing of the account is sent, only OpenCode's user agent.
+pub(crate) async fn models_dev(client: &crate::decisions::Https, url: &str, user_agent: Option<&str>, wanted: &[String]) -> Result<std::sync::Arc<Value>, String> {
+    if let Some(kept) = catalogs().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(url) {
+        if kept.at.elapsed() < MODELS_DEV_FOR && wanted.iter().all(|w| kept.providers.contains(w)) {
+            return Ok(kept.catalog.clone());
+        }
+    }
+    let answer = models_dev_answer(client, url, user_agent).await?;
     let catalog: Value = serde_json::from_slice(&answer).map_err(|_| "models.dev answered with no JSON".to_owned())?;
     let Value::Object(whole) = catalog else { return Err("models.dev's catalog is not a JSON object".into()) };
     // Only what is wanted is kept; the rest is let go at once.

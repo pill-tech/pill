@@ -237,6 +237,7 @@ const READS_OPEN: &[&str] = &[
     "media_renders.get", "media_renders.list",
     "node.capacity",
     "memory.import_sessions",
+    "models.search",
     "outward.list",
     "page.read",
     "pill_router.probe",

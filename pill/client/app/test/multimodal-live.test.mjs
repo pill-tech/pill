@@ -1,7 +1,7 @@
 // The model capability controls and the composer's "by path" chips (`multimodal_input_controls`, src/features.ts) on
 // the real hub, in Chrome. The same walk on hubs that do not offer them, Stable and Redpill (the part is
 // `FeatureStage::Hidden`), and on one told to by name: an account's models and their tags, the capabilities of a model
-// and of a provider being added, pill-router's models, and files pasted for Claude Code. Then a model's capabilities
+// being added (a provider being added asks for none), pill-router's models, and files pasted for Claude Code. Then a model's capabilities
 // changed in place and kept. Then one page, open all the while, as its hub stops offering them, offers them again, and
 // restarts with nothing changed.
 //
@@ -119,7 +119,7 @@ async function walk(app, thread) {
   const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
   await app.until(`!!${custom}`, 20_000);
   await app.run(`(${custom}.click(), true)`);
-  await app.until("!!document.querySelector('.us-page form[aria-label=\"Add Custom\"] .acx-cap')", 10_000);
+  await app.until("!!document.querySelector('.us-page form[aria-label=\"Add Custom\"] input[type=password]')", 10_000);
   await sleep(300);
   said.addProvider = await app.run(media('.us-page form[aria-label="Add Custom"] .acx-cap .kl'));
 
@@ -139,7 +139,7 @@ const HIDDEN = {
   modelTags: ["Vision"],
   edits: 0,
   addModel: ["Vision"],
-  addProvider: ["Vision"],
+  addProvider: [],
   router: { "claude-opus-5-6": ["Anthropic"], "gemini-4-neon": ["Chat"], "gpt-6-sol": ["Responses"] },
   chips: [["audio", "", false], ["pdf", "", false]],
 };
@@ -148,7 +148,8 @@ const SHOWN = {
   modelTags: ["Vision", "PDF"],
   edits: 2,
   addModel: ["Vision", "PDF", "Audio", "Video"],
-  addProvider: ["Vision", "PDF", "Audio", "Video"],
+  // A provider is added with no word on what its models can do: that is said a model at a time, on its page.
+  addProvider: [],
   router: { "claude-opus-5-6": ["Anthropic", "Vision", "PDF"], "gemini-4-neon": ["Chat", "Vision", "PDF", "Audio", "Video"], "gpt-6-sol": ["Responses", "Vision"] },
   chips: [["audio", "by path", true], ["pdf", "", false]],
 };

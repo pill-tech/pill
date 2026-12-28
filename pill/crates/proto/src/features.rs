@@ -195,6 +195,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
+    // The hub waits for it too: unsaid, it reads no models.dev for an API
+    // provider's models, answers no `models.search`, and offers its agents
+    // no `models_search` ([`crate::reads::MODELS_SEARCH_FEATURE`]).
+    hidden("provider_model_picker", "An API provider's models picked in the Add models sheet as it is added, with what models.dev knows of each"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).

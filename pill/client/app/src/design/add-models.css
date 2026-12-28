@@ -39,6 +39,25 @@
 .ms-tok.fault {
   color: var(--u-fault);
 }
+/* Where a custom provider is: its host, the format beside it or under it, so the host is cut only where it is longer than
+   the row (the whole address is its title). */
+.ms-where > .ms-tok:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A switch's write still out: at the end of what its row says, taking no room, so nothing moves as it comes and goes. */
+:is(.u-row-t, .u-toggle-t):has(.ms-saving) {
+  position: relative;
+}
+.ms-saving {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+  line-height: 20px;
+}
 /* It cannot serve now: nothing to mend here, so never the fault's colour. Said first, in the ink its name gives up. */
 .ms-tok.ms-off {
   color: var(--u-text);
@@ -157,9 +176,12 @@ html[data-u-at] .us-page .u-set-col > .pr-adds > .u-set-note {
   align-self: center;
   margin-inline-start: 12px;
 }
-/* On a phone the button is under the heading, so the count keeps the heading's end, as every page's does. */
+/* On a phone the button is under the heading, so the count keeps the heading's end, as every page's does, and its name's
+   line: 2px down, over the room the heading keeps under itself (settings-surfaces.css). */
 html[data-u-at="phone"] .us-page .u-set-col > .pr-adds > .u-set-note {
+  align-self: start;
   justify-self: end;
+  margin-top: 2px;
 }
 
 /* ---- the sheet: one height whatever is found, so nothing jumps while typing; only its list scrolls */
@@ -475,9 +497,83 @@ html[data-u-at="phone"] .am-ck > .u-ic {
 .am-t > .ms-says:last-child {
   grid-column: 1 / -1;
 }
+/* A model by its ID: that ID in the code face, what it can do beside it, under it where there is no room. */
+.am-known {
+  display: flex;
+  flex-wrap: wrap;
+  grid-area: 2 / 1;
+  align-items: baseline;
+  gap: 0 12px;
+  min-width: 0;
+}
+.am-known > code {
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-code);
+  overflow-wrap: anywhere;
+}
+.am-known:last-child {
+  grid-column: 1 / -1;
+}
+/* What is not the provider's own list, under its own name. */
+.am-sec {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  padding: 12px 8px 4px;
+}
+.am-sec-n {
+  color: var(--u-text-2);
+  font: var(--u-t-name);
+}
+.am-list > .u-btn {
+  margin-inline-start: 8px;
+}
 /* On the rows' own edge: the sheet clears a paragraph's padding (unified.css), so this says it louder. */
 .am .am-none {
   padding-inline: 8px;
+}
+
+/* A phone on its side: every line over the list is a row it lost. The sheet takes all the height it may, with no grab
+   bar, and its filters, count and buttons share one line. */
+@media (max-height: 500px) {
+  html[data-u-at] .u-sheet.u-sheet-in.am-sh {
+    height: calc(var(--app-h, 100dvh) - 8px);
+    max-height: none;
+  }
+  /* Twice its class: a phone's own rule for the bar (unified.css) weighs as much as one, and comes later. */
+  html[data-u-at] .am-sh.am-sh > .u-grab {
+    display: none;
+  }
+  html[data-u-at] .am-sh > .u-sheet-h {
+    min-height: 0;
+    padding-block: 4px 0;
+  }
+  html[data-u-at] .am-sh > .u-sheet-f {
+    padding-block: 6px;
+  }
+}
+@media (max-height: 500px) and (min-width: 600px) {
+  .am {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: 4px 12px;
+  }
+  .am > * {
+    grid-column: 1 / -1;
+  }
+  .am > .am-filters {
+    grid-column: 1;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .am > .am-filters + .am-tools {
+    grid-column: 2;
+    flex-wrap: nowrap;
+  }
 }
 
 /* ---- a model named by hand */

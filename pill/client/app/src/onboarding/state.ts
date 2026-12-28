@@ -184,7 +184,7 @@ export interface LiveFacts {
   /** A harness sign-in waits on the person. */
   signInWaiting: boolean;
   /** Harnesses added that cannot run yet: the person signs one in, or picks its provider. */
-  unready: number;
+  unready: readonly string[];
   /** The assistant was named already (here, by an agent, in Settings or on another device). */
   named: boolean;
   relayOn: boolean;
@@ -214,8 +214,8 @@ export function checklist(f: LiveFacts): CheckRow[] {
     if (c.id === "name") return { id: c.id, title: c.t, done: named, state: named ? f.name : "To do", need: "" };
     if (c.id === "harness") {
       const done = f.ready.length > 0;
-      const need = !done && (f.signInWaiting || f.unready > 0);
-      return { id: c.id, title: c.t, done, state: done ? f.ready.join(", ") : f.signInWaiting ? "Waiting for you to sign in" : f.unready > 0 ? "Added, set up to use it" : "To do", need: need ? "sign-in" : "" };
+      const need = !done && (f.signInWaiting || f.unready.length > 0);
+      return { id: c.id, title: c.t, done, state: done ? f.ready.join(", ") : f.signInWaiting ? "Waiting for you to sign in" : f.unready.length ? `${and(f.unready)} added, not set up` : "To do", need: need ? "sign-in" : "" };
     }
     if (c.id === "relay") return { id: c.id, title: c.t, done: f.relayReady, state: f.relayReady ? "On" : f.relayOn ? "Connecting" : "To do", need: "" };
     const done = f.paired.length > 0;

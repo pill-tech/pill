@@ -16,6 +16,7 @@ import { resumeStep } from "../state";
 import { draft } from "../name";
 import { useVia } from "../DevicesStep";
 import { Go, I, openOnboarding } from "../parts";
+import { GuidePick } from "../ApiSources";
 import { Agent, agentRows } from "./Agent";
 import { Connect } from "./Connect";
 import { Join, printed } from "./Join";
@@ -160,6 +161,7 @@ export function Flow(): JSX.Element {
   const done = (id: Step) => (isExtra(id) ? extras[id].done() : s.done()[id]);
   return (
     <SetupContext value={s}>
+      <GuidePick s={s} />
       <Room
         take={take}
         step={step()}

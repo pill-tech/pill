@@ -1198,7 +1198,6 @@
 :where(.th .ask) [data-markdown=code-header]:is(.pz-w :where([data-markdown=code-header])),.pz-w [data-markdown=code-header]:where(.th .ask){align-items:center;min-height:40px;padding:0 12px;border:0;font:var(--u-t-ui);color:var(--u-text-2)}
 :where(.th .ask) button:is(.pz-w [data-markdown=code-header] :where(button)){min-height:32px;padding:0 12px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);cursor:pointer}
 
-:where(.th .ask) .pz-cp:is(.pz-w :where(.pz-cp)),.pz-w .pz-cp:where(.th .ask){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 :where(.th .ask) .ib:is(.pz-w [data-markdown=code-header] :where(.ib)),.pz-w [data-markdown=code-header] .ib:where(.th .ask){display:grid;place-items:center;width:32px;padding:0;color:var(--u-text-2)}
 

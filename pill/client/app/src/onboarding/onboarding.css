@@ -230,6 +230,9 @@
 /* A row's words in the fault colour where they say what stops it (a provider or sign-in off, pill-router's fault): the
    row's own grey above outweighs `.onb .onb-fault`. */
 .onb .onb-hr .st2.onb-fault{color:var(--fault)}
+/* what it runs on and its models: a word each, apart, on the line the other rows' words stand on */
+.onb .onb-hr .st2.ms-says{display:flex;flex-wrap:wrap;gap:0 12px;min-height:0;padding-top:0}
+.onb .onb-hr .st2.ms-says>.ms-tok{color:inherit;font:inherit}
 .onb .onb-hr .ok{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 4px;color:var(--text);font:var(--t-ui)}
 .onb .onb-hx{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin-top:16px}
 .onb .onb-hx>p{font:var(--t-ui);color:var(--text-2);text-wrap:pretty}
@@ -397,6 +400,11 @@
 /* Settings' older field and button tones here a panel's step, the card's: their own is a page's, which is this card's
    very colour, so a field, Cancel and a device code had no fill at all. */
 .onb .onb-hx .acx{--ctl:var(--control);--step:var(--control);--surf:var(--panel)}
+/* A provider the harness did not switch to: what happened and the press that tries again, on one line where it fits. */
+.onb .onb-real>.onb-missed{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.onb .onb-real>.onb-missed>p{flex:1 1 160px;margin:0;font:var(--t-ui);color:var(--fault)}
+/* A provider's row and its switch, and the facts of the one it runs on. */
+.onb .onb-hx .hx-api .u-set-foot{flex-wrap:wrap;gap:8px}
 /* A sheet's button with nothing to send yet: no fill of its own, so the page to open is the one primary. */
 .onb .onb-hx .stf>.stfa>.btn.pri:disabled{background-color:var(--control);color:var(--text-2);opacity:1;cursor:default}
 .onb .onb-hx .acx-acct>.acx-dev{padding-block:0}
@@ -423,6 +431,8 @@
   .onb .onb-hx .stf .fld.fld.fld,.onb .onb-hx .stf .sel.pd-sel.pd-sel>select,.onb .onb-hx .stf .pks.pks .chip.chip.chip{height:44px}
   .onb .onb-hx .stf .pks.pks .chip.chip.chip{padding:0 16px}
 }
+/* What was refused is as near its field as the field's name is: 6, of the form's 16. */
+.onb .onb-hx .stf .acx-fw{margin-top:-10px}
 .onb .onb-hx .stf :is(.acx-url,.q,.why,.kl){min-width:0;overflow-wrap:anywhere}
 .onb .onb-hx .stf .psx[open]{gap:12px}
 .onb .onb-hx .stf .psx>.psxb{grid-template-columns:minmax(0,1fr);gap:16px}

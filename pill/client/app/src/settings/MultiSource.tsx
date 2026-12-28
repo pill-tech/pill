@@ -11,11 +11,12 @@ import { Row as LRow, Sec } from "../kit/Row";
 import { plainWords } from "../shell/refusals";
 import { str } from "../ui";
 import { AccountPanel, RowSwitch, openModels, readAccounts } from "./Auth";
-import { AddModelsModal } from "./AddModelsModal";
 import { Why, uid, useAct } from "./Form";
+import { SwitchSays, createModelSwitches } from "./modelSwitches";
+import { hostOf } from "./addProvider";
 import { PR_CONNECT, PR_PAGE } from "./PillRouter";
 import { EntryMeta } from "./EntryMeta";
-import { byName, customIdProviders, harnessEntries } from "./addModels";
+import { byName, harnessEntries } from "./addModels";
 import type { AddEntry } from "./addModels";
 import { apiOnly, apiProvidersFor, harnessId, pillRouterMeta, runnable, sameSources, setSourcesArgs, sourceAuths, sourcesCount, sourcesNow, withSource } from "./harnessAuth";
 import type { Auth, HarnessSources } from "./harnessAuth";
@@ -135,7 +136,7 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
               {line({
                 name: providerWords(p(), props),
                 on: () => now().providers.includes(str(p().name)),
-                says: () => (p().state === "off" ? { words: ["Off"], bad: true } : { tier: "API", words: [wireName((p().api as Row | undefined)?.wire)].filter(Boolean) }),
+                says: () => (p().state === "off" ? { words: ["Off"], bad: true } : { tier: "API", words: [(p().api as Row).preset === "custom" ? hostOf(p().address) : "", wireName((p().api as Row | undefined)?.wire)].filter(Boolean) }),
                 source: { provider: str(p().name) },
                 act: (
                   <Show when={props.onManage}>
@@ -181,34 +182,24 @@ export function SourceCount(props: SourcedProps & { models: readonly Row[] }): J
   return <span class="u-set-v num">{on() === 1 ? "1 model" : `${on()} models`}</span>;
 }
 
-/** Asks each source for its models again; why the first that could not be asked was, or "". */
-async function lookAgain(auths: readonly Auth[], act: ReturnType<typeof useAct>): Promise<string> {
-  let fault = "";
-  for (const a of auths) {
-    const account = a.mode === "account" ? a.account : a.mode === "api" ? a.provider : null;
-    // A sign-in not signed in, or a key not pasted, has nothing to ask with.
-    if (a.mode !== "pill_router" && !str(account?.credential).trim()) continue;
-    const ok = a.mode === "pill_router" ? await act.act("pill_router.sync", {}) : await act.act("account.discover_models", { account: str(account!.name) });
-    if (!ok && !fault) fault = `${wayWords(a)}: ${act.why()}`;
-  }
-  void readAccounts();
-  return fault;
-}
-
 /**
  * "Models" of a harness on several sources: those it has on, under the source each runs on, each with its switch, and
  * Add models over everything its sources list. One switched off here stays in place, off, until the page is left.
  */
-export function SourcedModels(props: SourcedProps & { models: readonly Row[] }): JSX.Element {
+export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /** The workspace row's revision: its routing says what each harness has on. */ rev: number; /** Opens the Add models sheet, which the area draws. */ onPick: () => void }): JSX.Element {
   const id = uid("msm");
-  const [adding, setAdding] = createSignal(false);
   const [q, setQ] = createSignal("");
   const [touched, setTouched] = createSignal<ReadonlySet<string>>(new Set<string>());
-  const { why, act } = useAct("Not changed", (r) => plainWords(r, ""));
-  const look = useAct("Couldn't look", (r) => plainWords(r, ""));
   const auths = createMemo(() => sourceAuths(props.harness, props.accounts, props.routing, props.auth));
   const entries = createMemo(() => harnessEntries({ harness: props.harness, auths: auths(), models: props.models, accounts: props.accounts, pillRouter: props.pillRouter, routing: props.routing }));
-  const kept = createMemo(() => entries().filter((e) => e.on || touched().has(e.key)));
+  const byKey = createMemo(() => new Map(entries().map((e) => [e.key, e] as const)));
+  const switches = createModelSwitches({
+    lane: () => `harness:${harnessId(props.harness)}`,
+    command: (key, on) => ({ name: "harness.set_model", args: { harness: harnessId(props.harness), source: byKey().get(key)?.source, model: byKey().get(key)?.model, enabled: on } }),
+    rev: () => props.rev,
+    named: (key) => byKey().get(key)?.label ?? "",
+  });
+  const kept = createMemo(() => entries().filter((e) => e.on || touched().has(e.key)).map((e) => ({ ...e, on: switches.on(e.key, e.on) })));
   const shown = createMemo(() => {
     const w = q().trim().toLowerCase();
     return w ? kept().filter((e) => `${e.label} ${e.model}`.toLowerCase().includes(w)) : kept();
@@ -226,13 +217,13 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[] }):
   });
   const set = (e: AddEntry, enabled: boolean) => {
     setTouched((t) => new Set(t).add(e.key));
-    void act("harness.set_model", { harness: harnessId(props.harness), source: e.source, model: e.model, enabled });
+    switches.press(e.key, enabled);
   };
   return (
     <Show when={auths().length}>
       <Sec title="Models" id={id} class="u-set-sec ms-models">
         <div class="u-set-head-act">
-          <Btn kind="pri" icon="i-plus" aria-haspopup="dialog" onClick={() => setAdding(true)}>
+          <Btn kind="pri" icon="i-plus" aria-haspopup="dialog" onClick={props.onPick}>
             Add models
           </Btn>
         </div>
@@ -255,23 +246,29 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[] }):
                 </h3>
                 <ul class="u-list" aria-label={`Models on ${g().from}`}>
                   <For each={g().rows} keyed={(e) => e.key}>
-                    {(e) => (
-                      <li>
+                    {(e) => {
+                      const said = uid("mss");
+                      return (
+                      <li data-model={e().key}>
                         <LRow
                           name={<span title={e().model}>{e().label}</span>}
-                          second={<EntryMeta e={e()} tier={!g().tier} />}
-                          trail={<RowSwitch checked={e().on} label={`${e().label} on ${g().from}`} onCheckedChange={(v) => set(e(), v)} />}
+                          second={
+                            <>
+                              <EntryMeta e={e()} tier={!g().tier} />
+                              <SwitchSays of={switches} model={e().key} id={said} />
+                            </>
+                          }
+                          trail={<RowSwitch checked={e().on} label={`${e().label} on ${g().from}`} describedBy={switches.why(e().key) ? said : undefined} onCheckedChange={(v) => set(e(), v)} />}
                         />
                       </li>
-                    )}
+                      );
+                    }}
                   </For>
                 </ul>
               </section>
             )}
           </For>
         </Show>
-        <Why why={why()} />
-        <AddModelsModal open={adding()} onClose={() => setAdding(false)} entries={entries()} harness={props.harness} by="source" custom={customIdProviders(auths())} onRefresh={() => lookAgain(auths(), look)} />
       </Sec>
     </Show>
   );

@@ -22,7 +22,14 @@ a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :a
 
 /* Trying a key: said while it runs, then that it works. */
 .acx .acx-try{margin:0;color:var(--text-2)}
-.acx .acx-try.ok{color:var(--text)}
+/* What a field's name leaves unsaid: under it, smaller, never run on after it. */
+/* .stf twice: over the rule that centres a row of picks' name (r5a-settings.css) */
+.stf.stf .stfr>.ilb:has(>.stfh){flex-direction:column;align-items:flex-start;justify-content:center;gap:2px}
+.stf .ilb>.stfh{color:var(--u-text-2);font:var(--u-t-small);text-wrap:pretty}
+/* Where a preset's key goes, under its name. */
+.acx .acx-at{font:var(--u-t-code);color:var(--u-text-2);overflow-wrap:anywhere}
+.hx-missed{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-block-end:16px}
+.hx-missed>.u-set-fail{flex:1 1 200px;margin:0}
 .acx .acx-try:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
 /* Signing out or removing what running threads use: asked once, in place. */
@@ -108,6 +115,10 @@ a.btn.acx-go,a.btn.acx-go:is(:link, :visited, :hover, :focus, :focus-visible, :a
   padding-inline: 0;
   border-radius: 0;
   column-gap: 16px;
+}
+/* A harness's models: a switch row is as high as the column's other rows, with or without an ID under its name. */
+html[data-u-at="desk"] .u-set-col .u-list > li[data-model] > .u-toggle {
+  min-height: var(--u-row-2);
 }
 .u-set-col .u-row .u-row-n,
 .u-set-col .u-row .u-row-s {
@@ -855,6 +866,14 @@ html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) {
 }
 html[data-u-at="phone"] .acx .acx-rows .u-row:has(.u-row-e .u-btn) > .u-row-e {
   max-width: 100%;
+}
+/* Its name is never broken inside a word to keep them on one line: measured by its words, so they go under it instead, on
+   the end edge every value here is on. */
+html[data-u-at="phone"] .acx .acx-rows .acx-conn .u-row-t {
+  flex-basis: auto;
+}
+html[data-u-at="phone"] .acx .acx-rows .acx-conn .u-row-e {
+  margin-inline-start: auto;
 }
 
 /* A link drawn as the kit's button (Open sign-in page, Get a key): a button's words, never an underline. */

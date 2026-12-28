@@ -66,28 +66,21 @@ test("pill-router's switch keeps the other sources, and leaves none stranded", (
   assert.equal(H.routerSourceArgs("pi", { account: false, pill_router: true, providers: [] }, false, []), null, "and stays where there is none");
 });
 
-test("the guide's provider dropdown switches from one provider to another, and says the one picked", () => {
+test("an API provider picked or added joins the sources there are, and never takes the first one's place", () => {
   const picked = (h, s, p) => H.wayInCommand(h, "api", s, p);
   const only = (...providers) => ({ account: false, pill_router: false, providers });
   for (const h of ["opencode", "pi"]) {
-    assert.deepEqual(picked(h, only("X"), "Y"), { name: "harness.set_sources", args: { harness: h, ...only("Y") } }, `${h}: Y in place of X`);
+    assert.deepEqual(picked(h, only("X"), "Y"), { name: "harness.set_sources", args: { harness: h, ...only("X", "Y") } }, `${h}: Y beside X`);
     assert.deepEqual(picked(h, only(), "Y").args.providers, ["Y"], `${h}: its first`);
-    assert.deepEqual(picked(h, only("X", "Z"), "Y").args.providers, ["Y", "Z"], `${h}: the one it said goes, the others stay`);
-    assert.deepEqual(picked(h, only("X", "Z"), "Z").args.providers, ["Z"], h);
-    // Beside pill-router: both are kept, and going back to one already on is said too.
-    const beside = picked(h, { account: false, pill_router: true, providers: ["X"] }, "Y").args;
-    assert.deepEqual([beside.pill_router, beside.providers], [true, ["Y", "X"]], h);
-    assert.deepEqual(picked(h, beside, "X").args.providers, ["X", "Y"], h);
+    assert.deepEqual(picked(h, only("X", "Z"), "Z").args.providers, ["X", "Z"], `${h}: on already, its place kept`);
+    assert.deepEqual(picked(h, { account: false, pill_router: true, providers: ["X"] }, "Y").args, { harness: h, account: false, pill_router: true, providers: ["X", "Y"] });
   }
-  assert.deepEqual(picked("opencode", { account: true, pill_router: false, providers: ["X"] }, "Y").args, { harness: "opencode", account: true, pill_router: false, providers: ["Y", "X"] });
-  // The dropdown says the first of them.
-  assert.match(readFileSync(new URL("../src/onboarding/HarnessesStep.tsx", import.meta.url), "utf8"), /a\.mode === "api" \? a\.name : \(s\.sourcesOf\(name\(\)\)\?\.providers\[0\] \?\? ""\)/);
 });
 
 test("a one-tap way in joins a harness's several sources, and never drops them", () => {
   const s = { account: true, pill_router: false, providers: ["Lab"] };
   assert.deepEqual(H.wayInCommand("opencode", "pill_router", s), { name: "harness.set_sources", args: { harness: "opencode", account: true, pill_router: true, providers: ["Lab"] } });
-  assert.deepEqual(H.wayInCommand("opencode", "api", s, "OpenRouter").args, { harness: "opencode", account: true, pill_router: false, providers: ["OpenRouter", "Lab"] });
+  assert.deepEqual(H.wayInCommand("opencode", "api", s, "OpenRouter").args, { harness: "opencode", account: true, pill_router: false, providers: ["Lab", "OpenRouter"] });
   assert.deepEqual(H.wayInCommand("codex", "pill_router", undefined), { name: "harness.set_auth", args: { harness: "codex", mode: "pill_router" } });
   assert.equal(H.wayInCommand("pi", "account", undefined), null);
   // It can run while any of its sources can.

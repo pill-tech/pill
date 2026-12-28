@@ -1361,6 +1361,7 @@ const CURATED: &[(&str, &str)] = &[
     ("memory_import_sessions", "Bring past sessions into Memory"),
     ("release_whats_new", "Read What's New"),
     ("pill_router_probe", "Look at a pill-router"),
+    (MODELS_SEARCH, "Search models.dev"),
     ("thread_member_messages", "Read the member's messages in a discussion thread"),
     ("wiki_index", "List Wiki docs"),
     ("wiki_read", "Read a Wiki doc"),
@@ -2894,6 +2895,11 @@ pub const WORKER_TOOLS: &[&str] = &[
 /// The tool that gives a link to a port in the thread's cloud sandbox, or
 /// in a sandbox its job kept.
 pub const SANDBOX_PREVIEW: &str = "sandbox_preview";
+
+/// The tool that searches models.dev, where the hub offers it
+/// ([`crate::models_dev::FEATURE`]): Home's and the owner's, who may set an
+/// account's models with what it finds; a project's Hive may not.
+pub const MODELS_SEARCH: &str = "models_search";
 
 /// The tool that ends the links [`SANDBOX_PREVIEW`] gave to a port early.
 pub const SANDBOX_PREVIEW_REVOKE: &str = "sandbox_preview_revoke";
@@ -7108,6 +7114,15 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not search models.dev lists them
+    /// (`models_dev::FEATURE`): [`MODELS_SEARCH`] neither seen nor found. A
+    /// call of it is refused by the read itself.
+    pub fn without_models_search(mut self) -> Catalog {
+        self.list.retain(|tool| tool.name != MODELS_SEARCH);
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer agents' vault writes (AVW-1):
     /// `secret_store` is neither listed, found with `tool_find`, nor run.
     pub fn without_agent_vault_writes(mut self) -> Catalog {
@@ -9994,6 +10009,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// `models_search` is offered only where the hub searches models.dev
+    /// ([`Catalog::without_models_search`]), and nothing else goes with it.
+    #[test]
+    fn a_hub_that_searches_no_models_dev_lists_no_tool_for_it() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_models_search());
+        let names = |c: &Catalog| c.list.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert!(names(&on).iter().any(|n| n == MODELS_SEARCH) && !HIVE_TOOLS.contains(&MODELS_SEARCH));
+        assert_eq!(names(&off), names(&on).into_iter().filter(|n| n != MODELS_SEARCH).collect::<Vec<_>>());
+        assert_ne!(on.digest, off.digest);
+    }
+
     /// Where Views' badges and icons are not offered no tool says a word of
     /// them; the rest of each tool is as it was.
     #[test]
@@ -12674,6 +12700,7 @@ pub(crate) mod tests {
                 "assistant_note_list",
                 "recall_ask",
                 "providers_list",
+                "models_search",
                 "dictation_status",
                 "dictation_vocab",
                 "project_check_in_state",

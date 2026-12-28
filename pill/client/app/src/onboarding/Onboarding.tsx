@@ -18,6 +18,7 @@ import type { OnboardingStep } from "./data";
 import { WELCOME_SEEN, navIndex, navStepOf, resumeStep, shouldAutoOpenOnboarding } from "./state";
 import { progress, useSetup } from "./live";
 import { SetupContext } from "./context";
+import { GuidePick } from "./ApiSources";
 import { closeOnboarding, forgetVisit, isOnboardingOpen, markSeen, setGuideDecided } from "./host";
 import { Go, I, Lanes, Seg, narrow, openOnboarding, upTo } from "./parts";
 import { AssistantStep, BeatStep, ReadyStep, Welcome } from "./steps";
@@ -217,6 +218,7 @@ function Guide(): JSX.Element {
   const laneStates = () => STEPS.map((x, i) => (i === navIndex(cur()) ? "c" : s.done()[x.id] ? "d" : ""));
   return (
     <SetupContext value={s}>
+      <GuidePick s={s} />
       <div ref={(el: HTMLDivElement) => (frame = el)} class="onb-frame" style={{ display: "contents" }}>
         <header class="onb-bar">
           <button type="button" class="onb-logo" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>

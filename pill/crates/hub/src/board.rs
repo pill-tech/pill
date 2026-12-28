@@ -1895,6 +1895,7 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         "places.targets" => built_on_heap(|| crate::targets::read(record, with.places, actor, args)),
         "agent_node.list" => built_on_heap(|| answer_agent_node_list(record, with, actor, args)),
         "providers.list" => Box::pin(std::future::ready(Ok(crate::providers::with_api_presets(crate::providers::registry().public())))),
+        pill_proto::reads::MODELS_SEARCH_READ => built_on_heap(|| answer_models_search(record, with, actor, args)),
         "sandboxes.list" => built_on_heap(|| answer_sandboxes_list(record, with, actor, name, args)),
         "sandbox.preview" => built_on_heap(|| answer_sandbox_preview(record, with, actor, name, args)),
         "sandbox.preview_revoke" => built_on_heap(|| answer_sandbox_preview_revoke(record, with, actor, name, args)),
@@ -3298,6 +3299,17 @@ fn kept_preview(endpoint: &crate::sandboxes::SandboxEndpoint, port: u16, sandbox
         said["lifetime"] = json!(lifetime);
     }
     said
+}
+
+/// `models.search`: models.dev's catalog, searched in the hub's own copy.
+/// It may read models.dev, so never for a contact's conversation or a
+/// sealed compartment's thread, nor for anyone but a member or a thread.
+async fn answer_models_search(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, pill_proto::reads::MODELS_SEARCH_READ, crate::reads::Held::Sealed).await?;
+    match with.way {
+        Some(way) => crate::models_dev::search(way, args).await,
+        None => Err("this hub cannot search models.dev here".into()),
+    }
 }
 
 /// `pill_router.probe`: a look at a pill-router, connected or not, at the

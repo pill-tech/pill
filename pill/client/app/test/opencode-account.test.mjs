@@ -320,13 +320,14 @@ test("the account panel's buttons are named by the words they show first (WCAG 2
 });
 
 test("onboarding's provider picker is named by the label it shows (WCAG 2.5.3 Label in Name, #33290 residual)", () => {
-  // Onboarding draws Settings' own ApiPicker: its row reads "Provider" and its select's name carries that word.
+  // The guide's own rows and Settings' picker alike: the row reads "Provider" and its select's name carries that word.
   const step = read("onboarding/HarnessesStep.tsx");
-  assert.match(step, /<ApiPicker harness=\{name\(\)\} label=\{props\.label\}/);
+  assert.match(step, /<ApiSources harness=\{name\(\)\} label=\{props\.label\}/);
   assert.doesNotMatch(step, /Choose provider|Choose a provider for/, "no button of its own whose name hides its words");
-  const picker = body(AUTH, "ApiPicker");
-  assert.match(picker, /<Fact\s+class="u-set-choice"\s+name="Provider"/);
-  const named = picker.match(/<Select\s+class="hx-sel"\s+aria-label=\{`([^`]*)`\}/);
-  assert.ok(named, "the select is named");
-  assert.match(named[1], /\bprovider\b/i, "its name holds the visible label Provider");
+  for (const picker of [body(AUTH, "ApiPicker"), read("onboarding/ApiSources.tsx")]) {
+    assert.match(picker, /<Fact\s+class="u-set-choice"\s+name="Provider"/);
+    const named = picker.match(/<Select\s+class="hx-sel"\s+aria-label=\{`([^`]*)`\}/);
+    assert.ok(named, "the select is named");
+    assert.match(named[1], /\bprovider\b/i, "its name holds the visible label Provider");
+  }
 });

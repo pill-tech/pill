@@ -120,6 +120,9 @@ function handTo(to: HTMLElement, again?: () => HTMLElement | null, frames = 90):
  * gives it back the same way, unless the address moved under it: a sheet unmade by a move to another screen leaves the
  * focus to that screen. Checked again a frame on, as a step back through the history lands after its press.
  *
+ * What `instead` names has it even with no opener to go back to: a sheet opened by an answer, once the button pressed for
+ * it has gone (the setup guide's Add), has none.
+ *
  * A field that opened it (a composer's words, a chip in them pressed) is left alone where its focus would raise the
  * software keyboard (`raisesKeyboard`).
  */
@@ -127,8 +130,10 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
   let opener: HTMLElement | null = null;
   let openedAt = "";
   let quiet = false;
+  let up = false;
   const giveBack = () => {
-    if (!opener) return;
+    if (!up) return;
+    up = false;
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
@@ -137,19 +142,22 @@ function useOpener(open: () => boolean, instead?: () => HTMLElement | null): voi
   };
   createEffect(open, (o) => {
     if (o) {
+      up = true;
       opener = openerNow();
       quiet = !!opener && raisesKeyboard(opener);
       openedAt = addressNow();
     } else giveBack();
   });
   onCleanup(() => {
-    if (!opener || addressMoved(openedAt)) return void (opener = null);
+    if (!up || addressMoved(openedAt)) return void (opener = null);
     const at = openedAt;
     // The opener is read before the frame: what `instead` names may be unmade with the sheet's own owner.
     const named = instead ? untrack(instead) : null;
     const to = opener;
     opener = null;
-    const letGo = named || !quiet ? holdUndo(() => named ?? to) : () => {};
+    const back = named ?? (quiet ? null : to);
+    if (!back) return;
+    const letGo = holdUndo(() => back);
     requestAnimationFrame(() => {
       letGo();
       if (addressMoved(at)) return;

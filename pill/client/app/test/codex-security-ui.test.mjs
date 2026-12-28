@@ -426,7 +426,7 @@ test("an OpenAI sign-in's own page speaks for Codex Security where the workspace
 test("the OpenAI preset the app falls back on serves Codex Security, as the hub's does", async () => {
   const A = await load("settings/authModel");
   const openai = A.API_PRESETS.find((p) => p.preset === "openai");
-  assert.deepEqual(openai.harnesses, ["codex", "opencode", "codex-security"]);
+  assert.deepEqual(openai.harnesses, ["codex", "opencode", "codex-security", "pi"]);
 });
 
 // ------------------------------------------------------------------ CS-5 Visual QA: its name, its words, its mark

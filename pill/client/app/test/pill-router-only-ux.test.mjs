@@ -82,7 +82,7 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
 
 test("Settings: Add provider offers pill-router first, connecting routes the chosen harnesses, its page switches each", () => {
   const auth = code("settings/Auth.tsx");
-  assert.match(auth, /export function AddProviderFlow\(props: \{ done: \(\) => void; onPillRouter\?: \(\) => void \}\)/);
+  assert.match(auth, /export function AddProviderFlow\(props: AddingFor & \{ done: \(\) => void; onPillRouter\?: \(\) => void \}\)/);
   assert.ok(auth.indexOf('class="u-set-sec acx-router"') < auth.indexOf('<Sec title="API providers"'), "pill-router before the API providers");
   const hn = code("settings/Harnesses.tsx");
   assert.match(hn, /onPillRouter=\{d\.pillRouter\(\) \? undefined : \(\) => props\.go\("models", \["provider", "add", "router"\]\)\}/);

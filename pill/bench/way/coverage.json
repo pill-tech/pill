@@ -2594,6 +2594,12 @@
         "A2.CH16.remaining-home"
       ]
     },
+    "models_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Dark: no hub reads models.dev for a thread unless told to (`provider_model_picker` is Hidden), so a bench world refuses it. To be mapped to a scenario when the feature leaves Hidden."
+    },
     "node_capacity": {
       "kind": "read",
       "core": null,

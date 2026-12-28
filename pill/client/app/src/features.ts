@@ -47,6 +47,7 @@ export const PRODUCT_FEATURE_IDS = [
   "token_efficiency_settings_ui",
   "multimodal_input_controls",
   "multi_source_harnesses",
+  "provider_model_picker",
   "git_forges_pr_card",
   "integration_code_sign_in",
   "integration_dev_clis_native_login",

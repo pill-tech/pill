@@ -257,12 +257,42 @@ fn an_answer_to_the_list_that_is_not_a_list_is_tried_with_one_request() {
         run(trier().try_key(&trial("responses", at(&provider), &["small-one"]))).unwrap_err();
     assert_eq!(refused.status, Some(400));
     assert_eq!(refused.origin, Origin::Provider);
-    assert!(!refused.later);
+    assert!(!refused.later && !refused.wants_model() && refused.model);
     assert_eq!(
         refused.reason,
         "the address refused the request (400): model `small-one` does not exist"
     );
     assert_eq!(provider.seen().len(), 2);
+}
+
+/// A model turned down is told apart from an address that serves none: a
+/// page not found, whatever it is written in, is the address's.
+#[test]
+fn a_model_turned_down_is_not_an_address_that_serves_none() {
+    let said = |body: &str| body.as_bytes().to_vec();
+    for (status, kind, body, model) in [
+        (404, json(), error("The model `small-one` does not exist"), true),
+        (404, json(), said(r#"{"error":{"message":"not here","code":"model_not_found"}}"#), true),
+        (404, json(), said(r#"{"type":"error","error":{"type":"not_found_error","message":"small-one"}}"#), true),
+        (422, json(), error("unknown"), true),
+        (400, json(), said(r#"{"detail":"no such deployment"}"#), true),
+        (404, json(), said(r#"{"error":"Not Found"}"#), false),
+        (404, json(), said("{}"), false),
+        (404, vec![("content-type", "text/html".into())], said("<h1>no model here</h1>"), false),
+        (400, vec![("content-type", "text/html".into())], said("<h1>Bad Request</h1>"), false),
+        (405, json(), error("the model"), false),
+        (401, json(), error("the model"), false),
+        (500, json(), error("the model"), false),
+    ] {
+        let (kind, answer) = (kind.clone(), body.clone());
+        let provider = Standin::start(move |seen, _| match seen.method.as_str() {
+            "GET" => vec![Step::Whole(404, json(), Vec::new())],
+            _ => vec![Step::Whole(status, kind.clone(), answer.clone())],
+        });
+        let refused = run(trier().try_key(&trial("responses", at(&provider), &["small-one"]))).unwrap_err();
+        assert_eq!((refused.status, refused.model), (Some(status), model), "{status} {}", String::from_utf8_lossy(&body));
+        assert!(!refused.wants_model());
+    }
 }
 
 #[test]
@@ -275,6 +305,7 @@ fn no_list_and_no_model_named_is_refused_with_one_request_made() {
         "{}",
         refused.reason
     );
+    assert!(refused.wants_model() && !refused.later);
     assert_eq!(provider.seen().len(), 1);
 }
 
@@ -313,6 +344,7 @@ fn an_address_that_does_not_answer_is_given_up_on_in_time() {
             status: None,
             origin: Origin::Gateway,
             later: true,
+            model: false,
         }
     );
 

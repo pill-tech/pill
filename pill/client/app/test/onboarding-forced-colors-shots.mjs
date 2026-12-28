@@ -37,6 +37,7 @@ const press = async (app, within, words, ready) => {
   await app.run(`(${named(within, words)}.click(), true)`);
   await app.until(ready, 20_000);
 };
+const OPENCODE = `document.querySelector('.onb .onb-hr[data-harness=opencode]')`;
 const ANTIGRAVITY = `document.querySelector('.onb .onb-hr[data-harness=antigravity]')`;
 const openHarness = async (app, harness, ready) => {
   await app.run(`(${harness}.classList.contains('open') || ${harness}.querySelector('.onb-hb').click(), true)`);
@@ -45,15 +46,22 @@ const openHarness = async (app, harness, ready) => {
 const openCodex = (app) => openHarness(app, CODEX, ".onb-seg");
 const MINI = `document.querySelector('.onb .onb-side')`;
 
-/** Codex on an API provider the hub keeps, as a member who added one has it; taken away again after. */
+/** Codex on one of two API providers the hub keeps (one alone is said, not picked), as a member who added them has it; taken away again after. */
 const PROVIDER = "OpenRouter";
+const OTHER = "Acme Router";
 function pickProvider(app) {
   cmd(app.hub, "api_provider.add", { name: PROVIDER, preset: "openrouter", wire: "openai_compatible", models: { "GPT-6 Sol": "openai/gpt-6-sol" }, harnesses: ["codex"], verify: false, key: "demo-openrouter" });
+  cmd(app.hub, "api_provider.add", { name: OTHER, preset: "custom", base_url: "https://router.example/v1", wire: "openai_compatible", models: { "gpt-6-sol": "" }, harnesses: ["codex"], verify: false, key: "demo-acme-router" });
   cmd(app.hub, "harness.set_auth", { harness: "codex", mode: "api", provider: PROVIDER });
   return () => {
     cmd(app.hub, "harness.set_auth", { harness: "codex", mode: "account" });
-    cmd(app.hub, "api_provider.remove", { name: PROVIDER });
+    for (const name of [PROVIDER, OTHER]) cmd(app.hub, "api_provider.remove", { name });
   };
+}
+/** OpenCode added, which speaks more than one format, so a provider's form asks which; taken away again after. */
+function addOpenCode(app) {
+  cmd(app.hub, "harness.add", { name: "opencode", version: "1" });
+  return () => cmd(app.hub, "harness.remove", { harness: "opencode" });
 }
 /** A second screen that opened a pairing link of the hub's, so it waits on Approve or Deny; turned away after. */
 async function askToPair(app) {
@@ -160,14 +168,12 @@ export const SCENES = [
     },
   },
   {
-    name: "harness-provider", open: ["harnesses"], ready: `${on("harnesses")} && !!${CODEX}`, look: `${CODEX}.querySelector('.acx-capsx')`,
+    name: "harness-provider", open: ["harnesses"], ready: `${on("harnesses")} && !!${OPENCODE}`, look: `${OPENCODE}.querySelector('.acx-add form.stf')`, seed: addOpenCode,
     act: async (app) => {
-      await openCodex(app);
-      await press(app, CODEX, "API provider", `!!${CODEX}.querySelector('.hx-api')`);
-      await press(app, CODEX, "Add a provider", `!!${CODEX}.querySelector('.acx-add .acx-preset')`);
-      await press(app, CODEX, "Custom", `!!${CODEX}.querySelector('.acx-add form.stf select') && !!${CODEX}.querySelector('.pks .chip')`);
-      await app.run(`(${CODEX}.querySelector('.pks .chip[aria-pressed=false]')?.click(), true)`);
-      await app.until(`!!${CODEX}.querySelector('.pks .chip[aria-pressed=true]')`, 5_000);
+      await openHarness(app, OPENCODE, ".onb-seg");
+      await press(app, OPENCODE, "API provider", `!!${OPENCODE}.querySelector('.hx-api')`);
+      await press(app, OPENCODE, "Add provider", `!!${OPENCODE}.querySelector('.acx-add .acx-preset')`);
+      await press(app, OPENCODE, "Custom", `!!${OPENCODE}.querySelector('.acx-add form.stf select')`);
     },
   },
   {

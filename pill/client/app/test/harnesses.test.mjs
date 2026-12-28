@@ -635,10 +635,12 @@ test("an API key is tried by the hub before it is kept: refused adds nothing, ta
     assert.equal(await app.until(`${sheet}?.querySelector('.why')?.textContent`, 40_000), "The provider turned this key down");
     assert.ok(!rows(app.hub, "account").some((a) => a.name === "Lab box"), "a refused key's provider is in the record");
     assert.ok(!/401|Incorrect API key|`|key_refused/.test(await app.run(`${sheet}.textContent`)), "the hub's raw words on the sheet");
-    // Taken: it works, the sheet closes, and the provider is listed under API providers.
+    // Taken: it works, the sheet gives way to the provider's own page, and the provider is listed under API providers.
     assert.ok(await app.run(typeIn(field(sheet, "API key"), "good-key")));
     await app.run(`${button(sheet, "Add")}.click()`);
-    await app.until(`!!${providerRow("Lab box")} && !document.querySelector('.us-page .acx-add')`, 40_000);
+    await app.until(`location.hash === '#/settings/models/provider/Lab%20box' && ${title} === 'Lab box' && !document.querySelector('.us-page .acx-add')`, 40_000);
+    await openHarnesses(app);
+    await app.until(`!!${providerRow("Lab box")}`, 15_000);
     const lab = rows(app.hub, "account").find((a) => a.name === "Lab box");
     assert.equal(lab?.kind, "key");
     assert.equal(lab?.api?.preset, "custom");

@@ -166,7 +166,9 @@ test("Settings 7b: the harness's page is a ledger: Source, Usage, Models, Instal
   assert.doesNotMatch(page, /class="[^"]*\bhx\b(?!-)[^"]*"/);
   assert.match(page, /<Sec title="Source"[\s\S]*?<Sec title="Usage"[\s\S]*?\{props\.models\}[\s\S]*?<InstallationSection[\s\S]*?<RemoveSection/);
   // The Models section is the column's own section, so its hairline, its rows and its note are the ledger's.
-  assert.match(H, /<Sec title="Models" id=\{sid\} class="u-set-sec">\s*<span class="u-set-note">/);
+  // Where its models are picked from a provider's list, the way back to that list stands in the head beside the count.
+  assert.match(H, /<Sec title="Models" id=\{sid\} class=\{picks\(\) \? \(listed\(\)\.length \? "u-set-sec ms-models pr-adds" : "u-set-sec ms-models"\) : "u-set-sec"\}>/);
+  assert.match(H, /<Show when=\{listed\(\)\.length\}>\s*<span class="u-set-note">/);
   assert.match(CSS, /\.u-set-col > \.u-set-sec > \.u-set-note \{/);
   const rm = H.slice(H.indexOf("function RemoveSection"), H.indexOf("// ================================================================= Settings > Models, the area"));
   assert.match(rm, /<div class="u-set-danger hx-rm">\s*<Btn kind="danger"/);

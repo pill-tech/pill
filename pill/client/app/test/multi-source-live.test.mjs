@@ -3,8 +3,8 @@
 // effort changed says nothing of it, so the hub keeps it, whether several sources are offered or not (the default); one
 // picked while a turn runs waits, and an effort picked after it does not lose it; `/model` opens the same picker; a role
 // on a source since switched off is still edited. A new project's roles take theirs as it is made, and the setup guide
-// (as it was, and the rebuilt one) puts pill-router beside OpenCode's own account, and moves from one API provider to
-// another. On a harness's page a model switched off stays where it is, off, until the page is left.
+// (as it was, and the rebuilt one) puts pill-router beside OpenCode's own account, switches its API providers one at a
+// time, and on a hub of one source a harness moves from one API provider to another. On a harness's page a model switched off stays where it is, off, until the page is left.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -56,10 +56,11 @@ const chipSource = (scope) => `(document.querySelector('${scope} .u-mp-chip-src'
 /** The source each chosen row says, in the open picker. */
 const chosen = `[...document.querySelectorAll('.u-mp-row')].filter((r) => r.querySelector('.u-mp-pick')?.getAttribute('aria-current') === 'true').map((r) => r.querySelector('.u-mp-src')?.textContent ?? '')`;
 const shut = async (app) => (await app.run(isOpen)) && closePicker(app);
+const sourceRow = (source) => `[...document.querySelectorAll('.u-mp-row')].find((r) => r.querySelector('.u-mp-src')?.textContent === ${J(source)} && (r.querySelector('.u-mp-pick').getAttribute('aria-label') ?? '').includes('OpenCode'))`;
 /** Presses the model's row on the source named. */
 async function pickSource(app, source) {
   await search(app, SONNET);
-  const row = `[...document.querySelectorAll('.u-mp-row')].find((r) => r.querySelector('.u-mp-src')?.textContent === ${J(source)} && (r.querySelector('.u-mp-pick').getAttribute('aria-label') ?? '').includes('OpenCode'))`;
+  const row = sourceRow(source);
   await app.until(`!!${row}`, 10_000);
   await app.run(`${row}.querySelector('.u-mp-pick').click()`);
 }
@@ -235,7 +236,17 @@ test("a new project's roles are made on the sources picked for them", async (t) 
   try {
     await app.run(`location.hash = '#/settings/projects/add'`);
     const hive = `document.querySelector('.np-role[data-role=hive] .u-mp-chip')`;
-    await openPicker(app, hive, 20_000);
+    // The page's first picker, pressed as it is drawn: an open picker keeps the rows it opened on, and the accounts may
+    // come after the harnesses do. One opened that early is opened again; a list that never has the row still fails.
+    for (const end = Date.now() + 20_000; ; ) {
+      await openPicker(app, hive, 20_000);
+      await search(app, SONNET);
+      if (await app.until(`!!${sourceRow("OpenRouter")}`, 1_000).then(() => true, () => false)) break;
+      const had = J(await app.run(`[...document.querySelectorAll('.u-mp-row')].map((r) => r.querySelector('.u-mp-pick')?.getAttribute('aria-label') ?? '')`));
+      assert.ok(Date.now() < end, `no row on OpenRouter: ${had}`);
+      step(`opened before its accounts came, on ${had}: opened again`);
+      await shut(app);
+    }
     await pickSource(app, "OpenRouter");
     await shut(app);
     await app.run(`(() => { const i = document.querySelector('.np-name'); i.value = 'On sources'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
@@ -278,44 +289,78 @@ for (const [guide, rebuilt] of [["the guide", false], ["the rebuilt guide", true
     }
   });
 
-  test(`${guide}'s provider dropdown moves from one provider to another and stays there`, async (t) => {
+  const [X, Y] = ["OpenRouter", "Acme Router"];
+  const row = (h) => `document.querySelector('.onb .onb-hr[data-harness=${h}]')`;
+  const atHarnesses = `!!document.querySelector('.onb .onb-hr') && !!document.querySelector('.ofl') === ${rebuilt}`;
+
+  test(`${guide} switches a harness's API providers one at a time, its other sources kept, never off its last`, async (t) => {
     const at = await start(t, features);
     const { app, cmd, eventually, rows } = at;
-    const [X, Y] = ["OpenRouter", "Acme Router"];
     const sources = (h) => rows("workspace")[0].routing.harness_sources?.[h] ?? {};
     const on = (h) => [!!sources(h).account, !!sources(h).pill_router, sources(h).providers ?? []];
-    const row = (h) => `document.querySelector('.onb .onb-hr[data-harness=${h}]')`;
-    const select = (h) => `${row(h)}?.querySelector('.hx-api .hx-sel > select')`;
-    const says = (h, provider) => app.until(`(${select(h)})?.value === ${J(provider)} && !(${select(h)}).disabled`, 10_000);
-    /** Picks a provider: the hub is on `want`, and the dropdown still says the one picked once it has answered. */
-    const pick = async (h, provider, want) => {
-      await app.run(`(() => { const s = ${select(h)}; s.value = ${J(provider)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const turn = (h, provider) => `${row(h)}?.querySelector('.hx-api li[data-source=${J(`api:${provider}`)}] [role=switch]')`;
+    /** Each provider's switch as it stands: on or off, and whether it can be turned. */
+    const read = (h) => `[${[X, Y].map((p) => `((s) => s && [s.getAttribute('aria-checked') === 'true', !s.matches(':disabled, [aria-disabled=true]')])(${turn(h, p)})`)}]`;
+    const says = (h, x, y) => app.until(`JSON.stringify(${read(h)}) === ${J(J([x, y]))}`, 10_000);
+    /** Turns a provider: the hub is on `want`, and the switches still say `x` and `y` once it has answered. */
+    const flip = async (h, provider, want, x, y) => {
+      await app.run(`(${turn(h, provider)}.click(), true)`);
       await eventually(() => J(on(h)) === J(want), () => `${h} on ${J(want)}: ${J(on(h))}`);
-      await says(h, provider);
+      await says(h, x, y);
       await wait(500);
-      assert.equal(await app.run(`(${select(h)}).value`), provider, `${h}: it stays`);
+      assert.deepEqual(await app.run(read(h)), [x, y], `${h}: they stay`);
     };
     try {
       for (const harness of ["opencode", "pi"]) cmd("harness.set_sources", { harness, account: false, pill_router: false, providers: [X] });
       await app.run(`location.hash = '#/onboarding/harnesses'`);
-      await app.until(`!!document.querySelector('.onb .onb-hr') && !!document.querySelector('.ofl') === ${rebuilt}`, 20_000);
+      await app.until(atHarnesses, 20_000);
       for (const h of ["opencode", "pi"]) {
-        step(`${h}, on a provider alone: the other in its place`);
+        step(`${h}, on a provider alone: the other beside it, then in its place`);
         await app.until(`!!${row(h)}`, 20_000);
         await app.run(`${row(h)}.querySelector('.onb-hb').click()`);
-        await says(h, X);
-        await pick(h, Y, [false, false, [Y]]);
+        await says(h, [true, false], [false, true]);
+        await flip(h, Y, [false, false, [X, Y]], [true, true], [true, true]);
+        await flip(h, X, [false, false, [Y]], [false, true], [true, false]);
       }
-      step("beside OpenCode's account and pill-router: both kept, and back to the first");
+      step("beside OpenCode's account and pill-router: both kept");
       cmd("harness.set_sources", { harness: "opencode", account: true, pill_router: true, providers: [X] });
       await app.run(`${row("opencode")}.querySelector('.onb-hb').click()`);
-      const [ways, way] = rebuilt ? [".onb-way", "Use an API key"] : [".onb-seg [data-slot=segmented-control-item]", "API provider"];
+      // The page hears of it a moment later: until then the older guide is on API provider still, and a press there is nothing.
+      const [ways, way] = rebuilt ? [".onb-way", "Use an API key"] : [".onb-seg [data-slot=segmented-control-item]:not([aria-checked=true])", "API provider"];
       const api = `[...(${row("opencode")}?.querySelectorAll('${ways}') ?? [])].find((b) => b.textContent.trim() === ${J(way)})`;
       await app.until(`!!${api}`, 10_000);
       await app.run(`${api}.click()`);
-      await says("opencode", X);
-      await pick("opencode", Y, [true, true, [Y, X]]);
-      await pick("opencode", X, [true, true, [X, Y]]);
+      await says("opencode", [true, true], [false, true]);
+      await flip("opencode", Y, [true, true, [X, Y]], [true, true], [true, true]);
+      await flip("opencode", X, [true, true, [Y]], [false, true], [true, true]);
+    } finally {
+      await at.close();
+    }
+  });
+
+  test(`${guide}'s provider dropdown, on a hub of one source a harness, moves from one provider to another and stays there`, async (t) => {
+    const at = await start(t, rebuilt ? "" : "-onboarding_flow");
+    const { app, cmd, eventually, rows } = at;
+    const select = (h) => `${row(h)}?.querySelector('.hx-api .hx-sel > select')`;
+    const says = (h, provider) => app.until(`(${select(h)})?.value === ${J(provider)} && !(${select(h)}).disabled`, 10_000);
+    const on = (h) => rows("workspace")[0].routing.harnesses?.[h] ?? {};
+    try {
+      for (const harness of ["opencode", "pi"]) cmd("harness.set_auth", { harness, mode: "api", provider: X });
+      await app.run(`location.hash = '#/onboarding/harnesses'`);
+      await app.until(atHarnesses, 20_000);
+      for (const h of ["opencode", "pi"]) {
+        step(h);
+        await app.until(`!!${row(h)}`, 20_000);
+        await app.run(`${row(h)}.querySelector('.onb-hb').click()`);
+        await says(h, X);
+        for (const provider of [Y, X]) {
+          await app.run(`(() => { const s = ${select(h)}; s.value = ${J(provider)}; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+          await eventually(() => on(h).mode === "api" && on(h).provider === provider, () => `${h} on ${provider}: ${J(on(h))}`);
+          await says(h, provider);
+          await wait(500);
+          assert.equal(await app.run(`(${select(h)}).value`), provider, `${h}: it stays`);
+        }
+      }
     } finally {
       await at.close();
     }

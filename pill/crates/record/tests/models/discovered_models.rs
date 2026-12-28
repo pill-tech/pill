@@ -624,3 +624,29 @@ fn an_api_providers_new_models_are_offered_their_familys_efforts_and_set_ones_st
     assert_eq!(efforts(&w, "claude-opus-5-5"), ["max"]);
     assert!(efforts(&w, "kimi-k2").is_empty());
 }
+
+/// How long a model's switch takes the record on a provider that lists as
+/// many as a catalog holds, 199 of them on and two harnesses beside: read
+/// with `--no-capture`. Bounded far above what it takes, so only a switch
+/// that has come to depend on something it should not fails here.
+#[test]
+fn a_models_switch_on_a_400_model_provider_is_quick() {
+    let mut w = World::new();
+    every_harness(&mut w);
+    let on: Vec<String> = (0..199).map(|n| format!("model-{n:03}")).collect();
+    w.ok(w.member(), api_provider("Big", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &on.iter().map(String::as_str).collect::<Vec<_>>()));
+    let found = (0..400).map(|n| FoundModel { name: format!("model-{n:03}"), id: format!("model-{n:03}"), context_window: Some(200_000), supports_tools: Some(true), ..Default::default() }).collect();
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "Big".into(), models: found, error: None, hidden: Vec::new() })).unwrap();
+    assert_eq!(w.store.find::<Account>("Big").unwrap().unwrap().catalog.models.len(), 400);
+    let mut took: Vec<std::time::Duration> = (0..40)
+        .map(|n| {
+            let set: Command = serde_json::from_value(serde_json::json!({ "name": "account.set_model", "args": { "account": "Big", "model": "model-399", "enabled": n % 2 == 0 } })).unwrap();
+            let start = std::time::Instant::now();
+            w.ok(w.member(), set);
+            start.elapsed()
+        })
+        .collect();
+    took.sort();
+    eprintln!("account.set_model on 400 models: median {:?}, slowest {:?}", took[20], took[39]);
+    assert!(took[20] < std::time::Duration::from_secs(2), "{:?}", took[20]);
+}

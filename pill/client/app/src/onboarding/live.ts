@@ -9,7 +9,7 @@ import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { installedHarnesses, known, squash } from "../home/installedHarnesses";
-import { hadSignIn, harnessOfAccount, harnessSourcesTaken, isMultiSource, runsNow, severalAuths, signInOf, signedIn, sourcesNow } from "../settings/harnessAuth";
+import { hadSignIn, harnessOfAccount, harnessSourcesTaken, isMultiSource, severalAuths, signInOf, signedIn, sourcesNow } from "../settings/harnessAuth";
 import type { HarnessSources } from "../settings/harnessAuth";
 import { useSettings } from "../settings/Settings";
 import { routingRead, sourcesOn } from "../settings/sourcesOn";
@@ -31,6 +31,8 @@ import type { FoundRow, RowNow } from "../memory/found";
 import { PROGRESS, freshProgress, readProgress } from "./state";
 import type { Done, Progress } from "./state";
 import { setCarried } from "./name";
+import { useApiSetup } from "./providers";
+import type { ApiSetup } from "./providers";
 import { shippedHarness } from "./data";
 import type { HubCli } from "./data";
 
@@ -89,6 +91,8 @@ export interface Setup {
   /** What OpenCode or Pi runs on now, by the name its row has, where several are offered: a way in joins it. Nothing for any other. */
   sourcesOf: (name: string) => HarnessSources | undefined;
   authOf: ReturnType<typeof useAuthOf>["authOf"];
+  /** Its API providers: one added is connected and its models picked here, whatever screen asked (providers.ts). */
+  api: ApiSetup;
   isReady: (harness: string) => boolean;
   rowOf: (harness: string) => Row | undefined;
   /** `harness.add`, one at a time, with the hub's words on a refusal: true once the hub took it. */
@@ -419,16 +423,19 @@ export function useSetup(): Setup {
   const pillRouter = () => (ws()?.pill_router as Row | undefined) ?? null;
   const routing = () => routingRead(ws()?.routing);
   const { authOf } = useAuthOf(accounts, routing, pillRouter);
-  const runs = (name: string) => runsNow(name, accounts(), routing(), authOf(name), pillRouter());
   const settings = useSettings();
   const sourcesOf = (name: string) => {
-    if (!isMultiSource(name) || !sourcesOn() || !harnessSourcesTaken(settings())) return undefined;
+    // A hub that offers several sources takes them: while its settings are still on their way it is not asked for one
+    // alone, which would drop the rest.
+    if (!isMultiSource(name) || !sourcesOn() || (settings() !== null && !harnessSourcesTaken(settings()))) return undefined;
     const now = sourcesNow(name, accounts(), routing(), authOf(name));
     if (severalAuths(name, accounts(), routing())) return now;
     // Not on several yet: its own account stays only where it was ever signed in, or one that never was is tried first.
     const own = signInOf(name, accounts());
     return { ...now, account: now.account && !!own && (signedIn(own) || hadSignIn(own)) };
   };
+  const api = useApiSetup({ accounts, routing, authOf, pillRouter, sourcesOf });
+  const runs = api.runs;
   const isReady = (harness: string) => !!rowOf(harness) && runs(str(rowOf(harness)!.name));
   const ready = createMemo(() => added().filter((h) => runs(str(h.name))));
   let adding = false;
@@ -499,6 +506,7 @@ export function useSetup(): Setup {
     pillRouter,
     sourcesOf,
     authOf,
+    api,
     isReady,
     rowOf,
     addHarness,

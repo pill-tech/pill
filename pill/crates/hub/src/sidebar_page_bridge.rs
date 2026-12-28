@@ -407,6 +407,8 @@ pub const BLOCKED_READS: &[&str] = &[
     // Metered media renders (NI-W7): the app's own reads.
     "media_renders",
     "memory",
+    // models.dev searched for the Add models sheet: the app's and an agent's.
+    "models",
     "node",
     "outward",
     "page",

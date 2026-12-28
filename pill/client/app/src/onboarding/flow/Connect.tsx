@@ -47,13 +47,15 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
   });
   const first = () => lists().first;
   const others = () => lists().others;
-  // Signed in where it stands: its row folds to Ready, and a keyboard that was in it goes on to Continue.
+  // Signed in where it stands: its row folds to Ready, and a keyboard that was in it goes on to Continue. Never while a
+  // provider is being added to it or its models picked: it folds once they are done with, if it came to be ready.
   let was = { id: "", ready: false };
   createEffect(
-    () => ({ id: open(), ready: !!open() && s.isReady(open()) }),
+    () => ({ id: open(), ready: !!open() && s.isReady(open()), held: !!open() && s.api.holds(open()) }),
     (now) => {
+      if (now.held && now.id === was.id) return;
       const done = now.ready && !was.ready && now.id === was.id;
-      was = now;
+      was = { id: now.id, ready: now.ready && !now.held };
       if (!done) return;
       const inside = !!document.activeElement?.closest(".ofl .onb-hx");
       toggle(now.id);

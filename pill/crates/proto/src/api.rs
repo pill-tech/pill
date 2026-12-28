@@ -107,7 +107,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "Anthropic API",
             wires: vec![(Anthropic, "https://api.anthropic.com")],
-            harnesses: vec!["claude-code", "opencode"],
+            harnesses: vec!["claude-code", "opencode", "pi"],
             models: vec![(Anthropic, "claude-opus-5-6"), (Anthropic, "claude-sonnet-5-6"), (Anthropic, "claude-haiku-5-5")],
             keys_at: Some("https://console.anthropic.com/settings/keys"),
         },
@@ -115,7 +115,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenAI API",
             wires: vec![(OpenaiCompatible, "https://api.openai.com")],
-            harnesses: vec!["codex", "opencode", "codex-security"],
+            harnesses: vec!["codex", "opencode", "codex-security", "pi"],
             models: vec![(OpenaiCompatible, "gpt-6-sol"), (OpenaiCompatible, "gpt-6-luna")],
             keys_at: Some("https://platform.openai.com/api-keys"),
         },
@@ -123,7 +123,7 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenRouter",
             wires: vec![(Anthropic, "https://openrouter.ai/api"), (OpenaiCompatible, "https://openrouter.ai/api")],
-            harnesses: vec!["claude-code", "codex", "opencode"],
+            harnesses: vec!["claude-code", "codex", "opencode", "pi"],
             models: vec![(Anthropic, "anthropic/claude-opus-5.6"), (Anthropic, "anthropic/claude-sonnet-5.6"), (OpenaiCompatible, "openai/gpt-6-sol")],
             keys_at: Some("https://openrouter.ai/settings/keys"),
         },
@@ -131,18 +131,18 @@ pub fn preset(preset: ApiPreset) -> PresetInfo {
             preset,
             label: "OpenCode Zen",
             wires: vec![(Anthropic, "https://opencode.ai/zen"), (OpenaiCompatible, "https://opencode.ai/zen")],
-            harnesses: vec!["opencode", "claude-code", "codex"],
+            harnesses: vec!["opencode", "claude-code", "codex", "pi"],
             models: vec![(Anthropic, "claude-sonnet-5-6"), (OpenaiCompatible, "gpt-6-sol")],
             keys_at: Some("https://opencode.ai/auth"),
         },
-        // Linked to OpenCode alone where the member links none: a Meta key
-        // added for OpenCode never moves a Muse Code signed in on its own
+        // Linked to OpenCode and Pi alone where the member links none: a Meta
+        // key added for either never moves a Muse Code signed in on its own
         // account onto metered API. The member links Muse Code by name.
         ApiPreset::Meta => PresetInfo {
             preset,
             label: "Meta API",
             wires: vec![(OpenaiCompatible, "https://api.meta.ai")],
-            harnesses: vec!["opencode"],
+            harnesses: vec!["opencode", "pi"],
             models: vec![
                 (OpenaiCompatible, "muse-wonder-1.0"),
                 (OpenaiCompatible, "muse-wonder-full-1.0"),
@@ -3780,11 +3780,11 @@ mod tests {
     /// alone, so a Meta key never moves a Muse Code signed in on its own
     /// account onto metered API behind the member's back.
     #[test]
-    fn the_meta_preset_serves_opencode_unless_muse_code_is_linked() {
+    fn the_meta_preset_serves_opencode_and_pi_unless_muse_code_is_linked() {
         let meta = preset(ApiPreset::Meta);
         assert_eq!(meta.label, "Meta API");
         assert_eq!(meta.wires, vec![(ApiWire::OpenaiCompatible, "https://api.meta.ai")]);
-        assert_eq!(meta.harnesses, vec!["opencode"]);
+        assert_eq!(meta.harnesses, vec!["opencode", "pi"]);
         assert!(!meta.harnesses.contains(&"muse"));
         assert_eq!(meta.models.first(), Some(&(ApiWire::OpenaiCompatible, "muse-wonder-1.0")));
         assert!(meta.models.contains(&(ApiWire::OpenaiCompatible, "muse-spark-1.3")));

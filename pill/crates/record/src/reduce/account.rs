@@ -2095,8 +2095,16 @@ pub(crate) fn api_models_beside(models: &BTreeMap<String, String>, harness_only:
     Ok(out)
 }
 
-fn api_label(label: Option<&str>, preset: ApiPreset) -> R<String> {
-    let label = label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(pill_proto::api::preset(preset).label);
+/// A provider's label as given. Given none, its preset's; a custom one's is
+/// the `name` it is added under, cut to what a label takes, as its preset
+/// says nothing of it.
+fn api_label(label: Option<&str>, preset: ApiPreset, name: &str) -> R<String> {
+    let given = label.map(str::trim).filter(|l| !l.is_empty());
+    if let (None, ApiPreset::Custom) = (given, preset) {
+        let own: String = name.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).take(pill_proto::api::API_LABEL_MOST).collect();
+        return Ok(own.trim().to_owned());
+    }
+    let label = given.unwrap_or(pill_proto::api::preset(preset).label);
     if label.chars().count() > pill_proto::api::API_LABEL_MOST || label.chars().any(char::is_control) {
         return invalid(format!("a provider's label is at most {} characters, on one line", pill_proto::api::API_LABEL_MOST));
     }
@@ -2111,7 +2119,7 @@ pub(crate) fn api_provider_add(ctx: &mut Ctx, a: &ApiProviderAdd) -> R<Output> {
         return invalid("an API provider's key is pasted in Settings: the hub keeps it and names it here");
     }
     let (base, wire) = pill_proto::api::resolve(a.preset, a.base_url.as_deref(), a.wire).or_else(invalid)?;
-    let label = api_label(a.label.as_deref(), a.preset)?;
+    let label = api_label(a.label.as_deref(), a.preset, &a.name)?;
     let harnesses = match &a.harnesses {
         Some(given) => pill_proto::api::check_harnesses(given).or_else(invalid)?,
         None => pill_proto::api::preset(a.preset).harnesses.iter().map(|h| (*h).to_owned()).collect(),
@@ -2475,7 +2483,7 @@ pub(crate) fn api_provider_update(ctx: &mut Ctx, a: &ApiProviderUpdate) -> R<Out
         }
     }
     if let Some(label) = &a.label {
-        let label = api_label(Some(label), api.preset)?;
+        let label = api_label(Some(label), api.preset, &row.name)?;
         if label != api.label {
             api.label = label;
             changed = true;

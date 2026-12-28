@@ -4,9 +4,9 @@
 import type { Row } from "@pill/sync";
 import { catalogOf, contextWords, modelLabels } from "./authModel";
 import type { CatalogEntry } from "./authModel";
-import { harnessId, isApiProvider, pillRouterModels, tierKinds } from "./harnessAuth";
+import { harnessId, isAiLab, isApiProvider, pillRouterModels, tierKinds } from "./harnessAuth";
 import type { Auth } from "./harnessAuth";
-import { harnessModelOverride, namedHarnesses, pillRouterRunsIn, sourceKey, speaksWith, wayWords } from "../thread/modelHarnesses";
+import { harnessModelOverride, namedHarnesses, nativeBound, nativeModels, pillRouterRunsIn, sourceKey, speaksWith, wayWords } from "../thread/modelHarnesses";
 import { familyOf, modelFamily, runsFamily } from "../thread/modelFamily";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -25,6 +25,8 @@ export interface AddEntry {
   from: string;
   /** The model's name on its source: what is sent. */
   model: string;
+  /** Its ID at its provider, where that is not its name. */
+  id?: string;
   label: string;
   origins: Origin[];
   caps: Cap[];
@@ -32,11 +34,15 @@ export interface AddEntry {
   context: string;
   available: boolean;
   on: boolean;
+  /** Named by its ID here, on a provider that does not list it: it is added there as it is applied. */
+  fresh?: boolean;
 }
 
 export const entryKey = (source: string, model: string) => `${source}\u0001${model}`;
 /** The most models one `harness.set_models` takes (the hub's `HARNESS_MODELS_BATCH_MOST`). */
 export const BATCH_MOST = 500;
+/** The most models one API provider serves (the hub's `API_MODELS_MOST`). */
+export const PROVIDER_MOST = 200;
 
 const ORIGIN: Readonly<Record<string, Origin>> = { api: "API", subscription: "Subscription" };
 
@@ -82,7 +88,7 @@ export function harnessEntries(i: EntriesInput): AddEntry[] {
     const source = sourceKey(i.harness, auth);
     if (!source) return [];
     const from = wayWords(auth, i);
-    const make = (model: string, on: boolean, rest: Pick<AddEntry, "label" | "origins" | "caps" | "context" | "available">): AddEntry => ({ key: entryKey(source, model), source, from, model, on: harnessModelOverride(i.routing, i.harness, source, model) ?? on, ...rest });
+    const make = (model: string, on: boolean, rest: Pick<AddEntry, "id" | "label" | "origins" | "caps" | "context" | "available">): AddEntry => ({ key: entryKey(source, model), source, from, model, on: harnessModelOverride(i.routing, i.harness, source, model) ?? on, ...rest });
     if (auth.mode === "pill_router") {
       const all = pillRouterModels(i.pillRouter);
       return inOrder(
@@ -95,11 +101,14 @@ export function harnessEntries(i: EntriesInput): AddEntry[] {
     if (!account) return [];
     const listed = catalogOf(account).models;
     const labels = modelLabels(listed);
+    // An AI lab's harness runs what its own list has, whatever a provider lists: one it does not fails the whole batch.
+    const native = nativeBound(i.harness, auth, i.models, i.accounts, i.pillRouter);
     return inOrder(
       listed
-        .filter((m) => runsOn(i.harness, m.name, m.id ?? "", rows.get(m.name), i.accounts))
+        .filter((m) => runsOn(i.harness, m.name, m.id ?? "", rows.get(m.name), i.accounts) && native(rows.get(m.name) ?? ({ name: m.name } as Row)))
         .map((m) =>
           make(m.name, !!m.enabled, {
+            ...(m.id && m.id !== m.name ? { id: m.id } : {}),
             label: labels.get(m.name) ?? m.name,
             origins: [auth.mode === "account" ? "Subscription" : "API"],
             caps: listedCaps(m),
@@ -134,8 +143,13 @@ export interface AddFilter {
   n: number;
 }
 
-/** The filters a list offers, each with how many it holds: its sources where it has several, else what they can do. */
-export function filtersOf(entries: readonly AddEntry[], by: "source" | "ability"): AddFilter[] {
+/**
+ * The filters a list offers, each with how many it holds: its sources where it has several, else what they can do.
+ * `routed`: pill-router's own list, whose models come and go with what serves them. `keep`: a source that has its
+ * filter with no model in it yet (one just added), so the list it is waited for in is its own, and where no other
+ * source has a model either: a model is looked for at models.dev only on a filter that names one source.
+ */
+export function filtersOf(entries: readonly AddEntry[], by: "source" | "ability", routed = true, keep?: { source: string; from: string }): AddFilter[] {
   if (by === "source") {
     const from = new Map<string, AddFilter>();
     for (const e of entries) {
@@ -143,9 +157,11 @@ export function filtersOf(entries: readonly AddEntry[], by: "source" | "ability"
       if (f) f.n++;
       else from.set(e.source, { id: `source:${e.source}`, name: e.from, n: 1 });
     }
-    return [{ id: "all", name: "All", n: entries.length }, ...(from.size > 1 ? from.values() : [])];
+    if (keep?.source && !from.has(keep.source)) from.set(keep.source, { id: `source:${keep.source}`, name: keep.from, n: 0 });
+    return [{ id: "all", name: "All", n: entries.length }, ...(from.size > 1 || keep?.source ? from.values() : [])];
   }
   const caps = CAPS.map((c) => ({ id: `cap:${c}`, name: c, n: entries.filter((e) => e.caps.includes(c)).length }));
+  if (!routed) return [{ id: "all", name: "All", n: entries.length }, ...caps.filter((c) => c.n > 0)];
   return [{ id: "all", name: "All API", n: entries.length }, { id: "available", name: "Available", n: entries.filter((e) => e.available).length }, ...caps.filter((c) => c.n > 0)];
 }
 
@@ -169,7 +185,7 @@ function near(token: string, text: string): boolean {
 
 /** How well a row answers what was typed: 2 where every word is in it, 1 where some only nearly is, 0 for none. */
 export function matchOf(e: AddEntry, typed: string): 0 | 1 | 2 {
-  const name = `${e.model} ${e.label}`.toLowerCase();
+  const name = `${e.model} ${e.id ?? ""} ${e.label}`.toLowerCase();
   const all = [name, e.from, ...e.origins, ...e.caps, e.context].join(" ").toLowerCase();
   let best: 1 | 2 = 2;
   for (const token of typed.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -203,15 +219,19 @@ export function withTicks(entries: readonly AddEntry[], draft: Draft, ticks: Rea
 }
 
 export interface AddCommand {
-  name: "harness.set_models" | "pill_router.set_model";
+  name: "harness.set_models" | "pill_router.set_model" | "account.set_model";
   args: Record<string, unknown>;
 }
 
-/** What Apply sends: a harness's changes in one batch a source (each its own word), or pill-router's own switches one by one. */
+/**
+ * What Apply sends: a harness's changes in one batch a source (each its own word), or pill-router's own switches one by
+ * one. A model named by its ID is added to its provider first, off, so no other harness there is given it; what
+ * models.dev says of it is never sent, as the hub would keep that as the member's own word.
+ */
 export function applyCommands(entries: readonly AddEntry[], draft: Draft, harness: string | null): AddCommand[] {
   const moved = changedOf(entries, draft);
   if (harness === null) return moved.map((e) => ({ name: "pill_router.set_model", args: { model: e.model, enabled: draft.get(e.key)! } }));
-  const out: AddCommand[] = [];
+  const out: AddCommand[] = moved.filter((e) => e.fresh).map((e) => ({ name: "account.set_model", args: { account: providerOfSource(e.source), model: e.model, enabled: false } }));
   for (const source of new Set(moved.map((e) => e.source))) {
     const of = moved.filter((e) => e.source === source);
     for (let i = 0; i < of.length; i += BATCH_MOST) {
@@ -220,6 +240,111 @@ export function applyCommands(entries: readonly AddEntry[], draft: Draft, harnes
     }
   }
   return out;
+}
+
+/** The API provider a source is, by name; "" for any other. */
+export const providerOfSource = (source: string): string => (source.startsWith("api:") ? source.slice(4) : "");
+
+/** An API provider with more models ticked than it may serve, and how many: the hub takes none of the batch. */
+export function overMost(entries: readonly AddEntry[], draft: Draft): number {
+  const on = new Map<string, number>();
+  for (const e of entries) if (providerOfSource(e.source) && tickedOf(e, draft)) on.set(e.source, (on.get(e.source) ?? 0) + 1);
+  const most = Math.max(0, ...on.values());
+  return most > PROVIDER_MOST ? most : 0;
+}
+
+// ------------------------------------------------------------ models a provider does not list
+
+/** One model models.dev knows, as `models.search` answers it: what is not known is left out. */
+export interface KnownModel {
+  id: string;
+  name?: string;
+  context_window?: number;
+  supports_tools?: boolean;
+  supports_reasoning?: boolean;
+  supports_vision?: boolean;
+}
+
+/** A source a model may be named on. */
+export interface NamedOn {
+  source: string;
+  from: string;
+  /** Every model it has, on or off, by its name there and its ID: never named a second time, which would turn it off. */
+  has: ReadonlySet<string>;
+  /** It has a list of models of its own. */
+  lists: boolean;
+}
+
+/**
+ * The API providers among a harness's sources a model may be named on by its ID. None for an AI lab's harness whose own
+ * list is known: it runs nothing that list lacks, so what the provider lists of it is all there is.
+ */
+export function namedOn(i: Pick<EntriesInput, "harness" | "auths" | "models" | "accounts">): NamedOn[] {
+  if (isAiLab(i.harness) && nativeModels(i.harness, i.models, i.accounts)) return [];
+  return i.auths.flatMap((a) => {
+    const source = a.mode === "api" && a.provider && isApiProvider(a.provider) ? sourceKey(i.harness, a) : null;
+    if (!source) return [];
+    const provider = (a as { provider: Row }).provider;
+    const found = (provider.catalog as Row | undefined)?.discovery as Row | null | undefined;
+    const has = new Set([...catalogOf(provider).models.flatMap((m) => [m.name, m.id ?? ""]), ...Object.entries((provider.models as Record<string, string> | undefined) ?? {}).flat()]);
+    return [{ source, from: wayWords(a, i), has, lists: found?.ok === true && Number(found.found ?? 0) > 0 }];
+  });
+}
+
+/** A model named by its ID on a provider, as a row: off until it is ticked. */
+export function freshEntry(on: NamedOn, known: KnownModel): AddEntry {
+  const caps = CAPS.filter((k) => (k === "Reasoning" ? known.supports_reasoning : k === "Tools" ? known.supports_tools : known.supports_vision));
+  return { key: entryKey(on.source, known.id), source: on.source, from: on.from, model: known.id, label: known.name ?? known.id, origins: ["API"], caps, context: known.context_window ? contextWords(known.context_window) : "", available: true, on: false, fresh: true };
+}
+
+/** What models.dev found that the harness may run and the provider does not have, as rows. */
+export const knownEntries = (found: readonly KnownModel[], on: NamedOn, harness: string): AddEntry[] =>
+  found.filter((m) => m.id && runsFamily(harness, modelFamily(m.id)) && !on.has.has(m.id)).map((m) => freshEntry(on, m));
+
+/** What was typed as an ID to add on a provider: none while it has a space in it, is one the list has, or may not run. */
+export function typedEntry(typed: string, on: NamedOn, harness: string): AddEntry | null {
+  const id = typed.trim();
+  if (id.length < 2 || /\s/.test(id) || !runsFamily(harness, modelFamily(id)) || on.has.has(id)) return null;
+  return freshEntry(on, { id });
+}
+
+/** models.dev is searched from this many characters. */
+const TYPED_LEAST = 2;
+
+/**
+ * What is looked for at models.dev as it is typed, or "": only with one source to name a model on. A provider with a
+ * list of its own is asked first, so only what no row there answers; one with none, whatever it has already.
+ */
+export function asksFor(typed: string, naming: readonly NamedOn[], matches: number): string {
+  const q = typed.trim();
+  return naming.length === 1 && q.length >= TYPED_LEAST && (!matches || !naming[0]!.lists) ? q : "";
+}
+
+/** What the sheet draws, in this order. */
+export interface SheetRows {
+  /** The sources' own that answer what was typed, and those named here before that do. */
+  matches: AddEntry[];
+  /** Found at models.dev. */
+  known: AddEntry[];
+  /** What was typed, as an ID to add. */
+  typed: AddEntry[];
+  /** Ticked here, and no answer to what was typed: last, so they push none of the answers out of sight. */
+  selected: AddEntry[];
+}
+
+/**
+ * The sheet's rows for what was typed. A row found at models.dev or typed stays in its own part once it is ticked, until
+ * something else is typed: nothing moves from under the hand that ticked it.
+ */
+export function sheetRows(i: { typed: string; filter: string; harness: string; /** The sources' own. */ listed: readonly AddEntry[]; /** Named here and ticked, by row. */ fresh: readonly AddEntry[]; naming: readonly NamedOn[]; /** models.dev's answer to it. */ found: readonly KnownModel[]; draft: Draft }): SheetRows {
+  const drawn = new Set<string>();
+  const once = (rows: readonly AddEntry[]) => rows.filter((e) => !drawn.has(e.key) && !!drawn.add(e.key));
+  const own = once(shownEntries(i.listed, i.filter, i.typed));
+  const known = i.naming.length === 1 ? once(shownEntries(knownEntries(i.found, i.naming[0]!, i.harness), i.filter, "")) : [];
+  const typed = once(i.naming.map((n) => typedEntry(i.typed, n, i.harness)).filter((e): e is AddEntry => !!e));
+  const matches = [...own, ...once(shownEntries(i.fresh, i.filter, i.typed))];
+  const selected = i.typed.trim() ? once(shownEntries([...i.listed, ...i.fresh].filter((e) => i.draft.get(e.key) === true), i.filter, "")) : [];
+  return { matches, known, typed, selected };
 }
 
 /** Whether a provider has a model already, on or off: in its catalog, or served from before it had one. */

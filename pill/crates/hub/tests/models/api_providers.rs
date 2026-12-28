@@ -30,6 +30,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MASTER: &str = "0101010101010101010101010101010101010101010101010101010101010101";
 const NOW: i64 = 1_900_000_000_000;
+/// Held by a test that says where models.dev is: the environment is one.
+static MODELS_DEV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Hubbed {
     hub: Hub,
@@ -40,12 +42,17 @@ struct Hubbed {
 }
 
 async fn start_hub(name: &str) -> Hubbed {
+    start_hub_with(name, |_| {}).await
+}
+
+async fn start_hub_with(name: &str, change: impl FnOnce(&mut Config)) -> Hubbed {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(NOW));
     let mut config = Config::at(&data);
     config.master_key = Some(pill_hub::keys::Kek::from_hex(MASTER).unwrap());
+    change(&mut config);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     Hubbed { hub, owner, data, clock, _scratch: scratch }
@@ -273,7 +280,7 @@ async fn a_refused_misaddressed_or_threads_provider_keeps_nothing() {
     h.feed("cmd-r-9", "api_provider.add", json!({ "name": "Anthropic", "preset": "anthropic", "models": { "claude-opus-5-5": "" }, "verify": false, "key": "sk-ant-api-unverified" })).await.expect("added untried");
     let row = h.account("Anthropic").await.unwrap();
     assert_eq!((row.address.as_str(), row.format.as_str(), row.credential.as_str()), ("https://api.anthropic.com", "messages", "api:anthropic"));
-    assert_eq!(row.api.as_ref().unwrap().harnesses, ["claude-code", "opencode"]);
+    assert_eq!(row.api.as_ref().unwrap().harnesses, ["claude-code", "opencode", "pi"]);
     assert!(row.api.as_ref().unwrap().tested.is_none(), "not tried yet");
     // Its name again: refused before its key is sent anywhere or kept.
     let calls = p.calls.load(Ordering::SeqCst);
@@ -281,12 +288,12 @@ async fn a_refused_misaddressed_or_threads_provider_keeps_nothing() {
     let refused = h.feed("cmd-r-10", "api_provider.add", json!({ "name": "Anthropic", "preset": "custom", "base_url": p.url, "wire": "anthropic", "key": "sk-second" })).await;
     assert!(matches!(refused, Err(Rejected::Exists { .. })), "{refused:?}");
     assert_eq!((h.names(), p.calls.load(Ordering::SeqCst)), (names, calls));
-    // Meta's preset, not tried: its own base URL, OpenAI's Responses API, and OpenCode alone where none is linked, so
+    // Meta's preset, not tried: its own base URL, OpenAI's Responses API, and OpenCode and Pi where none is linked, so
     // a Muse Code signed in on its own account is never moved onto it.
     h.feed("cmd-r-meta-1", "api_provider.add", json!({ "name": "Meta", "preset": "meta", "models": { "muse-spark-1.3": "" }, "verify": false, "key": "sk-meta-unverified" })).await.expect("added untried");
     let row = h.account("Meta").await.unwrap();
     assert_eq!((row.address.as_str(), row.format.as_str(), row.provider.as_str()), ("https://api.meta.ai", "responses", "api-meta"));
-    assert_eq!(row.api.as_ref().unwrap().harnesses, ["opencode"]);
+    assert_eq!(row.api.as_ref().unwrap().harnesses, ["opencode", "pi"]);
     // Pointed elsewhere, or under `/v1`: a preset's key goes to its own base URL alone.
     for (n, base) in [(2, "https://api.meta.ai/v1"), (3, "https://evil.example")] {
         let refused = h.feed(&format!("cmd-r-meta-{n}"), "api_provider.add", json!({ "name": "Meta2", "preset": "meta", "base_url": base, "key": "sk-meta-2" })).await;
@@ -523,4 +530,202 @@ async fn an_api_providers_key_name_is_never_another_rows_and_hub_names_are_never
         assert!(reserved(&refused), "{name} {args}: {refused:?}");
     }
     h.hub.stop().await;
+}
+
+/// A site that answers every path with one status and body, and keeps each
+/// request's head.
+async fn site(status: u16, body: String) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let kept = heads.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (kept, body) = (kept.clone(), body.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                kept.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+                let reply = format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (url, heads)
+}
+
+/// An address with no list wants a model named: that is what is said, never
+/// that the key or the address is wrong. A custom provider given no label
+/// is called by its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_that_lists_no_models_asks_for_one_and_goes_by_its_own_name() {
+    let h = start_hub("api-provider-no-list").await;
+    let (url, _) = site(404, "{}".into()).await;
+    let add = |models: Value| json!({ "name": " Lab box ", "preset": "custom", "base_url": url, "wire": "openai_compatible", "models": models, "key": "sk-lab-1" });
+    let refused = h.feed("cmd-n-1", "api_provider.add", add(json!({}))).await;
+    assert!(matches!(&refused, Err(Rejected::KeyRefused { field, retry_later: false, .. }) if field == "models"), "{refused:?}");
+    assert!(h.account("Lab box").await.is_none() && !h.has("api:lab-box"), "nothing kept");
+    // One named, and still nothing there that serves models: the address's.
+    let refused = h.feed("cmd-n-2", "api_provider.add", add(json!({ "llama-x": "" }))).await;
+    assert!(matches!(&refused, Err(Rejected::KeyRefused { field, .. }) if field == "address"), "{refused:?}");
+    // A provider that turns the model down says so of the model, and not
+    // that it wants one.
+    let (picky, _) = site(404, json!({ "error": { "message": "The model `llama-x` does not exist", "code": "model_not_found" } }).to_string()).await;
+    let mut named = add(json!({ "llama-x": "" }));
+    named["base_url"] = json!(picky);
+    let refused = h.feed("cmd-n-2b", "api_provider.add", named).await;
+    assert!(matches!(&refused, Err(Rejected::KeyRefused { field, reason, retry_later: false }) if field == "models" && !reason.contains("lists no models")), "{refused:?}");
+
+    let p = provider(&["m"]).await;
+    h.feed("cmd-n-3", "api_provider.add", json!({ "name": " Lab box ", "preset": "custom", "base_url": p.url, "wire": "openai_compatible", "harnesses": ["pi"], "key": "sk-lab-1" })).await.expect("added");
+    let api = h.account("Lab box").await.unwrap().api.unwrap();
+    assert_eq!((api.label.as_str(), api.harnesses.as_slice()), ("Lab box", ["pi".to_owned()].as_slice()));
+    // A label emptied goes back to the name; a preset's keeps its own.
+    h.feed("cmd-n-4", "api_provider.update", json!({ "name": "Lab box", "label": "Mine" })).await.expect("labelled");
+    h.feed("cmd-n-5", "api_provider.update", json!({ "name": "Lab box", "label": " " })).await.expect("emptied");
+    assert_eq!(h.account("Lab box").await.unwrap().api.unwrap().label, "Lab box");
+    h.feed("cmd-n-6", "api_provider.add", json!({ "name": "Work", "preset": "openrouter", "verify": false, "key": "sk-or" })).await.expect("added");
+    assert_eq!(h.account("Work").await.unwrap().api.unwrap().label, "OpenRouter");
+    h.hub.stop().await;
+}
+
+/// Where the hub offers the picker, bare ids take what models.dev knows of
+/// them, read with nothing of the provider's; what a member set stands, and
+/// so does whether each is on. Elsewhere models.dev is never read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_providers_bare_ids_are_filled_in_from_models_dev_where_the_picker_is_offered() {
+    let _one = MODELS_DEV.lock().await;
+    let (dev, asked) = site(200, json!({ "moonshotai": { "models": { "kimi-k3": { "name": "Kimi K3", "tool_call": true, "reasoning": true, "modalities": { "input": ["text", "image"] }, "limit": { "context": 512_000 } } } } }).to_string()).await;
+    std::env::set_var("PILL_MODELS_DEV_URL", format!("{dev}/api.json"));
+    let p = provider(&["kimi-k3", "house-model"]).await;
+    let add = json!({ "name": "Lab", "preset": "custom", "base_url": p.url, "wire": "openai_compatible", "key": "sk-lab-2" });
+
+    let off = start_hub("models-dev-off").await;
+    off.feed("cmd-d-0", "api_provider.add", add.clone()).await.expect("added");
+    for _ in 0..200 {
+        if off.account("Lab").await.unwrap().catalog.models.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(off.account("Lab").await.unwrap().catalog.models["kimi-k3"].caps.context_window, None);
+    assert!(models_search(&off, off.member(), json!({ "q": "kimi" })).await.unwrap_err().contains("not on this hub"));
+    assert!(asked.lock().unwrap().is_empty(), "never read where the picker is not offered");
+    off.hub.stop().await;
+
+    let h = start_hub_with("models-dev-on", |config| config.features_override = Some("provider_model_picker".into())).await;
+    h.feed("cmd-d-1", "api_provider.add", add).await.expect("added");
+    let mut row = h.account("Lab").await.unwrap();
+    for _ in 0..200 {
+        if row.catalog.models.get("kimi-k3").is_some_and(|m| m.caps.context_window.is_some()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        row = h.account("Lab").await.unwrap();
+    }
+    let kimi = &row.catalog.models["kimi-k3"];
+    assert_eq!((kimi.display_name.as_deref(), kimi.caps.context_window, kimi.caps.supports_vision, kimi.enabled, kimi.caps_set), (Some("Kimi K3"), Some(512_000), true, false, false));
+    assert!(row.catalog.models["house-model"].display_name.is_none() && !row.catalog.models["house-model"].reasoning_known);
+
+    // A member's word is never written over, nor a model turned off.
+    h.feed("cmd-d-2", "account.set_model", json!({ "account": "Lab", "model": "kimi-k3", "enabled": true, "caps": { "context_window": 64_000 } })).await.expect("set");
+    h.feed("cmd-d-3", "api_provider.test", json!({ "name": "Lab" })).await.expect("looked again");
+    let kimi = h.account("Lab").await.unwrap().catalog.models["kimi-k3"].clone();
+    assert_eq!((kimi.caps.context_window, kimi.enabled), (Some(64_000), true));
+
+    let found = models_search(&h, h.member(), json!({ "q": "Kimi", "limit": 5 })).await.unwrap();
+    assert_eq!(found, json!({ "models": [{ "id": "kimi-k3", "name": "Kimi K3", "context_window": 512_000, "supports_tools": true, "supports_reasoning": true, "supports_vision": true }], "total": 1 }));
+    // A thread's too, but not one the record does not hold, one in a sealed
+    // compartment, a contact's conversation, or anyone else.
+    let made = |n: u8, command: &'static str, args: Value| {
+        let h = &h;
+        async move { h.feed(&format!("cmd-d-t{n}"), command, args).await.map(|applied| match applied.output {
+            pill_proto::Output::Created { row, .. } => row.id,
+            other => panic!("{command}: {other:?}"),
+        }).unwrap_or_else(|err| panic!("{command}: {err}")) }
+    };
+    let as_thread = |id: &str| Actor::Thread { thread: ThreadId::parse(id).unwrap() };
+    h.feed("cmd-d-t0", "harness.add", json!({ "name": "a-harness", "version": "1" })).await.expect("a harness");
+    let open = made(1, "thread.create", json!({ "title": "Open", "harness": "a-harness" })).await;
+    assert_eq!(models_search(&h, as_thread(&open), json!({ "q": "kimi" })).await.unwrap()["total"], 1);
+    let vault = made(2, "project.create", json!({ "name": "Vault" })).await;
+    let sealed = made(3, "compartment.create", json!({ "name": "Sealed", "sealed": true })).await;
+    h.feed("cmd-d-t4", "project.set_compartment", json!({ "project": vault, "compartment": sealed })).await.expect("sealed");
+    let inside = made(5, "thread.create", json!({ "title": "Audit", "project": vault, "harness": "a-harness" })).await;
+    let chat = made(6, "thread.create", json!({ "title": "Customer chat", "harness": "a-harness" })).await;
+    let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD0000000000000000000001", "contact_name": "Eve", "contact_tier": "trusted", "line": "side" });
+    let raw = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+    raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?1)) WHERE id = ?2", rusqlite::params![tag.to_string(), chat]).unwrap(), 1);
+    drop(raw);
+    for (who, why) in [
+        (as_thread(&inside), "sealed compartment"),
+        (as_thread(&chat), "a contact's conversation"),
+        (as_thread("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV"), "does not hold"),
+        (Actor::Outside { name: "someone".into() }, "a member's or a thread's"),
+    ] {
+        let refused = models_search(&h, who, json!({ "q": "kimi" })).await.unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert!(models_search(&h, h.member(), json!({ "q": " k " })).await.unwrap_err().contains("at least 2"));
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "read once: {asked:?}");
+    assert!(asked[0].starts_with("get /api.json ") && !["kimi", "lab", "user-agent", "authorization", "x-api-key"].iter().any(|word| asked[0].contains(word)), "{}", asked[0]);
+    h.hub.stop().await;
+}
+
+/// models.dev's copy grown old, then models.dev down: a provider looked at
+/// again keeps what was filled in, at once and after, and a search answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_models_dev_filled_in_stands_when_its_copy_is_old_and_it_is_down() {
+    let _one = MODELS_DEV.lock().await;
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dev = format!("http://{}/api.json", listener.local_addr().unwrap());
+    let (gone, count) = (down.clone(), reads.clone());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket.read(&mut vec![0u8; 8192]).await;
+            let (status, body) = if gone.load(Ordering::SeqCst) { (503, String::new()) } else { (200, json!({ "moonshotai": { "models": { "kimi-k3": { "name": "Kimi K3", "limit": { "context": 512_000 } } } } }).to_string()) };
+            let _ = socket.write_all(format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    std::env::set_var("PILL_MODELS_DEV_URL", &dev);
+    let p = provider(&["kimi-k3"]).await;
+    let h = start_hub_with("models-dev-old", |config| config.features_override = Some("provider_model_picker".into())).await;
+    h.feed("cmd-o-1", "api_provider.add", json!({ "name": "Lab", "preset": "custom", "base_url": p.url, "wire": "openai_compatible", "key": "sk-lab-3" })).await.expect("added");
+    let window = || async { h.account("Lab").await.unwrap().catalog.models.get("kimi-k3").and_then(|m| m.caps.context_window) };
+    for _ in 0..200 {
+        if window().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!((window().await, reads.load(Ordering::SeqCst)), (Some(512_000), 1));
+
+    down.store(true, Ordering::SeqCst);
+    h.clock.advance(16 * 60_000);
+    h.feed("cmd-o-2", "account.discover_models", json!({ "account": "Lab" })).await.expect("looked again");
+    // Read again behind, and refused: never blank, before or after.
+    for _ in 0..200 {
+        if h.account("Lab").await.unwrap().catalog.discovery.is_some_and(|d| d.at > NOW) {
+            assert_eq!(window().await, Some(512_000));
+            if reads.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "models.dev was asked again");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(window().await, Some(512_000));
+    assert_eq!(models_search(&h, h.member(), json!({ "q": "kimi" })).await.unwrap()["total"], 1, "the last good copy answers");
+    h.hub.stop().await;
+}
+
+async fn models_search(h: &Hubbed, actor: Actor, args: Value) -> Result<Value, String> {
+    let with = pill_hub::registry::ReadWith { now: h.clock_now(), transcripts: None, past: None, places: None, way: Some(&h.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+    Box::pin(pill_hub::board::read(&h.hub.record, &with, &actor, "models.search", args)).await
 }

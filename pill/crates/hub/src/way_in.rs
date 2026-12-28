@@ -95,6 +95,9 @@ pub struct WayIn {
     /// Made the first time a key is tried: reading the system's
     /// certificates takes a while.
     pub(crate) trier: OnceLock<Result<Trier, String>>,
+    /// What models.dev says of models, for API providers that say little of
+    /// theirs and for `models.search`.
+    pub(crate) models_dev: crate::models_dev::ModelsDev,
     /// Clients' open lines, by device.
     pub(crate) lines: crate::clients::Lines,
     /// The live sign-in sessions the hub started (§15.3): which member
@@ -1355,7 +1358,11 @@ impl WayIn {
         trier.try_key(trial).await.map_err(|refused| {
             // The provider turning the key down is the key's fault; not
             // reaching it, or it not knowing the request, the address's.
+            // One that lists no models wants one named, and one that takes
+            // the request but not the model named says so of that model:
+            // neither says anything against the key or the address.
             let field = match (refused.origin, refused.status) {
+                _ if refused.wants_model() || refused.model => "models",
                 (pill_gateway::error::Origin::Provider, Some(401 | 403 | 429)) => "key",
                 _ => "address",
             };
@@ -4557,8 +4564,68 @@ impl WayIn {
         self.models_listed(id, name, listed).await;
     }
 
-    /// What an API provider listed, told to the record.
+    /// What an API provider listed, told to the record at once; and, where
+    /// this hub reads models.dev, with what that knows of each model the
+    /// provider left unsaid, from the copy kept, however old. With none kept
+    /// yet, or an old one, models.dev is read behind and the list told again
+    /// where that says more: nobody waits on another site for a provider's
+    /// own list, and models.dev down takes nothing away.
     async fn models_listed(&self, id: &str, name: &str, listed: Result<Vec<pill_proto::FoundModel>, String>) {
+        let mut listed = listed;
+        let mut later = None;
+        if let Ok(found) = listed.as_mut().map_err(|_| ()) {
+            if !found.is_empty() && self.offers_feature(crate::models_dev::FEATURE) {
+                let bare = found.clone();
+                let known = self.models_known();
+                if let Some((index, _)) = &known {
+                    index.fill(found);
+                }
+                if !known.is_some_and(|(_, current)| current) {
+                    later = Some((bare, found.clone()));
+                }
+            }
+        }
+        self.models_told(id, name, listed).await;
+        let Some((bare, told)) = later else { return };
+        let Some(at) = self.discovered_at(name).await else { return };
+        let (id, name) = (format!("{id}:known"), name.to_owned());
+        self.later(move |me| async move {
+            let Ok(index) = me.models_dev_read().await else { return };
+            let mut known = bare;
+            index.fill(&mut known);
+            // Looked at again meanwhile, or gone: this list is an old one.
+            if known != told && me.discovered_at(&name).await == Some(at) {
+                me.models_told(&id, &name, Ok(known)).await;
+            }
+        });
+    }
+
+    /// models.dev's catalog as kept, however old, and whether it is current.
+    /// One that is not is read again behind, for the next who asks.
+    pub(crate) fn models_known(&self) -> Option<(Arc<crate::models_dev::Index>, bool)> {
+        let known = self.models_dev.ready(&crate::quota::discover::models_dev_url(), self.clock.now())?;
+        if !known.1 {
+            self.later(|me| async move {
+                let _ = me.models_dev_read().await;
+            });
+        }
+        Some(known)
+    }
+
+    /// models.dev's catalog, read now unless the copy kept is current.
+    pub(crate) async fn models_dev_read(&self) -> Result<Arc<crate::models_dev::Index>, String> {
+        self.models_dev.index(&self.trusted, &crate::quota::discover::models_dev_url(), self.clock.now()).await
+    }
+
+    /// When an account's models were last looked for, and the address, key
+    /// and format it was asked in: what a list read from it is of.
+    async fn discovered_at(&self, name: &str) -> Option<(pill_proto::Millis, String, String, String)> {
+        let wanted = name.to_owned();
+        let row = self.record.read(move |store| store.find::<Account>(&wanted)).await.ok().flatten()?;
+        Some((row.catalog.discovery.as_ref()?.at, row.address, row.credential, row.format))
+    }
+
+    async fn models_told(&self, id: &str, name: &str, listed: Result<Vec<pill_proto::FoundModel>, String>) {
         let (models, error) = match listed {
             Ok(found) => (found, None),
             Err(why) => (Vec::new(), Some(why)),
