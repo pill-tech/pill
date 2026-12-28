@@ -108,7 +108,7 @@ jobs:
         !github.event.release.prerelease ) }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      secrets: ${{ steps.build.outputs.secrets }}
+      has_form: ${{ steps.build.outputs.has_form }}
     steps:
       - name: Tag
         id: tag
@@ -142,12 +142,12 @@ jobs:
           npm --prefix pill/client/app run build
           cat pill/client/app/dist/pill-build.json
           # A tag from before the secret form had a build of its own has none.
-          secrets="$(node -p '"build:secrets" in require("./pill/client/app/package.json").scripts')"
-          if [ "$secrets" = true ]; then
+          has_form="$(node -p '"build:secrets" in require("./pill/client/app/package.json").scripts')"
+          if [ "$has_form" = true ]; then
             npm --prefix pill/client/app run build:secrets
             cat pill/client/app/dist-secrets/pill-build.json
           fi
-          echo "secrets=$secrets" >>"$GITHUB_OUTPUT"
+          echo "has_form=$has_form" >>"$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -157,7 +157,7 @@ jobs:
           retention-days: 7
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.build.outputs.secrets == 'true'
+        if: steps.build.outputs.has_form == 'true'
         with:
           name: secrets-pages-dist
           path: pill/client/app/dist-secrets
@@ -172,7 +172,7 @@ jobs:
     needs: build
     outputs:
       tag_sha: ${{ steps.signed.outputs.tag_sha }}
-      secrets: ${{ steps.form.outputs.secrets }}
+      has_form: ${{ steps.form.outputs.has_form }}
     env:
       TAG: ${{ needs.build.outputs.tag }}
       RUSTUP_TOOLCHAIN: "1.100.1"
@@ -266,13 +266,13 @@ jobs:
         id: form
         working-directory: trusted
         env:
-          BUILT: ${{ needs.build.outputs.secrets }}
+          BUILT: ${{ needs.build.outputs.has_form }}
         run: |
           set -euo pipefail
           package="$(git show "$TAG_SHA:pill/client/app/package.json")"
-          secrets="$(jq -r '.scripts | has("build:secrets")' <<<"$package")"
-          [ "$secrets" = "$BUILT" ] || { echo "::error::$TAG has the secret form's build: $secrets, but the build job says '$BUILT'"; exit 1; }
-          echo "secrets=$secrets" >>"$GITHUB_OUTPUT"
+          has_form="$(jq -r '.scripts | has("build:secrets")' <<<"$package")"
+          [ "$has_form" = "$BUILT" ] || { echo "::error::$TAG has the secret form's build: $has_form, but the build job says '$BUILT'"; exit 1; }
+          echo "has_form=$has_form" >>"$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -280,7 +280,7 @@ jobs:
           path: dist
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.form.outputs.secrets == 'true'
+        if: steps.form.outputs.has_form == 'true'
         with:
           name: secrets-pages-dist
           path: dist-secrets
@@ -289,7 +289,7 @@ jobs:
         run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
 
       - name: The secret form is a clean build of the tag, and ready for Pages
-        if: steps.form.outputs.secrets == 'true'
+        if: steps.form.outputs.has_form == 'true'
         run: python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
 
       # Last: whoever passes this takes the publish group at once (see the
@@ -338,7 +338,7 @@ jobs:
           path: dist
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.verify.outputs.secrets == 'true'
+        if: needs.verify.outputs.has_form == 'true'
         with:
           name: secrets-pages-dist
           path: dist-secrets
@@ -346,23 +346,23 @@ jobs:
       # Both, before either is published.
       - name: Both are what was checked
         env:
-          SECRETS: ${{ needs.verify.outputs.secrets }}
+          HAS_FORM: ${{ needs.verify.outputs.has_form }}
         run: |
           set -euo pipefail
           python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --check --built-from "$TAG_SHA"
-          [ "$SECRETS" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
+          [ "$HAS_FORM" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --check --built-from "$TAG_SHA"
 
       - name: Publish
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          SECRETS: ${{ needs.verify.outputs.secrets }}
+          HAS_FORM: ${{ needs.verify.outputs.has_form }}
         run: |
           set -euo pipefail
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::CLOUDFLARE_API_TOKEN (secret) and CLOUDFLARE_ACCOUNT_ID (variable) are needed in the app-pages environment"; exit 1; }
           python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --branch main | tee -a "$GITHUB_STEP_SUMMARY"
           echo "published $TAG's app to https://app.pill.link" >>"$GITHUB_STEP_SUMMARY"
-          if [ "$SECRETS" = true ]; then
+          if [ "$HAS_FORM" = true ]; then
             python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --branch main | tee -a "$GITHUB_STEP_SUMMARY"
             echo "published $TAG's secret form to https://secrets.pill.link" >>"$GITHUB_STEP_SUMMARY"
           fi
@@ -371,8 +371,8 @@ jobs:
       # gives, and this build's own entry assets.
       - name: Both sites serve it
         env:
-          SECRETS: ${{ needs.verify.outputs.secrets }}
+          HAS_FORM: ${{ needs.verify.outputs.has_form }}
         run: |
           set -euo pipefail
           python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-app --dist dist --live | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$SECRETS" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --live | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$HAS_FORM" != true ] || python3 -I trusted/pill/scripts/deploy-app-pages.py --project pill-secrets --dist dist-secrets --live | tee -a "$GITHUB_STEP_SUMMARY"
