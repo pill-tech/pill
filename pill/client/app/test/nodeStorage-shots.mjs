@@ -381,16 +381,17 @@ async function appOn(env, opts) {
   process.env.PILL_DEMO_HUB_ENV = J(env);
   return openApp({ quiet: true, scale: 1, ...opts });
 }
-const OFFERED = { PILL_HUB_FEATURES: "disk_retention_ui" };
+// With no Spotlight section, which every hub offers too: it is of the same rows, and stands between these two and Screen and files.
+const OFFERED = { PILL_HUB_FEATURES: "disk_retention_ui,-spotlight_exclusions_ui" };
 
 // ---------- a hub that does not offer the part: none of it ----------
 await attempt("not offered", async () => {
-  const app = await appOn({}, { width: 1440, height: 900, hover: true });
+  const app = await appOn({ PILL_HUB_FEATURES: "-disk_retention_ui,-spotlight_exclusions_ui" }, { width: 1440, height: 900, hover: true });
   try {
     const m = await machine(app.hub, "MacBook Pro", "macOS 26.1", { says: report() });
     await load(app, "ink");
     await open(app, m, `!!${SEC("Machine")}`);
-    hold("not offered", "a Stable hub's page has neither section", await app.run(`!${SEC("Storage")} && !${SEC("Disk cleanup")} && !document.querySelector('.nsto')`), await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`));
+    hold("not offered", "its page has neither section", await app.run(`!${SEC("Storage")} && !${SEC("Disk cleanup")} && !document.querySelector('.nsto')`), await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`));
     hold("not offered", "and asks nothing of the machine", m.orders.length === 0, m.orders);
   } finally {
     await app.close();

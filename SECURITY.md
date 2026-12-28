@@ -251,6 +251,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   (`registry.npmjs.org`), GitHub releases (`api.github.com`), Homebrew (`formulae.brew.sh`), or the
   vendor's own site (`downloads.claude.ai`, `cursor.com` and `downloads.cursor.com`,
   `api.meta.ai` for Muse Code).
+- **Password managers you connect.** Once you connect one in Settings, Vault, Pill runs that
+  manager's own program, which talks to its own service: `op` to 1Password, `bw` or `bws` to
+  Bitwarden or a server of your own (Vaultwarden), `pass-cli` to Proton and `ksm` to Keeper. It
+  runs on the hub or, for 1Password with its desktop app, on your own machine: on the schedule you
+  pick, when you ask for a sync, when a change you make in Pill is written back, and when an item
+  Pill keeps no copy of is used. KeePassXC is a file on your machine: nothing is sent for it.
+  Opening the setup looks for these programs on the hub and your machines before anything is
+  connected; of them only `op` is run, for its version and, on a machine, the accounts it has.
 - **The ACP agent registry.** Browsing the registry, or adding or updating an agent from it, reads
   its index and icons from `cdn.agentclientprotocol.com` and the agent's download from where the
   index points. The Antigravity agent's entry comes from `raw.githubusercontent.com` and its server

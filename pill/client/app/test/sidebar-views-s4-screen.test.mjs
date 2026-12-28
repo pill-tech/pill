@@ -763,14 +763,16 @@ test("a View's long name in the sidebar, in either script on either page: cut in
           const at = (k) => { const r = document.createRange(); r.setStart(t, k); r.setEnd(t, k + 1); return box(r); };
           const o = box(n); const inside = (r) => r.l >= o.l - 1 && r.r <= o.r + 1;
           col.scrollLeft = ${page === "ltr" ? 80 : -80}; const slid = col.scrollLeft; col.scrollLeft = 0;
-          return { way: s.direction, row: box(b), name: o, icon: box(b.querySelector('.vw-trail')), cut: n.scrollWidth > n.clientWidth + 1, how: s.textOverflow, first: inside(at(0)), last: inside(at(t.length - 1)), slid, wide: col.scrollWidth - col.clientWidth };
+          return { way: s.direction, row: box(b), name: o, words: { l: o.l + parseFloat(s.paddingLeft), r: o.r - parseFloat(s.paddingRight) }, icon: box(b.querySelector('.nvi')), cut: n.scrollWidth > n.clientWidth + 1, how: s.textOverflow, first: inside(at(0)), last: inside(at(t.length - 1)), slid, wide: col.scrollWidth - col.clientWidth };
         })()`);
         const at = `${names[i][1]} name, ${page} page: ${J(m)}`;
         assert.equal(m.way, names[i][1], at);
         assert.ok(m.name.l >= m.row.l - 0.5 && m.name.r <= m.row.r + 0.5, `inside its row: ${at}`);
         assert.ok(m.cut && m.how === "ellipsis" && m.first && !m.last, `cut at its own end with an ellipsis, its first letter kept: ${at}`);
-        assert.ok((page === "ltr" ? m.icon.l - m.name.r : m.name.l - m.icon.r) >= 7.5, `8px clear of its icon: ${at}`);
-        assert.ok(page === "ltr" ? m.icon.r <= m.row.r : m.icon.l >= m.row.l, `its icon in the row: ${at}`);
+        // Its icon leads, on the built-in rows' own column. A name against the page has 12px of empty padding towards it
+        // (sidebar-ux.css), so the gap is measured to where its words may stand.
+        assert.ok((page === "ltr" ? m.words.l - m.icon.r : m.icon.l - m.words.r) >= 7.5, `8px clear of its icon: ${at}`);
+        assert.ok(page === "ltr" ? m.icon.l >= m.row.l : m.icon.r <= m.row.r, `its icon in the row: ${at}`);
         assert.deepEqual([m.wide, m.slid], [0, 0], `the column does not scroll sideways: ${at}`);
       }
     }

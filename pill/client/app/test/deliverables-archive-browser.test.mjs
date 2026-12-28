@@ -427,7 +427,8 @@ test("on a hub that does not offer it an archive is a file with no preview, as b
   await app.run(`(__pill.the(), true)`);
   const errors = app.said.filter((s) => s.level === "error" && !/Failed to load resource/.test(s.text));
   assert.deepEqual(errors.slice(0, 3), [], "the page threw nothing");
-  const off = await openApp({ width: 1440, height: 900, quiet: true, signal: t.signal });
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-deliverable_archive_browser" });
+  const off = await openApp({ width: 1440, height: 900, quiet: true, signal: t.signal }).finally(() => delete process.env.PILL_DEMO_HUB_ENV);
   try {
     const { registerKept, rows } = await import("./deliverables-seed.mjs");
     const id = registerKept(off.hub, { project: w.project && rows(off.hub, "project")[0]?.id, thread: rows(off.hub, "thread")[0].id, name: "launch-kit.zip", mime: "application/zip", bytes: w.files.kit.bytes });

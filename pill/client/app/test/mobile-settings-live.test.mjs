@@ -77,7 +77,7 @@ const SELECTS = `[...document.querySelectorAll('.us-page .sel.pd-sel')].filter((
   return { chosen: sel.selectedOptions[0]?.textContent ?? '', words: v?.textContent ?? null, shown: !!vs && vs.display !== 'none', vFont: vs?.fontSize, selFont: cs.fontSize, fill: cs.webkitTextFillColor, h: Math.round(r.height), bt: cs.borderTopWidth, clip: cs.backgroundClip };
 })`;
 
-const BUTTONS = `[...document.querySelectorAll('.us-page :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place)')].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden').map((b) => { const r = b.getBoundingClientRect(), cs = getComputedStyle(b); return { label: (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), h: Math.round(r.height), bt: cs.borderTopWidth, clip: cs.backgroundClip }; })`;
+const BUTTONS = `[...document.querySelectorAll('.us-page :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place)')].filter((b) => b.getClientRects().length && getComputedStyle(b).visibility !== 'hidden').map((b) => { const r = b.getBoundingClientRect(), cs = getComputedStyle(b); return { label: (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), behind: b.matches('.nsto-ask'), h: Math.round(r.height), bt: cs.borderTopWidth, clip: cs.backgroundClip }; })`;
 
 const MACHINES = `[...document.querySelectorAll('.us-page #pl-nodes li.ndr')].filter((tr) => tr.getClientRects().length).map((tr) => {
   const box = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; };
@@ -191,7 +191,8 @@ test("the page: desktop unchanged, the tablet's table, the phone's rows and its 
             if (v.finger) {
               assert.ok(b.h >= 44, `${tag}: ${b.label} is ${b.h}px, under a finger's 44`);
               assert.ok(b.bt === "4px" || b.bt === "2px", `${tag}: ${b.label} is painted inside its box: ${J(b)}`);
-              assert.equal(b.clip, "padding-box", `${tag}: ${b.label}`);
+              // Disk cleanup's question draws its own pill behind its words (`.nsto-ask`, node-storage.css).
+              if (!b.behind) assert.equal(b.clip, "padding-box", `${tag}: ${b.label}`);
             } else {
               assert.equal(b.bt, "0px", `${tag}: ${b.label}: a mouse's button is as it was`);
             }

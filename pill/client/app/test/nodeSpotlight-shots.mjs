@@ -303,12 +303,12 @@ const OFFERED = { PILL_HUB_FEATURES: "spotlight_exclusions_ui,disk_retention_ui"
 
 // ---------- a hub that does not offer the part: none of it ----------
 await attempt("not offered", async () => {
-  const app = await appOn({}, { width: 1440, height: 900, hover: true });
+  const app = await appOn({ PILL_HUB_FEATURES: "-spotlight_exclusions_ui" }, { width: 1440, height: 900, hover: true });
   try {
     const m = await machine(app.hub, "MacBook Pro", "macOS 27", { set: { enabled: true }, says: report(FEW) });
     await load(app, "ink");
     await open(app, m, `!!${SEC("Screen and files")}`);
-    hold("not offered", "a Stable hub's page has no such section", await app.run(`!${S} && !document.querySelector('.nsp')`), await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`));
+    hold("not offered", "its page has no such section", await app.run(`!${S} && !document.querySelector('.nsp')`), await app.run(`[...document.querySelectorAll('.us-page section')].map((s) => s.dataset.secName)`));
     hold("not offered", "and asks nothing of the machine", m.orders.length === 0, m.orders);
   } finally {
     await app.close();

@@ -20,7 +20,7 @@ const settle = async (ok, ms = 20_000) => {
 };
 
 /** The hub here is told to offer the redesigned Roles, beside what its track offers. */
-process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "roles_ux_v2" });
+process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "roles_ux_v2,-token_efficiency_settings_ui" });
 
 const F = await load("roles/facts");
 const C = await load("roles/capacity");

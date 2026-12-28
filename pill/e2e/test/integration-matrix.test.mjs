@@ -67,6 +67,7 @@ test("the built-ins the hub holds back are read from its source, each a shipped 
   const stable = heldBack(trackOf("stable").features);
   assert.ok(staged.every((id) => !held.has(id) && ids.includes(id)));
   assert.deepEqual([...stable], [...held], "a Stable hub holds back what a Redpill one does, and no more");
+  assert.equal(await main(["--static-only", "--track", "stable", "--only", "vdirsyncer"]), 0, "tried by a Stable run too");
   const neither = trackOf("stable").features.filter((id) => id !== DEV_CLIS && id !== VDIRSYNCER);
   const on = (...features) => { const back = heldBack([...neither, ...features]); return staged.filter((id) => !back.has(id)); };
   assert.deepEqual([on(), on(DEV_CLIS), on(VDIRSYNCER), on(DEV_CLIS, VDIRSYNCER)], [[], five, ["vdirsyncer"], staged], "neither, the hosting CLIs only, Calendar & Contacts only, both");

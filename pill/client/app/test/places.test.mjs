@@ -213,7 +213,7 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     // Every section is the column's own child (its rhythm and hairlines), in this order; nothing of the old details.
     // Its Isolated VMs are an area of their own: here, the Machine section's last row leads to them.
     const secs = await app.run(`[...${NODE}.querySelectorAll(':scope > section.us-sec')].map((x) => x.dataset.secName)`);
-    assert.deepEqual(secs, ["Machine", "Work", "Access", "Screen and files"], J(secs));
+    assert.deepEqual(secs, ["Machine", "Work", "Access", "Storage", "Disk cleanup", "Screen and files"], J(secs));
     assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Machine"] .us-row-n')].at(-1).textContent`), "Isolated VMs");
     assert.equal(await app.run(`!!${NODE}.querySelector('.ndd, .ndp, .kv, .fld.nrn, .pvm, .set > .lk')`), false, "the old details' markup");
     assert.equal(await app.run(`[...${NODE}.querySelectorAll('section[data-sec-name="Node"]')].length`), 0, "a section named Node");

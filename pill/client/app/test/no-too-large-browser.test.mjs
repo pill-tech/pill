@@ -37,7 +37,9 @@ const FILES = {
 let app, project, thread;
 const stop = new AbortController();
 before(async () => {
-  app = await openApp({ width: 1440, height: 900, hover: true, signal: stop.signal });
+  // A hub that lists no archives: a zip is then a file whose bytes come in before its surface can mount.
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-deliverable_archive_browser" });
+  app = await openApp({ width: 1440, height: 900, hover: true, signal: stop.signal }).finally(() => delete process.env.PILL_DEMO_HUB_ENV);
   project = rows(app.hub, "project")[0]?.id ?? null;
   const title = "Files of any size";
   cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });

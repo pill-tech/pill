@@ -328,7 +328,7 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       const synced = cmdRead(app, "secrets.list").secrets.find((s) => s.source_id).name;
       await openVault(app, synced);
       await app.until(`${chosen("assistant")} === 'Always allow'`, 20_000);
-      await app.restartHub(undefined, { PILL_HUB_FEATURES: "agent_vault_writes" });
+      await app.restartHub(undefined, { PILL_HUB_FEATURES: "agent_vault_writes,-vault_sync_ui" });
       await app.send("Page.reload");
       await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col, .main')", 30_000);
       await openVault(app);

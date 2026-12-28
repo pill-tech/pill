@@ -501,9 +501,11 @@ test("composer wiring: the hub's word gates the two ways in alone, never a chip 
 // The app.
 
 const FEATURE = "feat:composer_superpowers";
-const OFFERED = { PILL_HUB_FEATURES: "composer_superpowers,sent_paste_chips" };
+/** What is typed and kept here is this device's alone: sharing it between devices is composer-sync-browser.test.mjs's. */
+const UNSYNCED = "-synced_snippets,-synced_drafts";
+const OFFERED = { PILL_HUB_FEATURES: `composer_superpowers,sent_paste_chips,${UNSYNCED}` };
 /** A hub from before sent chips: it offers Smart Paste, and does not say it reads a sent paste's marks. */
-const BEFORE_SENT_CHIPS = { PILL_HUB_FEATURES: "composer_superpowers,-sent_paste_chips" };
+const BEFORE_SENT_CHIPS = { PILL_HUB_FEATURES: `composer_superpowers,-sent_paste_chips,${UNSYNCED}` };
 /** The app on a demo hub started with `env` more (features-live.test.mjs's own). */
 async function appOn(t, env, opts = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
@@ -1095,7 +1097,7 @@ const ctrlSpace = async (app) => {
 
 test("on a hub that does not offer it: / is a character, a long paste is words, and a draft's chip from before still opens and goes with its words", async (t) => {
   // Every hub offers it unless told to leave it out.
-  const app = await appOn(t, { PILL_HUB_FEATURES: "-composer_superpowers" });
+  const app = await appOn(t, { PILL_HUB_FEATURES: `-composer_superpowers,${UNSYNCED}` });
   const fail = async (e, what) => {
     throw new Error(`${e.message}: ${J(await app.run(`({ value: ${value}.slice(0, 300), open: ${listOpen}, chips: ${chipCount} })`))} ${what ?? ""}`);
   };

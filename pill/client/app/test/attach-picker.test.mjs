@@ -150,9 +150,9 @@ test("desktop: Attach opens the file chooser, files go up from it and the compos
     await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-back')).click()`);
     await app.until(`!document.querySelector('.dlo')`);
 
-    // A kind the surface does not draw says so, with Download (2.5, 13).
+    // A zip opens in place; one that isn't really a zip says so, with Download (2.5, 13).
     await app.run(`(${chip("bundle.zip")}.click(), true)`);
-    await app.until(`${surfaceWords}.includes('No preview')`, 15_000).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(`${surfaceWords} || 'no surface'`)}`); });
+    await app.until(`${surfaceWords}.includes('read this archive')`, 15_000).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(`${surfaceWords} || 'no surface'`)}`); });
     assert.ok(await app.run(`[...document.querySelectorAll(${J(SURFACE + " :is(a, button)")})].some((b) => /Download/.test(b.textContent + (b.getAttribute('aria-label') ?? '')))`), "Download is there");
     await app.run(`(${surfaceClose}.click(), true)`);
   } finally {
