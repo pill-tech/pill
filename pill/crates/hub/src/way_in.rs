@@ -11387,7 +11387,10 @@ pub(crate) fn sign_in_from_descriptor(add: &mut AccountAdd) -> Result<(), Reject
         add.format = descriptor.format.clone();
     }
     if add.models.is_empty() {
-        add.models = descriptor.models.clone();
+        // Antigravity's by base name, never its descriptor's slugs and wire
+        // ids: as the grant broker's account and Cloud Code's own list have
+        // them. The record gives each its efforts as the account is added.
+        add.models = if descriptor.id == pill_proto::ANTIGRAVITY_PROVIDER { crate::antigravity_base_models(&descriptor.models).0 } else { descriptor.models.clone() };
     }
     descriptor.may_serve(&add.format, &add.address).map_err(Rejected::invalid)
 }

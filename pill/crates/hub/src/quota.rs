@@ -850,7 +850,7 @@ async fn read_once(feed: &Feed, account: &AccountView, descriptor: &Descriptor, 
             // The per-model figures, where the summary gave nothing.
             let Some(path) = quota.models.as_deref() else { return Got::Read(Reading::default()) };
             match post(client, descriptor, base, path, access, &project).await {
-                Ok(answer) => Got::Read(Reading { windows: antigravity::from_models(&answer, &account.models, now), resets: None }),
+                Ok(answer) => Got::Read(Reading { windows: antigravity::from_models(&answer, &account.models, &descriptor.models, now), resets: None }),
                 Err(Posted::Refused) => Got::Refused,
                 Err(Posted::Failed(why)) => Got::Failed(why),
             }

@@ -201,12 +201,27 @@ pub fn banked_from_summary(summary: &Value, families: &[Family], models: &BTreeM
 }
 
 /// The windows in a `fetchAvailableModels` answer: one per model of the
-/// account's that has a share left.
-pub fn from_models(answer: &Value, models: &BTreeMap<String, String>, now: Millis) -> Vec<Window> {
+/// account's that has a share left. The account's models go by base name and
+/// Cloud Code lists a slug per effort: each slug is its base name's, by what
+/// the descriptor calls it (`known`), and the one with the least left says
+/// the model's.
+pub fn from_models(answer: &Value, models: &BTreeMap<String, String>, known: &BTreeMap<String, String>, now: Millis) -> Vec<Window> {
     let Some(listed) = answer.get("models").and_then(Value::as_object) else { return Vec::new() };
+    let left = |info: &Value| info.get("remainingFraction").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut slugs: BTreeMap<String, &Value> = BTreeMap::new();
+    for (id, info) in listed.iter().filter_map(|(id, m)| Some((id, m.get("quotaInfo")?))) {
+        for (name, _) in super::discover::names_of(id, known) {
+            let Some((base, _)) = crate::antigravity_base(&name) else { continue };
+            let least = slugs.entry(base).or_insert(info);
+            if left(info) < left(least) {
+                *least = info;
+            }
+        }
+    }
     let mut windows = Vec::new();
     for (name, there) in models {
-        let Some(info) = listed.get(there).or_else(|| listed.get(name)).and_then(|m| m.get("quotaInfo")) else { continue };
+        let own = listed.get(there).or_else(|| listed.get(name)).and_then(|m| m.get("quotaInfo"));
+        let Some(info) = own.or_else(|| slugs.get(name).copied()) else { continue };
         windows.push(Window {
             name: format!("{name}-quota"),
             kind: WindowKind::Scoped { models: vec![name.clone()] },
@@ -351,12 +366,35 @@ mod tests {
             "unknown-model": {"quotaInfo": {"remainingFraction": 0.5}},
             "gemini-pro-agent": {"isInternal": true}
         }});
-        let windows = from_models(&answer, &models, 1);
+        let windows = from_models(&answer, &models, &models, 1);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].name, "gemini-4-neon-high-quota");
         assert!((windows[0].used - 0.8).abs() < 1e-9);
         assert!(covers(&windows[0], "gemini-4-neon-high"));
-        assert!(from_models(&json!({}), &models, 1).is_empty());
+        assert!(from_models(&json!({}), &models, &models, 1).is_empty());
         assert!(from_summary(&json!({"nope": 1}), &[], &models, false, 1).is_empty());
+    }
+
+    /// An account whose models go by base name still has its limits: a
+    /// group's by its family, and, with no summary, each model's by the
+    /// slugs Cloud Code lists of it.
+    #[test]
+    fn models_by_base_name_keep_their_limits() {
+        let (families, known) = setup();
+        let models: BTreeMap<String, String> = crate::antigravity_base_models(&known).0.into_keys().map(|name| (name.clone(), name)).collect();
+        let windows = from_summary(&summary(), &families, &models, false, 7);
+        assert!(covers(named(&windows, "gemini-5h"), "gemini-4-neon") && !covers(named(&windows, "gemini-5h"), "gemini-4-argon"));
+        assert!(covers(named(&windows, "gemini-argon-week"), "gemini-4-argon"));
+
+        let quota = |left: f64| json!({ "quotaInfo": { "remainingFraction": left } });
+        let answer = json!({ "models": {
+            "gemini-4-neon-high": quota(0.2), "gemini-4-neon-low": quota(0.6),
+            "gemini-3.7-flash-tiered": quota(0.5), "gemini-pro-agent": quota(0.4),
+            "claude-opus-5-5-high": quota(0.1), "gemini-3.8-flash-low": {}
+        } });
+        let windows = from_models(&answer, &models, &known, 1);
+        let used: Vec<(&str, i64)> = windows.iter().map(|w| (w.name.as_str(), (w.used * 100.0).round() as i64)).collect();
+        assert_eq!(used, [("gemini-3.1-pro-quota", 60), ("gemini-3.7-flash-quota", 50), ("gemini-4-neon-quota", 80)]);
+        assert!(covers(named(&windows, "gemini-4-neon-quota"), "gemini-4-neon"));
     }
 }

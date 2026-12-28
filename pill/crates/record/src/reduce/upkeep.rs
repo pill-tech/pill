@@ -184,6 +184,7 @@ pub(crate) fn apply_account_update(ctx: &mut Ctx, a: &AccountUpdate) -> R<Output
     if row.models != before.models || row.catalog != before.catalog {
         super::account::let_go_of_models(ctx, &before)?;
         super::account::seed_efforts(ctx, &before.name, Some(&before), true)?;
+        super::account::migrate_direct_antigravity(ctx, &before.name)?;
     }
     Ok(Output::Done)
 }

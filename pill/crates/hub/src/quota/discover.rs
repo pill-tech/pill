@@ -742,17 +742,33 @@ pub fn hidden_in_codex(answer: &Value) -> Vec<String> {
 /// The names Pill gives a model Cloud Code lists as `id`: each name the
 /// descriptor maps to it (with an effort, `gemini-4-neon-high(high)`, or
 /// tiered), or the id itself.
-fn names_of(id: &str, known: &BTreeMap<String, String>) -> Vec<(String, String)> {
+pub(super) fn names_of(id: &str, known: &BTreeMap<String, String>) -> Vec<(String, String)> {
     let base = |there: &str| there.split('(').next().unwrap_or(there).trim().to_owned();
-    let mut names: Vec<(String, String)> = known.iter().filter(|(name, there)| name.as_str() == id || base(there) == id).map(|(n, t)| (n.clone(), t.clone())).collect();
+    let mut names: Vec<(String, String)> = known.iter().filter(|(name, there)| name.as_str() == id || there.as_str() == id || base(there) == id).map(|(n, t)| (n.clone(), t.clone())).collect();
     if names.is_empty() {
         names.push((id.to_owned(), id.to_owned()));
     }
     names
 }
 
+/// A model's name for people without the effort of the slug it was said of:
+/// `Gemini 4 Neon (High)` is `Gemini 4 Neon`.
+fn without_effort(display: &str) -> String {
+    let display = display.trim();
+    let is_effort = |word: &str| pill_proto::catalog::effort_rank(word).is_some();
+    let cut = match display.strip_suffix(')').and_then(|d| d.rsplit_once('(')) {
+        Some((name, effort)) if is_effort(effort) => name.trim_end(),
+        _ => display.rsplit_once(' ').filter(|(_, effort)| is_effort(effort)).map_or(display, |(name, _)| name.trim_end()),
+    };
+    if cut.is_empty() { display.to_owned() } else { cut.to_owned() }
+}
+
 /// Cloud Code's `fetchAvailableModels`: `models`, a map of ids (or a
-/// list), each with a `displayName`; internal ones left out.
+/// list), each with a `displayName`. Antigravity's own agent models alone, by
+/// base name with the efforts it lists of each
+/// ([`crate::antigravity_base_models`]): internal ones, other makers' and
+/// those that draw are left out. What it says of a model is taken from its
+/// base name's entry, else from its slugs', the highest effort's first.
 pub fn from_cloudcode(answer: &Value, known: &BTreeMap<String, String>) -> Vec<FoundModel> {
     let mut listed: Vec<(String, Value)> = Vec::new();
     match answer.get("models") {
@@ -760,35 +776,48 @@ pub fn from_cloudcode(answer: &Value, known: &BTreeMap<String, String>) -> Vec<F
         Some(Value::Array(list)) => listed.extend(list.iter().filter_map(|m| text(m, &["id", "model", "name"]).map(|id| (id, m.clone())))),
         _ => {}
     }
-    let mut found: Vec<FoundModel> = Vec::new();
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    // Each base name's entries, by how much each has to say of it.
+    let mut said: BTreeMap<String, Vec<(usize, Value)>> = BTreeMap::new();
     for (id, info) in listed {
         let id = id.trim_start_matches("ag/").trim_start_matches("antigravity/").trim_start_matches("models/").to_owned();
         if id.is_empty() || info.get("isInternal").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         for (name, there) in names_of(&id, known) {
-            if found.iter().any(|f| f.name == name) {
-                continue;
+            if let Some((base, effort)) = crate::antigravity_base(&name) {
+                said.entry(base).or_default().push((effort.unwrap_or(usize::MAX), info.clone()));
             }
-            found.push(FoundModel {
-                name,
-                id: there,
-                display_name: text(&info, &["displayName", "display_name"]),
-                context_window: number(&info, &["maxTokens", "inputTokenLimit", "contextWindow"]),
-                max_output_tokens: number(&info, &["outputTokenLimit", "maxOutputTokens"]),
-                supports_reasoning: info.get("supportsThinking").and_then(Value::as_bool),
-                supports_vision: info.get("supportsImages").and_then(Value::as_bool),
+            names.insert(name, there);
+        }
+    }
+    let (models, mut efforts) = crate::antigravity_base_models(&names);
+    models
+        .into_iter()
+        .map(|(name, id)| {
+            let mut infos = said.remove(&name).unwrap_or_default();
+            infos.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+            let infos: Vec<Value> = infos.into_iter().map(|(_, info)| info).collect();
+            let word = |keys: &[&str]| infos.iter().find_map(|info| text(info, keys));
+            let count = |keys: &[&str]| infos.iter().find_map(|info| number(info, keys));
+            let flag = |key: &str| infos.iter().find_map(|info| info.get(key).and_then(Value::as_bool));
+            FoundModel {
+                display_name: word(&["displayName", "display_name"]).map(|display| without_effort(&display)),
+                context_window: count(&["maxTokens", "inputTokenLimit", "contextWindow"]),
+                max_output_tokens: count(&["outputTokenLimit", "maxOutputTokens"]),
+                supports_reasoning: flag("supportsThinking"),
+                supports_vision: flag("supportsImages"),
                 supports_tools: None,
-                small_fast: small_said(&info),
-                efforts: Vec::new(),
+                small_fast: infos.iter().find_map(small_said),
+                efforts: efforts.remove(&name).unwrap_or_default(),
+                name,
+                id,
                 // Cloud Code says nothing of PDFs, audio or video: none
                 // (deny by default).
                 ..FoundModel::default()
-            });
-        }
-    }
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -995,7 +1024,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_codes_list_keeps_the_descriptors_names_and_efforts() {
+    fn cloud_codes_list_goes_by_base_name_with_its_efforts() {
         let known = BTreeMap::from([
             ("gemini-4-neon-high".to_owned(), "gemini-4-neon-high(high)".to_owned()),
             ("gemini-3.7-flash-high".to_owned(), "gemini-3.7-flash-tiered(high)".to_owned()),
@@ -1003,26 +1032,55 @@ mod tests {
         ]);
         let found = from_cloudcode(
             &json!({ "models": {
-                "gemini-4-neon-high": { "displayName": "Gemini 4 Neon", "maxTokens": 1048576, "outputTokenLimit": 65536, "supportsImages": true, "supportsThinking": true },
+                "gemini-4-neon-high": { "displayName": "Gemini 4 Neon (High)", "maxTokens": 1048576, "outputTokenLimit": 65536, "supportsImages": true, "supportsThinking": true },
+                "gemini-4-neon-low": { "displayName": "Gemini 4 Neon (Low)" },
                 "gemini-3.7-flash-tiered": { "displayName": "Gemini 3.7 Flash", "maxOutputTokens": 32768 },
                 "gemini-9-new": { "displayName": "Gemini 9" },
-                "chat_internal": { "isInternal": true }
+                "gemini-2.5-flash": {},
+                "chat_internal": { "isInternal": true },
+                "gemini-5-xenon-high": { "isInternal": true }
             } }),
             &known,
         );
         let names: Vec<(&str, &str)> = found.iter().map(|f| (f.name.as_str(), f.id.as_str())).collect();
-        assert_eq!(names, [("gemini-3.7-flash-high", "gemini-3.7-flash-tiered(high)"), ("gemini-3.7-flash-low", "gemini-3.7-flash-tiered(low)"), ("gemini-4-neon-high", "gemini-4-neon-high(high)"), ("gemini-9-new", "gemini-9-new")]);
-        let neon = found.iter().find(|f| f.name == "gemini-4-neon-high").unwrap();
+        assert_eq!(names, [("gemini-2.5-flash", ""), ("gemini-3.7-flash", ""), ("gemini-4-neon", ""), ("gemini-9-new", "")]);
+        let by = |name: &str| found.iter().find(|f| f.name == name).unwrap();
+        let neon = by("gemini-4-neon");
+        assert_eq!(neon.efforts, ["low", "high"], "those it lists, in order");
+        assert_eq!(neon.display_name.as_deref(), Some("Gemini 4 Neon"), "never one effort's name");
         assert_eq!((neon.supports_vision, neon.supports_reasoning, neon.context_window, neon.max_output_tokens), (Some(true), Some(true), Some(1_048_576), Some(65_536)));
-        assert_eq!(found[0].max_output_tokens, Some(32_768));
-        assert_eq!(found.iter().find(|f| f.name == "gemini-9-new").unwrap().max_output_tokens, None);
+        assert_eq!((by("gemini-3.7-flash").max_output_tokens, by("gemini-3.7-flash").efforts.as_slice()), (Some(32_768), ["low", "high"].map(str::to_owned).as_slice()));
+        assert_eq!((by("gemini-9-new").max_output_tokens, by("gemini-9-new").efforts.len()), (None, 0));
+        assert!(by("gemini-2.5-flash").efforts.is_empty() && !by("gemini-2.5-flash").no_efforts);
+    }
+
+    /// Everything a live account may list, by the shipped descriptor: only
+    /// Antigravity's own agent models, and each names the slug of the effort
+    /// a turn asks.
+    #[test]
+    fn a_live_listing_offers_antigravitys_own_models_alone() {
+        let descriptor: Value = serde_json::from_str(include_str!("../../../../providers/google-antigravity.json")).unwrap();
+        let known: BTreeMap<String, String> = serde_json::from_value(descriptor["models"].clone()).unwrap();
+        let mut models: serde_json::Map<String, Value> = known.values().map(|there| (there.split('(').next().unwrap().to_owned(), json!({}))).collect();
+        for other in ["tab_flash_lite_preview", "gemini-3-pro-image", "gemini-nano-banana-3", "imagen-4", "claude-opus-5-6", "gpt-oss-120b", "mystery-model"] {
+            models.insert(other.into(), json!({ "recommended": false }));
+        }
+        let found = from_cloudcode(&json!({ "models": models }), &known);
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, crate::antigravity_base_models(&known).0.keys().map(String::as_str).collect::<Vec<_>>(), "as the descriptor's own");
+        for model in &found {
+            assert!(model.id.is_empty() && !model.efforts.is_empty(), "{model:?}");
+            for effort in &model.efforts {
+                assert_eq!(crate::harness_route::antigravity_slug_checked(&model.name, Some(effort), &model.efforts), Ok(format!("{}-{effort}", model.name)));
+            }
+        }
+        assert_eq!(found.iter().find(|f| f.name == "gemini-3.1-pro").unwrap().efforts, ["low", "high"], "its high runs as `gemini-pro-agent`");
     }
 
     /// Helium as live Antigravity accounts list it (`gemini-helium` and an
-    /// id per effort) is found by the shipped descriptor's names, each
-    /// effort asked as Cloud Code runs it.
+    /// id per effort) is one model, at each effort.
     #[test]
-    fn helium_is_found_by_the_shipped_descriptors_names_and_efforts() {
+    fn helium_is_one_model_at_every_effort_listed() {
         let descriptor: Value = serde_json::from_str(include_str!("../../../../providers/google-antigravity.json")).unwrap();
         let known: BTreeMap<String, String> = serde_json::from_value(descriptor["models"].clone()).unwrap();
         let found = from_cloudcode(
@@ -1032,17 +1090,9 @@ mod tests {
             } }),
             &known,
         );
-        let names: Vec<(&str, &str)> = found.iter().map(|f| (f.name.as_str(), f.id.as_str())).collect();
-        assert_eq!(
-            names,
-            [
-                ("gemini-helium", "gemini-helium"),
-                ("gemini-helium-high", "gemini-helium-high(high)"),
-                ("gemini-helium-low", "gemini-helium-low(low)"),
-                ("gemini-helium-medium", "gemini-helium-medium(medium)"),
-                ("gemini-helium-xhigh", "gemini-helium-xhigh(xhigh)"),
-            ]
-        );
+        let [helium] = found.as_slice() else { panic!("{found:?}") };
+        assert_eq!((helium.name.as_str(), helium.id.as_str(), helium.display_name.as_deref()), ("gemini-helium", "", Some("Gemini Helium")));
+        assert_eq!(helium.efforts, ["low", "medium", "high", "xhigh"]);
     }
 
     // ------------------------------------------- asked of a stand-in

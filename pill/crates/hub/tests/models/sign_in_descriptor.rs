@@ -45,6 +45,20 @@ async fn a_sign_in_with_no_address_is_given_its_descriptors_and_another_address_
     let row = account(&mut member, "Antigravity");
     assert_eq!(row["address"], json!(address), "{row}");
     assert_eq!(row["format"], json!(format), "{row}");
+    // Its models by base name alone, each with its efforts at once: no slug,
+    // wire id, other maker's model or one that draws.
+    let served = row["models"].as_object().unwrap();
+    assert_eq!(
+        served.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["gemini-3.1-pro", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"],
+        "{row}"
+    );
+    assert!(served.iter().all(|(name, there)| there == name), "{row}");
+    let models = member.get("rows", json!({ "kind": "model" }));
+    let efforts = |name: &str| models.as_array().unwrap().iter().map(|r| &r["row"]).find(|r| r["name"] == name).unwrap_or_else(|| panic!("no model {name}"))["efforts"].clone();
+    assert_eq!(efforts("gemini-4-neon"), json!(["low", "medium", "high", "xhigh"]));
+    assert_eq!(efforts("gemini-3.1-pro"), json!(["low", "high"]));
+    assert_eq!(row["catalog"]["models"]["gemini-4-neon"]["efforts"], json!(["low", "medium", "high", "xhigh"]), "{row}");
 
     // Codex by its `openai` alias, its address left out the same way; a format given is kept.
     let (codex, _) = descriptor("codex");

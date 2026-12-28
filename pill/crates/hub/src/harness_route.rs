@@ -815,6 +815,25 @@ mod tests {
         assert_eq!(model_named_for(Some("gemini-4-flash"), Some("high"), "antigravity", &granted, Some(&flash), None).as_deref(), Some("gemini-4-flash"));
     }
 
+    /// A direct sign-in's base model, as the record keeps it (its own name
+    /// there), and the effort a member chose name the slug `agy` runs.
+    #[test]
+    fn a_direct_sign_ins_base_model_and_effort_name_its_slug() {
+        let own = wire::TurnAuth::Account { grant: None };
+        let account = account_row(serde_json::json!({
+            "name": "Antigravity", "provider": "google-antigravity", "kind": "sign_in", "format": "gemini", "address": pill_proto::ANTIGRAVITY_ADDRESS,
+            "credential": "", "state": "ok", "rev": 1, "created_rev": 1, "models": { "gemini-3.7-flash": "gemini-3.7-flash", "gemini-2.5-flash": "gemini-2.5-flash" },
+        }));
+        let row = |name: &str, efforts: &[&str]| -> pill_proto::Model { serde_json::from_value(serde_json::json!({ "name": name, "names": { "harnesses": [] }, "efforts": efforts, "state": { "state": "up" }, "rev": 1, "created_rev": 1 })).unwrap() };
+        let flash = row("gemini-3.7-flash", &["low", "medium", "high"]);
+        let named = |effort: Option<&str>| model_named_checked(Some("gemini-3.7-flash"), effort, effort.is_some(), "antigravity", &own, Some(&flash), Some(&account));
+        assert_eq!(named(Some("low")), Ok(Some("gemini-3.7-flash-low".into())), "never Cloud Code's `-tiered` wire id");
+        assert_eq!(named(None), Ok(Some("gemini-3.7-flash-high".into())));
+        assert!(named(Some("xhigh")).is_err());
+        let older = row("gemini-2.5-flash", &[]);
+        assert_eq!(model_named_checked(Some("gemini-2.5-flash"), None, false, "antigravity", &own, Some(&older), Some(&account)), Ok(Some("gemini-2.5-flash".into())));
+    }
+
     #[test]
     fn the_checked_name_is_strict_only_for_antigravity_on_its_own_account() {
         let own = wire::TurnAuth::Account { grant: None };

@@ -3017,29 +3017,64 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
     pill_proto::catalog::split_effort(name)
 }
 
-/// Antigravity's Gemini models by base name (each its own name there), and
-/// the efforts of those offered in more than one, in
-/// [`pill_proto::catalog::EFFORT_ORDER`].
-fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) -> (std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>) {
+/// Wire ids Cloud Code lists beside the slug that runs as them: never models
+/// of their own, whatever else is listed with them.
+const ANTIGRAVITY_ALIASES: &[&str] = &["gemini-pro-agent"];
+
+/// A model's name without the effort Cloud Code puts in brackets after it
+/// (`gemini-4-neon-high(high)` is `gemini-4-neon-high`), and that effort; any
+/// other name as it is.
+fn split_brackets(name: &str) -> (&str, Option<&str>) {
+    let name = name.trim();
+    match name.strip_suffix(')').and_then(|n| n.split_once('(')) {
+        Some((base, effort)) if !base.trim().is_empty() && pill_proto::catalog::effort_rank(effort).is_some() => (base.trim(), Some(effort.trim())),
+        _ => (name, None),
+    }
+}
+
+/// The base name of one of Antigravity's own agent models and the effort its
+/// name carries, by a dash or in brackets: `gemini-4-neon-high` and
+/// `gemini-4-neon-high(high)` are `gemini-4-neon` at `high`. None for what
+/// Antigravity's picker never offers: another maker's model (Claude, GPT,
+/// GPT-OSS), one that draws, speaks or embeds, an internal one (`tab_...`)
+/// and an alias ([`ANTIGRAVITY_ALIASES`]).
+pub(crate) fn antigravity_base(name: &str) -> Option<(String, Option<usize>)> {
+    let name = name.trim().to_ascii_lowercase();
+    let (slug, bracketed) = split_brackets(&name);
+    if !slug.starts_with("gemini-") || pill_proto::catalog::not_chat(slug) || slug.contains("banana") || ANTIGRAVITY_ALIASES.contains(&slug) {
+        return None;
+    }
+    let (base, dashed) = split_effort(slug);
+    Some((base.to_owned(), dashed.or(bracketed).and_then(pill_proto::catalog::effort_rank)))
+}
+
+/// Antigravity's own Gemini models by base name, and the efforts of those
+/// offered in any, in [`pill_proto::catalog::EFFORT_ORDER`]: what the grant
+/// broker's account, a direct sign-in and a look at Cloud Code's list all
+/// serve. `listed` is each name with what it runs as there. No model is given
+/// an id of its own (`""`, its name): a turn names the slug for its effort
+/// (`harness_route::antigravity_slug`), never Cloud Code's wire id. What
+/// Antigravity never offers is left out ([`antigravity_base`]), as is a name
+/// that is only what another slug runs as.
+pub(crate) fn antigravity_base_models(listed: &std::collections::BTreeMap<String, String>) -> (std::collections::BTreeMap<String, String>, std::collections::BTreeMap<String, Vec<String>>) {
     use std::collections::{BTreeMap, BTreeSet};
-    let gemini: Vec<(&str, &str)> = listed.iter().map(|(name, there)| (name.trim(), there.trim())).filter(|(name, _)| name.starts_with("gemini-")).collect();
     // A name another slug runs as, with no effort of its own: an alias.
-    let wire_of_another: BTreeSet<&str> = gemini
+    let wire_of_another: BTreeSet<String> = listed
         .iter()
+        .map(|(name, there)| (name.trim().to_ascii_lowercase(), split_brackets(there).0.to_ascii_lowercase()))
         .filter(|(name, there)| split_effort(name).1.is_some() && name != there)
-        .map(|(_, there)| *there)
+        .map(|(_, there)| there)
         .collect();
     let mut models = BTreeMap::new();
     let mut efforts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for (name, _) in &gemini {
-        let (base, effort) = split_effort(name);
-        if effort.is_none() && wire_of_another.contains(name) {
+    for name in listed.keys() {
+        let Some((base, effort)) = antigravity_base(name) else { continue };
+        if let Some(rank) = effort {
+            efforts.entry(base.clone()).or_default().insert(rank);
+        } else if wire_of_another.contains(&base) {
             continue;
         }
-        models.insert(base.to_owned(), base.to_owned());
-        if let Some(rank) = effort.and_then(pill_proto::catalog::effort_rank) {
-            efforts.entry(base.to_owned()).or_default().insert(rank);
-        }
+        models.insert(base, String::new());
     }
     let efforts = efforts
         .into_iter()
@@ -3570,14 +3605,14 @@ mod broker_tests {
     fn the_broker_serves_antigravitys_gemini_models_alone() {
         let pill_proto::Command::HubAntigravityBroker(on) = antigravity_broker_command(true) else { panic!("hub.antigravity_broker") };
         assert!(on.on);
-        let bases = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-3.1-flash-image"];
+        let bases = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-pro"];
         assert_eq!(on.models.keys().map(String::as_str).collect::<Vec<_>>(), {
             let mut sorted = bases.to_vec();
             sorted.sort();
             sorted
         });
         for base in bases {
-            assert_eq!(on.models[base], base, "{base} is its own name there");
+            assert_eq!(on.models[base], "", "{base} is its own name there");
         }
         let four = ["low", "medium", "high", "xhigh"];
         let three = ["low", "medium", "high"];
@@ -3588,7 +3623,7 @@ mod broker_tests {
             assert_eq!(on.efforts[base], three, "{base}");
         }
         assert_eq!(on.efforts["gemini-3.1-pro"], ["low", "high"]);
-        assert!(!on.efforts.contains_key("gemini-3.1-flash-image"), "no efforts for a model sold in none");
+        assert!(!on.models.contains_key("gemini-3.1-flash-image"), "it draws: never an agent's");
         // No effort slug, and no alias of one, is a model of its own.
         for slug in ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-helium-xhigh", "gemini-4-carbon-medium", "gemini-pro-agent", "gemini-3.1-pro-high"] {
             assert!(!on.models.contains_key(slug), "{slug}: {:?}", on.models.keys());
@@ -3597,6 +3632,52 @@ mod broker_tests {
         assert!(!on.models.keys().any(|m| m.starts_with("claude-") || m.starts_with("gpt-")), "{:?}", on.models.keys());
         let pill_proto::Command::HubAntigravityBroker(off) = antigravity_broker_command(false) else { panic!("hub.antigravity_broker") };
         assert!(!off.on && off.models.is_empty() && off.efforts.is_empty());
+    }
+
+    /// The shipped descriptor's efforts are each model's family's: a direct
+    /// sign-in's rows have them from its first moment
+    /// (`record::reduce::account::add`), before Cloud Code is asked.
+    #[test]
+    fn the_descriptors_efforts_are_each_models_familys() {
+        let descriptor = crate::providers::registry().find(pill_proto::ANTIGRAVITY_PROVIDER).unwrap();
+        let (models, efforts) = super::antigravity_base_models(&descriptor.models);
+        assert!(!models.is_empty());
+        for base in models.keys() {
+            assert_eq!(efforts.get(base).cloned().unwrap_or_default(), pill_proto::catalog::family_efforts(base), "{base}");
+        }
+    }
+
+    /// Only Antigravity's own agent models, whatever form an effort takes:
+    /// other makers', those that draw, internal ones and aliases left out.
+    #[test]
+    fn antigravitys_list_folds_efforts_and_leaves_out_what_is_not_its_own() {
+        let listed = [
+            ("Gemini-4-Neon-High", "gemini-4-neon-high(high)"),
+            ("gemini-4-neon-low(low)", ""),
+            ("gemini-4-neon-xhigh", ""),
+            ("gemini-4-neon-medium", ""),
+            ("gemini-3.7-flash-low", "gemini-3.7-flash-tiered(low)"),
+            ("gemini-3.7-flash-tiered", "gemini-3.7-flash-tiered"),
+            ("gemini-2.5-flash", "gemini-2.5-flash"),
+            ("gemini-pro-agent", "gemini-pro-agent"),
+            ("gemini-3.1-flash-image", ""),
+            ("Gemini-3-Pro-Image-high", ""),
+            ("gemini-nano-banana-3", ""),
+            ("imagen-4", ""),
+            ("tab_flash_lite_preview", ""),
+            ("claude-opus-5-5-high", ""),
+            ("gpt-oss-120b-medium", ""),
+            ("mystery-model", ""),
+        ]
+        .into_iter()
+        .map(|(name, there)| (name.to_owned(), there.to_owned()))
+        .collect();
+        let (models, efforts) = super::antigravity_base_models(&listed);
+        assert_eq!(models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-2.5-flash", "gemini-3.7-flash", "gemini-4-neon"]);
+        assert!(models.values().all(String::is_empty), "{models:?}");
+        assert_eq!(efforts["gemini-4-neon"], ["low", "medium", "high", "xhigh"], "each once, in order");
+        assert_eq!(efforts["gemini-3.7-flash"], ["low"]);
+        assert!(!efforts.contains_key("gemini-2.5-flash"));
     }
 
     #[test]

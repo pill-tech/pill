@@ -330,6 +330,16 @@ pub(crate) fn add(ctx: &mut Ctx, a: &AccountAdd) -> R<Output> {
     };
     super::upkeep::may_name(ctx, &row, &row.credential)?;
     row.state = when_on(&row);
+    // Antigravity's models go by base name, the effort beside it: its
+    // catalog and its models' rows have their efforts at once, their
+    // family's until the hub has asked Cloud Code for its own.
+    let antigravity = antigravity_sign_in(&row);
+    if antigravity {
+        row.catalog = catalog_of(&row);
+        for entry in row.catalog.models.values_mut() {
+            entry.efforts = pill_proto::catalog::family_efforts(&entry.id);
+        }
+    }
     ctx.put(&mut row)?;
     let serving: Vec<String> = row.models.keys().cloned().collect();
     for model in &serving {
@@ -340,7 +350,10 @@ pub(crate) fn add(ctx: &mut Ctx, a: &AccountAdd) -> R<Output> {
         ctx::row_ref(&row),
         json!({ "provider": row.provider, "kind": row.kind, "state": row.state, "models": serving }),
     );
-    seed_efforts(ctx, &row.name, None, false)?;
+    seed_efforts(ctx, &row.name, None, antigravity)?;
+    if antigravity {
+        migrate_direct_antigravity(ctx, &row.name)?;
+    }
     Ok(created(&row))
 }
 
@@ -716,7 +729,7 @@ pub(crate) fn antigravity_broker(ctx: &mut Ctx, a: &AntigravityBroker) -> R<Outp
     let_go_of_models(ctx, &before)?;
     seed_efforts(ctx, &row.name, Some(&before), false)?;
     let efforts_changed = broker_efforts(ctx, &row, &before, &serving, &a.efforts)?;
-    let migrated = migrate_legacy_antigravity(ctx, &serving)?;
+    let migrated = migrate_legacy_antigravity(ctx, &serving, &Default::default())?;
     if !made && !models_changed && !catalog_changed && !state_fixed && !efforts_changed && !migrated {
         return skipped("Antigravity's leased account is as it was");
     }
@@ -750,10 +763,14 @@ fn legacy_antigravity(name: &str, serving: &BTreeMap<String, String>) -> Option<
 /// (`gemini-4-neon-high`) goes on the base name the broker serves now, with
 /// that effort as its own where it had none (one it had stays). Else each
 /// waits on a model no longer served, held there for good. Run on every
-/// start of the broker, it changes nothing once done. Whether anything
-/// changed.
-fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>) -> R<bool> {
+/// start of the broker, and as a direct sign-in's models are added or listed
+/// ([`migrate_direct_antigravity`]), it changes nothing once done. A name in
+/// `elsewhere` is still another source's model of its own: only work that
+/// names Antigravity itself leaves it, where `elsewhere` says that may.
+/// Whether anything changed.
+fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>, elsewhere: &ServedElsewhere) -> R<bool> {
     const WHY: &str = "Antigravity's models go by base name, with the effort beside it";
+    let legacy_antigravity = |name: &str, harness: Option<&str>| legacy_antigravity(name, serving).filter(|_| elsewhere.lets_go(name, harness));
     let offered_by = |ctx: &Ctx, base: &str, effort: String| -> R<Option<String>> {
         let efforts = ctx.get::<Model>(base)?.map(|m| m.efforts).unwrap_or_default();
         Ok(if efforts.is_empty() { Some(effort) } else { efforts.into_iter().find(|e| e.eq_ignore_ascii_case(&effort)) })
@@ -761,7 +778,7 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
     let blank = |effort: &Option<String>| effort.as_deref().is_none_or(|e| e.trim().is_empty());
     let mut changed = false;
     for mut row in ctx.list::<Thread>("1", &[])? {
-        let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, serving)) else { continue };
+        let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, row.harness.as_deref())) else { continue };
         let from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort });
         row.model = Some(base.clone());
         if blank(&row.effort) {
@@ -777,7 +794,7 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
     }
     for mut row in ctx.list::<Role>("1", &[])? {
         let mut moved = false;
-        if let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, serving)) {
+        if let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, row.harness.as_deref())) {
             row.model = Some(base.clone());
             if blank(&row.effort) {
                 row.effort = offered_by(ctx, &base, effort)?;
@@ -785,7 +802,7 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
             moved = true;
         }
         for fallback in &mut row.fallbacks {
-            if let Some((base, effort)) = legacy_antigravity(&fallback.model, serving) {
+            if let Some((base, effort)) = legacy_antigravity(&fallback.model, fallback.harness.as_deref()) {
                 if blank(&fallback.effort) {
                     fallback.effort = offered_by(ctx, &base, effort)?;
                 }
@@ -803,7 +820,7 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
         let mut moved = (false, false);
         for (slot, flag) in [(&mut workspace.default_model, &mut moved.0), (&mut workspace.assistant_model, &mut moved.1)] {
             let Some(chosen) = slot.as_mut() else { continue };
-            let Some((base, effort)) = legacy_antigravity(&chosen.model, serving) else { continue };
+            let Some((base, effort)) = legacy_antigravity(&chosen.model, chosen.harness.as_deref()) else { continue };
             chosen.model = base.clone();
             if blank(&chosen.effort) {
                 chosen.effort = offered_by(ctx, &base, effort)?;
@@ -824,8 +841,8 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
         }
     }
     for mut row in ctx.list::<Routine>("1", &[])? {
-        let RoutineDoes::Turn { model, effort, .. } = &mut row.does else { continue };
-        let Some((base, legacy)) = model.as_deref().and_then(|m| legacy_antigravity(m, serving)) else { continue };
+        let RoutineDoes::Turn { model, harness, effort, .. } = &mut row.does else { continue };
+        let Some((base, legacy)) = model.as_deref().and_then(|m| legacy_antigravity(m, harness.as_deref())) else { continue };
         *model = Some(base.clone());
         if blank(effort) {
             *effort = offered_by(ctx, &base, legacy)?;
@@ -835,6 +852,92 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>)
         changed = true;
     }
     Ok(changed)
+}
+
+/// The names Antigravity's models went by ([`legacy_antigravity`]) that are
+/// still models of another source: another account serves them, or
+/// pill-router carries them.
+#[derive(Default)]
+struct ServedElsewhere {
+    names: BTreeSet<String>,
+    /// Antigravity runs on the direct sign-in itself, so work that names
+    /// Antigravity runs its models, never the other source's.
+    antigravity_here: bool,
+}
+
+impl ServedElsewhere {
+    /// Whether work naming `name`, in `harness` where it says one, is
+    /// Antigravity's to move to the base name.
+    fn lets_go(&self, name: &str, harness: Option<&str>) -> bool {
+        !self.names.contains(name.trim()) || (self.antigravity_here && harness.is_some_and(|h| pill_proto::api::harness_id(h) == "antigravity"))
+    }
+}
+
+/// Whether an account is Antigravity's own Google sign-in, held by the hub:
+/// not the one leased from the grant broker, which the hub alone keeps
+/// ([`antigravity_broker`]).
+fn antigravity_sign_in(row: &Account) -> bool {
+    row.kind == AccountKind::SignIn && !row.leased && row.api.is_none() && pill_proto::api::provider_is(&row.provider, ANTIGRAVITY_PROVIDER)
+}
+
+/// [`migrate_legacy_antigravity`] for the direct sign-in `account`, by the
+/// base names it serves now. A name another source still serves as a model of
+/// its own (an API provider's `gemini-4-neon-high`) keeps the work that runs
+/// it there. Whether anything changed.
+pub(crate) fn migrate_direct_antigravity(ctx: &mut Ctx, account: &str) -> R<bool> {
+    let Some(row) = ctx.get::<Account>(account)?.filter(antigravity_sign_in) else { return Ok(false) };
+    let (routing, accounts, _) = toggle_auth(ctx)?;
+    let (pr, on_pr, pr_routing) = pill_router_support(ctx)?;
+    let names = ctx
+        .list::<Model>("1", &[])?
+        .into_iter()
+        .filter(|model| legacy_antigravity(&model.name, &row.models).is_some())
+        .filter(|model| model.accounts.iter().any(|by| by != account) || crate::derive::pill_router_carries(model, pr.as_ref(), &on_pr, &pr_routing))
+        .map(|model| model.name)
+        .collect();
+    let antigravity_here = pill_proto::api::harness_auth("antigravity", &routing, &accounts).account() == Some(account);
+    migrate_legacy_antigravity(ctx, &row.models, &ServedElsewhere { names, antigravity_here })
+}
+
+/// Takes what an Antigravity catalog held from before its models went by
+/// base name out of it, as its list (`found`) comes in by base name: each
+/// slug of a model listed (`gemini-4-neon-high`, `gemini-pro-agent`), and
+/// every other maker's model (Claude, GPT, GPT-OSS), whoever named it. A base
+/// name new to the catalog starts off where every slug of it was off, and
+/// with what a member said one of them can do.
+fn fold_legacy_antigravity(catalog: &mut Catalog, found: &[FoundModel]) {
+    let bases: BTreeMap<String, String> = found.iter().map(|f| (f.name.clone(), String::new())).collect();
+    let mut folded: BTreeMap<String, CatalogModel> = BTreeMap::new();
+    let foreign = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("claude-") || name.starts_with("gpt-")
+    };
+    catalog.models.retain(|name, entry| {
+        if bases.contains_key(name) {
+            return true;
+        }
+        let Some((base, _)) = legacy_antigravity(name, &bases) else { return !foreign(name) };
+        match folded.get_mut(&base) {
+            Some(one) => {
+                let on = one.enabled || entry.enabled;
+                if entry.caps_set && !one.caps_set {
+                    *one = entry.clone();
+                }
+                one.enabled = on;
+            }
+            None => {
+                folded.insert(base, entry.clone());
+            }
+        }
+        false
+    });
+    for (base, mut entry) in folded {
+        // The list names the rest of it as it is merged.
+        entry.id = base.clone();
+        entry.source = ModelSource::Discovered;
+        entry.display_name = None;
+        catalog.models.entry(base).or_insert(entry);
+    }
 }
 
 /// The efforts the broker says each model it serves offers, put on the
@@ -3318,6 +3421,10 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
         }
         None => {
             let format = row.format.clone();
+            let antigravity = antigravity_sign_in(&row);
+            if antigravity {
+                fold_legacy_antigravity(&mut catalog, &found);
+            }
             // A sign-in's subscription lists what it serves (on); an API
             // provider or key account only offers (off).
             catalog.merge(&found, row.kind == AccountKind::SignIn && row.api.is_none(), &format);
@@ -3340,6 +3447,9 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
             seed_efforts(ctx, &row.name, Some(&row), false)?;
             discovered_efforts(ctx, &row.name, &before)?;
             discovered_speeds(ctx, &row.name, &before)?;
+            if antigravity {
+                migrate_direct_antigravity(ctx, &row.name)?;
+            }
             Ok(out)
         }
     }
