@@ -120,13 +120,25 @@ pub struct Typed {
 }
 
 impl Typed {
-    fn read(kind: Option<String>, label: Option<String>, meta: Option<String>) -> Typed {
-        Typed {
-            kind: kind.as_deref().and_then(pill_proto::vault::SecretKind::parse).unwrap_or_default(),
-            label,
-            meta: meta.and_then(|text| serde_json::from_str(&text).ok()),
-        }
+    /// As it is kept: no kind is a plain one's. A kind kept in words this hub
+    /// does not know (a newer hub's, or damage) is an error of its row, never
+    /// a plain one's, whose value is handed on.
+    fn read(kind: Option<String>, label: Option<String>, meta: Option<String>) -> rusqlite::Result<Typed> {
+        let kind = match kind {
+            None => Default::default(),
+            Some(text) => pill_proto::vault::SecretKind::parse(&text)
+                .ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, "what kind of secret it is is not known".into()))?,
+        };
+        Ok(Typed { kind, label, meta: meta.and_then(|text| serde_json::from_str(&text).ok()) })
     }
+}
+
+/// What is noted of every typed secret, by name ([`Keys::try_secrets_typed`]).
+#[derive(Debug, Default)]
+pub(crate) struct TypedSecrets {
+    pub of: HashMap<String, Typed>,
+    /// Those whose own row could not be read: what they are is not known.
+    pub unread: std::collections::HashSet<String>,
 }
 
 /// A node that has been paired.
@@ -317,9 +329,9 @@ pub(crate) fn is_unread_err(why: &str) -> bool {
 /// ([`is_unread_err`]), whatever name was asked of, or the row there and a
 /// column of it not what it should be, which tells that something is kept.
 fn read_err(err: rusqlite::Error) -> String {
-    use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType};
+    use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType, Utf8Error};
     match err {
-        FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) => format!("keys.db: {err}"),
+        FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) | Utf8Error(..) => format!("keys.db: {err}"),
         err => format!("{UNREAD}: {err}"),
     }
 }
@@ -1362,23 +1374,31 @@ impl Keys {
             .query_row(
                 "SELECT m.kind, m.label, m.meta_json FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE s.name = ?1",
                 [name],
-                |row| Ok(Typed::read(row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Typed::read(row.get(0)?, row.get(1)?, row.get(2)?),
             )
             .optional()
             .map_err(read_err)
     }
 
     /// Every kept secret noted as typed (any kind but `generic`, or one
-    /// with a label), by name: what `secrets.list` tells beside each name.
-    pub fn secrets_typed(&self) -> HashMap<String, Typed> {
+    /// with a label), by name: what `secrets.list` tells beside each name. Or
+    /// why none could be read, never taken for none being typed.
+    pub(crate) fn try_secrets_typed(&self) -> Result<TypedSecrets, String> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT m.name, m.kind, m.label, m.meta_json FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.kind IS NOT NULL OR m.label IS NOT NULL",
-        ) else {
-            return HashMap::new();
-        };
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, Typed::read(row.get(1)?, row.get(2)?, row.get(3)?))));
-        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        let mut stmt = conn
+            .prepare("SELECT m.name, m.kind, m.label, m.meta_json FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.kind IS NOT NULL OR m.label IS NOT NULL")
+            .map_err(read_err)?;
+        let mut rows = stmt.query([]).map_err(read_err)?;
+        let mut typed = TypedSecrets::default();
+        while let Some(row) = rows.next().map_err(read_err)? {
+            let name: String = row.get(0).map_err(read_err)?;
+            let read = || Typed::read(row.get(1)?, row.get(2)?, row.get(3)?);
+            match read() {
+                Ok(one) => drop(typed.of.insert(name, one)),
+                Err(_) => drop(typed.unread.insert(name)),
+            }
+        }
+        Ok(typed)
     }
 
     /// Keeps a secret intake link's token by its digest alone, with the
@@ -2051,10 +2071,23 @@ impl Keys {
     /// The names secrets are kept under, with each one's version. Never a
     /// value.
     pub fn secret_names(&self) -> Vec<(String, u64)> {
+        self.try_secret_names().unwrap_or_default()
+    }
+
+    /// [`Keys::secret_names`], or why the store was not read: for a caller
+    /// that must never take that for nothing kept. One whose own row does not
+    /// read is left out.
+    pub(crate) fn try_secret_names(&self) -> Result<Vec<(String, u64)>, String> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare("SELECT name, version FROM secret ORDER BY name") else { return Vec::new() };
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)));
-        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        let mut stmt = conn.prepare("SELECT name, version FROM secret ORDER BY name").map_err(read_err)?;
+        let mut rows = stmt.query([]).map_err(read_err)?;
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().map_err(read_err)? {
+            if let (Ok(name), Ok(version)) = (row.get::<_, String>(0), row.get::<_, i64>(1)) {
+                names.push((name, version as u64));
+            }
+        }
+        Ok(names)
     }
 
     /// The names that begin with `prefix` secrets are kept under, or why they
@@ -3416,6 +3449,24 @@ mod tests {
         assert!(keys.try_secret_owner("CARD").is_err() && keys.try_secret_owners().unwrap().unread.contains("CARD"));
         sql(&format!("UPDATE secret_meta SET owner = '{}' WHERE name = 'CARD'", owner.text()));
         assert_eq!(keys.try_secret_owner("CARD"), Ok(Some(owner)));
+
+        // Nor is a kind it does not know a plain one's, now or in an earlier
+        // version put back.
+        sql("UPDATE secret_meta SET kind = 'passkey' WHERE name = 'CARD'");
+        assert!(keys.try_secret_typed("CARD").is_err_and(|why| why.starts_with("keys.db") && !is_unread_err(&why)));
+        assert!(keys.typed_refusal("CARD").is_err() && keys.try_secret("CARD").is_err());
+        let typed = keys.try_secrets_typed().unwrap();
+        assert!(typed.unread.contains("CARD") && !typed.of.contains_key("CARD"));
+        sql("UPDATE secret_meta SET kind = 'card' WHERE name = 'CARD'");
+        assert!(keys.try_secrets_typed().unwrap().of.contains_key("CARD"));
+        sql("ALTER TABLE secret_meta RENAME COLUMN kind TO away");
+        assert!(keys.try_secrets_typed().is_err_and(|why| is_unread_err(&why)));
+        sql("ALTER TABLE secret_meta RENAME COLUMN away TO kind; ALTER TABLE secret RENAME COLUMN vault_sealed TO away");
+        assert!(keys.try_vault_sealed("CARD").is_err_and(|why| is_unread_err(&why)));
+        sql("ALTER TABLE secret RENAME COLUMN away TO vault_sealed; ALTER TABLE secret RENAME COLUMN version TO away");
+        assert!(keys.try_secret_names().is_err_and(|why| is_unread_err(&why)));
+        sql("ALTER TABLE secret RENAME COLUMN away TO version");
+        assert_eq!((keys.try_vault_sealed("CARD"), keys.try_secret_names().map(|names| names.len())), (Ok(false), Ok(3)));
 
         // The store: every name's read fails alike.
         let unread = |why: Result<(), String>, what: &str| assert!(why.as_ref().is_err_and(|why| is_unread_err(why)), "{what}: {why:?}");

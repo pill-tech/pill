@@ -1657,14 +1657,20 @@ impl WayIn {
     /// Whether `thread` may be told of the item kept under `secret`: not the
     /// hub's own, not gone upstream, and within its reach. Asked once the
     /// item is read, so one given to other work meanwhile is not told of.
-    async fn vault_unlock_known(&self, thread: Option<&ThreadId>, secret: &str) -> Result<bool, Rejected> {
-        if self.hub_keeps(secret)? {
-            return Ok(false);
+    /// `hidden`: nor is one its owner keeps from it. The store not read is said
+    /// before any of that, in the same words of a name never kept; the item's
+    /// own row not read, only of one it may be told of.
+    async fn vault_unlock_known(&self, thread: Option<&ThreadId>, secret: &str, hidden: bool) -> Result<bool, Rejected> {
+        if self.keys.try_provenance(secret).is_err_and(|why| is_unread_err(&why)) {
+            self.synced_as(secret)?;
         }
-        if let Some(thread) = thread {
-            if !self.vault_reaches(thread, secret).await? {
-                return Ok(false);
-            }
+        let hubs = self.hub_keeps(secret)?;
+        let reached = match thread {
+            Some(thread) => self.vault_reaches(thread, secret).await?,
+            None => true,
+        };
+        if hubs || !reached || hidden {
+            return Ok(false);
         }
         Ok(!self.synced_as(secret)?.as_ref().is_some_and(gone_upstream))
     }
@@ -1676,7 +1682,7 @@ impl WayIn {
     /// from no thread (none with a `vault_unlock` part is: the record
     /// refuses it) is read by its project's, so it is weighed as theirs.
     async fn vault_unlock_told(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
-        Ok(!self.vault_unlock_hidden(ask, secret).await? && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+        Ok(!self.vault_unlock_hidden(ask, secret).await? && self.vault_unlock_known(ask.thread.as_ref(), secret, false).await?)
     }
 
     /// Whether the owner keeps the item under `secret` from the lists of
@@ -1705,20 +1711,29 @@ impl WayIn {
     /// a link tells none of these apart. The item is read before any of this
     /// is weighed, so what is told is only ever of one that might be told of
     /// after that; whatever else is read of it goes unsaid until this is.
-    pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: Option<Typed>, owners: bool) -> Result<Typed, Rejected> {
-        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } | PartSpec::CardSave { card, .. } if card.trim() == secret));
+    /// Its kind not read is said once it may be told of.
+    pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: crate::vault::KindRead, owners: bool) -> Result<Typed, Rejected> {
+        if let Err(error) = &typed {
+            if is_unread_err(error) {
+                return Err(failed(error));
+            }
+        }
+        // One whose kind is not read may be the card.
+        let card = || typed.as_ref().map_or(true, |typed| typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card));
+        let pays = || card() && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } | PartSpec::CardSave { card, .. } if card.trim() == secret));
         // Hidden from the asker, it is from those two only behind a wall.
         let hidden = match self.vault_unlock_hidden(ask, secret).await {
             Ok(true) if owners && pays() => crate::cards::approve_link::walled(self, ask).await.map_err(failed),
             hidden => hidden,
         };
         let told = match hidden {
-            Ok(false) => self.vault_unlock_known(ask.thread.as_ref(), secret).await,
+            Ok(false) => self.vault_unlock_known(ask.thread.as_ref(), secret, false).await,
             hidden => hidden.map(|_| false),
         };
         match told {
             Err(unread @ Rejected::Failed { .. }) => Err(unread),
-            told => typed.filter(|_| told.unwrap_or(false)).ok_or_else(|| not_kept(secret)),
+            Ok(true) => typed.map_err(failed)?.ok_or_else(|| not_kept(secret)),
+            _ => Err(not_kept(secret)),
         }
     }
 
@@ -1729,10 +1744,11 @@ impl WayIn {
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
     async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
-        let typed = self.keys.try_secret_typed(secret).map_err(failed)?.ok_or_else(|| not_kept(secret))?;
-        if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
+        let typed = self.vault_item_read(secret)?.1;
+        if !self.vault_unlock_known(thread, secret, hidden == Some(true)).await? {
             return Err(not_kept(secret));
         }
+        let typed = typed.map_err(failed)?.ok_or_else(|| not_kept(secret))?;
         Ok((self.vault_unlock_use(secret, &typed, action, ws)?, typed.kind))
     }
 

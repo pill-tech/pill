@@ -355,7 +355,7 @@ impl Keys {
         }
         let there: Option<There> = tx
             .query_row(&format!("SELECT m.kind, m.label, m.meta_json, m.held, m.source_id, {SELECT_AUTHOR} FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE s.name = ?1"), [name], |row| {
-                Ok(There { typed: Typed::read(row.get(0)?, row.get(1)?, row.get(2)?), held: row.get(3)?, source: row.get(4)?, author: author_of(row, 5)? })
+                Ok(There { typed: Typed::read(row.get(0)?, row.get(1)?, row.get(2)?)?, held: row.get(3)?, source: row.get(4)?, author: author_of(row, 5)? })
             })
             .optional()
             .map_err(failed)?;
@@ -445,7 +445,7 @@ impl Keys {
             .query_row(
                 "SELECT h.value, h.vault_sealed, h.kind, h.label, h.meta_json FROM secret_history h JOIN secret s ON s.name = h.name WHERE h.name = ?1 AND h.version = ?2",
                 params![name, version as i64],
-                |row| Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`, version {version}")), row.get::<_, i64>(1)? != 0, Typed::read(row.get(2)?, row.get(3)?, row.get(4)?))),
+                |row| Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`, version {version}")), row.get::<_, i64>(1)? != 0, Typed::read(row.get(2)?, row.get(3)?, row.get(4)?)?)),
             )
             .optional()
             .map_err(failed)?;
@@ -574,7 +574,7 @@ impl Keys {
                 Ok(EarlierVersion {
                     version: row.get::<_, i64>(0)? as u64,
                     set_at: row.get(1)?,
-                    typed: Typed::read(row.get(2)?, row.get(3)?, row.get(4)?),
+                    typed: Typed::read(row.get(2)?, row.get(3)?, row.get(4)?)?,
                     by_kind: row.get(5)?,
                     by_thread: row.get(6)?,
                     by_project: row.get(7)?,

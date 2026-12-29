@@ -1954,20 +1954,13 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // metadata (a card's brand and last four, never its number),
     // and who may use each without asking; a plain one is told as
     // before, by its name and version alone.
-    let typed = way.keys.secrets_typed();
+    let crate::keys::TypedSecrets { of: typed, unread: kind_unread } = way.keys.try_secrets_typed()?;
     // Synced items' provenance (VS-1): never a value. One not read may be
     // gone upstream: told to the member alone, and as what it is.
     let crate::keys::synced::Provenances { items: provenances, unread } = way.keys.try_provenances()?;
-    let sources = if provenances.is_empty() && unread.is_empty() {
-        Vec::new()
-    } else {
-        record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_sources).unwrap_or_default()
-    };
-    let policies = if typed.is_empty() {
-        Vec::new()
-    } else {
-        record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_policies).unwrap_or_default()
-    };
+    // The policies whatever was read above: one says which names a thread is
+    // not told, of an item whose kind is not read too.
+    let (sources, policies) = record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| (ws.vault_sources, ws.vault_policies)).unwrap_or_default();
     // Whose work the thread's is, as a use of one weighs it
     // (`vault_caller`), so what is told of a grant is what holds; and whether
     // it is the owner's assistant.
@@ -2093,8 +2086,17 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
             if let Some(owner) = owners.of.get(name.as_str()).filter(|_| says_owner) {
                 listed["owner"] = json!(owner.said());
             }
+            // Not read, it is within no work's reach until it is set again:
+            // never told as one with no owner.
+            if says_owner && owners.unread.contains(name.as_str()) {
+                listed["owner_unread"] = json!(true);
+            }
             if let Some(count) = history.get(name.as_str()) {
                 listed["history_count"] = json!(count);
+            }
+            // Never told as a plain one: it is given to nothing until read.
+            if kind_unread.contains(name.as_str()) {
+                listed["kind_unread"] = json!(true);
             }
             if let Some(typed) = typed.get(name.as_str()) {
                 listed["kind"] = json!(typed.kind);

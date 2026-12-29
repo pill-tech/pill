@@ -973,7 +973,8 @@ impl Socket {
                 // only from Settings where the owner unlocked it. Asked with
                 // the vault held, so a password set meanwhile locks it first
                 // or finds it written.
-                let unsealed = || match self.keys.vault_sealed(name) {
+                // Not read, it may be one.
+                let unsealed = || match self.keys.try_vault_sealed(name)? {
                     true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
                     false => Ok(()),
                 };
@@ -1171,14 +1172,16 @@ impl Socket {
                 // as the registry's read leaves them out. So is a profile's
                 // secret staged for an ask, which that read marks as the
                 // hub's (`hub_owned`) and this has no way to.
-                let names: Vec<Value> = self
-                    .keys
-                    .secret_names()
+                let kept = self.keys.secret_names();
+                // Asked once they are read: a password set meanwhile holds
+                // back what it locks.
+                let told = self.keys.names_told();
+                let names: Vec<Value> = kept
                     .into_iter()
                     .filter(|(name, _)| !crate::way_in::never_listed(name) && !crate::way_in::staged_setup_secret(name))
                     // Locked by the Vault password, its name is told only
-                    // where Settings is unlocked.
-                    .filter(|(name, _)| !self.keys.vault_sealed(name))
+                    // where Settings is unlocked; which are not read, none is.
+                    .filter(|(name, _)| told.tells(name))
                     .map(|(name, version)| json!({ "name": name, "version": version }))
                     .collect();
                 ok(names)

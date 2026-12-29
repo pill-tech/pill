@@ -1237,23 +1237,35 @@ impl Drop for LetGo<'_> {
 /// (`reached`, [`HIDDEN_LEAST`] long at least) that the hub does not keep
 /// for itself; never one beyond its reach, which it could not have been
 /// given (so nothing it prints can test a name a wall keeps from it), nor a
-/// sign-in's whole blob. The longest first.
-fn hidden_for(keys: &Keys, env: &[(String, String)], reached: &(HashMap<String, bool>, bool)) -> Vec<String> {
+/// sign-in's whole blob. The longest first. An error where the store was not
+/// read, which are to be hidden and which are the hub's not known: never taken
+/// for none.
+fn hidden_for(keys: &Keys, env: &[(String, String)], reached: &(HashMap<String, bool>, bool)) -> Result<Vec<String>, String> {
     let (uses, unowned) = reached;
     let mut hidden: Vec<String> = env.iter().map(|(_, value)| value.clone()).filter(|value| value.len() >= GIVEN_LEAST).collect();
-    for (name, _) in keys.secret_names() {
-        // One the Vault password locks was given to nothing, so it is not
-        // opened to be hidden (nor could it be).
-        if !uses.get(&name).copied().unwrap_or(*unowned) || crate::way_in::hub_keeps(keys, &name).unwrap_or(false) || keys.vault_sealed(&name) {
+    for (name, _) in keys.try_secret_names()? {
+        if !uses.get(&name).copied().unwrap_or(*unowned) || crate::way_in::hub_keeps(keys, &name)? {
             continue;
         }
-        if let Some((value, _)) = keys.secret(&name).filter(|(value, _)| value.len() >= HIDDEN_LEAST) {
-            hidden.push(value);
+        // A vaulted typed one is handed on to nothing. One whose kind is not
+        // read may have been given while it was: hidden all the same.
+        if matches!(keys.typed_refusal(&name), Ok(Some(_))) {
+            continue;
+        }
+        match keys.try_secret_raw(&name) {
+            Ok(Some((value, _))) if value.len() >= HIDDEN_LEAST => hidden.push(value),
+            Ok(_) => {}
+            // One the Vault password locks was given to nothing, so it is not
+            // opened to be hidden (nor could it be).
+            Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => {}
+            Err(why) if crate::keys::is_unread_err(&why) => return Err(why),
+            // One that does not open is given to nothing either.
+            Err(why) => eprintln!("pill-hub: {why}"),
         }
     }
     hidden.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     hidden.dedup();
-    hidden
+    Ok(hidden)
 }
 
 struct Chunk {
@@ -3462,12 +3474,13 @@ impl Jobs {
         let Some(keys) = self.keys.get() else {
             return if kept.is_empty() { Ok(Given::default()) } else { Err("this hub keeps no secrets to give it".into()) };
         };
-        let reached = match crate::reads::secret_uses_of_thread(&self.record, keys, &row.thread).await {
-            Ok(reached) => reached,
-            // Nothing to give: hide no kept one, rather than every one.
-            Err(_) if kept.is_empty() => return Ok(Given::default()),
-            Err(why) => return Err(format!("its secrets could not be read: {why}")),
+        // Not read, one given none is refused too: what to hide from what it
+        // prints (a kept value in its own folder, say) is not known.
+        let unread = |why: String| match kept.is_empty() {
+            true => format!("the secrets to hide from what it prints could not be read: {why}"),
+            false => format!("its secrets could not be read: {why}"),
         };
+        let reached = crate::reads::secret_uses_of_thread(&self.record, keys, &row.thread).await.map_err(unread)?;
         // Each variable's and each secret's name, whatever its kind: the
         // logins are apart from the rest from here on, where this hub gives a
         // job one; elsewhere each is refused as any other vaulted secret is.
@@ -3475,8 +3488,16 @@ impl Jobs {
         let gives_logins = keys.gives_logins_anywhere();
         let (mut logins, mut plain) = (BTreeMap::new(), BTreeMap::new());
         for (env, name) in kept {
-            // One whose kind is not read is with the rest, which refuses it.
-            let login = gives_logins && !crate::way_in::hub_reserved_name(name) && matches!(keys.try_secret_typed(name), Ok(Some(typed)) if typed.kind == pill_proto::vault::SecretKind::Password);
+            let login = gives_logins
+                && !crate::way_in::hub_reserved_name(name)
+                && match keys.try_secret_typed(name) {
+                    Ok(typed) => typed.is_some_and(|typed| typed.kind == pill_proto::vault::SecretKind::Password),
+                    // The store not read just then: read by the next, a login
+                    // would be told to be used as this job does.
+                    Err(why) if crate::keys::is_unread_err(&why) => return Err(unread(why)),
+                    // Its own row alone: with the rest, which refuses it.
+                    Err(_) => false,
+                };
             let of_kind = if login { &mut logins } else { &mut plain };
             of_kind.insert(env.clone(), name.clone());
         }
@@ -3493,7 +3514,7 @@ impl Jobs {
         if env.iter().map(|(name, value)| name.len() + value.len() + 2).sum::<usize>() > crate::routines::ENV_MAX {
             return Err(format!("its secrets come to more than {} KiB, the most a job is given in all", crate::routines::ENV_MAX / 1024));
         }
-        let mut hidden = if hide { hidden_for(keys, &env, &reached) } else { Vec::new() };
+        let mut hidden = if hide { hidden_for(keys, &env, &reached).map_err(unread)? } else { Vec::new() };
         let (forms, blind) = login_forms(&login_env);
         if hide && !login_env.is_empty() {
             hidden.extend(forms);
@@ -6297,13 +6318,18 @@ impl Jobs {
     /// What a sandbox job reattached to after a restart is hidden from
     /// (each kept secret its provider is given, each value its work
     /// reaches), read again now; and whether nothing it prints may be shown
-    /// (`blind`): a job given secrets one of which was set again since it
-    /// was asked for, or that cannot be read again, fails closed.
+    /// (`blind`): a job given secrets one of which was set again since it was
+    /// asked for fails closed, as any does where what to hide from it cannot
+    /// be read again.
     async fn hidden_again(&self, setup: &SandboxSetup, row: &Job, provider: Option<&SandboxProvider>) -> (Vec<String>, bool) {
         let mut hidden: Vec<String> = Vec::new();
         if let Some(name) = provider.and_then(|p| p.credential.as_deref()).filter(|c| !c.is_empty()) {
-            if let Some((value, _)) = setup.keys.secret(name) {
-                hidden.extend(crate::sandboxes::secret_values(&value));
+            match setup.keys.try_secret(name) {
+                Ok(kept) => hidden.extend(kept.into_iter().flat_map(|(value, _)| crate::sandboxes::secret_values(&value))),
+                Err(why) => {
+                    eprintln!("pill-hub: the provider's secret `{name}` could not be read again, so nothing sandbox job {} prints is shown: {why}", row.id);
+                    return (hidden, true);
+                }
             }
         }
         hidden.retain(|v| v.len() >= GIVEN_LEAST);
@@ -6319,7 +6345,7 @@ impl Jobs {
                 }
                 Err(why) => {
                     eprintln!("pill-hub: sandbox job {}'s secrets could not be read again, so nothing it prints is shown: {why}", row.id);
-                    !row.secrets.is_empty()
+                    true
                 }
             }
         };
@@ -11007,6 +11033,81 @@ mod tests {
         let printed: String = read["chunks"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect();
         assert!(!printed.contains(GIVEN) && !printed.contains(OPEN), "given and reached: hidden: {printed}");
         assert!(printed.contains(SEALED), "beyond its reach: never hidden, never tested: {printed}");
+    }
+
+    /// What is hidden from a job's output is every value it could have been
+    /// given: one whose kind is not read too, as its value is. Which are kept,
+    /// or which are the hub's own, not read is an error: never none hidden, and
+    /// never the hub's own, which a job could then test for.
+    #[tokio::test]
+    async fn what_a_job_hides_is_never_taken_for_none() {
+        const OPEN: &str = "open-kept-value-0123456789";
+        const HUBS: &str = "hub-kept-value-0123456789";
+        let w = World::new("job-hidden-unread").await;
+        let keys = w.keys();
+        keys.put_secret("open-key", OPEN, 1).unwrap();
+        keys.put_hub_secret("hubs-key", HUBS, 1).unwrap();
+        let hidden = || hidden_for(&keys, &[], &(HashMap::new(), true));
+        let sql = |text: &str| keys.test_conn().execute_batch(text).unwrap();
+        let both = Ok(vec![GIVEN.to_owned(), OPEN.to_owned()]);
+        assert_eq!(hidden(), both, "the premise");
+        for (unread, read_again) in [
+            ("UPDATE secret_meta SET kind = x'ff' WHERE name = 'open-key'", "UPDATE secret_meta SET kind = NULL"),
+            ("UPDATE secret_meta SET kind = 'passkey' WHERE name = 'open-key'", "UPDATE secret_meta SET kind = NULL"),
+            ("ALTER TABLE secret_meta RENAME COLUMN kind TO away", "ALTER TABLE secret_meta RENAME COLUMN away TO kind"),
+        ] {
+            sql(unread);
+            assert_eq!(hidden(), both, "{unread}");
+            sql(read_again);
+        }
+        for (unread, read_again) in [
+            ("ALTER TABLE hub_secret RENAME TO away", "ALTER TABLE away RENAME TO hub_secret"),
+            ("ALTER TABLE secret RENAME COLUMN version TO away", "ALTER TABLE secret RENAME COLUMN away TO version"),
+        ] {
+            sql(unread);
+            assert!(hidden().is_err_and(|why| why.contains("keys.db")), "{unread}");
+            sql(read_again);
+        }
+        assert_eq!(hidden(), both);
+    }
+
+    /// Whose the kept secrets are not read, what to hide from a sandbox job is
+    /// not known: one that names none is not started, and one running as the
+    /// hub started again is shown nothing more of.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_job_shows_nothing_while_what_to_hide_is_not_read() {
+        const OPEN: &str = "open-kept-value-0123456789";
+        const UNREAD: &str = "ALTER TABLE secret_meta RENAME COLUMN owner TO away";
+        const READ_AGAIN: &str = "ALTER TABLE secret_meta RENAME COLUMN away TO owner";
+        let mut w = World::new("sandbox-hidden-unread").await;
+        let (jobs, plugin, machine) = w.sandboxed().await;
+        let keys = jobs.keys.get().unwrap().clone();
+        keys.put_secret("open-key", OPEN, 1).unwrap();
+        keys.test_conn().execute_batch(UNREAD).unwrap();
+        let job = w.sandbox_job(&format!("echo {OPEN}"), json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        let row = w.ended(&job).await;
+        let log = row.log.clone().unwrap_or_default();
+        assert!(row.state == JobState::Failed && log.contains("could not be read") && !log.contains(OPEN), "{row:?}");
+        assert!(lines(&plugin.join("made")).is_empty(), "no sandbox was made");
+        keys.test_conn().execute_batch(READ_AGAIN).unwrap();
+
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo begun {OPEN}; {}; echo after {OPEN}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
+        jobs.start(job.clone()).await;
+        noted_running(&w, &jobs, &job, "begun [redacted]").await;
+        jobs.crash();
+        // Once its keys are open: they would make the column again.
+        let again = w
+            .sandboxed_again_with(&machine, |jobs| jobs.keys.get().unwrap().test_conn().execute_batch(UNREAD).unwrap())
+            .await;
+        std::fs::remove_file(&gate).unwrap();
+        let row = w.ended(&job).await;
+        let text = all_text(&again, &job);
+        assert_eq!(row.exit_code, Some(0), "{text}");
+        assert!(!text.contains(OPEN) && !text.contains("after"), "{text}");
     }
 
     /// Track 3 (Review 1 P2-3): a node job given secrets that the hub keeps

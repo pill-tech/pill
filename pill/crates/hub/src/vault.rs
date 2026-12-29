@@ -839,6 +839,10 @@ fn kind_unread(error: String, hidden: bool, not_kept: impl FnOnce() -> Rejected)
     Rejected::Failed { error }
 }
 
+/// What is noted of an item's kind, or why its own row could not be read: said
+/// only to whoever may know it is there ([`WayIn::vault_item_read`]).
+pub(crate) type KindRead = Result<Option<Typed>, String>;
+
 /// What `secret.save` and a form answer with, never a value.
 pub(crate) fn kept_output(name: &str, version: u64, typed: &Typed) -> Output {
     Output::SecretKept { name: name.to_owned(), version, secret_kind: typed.kind, label: typed.label.clone(), meta: typed.meta.clone() }
@@ -2024,20 +2028,14 @@ impl WayIn {
         }
         for card in cards {
             let refused = || Rejected::invalid(format!("no card is kept under `{card}` that this ask's work reaches: name one `secrets_list` lists"));
-            let typed = match self.keys.try_secret_typed(card) {
-                // The store not read is so of any name, kept or not: said
-                // before the reach is asked, which would tell one kept out of
-                // it from one never kept.
-                Err(error) if is_unread_err(&error) => return Err(Rejected::Failed { error }),
-                typed => typed,
+            // Each asked whatever the others say, of a name never kept too.
+            let (hubs, typed) = self.vault_item_read(card)?;
+            let reached = match actor {
+                Actor::Thread { thread } => self.vault_reaches(thread, card).await?,
+                _ => true,
             };
-            if hidden.contains(&card) || matches!(&typed, Ok(typed) if typed.as_ref().is_none_or(|typed| typed.kind != SecretKind::Card)) || self.hub_keeps(card)? {
+            if hidden.contains(&card) || hubs || !reached || matches!(&typed, Ok(typed) if typed.as_ref().is_none_or(|typed| typed.kind != SecretKind::Card)) {
                 return Err(refused());
-            }
-            if let Actor::Thread { thread } = actor {
-                if !self.vault_reaches(thread, card).await? {
-                    return Err(refused());
-                }
             }
             // Its own row not read is not "not kept": said once it is known to
             // be one the thread reaches, so a refusal tells of no other.
@@ -2188,7 +2186,8 @@ impl WayIn {
             .put_typed_secret_as(&name, &parsed.value, self.clock.now(), Some(&owner), &parsed.typed, !save.replace, infra.as_ref())
             .map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
         let Some(version) = version else {
-            let owner = self.keys.try_secret_owner(&name).map_err(|error| Rejected::Failed { error })?.map(|owner| owner.said());
+            // Told beside the refusal alone: not read, it is left unsaid.
+            let owner = self.keys.secret_owner(&name).map(|owner| owner.said());
             return Err(Rejected::SecretExists { reason: format!("a secret is kept under `{name}` already: say `replace` to write over it"), name, owner });
         };
         eprintln!("pill-hub: the owner kept a {} secret in the vault as `{name}`", parsed.typed.kind.as_str());
@@ -2347,19 +2346,37 @@ impl WayIn {
         })
     }
 
+    /// Whether the hub keeps the item under `name` for itself, and what is
+    /// noted of its kind: read before a use asks whether its thread reaches
+    /// it. The store not read just then is so of any name, kept or not, so it
+    /// is refused here, in the same words for each: asked after, it would tell
+    /// one kept out of reach from one never kept. The item's own row not read
+    /// tells that it is there: its error is the caller's to say, once the
+    /// thread is known to reach it ([`kind_unread`]).
+    pub(crate) fn vault_item_read(&self, name: &str) -> Result<(bool, KindRead), Rejected> {
+        let typed = self.keys.try_secret_typed(name);
+        if let Err(error) = &typed {
+            if is_unread_err(error) {
+                return Err(Rejected::Failed { error: error.clone() });
+            }
+        }
+        Ok((self.hub_keeps(name)?, typed))
+    }
+
     async fn secret_totp_code(&self, actor: &Actor, asked: v::SecretTotpCode) -> Result<Applied, Rejected> {
         let caller = self.vault_caller(actor).await?;
         let name = asked.name.trim().to_owned();
         let not_kept = || Rejected::invalid(format!("no TOTP key is kept under `{name}` that this thread reaches"));
+        let (hubs, typed) = self.vault_item_read(&name)?;
         if let Some(thread) = &caller.thread {
             if !self.vault_reaches(&thread.id, &name).await? {
                 return Err(not_kept());
             }
         }
-        if self.hub_keeps(&name)? {
+        if hubs {
             return Err(not_kept());
         }
-        let typed = match self.keys.try_secret_typed(&name) {
+        let typed = match typed {
             Ok(typed) => typed.ok_or_else(not_kept)?,
             Err(error) => {
                 let policy = self.vault_policy(&name).await?;
@@ -2628,6 +2645,7 @@ impl WayIn {
         // on a grant or an approved spend; with neither, it is to them as
         // one not kept (the same words, so none learns it is there).
         let mut hidden = false;
+        let (hubs, typed) = self.vault_item_read(&card)?;
         if let Some(thread) = &caller.thread {
             if !self.vault_reaches(&thread.id, &card).await? {
                 return Err(not_kept());
@@ -2637,10 +2655,10 @@ impl WayIn {
                 hidden = ws.is_some_and(|ws| ws.vault_policies.iter().any(|p| p.secret == card && !p.allow_projects_list));
             }
         }
-        if self.hub_keeps(&card)? {
+        if hubs {
             return Err(not_kept());
         }
-        let typed = self.keys.try_secret_typed(&card).map_err(|error| kind_unread(error, hidden, not_kept))?.ok_or_else(not_kept)?;
+        let typed = typed.map_err(|error| kind_unread(error, hidden, not_kept))?.ok_or_else(not_kept)?;
         if typed.kind != SecretKind::Card {
             return Err(not_kept());
         }
@@ -2912,12 +2930,13 @@ impl WayIn {
     async fn job_login_kept<'a>(&self, caller: &VaultCaller, thread: &ThreadId, name: &str, ws: Option<&'a Workspace>) -> Result<(bool, Option<&'a v::VaultPolicy>), String> {
         let not_kept = || format!("no secret `{name}` is kept");
         let said = |refused: Rejected| crate::secret_intake::said(&refused);
-        if !self.vault_reaches(thread, name).await.map_err(said)? || self.hub_keeps(name).map_err(said)? {
+        let (hubs, typed) = self.vault_item_read(name).map_err(said)?;
+        if !self.vault_reaches(thread, name).await.map_err(said)? || hubs {
             return Err(not_kept());
         }
         let policy = ws.and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == name));
         let hidden = self.kept_from(caller, name, policy);
-        let typed = self.keys.try_secret_typed(name).map_err(|error| said(kind_unread(error, hidden, || Rejected::invalid(not_kept()))))?;
+        let typed = typed.map_err(|error| said(kind_unread(error, hidden, || Rejected::invalid(not_kept()))))?;
         if typed.is_none_or(|typed| typed.kind != SecretKind::Password) {
             return Err(not_kept());
         }
@@ -3032,16 +3051,17 @@ impl WayIn {
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == login)).cloned();
         let mut hidden = false;
+        let (hubs, typed) = self.vault_item_read(&login)?;
         if let Some(thread) = &caller.thread {
             if !self.vault_reaches(&thread.id, &login).await? {
                 return Err(not_kept());
             }
             hidden = self.kept_from(&caller, &login, policy.as_ref());
         }
-        if self.hub_keeps(&login)? {
+        if hubs {
             return Err(not_kept());
         }
-        let typed = self.keys.try_secret_typed(&login).map_err(|error| kind_unread(error, hidden, not_kept))?.ok_or_else(not_kept)?;
+        let typed = typed.map_err(|error| kind_unread(error, hidden, not_kept))?.ok_or_else(not_kept)?;
         if typed.kind != SecretKind::Password {
             return Err(not_kept());
         }
@@ -3354,8 +3374,7 @@ impl WayIn {
         let target = self.vault_unlock_target(ask, part, found.map(pill_proto::ask::Part::changed_rev), false).await;
         let typed = match found.and_then(crate::vault_unlock::unlocks_item) {
             Some((secret, _)) => {
-                // One that could not be read is not one that is not kept.
-                let typed = self.keys.try_secret_typed(secret).map_err(|error| Rejected::Failed { error })?;
+                let typed = self.keys.try_secret_typed(secret);
                 self.vault_unlock_for_link(&row, part, secret, typed, caller.thread.is_none() || caller.assistant).await?
             }
             None => Typed::default(),
@@ -3410,11 +3429,10 @@ impl WayIn {
         if !own && crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is taken for it"));
         }
-        // Not read is not "not kept": asked for again, the link as good as it was.
-        let typed = typed.map_err(|error| Rejected::Failed { error })?;
         // His assistant by the workspace's own word, as `vault_caller` reads
         // it: any other thread outside projects is not.
         let assistants = ws.as_ref().and_then(|ws| ws.assistant_thread.as_ref()).is_some_and(|thread| thread.as_str() == minter);
+        // Not read is not "not kept": asked for again, the link as good as it was.
         let typed = self.vault_unlock_for_link(&row, part, &ticket.name, typed, members || assistants).await.map_err(|rejected| match rejected {
             unread @ Rejected::Failed { .. } => unread,
             _ => Rejected::invalid("nothing is kept for this request"),

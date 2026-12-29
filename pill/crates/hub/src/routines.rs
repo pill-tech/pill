@@ -3587,13 +3587,20 @@ pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), n
     let vault_locked = keys.vault_lock_on();
     let mut size = 0;
     for (var, name) in pairs {
+        // The store not read is so of any name: said before the reach is,
+        // or it would tell one out of reach from one not kept.
+        let unread = |_| format!("the secret `{name}` could not be read");
+        let hubs = crate::way_in::hub_keeps(keys, name).map_err(unread)?;
+        let refusal = keys.typed_refusal(name);
+        if refusal.as_ref().is_err_and(|why| crate::keys::is_unread_err(why)) {
+            return Err(unread(String::new()));
+        }
         if !uses.get(name).copied().unwrap_or(*unowned) {
             return Err(not_kept(name));
         }
         // Kept by the hub for a provider, a channel, a Git account or an
         // MCP server, or a sign-in it holds: within reach, it is said so.
-        let unread = |_| format!("the secret `{name}` could not be read");
-        if crate::way_in::hub_keeps(keys, name).map_err(unread)? {
+        if hubs {
             return Err(hub_own(name));
         }
         // A vaulted card, password, TOTP key or custom secret (VC-1) is
@@ -3601,7 +3608,7 @@ pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), n
         // a job a login's password itself
         // (`WayIn::vault_password_for_job`), and a routine none.
         // Its kind not read, it may be one of those: given to nothing.
-        if let Some(why) = keys.typed_refusal(name).map_err(unread)? {
+        if let Some(why) = refusal.map_err(unread)? {
             return Err(why);
         }
         let value = match unlocked {
@@ -3974,6 +3981,8 @@ mod tests {
         let given = |name: &str| secret_env(&keys, &(HashMap::new(), true), &[name.to_owned()], &BTreeMap::new(), None);
         for (unread, read_again) in [
             ("UPDATE secret_meta SET kind = x'ff' WHERE name = 'CARD'", "UPDATE secret_meta SET kind = 'card' WHERE name = 'CARD'"),
+            // A kind this hub does not know (a newer hub's) is no plain one's.
+            ("UPDATE secret_meta SET kind = 'passkey' WHERE name = 'CARD'", "UPDATE secret_meta SET kind = 'card' WHERE name = 'CARD'"),
             ("ALTER TABLE secret_meta RENAME COLUMN kind TO away", "ALTER TABLE secret_meta RENAME COLUMN away TO kind"),
         ] {
             keys.test_conn().execute_batch(unread).unwrap();
@@ -3982,9 +3991,14 @@ mod tests {
             assert!(keys.try_secret("CARD").is_err() && keys.secret("CARD").is_none(), "nor any other consumer's: {unread}");
             keys.test_conn().execute_batch(read_again).unwrap();
         }
-        // Whether it is the hub's own not read, it is given to nothing either.
+        // Whether it is the hub's own not read, it is given to nothing either;
+        // and one out of reach is refused as one never kept, whatever is not
+        // read.
+        let walled = |name: &str| secret_env(&keys, &(HashMap::from([("OLD".to_owned(), false)]), true), &[name.to_owned()], &BTreeMap::new(), None).unwrap_err().replace(name, "X");
+        assert_eq!(walled("OLD"), walled("NONE"));
         keys.test_conn().execute_batch("ALTER TABLE hub_secret RENAME TO away").unwrap();
         assert_eq!(given("OLD"), Err("the secret `OLD` could not be read".to_owned()));
+        assert_eq!(walled("OLD"), walled("NONE"), "the hub's own not read");
         keys.test_conn().execute_batch("ALTER TABLE away RENAME TO hub_secret").unwrap();
         assert!(given("CARD").unwrap_err().contains("vaulted") && given("OLD").is_ok());
         let _ = std::fs::remove_dir_all(&dir);

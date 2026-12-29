@@ -376,7 +376,7 @@ impl Keys {
             |row| provenance_of(row, 0),
         )
         .optional()
-        .map_err(|err| format!("keys.db: {err}"))
+        .map_err(super::read_err)
     }
 
     /// Which source synced the secret kept under `name`, told too of one whose
@@ -456,14 +456,16 @@ impl Keys {
     }
 
     /// Whether what is noted of any of one source's items (its kind, label or
-    /// metadata) cannot be read, or why none could be.
+    /// metadata) cannot be read, a kind this hub does not know among them, or
+    /// why none could be.
     pub(crate) fn synced_notes_unread(&self, source_id: &str) -> Result<bool, String> {
         let failed = |err: rusqlite::Error| format!("keys.db: {err}");
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT m.kind, m.label, m.meta_json FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1").map_err(failed)?;
         let mut rows = stmt.query([source_id]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
-            if (0..3).any(|at| row.get::<_, Option<String>>(at).is_err()) {
+            let read = || Typed::read(row.get(0)?, row.get(1)?, row.get(2)?);
+            if read().is_err() {
                 return Ok(true);
             }
         }
@@ -829,6 +831,11 @@ mod tests {
         // None noted is as it ever was.
         sql("UPDATE secret_meta SET sync_state = NULL WHERE name = '1p/a'");
         assert_eq!(keys.try_provenance("1p/a").unwrap().unwrap().sync_state, SyncState::Synced);
+        // Nor is a kind this version does not know read.
+        assert_eq!((keys.synced_notes_unread("vs_a"), keys.synced_notes_unread("vs_b")), (Ok(false), Ok(false)));
+        sql("UPDATE secret_meta SET kind = 'passkey' WHERE name = '1p/a'");
+        assert_eq!((keys.synced_notes_unread("vs_a"), keys.synced_notes_unread("vs_b")), (Ok(true), Ok(false)));
+        sql("UPDATE secret_meta SET kind = NULL WHERE name = '1p/a'");
         // Its id, then its source: it may be any source's then.
         sql("UPDATE secret_meta SET external_id = x'ff' WHERE name = '1p/a'");
         assert_eq!((names("vs_a"), unread("vs_a")), (vec!["1p/b".to_owned()], one(true, None)));

@@ -1112,8 +1112,8 @@ impl WayIn {
                     return Err(Rejected::invalid("that provider's key cannot be kept under its name: name the key otherwise"));
                 }
                 writing = Some(self.vault_writing().await?);
-                let prior = self.keys.secret(&name).map(|(value, _)| value);
-                if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
+                // Not read, it may be one.
+                if self.keys.try_holds_sign_in(&name).map_err(|error| Rejected::Failed { error })? {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: name the key otherwise")));
                 }
                 let before = self.keys.put_secret_over(&name, key, self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the key could not be kept: {error}") })?;
@@ -2975,12 +2975,13 @@ impl WayIn {
         }
         // One the Vault password locks is the owner's own: it does not open
         // here, so it is never taken as none, written over, nor let go when
-        // what this is for is refused.
-        if self.keys.vault_sealed(name) {
+        // what this is for is refused. Not read, it may be one, or hold a
+        // sign-in: neither is taken for none.
+        let unread = |error| Rejected::Failed { error };
+        if self.keys.try_vault_sealed(name).map_err(unread)? {
             return Err(Rejected::invalid(format!("`{name}` is locked by the Vault password: it is not put over")));
         }
-        let prior = self.keys.secret(name).map(|(value, _)| value);
-        if prior.as_deref().is_some_and(crate::signed_in::Held::is_held) {
+        if self.keys.try_holds_sign_in(name).map_err(unread)? {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is not put over")));
         }
         Ok(())
@@ -5644,17 +5645,17 @@ impl WayIn {
         if !with_us(now.as_ref()) {
             return not_kept(now.as_ref());
         }
-        // The version it is kept as, and what was kept there before it.
+        // Once it is kept: what was there before it, as it was sealed, so it
+        // is put back whether or not it opens or its kind is read.
         let mut ours = None;
         // Looked at again: the record may have changed since it was taken.
         let (credential, failed) = match (foreign, other, may) {
             (Some(foreign), _, _) => (Self::held_under(&row), Some(foreign)),
             (None, Some(other), _) => (Self::held_under(&row), Some(format!("this account's person is already signed in as `{other}`"))),
             (None, None, Ok(credential)) => {
-                let before = self.keys.secret(&credential).map(|(value, _)| value);
-                match self.keys.put_secret(&credential, &held.to_secret(), self.clock.now()) {
-                    Ok(version) => {
-                        ours = Some((version, before));
+                match self.keys.put_secret_over(&credential, &held.to_secret(), self.clock.now()) {
+                    Ok(before) => {
+                        ours = Some(before);
                         (credential, None)
                     }
                     Err(error) => (credential, Some(format!("the hub could not keep it: {error}"))),
@@ -5675,14 +5676,8 @@ impl WayIn {
         // was kept, or the write failed): it goes, and what was there before
         // it is back, while a move still waits to copy.
         if told.is_err() {
-            if let Some((_, before)) = ours.take().filter(|(version, _)| self.keys.secret(&credential).is_some_and(|(_, now)| now == *version)) {
-                let undone = match before {
-                    Some(before) => self.keys.put_secret(&credential, &before, self.clock.now()).map(|_| ()),
-                    None => self.keys.drop_secret(&credential).map(|_| ()),
-                };
-                if let Err(err) = undone {
-                    eprintln!("pill-hub: what was kept of a sign-in of `{account}` the record did not take could not be let go: {err}");
-                }
+            if let Some(before) = ours.take() {
+                self.put_back(&credential, &before);
             }
         }
         // A hub-run sign-in is over, or another was started in its place: its
@@ -13362,6 +13357,43 @@ esac
         k.stop().await;
     }
 
+    /// Whether what a pasted key would be put over is locked by the Vault
+    /// password, or holds a sign-in, not read: it is never put over. Nor is a
+    /// sign-in whose kind alone is not read taken for none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_may_be_a_sign_in_is_never_put_over() {
+        let k = keyed("put-over-unread").await;
+        let keys = &k.hub.keys;
+        let sql = |text: &str| keys.test_conn().execute_batch(text).unwrap();
+        let held = crate::signed_in::Held::token("tok-held".into()).to_secret();
+        for name in ["a-sign-in", "dictation:groq"] {
+            keys.put_secret(name, &held, 1).unwrap();
+        }
+        keys.put_secret("a-key", "a-key-0123456789", 1).unwrap();
+        let over = |name: &str| k.hub.way.may_be_put_over(name);
+        let dictation = async || {
+            let args = json!({ "mode": "api", "provider": "groq", "base_url": "http://127.0.0.1:3/v1", "model": "whisper-1", "wire_format": "audio_transcriptions", "key": "sk-dictation" });
+            k.hub.way.send(k.owner.clone(), None, "dictation.set_transcription", args, vec![]).await
+        };
+        assert!(matches!(over("a-sign-in"), Err(Rejected::Invalid { .. })) && over("a-key").is_ok(), "the premise");
+        assert!(matches!(dictation().await, Err(Rejected::Invalid { .. })), "the premise");
+
+        sql("UPDATE secret_meta SET kind = x'ff' WHERE name IN ('a-sign-in', 'dictation:groq')");
+        assert!(matches!(over("a-sign-in"), Err(Rejected::Invalid { .. })));
+        let refused = dictation().await;
+        assert!(matches!(&refused, Err(Rejected::Invalid { reason }) if reason.contains("holds a sign-in")), "{refused:?}");
+        for (table, column) in [("secret", "vault_sealed"), ("secret_meta", "held")] {
+            sql(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO away"));
+            for name in ["a-sign-in", "a-key"] {
+                let refused = over(name);
+                assert!(matches!(&refused, Err(Rejected::Failed { error }) if error.contains("keys.db")), "{column}, {name}: {refused:?}");
+            }
+            sql(&format!("ALTER TABLE {table} RENAME COLUMN away TO {column}"));
+        }
+        assert_eq!(keys.try_secret_raw("dictation:groq").unwrap().expect("kept").0, held, "never written over");
+        k.stop().await;
+    }
+
     /// A key kept for a change a move overtakes is put back, or let go,
     /// before the hub is copied: the copy has the change whole or not at all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -14629,10 +14661,14 @@ mod senders {
             held
         };
         let (credential, flow) = ("account:Claude Max", crate::oauth::kept_under(account));
-        let kept = || hub.keys.secret(credential).map(|(value, _)| value);
+        let kept = || hub.keys.try_secret_raw(credential).unwrap().map(|(value, _)| value);
+        let kind_is = |kind: &str| hub.keys.test_conn().execute(&format!("UPDATE secret_meta SET kind = {kind} WHERE name = ?1"), [credential]).unwrap();
 
+        // The last: what was kept before is not read once it was looked at,
+        // as the finish waits for the vault. It is put back all the same,
+        // never taken for none.
         let old = held("the-old", "anthropic").to_secret();
-        for (n, (provider, before)) in [("anthropic", None), ("codex", None), ("anthropic", Some(old.clone()))].into_iter().enumerate() {
+        for (n, (provider, before)) in [("anthropic", None), ("codex", None), ("anthropic", Some(old.clone())), ("anthropic", Some(old.clone()))].into_iter().enumerate() {
             if let Some(before) = &before {
                 hub.keys.put_secret(credential, before, 1_900_000_000_000).unwrap();
             }
@@ -14662,8 +14698,22 @@ mod senders {
             }
             let id = format!("over-{n}");
             let queued = hub.record.write_queue_depth();
+            let vault = if n == 3 { Some(hub.keys.vault_rekey.write().await) } else { None };
             let mut finishing = Box::pin(hub.way.hold_sign_in(&id, account, held("the-new", provider), None, &began, &taken));
             let by = std::time::Instant::now() + Duration::from_secs(20);
+            if let Some(vault) = vault {
+                // It looks at what is kept in the same step it takes its turn.
+                while hub.way.holding.try_lock().is_ok() {
+                    assert!(std::time::Instant::now() < by, "it takes its turn in time");
+                    tokio::select! {
+                        biased;
+                        done = &mut finishing => panic!("the vault is held: {done:?}"),
+                        () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                }
+                assert_eq!(kind_is("x'ff'"), 1);
+                drop(vault);
+            }
             // Kept, where it is; else its end is told to the record.
             let kept_new = || kept().is_some_and(|kept| kept.contains("the-new-token"));
             while !(if provider == "anthropic" { kept_new() } else { hub.record.write_queue_depth() > queued }) {
@@ -14683,6 +14733,10 @@ mod senders {
             assert_eq!((now.state, now.rev), (SignInState::Waiting, again.revision), "{n}: the one started since goes on: {now:?}");
             assert_eq!(kept(), before, "{n}");
             assert!(hub.keys.secret(&flow).is_none(), "{n}: its own flow is over");
+            if n == 3 {
+                assert!(hub.keys.try_secret_typed(credential).is_err(), "as it was");
+                kind_is("NULL");
+            }
         }
 
         // A move begins as it is kept: the copy has the sign-in under way, its

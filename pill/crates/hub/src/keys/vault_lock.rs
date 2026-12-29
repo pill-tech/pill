@@ -122,7 +122,7 @@ impl NamesTold {
         NamesTold(Some(HashSet::new()))
     }
 
-    fn tells(&self, name: &str) -> bool {
+    pub(crate) fn tells(&self, name: &str) -> bool {
         self.0.as_ref().is_none_or(|told| told.contains(name))
     }
 
@@ -732,8 +732,16 @@ impl Keys {
     }
 
     /// Whether the secret kept under `name` is locked by the Vault password.
+    /// False too where that was not read: never what lets one be written over,
+    /// let go or told of ([`Keys::try_vault_sealed`], [`Keys::names_told`]).
     pub(crate) fn vault_sealed(&self, name: &str) -> bool {
-        self.conn().query_row("SELECT vault_sealed FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().ok().flatten().is_some_and(|sealed| sealed != 0)
+        self.try_vault_sealed(name).unwrap_or(false)
+    }
+
+    /// [`Keys::vault_sealed`], or why it could not be read.
+    pub(crate) fn try_vault_sealed(&self, name: &str) -> Result<bool, String> {
+        let sealed = self.conn().query_row("SELECT vault_sealed FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().map_err(super::read_err)?;
+        Ok(sealed.is_some_and(|sealed| sealed != 0))
     }
 
     /// `value` sealed as a vault item's new version is kept, and whether

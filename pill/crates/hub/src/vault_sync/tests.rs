@@ -1758,6 +1758,125 @@ async fn an_item_whose_kind_is_not_read_is_asked_for_again() {
     }
 }
 
+/// The store not read just then is said in the same words of an item out of a
+/// thread's reach and of one never kept, by every use, a purchase and an
+/// unlock; and an item's own row not read is said of none the thread may not
+/// know of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_not_read_tells_no_thread_of_an_item_kept_from_it() {
+    let h = Hub::start("unread-oracle").await;
+    let ((_, thread), (other, _)) = (project_and_thread(&h, "Trips").await, project_and_thread(&h, "Another").await);
+    let agent = Actor::Thread { thread: thread.clone() };
+    let keys = &h.hub.way.keys;
+    let bank = json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://bank.example.com"] }).to_string();
+    for (kind, value) in [("password", bank.as_str()), ("card", A_CARD), ("totp", SEED)] {
+        for (name, owner) in [("THEIRS", format!("project:{other}")), ("HIDDEN", "workspace".to_owned()), ("OURS", "workspace".to_owned())] {
+            h.owner("secret.save", json!({ "name": format!("{name}/{kind}"), "kind": kind, "value": value, "owner": owner })).await.unwrap();
+        }
+        h.owner("secret.set_policy", json!({ "secret": format!("HIDDEN/{kind}"), "allow_projects_list": false })).await.unwrap();
+    }
+    const MACHINE: &str = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let raised = |spec: Value| -> Vec<pill_proto::NewPart> { serde_json::from_value(json!([spec])).unwrap() };
+    // Each way an item is asked for by its name, and what it is refused with.
+    let used = async |like: &str, name: &str| -> String {
+        let refused = match like {
+            "login_fill" => h.send(&agent, "secret.login_fill", json!({ "login": name, "field": "password", "target": "T1", "node": MACHINE })).await.map(drop),
+            "card_fill" => h.send(&agent, "secret.card_fill", json!({ "card": name, "field": "card_number", "target": "T1", "node": MACHINE })).await.map(drop),
+            "totp_code" => h.send(&agent, "secret.totp_code", json!({ "name": name })).await.map(drop),
+            "job" => h.hub.way.job_login_stands(&thread, name, None, true).await.map_err(Rejected::invalid),
+            "spend" => h.hub.way.check_spend_cards(&agent, &raised(json!({ "id": "pay", "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 100, "currency": "EUR", "how_often": "once", "card": name }))).await,
+            "unlock" => h.hub.way.check_vault_unlock_parts(&agent, &mut raised(json!({ "id": "u", "kind": "vault_unlock", "secret": name, "action": "card_fill", "reason": "Pay" }))).await,
+            _ => unreachable!(),
+        };
+        format!("{:?}", refused.expect_err(name)).replace(name, "X")
+    };
+    let uses = [("login_fill", "password"), ("job", "password"), ("card_fill", "card"), ("spend", "card"), ("totp_code", "totp")];
+    let stores = [("secret_meta", "kind"), ("secret_meta", "held"), ("secret_meta", "owner")];
+    for (like, kind) in uses {
+        let theirs = format!("THEIRS/{kind}");
+        for (table, column) in stores {
+            let read_again = column_unread(&h, table, column);
+            let refused = used(like, &theirs).await;
+            assert!(refused.contains("keys.db"), "{like}, {column}: {refused}");
+            assert_eq!(refused, used(like, "NONE").await, "{like}, {column}");
+            read_again();
+        }
+        keys.test_conn().execute_batch("ALTER TABLE hub_secret RENAME TO away").unwrap();
+        assert_eq!(used(like, &theirs).await, used(like, "NONE").await, "{like}, the hub's own");
+        keys.test_conn().execute_batch("ALTER TABLE away RENAME TO hub_secret").unwrap();
+        let read_again = note_damaged(&h, &theirs, "kind");
+        assert_eq!(used(like, &theirs).await, used(like, "NONE").await, "{like}, its row");
+        read_again();
+    }
+
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    let ask = raised(json!({ "id": "u", "kind": "vault_unlock", "secret": "OURS/card", "action": "card_fill", "reason": "Pay" }));
+    let Output::Raised { ask } = h.send(&agent, "ask.raise", json!({ "title": "Unlock the card?", "context": "The booking needs a card the owner keeps locked.", "parts": ask })).await.unwrap().output else { panic!() };
+    for name in ["THEIRS/card", "HIDDEN/card"] {
+        for (table, column) in stores.into_iter().chain([("secret_meta", "external_id")]) {
+            let read_again = column_unread(&h, table, column);
+            let refused = used("unlock", name).await;
+            assert!(refused.contains("could not be read") || refused.contains("keys.db"), "{name}, {column}: {refused}");
+            assert_eq!(refused, used("unlock", "NONE").await, "{name}, {column}");
+            read_again();
+        }
+        let read_again = note_damaged(&h, name, "kind");
+        assert_eq!(used("unlock", name).await, used("unlock", "NONE").await, "{name}: its row");
+        read_again();
+        // Where it was synced from, too.
+        keys.test_conn().execute("UPDATE secret_meta SET source_id = 'vs_x', sync_state = 'merging' WHERE name = ?1", [name]).unwrap();
+        assert_eq!(used("unlock", name).await, used("unlock", "NONE").await, "{name}: its source");
+        keys.test_conn().execute("UPDATE secret_meta SET source_id = NULL, sync_state = NULL WHERE name = ?1", [name]).unwrap();
+    }
+    let read_again = note_damaged(&h, "OURS/card", "kind");
+    assert!(used("unlock", "OURS/card").await.contains("keys.db"), "one it may know of is said to be not read");
+    // A link's form, of an item given to other work since it was asked for.
+    let linked = async || h.hub.way.vault_unlock_for_link(&ask, "u", "OURS/card", keys.try_secret_typed("OURS/card"), false).await;
+    assert!(matches!(linked().await, Err(Rejected::Failed { .. })));
+    keys.test_conn().execute("UPDATE secret_meta SET owner = ?1 WHERE name = 'OURS/card'", [format!("project:{other}")]).unwrap();
+    let refused = linked().await;
+    assert!(matches!(&refused, Err(Rejected::Invalid { .. })), "{refused:?}");
+    read_again();
+}
+
+/// An item its owner keeps from projects' lists is listed to no thread while
+/// what is noted of it is not read; the owner is told which are not read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_item_not_read_is_listed_to_no_thread() {
+    let h = Hub::start("unread-list").await;
+    let (_, thread) = project_and_thread(&h, "Trips").await;
+    // The only typed one, so that nothing else says a policy is to be read.
+    h.owner("secret.save", json!({ "name": "HIDDEN_CARD", "kind": "card", "value": A_CARD, "label": "The card" })).await.unwrap();
+    h.owner("secret.save", json!({ "name": "PLAIN", "kind": "generic", "value": "a-plain-0123456789" })).await.unwrap();
+    h.owner("secret.set_policy", json!({ "secret": "HIDDEN_CARD", "allow_projects_list": false })).await.unwrap();
+    let listed = async |actor: &Actor| {
+        let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(h.hub.way.as_ref()), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        crate::reads::read(&h.hub.way.record, &with, actor, "secrets.list", json!({})).await
+    };
+    let agent = Actor::Thread { thread };
+    let names = |list: &Value| -> Vec<String> { list["secrets"].as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap().to_owned()).collect() };
+    assert_eq!(names(&listed(&agent).await.unwrap()), ["PLAIN"], "the premise");
+    let one = async |name: &str| listed(&h.member).await.unwrap()["secrets"].as_array().unwrap().iter().find(|one| one["name"] == name).cloned().unwrap();
+    for column in ["kind", "label", "meta_json"] {
+        let read_again = note_damaged(&h, "HIDDEN_CARD", column);
+        assert_eq!(names(&listed(&agent).await.unwrap()), ["PLAIN"], "{column}");
+        assert_eq!(one("HIDDEN_CARD").await["kind_unread"], true, "{column}");
+        read_again();
+    }
+    let read_again = column_unread(&h, "secret_meta", "kind");
+    let refused = listed(&agent).await;
+    assert!(refused.is_err(), "{refused:?}");
+    read_again();
+
+    let read_again = note_damaged(&h, "PLAIN", "owner");
+    assert_eq!((&one("PLAIN").await["owner_unread"], &one("HIDDEN_CARD").await["owner_unread"]), (&json!(true), &Value::Null));
+    // Kept under a name taken already, whosever that is.
+    let refused = h.owner("secret.save", json!({ "name": "PLAIN", "kind": "generic", "value": "another-0123456789" })).await;
+    assert!(matches!(&refused, Err(Rejected::SecretExists { owner: None, .. })), "{refused:?}");
+    read_again();
+}
+
 /// SEC-7A: which of Proton Pass's items has another id is not told while one
 /// it may be cannot be read: none of those is moved, added or let go until it
 /// is.

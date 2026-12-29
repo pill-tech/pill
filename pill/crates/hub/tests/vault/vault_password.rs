@@ -843,6 +843,15 @@ async fn settings_shows_the_vault_only_where_it_is_unlocked() {
     assert_eq!(listed(&pick, "TRAVEL_CARD")["meta"]["last4"], "4242");
     let names = h.client().ask(json!({ "do": "secrets" }));
     assert!(!names.to_string().contains("TRAVEL_CARD"), "{names}");
+    // Whether it is locked not read, it may be: neither told of nor changed.
+    let read_again = not_read(&h, "secret", "vault_sealed", ("name", "TRAVEL_CARD"));
+    let names = h.client().ask(json!({ "do": "secrets" }));
+    assert!(names["ok"] == true && !names.to_string().contains("TRAVEL_CARD"), "{names}");
+    for change in [json!({ "do": "secret", "name": "TRAVEL_CARD", "value": "x-0123456789" }), json!({ "do": "secret", "name": "TRAVEL_CARD", "drop": true })] {
+        let refused = h.client().ask(change);
+        assert!(refused["ok"] == false && refused.to_string().contains("keys.db"), "{refused}");
+    }
+    read_again();
 
     let open = h.list(Some(&first));
     assert_eq!((&open["vault_locked"], &listed(&open, "TRAVEL_CARD")["meta"]["last4"]), (&json!(false), &json!("4242")), "{open}");
