@@ -415,6 +415,8 @@ async function integration(app, tag, mode, offered, finger) {
       await app.send("Input.insertText", { text: v });
       await wait(150);
     }
+    // Typing counts as a press too, for seconds after: only once it has worn off does the browser hold a page back.
+    if (!fresh) await app.until("!navigator.userActivation.isActive", 15_000);
     await press(app, offered ? "/^Connect PagerDuty$/" : "/^Continue to PagerDuty$/", fresh);
   };
   await sheet();
