@@ -615,6 +615,105 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
     }
   });
 
+  test("on a phone the way to another View stands right after the name, short or cut, either way round, clear of the bar's tools", async () => {
+    // With Refresh in the bar beside View actions, on a machine that never connects: nothing runs.
+    cmd(app.hub, "node.pair", { name: "Away for the bar", public_key: `sha256:${"7c".repeat(32)}` });
+    const node = rows(app.hub, "node").find((n) => n.name === "Away for the bar").id;
+    const actions = [{ name: "signups", script: "echo 1", dataset: "signups", target_node: node }];
+    const LONG = "Weekly signups by channel, region and plan";
+    const far = rows(app.hub, "project").find((p) => p.name === "Security report").id;
+    const made = [];
+    const put = (slug, title, project = w.project) => {
+      // An agent's label is 24 characters at most: a longer name is one a person gave it, by Rename.
+      const page = publish({ slug, title: title.slice(0, 7).trim(), html: viewHtml(title, [["Signups", "240"]]), actions }, project).id;
+      made.push(page);
+      if (title.length > 7) cmd(app.hub, "sidebar_page.update_meta", { page, title });
+    };
+    put("bar-short", "Growth");
+    put("bar-long", LONG);
+    put("bar-far", LONG, far);
+    put("bar-far-other", "Growth", far);
+    put("bar-alone", "Growth", w.empty);
+    // Every distance along the line from where it starts: the left, or right to left the right.
+    const measure = `(() => {
+      const rtl = getComputedStyle(document.documentElement).direction === "rtl";
+      const box = (e) => { const b = e.getBoundingClientRect(); return { start: rtl ? innerWidth - b.right : b.left, end: rtl ? innerWidth - b.left : b.right, mid: (b.top + b.bottom) / 2, width: b.width, height: b.height }; };
+      const bar = document.querySelector(".vw-screen .u-bar");
+      const name = bar.querySelector(".u-bar-t");
+      const words = document.createRange();
+      words.selectNodeContents(name);
+      const ink = box(words), room = box(name);
+      const way = bar.querySelector(".vw-switch");
+      const at = way && box(way), glyph = way && box(way.querySelector("svg"));
+      const tools = [...bar.querySelectorAll(".u-bar-tools > *")].map((e) => e.querySelector("svg") ?? e).map(box).filter((b) => b.width > 0);
+      // How far a press on its middle lines reaches it: what is drawn over it takes its own.
+      const reach = (dx, dy) => { const b = way.getBoundingClientRect(); let n = 0; for (let i = -30; i <= 30; i++) if (way.contains(document.elementFromPoint(b.left + b.width / 2 + dx * i, b.top + b.height / 2 + dy * i))) n++; return n; };
+      const mid = way && way.getBoundingClientRect(), top = way && document.elementFromPoint(mid.left + mid.width / 2, mid.top + mid.height / 2);
+      const nameEnd = Math.min(ink.end, room.end);
+      return {
+        phone: document.documentElement.dataset.uAt, trail: bar.dataset.trail ?? null, words: name.textContent,
+        cut: name.scrollWidth > name.clientWidth, nameEnd, nameStart: room.start, trailEnd: box(bar.querySelector(".u-cr")).end,
+        gap: way && glyph.start - nameEnd, row: way && Math.abs(glyph.mid - ink.mid), box: way && [at.width, at.height], reach: way && [reach(1, 0), reach(0, 1)], over: way && !way.contains(top) ? (top?.getAttribute("class") ?? top?.tagName ?? "nothing") : null,
+        tools: tools.length, clear: tools[0].start - (way ? glyph.end : nameEnd), last: tools.at(-1).end, wide: innerWidth,
+        sideways: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, bar.scrollWidth - bar.clientWidth),
+      };
+    })()`;
+    const open = async (slug, project = w.project) => {
+      await go({ kind: "view", slug }, project);
+      await ready();
+      // An earlier test's toast, its time held while a menu was open, stands over a phone's bar until it goes.
+      await app.until("!document.querySelector('.u-toast-item')", 10_000);
+      await sleep(400);
+      return app.run(measure);
+    };
+    /** Beside its name on one line, clear of the tools, with nothing past the page. */
+    const beside = (m, what) => {
+      assert.deepEqual([m.phone, m.trail, m.sideways], ["phone", "inline", 0], `${what}: ${J(m)}`);
+      assert.ok(m.gap >= 2 && m.gap <= 12, `${what}: the way to another View is ${m.gap}px from the name: ${J(m)}`);
+      assert.ok(m.row <= 3, `${what}: on the name's line: ${J(m)}`);
+      assert.deepEqual(m.box, [44, 44], `${what}: a finger's target: ${J(m)}`);
+      assert.ok(m.clear >= 8 && m.last <= m.wide, `${what}: clear of the bar's tools: ${J(m)}`);
+      assert.ok(m.nameStart >= m.trailEnd - 1, `${what}: after its trail: ${J(m)}`);
+    };
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      assert.equal(await app.run("matchMedia('(pointer: coarse)').matches"), true, "a finger");
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        const short = await open("bar-short");
+        beside(short, `${dir}, a short name`);
+        assert.deepEqual([short.words, short.cut, short.tools], ["Growth", false, 2], J(short));
+        assert.ok(short.reach[0] >= 43 && short.reach[1] >= 43, `${dir}: all of its target is its own: ${J(short)}`);
+        const long = await open("bar-long");
+        beside(long, `${dir}, a long name`);
+        assert.deepEqual([long.words, long.cut, long.tools], [LONG, true, 2], J(long));
+        const both = await open("bar-far", far);
+        beside(both, `${dir}, a long name after a long trail`);
+        assert.equal(both.cut, true, J(both));
+        // The sync's words stand before the tools: the name gives them the room.
+        await app.run(`__pill.showSync({ phase: "history", initial: false, rows: 3460, totalRows: 10175 }).then(() => true)`);
+        try {
+          await app.until("(document.querySelector('.vw-screen .u-bar-tools > .sy-st')?.getBoundingClientRect().width ?? 0) > 0", 10_000);
+          await sleep(300);
+          const syncing = await app.run(measure);
+          beside(syncing, `${dir}, a long name while it syncs`);
+          assert.equal(syncing.tools, 3, J(syncing));
+        } finally {
+          await app.run("__pill.showSync(null).then(() => true)");
+        }
+        // The only View on its sidebar has no other to go to: the name alone, whole.
+        const alone = await open("bar-alone", w.empty);
+        assert.deepEqual([alone.gap, alone.cut, alone.sideways], [null, false, 0], `${dir}, a View alone: ${J(alone)}`);
+      }
+    } finally {
+      await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+      for (const page of made) cmd(app.hub, "sidebar_page.delete", { page });
+    }
+  });
+
   test("the age of a View's data, and a refresh that failed, are in its bar and in About; a phone says only what is wrong", async () => {
     const v = publish({ slug: "with-data", title: "With data", html: viewHtml("With data", [["A", "1"]]) });
     cmd(app.hub, "sidebar_page.dataset_put", { page: v.id, name: "builds", data: { n: 1 } });

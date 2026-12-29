@@ -700,20 +700,24 @@ html[data-u-at="phone"] .vw-index .vw-open {
 html[data-u-at="phone"] .vw-index .vw-irow > .vw-le {
   padding-inline-end: calc(var(--u-gutter) - 6px);
 }
-/* A phone's pushed bar centres the title: the View's icon stays in the sidebar row, the way to another View beside it. */
+/* A phone's bar starts with its trail, then the title: the View's icon stays in the sidebar row, and the way to another
+   View is right after the title, however short. Neither column takes the bar's spare room; a long title is cut. */
 html[data-u-at="phone"] .vw-screen .vw-bar-ic {
   display: none;
 }
 html[data-u-at="phone"] .vw-screen .u-bar-who:has(.vw-switch) {
-  grid-template-columns: minmax(0, auto) auto;
-  align-items: center;
-  /* The way to another View stands by the name, however wide the row is. */
+  grid-template-columns: minmax(0, max-content) auto;
   justify-content: start;
+  align-items: center;
 }
 html[data-u-at="phone"] .vw-screen .u-bar-end > .vw-switch {
   width: 44px;
   margin-inline: -8px -14px;
   background: none;
+}
+/* Its glyph ends where the bar's tools begin: the sync's words, which have no box round them as a tool has, stand off it. */
+html[data-u-at="phone"] .vw-screen .u-bar-tools > .sy-st {
+  margin-inline-start: 12px;
 }
 /* The groups stand in a box of their own, so the phone's edge to edge list is said here too. */
 html[data-u-at="phone"] .vw-index .vw-groups .vw-ledger {
