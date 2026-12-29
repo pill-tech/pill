@@ -1160,7 +1160,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
       if (type === "p" && /um-int-now/.test(props.class)) out.now = kids.join("");
       if (type === Btn) out.buttons.push({ says: kids.join(""), press: props.onClick });
       if (type === WayLine) out.lines.push(props.words);
-      if (props.label === "Address you were sent to") out.field = true;
+      if (props.label === "Address you were sent to" || props.label === "Link you landed on") out.field = true;
       walk(kids);
     };
     walk(tree);
@@ -2474,7 +2474,7 @@ test("the paste always says where its address is found, the page is a plain pres
   assert.equal(says("hub"), "Copy it from the address bar after you approve.", "opened by hand");
   assert.equal(sheet.field().hint, says(undefined));
   assert.match(body, /placeholder=\{siteOf\(started\(\)\?\.redirect_uri\) \? `Starts with \$\{siteOf\(started\(\)\?\.redirect_uri\)\}` : undefined\}/, "never an address that looks filled in");
-  assert.match(body, /<Show when=\{auto\(\) \|\| opened\(\)\}>\s+<div class="um-int-f">\s+<Btn icon="i-open" onClick=\{\(\) => \(auto\(\) \? void openAgain\(\) : reopen\(\)\)\}>\s+Open the page again/);
+  assert.match(body, /<Show when=\{opened\(\)\}>\s+<div class="um-int-f">\s+<Btn icon="i-open" onClick=\{reopen\}>\s+Open the page again/);
   assert.match(body, /get busy\(\) \{\s+return sending\(\);/, "read by the button alone, never as act is made");
   assert.match(body, /get busy\(\) \{\s+return asked && sending\(\);/, "nor where nothing catches the return");
   assert.match(SHEET, /busy\?: boolean;/);
@@ -2515,13 +2515,148 @@ test("caught on this device: the port tried first, listening before the page ope
   assert.equal(sheet.alt().label, "Stop waiting");
 });
 
-test("caught on this device: a page the browser may have held back is waited on as ever, never asked for or watched for", async () => {
-  for (const ua of [CHROME, SAFARI.mac]) {
-    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge(), ua, active: false });
+/** The wait's own words, drawn, where returns are caught. */
+const CAUGHT_WAITS = ["Waiting", "Waiting for sign-in"];
+/** What the help clock listens for once the page was tried, and with it the watch on a page that may have been held back. */
+const HELP_WATCH = ["blur", "focus", "visibilitychange"];
+const BOTH_WATCH = ["blur", "blur", "focus", "visibilitychange", "visibilitychange"];
+
+test("caught on this device: a page the browser may have held back is the member's to open while it listens; pressed, it is waited on", async () => {
+  for (const [ua, active] of [[CHROME, false], [SAFARI.mac, true]]) {
+    const device = captureBridge();
+    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: device, ua, active });
     sheet.act().on();
     await opened(sheet);
-    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched()], ["Open the page again", true, false, ["blur", "focus", "visibilitychange"]], "the help clock's own three, once each");
+    await tick(20);
+    const act = sheet.act();
+    assert.deepEqual([act.label, act.icon, act.quiet], ["Open Zoho Cliq", "i-open", false], "the one next step");
+    assert.deepEqual([sheet.drawn().wait, sheet.drawn().now], [null, TO_OPEN], "nothing spins");
+    assert.ok(!sheet.spoken.includes(TO_OPEN), "read out where it stands, never twice");
+    assert.ok(sheet.primaryFocused());
+    assert.deepEqual(sheet.watched(), BOTH_WATCH);
+    assert.equal(device.open().length, 1, "listening all along");
+    act.on();
+    assert.equal(sheet.tried.length, 2, "in the press itself: WebKit opens nothing after it");
+    assert.deepEqual([act.label, act.quiet], ["Open the page again", true], "the same button, renamed: its focus kept");
+    assert.deepEqual([sheet.drawn().wait, sheet.drawn().now, sheet.watched()], [CAUGHT_WAITS, null, HELP_WATCH]);
+    // The other half of a double press.
+    act.on();
     sheet.alt().on();
+    assert.deepEqual([sheet.tried.length, sheet.stage()], [2, "working"]);
+    await tick(PRESS_APART);
+    sheet.alt().on();
+    assert.equal(sheet.stage(), "idle");
+    sheet.act().on();
+    await opened(sheet, 3);
+    assert.equal(sheet.act().label, "Open Zoho Cliq", "each try asks anew");
+    sheet.close();
+  }
+});
+
+test("caught on this device: a page held back that opened after all is waited on, and one that came back was open", async () => {
+  const begun = async () => {
+    const device = captureBridge();
+    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: device, active: false });
+    sheet.act().on();
+    await opened(sheet);
+    await tick();
+    assert.equal(sheet.act().label, "Open Zoho Cliq");
+    return { device, sheet };
+  };
+  for (const goes of ["blur", "hide"]) {
+    const { sheet } = await begun();
+    sheet[goes]();
+    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.drawn().wait], ["Open the page again", true, CAUGHT_WAITS], goes);
+    sheet.close();
+  }
+  const { device, sheet } = await begun();
+  device.caught("code=c&state=st-9");
+  await waitFor(() => finishes(sheet).length === 1, { label: "handed to the hub" });
+  assert.deepEqual([sheet.act(), sheet.drawn().now, sheet.drawn().wait, sheet.watched()], [null, null, ["Waiting", "Connecting to Zoho Cliq"], HELP_WATCH]);
+});
+
+test("nothing listens and the page may be held back: the page first, then the link; a machine that listens after all asks for the page still", async () => {
+  const begun = async () => {
+    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge({ none: true }), active: false });
+    sheet.act().on();
+    await opened(sheet);
+    sheet.effects();
+    await tick(20);
+    return sheet;
+  };
+  const sheet = await begun();
+  const act = sheet.act();
+  assert.deepEqual([act.label, act.icon, act.busy, sheet.drawn().now, sheet.drawn().field, sheet.drawn().buttons.length], ["Open Zoho Cliq", "i-open", false, TO_OPEN, true, 0]);
+  assert.equal(sheet.focused(), 0, "no caret before there is a link");
+  sheet.enter();
+  assert.deepEqual([sheet.tried.length, act.label, act.icon], [2, "Finish", undefined], "Enter does what the primary does");
+  assert.ok(!sheet.said.includes("Paste the link first."));
+  sheet.effects();
+  await tick(20);
+  assert.equal(sheet.focused(), 1);
+  assert.deepEqual([sheet.drawn().wait, sheet.drawn().buttons.map((b) => b.says)], [CAUGHT_WAITS, ["Open the page again"]]);
+  sheet.close();
+  // A link typed says the page was open.
+  const typed = await begun();
+  typed.paste(BACK);
+  typed.act().on();
+  assert.deepEqual([typed.tried.length, finishes(typed)], [1, [BACK]]);
+  typed.close();
+  const heard = await begun();
+  heard.hears("listening");
+  assert.deepEqual([heard.act().label, heard.act().quiet, heard.drawn().now], ["Open Zoho Cliq", false, TO_OPEN]);
+  heard.close();
+});
+
+test("a phone that cannot listen has its page opened in the press itself, its port not asked for again first", async () => {
+  const uri = "http://localhost:5000/callback";
+  const device = captureBridge({ opens: true, taken: [5000] });
+  const sheet = await remoteSheet({ way: PINNED(uri), start: comesBack(uri), end: never, capture: device, phone: true, ua: SAFARI.iphone, active: true });
+  sheet.act().on();
+  await opened(sheet);
+  await tick();
+  assert.equal(sheet.act().label, "Open Zoho Cliq");
+  const asked = device.starts.length;
+  sheet.act().on();
+  assert.deepEqual([sheet.tried.length, device.starts.length, sheet.act().label], [2, asked, "Finish"]);
+  sheet.close();
+  // Its page opened by the app and closed, the port gone since: the press is spent by the time that is known.
+  const lost = captureBridge({ opens: true });
+  const again = await remoteSheet({ start: comesBack(), end: never, capture: lost, phone: true, ua: SAFARI.iphone, active: true });
+  again.act().on();
+  await waitFor(() => lost.open().some((c) => c.authorize_url), { label: "the page opened by the device" });
+  await tick();
+  assert.deepEqual([again.act().label, again.act().quiet, again.drawn().now, again.tried.length], ["Open the page again", true, null, 0], "opened by the app, no press needed");
+  lost.end("cancelled");
+  lost.bridge.oauthCaptureStart = async () => ({ status: "port_in_use" });
+  again.act().on();
+  await opened(again);
+  await tick();
+  assert.equal(again.act().label, "Open Zoho Cliq", "tried after the press, so held back");
+  again.act().on();
+  assert.deepEqual([again.tried.length, again.act().label], [2, "Finish"]);
+  again.close();
+});
+
+test("the desktop app opens the page itself, press or no press: never asked for; a web view left to open it is", async () => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "open");
+  try {
+    globalThis.__PILL_DESKTOP__ = {};
+    for (const [open, label] of [[() => null, "Open the page again"], [function () {}.bind(null), "Open Zoho Cliq"]]) {
+      Object.defineProperty(globalThis, "open", { configurable: true, writable: true, value: open });
+      for (const capture of [captureBridge(), undefined]) {
+        const sheet = await remoteSheet({ start: capture ? comesBack() : started(), end: never, capture, ua: SAFARI.mac, active: false });
+        sheet.act().on();
+        await waitFor(() => sheet.tried.length === 1, { label: "the page tried" });
+        await tick();
+        assert.equal(sheet.act().label, label, capture ? "caught" : "not caught");
+        sheet.close();
+      }
+    }
+  } finally {
+    delete globalThis.__PILL_DESKTOP__;
+    if (had) Object.defineProperty(globalThis, "open", had);
+    else delete globalThis.open;
   }
 });
 
@@ -2835,7 +2970,8 @@ test("where to copy the link from is said only in the paste, and only while noth
 test("the wait names who is waited on, once the page is open, and is read out in one place", () => {
   const body = KINDS.slice(KINDS.indexOf("export function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("export function RemoteKind") + 10));
   assert.match(body, /`Connecting to \$\{who\}` : opened\(\) \? "Waiting for sign-in" : `Waiting for \$\{who\}`/);
-  assert.match(body, /if \(!up\) openOut\(s\.authorize_url\);\s*if \(auto\(\)\) \{\s*setOpened\(true\);\s*clock\.again\(\);/);
+  assert.match(body, /if \(up\) wasOpened\(\);\s*else tryPage\(s\.authorize_url, \(\) => x\.live\(gen\)\);\s*if \(auto\(\)\) clock\.again\(\);/);
+  assert.match(body, /<Show when=\{!unopened\(\) \|\| view\(\)\.phase === "finishing"\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\s*<Wait quiet>/, "held back, it is asked for in the same place");
   assert.match(body, /<div class="oac-says" role="status">/);
   assert.equal(body.match(/role="status"/g).length, 1);
   assert.match(body, /<Wait quiet>/);
