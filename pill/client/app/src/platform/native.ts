@@ -1042,7 +1042,7 @@ export function desktopReplies(d: PillDesktopApi): Pick<PlatformBridge["push"], 
 }
 
 /** The bridge in the desktop app: the desktop's own part where `__PILL_DESKTOP__` offers one, the web's otherwise. */
-export function createDesktopBridge(desktop: PillDesktopApi | undefined, web: PlatformBridge): PlatformBridge {
+export function createDesktopBridge(desktop: PillDesktopApi | undefined, web: PlatformBridge, page: { open?: unknown } = {}): PlatformBridge {
   const d = desktop ?? {};
   const vault = d.vault;
   return {
@@ -1175,6 +1175,9 @@ export function createDesktopBridge(desktop: PillDesktopApi | undefined, web: Pl
         }
       },
     },
+    // The app that can has put its own `window.open` in place of the web view's (`OUTSIDE`, desktop/src/script.rs); one from
+    // before it leaves the web view's, which is the browser's own.
+    opensOutside: () => !!desktop && typeof page.open === "function" && !/\[native code\]/.test(Function.prototype.toString.call(page.open)),
     async oauthCaptureStart(req) {
       if (!d.oauthCaptureStart || !d.oauthCaptureCancel || !d.onOauthCapture) return { status: "unavailable" };
       try {

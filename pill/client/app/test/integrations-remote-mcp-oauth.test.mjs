@@ -539,7 +539,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /cancel: drop,/, "closing the sheet calls it off on the hub");
   assert.match(body, /label: "Stop waiting"/);
   assert.match(body, /replacesCancel: \(\) => working\(x\)/);
-  assert.match(body, /const openSays = \(\) => \(opened\(\) \? "Open the page again" : `Open \$\{who\}`\);/);
+  assert.match(body, /const openSays = \(\) => \(unopened\(\) \? `Open \$\{who\}` : "Open the page again"\);/);
   assert.match(body, /get label\(\) \{\s+return asked && opened\(\) \? "Finish" : openSays\(\);\s+\},\s+get icon\(\) \{\s+return asked && opened\(\) \? undefined : "i-open";/, "read by the button alone: renamed in place, its focus kept");
   assert.match(body, /const auto = createMemo\(\(\) => captureOffered\(\) === true\);/, "nor is the foot drawn anew at each beat of the hub's status, which `act` would read through it");
   // Nor does the frame read it as it draws the foot, but for Dia's own sheet: the foot would be drawn anew, the button with it.
@@ -966,7 +966,7 @@ const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
  * `line`: whether the hub's line is `down`; `stepMs`: how long a step before the page opens is given.
  * `spoken` what a screen reader is told, and `drawn()` the kind as it stands now: its wait line, and its buttons and lines.
  */
-async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture, active, ua = CHROME, opens = () => {}, line = { down: false }, stepMs = 5000 } = {}) {
+async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture, active, ua = CHROME, opens = () => {}, line = { down: false }, stepMs = 5000, outside } = {}) {
   const hubCalls = [];
   const said = [];
   let polled;
@@ -1050,13 +1050,13 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
   let helpBody;
   const caught = capture && {
     "../CaptureStatus": { NotWorking, PasteHelp, helpTitle: (bounce) => (bounce ? "Open the page again" : "Paste the link instead") },
-    "../../platform": { getPlatform: () => capture.bridge },
+    "../../platform": { getPlatform: () => (outside ? { ...capture.bridge, opensOutside: outside } : capture.bridge) },
     "./oauthBounce": { APP_ORIGIN: "https://app.pill.link", OAUTH_BOUNCE_PATH: "/oauth/callback", connectedBounceOrigin: (linked) => (linked ? "https://app.pill.link" : undefined) },
     "../accountCapture": { captureOffered: () => true, browsesElsewhere: () => false, onFlowCapture: (_flow, fn) => (flowHears.add(fn), () => flowHears.delete(fn)) },
     ...(way.remote_mcp_oauth?.client_id ? { "./catalog": { connectedRoute: C.connectedRoute } } : {}),
     ...(cli ? { "./catalog": { brokered: () => false, cliRoute: () => ({ mode: "paste", uri: "http://127.0.0.1:51180/" }) } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "../../shell/focusBack": focusBack, "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "../../shell/focusBack": focusBack, "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({ opensOutside: outside }) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -2641,24 +2641,15 @@ test("a phone that cannot listen has its page opened in the press itself, its po
 });
 
 test("the desktop app opens the page itself, press or no press: never asked for; a web view left to open it is", async () => {
-  const had = Object.getOwnPropertyDescriptor(globalThis, "open");
-  try {
-    globalThis.__PILL_DESKTOP__ = {};
-    for (const [open, label] of [[() => null, "Open the page again"], [function () {}.bind(null), "Open Zoho Cliq"]]) {
-      Object.defineProperty(globalThis, "open", { configurable: true, writable: true, value: open });
-      for (const capture of [captureBridge(), undefined]) {
-        const sheet = await remoteSheet({ start: capture ? comesBack() : started(), end: never, capture, ua: SAFARI.mac, active: false });
-        sheet.act().on();
-        await waitFor(() => sheet.tried.length === 1, { label: "the page tried" });
-        await tick();
-        assert.equal(sheet.act().label, label, capture ? "caught" : "not caught");
-        sheet.close();
-      }
+  for (const [outside, label] of [[() => true, "Open the page again"], [() => false, "Open Zoho Cliq"]]) {
+    for (const capture of [captureBridge(), undefined]) {
+      const sheet = await remoteSheet({ start: capture ? comesBack() : started(), end: never, capture, ua: SAFARI.mac, active: false, outside });
+      sheet.act().on();
+      await waitFor(() => sheet.tried.length === 1, { label: "the page tried" });
+      await tick();
+      assert.equal(sheet.act().label, label, capture ? "caught" : "not caught");
+      sheet.close();
     }
-  } finally {
-    delete globalThis.__PILL_DESKTOP__;
-    if (had) Object.defineProperty(globalThis, "open", had);
-    else delete globalThis.open;
   }
 });
 

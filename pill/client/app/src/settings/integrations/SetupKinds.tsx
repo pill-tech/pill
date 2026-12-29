@@ -1351,15 +1351,6 @@ const OPENED_WATCH_MS = 2000;
 /** Two presses closer than this are one double press. */
 const DOUBLE_PRESS_MS = 500;
 
-/**
- * Whether the desktop app has put its own `window.open` in place of the web view's (`OUTSIDE`, desktop/src/script.rs): a
- * page is then handed to the member's browser by the app, press or no press. An app from before it leaves the web view's.
- */
-const shellOpens = (): boolean => {
-  const g = globalThis as { __PILL_DESKTOP__?: unknown; open?: unknown };
-  return !!g.__PILL_DESKTOP__ && typeof g.open === "function" && !/\[native code\]/.test(Function.prototype.toString.call(g.open));
-};
-
 /** Two things to undo, as one. */
 const both = (a: (() => void) | undefined, b: () => void) => () => (a?.(), b());
 
@@ -1728,7 +1719,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
    */
   const tryPage = (url: string, live: () => boolean) => {
     // Read before the page is tried, which uses the press up. The desktop app needs none, whatever its web view is.
-    const heldBack = !shellOpens() && !opensUnpressed();
+    const heldBack = getPlatform().opensOutside?.() !== true && !opensUnpressed();
     if (heldBack) watchOpening(live);
     openOut(url);
     // No longer watched for: it opened at once. (`opened` reads as it was until the next flush.)
