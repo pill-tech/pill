@@ -1152,7 +1152,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     redraw = 0;
     const tree = K.RemoteKind({ x, cli });
     redraw = -1;
-    const out = { wait: null, now: null, buttons: [], lines: [], field: false, help: null };
+    const out = { wait: null, now: null, buttons: [], lines: [], field: false };
     const walk = (n) => {
       if (Array.isArray(n)) return n.forEach(walk);
       if (!n || typeof n !== "object" || !("kids" in n)) return;
@@ -3046,7 +3046,7 @@ test("where to copy the link from is said only in the paste, and only while noth
 test("the wait names who is waited on, once the page is open, and is read out in one place", () => {
   const body = KINDS.slice(KINDS.indexOf("export function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("export function RemoteKind") + 10));
   assert.match(body, /`Connecting to \$\{who\}` : opened\(\) \? "Waiting for sign-in" : `Waiting for \$\{who\}`/);
-  assert.match(body, /if \(up\) wasOpened\(\);\s*else tryPage\(s\.authorize_url, \(\) => x\.live\(gen\)\);\s*if \(auto\(\)\) clock\.again\(\);/);
+  assert.match(body, /if \(up\) wasOpened\(up\);\s*else tryPage\(s\.authorize_url, \(\) => x\.live\(gen\)\);\s*if \(auto\(\)\) clock\.again\(\);/);
   assert.match(body, /<Show when=\{!unopened\(\) \|\| view\(\)\.phase === "finishing"\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\s*<Wait quiet>/, "held back, it is asked for in the same place");
   assert.match(body, /<div class="oac-says" role="status">/);
   assert.equal(body.match(/role="status"/g).length, 1);
