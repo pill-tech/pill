@@ -361,9 +361,12 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 .vw-screen .u-bar-end > .vw-switch {
   order: 1;
 }
-/* An iPad's stands as near the name as a mouse's: a 32px face in a finger's 44px target, clear of the name. */
+/* An iPad's stands as near the name as a mouse's: a 32px face in a finger's 44px target, clear of the name. High Contrast
+   leaves that border clear, and stands the keyboard's ring off the face by its width, as any icon button's (forms.css,
+   no-focus-outline.css). */
 @media (pointer: coarse) {
   html[data-u-at="desk"] .vw-screen .u-bar-end > .vw-switch {
+    --u-clear: 6px;
     box-sizing: border-box;
     margin-inline-start: -10px;
     border: 6px solid transparent;

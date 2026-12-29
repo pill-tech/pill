@@ -102,8 +102,6 @@ try {
   for (const device of DEVICES) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 0, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
-    // A finger alone, with no mouse or trackpad beside it.
-    await app.send("Emulation.setEmulatedMedia", { features: device.touch ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) : [] });
     touch = device.touch;
     for (const mode of MODES) {
       await app.run(`(localStorage.setItem("pill.theme", ${J(mode.name)}), true)`);

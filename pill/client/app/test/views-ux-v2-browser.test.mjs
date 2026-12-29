@@ -737,6 +737,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
         frame: document.documentElement.dataset.uAt, x: b.left + b.width / 2, y: b.top + b.height / 2, open: way.getAttribute("aria-expanded") === "true",
         gap: box(way.querySelector("svg")).start - nameEnd, box: [b.width, b.height], face: [way.clientWidth, way.clientHeight], clear: box(way).start + way.clientLeft - nameEnd,
         clip: css.backgroundClip, edge: css.borderTopColor, filled: css.backgroundColor !== "rgba(0, 0, 0, 0)", shade: css.boxShadow, reach,
+        opted: css.forcedColorAdjust, ring: css.outlineStyle === "none" ? "none" : [css.outlineWidth, css.outlineStyle, css.outlineColor, css.outlineOffset].join(" "),
       };
     })()`;
     const faced = (m, filled, what) => {
@@ -749,11 +750,11 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       await sleep(300);
     };
     // A trackpad beside the finger: Chrome emulates none, so the app's own rules for one are let in, then put back.
-    const trackpad = (on) => app.run(`(() => {
+    const trackpad = (on, told = /any-hover: hover\) and \(any-pointer: fine/) => app.run(`(() => {
       const kept = (window.__trackpad ??= []);
       if (!${on}) { for (const [rule, was] of kept.splice(0)) rule.media.mediaText = was; return 0; }
       const walk = (rules) => { for (const rule of rules) {
-        if (rule instanceof CSSMediaRule && /any-hover: hover\\) and \\(any-pointer: fine/.test(rule.media.mediaText)) { kept.push([rule, rule.media.mediaText]); rule.media.mediaText = "all"; }
+        if (rule instanceof CSSMediaRule && ${told}.test(rule.media.mediaText)) { kept.push([rule, rule.media.mediaText]); rule.media.mediaText = "all"; }
         if (rule.cssRules) walk(rule.cssRules);
       } };
       for (const sheet of document.styleSheets) walk(sheet.cssRules);
@@ -801,8 +802,36 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
         faced(open, true, `${dir}, open`);
         await key("Escape");
         await app.until("!document.querySelector('[role=menu]')", 5000);
+        // In High Contrast its border stays clear, its circle has an edge once pointed at, pressed or open, and the keyboard's ring is 2px off that circle.
+        await app.run("(document.activeElement?.blur(), true)");
+        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+        await sleep(300);
+        assert.deepEqual(await app.run("['(forced-colors: active)', '(pointer: coarse)'].map((q) => matchMedia(q).matches)"), [true, true], "High Contrast, and a finger");
+        const sys = await app.run(`(() => { const i = document.createElement("i"); i.style.forcedColorAdjust = "none"; document.body.append(i); const said = ["ButtonBorder", "CanvasText"].map((c) => ((i.style.color = c), getComputedStyle(i).color)); i.remove(); return said; })()`);
+        const contrast = async (edged, ring, what) => {
+          const m = await app.run(measure);
+          assert.deepEqual([m.box, m.face, m.edge, m.opted, m.shade, m.ring], [[44, 44], [32, 32], "rgba(0, 0, 0, 0)", "none", `${edged ? sys[0] : "rgba(0, 0, 0, 0)"} 0px 0px 0px 1px inset`, ring ? `2px solid ${sys[1]} -4px` : "none"], `${dir}, High Contrast, ${what}: ${J(m)}`);
+          assert.equal(m.gap, rest.gap, `${dir}, High Contrast, ${what}: nothing moves`);
+        };
+        await contrast(false, false, "at rest");
+        await hold(way, ["active"]);
+        await contrast(true, false, "pressed");
+        await hold(way, ["focus", "focus-visible"]);
+        await contrast(false, true, "the keyboard on it");
+        await hold(way, []);
+        assert.ok((await trackpad(true, /^\(any-hover: hover\)$/)) >= 1, "High Contrast's rules for a trackpad");
+        await hold(way, ["hover"]);
+        await contrast(true, false, "under a trackpad");
+        await hold(way, []);
+        await trackpad(false);
+        await app.run(`(document.querySelector(${J(WAY)}).setAttribute("aria-expanded", "true"), true)`);
+        await sleep(300);
+        await contrast(true, false, "open");
+        await app.run(`(document.querySelector(${J(WAY)}).setAttribute("aria-expanded", "false"), true)`);
+        await app.send("Emulation.setEmulatedMedia", { features: [] });
       }
     } finally {
+      await app.send("Emulation.setEmulatedMedia", { features: [] });
       await trackpad(false);
       await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });

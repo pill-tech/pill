@@ -340,7 +340,7 @@ const ALSO = {
   ".dlva": [".dla"], ".dlva-hidden": [".dla-tool"], ".vhv-close": [".btn"],
   ".hup": [".btn"], ".cmp-edx": [".btn"], ".dlc-act": [".btn"],
   ".xb": [".ib"], ".omc": [".ib"], ".cpi": [".ib"], ".nc-go": [".ib"],
-  ".tf-open": [".u-ib"], ".u-mp-chip": [".u-btn"], ".pkc": [".u-btn"], ".vwc-btn": [".u-btn"], ".vwc-reset": [".u-btn"], ".vwc-undo": [".u-btn"], ".sel": [".pd-sel"], ".wk-md": ["[data-markdown=root]"],
+  ".tf-open": [".u-ib"], ".vw-switch": [".u-ib"], ".u-mp-chip": [".u-btn"], ".pkc": [".u-btn"], ".vwc-btn": [".u-btn"], ".vwc-reset": [".u-btn"], ".vwc-undo": [".u-btn"], ".sel": [".pd-sel"], ".wk-md": ["[data-markdown=root]"],
 };
 /** What an opt-out may leave out by name, `:not(:where(…))`: one not named here is no part of the opt-out that leaves it out. Each is held to an opt-out of its own that takes in all it matches, on it or on what it stands in (it is inherited). */
 const LEFT_OUT = [
@@ -695,6 +695,13 @@ test("a tablet's head buttons have an edge under a pointer that hovers beside a 
   const hovers = [...block.matchAll(/[^{}]*:hover\{([^}]*)\}/g)];
   assert.deepEqual(hovers.map((m) => m[1]), ["box-shadow:inset 0 0 0 1px ButtonBorder"]);
   assert.match(block, /@media \(any-hover:hover\)\{\s*\.bd [^{}]*:hover\{box-shadow:inset 0 0 0 1px ButtonBorder\}\s*\}/);
+});
+
+test("a tablet's way to another View is one of the app's icon buttons, its clear border said beside it: High Contrast has no rule of its own for it", () => {
+  assert.match(readFileSync(resolve(SRC, "views/ViewSwitcher.tsx"), "utf8"), /triggerClass="u-ib vw-switch"/);
+  const way = rulesIn("views/icon-choice.css").filter(([sel, body]) => /\.vw-switch$/.test(sel) && clearEdge(body));
+  assert.deepEqual(way.map(([sel, body]) => [sel, body.match(/--u-clear: ?(\d+)px/)?.[1], edgeOf(body).wide]), [['html[data-u-at="desk"] .vw-screen .u-bar-end > .vw-switch', "6", [6]]]);
+  assert.deepEqual(blocksOf("views/icon-choice.css", /\.vw-switch/).all, []);
 });
 
 test("a frame's row in the Screenshots strip is as tall as what it says, however many there are", () => {
