@@ -157,10 +157,23 @@ fn through(said: &str) -> bool {
 /// Who may fill a login, and where: every row of the matrix short of the
 /// machine itself (none is the owner's here, so a fill that passes its
 /// grant is refused on the machine, failing closed on a node the record
-/// does not keep).
+/// does not keep). A login with no site it may go to is refused as that only
+/// by a hub that keeps logins to their own sites; the machine holds one to
+/// the sites its owner names on any other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn who_may_fill_a_login_and_where() {
-    let h = start_hub("vault-login-matrix").await;
+    fills_a_login_only_as_let(start_hub("vault-login-matrix").await, pill_hub::vault::NOT_A_MACHINE_LOGIN).await;
+}
+
+/// The same matrix, on a hub told to leave filling a login anywhere out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_may_fill_a_login_and_where_its_own_sites_alone_take_it() {
+    fills_a_login_only_as_let(start_hub_with("vault-login-matrix-own", Some("-vault_login_anywhere")).await, "names no https site").await;
+}
+
+/// The matrix on `h`, which says `no_site` of a login with nowhere of its own
+/// to go.
+async fn fills_a_login_only_as_let(h: Hubbed, no_site: &str) {
     let mut member = h.client();
     let project = member.created("project.create", json!({ "name": "Trips" }));
     let thread = member.created("thread.create", json!({ "project": project, "title": "Log in" }));
@@ -188,7 +201,7 @@ async fn who_may_fill_a_login_and_where() {
     // Narrowed to a domain it has no url under: nowhere to fill.
     h.send("secret.set_policy", json!({ "secret": "GH_LOGIN", "projects": { project.as_str(): { "mode": "blanket" } }, "allow_domains": ["gitlab.com"] })).await.expect("narrowed");
     let said = worker.cmd("secret.login_fill", fill(json!({}))).expect_err("narrowed away").to_string();
-    assert!(said.contains("names no https site"), "{said}");
+    assert!(said.contains(no_site) && !refused_on_grant(&said), "{said}");
     h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("cleared");
 
     // An approved ask naming it, from the same thread: through.
@@ -247,11 +260,11 @@ async fn who_may_fill_a_login_and_where() {
     assert!(reason(&said).contains("no login is kept") && !reason(&said).contains("approved ask"), "{said}");
     h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("cleared");
 
-    // A login with no https url is filled nowhere; a v1 login's one url is
-    // its site.
+    // A login with no https url has no site of its own; a v1 login's one url
+    // is its site.
     h.send("secret.save", json!({ "name": "PLAIN_LOGIN", "kind": "password", "value": json!({ "password": "pw-0123456789", "urls": ["http://plain.example.com"] }).to_string() })).await.expect("kept");
     let said = h.send("secret.login_fill", json!({ "login": "PLAIN_LOGIN", "field": "password", "target": "T1", "node": UNKNOWN_NODE })).await.expect_err("no https site");
-    assert!(format!("{said:?}").contains("names no https site"), "{said:?}");
+    assert!(format!("{said:?}").contains(no_site), "{said:?}");
     h.send("secret.save", json!({ "name": "OLD_LOGIN", "kind": "password", "value": json!({ "username": "me", "password": "pw-0123456789", "url": "https://example.com" }).to_string() })).await.expect("kept");
     let said = h.send("secret.login_fill", json!({ "login": "OLD_LOGIN", "field": "password", "target": "T1", "node": UNKNOWN_NODE })).await.expect_err("no machine");
     assert!(format!("{said:?}").contains(pill_hub::vault::NOT_A_MACHINE_LOGIN), "{said:?}");

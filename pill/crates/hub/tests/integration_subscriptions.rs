@@ -52,10 +52,13 @@ fn plugins() -> &'static PathBuf {
             std::fs::copy(from, to.join("pill-plugin.json")).unwrap();
         }
         // As many whose words a query for GitHub matches as the whole catalog
-        // has, and none of them named by it.
+        // has, and none of them named by it. Each says little and has no
+        // trigger, so a listing of them all is still told whole.
         for n in 1..=3 {
             let mut other: Value = serde_json::from_str(&std::fs::read_to_string(root.join("integrations/jira/pill-plugin.json")).unwrap()).unwrap();
             (other["id"], other["name"]) = (json!(format!("dev.pill.github-helper-{n}")), json!(format!("Helper {n} for GitHub")));
+            other["agent_hints"]["recommend_when"] = json!("Use for work on GitHub.");
+            other.as_object_mut().unwrap().retain(|key, _| !key.starts_with("triggers"));
             let to = root.join("integrations").join(format!("github-helper-{n}"));
             std::fs::create_dir_all(&to).unwrap();
             std::fs::write(to.join("pill-plugin.json"), other.to_string()).unwrap();
@@ -999,7 +1002,8 @@ async fn the_catalog_says_each_integrations_triggers() {
     // A broad listing names them, and says no more of each.
     let listed = w.call(&thread, "integration_catalog", json!({})).await.unwrap();
     assert_eq!(read(&listed, "uber")["triggers"], json!([{ "id": "rides.status_changed", "name": "Ride status changed" }]));
-    assert!(read(&listed, "notion").get("triggers").is_none(), "none there: {listed}");
+    assert_eq!(read(&listed, "notion")["triggers"], json!([{ "id": "page.changed", "name": "A page edited" }]), "an MCP poll's too");
+    assert!(read(&listed, "agent-browser").get("triggers").is_none(), "none there: {listed}");
 }
 
 /// A hub that does not offer them lists none of their tools, refuses a call

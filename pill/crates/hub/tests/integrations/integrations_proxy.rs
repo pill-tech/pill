@@ -778,13 +778,14 @@ async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_mach
 /// Fix Wave L7-A: a call from another machine is never given a folder of the
 /// thread's, which is not there: MLflow keeps its store with its profile,
 /// Bruno is told it had none, and Web Browser says why no browser started. On a
-/// hub as it ships, Web Browser's call goes as it always did, whatever its
-/// machine can hold.
+/// hub told to leave held browsers out, Web Browser's call goes as it always
+/// did, whatever its machine can hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-run-folder-elsewhere", &features, Runs::Laptop, |hub, plugins, _studio| {
         every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", &format!("-{}", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE));
         hub.stop();
         hub.start_again();
     })
@@ -10292,10 +10293,10 @@ fn a_live_view_is_told_from_a_relay_id_that_holds_wss() {
 /// and never in the call's answer, the file it writes or the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cloud_browsers_live_view_is_asked_for_once_and_never_said_to_the_agent() {
-    use pill_proto::integrations_exec::{LiveViewUrl, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE};
+    use pill_proto::integrations_exec::{LiveViewUrl, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_REMOTE_BROWSER_FEATURE};
     const LIVE_1: &str = "https://live.browser-use.com/?wss=wss%3A%2F%2Fone-bearer";
     const LIVE_2: &str = "https://live.browser-use.com/?wss=wss%3A%2F%2Ftwo-bearer";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-live-view", &features, Runs::LaptopSaves, |hub, root, _| {
         let to = root.join("integrations/agent-browser");
         std::fs::create_dir_all(&to).unwrap();
