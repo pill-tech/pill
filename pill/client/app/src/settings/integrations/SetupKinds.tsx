@@ -1558,6 +1558,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const [tried, setTried] = createSignal(false, { ownedWrite: true });
   /** Tried, and not open as far as can be told: the browser may have held it back, so opening it is the member's. */
   const unopened = () => tried() && !opened();
+  /** Taken to be open while the device that opens it was still at it: nothing but that says so yet. */
+  let guessed = false;
   let catcher: Catcher | undefined;
   let slowly: ReturnType<typeof setTimeout> | undefined;
   let following: ReturnType<typeof setTimeout> | undefined;
@@ -1636,12 +1638,17 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // Caught by one of the member's machines: the poll finishes it.
     if (hub === "caught" && !again) w.poke();
   };
-  /** Listens on this device, where it can. True once the device has opened the vendor's page itself. */
-  const catchHere = async (w: RemoteMcpOauthWait, at: Loopback, s: RemoteMcpOauthStarted): Promise<boolean> => {
+  /** Listens on this device, where it can. Where the device opens the vendor's page itself, how that stands; false where it does not. */
+  const catchHere = async (w: RemoteMcpOauthWait, at: Loopback, s: RemoteMcpOauthStarted): Promise<OwnWord | false> => {
     const say = (word: OwnWord, query?: string) => {
       if (flow !== w) return;
       note({ own: word });
       if (word === "listening") clock.begin();
+      if (word !== "starting" && guessed) {
+        guessed = false;
+        // It could not after all, and opened nothing: the page goes the way it does where that is known at once.
+        if (!pageIsUp(word) && word !== "caught" && word !== "timeout") tryPage(s.authorize_url, () => flow === w);
+      }
       // Its page closed under it: there is nothing to wait a minute for.
       if (word === "cancelled") clock.now();
       if (query) void handOver(w, returnedTo(at, query));
@@ -1650,7 +1657,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     };
     catcher = catchReturn(getPlatform(), at, s.expires_in_secs * 1000, say, s.authorize_url);
     boundStarting();
-    return pageIsUp(await catcher.started) && getPlatform().oauthCaptureOpens === true;
+    const word = await catcher.started;
+    return getPlatform().oauthCaptureOpens === true && pageIsUp(word) && word;
   };
   /** The vendor's page over the app, where its return is the app's own page's link: true, for this app opens it itself. */
   const linkHere = (w: RemoteMcpOauthWait, s: RemoteMcpOauthStarted): boolean => {
@@ -1675,7 +1683,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const openAgain = async () => {
     // A second press while the first is on its way: one catcher at a time has the port. Or the first's other half.
     if (opening || twice()) return;
-    if (unopened()) pressed = performance.now();
+    pressed = performance.now();
     opening = true;
     try {
       await openOnce();
@@ -1698,19 +1706,21 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const up = await catchHere(w, c.at, s);
       if (flow !== w) return;
       // The press is behind it by now, as at the start.
-      return up ? wasOpened() : tryPage(s.authorize_url, () => flow === w);
+      return up ? wasOpened(up) : tryPage(s.authorize_url, () => flow === w);
     }
     if (openOut(s?.authorize_url)) nowOpen();
   };
   const nowOpen = () => {
+    guessed = false;
     unwatch?.();
     // What was said of a page to open goes with it: a screen reader never finds that over the wait for an approval.
     if (unopened()) x.say("");
     setOpened(true);
   };
-  /** Tried, and open: nothing was asked of the member, so nothing said is let go. */
-  const wasOpened = () => {
+  /** Tried, and open: nothing was asked of the member, so nothing said is let go. `word`: how the device that opens it stands. */
+  const wasOpened = (word?: OwnWord) => {
     nowOpen();
+    guessed = word === "starting";
     setTried(true);
   };
   /**
@@ -1807,6 +1817,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setLate(false);
       setOpened(false);
       setTried(false);
+      guessed = false;
       x.to("working");
       const gen = x.gen();
       // Setting up from the press on, a take-back still going included, as the sheet's own run is.
@@ -1881,9 +1892,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       unlisten = onRemoteMcpCallback(w.poke);
       if (loop) unlisten = both(unlisten, onFlowCapture(s.flow_id, (said) => hearHub(w, said.state, false)));
       // Listening, or known not to be, before the page opens.
-      const up = linkHere(w, s) || (!!loop && !without && (await catchHere(w, loop, s)));
+      const up = linkHere(w, s) ? "listening" : !!loop && !without && (await catchHere(w, loop, s));
       if (!x.live(gen)) return;
-      if (up) wasOpened();
+      if (up) wasOpened(up);
       else tryPage(s.authorize_url, () => x.live(gen));
       if (auto()) clock.again();
       const end = await w.done;
@@ -2070,7 +2081,14 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           };
         }
         // A bounce has nothing to paste: its page once more is the one next step.
-        if (helping() && bounces()) return { label: t("settingsInline.captureStatus.openPageAgain"), icon: "i-open", on: () => void openAgain() };
+        if (helping() && bounces())
+          return {
+            get label() {
+              return openSays();
+            },
+            icon: "i-open",
+            on: () => void openAgain(),
+          };
         // While the address is asked for, the page is the one next step until it is open, then handing the address over,
         // with the page one press away under the field. Read by the button alone, as above.
         if (asks())
@@ -2132,7 +2150,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       };
     },
     replacesCancel: () => working(x),
-    over: () => (working(x) && helping() ? { title: helpTitle(bounces()), back: turnBack } : null),
+    over: () => (working(x) && helping() ? { title: bounces() ? openSays() : helpTitle(false), back: turnBack } : null),
   });
   /** Whether a return may still be caught: nothing is asked of the member meanwhile. */
   const waits = () => view().phase === "starting" || view().phase === "listening";
@@ -2222,10 +2240,13 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           onInput={(v) => {
             setPasted(v);
             setMiss("");
+            // As in the sheet's own field: a link came from the page.
+            if (v.trim()) nowOpen();
           }}
           error={miss()}
           busy={sending()}
           onOpen={() => void openAgain()}
+          openLabel={openSays()}
           onFinish={() => void paste()}
           field={(el) => (field = el)}
         />

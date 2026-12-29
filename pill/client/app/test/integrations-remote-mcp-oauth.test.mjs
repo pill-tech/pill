@@ -1152,7 +1152,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     redraw = 0;
     const tree = K.RemoteKind({ x, cli });
     redraw = -1;
-    const out = { wait: null, now: null, buttons: [], lines: [], field: false };
+    const out = { wait: null, now: null, buttons: [], lines: [], field: false, help: null };
     const walk = (n) => {
       if (Array.isArray(n)) return n.forEach(walk);
       if (!n || typeof n !== "object" || !("kids" in n)) return;
@@ -1162,6 +1162,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
       if (type === "p" && /um-int-now/.test(props.class)) out.now = kids.join("");
       if (type === Btn) out.buttons.push({ says: kids.join(""), press: props.onClick });
       if (type === WayLine) out.lines.push(props.words);
+      if (type === PasteHelp) out.help = props;
       if (props.label === "Address you were sent to" || props.label === "Link you landed on") out.field = true;
       walk(kids);
     };
@@ -2610,6 +2611,31 @@ test("nothing listens and the page may be held back: the page first, then the li
   heard.close();
 });
 
+test("the other half of a double press on Open the page again opens no second page, in the foot or in the help", async () => {
+  const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge() });
+  sheet.act().on();
+  await opened(sheet);
+  await tick();
+  const act = sheet.act();
+  assert.equal(act.label, "Open the page again");
+  act.on();
+  // The first is done with by now: only the time between them tells.
+  await tick(20);
+  act.on();
+  assert.equal(sheet.tried.length, 2, "one page for the press");
+  await tick(PRESS_APART);
+  sheet.help();
+  const { onOpen } = sheet.drawn().help;
+  onOpen();
+  await tick(20);
+  onOpen();
+  assert.equal(sheet.tried.length, 3, "nor from the help's own button");
+  await tick(PRESS_APART);
+  onOpen();
+  assert.equal(sheet.tried.length, 4, "a press of its own is one");
+  sheet.close();
+});
+
 test("a phone that cannot listen has its page opened in the press itself, its port not asked for again first", async () => {
   const uri = "http://localhost:5000/callback";
   const device = captureBridge({ opens: true, taken: [5000] });
@@ -2635,6 +2661,7 @@ test("a phone that cannot listen has its page opened in the press itself, its po
   await opened(again);
   await tick();
   assert.equal(again.act().label, "Open Zoho Cliq", "tried after the press, so held back");
+  await tick(PRESS_APART);
   again.act().on();
   assert.deepEqual([again.tried.length, again.act().label], [2, "Finish"]);
   again.close();
@@ -2837,6 +2864,62 @@ test("a phone's page opened again after a long wait: starting afresh, the addres
   sheet.close();
 });
 
+test("a phone's catcher that took too long and then failed opened no page: it is the member's to open, never Finish first", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const turn = async (n = 60) => {
+    for (let i = 0; i < n; i++) (await Promise.resolve(), t.mock.timers.tick(i % 6 ? 0 : 1));
+  };
+  /** Past `STARTING_MOST_MS` with no answer: `answer` gives it. */
+  const slow = async () => {
+    const device = captureBridge({ opens: true });
+    const start = device.bridge.oauthCaptureStart;
+    let answer;
+    device.bridge.oauthCaptureStart = (r) => (r.authorize_url ? new Promise((done) => (answer = (said) => done(said ?? start(r)))) : start(r));
+    const sheet = await remoteSheet({ start: comesBack(), end: never, capture: device, phone: true, ua: SAFARI.iphone, active: true });
+    sheet.act().on();
+    await turn();
+    assert.ok(answer, "the page asked for");
+    t.mock.timers.tick(captures.STARTING_MOST_MS);
+    await turn();
+    assert.deepEqual([sheet.act().label, sheet.tried.length], ["Finish", 0], "its page may be up: the link is asked for, and nothing opened beside it");
+    return { device, sheet, answer };
+  };
+  for (const status of ["unavailable", "error", "port_in_use"]) {
+    const { sheet, answer } = await slow();
+    answer({ status });
+    await turn();
+    const act = sheet.act();
+    assert.deepEqual([act.label, act.icon, sheet.drawn().now, sheet.drawn().wait, sheet.drawn().field], ["Open Zoho Cliq", "i-open", TO_OPEN, null, true], status);
+    assert.equal(sheet.tried.length, 1, `${status}: tried once in the browser, as where it fails at once`);
+    act.on();
+    assert.deepEqual([sheet.tried.length, act.label], [2, "Finish"], `${status}: opened in the press`);
+    sheet.close();
+  }
+  // The browser opened it after all.
+  const went = await slow();
+  went.answer({ status: "unavailable" });
+  await turn();
+  went.sheet.blur();
+  assert.equal(went.sheet.act().label, "Finish");
+  went.sheet.close();
+  // A link typed says it was open: that stands, and no page is opened over it.
+  const typed = await slow();
+  typed.sheet.paste(BACK);
+  typed.answer({ status: "error" });
+  await turn();
+  assert.deepEqual([typed.sheet.act().label, typed.sheet.tried.length], ["Finish", 0]);
+  typed.sheet.close();
+  // It listened, so it opened its page; its listener lost later says nothing of that.
+  const heard = await slow();
+  heard.answer();
+  await turn();
+  assert.equal(heard.sheet.act().label, "Open the page again");
+  heard.device.end("error");
+  await turn();
+  assert.deepEqual([heard.sheet.act().label, heard.sheet.tried.length], ["Finish", 0]);
+  heard.sheet.close();
+});
+
 test("a catcher that runs out asks the hub at once, and offers only a new sign-in", async () => {
   const device = captureBridge();
   const sheet = await remoteSheet({ start: comesBack(), end: never, capture: device });
@@ -3037,6 +3120,32 @@ test("the link pasted there: what is plainly wrong said at once, the rest the hu
   sheet.act().on();
   await tick();
   assert.equal(finishes(sheet).length, 2);
+});
+
+test("help over a page never opened offers to open it, not to open it again; opened, or its link typed, it is again", async () => {
+  const says = (sheet) => sheet.drawn().help.openLabel;
+  const pressed = await helped({ active: false });
+  assert.deepEqual([pressed.sheet.over().title, says(pressed.sheet)], ["Paste the link instead", "Open Zoho Cliq"]);
+  pressed.sheet.drawn().help.onOpen();
+  assert.deepEqual([pressed.sheet.tried.length, says(pressed.sheet), pressed.sheet.act().label], [2, "Open the page again", "Finish"]);
+  pressed.sheet.close();
+  const typed = await helped({ active: false });
+  typed.sheet.helpBody().onInput("  ");
+  assert.equal(says(typed.sheet), "Open Zoho Cliq", "nothing typed yet");
+  typed.sheet.helpBody().onInput(BACK);
+  assert.equal(says(typed.sheet), "Open the page again");
+  typed.sheet.helpBody().onInput("");
+  assert.equal(says(typed.sheet), "Open the page again", "cleared again, it stays open");
+  typed.sheet.close();
+  // Nothing to paste: its title and its one primary say the same.
+  const { sheet } = await helped({ active: false, start: () => pasteStart({ callback_mode: "bounce", redirect_uri: "https://app.pill.link/oauth/callback", authorize_url: "https://auth.example.com/authorize?state=st-9" }) });
+  const act = sheet.act();
+  assert.deepEqual([sheet.over().title, act.label, act.icon], ["Open Zoho Cliq", "Open Zoho Cliq", "i-open"]);
+  act.on();
+  assert.deepEqual([sheet.tried.length, sheet.over()], [2, null], "opened: back to waiting");
+  sheet.help();
+  assert.deepEqual([sheet.over().title, sheet.act().label], ["Open the page again", "Open the page again"]);
+  sheet.close();
 });
 
 test("help goes by itself once the return is caught or its time is up, and stays where the link still works", async () => {
