@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
-import { FEATURES_STUB, load } from "./ts.mjs";
+import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
 import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -31,9 +31,9 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
-/** Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. */
-async function loadTsx(rel, real = {}) {
-  const js = ts.transpileModule(source(`${rel}.tsx`), {
+/** Imports `src/<rel>.tsx` with no page: its JSX draws nothing, every import is `stub` but those named in `real`. `read`: its text, in English unless said. */
+async function loadTsx(rel, real = {}, read = source) {
+  const js = ts.transpileModule(read(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__ipd_${Math.random().toString(36).slice(2)}`;
@@ -58,7 +58,7 @@ const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const byId = (id) => CAT.find((e) => e.id === id);
 
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
-const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
+const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../../i18n/join": await load("i18n/join") });
 const W = await loadTsx("settings/integrations/PluginRuns");
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": W });
 const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
@@ -330,6 +330,25 @@ test("a machine that cannot sandbox: triggers that run outside it still run for 
   const card = code("settings/integrations/AccessRequestCard.tsx");
   assert.ok(card.includes('if (!remote() || !k || k.proxy_allowed !== false) return "";'), "`onlyOn`: the switch is off");
   assert.ok(card.includes('if (!onlyOn() || !e || !k) return "";'), "`cannot`: said only then");
+});
+
+test("in Chinese, why a machine shuts others out and who may use it stand one straight after the other, with no space", async () => {
+  const [Current, T, Join, Words, , Simplified, Traditional] = await loadMany(
+    ["i18n/current", "i18n/t", "i18n/join", "settings/integrations/catalog", "i18n/catalogs/en/settingsInline", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"],
+    { "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__othersWords[locale]?.[namespace];" },
+  );
+  globalThis.__othersWords = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+  const Z = await loadTsx("settings/integrations/Detail", { "./catalog": Words, "../../ui": { str }, "../../i18n/t": T, "../../i18n/join": Join }, (rel) => readFileSync(resolve(SRC, rel), "utf8"));
+  const cannot = [{ name: "Mac Studio", why: "cannot" }];
+  const said = (locale) => {
+    Current.localeReadBy(() => locale);
+    const both = ["Tailscale", ""].map((triggersOf) => Z.othersCannot({ auth: "none" }, cannot, ["Mac Studio"], triggersOf));
+    Current.localeReadBy(() => "en");
+    return both;
+  };
+  assert.deepEqual(said("zh-CN"), ["Mac Studio 目前无法在自己的沙箱中处理来自其他机器的调用。别处的会话只能使用 Tailscale 的触发器，而触发器不在沙箱中运行。", "Mac Studio 目前无法在自己的沙箱中处理来自其他机器的调用。只有 Mac Studio 上的会话可以使用它。"]);
+  assert.deepEqual(said("zh-TW"), ["Mac Studio 目前無法在自己的沙箱中處理來自其他機器的呼叫。別處的對話串只能使用 Tailscale 的觸發器，而觸發器不在沙箱中執行。", "Mac Studio 目前無法在自己的沙箱中處理來自其他機器的呼叫。只有 Mac Studio 上的對話串可以使用它。"]);
+  assert.deepEqual(said("en"), ["Mac Studio cannot hold calls from other machines in its own sandbox yet. Threads elsewhere can use only Tailscale's triggers, which are not sandboxed.", "Mac Studio cannot hold calls from other machines in its own sandbox yet. Only threads on Mac Studio can use it."]);
 });
 
 test("Remote cap: the most a call from elsewhere gets, read from the manifest (GitLab: Read-only)", () => {

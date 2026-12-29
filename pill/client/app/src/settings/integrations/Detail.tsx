@@ -54,7 +54,7 @@ import { BrowserDetail } from "./BrowserDetail";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, semicolon } from "../commas";
-import { fullStop, nameGap, noteAfter } from "../../i18n/join";
+import { fullStop, joinSentences, nameGap, noteAfter } from "../../i18n/join";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
@@ -187,7 +187,7 @@ export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ na
   const unknown = of("unknown");
   if (unknown.length) lines.push(t("settingsInline.detail.pillHasNotHeardYet", { said: said(unknown) }));
   // No machine still listed keeps it (its one machine is gone): no "who may use it" to say.
-  return names.length && !run ? `${lines.join(" ")} ${othersSays(e, false, names)}` : lines.join(" ");
+  return joinSentences(...lines, names.length && !run ? othersSays(e, false, names) : "");
 }
 
 /**
