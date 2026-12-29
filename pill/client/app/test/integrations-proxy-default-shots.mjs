@@ -25,7 +25,7 @@
 // SHOTS_ONLY=caption takes instead what is said under the switch on a machine that cannot sandbox: Tailscale, whose
 // triggers still run there for other machines while the switch is on, then turned off; and Docker, which has none. Then
 // the sheet that connects each, opened from a thread elsewhere and from Settings; and Tailscale's page and sheet in
-// Chinese (itm_01MB1D4SPMNHYZ41DW3ZZCGSWE).
+// Chinese (itm_01MB1D4SPMNHYZ41DW3ZZCGSWE), for which a Chinese font is installed (fonts-noto-cjk).
 //
 // Seeded as a member makes it, through the hub's own commands (as integrations-wave-b-shots.mjs seeds it): Resend and
 // GitLab are kept on a second machine of the member's, and a thread on the Studio asks for each ("show me integrations
@@ -366,9 +366,12 @@ async function walkCaption(app, tag, mode, w) {
     await closeSheets(app);
   }
 
+  // With no Chinese font each character is the same empty box: such a picture shows nothing, so none is taken.
+  const drawn = `(() => { const px = (c) => { const e = document.createElement('canvas'); e.width = e.height = 40; const g = e.getContext('2d'); g.font = '32px ui-sans-serif, sans-serif'; g.fillText(c, 2, 34); return e.toDataURL(); }; return px('触') !== px('发') && px('觸') !== px('發'); })()`;
+  if (!(await app.run(drawn))) return void missed.push(`${tag}: no Chinese font installed, so nothing in Chinese`);
   for (const [locale, lang, page, sheet] of [
-    ["zh-CN", "zh-Hans", "别处的会话只能使用Tailscale的触发器，而触发器不在沙箱中运行。", "的触发器，而触发器不在沙箱中运行。"],
-    ["zh-TW", "zh-Hant", "別處的對話串只能使用Tailscale的觸發器，而觸發器不在沙箱中執行。", "的觸發器，而觸發器不在沙箱中執行。"],
+    ["zh-CN", "zh-Hans", "别处的会话只能使用 Tailscale 的触发器，而触发器不在沙箱中运行。", `${w.studio?.name} 无法在单独的沙箱中处理来自其他机器的调用，因此别处的会话只能使用 Tailscale 的触发器，而触发器不在沙箱中运行。`],
+    ["zh-TW", "zh-Hant", "別處的對話串只能使用 Tailscale 的觸發器，而觸發器不在沙箱中執行。", `${w.studio?.name} 無法在單獨的沙箱中處理來自其他機器的呼叫，因此別處的對話串只能使用 Tailscale 的觸發器，而觸發器不在沙箱中執行。`],
   ]) {
     const set = said(cmd(app.hub, "member.set_ui_prefs", { locale }));
     await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000).catch(() => missed.push(`${tag}: the app does not speak ${locale} (${set})`));
