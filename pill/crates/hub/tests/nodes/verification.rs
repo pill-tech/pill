@@ -258,7 +258,7 @@ async fn a_leased_accounts_address_is_dropped_by_the_hub_too() {
     told_to_nobody("verification-leased", &[CLIENTS, OFFERED, ("PILL_HUB_ANTIGRAVITY_GRANT_BROKER_URL", "http://127.0.0.1:9")]).await;
 }
 
-/// Nor on a hub that offers no card to open it from, as a public build's.
+/// Nor on a hub that offers no card to open it from, told to leave it out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_offers_no_card_tells_no_address() {
     told_to_nobody("verification-off", &[CLIENTS, ("PILL_HUB_FEATURES", "-antigravity_verification")]).await;

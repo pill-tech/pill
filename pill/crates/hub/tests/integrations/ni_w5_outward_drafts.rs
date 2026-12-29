@@ -807,20 +807,19 @@ async fn told_of_drafts(h: &Hubbed) -> bool {
     notes.contains("outward_draft")
 }
 
-/// A Stable hub does all of it as before NI-W5: it sends no draft (the yes
-/// kept), holds no direct send of a CLI's nor of a hosted server's, says
-/// nothing of drafts to an agent, and lets the thread that sent say how it
-/// went. A Redpill hub, by its build or the switch, and one told to by name,
-/// hold every one.
+/// A hub told to leave drafts out does all of it as before NI-W5: it sends no
+/// draft (the yes kept), holds no direct send of a CLI's nor of a hosted
+/// server's, says nothing of drafts to an agent, and lets the thread that sent
+/// say how it went. Any other, a Stable one told nothing too, holds every one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stable_hub_holds_no_send_for_a_draft_and_a_redpill_one_does() {
+async fn a_hub_told_to_leave_drafts_out_holds_no_send_and_any_other_does() {
     type Tell = fn(&mut Config);
     let hubs: [(&str, Tell, bool); 5] = [
-        ("ni-w5-stable", |config| config.app_version = "1.0.0".into(), false),
+        ("ni-w5-stable-out", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), false),
         ("ni-w5-left-out", |config| (config.redpill_enabled, config.features_override) = (true, Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), false),
         ("ni-w5-redpill", |config| config.app_version = "0.1.1-redpill.50".into(), true),
-        ("ni-w5-switch", |config| config.redpill_enabled = true, true),
-        ("ni-w5-named", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into())), true),
+        ("ni-w5-stable", |config| config.app_version = "1.0.0".into(), true),
+        ("ni-w5-named", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(format!("none,{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), true),
     ];
     for (name, told, offers) in hubs {
         let h = start_hub_as(name, told).await;
@@ -876,13 +875,14 @@ async fn restarted(h: Hubbed, told: impl FnOnce(&mut Config)) -> Hubbed {
     Hubbed { hub, clock, owner, project, lead, thread, other, target, _scratch }
 }
 
-/// Drafts approved on a Stable hub, where the thread sends them itself and
-/// no yes is marked used, then the same record on a Redpill one: what was
-/// settled is never sent again, by name or not, through a hosted server or
-/// Email; and what was left open never takes the place of another send.
+/// Drafts approved on a hub that offers none, where the thread sends them
+/// itself and no yes is marked used, then the same record on one that does:
+/// what was settled is never sent again, by name or not, through a hosted
+/// server or Email; and what was left open never takes the place of another
+/// send.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_yes_from_before_the_hub_sent_drafts_never_goes_out_a_second_time() {
-    let h = start_hub_as("ni-w5-upgrade", |config| config.app_version = "1.0.0".into()).await;
+    let h = start_hub_as("ni-w5-upgrade", |config| config.features_override = Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))).await;
     assert!(!h.hub.way.offers_feature(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
     let mut drafts = Vec::new();
     for integration in ["google-workspace", "fastmail", "emails"] {
@@ -898,7 +898,7 @@ async fn a_yes_from_before_the_hub_sent_drafts_never_goes_out_a_second_time() {
         }
     }
 
-    let h = restarted(h, |config| config.app_version = "0.1.1-redpill.50".into()).await;
+    let h = restarted(h, |config| config.app_version = "1.0.0".into()).await;
     assert!(h.hub.way.offers_feature(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
     let list = json!({ "type": "array", "items": { "type": "string" } });
     let schema = json!({ "type": "object", "properties": { "to": list, "cc": list, "subject": { "type": "string" }, "body": { "type": "string" } } });

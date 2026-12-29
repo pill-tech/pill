@@ -12709,7 +12709,7 @@ mod tests {
     fn a_tools_poll_is_said_only_to_a_node_that_runs_one() {
         use crate::integrations_exec::McpPollRun;
         assert!(WIRE_FEATURES.contains(&INTEGRATION_MCP_TRIGGERS_FEATURE));
-        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Redpill));
+        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Stable));
         let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
             "run": { "integration_id": "telegram", "profile": "me", "program": "telegram-mcp" },
             "integration_id": "telegram", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"

@@ -13290,17 +13290,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A Stable hub offers no drafts: a hosted server's send, reply or change
-    /// to an event goes to it as the thread called it, held for nothing, and
-    /// its opening says nothing of drafts. A Redpill one holds the same calls.
+    /// Where a hub is told to leave drafts out, a hosted server's send, reply
+    /// or change to an event goes to it as the thread called it, held for
+    /// nothing, and its opening says nothing of drafts. A hub told nothing
+    /// holds the same calls.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_stable_hub_passes_a_hosted_send_on_as_it_was_called() {
+    async fn a_hub_that_offers_no_drafts_passes_a_hosted_send_on_as_it_was_called() {
         use serde_json::json;
-        for (name, version, offers) in [("stable", "1.0.0", false), ("redpill", "0.1.1-redpill.50", true)] {
+        for (name, told, offers) in [("left-out", Some("-outward_email_cal_drafts"), false), ("stable", None, true)] {
             let dir = crate::nodes::door_tests::scratch(&format!("mcp-proxy-outward-{name}"));
             let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
             let mut config = crate::Config::at(&dir);
-            config.app_version = version.into();
+            config.app_version = "1.0.0".into();
+            config.features_override = told.map(str::to_owned);
             let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
             let hub = crate::Hub::start(config, clock).await.unwrap();
             let me = pill_proto::Actor::Member { member: owner };

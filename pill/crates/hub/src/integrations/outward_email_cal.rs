@@ -84,7 +84,7 @@ pub fn gated(integration: &str) -> bool {
 /// Inbox and the hub sends none, as before NI-W5.
 pub const OUTWARD_EMAIL_CAL_DRAFTS_FEATURE: &str = "outward_email_cal_drafts";
 /// Why `integration_outward_send` is refused there. The yes is not used.
-pub const NOT_OFFERED: &str = "feature_disabled: `outward_email_cal_drafts` is not enabled on this hub (Redpill feature — requires a Redpill hub or `PILL_HUB_FEATURES=outward_email_cal_drafts`). Nothing was sent: send what the member approved with the integration's own commands or tools";
+pub const NOT_OFFERED: &str = "feature_disabled: `outward_email_cal_drafts` is not enabled on this hub (its `PILL_HUB_FEATURES` leaves it out; told nothing, a hub offers it). Nothing was sent: send what the member approved with the integration's own commands or tools";
 
 /// Each safety note the built-ins say of drafts held for Inbox: its
 /// integration, how it begins, and what stood in its place before (none: it

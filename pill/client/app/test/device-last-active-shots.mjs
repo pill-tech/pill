@@ -22,7 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { cmd, openApp, rows } from "./browser.mjs";
 
 const J = JSON.stringify;
-// Lived with on Redpill first (`feat:device_last_active`): the demo's hub is on that track.
+// The demo's hub is on the Redpill track (`feat:device_last_active` is said on either).
 process.env.PILL_DEMO_HUB_ENV ??= J({ PILL_HUB_REDPILL: "1" });
 const out = process.argv[2] ?? "/tmp/device-last-active-shots";
 mkdirSync(out, { recursive: true });

@@ -972,7 +972,7 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   request body from its standard input would otherwise act on words no Read-only subcommand list
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
-- **A browser (Web Browser alone; Redpill builds for now).** A thread on another machine or in a sandbox may open a browser
+- **A browser (Web Browser alone).** A thread on another machine or in a sandbox may open a browser
   on the machine that keeps Web Browser, on macOS, or on Linux 6.12 or later with unprivileged user
   namespaces; any other machine is never sent such a call. It is held apart from every other call, and none of the
   above changes for those. It is kept between calls, and ends when it is closed, 30 minutes after the

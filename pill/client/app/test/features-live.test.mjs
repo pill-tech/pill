@@ -24,9 +24,9 @@ import { viewHtml } from "./views-seed.mjs";
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // What the walk looks at. Signatures (no e-signature integration to connect yet) are unfinished: said by a hub told to by
-// name, and by no other. The Terminal is said on Redpill.
+// name, and by no other.
 const GATED = ["inbox_history", "background_compaction", "view_data_contracts", "sent_folder_machines", "deliverable_signature_status", "terminal"];
-for (const [id, stage] of [["terminal", "Redpill"], ["deliverable_signature_status", "Hidden"]]) assert.equal(hubTable().find((f) => f.id === id)?.stage, stage, id);
+for (const [id, stage] of [["terminal", "Stable"], ["deliverable_signature_status", "Hidden"]]) assert.equal(hubTable().find((f) => f.id === id)?.stage, stage, id);
 // Those of them every hub offers, and what tells one to leave them out.
 const WALKED = GATED.filter((id) => saidAt("Stable").includes(`feat:${id}`));
 const LEFT_OUT = { PILL_HUB_FEATURES: WALKED.map((id) => `-${id}`).join(",") };
@@ -198,10 +198,9 @@ const SHOWN = {
   coldHistoryPage: "history",
   phoneHistoryLink: true,
 };
-// Told nothing, a hub says neither what is unfinished (signatures, `Hidden`), which is not asked for either, nor, on
-// Stable, what is only on Redpill (the Terminal): STABLE leaves out both, REDPILL signatures alone. Background
-// auto-compact is on by default (`wire.rs`), so its off switch is there.
-const STABLE = { ...SHOWN, features: saidAt("Stable"), signatureReads: false, terminalPage: false };
+// Told nothing, a hub does not say what is unfinished (signatures, `Hidden`), which is not asked for either, nor, on
+// Stable, what is only on Redpill. Background auto-compact is on by default (`wire.rs`), so its off switch is there.
+const STABLE = { ...SHOWN, features: saidAt("Stable"), signatureReads: false };
 const REDPILL = { ...SHOWN, features: saidAt("Stable", "Redpill"), signatureReads: false };
 
 for (const [name, env, want] of [

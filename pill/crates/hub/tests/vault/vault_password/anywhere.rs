@@ -18,9 +18,9 @@ const FILLER: &str = "nod_01JD0000000000000000000064";
 /// [`LOGIN_PASSWORD`] as base64 writes it.
 const LOGIN_PASSWORD_64: &str = "aHVudGVyMi1jb3JyZWN0";
 
-/// A hub that offers it: one on Stable is told to.
+/// A hub that offers it, as any hub does.
 async fn start_hub(name: &str) -> Hubbed {
-    start_hub_saying(name, Some("vault_login_anywhere")).await
+    start_hub_saying(name, None).await
 }
 
 /// A thread in its turn on a machine of its own, [`FILLER`], which it drives
@@ -121,12 +121,12 @@ async fn a_login_goes_to_any_page_on_a_machine_that_can() {
     h.hub.stop().await;
 }
 
-/// A hub on Stable, whose table does not offer it: a login is filled on its
+/// A hub told to leave it out: a login is filled on its
 /// own sites alone, by a machine that could do more too; typed into no app
 /// and given to no job; and no thread is told of either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_does_not_offer_it_keeps_a_login_to_its_own_sites() {
-    let h = start_hub_saying("va-stable", None).await;
+    let h = start_hub_saying("va-left-out", Some("-vault_login_anywhere")).await;
     let (own, project, thread) = at_work(&h).await;
     h.stocked(&project).await;
     keep_login(&h, "BARE_LOGIN", json!([])).await;
