@@ -2496,3 +2496,114 @@ async fn a_helpers_task_an_older_hub_took_is_given_leave_asked_again_but_from_a_
         world.end().await;
     }
 }
+
+/// What is noted of a helper: made, its machine, its sandbox's link as noted and
+/// as kept, and whether it has a token.
+fn helper_noted(world: &World, helper: &ThreadId) -> (bool, Option<NodeId>, Option<NodeId>, Option<NodeId>, bool) {
+    let view = world.hub.transcripts.view(helper).unwrap_or_default();
+    (view.created, view.node, view.link, world.hub.sandbox_links.helper_link(helper), world.hub.tokens.has(helper))
+}
+
+impl World {
+    /// The thread, running over a cloud sandbox's link, and that link's line. It is
+    /// set to run in one, as a thread there is: the record starts a helper of its
+    /// beside it, at no place, and would refuse one of a thread that runs nowhere.
+    async fn over_a_link(&self) -> (NodeId, tokio::sync::mpsc::Receiver<crate::outbox::Out>) {
+        self.command("provider", "sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "sandbox:boat.dev" })).await;
+        self.command("in-a-sandbox", "thread.set_target", json!({ "thread": self.thread, "target": "sandbox:auto" })).await;
+        self.hub.settle().await;
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(1);
+        let outbox = self.hub.nodes.outbox();
+        outbox.register_sandbox(&link, ids.id(1), "sb".into(), self.thread.clone());
+        let (line, heard) = outbox.line();
+        outbox.put(&link, 1, line);
+        self.hub.transcripts.set(&self.thread, Meta::Link(Some(link.clone())));
+        let turn: pill_proto::TurnId = ids.id(1);
+        let raw = rusqlite::Connection::open(crate::Config::at(&self.dir).record_path()).unwrap();
+        raw.busy_timeout(SOON).unwrap();
+        let running = "UPDATE r_thread SET state = 'running', body = json_set(body, '$.state', 'running', '$.turn', ?1) WHERE id = ?2";
+        assert_eq!(raw.execute(running, [turn.as_str(), self.thread.as_str()]).unwrap(), 1);
+        (link, heard)
+    }
+
+    /// The link's harness asks to run `helper` for the thread.
+    fn asks_over(&self, link: &NodeId, helper: &ThreadId) {
+        let frame = HelperFrame { thread: helper.clone(), parent: self.thread.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at: 7, role: None, in_vm: None };
+        self.hub.runner.send(Msg::Helper { node: link.clone(), frame }).unwrap_or_else(|_| panic!("the runner takes messages"));
+    }
+}
+
+/// Whether a run asked for over a sandbox's link is the link's is settled as it
+/// is found it may have leave: the link let go of since, as its token is made or
+/// as the record is told where it runs, or its thread taken off that link, it is
+/// refused, its turn over and its token gone, and it is never noted as living on a
+/// machine by that link's id, nor as run over it, then or last. Noted on another link meanwhile,
+/// it is that one's again. The link standing, it is given leave as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_whose_sandbox_link_goes_as_it_is_given_leave_is_refused_and_noted_on_no_machine() {
+    for (point, goes, elsewhere) in [
+        ("leave:token", Some("forgotten"), false),
+        ("leave:token", Some("taken-off"), false),
+        ("leave:placed", Some("forgotten"), false),
+        ("leave:placed", Some("taken-off"), false),
+        ("leave:placed", Some("forgotten"), true),
+        ("leave:placed", None, false),
+    ] {
+        let name = format!("{}-{}-{elsewhere}", point.replace(':', "-"), goes.unwrap_or("stands"));
+        let world = World::start(&format!("link-goes-{name}")).await;
+        let (link, _heard) = world.over_a_link().await;
+        let mut ids = pill_proto::IdGen::new();
+        let (helper, other): (ThreadId, NodeId) = (ids.id(2), ids.id(3));
+        let (reached, go) = world.hub.nodes.outbox().pause_at(point);
+        let early = elsewhere.then(|| world.hub.nodes.outbox().pause_at("leave:token"));
+        world.asks_over(&link, &helper);
+        if let Some((reached, go)) = early {
+            tokio::time::timeout(SOON, reached.notified()).await.expect("its token is made");
+            world.hub.transcripts.set(&helper, Meta::Link(Some(other.clone())));
+            world.hub.sandbox_links.bind_helper(&helper, &other);
+            go.notify_one();
+        }
+        tokio::time::timeout(SOON, reached.notified()).await.unwrap_or_else(|_| panic!("{name}: the runner never came there"));
+        assert!(world.hub.tokens.has(&helper), "{name}: the premise: its token is made");
+        assert_eq!(world.helper_row(&helper).await.state, ThreadState::Running, "{name}: the premise: its turn is started");
+        match goes {
+            Some("forgotten") => world.hub.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed"),
+            Some(_) => world.hub.transcripts.set(&world.thread, Meta::Link(None)),
+            None => {}
+        }
+        go.notify_one();
+        world.hub.settle().await;
+        let row = world.helper_row(&helper).await;
+        let last = world.hub.transcripts.view(&helper).and_then(|view| view.last_host);
+        assert_eq!(last, goes.is_none().then(|| crate::transcripts::Host::Sandbox(link.clone())), "{name}: where it last ran");
+        if goes.is_some() {
+            assert_ne!(row.state, ThreadState::Running, "{name}: its turn is over");
+            let back = elsewhere.then_some(other);
+            assert_eq!(helper_noted(&world, &helper), (false, None, back.clone(), back, false), "{name}");
+        } else {
+            assert_eq!(row.state, ThreadState::Running, "{name}: as ever");
+            assert_eq!(helper_noted(&world, &helper), (true, None, Some(link.clone()), Some(link), true), "{name}: as ever");
+        }
+        assert_eq!(row.node, None, "{name}: on no machine");
+        world.end().await;
+    }
+}
+
+/// A run asked for over a sandbox's link the hub let go of before it takes the
+/// question, its thread still noted there, is refused: that link's id is taken for
+/// no machine's, and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_asked_for_over_a_sandbox_link_already_gone_makes_nothing() {
+    let world = World::start("link-gone-before").await;
+    let (link, _heard) = world.over_a_link().await;
+    let helper: ThreadId = pill_proto::IdGen::new().id(2);
+    world.hub.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+    world.asks_over(&link, &helper);
+    world.hub.settle().await;
+    let id = helper.clone();
+    let row = world.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap();
+    assert!(row.is_none(), "nothing is made: {row:?}");
+    assert_eq!(helper_noted(&world, &helper), (false, None, None, None, false));
+    world.end().await;
+}

@@ -5596,27 +5596,43 @@ impl Runner {
     /// not placed itself yet that began in that machine's Isolated VM, where
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
-    ///
-    /// Let run over the link of the thread it helps, that link is where it last
-    /// ran ([`crate::transcripts::ThreadView::last_host`]): no turn the hub
-    /// sends would say so, and a hub started again tells by it a helper run
-    /// there last from one noted there once
-    /// ([`crate::sandbox_links::SandboxLinks::start`]).
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
-        let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
-        let on_sandbox = self.outbox.is_sandbox_link(&link);
-        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(()) };
-        let in_vm = self.sent_to_vm_of(thread, &link);
-        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
-            return Ok(());
+        let Some(on) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
+        let on_sandbox = self.outbox.is_sandbox_link(&on);
+        if self.note_begun_on(thread, &on, on_sandbox).await? {
+            self.note_ran_over(thread, &on);
         }
-        let Some(turn) = row.turn.clone() else { return Ok(()) };
+        Ok(())
+    }
+
+    /// Let run over the link of the thread it helps, that `link` is where
+    /// `thread` last ran ([`crate::transcripts::ThreadView::last_host`]): no turn
+    /// the hub sends would say so, and a hub started again tells by it a helper
+    /// run there last from one noted there once
+    /// ([`crate::sandbox_links::SandboxLinks::start`]).
+    pub(super) fn note_ran_over(&self, thread: &ThreadId, link: &NodeId) {
+        if self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(link)) {
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link.clone())));
+        }
+    }
+
+    /// [`Self::note_begun_on_link`], on `link`, a sandbox's or not (`on_sandbox`)
+    /// as its caller knows it: one let go of since is never told as a machine.
+    /// Whether there was anything to tell of it: where it last ran is then its
+    /// caller's to note ([`Self::note_ran_over`]).
+    pub(super) async fn note_begun_on(&self, thread: &ThreadId, link: &NodeId, on_sandbox: bool) -> Result<bool, String> {
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return Ok(false) };
+        let in_vm = self.sent_to_vm_of(thread, link);
+        if !on_sandbox && !(row.turn_unsaid && (row.turn_in_sandbox || in_vm)) {
+            return Ok(false);
+        }
+        let Some(turn) = row.turn.clone() else { return Ok(false) };
         let (provider, sandbox_workspace) = match on_sandbox {
-            true => self.placed_on_link(thread, &row, &link).await,
+            true => self.placed_on_link(thread, &row, link).await,
             false => (None, None),
         };
         let at = match &provider {
-            _ if !on_sandbox => begun_at(&link, in_vm),
+            _ if !on_sandbox => begun_at(link, in_vm),
             Some(provider) => format!("sandbox:{provider}"),
             None => "sandbox".to_owned(),
         };
@@ -5636,8 +5652,8 @@ impl Runner {
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
-        let let_run = match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
-            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
+        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+            Ok(_) | Err(Rejected::IdReused { .. }) => Ok(true),
             Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
                 let on = if on_sandbox { "a sandbox link" } else { "a machine" };
                 eprintln!("pill-hub: thread {thread}'s turn its node began on {on} may not run there ({reason}): it is ended and stopped");
@@ -5645,14 +5661,9 @@ impl Runner {
             }
             Err(err) => {
                 eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
-                Ok(())
+                Ok(true)
             }
-        };
-        let helps_there = self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(&link));
-        if let_run.is_ok() && helps_there {
-            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link)));
         }
-        let_run
     }
 
     /// Where what runs over the sandbox `link` for `row`'s thread runs: that

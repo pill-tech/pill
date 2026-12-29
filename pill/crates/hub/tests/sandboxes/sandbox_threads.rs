@@ -6932,95 +6932,145 @@ async fn later_and_queued_helper_runs_over_a_sandbox_link_are_placed_at_its_prov
     assert_eq!(m.hub.nodes.foreign_link_frames(), 0);
 }
 
+/// How [`leave_over_a_sandbox_link`] goes for a helper that never ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leave {
+    /// It is given leave.
+    Given,
+    /// Its token cannot be made.
+    NoToken,
+    /// The record refuses it as it is placed: whom it helps cannot all be seen
+    /// by then.
+    Placing,
+    /// The same, of one that has a token already.
+    PlacingWithToken,
+    /// The same, of one bound to a sandbox's link of before.
+    PlacingBoundEarlier,
+}
+
 /// A helper that never ran, let go of the queue over its parent's sandbox link,
 /// is noted as run there, and given a token, only once it has leave: refused by
-/// the record as it is placed (whom it helps cannot all be seen by then), or its
-/// token not made, its node is told why, its turn is over, and it is bound to no
-/// link, made nowhere, and has no token, in `keys.db` or out of it.
+/// the record as it is placed, or its token not made, its node is told why, its
+/// turn is over, and it is bound to no link, made nowhere, and has no token, in
+/// `keys.db` or out of it. A token it had already stays its own, and a link it
+/// was bound to before is the one it is bound to after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_helper_refused_as_it_is_let_go_over_a_sandbox_link_is_left_as_it_was() {
-    for refused in [Some("crosses a sealed compartment's wall"), Some("could not make its token"), None] {
-        let at = refused.map_or("given", |why| if why.contains("token") { "token" } else { "placing" });
-        let mut m = setup_many(&format!("sandbox-let-go-{at}"), &[("Lab Sandbox", PRIVATE)]).await;
-        let lab = m.provs[0].provider.id.clone();
-        // A role that runs two at once: the parent, and one helper of its.
-        let (project, _) = m.member.project_with("Atlas", json!({ "harness": "a-harness" }));
-        m.member.done("project.set_target", json!({ "project": project, "target": "sandbox:auto" }));
-        let workers = m.member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Workers", "harness": "a-harness" }));
-        m.member.done("role.update", json!({ "role": workers, "at_once": 2 }));
-        let lead = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Lead", "project": project }))).unwrap();
-        let mut as_lead = connect_thread(&m.hub, &lead, now_ms());
-        let mut worker = |title: &str| ThreadId::parse(&as_lead.created("thread.create", json!({ "title": title, "project": project, "role": workers, "harness": "a-harness" }))).unwrap();
-        let (parent, helper) = (worker("Parent"), worker("Never ran"));
-        m.member.done("thread.send", json!({ "thread": parent, "text": "Go" }));
-        let mut conn = m.provs[0].sandboxd.next().await;
-        start_turn(&mut conn, &parent).await;
-        placed_at_provider(&m.hub, &parent, &lab, "the parent").await;
+    for leave in [Leave::Placing, Leave::PlacingWithToken, Leave::PlacingBoundEarlier, Leave::NoToken, Leave::Given] {
+        leave_over_a_sandbox_link(leave, true).await;
+    }
+}
 
-        let raw = rusqlite::Connection::open(m.config.record_path()).unwrap();
-        raw.busy_timeout(Duration::from_secs(5)).unwrap();
-        let under = json!({ "parent": { "thread": parent, "as": "helper" } }).to_string();
-        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.as_str(), helper.as_str()]).unwrap(), 1);
-        m.hub.settle().await;
+/// So too one whose run the record starts at once, never queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_refused_leave_at_once_over_a_sandbox_link_is_left_as_it_was() {
+    for leave in [Leave::Placing, Leave::PlacingWithToken, Leave::PlacingBoundEarlier, Leave::NoToken, Leave::Given] {
+        leave_over_a_sandbox_link(leave, false).await;
+    }
+}
 
-        async fn answered(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId, ask: bool) -> Option<Result<(), String>> {
-            if ask {
-                let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
-                conn.send(&NodeFrame::Helper(asked)).await;
-            }
-            conn.until("the helper's leave", |f| match f {
-                HubFrame::HelperGranted(g) if &g.helper == helper => Some(Some(Ok(()))),
-                HubFrame::HelperRefused(r) if &r.helper == helper => Some(Some(Err(r.reason.clone()))),
-                HubFrame::HelperQueued(q) if &q.helper == helper => Some(None),
-                _ => None,
-            })
-            .await
+/// A helper that never ran, asked for over its parent's sandbox link, going as
+/// `leave` says, let go of the queue or not (`queued`).
+async fn leave_over_a_sandbox_link(leave: Leave, queued: bool) {
+    let at = format!("{leave:?}-{queued}").to_lowercase();
+    let refused = match leave {
+        Leave::Given => None,
+        Leave::NoToken => Some("could not make its token"),
+        _ => Some("crosses a sealed compartment's wall"),
+    };
+    let mut m = setup_many(&format!("sandbox-leave-{at}"), &[("Lab Sandbox", PRIVATE)]).await;
+    let lab = m.provs[0].provider.id.clone();
+    // A role that runs two at once: the parent, and one helper of its.
+    let (project, _) = m.member.project_with("Atlas", json!({ "harness": "a-harness" }));
+    m.member.done("project.set_target", json!({ "project": project, "target": "sandbox:auto" }));
+    let workers = m.member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Workers", "harness": "a-harness" }));
+    m.member.done("role.update", json!({ "role": workers, "at_once": 2 }));
+    let lead = ThreadId::parse(&m.member.created("thread.create", json!({ "title": "Lead", "project": project }))).unwrap();
+    let mut as_lead = connect_thread(&m.hub, &lead, now_ms());
+    let mut worker = |title: &str| ThreadId::parse(&as_lead.created("thread.create", json!({ "title": title, "project": project, "role": workers, "harness": "a-harness" }))).unwrap();
+    let (parent, helper) = (worker("Parent"), worker("Never ran"));
+    m.member.done("thread.send", json!({ "thread": parent, "text": "Go" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    start_turn(&mut conn, &parent).await;
+    placed_at_provider(&m.hub, &parent, &lab, "the parent").await;
+
+    let raw = rusqlite::Connection::open(m.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let under = json!({ "parent": { "thread": parent, "as": "helper" } }).to_string();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [under.as_str(), helper.as_str()]).unwrap(), 1);
+    m.hub.settle().await;
+
+    async fn answered(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId, ask: bool) -> Option<Result<(), String>> {
+        if ask {
+            let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
+            conn.send(&NodeFrame::Helper(asked)).await;
         }
-        // Another takes the room there is, so it waits.
-        let first: ThreadId = IdGen::new().id(now_ms());
+        conn.until("the helper's leave", |f| match f {
+            HubFrame::HelperGranted(g) if &g.helper == helper => Some(Some(Ok(()))),
+            HubFrame::HelperRefused(r) if &r.helper == helper => Some(Some(Err(r.reason.clone()))),
+            HubFrame::HelperQueued(q) if &q.helper == helper => Some(None),
+            _ => None,
+        })
+        .await
+    }
+    // Another takes the room there is, so it waits.
+    let first: ThreadId = IdGen::new().id(now_ms());
+    if queued {
         assert_eq!(answered(&mut conn, &parent, &first, true).await, Some(Ok(())), "{at}: another");
         conn.send(&NodeFrame::Entry(mark_piece(&first, 1, started()))).await;
         placed_at_provider(&m.hub, &first, &lab, "another").await;
         assert_eq!(answered(&mut conn, &parent, &helper, true).await, None, "{at}: it waits");
+    }
+    let earlier: NodeId = IdGen::new().id(now_ms());
+    if leave == Leave::PlacingBoundEarlier {
+        m.hub.sandbox_links.bind_helper(&helper, &earlier);
+    }
+    let had = (leave == Leave::PlacingWithToken).then(|| m.hub.tokens.for_thread(&helper, now_ms()).unwrap());
 
-        let keys = rusqlite::Connection::open(m.config.data.join("keys.db")).unwrap();
-        keys.busy_timeout(Duration::from_secs(5)).unwrap();
-        // The link it runs over, as noted and as kept; made there; its token.
-        let noted = |hub: &Hub| {
-            let view = hub.transcripts.view(&helper).unwrap_or_default();
-            let kept: i64 = keys.query_row("SELECT count(*) FROM token WHERE thread = ?1", [helper.as_str()], |row| row.get(0)).unwrap();
-            (view.link, hub.sandbox_links.helper_link(&helper), view.created, hub.tokens.has(&helper), kept)
-        };
-        assert_eq!(noted(&m.hub), (None, None, false, false, 0), "{at}: the premise");
-        match at {
-            "placing" => {
-                // As its turn starts, before it is placed: the threads it was
-                // started from go round in a ring, so no root of them is seen.
-                let ring = json!({ "thread": helper, "as": "helper" });
-                raw.execute_batch(&format!(
-                    "CREATE TRIGGER ring AFTER UPDATE ON r_thread WHEN NEW.id = '{helper}' AND json_extract(NEW.body, '$.state') = 'running' \
-                     BEGIN UPDATE r_thread SET body = json_set(body, '$.parent', json('{ring}')) WHERE id = '{parent}'; END"
-                ))
-                .unwrap();
-            }
-            "token" => keys.execute_batch("CREATE TRIGGER full BEFORE INSERT ON token BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap(),
-            _ => {}
+    let keys = rusqlite::Connection::open(m.config.data.join("keys.db")).unwrap();
+    keys.busy_timeout(Duration::from_secs(5)).unwrap();
+    // The link it runs over, as noted and as kept; made there; its token.
+    let noted = |hub: &Hub| {
+        let view = hub.transcripts.view(&helper).unwrap_or_default();
+        let kept: i64 = keys.query_row("SELECT count(*) FROM token WHERE thread = ?1", [helper.as_str()], |row| row.get(0)).unwrap();
+        (view.link, hub.sandbox_links.helper_link(&helper), view.created, hub.tokens.has(&helper), kept)
+    };
+    let bound = (leave == Leave::PlacingBoundEarlier).then_some(earlier);
+    let before = (None, bound, false, had.is_some(), i64::from(had.is_some()));
+    assert_eq!(noted(&m.hub), before, "{at}: the premise");
+    match leave {
+        Leave::Placing | Leave::PlacingWithToken | Leave::PlacingBoundEarlier => {
+            // As its turn starts, before it is placed: the threads it was
+            // started from go round in a ring, so no root of them is seen.
+            let ring = json!({ "thread": helper, "as": "helper" });
+            raw.execute_batch(&format!(
+                "CREATE TRIGGER ring AFTER UPDATE ON r_thread WHEN NEW.id = '{helper}' AND json_extract(NEW.body, '$.state') = 'running' \
+                 BEGIN UPDATE r_thread SET body = json_set(body, '$.parent', json('{ring}')) WHERE id = '{parent}'; END"
+            ))
+            .unwrap();
         }
+        Leave::NoToken => keys.execute_batch("CREATE TRIGGER full BEFORE INSERT ON token BEGIN SELECT RAISE(ABORT, 'the disk is full'); END").unwrap(),
+        Leave::Given => {}
+    }
 
+    if queued {
         let last = end_turn(&mut conn, &first, 1).await;
         m.member.at_rest(first.as_str(), last - 1, WITHIN);
-        let answer = answered(&mut conn, &parent, &helper, false).await;
-        if let Some(why) = refused {
-            assert!(matches!(&answer, Some(Err(said)) if said.contains(why)), "{at}: {answer:?}");
-            wait_for("its turn over", || state_of(&mut m.member, &helper) != "running").await;
-            m.hub.settle().await;
-            assert_eq!(noted(&m.hub), (None, None, false, false, 0), "{at}: as it was");
-        } else {
-            assert_eq!(answer, Some(Ok(())), "{at}: as ever");
-            let link = Some(row_link(&m.hub, &parent));
-            assert_eq!(noted(&m.hub), (link.clone(), link, true, true, 1), "{at}: as ever");
-            placed_at_provider(&m.hub, &helper, &lab, "a helper let go").await;
+    }
+    let answer = answered(&mut conn, &parent, &helper, !queued).await;
+    if let Some(why) = refused {
+        assert!(matches!(&answer, Some(Err(said)) if said.contains(why)), "{at}: {answer:?}");
+        wait_for("its turn over", || state_of(&mut m.member, &helper) != "running").await;
+        m.hub.settle().await;
+        assert_eq!(noted(&m.hub), before, "{at}: as it was");
+        if let Some(had) = had {
+            assert_eq!(m.hub.tokens.for_thread(&helper, now_ms()).unwrap(), had, "{at}: the token it had");
         }
+    } else {
+        assert_eq!(answer, Some(Ok(())), "{at}: as ever");
+        let link = Some(row_link(&m.hub, &parent));
+        assert_eq!(noted(&m.hub), (link.clone(), link, true, true, 1), "{at}: as ever");
+        placed_at_provider(&m.hub, &helper, &lab, "a helper let go").await;
     }
 }
 

@@ -933,6 +933,52 @@ async fn a_thread_refused_as_it_is_let_go_of_the_queue_is_made_no_token() {
     }
 }
 
+/// A run started at once, never queued, is made a token only once it may have
+/// leave too: a thread that is no helper of the one that asked, whom that one
+/// helps in the VM by the time its turn has started, is refused, with no token
+/// in `keys.db` or out of it. A token of its own from before stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_refused_leave_at_once_is_made_no_token() {
+    for (sent, had) in [(true, false), (true, true), (false, false)] {
+        let mut w = world(&format!("vm-refused-at-once-{sent}-{had}")).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let top = running_at(&mut w, "node", None).await;
+        let parent: ThreadId = IdGen::new().id(now_ms());
+        assert_eq!(asks_saying(&mut w, &top, &parent, Some(false)).await, Some(Ok(())), "{sent}, {had}: the premise: a helper");
+        w.node.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+        row_until(&w.hub, &parent, "its run", |row| row.state == pill_proto::ThreadState::Running && !row.turn_in_vm).await;
+        let other = ThreadId::parse(&w.member.created("thread.create", json!({ "title": "Never ran", "harness": "a-harness", "target": format!("node:{}", w.node_id) }))).unwrap();
+        w.hub.settle().await;
+        let token = had.then(|| w.hub.tokens.for_thread(&other, now_ms()).unwrap());
+        if sent {
+            // As its turn starts: past what is asked before, and before its leave.
+            let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            raw.execute_batch(&format!(
+                "CREATE TRIGGER sent AFTER UPDATE ON r_thread WHEN NEW.id = '{other}' AND json_extract(NEW.body, '$.state') = 'running' \
+                 BEGIN UPDATE r_thread SET body = json_set(body, '$.turn_placed_in_vm', json_extract(body, '$.turn')) WHERE id = '{top}'; END"
+            ))
+            .unwrap();
+        }
+        let answer = asks_saying(&mut w, &parent, &other, Some(false)).await;
+        if sent {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{had}: {answer:?}");
+            row_until(&w.hub, &other, "its turn over", |row| row.state != pill_proto::ThreadState::Running && row.last_turn.is_some()).await;
+        } else {
+            assert_eq!(answer, Some(Ok(())), "as ever");
+        }
+        w.hub.settle().await;
+        let raw = rusqlite::Connection::open(w.data.join("keys.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let kept: i64 = raw.query_row("SELECT count(*) FROM token WHERE thread = ?1", [other.as_str()], |row| row.get(0)).unwrap();
+        let has = had || !sent;
+        assert_eq!((kept, w.hub.tokens.has(&other)), (i64::from(has), has), "{sent}, {had}: made as leave is given alone");
+        if let Some(token) = token {
+            assert_eq!(w.hub.tokens.for_thread(&other, now_ms()).unwrap(), token, "the one it had");
+        }
+    }
+}
+
 /// `keys.db` keeps no new token, as when its disk is full, until told otherwise.
 fn no_tokens_made(data: &std::path::Path, none: bool) {
     let raw = rusqlite::Connection::open(data.join("keys.db")).unwrap();
