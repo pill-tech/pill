@@ -311,14 +311,14 @@ impl WayIn {
     /// login is, from every other's). An error says it is not known to be.
     pub(crate) fn projects_own_agents(&self, name: &str, project: Option<&ProjectId>) -> Result<bool, Rejected> {
         let Some(project) = project else { return Ok(false) };
-        Ok(self.keys.agent_made(name).map_err(failed)? && self.keys.secret_owner(name) == Some(SecretOwner::Project(project.clone())))
+        Ok(self.keys.agent_made(name).map_err(failed)? && self.keys.try_secret_owner(name).map_err(failed)? == Some(SecretOwner::Project(project.clone())))
     }
 
     /// `secret.restore_version`, the owner's: an earlier version put back.
     /// `key`: the vault's, from the screen it is unlocked on.
     pub(crate) async fn secret_restore_version(&self, restore: v::SecretRestoreVersion, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let name = restore.name.trim();
-        if self.hub_keeps(name) {
+        if self.hub_keeps(name)? {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself")));
         }
         let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(failed)?;
@@ -341,7 +341,7 @@ impl WayIn {
         if !self.keys.try_secret_kept(name).map_err(failed)? {
             return Err(Rejected::invalid(format!("no secret is kept under `{name}`")));
         }
-        if self.hub_keeps(name) {
+        if self.hub_keeps(name)? {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself")));
         }
         if self.synced_as(name)?.is_some() {

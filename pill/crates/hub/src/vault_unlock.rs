@@ -45,6 +45,7 @@ use pill_proto::{
 };
 use zeroize::Zeroizing;
 
+use crate::keys::is_unread_err;
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
 use crate::keys::{Keys, Typed};
 use crate::record::Record;
@@ -1089,7 +1090,13 @@ pub(crate) async fn take_for_job(record: &Record, keys: &Arc<Keys>, thread: &Thr
     let names: std::collections::BTreeSet<&String> = secrets.values().collect();
     let mut ids = Vec::with_capacity(names.len());
     for name in names {
-        let ask = ask.filter(|_| keys.secret_typed(name).is_some_and(|typed| typed.kind == SecretKind::Password));
+        // Not known to be no login, it is held to the ask the job names, as one.
+        let login = match keys.try_secret_typed(name) {
+            Ok(typed) => typed.is_some_and(|typed| typed.kind == SecretKind::Password),
+            Err(why) if is_unread_err(&why) => return Err(format!("the secret `{name}` could not be read")),
+            Err(_) => true,
+        };
+        let ask = ask.filter(|_| login);
         ids.push(unlocked(record, keys, Use { thread, project: None, secret: name, action: VaultUnlockAction::SecretEnv, ask, part: None, place: None }, now).await?);
     }
     let leases = keys.unlocks.take_all(&ids, now).ok_or_else(|| vault_locked_err(secrets.values().next().map(String::as_str).unwrap_or_default()))?;
@@ -1639,7 +1646,7 @@ impl WayIn {
         let (uses, unowned) = crate::reads::secret_uses_of_work(&self.record, &self.keys, project).await.map_err(failed)?;
         let reached = match uses.get(secret) {
             Some(reached) => *reached,
-            None => unowned && !matches!(self.keys.secret_owner(secret), Some(crate::keys::SecretOwner::Project(_) | crate::keys::SecretOwner::Home)),
+            None => unowned && !matches!(self.keys.try_secret_owner(secret).map_err(failed)?, Some(crate::keys::SecretOwner::Project(_) | crate::keys::SecretOwner::Home)),
         };
         if !reached {
             return Err(Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's project reaches")));
@@ -1651,7 +1658,7 @@ impl WayIn {
     /// hub's own, not gone upstream, and within its reach. Asked once the
     /// item is read, so one given to other work meanwhile is not told of.
     async fn vault_unlock_known(&self, thread: Option<&ThreadId>, secret: &str) -> Result<bool, Rejected> {
-        if self.hub_keeps(secret) {
+        if self.hub_keeps(secret)? {
             return Ok(false);
         }
         if let Some(thread) = thread {
@@ -1733,7 +1740,9 @@ impl WayIn {
     /// read: refused where its kind has none, or its owner keeps it from
     /// that use.
     pub(crate) fn vault_unlock_use(&self, secret: &str, typed: &Typed, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
-        let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
+        // Asked of a code alone: no other use of a login hangs on it.
+        let says_totp = || typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true));
+        let has_totp = typed.kind == SecretKind::Password && action == VaultUnlockAction::Totp && (says_totp() || self.is_synced_jit(secret, ws)?);
         // A login's password is a job's variable only where this hub gives one.
         let taken = action.of_kind(typed.kind, has_totp).filter(|action| typed.kind != SecretKind::Password || *action != VaultUnlockAction::SecretEnv || self.keys.gives_logins_anywhere());
         let action = taken.ok_or_else(|| {
@@ -1762,7 +1771,10 @@ impl WayIn {
         let Some(thread) = thread else { return Ok(()) };
         match action {
             VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill => self.fills_from_outside_a_vm(&Actor::Thread { thread: thread.clone() }).await,
-            VaultUnlockAction::Totp | VaultUnlockAction::SecretEnv if self.is_synced_jit(secret, ws) => {
+            VaultUnlockAction::Totp | VaultUnlockAction::SecretEnv => {
+                if !self.is_synced_jit(secret, ws)? {
+                    return Ok(());
+                }
                 let prov = self.synced_as(secret)?;
                 let source = prov.and_then(|prov| ws?.vault_sources.iter().find(|source| source.id == prov.source_id));
                 match source {
@@ -3179,6 +3191,25 @@ mod tests {
         assert!(!answered(&ask).await);
         assert_eq!(hub.keys.unlocks_unused(), 0);
         hub.record.freeze(false).await;
+        // The last of its tries used up the same way, and not given back: the
+        // link is kept still, and its form is not shown for one it has not.
+        let most = pill_proto::vault::VAULT_UNLOCK_TRIES_MOST;
+        let had = |tries: u32| assert_eq!(hub.keys.test_conn().execute("UPDATE secret_intake_token SET attempts = ?2 WHERE digest = ?1", rusqlite::params![crate::keys::digest(&token), tries]).unwrap(), 1);
+        had(most - 1);
+        let copying = hub.keys.vault_rekey.write().await;
+        let form = pill_proto::vault::SecretIntake::Submit { token: token.clone(), hub_key: None, label: None, payload: serde_json::json!(PASSWORD), deny: false, use_recovery_key: false };
+        let way = hub.way.clone();
+        let asked = tokio::spawn(async move { crate::secret_intake::Intake::new(way).answer(form, None).await });
+        later(500).await;
+        let copying = moving::one_step(&hub.keys, copying).await;
+        assert_eq!(link_now(&token), (true, most), "the premise: its last try is counted");
+        hub.record.freeze(true).await;
+        drop(copying);
+        let reply = asked.await.unwrap();
+        assert!(!reply.ok && reply.error.as_deref().is_some_and(|why| why.contains("being copied for its move")), "{reply:?}");
+        assert!(reply.spec.is_none(), "no try is left: {reply:?}");
+        hub.record.freeze(false).await;
+        had(1);
         on_a_form(hub.way.clone(), token.clone(), PASSWORD, false).await.expect("unlocked, by the same link");
         assert!(answered(&ask).await && !link_now(&token).0);
 

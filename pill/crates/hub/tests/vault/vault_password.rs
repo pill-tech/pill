@@ -2070,6 +2070,11 @@ async fn an_unlock_never_fetches_from_a_machine_for_a_thread_in_a_vm() {
         let refused = raise(&mut h.thread(&thread), unlock_part(name, action)).expect_err("never from a machine");
         assert!(refused_in_a_vm(&refused), "{action}: {refused}");
     }
+    // Whether it is fetched live not read: never taken for "it is not".
+    let read_again = not_read(&h, "secret", "version", ("name", name));
+    let refused = raise(&mut h.thread(&thread), unlock_part(name, "totp")).expect_err("not read");
+    assert!(refused.contains("not read just now"), "{refused}");
+    read_again();
     h.output("secret.set_policy", hide(true)).await;
     let (hidden, missing) = (raise(&mut h.thread(&thread), unlock_part(name, "totp")).unwrap_err(), raise(&mut h.thread(&thread), unlock_part("1p/none", "totp")).unwrap_err());
     assert!(missing.contains("nothing is kept"), "{missing}");
@@ -2138,6 +2143,11 @@ async fn a_locked_logins_code_is_unlocked_and_fetched_from_its_manager() {
     pooled_live_source(&h, &mut mac, vec![login("p1", "Pool login")]).await;
     h.stocked(&project).await;
     h.send("secret.save", json!({ "name": "NO_CODE", "kind": "password", "value": json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://example.com"] }).to_string() })).await.expect("kept");
+    // Whether its manager may have a code of it not read is no "no".
+    let read_again = not_read(&h, "secret", "version", ("name", "1p/logins/hub-login"));
+    let refused = h.send("secret.totp_code", json!({ "name": "1p/logins/hub-login" })).await.expect_err("not read");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("not read just now")), "{refused:?}");
+    read_again();
     let (_, token) = h.enable().await;
     let list = h.list(Some(&token));
     for name in ["1p/logins/hub-login", "1p/logins/plain-login", "1p/logins/pool-login"] {
@@ -2155,6 +2165,16 @@ async fn a_locked_logins_code_is_unlocked_and_fetched_from_its_manager() {
         given_a_code(code_asked(&h, thread, "1p/logins/hub-login", &ask).await.unwrap().expect("fetched by the hub"));
         assert!(code_asked(&h, thread, "1p/logins/hub-login", &ask).await.unwrap().is_err(), "once");
     }
+    // Nor is a link's form shown the use it was made with meanwhile.
+    let mut agent = h.thread(&outside);
+    let ask = raise(&mut agent, unlock_part("1p/logins/hub-login", "totp")).unwrap();
+    let link = agent.cmd("secret.intake_link", json!({ "mode": "vault_unlock", "ask": ask, "part": "u" })).expect("a link");
+    let shown = SecretIntake::GetSpec { token: token_of(link["output"]["url"].as_str().unwrap()), hub_key: None };
+    let read_again = not_read(&h, "secret", "version", ("name", "1p/logins/hub-login"));
+    let reply = h.answer(shown.clone()).await;
+    assert!(!reply.ok && reply.spec.is_none() && reply.error.as_deref().is_some_and(|why| why.contains("try again")), "{reply:?}");
+    read_again();
+    assert!(h.answer(shown).await.ok, "the link as good as it was");
     // One whose fetched item has no TOTP key.
     let ask = raise(&mut h.thread(&outside), unlock_part("1p/logins/plain-login", "totp")).unwrap();
     h.unlock(&ask, "u").await;

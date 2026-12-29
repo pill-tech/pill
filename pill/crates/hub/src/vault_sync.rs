@@ -1504,10 +1504,15 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                 let local = match keys.secret_for_upkeep(&name, key) {
                     Ok(local) => local,
                     Err(why) if is_vault_locked_err(&why) => None,
-                    Err(why) => return Err(why),
+                    // Nor is it known of one not read: left as it is for the
+                    // next pull, never made a conflict, and the others pulled.
+                    Err(why) => {
+                        eprintln!("pill-hub: `{name}`, synced by source `{}`, could not be read, and it is left as it is: {why}", source.id);
+                        unread.insert(name.clone());
+                        continue;
+                    }
                 };
-                // Nor is it known where what is noted of it is not read:
-                // left as it is for the next pull, never made a conflict.
+                // The same of what is noted of it.
                 let typed = match keys.try_secret_typed(&name) {
                     Ok(typed) => typed.unwrap_or_default(),
                     Err(why) => {
@@ -2647,7 +2652,7 @@ impl WayIn {
                     kept.tombstoned_at = None;
                     // Never owed unread: what is sent of it is told by what it
                     // is, and nothing can be asked of one locked.
-                    let local = self.keys.secret_for_upkeep(&name, key).map_err(|error| if is_vault_locked_err(&error) { Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED) } else { Rejected::Failed { error } })?.ok_or_else(unsynced)?;
+                    let local = self.keys.secret_for_upkeep(&name, key).map_err(upkeep_refused)?.ok_or_else(unsynced)?;
                     if crate::vault::is_jit(&local) {
                         return Err(Rejected::invalid(format!("`{name}` is fetched live from {}: no value of it is kept here to push; keep upstream's", source.provider.label())));
                     }
@@ -2764,7 +2769,7 @@ impl WayIn {
         // out (or blank), the kept ones stay, and are owed upstream as
         // unchanged (VS-1R2). Read under the lock, so a pull's newer ones are
         // the ones kept, never written over upstream with older ones.
-        let kept_raw = self.keys.secret_for_upkeep(&name, key).map_err(|error| if is_vault_locked_err(&error) { Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED) } else { Rejected::Failed { error } })?;
+        let kept_raw = self.keys.secret_for_upkeep(&name, key).map_err(upkeep_refused)?;
         // Mirrored again and not pulled since: its notes and TOTP key are not
         // here to be kept, and would be blanked upstream.
         if kept_raw.as_deref().is_some_and(|text| crate::vault::is_jit(text)) {
@@ -4361,15 +4366,30 @@ fn tells_unread(status: &VaultSourceStatus, unread: bool) -> bool {
     unread && status.last_error_code.as_deref() == Some(STORE_FAILED)
 }
 
+/// Why what is kept of an item was not opened for a change of it: locked, not
+/// read just then (the same may be asked again), or read and does not open,
+/// which asking again does not mend.
+fn upkeep_refused(why: String) -> Rejected {
+    if is_vault_locked_err(&why) {
+        Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED)
+    } else if is_unread_err(&why) {
+        Rejected::Failed { error: why }
+    } else {
+        Rejected::invalid(why)
+    }
+}
+
 /// Whether an item the source synced cannot be read now.
 fn items_unread(keys: &Keys, source: &VaultSource) -> bool {
     kept_of(keys, source).map_or(true, |kept| !kept.unread.is_empty())
 }
 
-/// Whether an item the source synced, or what it is owed, cannot be read now:
-/// of one changed here, what would be sent of it too ([`sends_unread`]).
+/// Whether an item the source synced (where it came from, or what is noted of
+/// it), or what it is owed, cannot be read now: of one changed here, what
+/// would be sent of it too ([`sends_unread`]).
 fn keeps_unread(keys: &Keys, source: &VaultSource) -> bool {
     items_unread(keys, source)
+        || keys.synced_notes_unread(&source.id).unwrap_or(true)
         || keys.writebacks_owed(&source.id).map_or(true, |owed| !owed.unread.is_empty() || owed.items.iter().any(|queued| sends_unread(keys, source, queued)))
 }
 

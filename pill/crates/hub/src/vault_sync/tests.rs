@@ -1290,6 +1290,19 @@ async fn a_synced_login_not_read_is_changed_once_it_is() {
     let read_again = noted_unread(&h, name);
     refused("what is noted of it", "keys.db").await;
     read_again();
+    // Its value read and not opening is no better asked again; not read just
+    // then, it is.
+    let keys = &h.hub.way.keys;
+    let kept = |column: &str| -> rusqlite::types::Value { keys.test_conn().query_row(&format!("SELECT {column} FROM secret WHERE name = ?1"), [name], |row| row.get(0)).unwrap() };
+    let put = |column: &str, value: &rusqlite::types::Value| assert_eq!(keys.test_conn().execute(&format!("UPDATE secret SET {column} = ?2 WHERE name = ?1"), rusqlite::params![name, value]).unwrap(), 1);
+    for (column, again) in [("value", false), ("version", true)] {
+        let was = kept(column);
+        put(column, &rusqlite::types::Value::Blob(vec![0xff]));
+        let refused = edit(&h, name, "ours").await.expect_err(column);
+        assert_eq!((matches!(&refused, Rejected::Failed { .. }), matches!(&refused, Rejected::Invalid { .. })), (again, !again), "{column}: {refused:?}");
+        put(column, &was);
+        assert_eq!((h.hub.way.keys.try_secret_raw(name).unwrap(), owed(&h, &id)), (before.clone(), vec![]), "{column}: as it was");
+    }
     edit(&h, name, "ours").await.unwrap();
     assert_eq!(owed(&h, &id), [(name.clone(), 0)]);
 }
@@ -1331,8 +1344,10 @@ async fn a_conflict_not_read_is_settled_once_it_is() {
     let value: Vec<u8> = db.query_row("SELECT value FROM secret WHERE name = ?1", [name], |row| row.get(0)).unwrap();
     let put = |value: &[u8]| assert_eq!(db.execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
     put(&[0xff]);
-    let damaged = settle("keep_upstream").await.expect_err("damaged");
-    assert!(matches!(&damaged, Rejected::Invalid { .. }), "{damaged:?}");
+    for how in ["keep_upstream", "push_local"] {
+        let damaged = settle(how).await.expect_err("damaged");
+        assert!(matches!(&damaged, Rejected::Invalid { .. }), "{how}: {damaged:?}");
+    }
     put(&value);
 
     assert_eq!((keys.provenance(name).unwrap(), owed(&h, &id).len()), (before, 1), "as it was");
@@ -1554,6 +1569,193 @@ fn a_pull_takes_nothing_unread_for_none() {
     // Whether a name is taken not read: the pull keeps nothing under it.
     keys.test_conn().execute_batch("ALTER TABLE secret RENAME TO elsewhere").unwrap();
     assert!(new_name(&keys, &src, &login("e", "GitHub", "five"), "GitHub").is_err());
+}
+
+/// An item changed on both sides whose value is not read, or does not open, is
+/// left as it is and told, as one whose kind is not read is: it ends no pull,
+/// so the source's others are kept up all the same.
+#[test]
+fn a_value_not_read_holds_back_no_other_item() {
+    let keys = keys_at("unread-value");
+    let src = source(SyncDirection::TwoWay);
+    reconcile(&keys, &src, SALT, &[login("a", "GitHub", "one"), login("b", "GitLab", "two")], true, false, 1_000).unwrap();
+    let name = changed_here(&keys, "a", "GitHub (mine)", SyncState::Pending);
+    let before = (keys.provenance(&name), keys.writeback_of("vs_test", &name));
+    for (at, (table, column)) in [("secret", "version"), ("secret", "value"), ("secret_meta", "kind")].into_iter().enumerate() {
+        let was: rusqlite::types::Value = keys.test_conn().query_row(&format!("SELECT {column} FROM {table} WHERE name = ?1"), [&name], |row| row.get(0)).unwrap();
+        let put = |value: &rusqlite::types::Value| assert_eq!(keys.test_conn().execute(&format!("UPDATE {table} SET {column} = ?2 WHERE name = ?1"), rusqlite::params![name, value]).unwrap(), 1);
+        put(&rusqlite::types::Value::Blob(vec![0xff]));
+        let then = [login("a", "GitHub", "theirs"), login("b", "GitLab", &format!("newer-{at}"))];
+        let done = reconcile(&keys, &src, SALT, &then, true, false, 2_000).unwrap();
+        assert_eq!((done.changed, done.conflicts, done.unread), (1, 0, 1), "{column}: {done:?}");
+        // What is owed of it cannot be sent: told of still, whatever else is
+        // written back meanwhile.
+        assert!(keeps_unread(&keys, &src), "{column}");
+        put(&was);
+        assert_eq!((keys.provenance(&name), keys.writeback_of("vs_test", &name)), before, "{column}: as it was");
+        assert!(!keeps_unread(&keys, &src));
+    }
+    // So is what is noted of one that owes nothing.
+    let other = keys.synced_name_of("vs_test", "b").unwrap();
+    assert!(keys.writeback_of("vs_test", &other).is_none(), "the premise");
+    let was: Option<String> = keys.test_conn().query_row("SELECT kind FROM secret_meta WHERE name = ?1", [&other], |row| row.get(0)).unwrap();
+    assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET kind = x'ff' WHERE name = ?1", [&other]).unwrap(), 1);
+    assert!(keeps_unread(&keys, &src));
+    keys.test_conn().execute("UPDATE secret_meta SET kind = ?2 WHERE name = ?1", rusqlite::params![other, was]).unwrap();
+    assert!(!keeps_unread(&keys, &src));
+    let done = reconcile(&keys, &src, SALT, &[login("a", "GitHub", "theirs")], false, false, 3_000).unwrap();
+    assert_eq!((done.conflicts, done.unread), (1, 0), "read again, it is settled: {done:?}");
+}
+
+/// Makes every read of `column` of `keys.db`'s `table` fail, as the store not
+/// read just then would: of any name, kept or not. What reads none of it goes
+/// on. What is given back makes it read again.
+fn column_unread(h: &Hub, table: &'static str, column: &'static str) -> impl FnOnce() + use<> {
+    let way = h.hub.way.clone();
+    way.keys.test_conn().execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO away")).unwrap();
+    move || way.keys.test_conn().execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN away TO {column}")).unwrap()
+}
+
+/// Makes `column` of what is noted of `name` hold what it never does; what is
+/// given back makes it read again.
+fn note_damaged(h: &Hub, name: &str, column: &'static str) -> impl FnOnce() + use<> {
+    let (way, name) = (h.hub.way.clone(), name.to_owned());
+    let was: rusqlite::types::Value = way.keys.test_conn().query_row(&format!("SELECT {column} FROM secret_meta WHERE name = ?1"), [&name], |row| row.get(0)).unwrap();
+    let put = move |value: rusqlite::types::Value| assert_eq!(way.keys.test_conn().execute(&format!("UPDATE secret_meta SET {column} = ?2 WHERE name = ?1"), rusqlite::params![name, value]).unwrap(), 1);
+    put(rusqlite::types::Value::Blob(vec![0xff]));
+    move || put(was)
+}
+
+/// A project and a thread of its own.
+async fn project_and_thread(h: &Hub, name: &str) -> (String, pill_proto::ThreadId) {
+    let made = |applied: Applied| match applied.output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let project = made(h.owner("project.create", json!({ "name": name })).await.unwrap());
+    let thread = made(h.owner("thread.create", json!({ "project": project, "title": name })).await.unwrap());
+    (project, pill_proto::ThreadId::parse(&thread).unwrap())
+}
+
+const A_CARD: &str = r#"{"cardholder":"A Member","number":"4242424242424242","exp_month":12,"exp_year":2030,"cvv":"987"}"#;
+
+/// Whose a secret is not read, it is within no work's reach: one project's own
+/// is never taken for the whole workspace's, by a thread's use, its list, or
+/// an answer that picks it for another project's ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_secret_whose_owner_is_not_read_is_within_no_ones_reach() {
+    let h = Hub::start("unread-owner").await;
+    let ((ours, a), (_, b)) = (project_and_thread(&h, "Ours").await, project_and_thread(&h, "Another").await);
+    for (name, owner) in [("OURS", format!("project:{ours}")), ("SHARED", "workspace".to_owned())] {
+        h.owner("secret.save", json!({ "name": name, "kind": "api_key", "value": "a-key-0123456789", "owner": owner })).await.unwrap();
+    }
+    let raise = json!({ "title": "A key", "context": "The nightly job needs a key the owner keeps in the vault.", "parts": [{ "id": "key", "kind": "secret", "name": "A_KEY", "what": "The key", "secret_kind": "api_key" }] });
+    let Output::Raised { ask } = h.send(&Actor::Thread { thread: b.clone() }, "ask.raise", raise).await.unwrap().output else { panic!() };
+    let pick = || h.owner("ask.answer", json!({ "ask": ask.id, "part": "key", "value": { "kind": "given", "saved": "OURS" }, "through": "the app" }));
+    let reaches = async |thread: &pill_proto::ThreadId, name: &str| h.hub.way.vault_reaches(thread, name).await;
+    let listed = async |thread: &pill_proto::ThreadId| h.list_as(&Actor::Thread { thread: thread.clone() }, json!({})).await["secrets"].to_string();
+    assert_eq!((reaches(&a, "OURS").await, reaches(&b, "OURS").await, reaches(&b, "SHARED").await), (Ok(true), Ok(false), Ok(true)), "the premise");
+
+    let read_again = note_damaged(&h, "OURS", "owner");
+    assert_eq!((reaches(&a, "OURS").await, reaches(&b, "OURS").await), (Ok(false), Ok(false)));
+    assert_eq!((reaches(&b, "SHARED").await, reaches(&b, "NONE").await), (Ok(true), Ok(true)), "no other is held back");
+    assert!(!listed(&b).await.contains("OURS"));
+    assert!(matches!(pick().await, Err(Rejected::Failed { .. })));
+    read_again();
+
+    let read_again = column_unread(&h, "secret_meta", "owner");
+    for name in ["OURS", "SHARED", "NONE"] {
+        let unread = reaches(&b, name).await;
+        assert!(matches!(&unread, Err(Rejected::Failed { error }) if error.contains("keys.db")), "{name}: {unread:?}");
+    }
+    assert!(matches!(pick().await, Err(Rejected::Failed { .. })));
+    read_again();
+    assert!(matches!(pick().await, Err(Rejected::NotAllowed { .. })), "another project's");
+    assert_eq!(reaches(&a, "OURS").await, Ok(true));
+}
+
+/// Whether a secret is one the hub keeps for itself not read, it is handed on
+/// to no thread, and no account is made to send it to its address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_secret_that_may_be_the_hubs_own_is_not_handed_on() {
+    let h = Hub::start("unread-hubs").await;
+    let (_, thread) = project_and_thread(&h, "Work").await;
+    let keys = &h.hub.way.keys;
+    keys.put_hub_secret("a-machines-key", "pasted-0123456789", 1).unwrap();
+    keys.put_secret("a-sign-in", &crate::signed_in::Held::token("tok-held".into()).to_secret(), 1).unwrap();
+    let reached = async |name: &str| h.hub.way.thread_reaches_kept(&thread, name).await;
+    let account = |credential: &str| h.owner("account.add", json!({ "name": "Lab", "kind": "key", "provider": "openai", "format": "openai", "address": "https://api.example.com/v1", "credential": credential, "models": { "gpt-x": "" } }));
+    assert_eq!((reached("a-machines-key").await, reached("a-sign-in").await), (Ok(false), Ok(false)), "the premise");
+    assert!(matches!(account("a-machines-key").await, Err(Rejected::Invalid { .. })) && matches!(account("a-sign-in").await, Err(Rejected::Invalid { .. })), "the premise");
+
+    keys.test_conn().execute_batch("ALTER TABLE hub_secret RENAME TO away").unwrap();
+    let (reach, added) = (reached("a-machines-key").await, account("a-machines-key").await);
+    assert!(matches!(&reach, Err(Rejected::Failed { .. })) && matches!(&added, Err(Rejected::Failed { .. })), "{reach:?} {added:?}");
+    keys.test_conn().execute_batch("ALTER TABLE away RENAME TO hub_secret").unwrap();
+    let read_again = column_unread(&h, "secret_meta", "held");
+    let (reach, added) = (reached("a-sign-in").await, account("a-sign-in").await);
+    assert!(matches!(&reach, Err(Rejected::Failed { .. })) && matches!(&added, Err(Rejected::Failed { .. })), "{reach:?} {added:?}");
+    read_again();
+}
+
+/// An item whose kind is not read is refused as that, to be asked again, by
+/// every use and by its policy: never said to be not kept. But one kept from a
+/// thread, and one out of its reach, stay to it as one not kept is, whichever
+/// way the read fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_whose_kind_is_not_read_is_asked_for_again() {
+    let h = Hub::start("unread-kind").await;
+    let ((project, thread), (other, _)) = (project_and_thread(&h, "Trips").await, project_and_thread(&h, "Another").await);
+    let agent = Actor::Thread { thread: thread.clone() };
+    let bank = json!({ "username": "me", "password": "hunter2-correct", "urls": ["https://bank.example.com"] }).to_string();
+    for (name, kind, value, owner) in [("BANK", "password", bank.as_str(), "workspace"), ("CARD", "card", A_CARD, "workspace"), ("CODES", "totp", SEED, "workspace"), ("THEIR_CARD", "card", A_CARD, &format!("project:{other}"))] {
+        h.owner("secret.save", json!({ "name": name, "kind": kind, "value": value, "owner": owner })).await.unwrap();
+    }
+    const MACHINE: &str = "nod_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let used = async |name: &str, like: &str| {
+        let (command, args) = match like {
+            "BANK" => ("secret.login_fill", json!({ "login": name, "field": "password", "target": "T1", "node": MACHINE })),
+            "CARD" => ("secret.card_fill", json!({ "card": name, "field": "card_number", "target": "T1", "node": MACHINE })),
+            _ => ("secret.totp_code", json!({ "name": name })),
+        };
+        h.send(&agent, command, args).await.expect_err(name)
+    };
+    let failed = |refused: &Rejected, what: &str| assert!(matches!(refused, Rejected::Failed { error } if error.contains("keys.db")), "{what}: {refused:?}");
+    let as_one = |refused: Rejected, name: &str| format!("{refused:?}").replace(name, "X");
+    for name in ["BANK", "CARD", "CODES"] {
+        let read_again = note_damaged(&h, name, "kind");
+        failed(&used(name, name).await, name);
+        failed(&h.owner("secret.set_policy", json!({ "secret": name, "projects": { &project: { "mode": "blanket" } } })).await.expect_err(name), "its policy");
+        read_again();
+    }
+    let read_again = note_damaged(&h, "BANK", "kind");
+    let why = h.hub.way.job_login_stands(&thread, "BANK", None, true).await.expect_err("no job");
+    assert!(why.contains("keys.db"), "{why}");
+    read_again();
+
+    // A purchase's card, out of this thread's reach or never kept: one answer.
+    let checked = async |card: &str| {
+        let parts: Vec<pill_proto::NewPart> = serde_json::from_value(json!([{ "id": "pay", "kind": "spend", "vendor": "An airline", "item": "A flight", "amount": 100, "currency": "EUR", "how_often": "once", "card": card }])).unwrap();
+        h.hub.way.check_spend_cards(&agent, &parts).await.expect_err(card)
+    };
+    let read_again = column_unread(&h, "secret_meta", "kind");
+    for card in ["CARD", "THEIR_CARD", "NO_CARD"] {
+        failed(&checked(card).await, card);
+    }
+    read_again();
+    let read_again = note_damaged(&h, "THEIR_CARD", "kind");
+    assert_eq!(as_one(checked("THEIR_CARD").await, "THEIR_CARD"), as_one(checked("NO_CARD").await, "NO_CARD"));
+    read_again();
+
+    for name in ["BANK", "CARD", "CODES"] {
+        h.owner("secret.set_policy", json!({ "secret": name, "allow_projects_list": false })).await.unwrap();
+        let read_again = note_damaged(&h, name, "kind");
+        assert_eq!(as_one(used(name, name).await, name), as_one(used("NONE", name).await, "NONE"), "{name}: its row");
+        read_again();
+        let read_again = column_unread(&h, "secret_meta", "kind");
+        assert_eq!(as_one(used(name, name).await, name), as_one(used("NONE", name).await, "NONE"), "{name}: the store");
+        read_again();
+    }
 }
 
 /// SEC-7A: which of Proton Pass's items has another id is not told while one
@@ -8272,8 +8474,9 @@ async fn a_conflict_whose_writeback_cannot_be_read_is_not_pushed() {
     let value: rusqlite::types::Value = keys.test_conn().query_row("SELECT value FROM secret WHERE name = ?1", [&name], |row| row.get(0)).unwrap();
     let put = |value: &rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
     put(&rusqlite::types::Value::Blob(vec![0xff; 40]));
-    let refused = push().await.expect_err("its value is not read");
-    assert!(matches!(refused, Rejected::Failed { .. }), "{refused:?}");
+    // Read, and does not open: asked again, it is no better.
+    let refused = push().await.expect_err("its value does not open");
+    assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
     as_it_was("value");
     put(&value);
     push().await.unwrap();

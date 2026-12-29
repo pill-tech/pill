@@ -1925,7 +1925,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
         }
         _ => return Err("`ask` and `part` go together on `secrets.list`: give both, or neither".into()),
     };
-    let owners = way.keys.secret_owners();
+    let owners = way.keys.try_secret_owners()?;
     // What a thread is told of: a member is told of every name, so
     // its list needs no reach read.
     let uses = if sight.thread.is_some() { secret_uses(record, &sight, &owners).await? } else { HashMap::new() };
@@ -1942,7 +1942,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // source or policy), as much as an answer needs.
     let names_alone = shut && at.is_some();
     let reachable = |name: &str, hub_owned: bool| match &reach {
-        Some((reach, side_uses)) => reach.may_pick_kept(hub_owned, owners.get(name), side_uses, name),
+        Some((reach, side_uses)) => !owners.unread.contains(name) && reach.may_pick_kept(hub_owned, owners.of.get(name), side_uses, name),
         None => false,
     };
     let kept = way.keys.secret_names();
@@ -1989,7 +1989,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     let says_owner = sight.thread.is_none() && way.offers_feature(crate::vault_store::FEATURE);
     let agent_made = |name: &str| authors.get(name).is_some_and(|author| author.agent);
     // One this thread's own project's agents made for it alone.
-    let own_agents = |name: &str| agent_made(name) && works.project().is_some_and(|own| matches!(owners.get(name), Some(crate::keys::SecretOwner::Project(its)) if its == own));
+    let own_agents = |name: &str| agent_made(name) && works.project().is_some_and(|own| matches!(owners.of.get(name), Some(crate::keys::SecretOwner::Project(its)) if its == own));
     // Names alone, never a value; the hub's own sign-in flows and
     // pill-router's key are not secrets anyone names. A thread is told only of a secret
     // a row that reaches it names, or, outside every sealed
@@ -2016,8 +2016,8 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
             // One the hub keeps for itself (a channel's, Git's, a
             // sign-in held): never handed to an ask, so never offered.
             // Told by its name and what was noted of it, never by
-            // opening every secret kept.
-            let hub_owned = way.hub_keeps(name);
+            // opening every secret kept. Not read, it is offered to none.
+            let hub_owned = way.hub_keeps(name).unwrap_or(true);
             let mut listed = json!({ "name": name, "version": version });
             if hub_owned {
                 listed["hub_owned"] = json!(true);
@@ -2090,7 +2090,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
                 }
             }
             // Whose it is, where the owner's screen can change it.
-            if let Some(owner) = owners.get(name.as_str()).filter(|_| says_owner) {
+            if let Some(owner) = owners.of.get(name.as_str()).filter(|_| says_owner) {
                 listed["owner"] = json!(owner.said());
             }
             if let Some(count) = history.get(name.as_str()) {
@@ -2179,7 +2179,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
         // where the name is not one a secret is kept under, the hub
         // keeps it, or one kept under it may not be picked here.
         let exists = kept.iter().any(|(kept, _)| kept == name);
-        let hub_owned = way.hub_keeps(name);
+        let hub_owned = crate::way_in::hub_keeps(&way.keys, name)?;
         // No owner (sealed, no project of its own known): nothing
         // new is kept, so the name is blocked; the wire keeps its
         // shape (`workspace`, with `sealed` and `name_blocked`).
@@ -9903,7 +9903,7 @@ pub(crate) fn last_line_told(me: &Thread, row: &Value, said_at: Option<pill_prot
 /// every sealed compartment. A secret no row names is the workspace's too.
 /// So a name a sealed compartment's rows alone hold is never told to a
 /// thread outside it.
-async fn secret_uses(record: &Record, sight: &Sight, owners: &HashMap<String, crate::keys::SecretOwner>) -> Result<HashMap<String, bool>, String> {
+async fn secret_uses(record: &Record, sight: &Sight, owners: &crate::keys::Owners) -> Result<HashMap<String, bool>, String> {
     // A secret a project owns (`SecretOwner::Project`) is listed only to
     // that project's own work, the same predicate its jobs and routines are
     // given it by ([`secret_uses_of_reaching`]): never to another open
@@ -9968,7 +9968,7 @@ async fn secret_part_reach(record: &Record, ask: pill_proto::AskId, part: String
 /// programs and a job are given secrets by. A project's credentials and a
 /// secret a project owns are its own project's alone.
 pub(crate) async fn secret_uses_of_reaching(record: &Record, keys: &crate::keys::Keys, reaching: &pill_proto::Reaching) -> Result<(HashMap<String, bool>, bool), String> {
-    let owners = keys.secret_owners();
+    let owners = keys.try_secret_owners()?;
     let unowned = !reaching.sealed();
     let own = reaching.own.project.clone();
     let mine = |p: &ProjectId| own.as_ref() == Some(p);
@@ -10072,7 +10072,7 @@ pub(crate) async fn secret_infra_while_locked(record: &Record, keys: &crate::key
 
 async fn secret_uses_by(
     record: &Record,
-    owners: &HashMap<String, crate::keys::SecretOwner>,
+    owners: &crate::keys::Owners,
     reached: &(dyn Fn(&Reach) -> bool + Sync),
     sees_project: &(dyn Fn(&ProjectId) -> bool + Sync),
     owns_project: &(dyn Fn(&ProjectId) -> bool + Sync),
@@ -10156,7 +10156,7 @@ async fn secret_uses_by(
     // with the secret in `keys.db`, so taking the answer back never leaves
     // it unowned): the asking project's alone, or the workspace's outside
     // every sealed compartment.
-    for (name, owner) in owners {
+    for (name, owner) in &owners.of {
         match owner {
             crate::keys::SecretOwner::Project(project) => named(name, owns_project(project)),
             crate::keys::SecretOwner::Workspace => named(name, workspaces),
@@ -10173,7 +10173,7 @@ async fn secret_uses_by(
     // own (the hub gives it its owner at start too).
     let sealed_projects: HashSet<&ProjectId> = projects.iter().filter(|p| p.compartment.as_ref().is_some_and(|c| sealed.contains(c))).map(|p| &p.id).collect();
     for (project, name, fresh) in &asked {
-        if owners.contains_key(name.as_str()) {
+        if owners.of.contains_key(name.as_str()) {
             continue;
         }
         match project {
@@ -10183,6 +10183,9 @@ async fn secret_uses_by(
             _ => {}
         }
     }
+    // Whose it is not read: out of all work's reach, whatever row names it,
+    // as it may be another project's own.
+    uses.extend(owners.unread.iter().map(|name| (name.clone(), false)));
     Ok(uses)
 }
 

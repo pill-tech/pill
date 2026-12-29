@@ -455,6 +455,21 @@ impl Keys {
         Ok(kept)
     }
 
+    /// Whether what is noted of any of one source's items (its kind, label or
+    /// metadata) cannot be read, or why none could be.
+    pub(crate) fn synced_notes_unread(&self, source_id: &str) -> Result<bool, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT m.kind, m.label, m.meta_json FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1").map_err(failed)?;
+        let mut rows = stmt.query([source_id]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            if (0..3).any(|at| row.get::<_, Option<String>>(at).is_err()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The names of one source's items, or why they could not be read: for
     /// what is let go of once none is left, where "not read" is never "none"
     /// (as [`Keys::synced_items`] has it). Those are among them whose provenance

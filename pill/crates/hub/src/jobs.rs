@@ -1244,7 +1244,7 @@ fn hidden_for(keys: &Keys, env: &[(String, String)], reached: &(HashMap<String, 
     for (name, _) in keys.secret_names() {
         // One the Vault password locks was given to nothing, so it is not
         // opened to be hidden (nor could it be).
-        if !uses.get(&name).copied().unwrap_or(*unowned) || crate::way_in::hub_keeps(keys, &name) || keys.vault_sealed(&name) {
+        if !uses.get(&name).copied().unwrap_or(*unowned) || crate::way_in::hub_keeps(keys, &name).unwrap_or(false) || keys.vault_sealed(&name) {
             continue;
         }
         if let Some((value, _)) = keys.secret(&name).filter(|(value, _)| value.len() >= HIDDEN_LEAST) {
@@ -3473,10 +3473,13 @@ impl Jobs {
         // job one; elsewhere each is refused as any other vaulted secret is.
         pill_proto::validate_env_secrets(&[], kept)?;
         let gives_logins = keys.gives_logins_anywhere();
-        let (logins, plain): (BTreeMap<String, String>, BTreeMap<String, String>) = kept
-            .iter()
-            .map(|(env, name)| (env.clone(), name.clone()))
-            .partition(|(_, name)| gives_logins && !crate::way_in::hub_reserved_name(name) && keys.secret_typed(name).is_some_and(|typed| typed.kind == pill_proto::vault::SecretKind::Password));
+        let (mut logins, mut plain) = (BTreeMap::new(), BTreeMap::new());
+        for (env, name) in kept {
+            // One whose kind is not read is with the rest, which refuses it.
+            let login = gives_logins && !crate::way_in::hub_reserved_name(name) && matches!(keys.try_secret_typed(name), Ok(Some(typed)) if typed.kind == pill_proto::vault::SecretKind::Password);
+            let of_kind = if login { &mut logins } else { &mut plain };
+            of_kind.insert(env.clone(), name.clone());
+        }
         let mut let_out = LetOut::default();
         if first && !kept.is_empty() && keys.vault_lock_on() {
             let_out.unlocks = Some(crate::vault_unlock::take_for_job(&self.record, keys, &row.thread, kept, row.secret_ask.as_ref()).await?);
@@ -6589,7 +6592,7 @@ impl Jobs {
         // last, once every check that could still turn the job away passed.
         let in_sandbox = row.sandbox.is_some();
         let (leased, kept) = if in_sandbox || !isolated { leased_and_kept(&row) } else { Default::default() };
-        let live = !kept.is_empty() && self.keys.get().is_some_and(|keys| keys.gives_logins_anywhere()) && self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| kept.values().any(|name| way.is_synced_jit(name, workspace.as_ref())));
+        let live = !kept.is_empty() && self.keys.get().is_some_and(|keys| keys.gives_logins_anywhere()) && self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| kept.values().any(|name| way.is_synced_jit(name, workspace.as_ref()).unwrap_or(true)));
         if let (true, Some(waits)) = (live, waits) {
             *waits = true;
             return;

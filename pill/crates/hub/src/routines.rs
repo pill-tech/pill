@@ -2035,7 +2035,7 @@ impl Worker {
     /// another's (`env_secrets`), so every one is read again.
     async fn secrets_changed(&mut self, name: Option<String>) {
         if let Some(name) = &name {
-            if !pill_proto::ask::secret_name_ok(name) || crate::way_in::hub_keeps(&self.keys, name) {
+            if !pill_proto::ask::secret_name_ok(name) || crate::way_in::hub_keeps(&self.keys, name).unwrap_or(false) {
                 return;
             }
         }
@@ -3592,23 +3592,25 @@ pub(crate) fn secret_env(keys: &Keys, reached: &(HashMap<String, bool>, bool), n
         }
         // Kept by the hub for a provider, a channel, a Git account or an
         // MCP server, or a sign-in it holds: within reach, it is said so.
-        if crate::way_in::hub_keeps(keys, name) {
+        let unread = |_| format!("the secret `{name}` could not be read");
+        if crate::way_in::hub_keeps(keys, name).map_err(unread)? {
             return Err(hub_own(name));
         }
         // A vaulted card, password, TOTP key or custom secret (VC-1) is
         // never a variable: it is used through the vault alone, which gives
         // a job a login's password itself
         // (`WayIn::vault_password_for_job`), and a routine none.
-        if let Some(why) = keys.typed_refusal(name) {
+        // Its kind not read, it may be one of those: given to nothing.
+        if let Some(why) = keys.typed_refusal(name).map_err(unread)? {
             return Err(why);
         }
         let value = match unlocked {
             _ if !vault_locked => match keys.try_secret(name) {
                 Ok(Some((value, _))) => value,
                 Ok(None) => return Err(not_kept(name)),
-                Err(_) => return Err(format!("the secret `{name}` could not be read")),
+                Err(why) => return Err(unread(why)),
             },
-            _ if keys.secret_typed(name).is_none() => return Err(not_kept(name)),
+            _ if keys.try_secret_typed(name).map_err(unread)?.is_none() => return Err(not_kept(name)),
             Some(unlocked) => unlocked.value(name).map(str::to_owned).ok_or_else(|| crate::keys::vault_lock::vault_locked_err(name))?,
             None => return Err(format!("{}: `{name}` is given only to the one job the owner unlocks it for, never to what runs by itself", crate::keys::vault_lock::VAULT_LOCKED)),
         };
@@ -3954,6 +3956,37 @@ mod tests {
         keys.put_secret("CARD", "now-plain-0123456789", 2).unwrap();
         assert_eq!(keys.secret_typed("CARD").map(|t| t.kind), Some(SecretKind::Generic));
         assert!(secret_env(&keys, &reached, &["CARD".to_owned()], &BTreeMap::new(), None).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A vaulted secret whose kind was not read may be a card: it is no
+    /// variable, though its value would read a moment later.
+    #[test]
+    fn a_secret_whose_kind_is_not_read_is_never_a_variable() {
+        use crate::keys::Typed;
+        use pill_proto::vault::SecretKind;
+        let dir = std::env::temp_dir().join(format!("pill-hub-routines-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        keys.put_typed_secret("CARD", r#"{"v":1,"kind":"card","number":"4242424242424242","cvv":"987"}"#, 1, None, &Typed { kind: SecretKind::Card, label: None, meta: None }, false).unwrap();
+        keys.put_secret("OLD", "old-plain-0123456789", 1).unwrap();
+        let given = |name: &str| secret_env(&keys, &(HashMap::new(), true), &[name.to_owned()], &BTreeMap::new(), None);
+        for (unread, read_again) in [
+            ("UPDATE secret_meta SET kind = x'ff' WHERE name = 'CARD'", "UPDATE secret_meta SET kind = 'card' WHERE name = 'CARD'"),
+            ("ALTER TABLE secret_meta RENAME COLUMN kind TO away", "ALTER TABLE secret_meta RENAME COLUMN away TO kind"),
+        ] {
+            keys.test_conn().execute_batch(unread).unwrap();
+            assert!(keys.try_secret_raw("CARD").unwrap().is_some(), "the premise: its value reads");
+            assert_eq!(given("CARD"), Err("the secret `CARD` could not be read".to_owned()), "{unread}");
+            assert!(keys.try_secret("CARD").is_err() && keys.secret("CARD").is_none(), "nor any other consumer's: {unread}");
+            keys.test_conn().execute_batch(read_again).unwrap();
+        }
+        // Whether it is the hub's own not read, it is given to nothing either.
+        keys.test_conn().execute_batch("ALTER TABLE hub_secret RENAME TO away").unwrap();
+        assert_eq!(given("OLD"), Err("the secret `OLD` could not be read".to_owned()));
+        keys.test_conn().execute_batch("ALTER TABLE away RENAME TO hub_secret").unwrap();
+        assert!(given("CARD").unwrap_err().contains("vaulted") && given("OLD").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

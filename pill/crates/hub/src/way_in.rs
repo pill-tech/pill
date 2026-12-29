@@ -1336,7 +1336,8 @@ impl WayIn {
     /// own. Said to the member answering, never to the asker, with no way
     /// through.
     async fn kept_is_reached(&self, reach: &SecretAskReach, name: &str) -> Result<(), Rejected> {
-        let its = self.keys.secret_owner(name);
+        // Not read, it is not known to be no other work's.
+        let its = self.keys.try_secret_owner(name).map_err(|error| Rejected::Failed { error })?;
         let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
         if !reach.reaches_kept(its.as_ref(), &uses, name) {
             return Err(Rejected::not_allowed(format!(
@@ -1423,7 +1424,7 @@ impl WayIn {
         // A provider key staged for this ask's own key setup (TP-3): pasted
         // under the part's own name alone, kept by the hub for itself.
         let staged = key_staging_reserved(&name) && pasted && saved.is_none() && ask.thread.is_some() && staged_key_names(&ask).contains(&name);
-        if !staged && self.hub_keeps_by_name(&name) && !(pasted && staged_for(&ask, &name)) {
+        if !staged && self.hub_keeps_by_name(&name)? && !(pasted && staged_for(&ask, &name)) {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself: it is never handed to an ask")));
         }
         let scope = *scope;
@@ -1517,7 +1518,7 @@ impl WayIn {
         // A value pasted never writes over one kept unless the member said
         // so: a stale tab or another device never clobbers it unseen.
         if pasted.is_some() && prior.is_some() && !replace && !staged {
-            let owner = self.keys.secret_owner(&name).map(|owner| owner.said());
+            let owner = self.keys.try_secret_owner(&name).map_err(|error| Rejected::Failed { error })?.map(|owner| owner.said());
             return Err(Rejected::SecretExists {
                 reason: format!("a secret is kept under `{name}` already: pick it as saved, or say `replace` to write over it"),
                 name,
@@ -1622,13 +1623,15 @@ impl WayIn {
     /// Whether the hub keeps a secret of this name for itself, by its name
     /// alone (a held sign-in is told by its value): never handed to an ask,
     /// nor offered to pick (`secrets.list`'s `hub_owned`).
-    pub(crate) fn hub_keeps_by_name(&self, name: &str) -> bool {
-        hub_keeps_name(&self.keys, name)
+    /// Refused where that could not be read.
+    pub(crate) fn hub_keeps_by_name(&self, name: &str) -> Result<bool, Rejected> {
+        hub_keeps_name(&self.keys, name).map_err(|error| Rejected::Failed { error })
     }
 
     /// Whether the hub keeps the secret under `name` for itself ([`hub_keeps`]).
-    pub(crate) fn hub_keeps(&self, name: &str) -> bool {
-        hub_keeps(&self.keys, name)
+    /// Refused where that could not be read.
+    pub(crate) fn hub_keeps(&self, name: &str) -> Result<bool, Rejected> {
+        hub_keeps(&self.keys, name).map_err(|error| Rejected::Failed { error })
     }
 
     /// A secret as it was before a change now refused was written over it,
@@ -1728,7 +1731,7 @@ impl WayIn {
         };
         // Never a secret the hub kept for itself (a sandbox provider's or an
         // MCP server's key): the account would send it to its address.
-        let hub_owns = self.keys.hub_owns(&add.credential);
+        let hub_owns = self.keys.try_hub_owns(&add.credential).map_err(|error| Rejected::Failed { error })?;
         account_credential_checked(&add.credential, false, hub_owns, derived)?;
         // Tried in the format the gateway will speak to it.
         add.format = pill_proto::request_format(&add.format);
@@ -2728,7 +2731,7 @@ impl WayIn {
             // checked it against the asking thread first): any secret he
             // keeps but the hub's own, save a key staged for such an ask.
             None => {
-                let known = pill_proto::ask::secret_name_ok(&name) && (key_staging_reserved(&name) || !hub_keeps(&self.keys, &name));
+                let known = pill_proto::ask::secret_name_ok(&name) && (key_staging_reserved(&name) || !self.hub_keeps(&name)?);
                 let value = known.then(|| self.keys.secret(&name)).flatten().map(|(value, _)| value).filter(|value| !value.trim().is_empty());
                 if value.is_none() && self.keys.vault_sealed(&name) {
                     return Err(Rejected::invalid(format!("`{name}` is locked by the Vault password: paste the key instead")));
@@ -2761,7 +2764,7 @@ impl WayIn {
         // answer takes never tells a missing secret from one kept out of
         // reach (Review 1 note).
         let (uses, unowned) = crate::reads::secret_uses_of_thread(&self.record, &self.keys, thread).await.map_err(|error| Rejected::Failed { error })?;
-        let kept = pill_proto::ask::secret_name_ok(name) && !hub_keeps(&self.keys, name) && self.keys.secret_set_at(name).is_some();
+        let kept = pill_proto::ask::secret_name_ok(name) && !self.hub_keeps(name)? && self.keys.secret_set_at(name).is_some();
         Ok(kept && uses.get(name).copied().unwrap_or(unowned))
     }
 
@@ -3902,7 +3905,7 @@ impl WayIn {
         // the member's to name.
         if let Command::ProviderAdd(add) = &envelope.command {
             let name = add.key_ref.trim();
-            if !matches!(envelope.actor, Actor::Thread { .. }) && !name.is_empty() && hub_keeps(&self.keys, name) {
+            if !matches!(envelope.actor, Actor::Thread { .. }) && !name.is_empty() && self.hub_keeps(name)? {
                 return Err(Rejected::invalid(format!("`{name}` is kept by the hub for itself: name another secret for the provider's key")));
             }
         }
@@ -3986,7 +3989,7 @@ impl WayIn {
             _ => None,
         };
         if let Some(name) = named.map(str::trim) {
-            let hub_owns = !thread_door && !name.is_empty() && self.keys.hub_owns(name);
+            let hub_owns = !thread_door && !name.is_empty() && self.keys.try_hub_owns(name).map_err(|error| Rejected::Failed { error })?;
             let keeps = match &envelope.command {
                 Command::AccountUpdate(update) if !thread_door && (api_reserved(name) || hub_owns || (!name.is_empty() && !account_credential_ok(name))) => {
                     let account = update.account.clone();
@@ -4003,7 +4006,7 @@ impl WayIn {
             // `account.update`; a sign-in account may take one up
             // (`may_hold`).
             if let (Command::AccountAdd(add), false) = (&envelope.command, thread_door) {
-                if add.kind == AccountKind::Key && !name.is_empty() && self.keys.holds_sign_in(name) {
+                if add.kind == AccountKind::Key && !name.is_empty() && self.keys.try_holds_sign_in(name).map_err(|error| Rejected::Failed { error })? {
                     return Err(Rejected::invalid(format!("`{name}` holds a sign-in: a key account names a key")));
                 }
             }
@@ -5549,7 +5552,7 @@ impl WayIn {
             // As `account.add` tells it: one that does not open is taken
             // for a sign-in the hub holds.
             AccountKind::Key => {
-                if self.keys.holds_sign_in(credential) {
+                if self.keys.try_holds_sign_in(credential).map_err(|error| Rejected::Failed { error })? {
                     return Err(Rejected::invalid(format!("`{credential}` holds a sign-in: a key account names a key")));
                 }
                 Ok(())
@@ -9971,7 +9974,7 @@ impl WayIn {
                 Some(thread) => self.thread_reaches_kept(thread, &named).await?,
                 // The member reaches every secret he keeps, but the hub's
                 // own: a provider's key, pill-router's, a sign-in's.
-                None => pill_proto::ask::secret_name_ok(&named) && !hub_keeps(&self.keys, &named),
+                None => pill_proto::ask::secret_name_ok(&named) && !self.hub_keeps(&named)?,
             };
             let value = known.then(|| self.keys.secret(&named)).flatten().map(|(value, _)| value).filter(|value| !value.trim().is_empty());
             let Some(value) = value else {
@@ -12162,8 +12165,9 @@ pub(crate) fn hub_reserved_name(name: &str) -> bool {
 /// ([`hub_reserved_name`]) or because it chose the name and kept it
 /// ([`Keys::hub_owns`]: a sandbox provider's, a channel's, a Git account's,
 /// an MCP server's): never handed to an ask, a job or a routine.
-pub(crate) fn hub_keeps_name(keys: &Keys, name: &str) -> bool {
-    hub_reserved_name(name) || keys.hub_owns(name)
+/// An error where that could not be read: it is not known not to be the hub's.
+pub(crate) fn hub_keeps_name(keys: &Keys, name: &str) -> Result<bool, String> {
+    Ok(hub_reserved_name(name) || keys.try_hub_owns(name)?)
 }
 
 /// Whether the hub keeps the secret under `name` for itself: by its name
@@ -12171,8 +12175,9 @@ pub(crate) fn hub_keeps_name(keys: &Keys, name: &str) -> bool {
 /// `keys.db` noted of it as it was written (never by opening every secret
 /// kept). The one check the ask's answer, `secrets.list`'s `hub_owned`,
 /// and a job's and a routine's secrets all read.
-pub(crate) fn hub_keeps(keys: &Keys, name: &str) -> bool {
-    hub_keeps_name(keys, name) || keys.holds_sign_in(name)
+/// An error where `keys.db` was not read, never taken for "not the hub's".
+pub(crate) fn hub_keeps(keys: &Keys, name: &str) -> Result<bool, String> {
+    Ok(hub_keeps_name(keys, name)? || keys.try_holds_sign_in(name)?)
 }
 
 /// Whether anything kept is the owner's own rather than the hub's
@@ -13342,7 +13347,7 @@ esac
             Reaching::work(ReachCtx { project: None, compartment, sealed, root: None, line: None })
         };
         for name in ["tts:mine", "dictation:mine"] {
-            assert!(hub_reserved_name(name) && hub_keeps(keys, name), "{name}");
+            assert!(hub_reserved_name(name) && hub_keeps(keys, name).unwrap(), "{name}");
             assert!(k.hub.way.may_be_put_over(name).is_err(), "{name}");
             assert!(account_credential_checked(name, true, false, false).is_err(), "{name}");
             assert!(pill_proto::ask::secret_name_reserved(name), "{name}");
@@ -15272,10 +15277,10 @@ mod account_credentials {
         keys.put_hub_secret("staging:key:r12", "sk-staged", 1).unwrap();
         keys.put_secret(&format!("{}r9", pill_proto::INTEGRATION_SETUP_SECRET_PREFIX), "staged", 1).unwrap();
         keys.put_secret("someones-sign-in", &crate::signed_in::Held::token("tok-held".into()).to_secret(), 1).unwrap();
-        assert!(hub_keeps(&keys, "someones-sign-in"), "the premise: a sign-in is the hub's");
+        assert!(hub_keeps(&keys, "someones-sign-in").unwrap(), "the premise: a sign-in is the hub's");
         assert!(!vault_in_use(&keys), "all the hub's own");
         // Told as each name read alone says (`hub_keeps`).
-        assert!(keys.secret_names().iter().all(|(name, _)| hub_keeps(&keys, name) || staged_setup_secret(name)));
+        assert!(keys.secret_names().iter().all(|(name, _)| hub_keeps(&keys, name).unwrap() || staged_setup_secret(name)));
         keys.put_secret("team-key", "the owner's", 1).unwrap();
         assert!(vault_in_use(&keys));
         keys.drop_secret("team-key").unwrap();

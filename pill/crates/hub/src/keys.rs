@@ -100,6 +100,15 @@ impl SecretOwner {
     }
 }
 
+/// Every kept secret that has an owner, by name ([`Keys::try_secret_owners`]).
+#[derive(Debug, Default)]
+pub(crate) struct Owners {
+    pub of: HashMap<String, SecretOwner>,
+    /// Those whose owner could not be read: whose they are is not known, so
+    /// they are nobody's to reach, never the whole workspace's.
+    pub unread: std::collections::HashSet<String>,
+}
+
 /// What is noted of a typed vault secret beside its sealed value (VC-1):
 /// its kind, its label and its safe metadata (a card's brand, last four
 /// and expiry; never its number or code).
@@ -302,6 +311,17 @@ const UNREAD: &str = "keys.db: not read just now";
 /// locked, or was read and does not open.
 pub(crate) fn is_unread_err(why: &str) -> bool {
     why.starts_with(UNREAD)
+}
+
+/// Why a read of `keys.db` failed: the store not read just then
+/// ([`is_unread_err`]), whatever name was asked of, or the row there and a
+/// column of it not what it should be, which tells that something is kept.
+fn read_err(err: rusqlite::Error) -> String {
+    use rusqlite::Error::{FromSqlConversionFailure, IntegralValueOutOfRange, InvalidColumnType};
+    match err {
+        FromSqlConversionFailure(..) | IntegralValueOutOfRange(..) | InvalidColumnType(..) => format!("keys.db: {err}"),
+        err => format!("{UNREAD}: {err}"),
+    }
 }
 
 /// Reads one row of `keys.db`: what a helper that only reads takes, given
@@ -1330,7 +1350,8 @@ impl Keys {
 
     /// What is noted of the typed secret kept under `name`: its kind,
     /// label and safe metadata. A plain one's kind is `generic`. None when
-    /// none is kept. Never its value.
+    /// none is kept, or it could not be read: where that decides anything,
+    /// [`Keys::try_secret_typed`]. Never its value.
     pub fn secret_typed(&self, name: &str) -> Option<Typed> {
         self.try_secret_typed(name).ok().flatten()
     }
@@ -1344,7 +1365,7 @@ impl Keys {
                 |row| Ok(Typed::read(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
-            .map_err(|err| format!("keys.db: {err}"))
+            .map_err(read_err)
     }
 
     /// Every kept secret noted as typed (any kind but `generic`, or one
@@ -1600,40 +1621,54 @@ impl Keys {
     /// secret kept before that is opened once to tell, and noted then.
     /// Never false for one that could not be read.
     pub(crate) fn holds_sign_in(&self, name: &str) -> bool {
+        self.try_holds_sign_in(name).unwrap_or(true)
+    }
+
+    /// [`Keys::holds_sign_in`], or why the store was not read just then. One
+    /// that was read and does not open, or whose note is damaged, is taken
+    /// for one: kept from an ask, as one the hub keeps.
+    pub(crate) fn try_holds_sign_in(&self, name: &str) -> Result<bool, String> {
+        let unless_unread = |why: String| if is_unread_err(&why) { Err(why) } else { Ok(true) };
         // One the Vault password locks is none: a sign-in is never locked
         // (`Keys::vault_lock_enable` read its value as it locked it).
-        let noted: Option<Option<i64>> = self
+        let noted: rusqlite::Result<Option<Option<i64>>> = self
             .conn()
             .query_row("SELECT CASE s.vault_sealed WHEN 0 THEN m.held ELSE 0 END FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE s.name = ?1", [name], |row| row.get(0))
-            .optional()
-            .ok()
-            .flatten();
+            .optional();
         match noted {
+            Err(err) => unless_unread(read_err(err)),
             // None kept: nothing to hold.
-            None => false,
-            Some(Some(held)) => held != 0,
-            Some(None) => match self.try_secret_raw(name) {
+            Ok(None) => Ok(false),
+            Ok(Some(Some(held))) => Ok(held != 0),
+            Ok(Some(None)) => match self.try_secret_raw(name) {
                 Ok(Some((value, _))) => {
                     let _ = self.conn_to_write().and_then(|conn| Self::note_held(&conn, name, &value));
-                    crate::signed_in::Held::is_held(&value)
+                    Ok(crate::signed_in::Held::is_held(&value))
                 }
-                Ok(None) => false,
-                // Unreadable: kept from an ask, as one the hub keeps.
-                Err(_) => true,
+                Ok(None) => Ok(false),
+                Err(why) => unless_unread(why),
             },
         }
     }
 
     /// Who the secret kept under `name` is kept for, if a `secret` part's
-    /// answer kept it new ([`SecretOwner`]). None for any other.
+    /// answer kept it new ([`SecretOwner`]). None for any other, and for one
+    /// that could not be read: never what decides who reaches it
+    /// ([`Keys::try_secret_owner`]).
     pub fn secret_owner(&self, name: &str) -> Option<SecretOwner> {
-        self.conn()
+        self.try_secret_owner(name).ok().flatten()
+    }
+
+    /// [`Keys::secret_owner`], or why it could not be read: one with no owner
+    /// is every open project's, so "not read" is never "none". Nor is an
+    /// owner kept in words this hub does not know.
+    pub(crate) fn try_secret_owner(&self, name: &str) -> Result<Option<SecretOwner>, String> {
+        let kept = self
+            .conn()
             .query_row("SELECT m.owner FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.name = ?1", [name], |row| row.get::<_, Option<String>>(0))
             .optional()
-            .ok()
-            .flatten()
-            .flatten()
-            .and_then(|text| SecretOwner::read(&text))
+            .map_err(read_err)?;
+        kept.flatten().map(|text| SecretOwner::read(&text).ok_or_else(|| "keys.db: whose it is is not known".to_owned())).transpose()
     }
 
     /// When the secret kept under `name` was last set (put or renewed).
@@ -1643,12 +1678,21 @@ impl Keys {
     }
 
     /// Every kept secret that has an owner, with it: what `secrets.list`
-    /// and every routine's and job's reach read beside the record.
-    pub fn secret_owners(&self) -> HashMap<String, SecretOwner> {
+    /// and every routine's and job's reach read beside the record. Or why
+    /// none could be read, never taken for none having one.
+    pub(crate) fn try_secret_owners(&self) -> Result<Owners, String> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare("SELECT m.name, m.owner FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.owner IS NOT NULL") else { return HashMap::new() };
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)));
-        rows.map(|rows| rows.filter_map(Result::ok).filter_map(|(name, text)| SecretOwner::read(&text).map(|owner| (name, owner))).collect()).unwrap_or_default()
+        let mut stmt = conn.prepare("SELECT m.name, m.owner FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.owner IS NOT NULL").map_err(read_err)?;
+        let mut rows = stmt.query([]).map_err(read_err)?;
+        let mut owners = Owners::default();
+        while let Some(row) = rows.next().map_err(read_err)? {
+            let name: String = row.get(0).map_err(read_err)?;
+            match row.get::<_, String>(1).ok().and_then(|text| SecretOwner::read(&text)) {
+                Some(owner) => drop(owners.of.insert(name, owner)),
+                None => drop(owners.unread.insert(name)),
+            }
+        }
+        Ok(owners)
     }
 
     /// Gives a kept secret with no owner yet the one it should have had:
@@ -1737,7 +1781,7 @@ impl Keys {
     /// in it, or its answer was lost), it is not opened. An error where it
     /// could not be read: never taken for none.
     pub(crate) fn try_pill_router_key(&self, url: &str) -> Result<PillRouterKey, String> {
-        if let Some(why) = self.typed_refusal(PILL_ROUTER_SECRET_NAME) {
+        if let Some(why) = self.typed_refusal(PILL_ROUTER_SECRET_NAME)? {
             return Err(why);
         }
         self.read_secret(PILL_ROUTER_SECRET_NAME, Some(url))
@@ -1825,14 +1869,20 @@ impl Keys {
     }
 
     /// Whether the secret kept under `name` is one the hub chose the name
-    /// of and kept itself ([`Keys::put_hub_secret`]).
+    /// of and kept itself ([`Keys::put_hub_secret`]). False too where that was
+    /// not read: for what writes over or lets go of the hub's own alone.
+    /// What keeps one from a use asks [`Keys::try_hub_owns`].
     pub(crate) fn hub_owns(&self, name: &str) -> bool {
+        self.try_hub_owns(name).unwrap_or(false)
+    }
+
+    /// [`Keys::hub_owns`], or why it could not be read.
+    pub(crate) fn try_hub_owns(&self, name: &str) -> Result<bool, String> {
         self.conn()
             .query_row("SELECT 1 FROM hub_secret WHERE name = ?1 AND EXISTS (SELECT 1 FROM secret WHERE name = ?1)", [name], |_| Ok(()))
             .optional()
-            .ok()
-            .flatten()
-            .is_some()
+            .map(|found| found.is_some())
+            .map_err(read_err)
     }
 
     /// The version the next secret kept under `name` is given: above the
@@ -1930,16 +1980,17 @@ impl Keys {
     /// key. A job alone is given a login's password, by the vault itself
     /// (`WayIn::vault_password_for_job`), never through here. None for a
     /// plain one (`generic`, `api_key`) and one not kept. Says the name and
-    /// the kind alone.
-    pub(crate) fn typed_refusal(&self, name: &str) -> Option<String> {
-        let kind = self.secret_typed(name)?.kind;
+    /// the kind alone. An error where its kind could not be read: it is not
+    /// known to be plain, so its value is not handed on either.
+    pub(crate) fn typed_refusal(&self, name: &str) -> Result<Option<String>, String> {
+        let Some(Typed { kind, .. }) = self.try_secret_typed(name)? else { return Ok(None) };
         let through = match kind {
-            _ if kind.is_plain() => return None,
+            _ if kind.is_plain() => return Ok(None),
             pill_proto::vault::SecretKind::Password if self.gives_logins_anywhere() => "`secret_login_fill`, or one `job_start`'s `secrets`",
             pill_proto::vault::SecretKind::Password => "`secret_login_fill`",
             _ => "`secret_card_fill`, `secret_totp_code`",
         };
-        Some(format!("`{name}` is a vaulted {} secret: it is never handed on as a value; use it through the vault ({through})", kind.as_str()))
+        Ok(Some(format!("`{name}` is a vaulted {} secret: it is never handed on as a value; use it through the vault ({through})", kind.as_str())))
     }
 
     /// A plain secret and its version, or why the one kept was refused: a
@@ -1947,7 +1998,7 @@ impl Keys {
     /// consumer of a value. The vault alone reads one, raw
     /// ([`Keys::try_secret_raw`]).
     pub(crate) fn try_secret(&self, name: &str) -> Result<Option<(String, u64)>, String> {
-        if let Some(why) = self.typed_refusal(name) {
+        if let Some(why) = self.typed_refusal(name)? {
             return Err(why);
         }
         self.try_secret_raw(name)
@@ -3331,6 +3382,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What `keys.db` does not read of a secret (its kind, whose it is,
+    /// whether it is the hub's) is an error, never the answer that lets it be
+    /// handed on; and the store not read, as it is of any name, is told from
+    /// a row that is damaged.
+    #[test]
+    fn what_is_not_read_of_a_secret_is_never_the_answer_that_lets_it_out() {
+        let dir = scratch("unread-secret");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let owner = SecretOwner::Project(ProjectId::parse("prj_01M97EWDP5QCEZDEZM20FGYDE1").unwrap());
+        let card = Typed { kind: pill_proto::vault::SecretKind::Card, label: None, meta: None };
+        keys.put_typed_secret("CARD", "a card's number", 1, Some(&owner), &card, false).unwrap();
+        keys.put_hub_secret("HUBS", "pasted", 1).unwrap();
+        keys.put_secret("SIGN_IN", &crate::signed_in::Held::token("tok-held".into()).to_secret(), 1).unwrap();
+        let sql = |text: &str| keys.file().execute_batch(text).unwrap();
+
+        // The row alone: read again, it is no better.
+        for column in ["kind", "owner", "held"] {
+            sql(&format!("CREATE TEMP TABLE was AS SELECT name, {column} AS it FROM secret_meta; UPDATE secret_meta SET {column} = x'ff'"));
+            let (typed, its) = (keys.try_secret_typed("CARD"), keys.try_secret_owner("CARD"));
+            assert_eq!((typed.is_err(), its.is_err()), (column == "kind", column == "owner"), "{column}");
+            for why in [typed.map(drop), its.map(drop)].into_iter().filter_map(Result::err) {
+                assert!(why.starts_with("keys.db") && !is_unread_err(&why), "{column}: {why}");
+            }
+            assert!(keys.try_secret("CARD").is_err() && keys.secret("CARD").is_none(), "{column}: its value goes to no one");
+            let owners = keys.try_secret_owners().unwrap();
+            assert_eq!((owners.of.contains_key("CARD"), owners.unread.contains("CARD")), (column != "owner", column == "owner"));
+            assert_eq!(keys.try_holds_sign_in("SIGN_IN"), Ok(true), "{column}");
+            sql(&format!("UPDATE secret_meta SET {column} = (SELECT it FROM was WHERE was.name = secret_meta.name); DROP TABLE was"));
+        }
+        // An owner kept in words this hub does not know is no word for "none".
+        sql("UPDATE secret_meta SET owner = 'team:x' WHERE name = 'CARD'");
+        assert!(keys.try_secret_owner("CARD").is_err() && keys.try_secret_owners().unwrap().unread.contains("CARD"));
+        sql(&format!("UPDATE secret_meta SET owner = '{}' WHERE name = 'CARD'", owner.text()));
+        assert_eq!(keys.try_secret_owner("CARD"), Ok(Some(owner)));
+
+        // The store: every name's read fails alike.
+        let unread = |why: Result<(), String>, what: &str| assert!(why.as_ref().is_err_and(|why| is_unread_err(why)), "{what}: {why:?}");
+        for name in ["CARD", "NONE"] {
+            sql("ALTER TABLE secret_meta RENAME COLUMN kind TO away");
+            unread(keys.try_secret(name).map(drop), "its kind");
+            unread(keys.typed_refusal(name).map(drop), "its kind");
+            sql("ALTER TABLE secret_meta RENAME COLUMN away TO kind; ALTER TABLE secret_meta RENAME COLUMN owner TO away");
+            unread(keys.try_secret_owner(name).map(drop), "its owner");
+            unread(keys.try_secret_owners().map(drop), "every owner");
+            sql("ALTER TABLE secret_meta RENAME COLUMN away TO owner; ALTER TABLE secret_meta RENAME COLUMN held TO away");
+            unread(keys.try_holds_sign_in(name).map(drop), "whether it is a sign-in");
+            assert!(keys.holds_sign_in(name));
+            sql("ALTER TABLE secret_meta RENAME COLUMN away TO held; ALTER TABLE hub_secret RENAME TO away");
+            unread(keys.try_hub_owns(name).map(drop), "whether it is the hub's");
+            assert!(!keys.hub_owns("HUBS"), "never written over, or let go of, as the hub's");
+            sql("ALTER TABLE away RENAME TO hub_secret");
+        }
+        assert_eq!((keys.try_hub_owns("HUBS"), keys.try_holds_sign_in("NONE")), (Ok(true), Ok(false)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Track 3 (R1, Minor 1): a secret kept for an owner keeps it through
     /// every value written over it, across a restart, and loses it only
     /// when dropped; whether one holds a sign-in is told without opening it
@@ -3352,7 +3459,7 @@ mod tests {
         // Across a restart.
         drop(keys);
         let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
-        let owners = keys.secret_owners();
+        let owners = keys.try_secret_owners().unwrap().of;
         assert_eq!(owners.len(), 2, "{owners:?}");
         assert_eq!(owners.get("S_TOKEN"), Some(&SecretOwner::Project(project.clone())));
         // Given one only while it has none.
@@ -4285,7 +4392,7 @@ mod tests {
             let kept: String = keys.file().query_row("SELECT owner FROM secret_meta WHERE name = ?1", [name], |row| row.get(0)).unwrap();
             let Some(SecretOwner::Project(nobodys)) = before(&kept) else { panic!("{kept} is no owner to it") };
             assert_eq!(nobodys.as_str(), "prj_00000000000000000000000000");
-            assert_eq!((keys.secret_owner(name), keys.secret_owners().get(name)), (Some(SecretOwner::Home), Some(&SecretOwner::Home)));
+            assert_eq!((keys.secret_owner(name), keys.try_secret_owners().unwrap().of.get(name)), (Some(SecretOwner::Home), Some(&SecretOwner::Home)));
             assert_eq!(keys.secret_owner(name).unwrap().said(), "home");
         }
         assert_eq!(before("home"), None, "the premise: the word alone opens it");

@@ -589,6 +589,13 @@ async fn a_locked_login_is_unlocked_for_one_job() {
     let ask = raise(&mut r.h.thread(&thread), unlock_part("GH_LOGIN", "secret_env")).unwrap();
     r.h.unlock(&ask, "u").await;
     assert!(r.refused(json!({ "secret_ask": sign_in })).contains(LOCKED), "another ask's");
+    // Nor where its kind is not read: it is held to the ask it names still,
+    // and given to none as a plain secret would be.
+    let read_again = not_read(&r.h, "secret_meta", "kind", ("name", "GH_LOGIN"));
+    assert!(r.refused(json!({ "secret_ask": sign_in })).contains(LOCKED), "another ask's, unread");
+    let refused = r.refused(json!({ "secret_ask": ask }));
+    assert!(refused.contains("could not be read"), "{refused}");
+    read_again();
     // Beside a plain key, unlocked by an ask of its own.
     let key = raise(&mut r.h.thread(&thread), unlock_part("DEPLOY_KEY", "secret_env")).unwrap();
     r.h.unlock(&key, "u").await;

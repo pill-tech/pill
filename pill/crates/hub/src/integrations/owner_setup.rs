@@ -1639,10 +1639,10 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
         if kept.is_empty() {
             return Err(Rejected::invalid("name the secret the hub keeps (`secret_ref`)"));
         }
-        if pill_proto::ask::secret_name_reserved(kept) || (way.hub_keeps_by_name(kept) && !crate::way_in::staged_setup_secret(kept)) {
+        if pill_proto::ask::secret_name_reserved(kept) || (way.hub_keeps_by_name(kept)? && !crate::way_in::staged_setup_secret(kept)) {
             return Err(Rejected::invalid(format!("`{kept}` is a secret the hub keeps for itself: it is never sent to a profile")));
         }
-        if let Some(why) = way.keys.typed_refusal(kept) {
+        if let Some(why) = way.keys.typed_refusal(kept).map_err(|error| Rejected::Failed { error })? {
             return Err(Rejected::invalid(why));
         }
         let value = match way.keys.try_secret(kept) {
@@ -1814,7 +1814,7 @@ async fn secrets_weighed(way: &WayIn, thread: &ThreadId, args: &Value, keys: imp
 /// missing, out of reach or the hub's own.
 pub async fn secret_ref_reachable(way: &WayIn, thread: &ThreadId, name: &str) -> Result<(), Rejected> {
     let refused = || Rejected::invalid(format!("no secret this thread may name is kept under `{name}`: leave `secret_ref` out, and the owner is asked for it"));
-    if !pill_proto::ask::secret_name_ok(name) || way.hub_keeps(name) {
+    if !pill_proto::ask::secret_name_ok(name) || way.hub_keeps(name)? {
         return Err(refused());
     }
     let reached = crate::reads::secret_uses_of_thread(&way.record, &way.keys, thread).await.map_err(|error| Rejected::Failed { error })?;
