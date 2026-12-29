@@ -65,6 +65,7 @@ try {
     await sleep(1200);
     return ok ? null : `${slug} was not ready`;
   };
+  let touch = false;
   const SURFACES = pick(
     [
       { name: "short", open: () => view("growth") },
@@ -84,7 +85,13 @@ try {
         open: async () => {
           const miss = await view("growth");
           if (miss) return miss;
-          if (!(await app.run("(() => { const b = document.querySelector('.vw-screen .vw-switch'); b?.click(); return !!b; })()"))) return "no way to another view";
+          const at = await app.run("(() => { const b = document.querySelector('.vw-screen .vw-switch')?.getBoundingClientRect(); return b ? { x: b.left + b.width / 2, y: b.top + b.height / 2 } : null; })()");
+          if (!at) return "no way to another view";
+          // Pressed as the device is: a script's click reads as the keyboard's, and lights the menu's first line.
+          if (touch) {
+            await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+            await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          } else for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
           return (await shown("[role=menuitem]", 5000)) ? null : "no menu";
         },
       },
@@ -95,6 +102,9 @@ try {
   for (const device of DEVICES) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 0, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+    // A finger alone, with no mouse or trackpad beside it.
+    await app.send("Emulation.setEmulatedMedia", { features: device.touch ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]].map(([name, value]) => ({ name, value })) : [] });
+    touch = device.touch;
     for (const mode of MODES) {
       await app.run(`(localStorage.setItem("pill.theme", ${J(mode.name)}), true)`);
       await app.send("Page.reload", { ignoreCache: false });

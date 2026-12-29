@@ -361,6 +361,15 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
 .vw-screen .u-bar-end > .vw-switch {
   order: 1;
 }
+/* An iPad's stands as near the name as a mouse's: a 32px face in a finger's 44px target, clear of the name. */
+@media (pointer: coarse) {
+  html[data-u-at="desk"] .vw-screen .u-bar-end > .vw-switch {
+    box-sizing: border-box;
+    margin-inline-start: -10px;
+    border: 6px solid transparent;
+    background-clip: padding-box;
+  }
+}
 /* How old its data is: one quiet fact in the bar, its word in full ink once something is wrong with it. */
 .vw-data.vw-data {
   display: inline-flex;
@@ -712,10 +721,11 @@ html[data-u-at="phone"] .vw-screen .u-bar-who:has(.vw-switch) {
 }
 html[data-u-at="phone"] .vw-screen .u-bar-end > .vw-switch {
   width: 44px;
-  margin-inline: -8px -14px;
+  margin-inline: -8px;
   background: none;
 }
-/* Its glyph ends where the bar's tools begin: the sync's words, which have no box round them as a tool has, stand off it. */
+/* Its glyph's box ends 4px before the bar's tools: the sync's words, which have no box round them as a tool has, stand
+   off it by the room a tool's icon has inside its own. */
 html[data-u-at="phone"] .vw-screen .u-bar-tools > .sy-st {
   margin-inline-start: 12px;
 }

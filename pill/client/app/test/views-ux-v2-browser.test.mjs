@@ -629,11 +629,6 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       made.push(page);
       if (title.length > 7) cmd(app.hub, "sidebar_page.update_meta", { page, title });
     };
-    put("bar-short", "Growth");
-    put("bar-long", LONG);
-    put("bar-far", LONG, far);
-    put("bar-far-other", "Growth", far);
-    put("bar-alone", "Growth", w.empty);
     // Every distance along the line from where it starts: the left, or right to left the right.
     const measure = `(() => {
       const rtl = getComputedStyle(document.documentElement).direction === "rtl";
@@ -653,6 +648,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       return {
         phone: document.documentElement.dataset.uAt, trail: bar.dataset.trail ?? null, words: name.textContent,
         cut: name.scrollWidth > name.clientWidth, nameEnd, nameStart: room.start, trailEnd: box(bar.querySelector(".u-cr")).end,
+        trailCut: [...bar.querySelectorAll(".u-cr-l")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent.trim()),
         gap: way && glyph.start - nameEnd, row: way && Math.abs(glyph.mid - ink.mid), box: way && [at.width, at.height], reach: way && [reach(1, 0), reach(0, 1)], over: way && !way.contains(top) ? (top?.getAttribute("class") ?? top?.tagName ?? "nothing") : null,
         tools: tools.length, clear: tools[0].start - (way ? glyph.end : nameEnd), last: tools.at(-1).end, wide: innerWidth,
         sideways: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, bar.scrollWidth - bar.clientWidth),
@@ -675,9 +671,19 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       assert.ok(m.clear >= 8 && m.last <= m.wide, `${what}: clear of the bar's tools: ${J(m)}`);
       assert.ok(m.nameStart >= m.trailEnd - 1, `${what}: after its trail: ${J(m)}`);
     };
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
-    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    /** A cut name's own end moves with its letters: the room is after the way to another View, never as much as before it. */
+    const nearer = (m, what) => {
+      assert.ok(m.clear >= 15.5, `${what}: ${m.clear}px before the bar's tools: ${J(m)}`);
+      assert.ok(m.reach[0] >= 35, `${what}: ${m.reach[0]}px across is its own: ${J(m)}`);
+    };
     try {
+      put("bar-short", "Growth");
+      put("bar-long", LONG);
+      put("bar-far", LONG, far);
+      put("bar-far-other", "Growth", far);
+      put("bar-alone", "Growth", w.empty);
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       assert.equal(await app.run("matchMedia('(pointer: coarse)').matches"), true, "a finger");
       for (const dir of ["ltr", "rtl"]) {
         await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
@@ -687,10 +693,12 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
         assert.ok(short.reach[0] >= 43 && short.reach[1] >= 43, `${dir}: all of its target is its own: ${J(short)}`);
         const long = await open("bar-long");
         beside(long, `${dir}, a long name`);
+        nearer(long, `${dir}, a long name`);
         assert.deepEqual([long.words, long.cut, long.tools], [LONG, true, 2], J(long));
         const both = await open("bar-far", far);
         beside(both, `${dir}, a long name after a long trail`);
-        assert.equal(both.cut, true, J(both));
+        nearer(both, `${dir}, a long name after a long trail`);
+        assert.deepEqual([both.cut, both.trailCut], [true, ["Security report"]], `${dir}, both are cut: ${J(both)}`);
         // The sync's words stand before the tools: the name gives them the room.
         await app.run(`__pill.showSync({ phase: "history", initial: false, rows: 3460, totalRows: 10175 }).then(() => true)`);
         try {
@@ -698,6 +706,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
           await sleep(300);
           const syncing = await app.run(measure);
           beside(syncing, `${dir}, a long name while it syncs`);
+          nearer(syncing, `${dir}, a long name while it syncs`);
           assert.equal(syncing.tools, 3, J(syncing));
         } finally {
           await app.run("__pill.showSync(null).then(() => true)");
@@ -711,6 +720,67 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
       for (const page of made) cmd(app.hub, "sidebar_page.delete", { page });
+    }
+  });
+
+  test("on an iPad the way to another View stands as near the name as on a desktop: a 32px face in a finger's 44px, pressed and open too", async () => {
+    const measure = `(() => {
+      const rtl = getComputedStyle(document.documentElement).direction === "rtl";
+      const box = (e) => { const b = e.getBoundingClientRect(); return { start: rtl ? innerWidth - b.right : b.left, end: rtl ? innerWidth - b.left : b.right }; };
+      const words = document.createRange();
+      words.selectNodeContents(document.querySelector(".vw-screen .u-bar-t"));
+      const way = document.querySelector(".vw-screen .vw-switch"), b = way.getBoundingClientRect(), css = getComputedStyle(way);
+      const nameEnd = box(words).end;
+      let reach = 0;
+      for (let i = -30; i <= 30; i++) if (way.contains(document.elementFromPoint(b.left + b.width / 2 + i, b.top + b.height / 2))) reach++;
+      return {
+        frame: document.documentElement.dataset.uAt, x: b.left + b.width / 2, y: b.top + b.height / 2, open: way.getAttribute("aria-expanded") === "true",
+        gap: box(way.querySelector("svg")).start - nameEnd, box: [b.width, b.height], face: [way.clientWidth, way.clientHeight], clear: box(way).start + way.clientLeft - nameEnd,
+        clip: css.backgroundClip, edge: css.borderTopColor, filled: css.backgroundColor !== "rgba(0, 0, 0, 0)", reach,
+      };
+    })()`;
+    const faced = (m, filled, what) => {
+      assert.deepEqual([m.frame, m.box, m.face, m.clip, m.edge, m.filled], ["desk", [44, 44], [32, 32], "padding-box", "rgba(0, 0, 0, 0)", filled], `${what}: ${J(m)}`);
+      assert.ok(m.clear >= 2, `${what}: its face is clear of the name: ${J(m)}`);
+    };
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    try {
+      assert.equal(await app.run("matchMedia('(pointer: coarse)').matches"), true, "a finger");
+      for (const dir of ["ltr", "rtl"]) {
+        await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+        await go({ kind: "view", slug: "release-board" });
+        await ready();
+        await app.until("!document.querySelector('.u-toast-item')", 10_000);
+        await sleep(400);
+        const rest = await app.run(measure);
+        assert.ok(rest.gap >= 9 && rest.gap <= 13, `${dir}: on an iPad the way to another View is ${rest.gap}px from the name: ${J(rest)}`);
+        faced(rest, false, `${dir}, at rest`);
+        assert.ok(rest.reach >= 43, `${dir}: all of its target is its own: ${J(rest)}`);
+        // Pressed, held as the inspector holds it.
+        await app.send("DOM.enable");
+        await app.send("CSS.enable");
+        const { root } = await app.send("DOM.getDocument", { depth: 0 });
+        const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".vw-screen .vw-switch" });
+        await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["active"] });
+        await sleep(300);
+        faced(await app.run(measure), true, `${dir}, pressed`);
+        await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+        // Open, by a finger.
+        await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rest.x, y: rest.y }] });
+        await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await app.until("document.querySelectorAll('[role=menu] .u-menu-l').length > 1", 5000);
+        await sleep(400);
+        const open = await app.run(measure);
+        assert.equal(open.open, true, `${dir}: ${J(open)}`);
+        faced(open, true, `${dir}, open`);
+        await key("Escape");
+        await app.until("!document.querySelector('[role=menu]')", 5000);
+      }
+    } finally {
+      await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+      await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
     }
   });
 
