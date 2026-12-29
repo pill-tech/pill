@@ -1338,7 +1338,7 @@ test("a plugin's Access: one line until it is approved, then each place's sheet 
 
 // ------------------------------------------------------------------ NI-W4: a vault unlocked per lease, locked here
 
-test("NI-W4: a vault's page and its profiles' say Locked and Unlocks per lease in Inbox, with Lock now", async () => {
+test("NI-W4: a vault's page and its profiles' say Locked and Unlocks per secret in Inbox, with Lock now", async () => {
   for (const src of [detail, profile]) {
     assert.doesNotMatch(src, /cannot unlock|from here yet/i, "no dead end");
     assert.doesNotMatch(src, /["`]Unlock(ed)?\b/, "no Unlock offered here: it is per lease, in Inbox");

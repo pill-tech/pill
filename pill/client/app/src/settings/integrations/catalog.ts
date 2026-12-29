@@ -902,9 +902,9 @@ export function autoReauthOf(rules: readonly RuleLike[], integration: string, sl
 
 /**
  * A vault's standing state (NI-W4), said once on a page, on its Vault row: `Locked` as a chip, and how it opens under
- * the row's name, `Unlocks per lease in Inbox`. Never a sentence, never a mid-dot.
+ * the row's name, `Unlocks per secret in Inbox`. Never a sentence, never a mid-dot.
  */
-export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.locked"); }, get how() { return t("settingsInline.catalog.unlocksPerLeaseInbox"); } } as const;
+export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.locked"); }, get how() { return t("settingsInline.catalog.unlocksPerSecretInbox"); } } as const;
 
 /**
  * How a locked vault reads where the hub does not offer the unlock per lease (`vault_lease` in `features.ts`): as it did
@@ -913,7 +913,7 @@ export const VAULT_LOCKED = { get word() { return t("settingsInline.catalog.lock
 export const VAULT_CANNOT = () => t("settingsInline.catalog.pillCannotUnlockHereYet");
 
 /** The same as one fact of the sign-in sheet, where there is no vault yet to call locked. */
-export const VAULT_UNLOCKS = { get k() { return t("settingsInline.catalog.unlocks"); }, get v() { return t("settingsInline.catalog.perLeaseInbox"); } } as const;
+export const VAULT_UNLOCKS = { get k() { return t("settingsInline.catalog.unlocks"); }, get v() { return t("settingsInline.catalog.perSecretInbox"); } } as const;
 
 /** The same row while a lease's unlock runs (NI-W4): the vault open for that one lease, and how long it still is. */
 export const VAULT_OPEN = { get word() { return t("settingsInline.catalog.unlocked"); }, get left() { return t("settingsInline.catalog.vaultLocks"); } } as const;

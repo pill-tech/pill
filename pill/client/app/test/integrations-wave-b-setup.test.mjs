@@ -1718,16 +1718,17 @@ test("the pairing link is never drawn, logged or kept: copyPairLink alone reads 
   for (const f of FILES) assert.doesNotMatch(source(f), /\{\s*[a-z]*[lL]ink\(\)\s*\}/, `${f} draws no link value`);
 });
 
-// ------------------------------------------------------------------ NI-W4: a vault's sheet, unlocked per lease in Inbox
+// ------------------------------------------------------------------ NI-W4: a vault's sheet, unlocked per secret in Inbox
 
-test("NI-W4: a vault's sheet says it unlocks per lease in Inbox, as one fact, never a dead end; OpenBao's verify token is never kept", () => {
+test("NI-W4: a vault's sheet says it unlocks per secret in Inbox, in one row, never a dead end; OpenBao's verify token is never kept", () => {
   const body = KINDS.slice(KINDS.indexOf("function VaultKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function VaultKind") + 10));
   // The dead end from before is said only where the hub does not offer the unlock per lease.
   assert.equal(body.match(/vaultCannot\(/g)?.length, 2);
   assert.match(body, /\.\.\.\(offered\(\) \? \{\} : \{ made: \(\) => \(\{ reach: vaultCannot\(x\.entry\.name, word\) \}\) \}\)/);
   assert.equal(K.vaultCannot("Bitwarden", "Master password"), "Pill never keeps your master password, and cannot unlock Bitwarden from here yet. Until it can, agents cannot read from it.");
   assert.equal(`${C.VAULT_UNLOCKS.k} ${C.VAULT_UNLOCKS.v.toLowerCase()}`, C.VAULT_LOCKED.how.toLowerCase().replace(/^u/, "U"), "the same words as every other screen");
-  assert.match(body, /<Show when=\{offered\(\)\} fallback=\{<Note>\{vaultCannot\(x\.entry\.name, word\)\}<\/Note>\}>\s*<Facts facts=\{\[\{ k: VAULT_UNLOCKS\.k, v: VAULT_UNLOCKS\.v \}\]\} \/>/, "one fact");
+  assert.match(body, /<Show when=\{offered\(\)\} fallback=\{<Note>\{vaultCannot\(x\.entry\.name, word\)\}<\/Note>\}>\s*<div class="um-int-f" data-k="unlocks" data-row="inline">\s*<span class="um-int-k">\{VAULT_UNLOCKS\.k\}<\/span>\s*<p class="um-int-v">\{VAULT_UNLOCKS\.v\}<\/p>\s*<\/div>/, "one row, drawn as Runs on's machine is");
+  assert.deepEqual([C.VAULT_UNLOCKS.k, C.VAULT_UNLOCKS.v], ["Unlocks", "Per secret in Inbox"]);
   assert.doesNotMatch(body, /VAULT_LOCKED|"Locked"/, "nothing is called locked before there is a vault");
   assert.match(body, /<Show when=\{tokenVault && offered\(\) &&/, "no verify token for a hub that would drop it");
   assert.match(body, /let token = tokenVault && offered\(\) \? \(verify\?\.read\(\) \?\? ""\) : "";/, "nor read for one");
@@ -3570,6 +3571,16 @@ test("Read-only is put in words only where something holds it to reading", () =>
   const byKey = WAYS.filter(({ tiers, way, runtime }) => tiers.includes("read_only") && tiers.includes("admin") && runtime.mode === "cli" && !runtime.tier_subcommands?.read_only && !runtime.tier_runtime?.read_only && way.permissions?.read_only);
   assert.deepEqual(byKey.map((w) => w.at), ["digitalocean", "hetzner-cloud", "linode", "proxmox", "sanity"]);
   for (const { at, way } of byKey) assert.match(way.permissions.read_only.at(-1), /^Make changes too, unless its token/, at);
+});
+
+test("a server's address is not asked for again under its field: the guide and the label ask, the example shows its form", () => {
+  for (const id of ["openbao", "forgejo", "nextcloud-files", "nextcloud-talk"]) {
+    const { auth } = JSON.parse(readFileSync(resolve(SRC, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
+    const field = auth.fields.find((f) => f.type === "url");
+    assert.equal(field.label, "Server address", id);
+    assert.match(field.placeholder, /^https:\/\//, id);
+    assert.equal(field.hint, undefined, id);
+  }
 });
 
 test("OpenBao warns of a Mac's saved Vault token for as long as its runs can find one, and no longer", () => {

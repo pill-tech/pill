@@ -110,8 +110,7 @@
         "label": "Server address",
         "type": "url",
         "env": "NEXTCLOUD_HOST",
-        "placeholder": "https://cloud.example.com",
-        "hint": "Your Nextcloud server's https:// address."
+        "placeholder": "https://cloud.example.com"
       },
       {
         "name": "username",

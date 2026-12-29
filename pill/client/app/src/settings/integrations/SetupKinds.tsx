@@ -1251,7 +1251,7 @@ function ImportKind(p: { x: Setup }): JSX.Element {
   );
 }
 
-// ------------------------------------------------------------------ session_vault: signed in, unlocked per lease in Inbox
+// ------------------------------------------------------------------ session_vault: signed in, unlocked per secret in Inbox
 
 /** What unlocks a vault, in words: an unlock token where it hands back a token (`BAO_TOKEN`), else its master password. */
 export const vaultWord = (sessionEnv: string | undefined): string => (/TOKEN/i.test(sessionEnv ?? "") ? t("settingsInline.setupKinds.unlockToken") : t("settingsInline.setupKinds.masterPassword"));
@@ -1263,7 +1263,7 @@ export const vaultCannot = (name: string, word: string): string => t("settingsIn
  * A vault's sign-in (6.2): only what the manifest declares (Bitwarden's server, its API key's client_id and its
  * client_secret; OpenBao's address and namespace), handed over as any other key is, then its own login and its test.
  * Nothing is sent that the manifest does not name: no unlock time among its fields, and no master password at all.
- * How the vault opens after is one fact: `Unlocks`, `Per lease in Inbox`. OpenBao may be given a token to check the
+ * How the vault opens after is one row, as Runs on under it is: `Unlocks`, `Per secret in Inbox`. OpenBao may be given a token to check the
  * address with, once: `Not saved`, emptied as the sign-in starts (and when the sheet goes), sent once to its machine's
  * check, never kept. Both wait for the hub's word (`vault_lease`); without it the sheet says it cannot unlock yet.
  */
@@ -1302,7 +1302,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
   const f = useInputs(x, { onEnter: signIn });
   x.use({
     fail: f.failSays,
-    // Signing in again is the sign-in; a vault is never unlocked here: it unlocks per lease in Inbox.
+    // Signing in again is the sign-in; a vault is never unlocked here: it unlocks per secret in Inbox.
     act: () => (working(x) || (x.again && x.again.auth_state === "locked") ? null : { label: x.again ? t("settingsInline.deviceConnections.signAgain") : t("settingsInline.harnesses.sign2"), on: signIn }),
   });
   const server = () => x.values().server ?? x.values().address ?? "";
@@ -1323,7 +1323,10 @@ function VaultKind(p: { x: Setup }): JSX.Element {
           </div>
         </Show>
         <Show when={offered()} fallback={<Note>{vaultCannot(x.entry.name, word)}</Note>}>
-          <Facts facts={[{ k: VAULT_UNLOCKS.k, v: VAULT_UNLOCKS.v }]} />
+          <div class="um-int-f" data-k="unlocks" data-row="inline">
+            <span class="um-int-k">{VAULT_UNLOCKS.k}</span>
+            <p class="um-int-v">{VAULT_UNLOCKS.v}</p>
+          </div>
         </Show>
         {f.can()}
       </div>
