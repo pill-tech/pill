@@ -1274,7 +1274,8 @@ function VaultRow(p: { k: "server" | "account" | "unlocks"; name: string; childr
  * client_secret; OpenBao's address and namespace), handed over as any other key is, then its own login and its test.
  * Nothing is sent that the manifest does not name: no unlock time among its fields, and no master password at all.
  * How the vault opens after is one row, as Runs on under it is: `Unlocks`, `Each time in Inbox`. One signed in to again
- * has its server and its account in the same rows. OpenBao may be given a token to check the address with, once:
+ * has its account in the same row, and a locked one its server too: with no form there, no field says the address.
+ * OpenBao may be given a token to check the address with, once:
  * `Not saved`, emptied as the sign-in starts (and when the sheet goes), sent once to its machine's check, never kept.
  * Both wait for the hub's word (`vault_lease`); without it the sheet says it cannot unlock yet.
  */
@@ -1322,9 +1323,9 @@ function VaultKind(p: { x: Setup }): JSX.Element {
     <>
       <div class="um-int-group" inert={working(x) || undefined}>
         <Show when={x.again} fallback={f.el()}>
-          <Show when={server()}>
+          <Show when={x.again?.auth_state === "locked" && server()}>
             <VaultRow k="server" name={t("settingsInline.git.server")}>
-              {server()}
+              <code>{server()}</code>
             </VaultRow>
           </Show>
           <Show when={x.again?.account_label}>

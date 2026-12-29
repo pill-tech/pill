@@ -5,8 +5,8 @@
 //   openbao, bitwarden                         the sheet's top, and (`-row`) its foot: Unlocks over Runs on
 //   forgejo, nextcloud-files, nextcloud-talk   the server's address, asked for once under the guide
 //   profile-openbao                            the same words on a signed-in vault's Vault row
-//   openbao-again                              a signed-out vault's sheet: Server and Account over the form
-//   openbao-locked                             a locked one's: no form, so its rows stand together, its address a long one
+//   openbao-again                              a signed-out vault's sheet: Account over the form, whose field has the address
+//   openbao-locked                             a locked one's: no form, so a Server row says the address, here a long one
 //
 // Each is measured too: Unlocks on one line, its name and its value on Runs on's own edges and in its type, as Server's
 // and Account's are; no line under the address field; nothing scrolling sideways. A miss is a failure (exit 1).
@@ -39,11 +39,11 @@ const rows = (hub, kind) => run(["get", "rows", J({ kind }), "--data", hub]).res
 const MEASURED = `(() => {
   const sheet = document.querySelector('.u-sheet');
   if (!sheet) return null;
-  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = [...r.getClientRects()]; return { left: Math.round(b[0].left), right: Math.round(Math.max(...b.map((x) => x.right))), lines: new Set(b.map((x) => Math.round(x.top))).size, font: ((s) => [s.fontFamily, s.fontSize, s.fontWeight, s.fontStyle, s.lineHeight, s.letterSpacing].join(" | "))(getComputedStyle(e)), ink: getComputedStyle(e).color }; };
-  const row = (k) => { const r = sheet.querySelector('.um-int-f[data-k="' + k + '"]'); const [n, v] = [r?.querySelector('.um-int-k'), r?.querySelector('.um-int-v')]; const end = r?.lastElementChild; return r ? { says: r.innerText.replace(/\\s+/g, ' ').trim(), name: words(n), value: v ? words(v) : null, end: Math.round(end.getBoundingClientRect().right) } : null; };
+  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = [...r.getClientRects()]; return { left: Math.round(b[0].left), right: Math.round(Math.max(...b.map((x) => x.right))), lines: new Set(b.map((x) => Math.round(x.top))).size, font: ((s) => [s.fontFamily, s.fontSize, s.fontWeight, s.fontStyle, s.lineHeight, s.letterSpacing].join(" | "))(getComputedStyle(e)), ink: getComputedStyle(e).color, mono: /mono/i.test(getComputedStyle(e).fontFamily) }; };
+  const row = (k) => { const r = sheet.querySelector('.um-int-f[data-k="' + k + '"]'); const [n, v] = [r?.querySelector('.um-int-k'), r?.querySelector('.um-int-v')]; const end = r?.lastElementChild; return r ? { says: r.innerText.replace(/\\s+/g, ' ').trim(), name: words(n), value: v ? words(v) : null, code: v?.querySelector('code') ? words(v.querySelector('code')) : null, end: Math.round(end.getBoundingClientRect().right) } : null; };
   const address = [...sheet.querySelectorAll('input')].find((i) => /^https:/.test(i.placeholder));
   const field = address?.closest('.u-field, .um-int-f');
-  return { server: row('server'), account: row('account'), unlocks: row('unlocks'), on: row('on'), address: address ? { placeholder: address.placeholder, hint: field?.querySelector('.u-field-h')?.textContent ?? '' } : null, words: sheet.innerText, sideways: document.documentElement.scrollWidth - innerWidth };
+  return { server: row('server'), account: row('account'), unlocks: row('unlocks'), on: row('on'), address: address ? { placeholder: address.placeholder, value: address.value, hint: field?.querySelector('.u-field-h')?.textContent ?? '' } : null, words: sheet.innerText, sideways: document.documentElement.scrollWidth - innerWidth };
 })()`;
 
 async function shot(app, name, tag, check) {
@@ -78,12 +78,26 @@ const vaultRow = (m) => [
   ...(m?.unlocks?.value.lines === 1 ? [] : [`${m?.unlocks?.value.lines} lines`]),
   ...(/\blease\b/i.test(m?.words ?? "") ? ["it says lease"] : []),
 ];
-/** A vault signed in to before: its server and its account in the same rows. */
-const known = (server, account) => (m) => [
+/** A vault signed in to before: its account in the same row, and its address said once. */
+const known = (account) => (m) => [
   ...vaultRow(m),
-  ...["server", "account"].flatMap((k) => asRunsOn(m, k)),
-  ...(m?.server?.says === `Server ${server}` ? [] : [`its server says ${J(m?.server?.says)}`]),
+  ...asRunsOn(m, "account"),
   ...(m?.account?.says === `Account ${account}` ? [] : [`its account says ${J(m?.account?.says)}`]),
+];
+/** Signed out: the form's own field has the address, and no row repeats it. */
+const again = (server, account) => (m) => [
+  ...known(account)(m),
+  ...once(m),
+  ...(m?.address?.value === server ? [] : [`its address field has ${J(m?.address?.value)}`]),
+  ...(m?.server ? [`a Server row repeats it: ${J(m.server.says)}`] : []),
+];
+/** Locked: no field, so a row has it, in code type and in the ink of the other rows' values. */
+const locked = (server, account) => (m) => [
+  ...known(account)(m),
+  ...asRunsOn(m, "server"),
+  ...(m?.server?.says === `Server ${server}` ? [] : [`its server says ${J(m?.server?.says)}`]),
+  ...(m?.server?.code?.mono && m.server.code.ink === m.on?.value?.ink ? [] : [`its server's type is ${J(m?.server?.code)}`]),
+  ...(m?.address ? ["an address field too"] : []),
 ];
 const once = (m) => [...(m?.address ? [] : ["no address field"]), ...(m?.address?.hint ? [`under the address: ${J(m.address.hint)}`] : [])];
 
@@ -165,7 +179,7 @@ for (const [view, width, height, finger] of VIEWS) {
         cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name, account_label, capability_tier: "standard", node, fields: { address } });
         const p = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao" && r.name === name);
         cmd(app.hub, "hub.integration_profile_checked", { profile: p.id, auth_state }, ["--as-hub"]);
-        return { file: auth_state === "locked" ? "openbao-locked" : "openbao-again", id: p.id, check: known(address, account_label) };
+        return { id: p.id, ...(auth_state === "locked" ? { file: "openbao-locked", check: locked(address, account_label) } : { file: "openbao-again", check: again(address, account_label) }) };
       };
       const vaults = [
         add("Platform", "https://bao.example.com:8200", "platform@example.com", "expired"),

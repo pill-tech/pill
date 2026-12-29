@@ -1728,10 +1728,14 @@ test("NI-W4: a vault's sheet says it unlocks each time in Inbox, in one row, nev
   assert.equal(K.vaultCannot("Bitwarden", "Master password"), "Pill never keeps your master password, and cannot unlock Bitwarden from here yet. Until it can, agents cannot read from it.");
   assert.equal(`${C.VAULT_UNLOCKS.k} ${C.VAULT_UNLOCKS.v.toLowerCase()}`, C.VAULT_LOCKED.how.toLowerCase().replace(/^u/, "U"), "the same words as every other screen");
   assert.match(body, /<Show when=\{offered\(\)\} fallback=\{<Note>\{vaultCannot\(x\.entry\.name, word\)\}<\/Note>\}>\s*<VaultRow k="unlocks" name=\{VAULT_UNLOCKS\.k\}>\s*\{VAULT_UNLOCKS\.v\}\s*<\/VaultRow>/, "one row, drawn as Runs on's machine is");
-  // One signed in to again has its server and its account in the same rows, so all of a vault's sheet reads as one ledger.
+  // One signed in to again has its account in the same row, so all of a vault's sheet reads as one ledger.
   assert.match(KINDS, /function VaultRow\([^)]*\): JSX\.Element \{\s*return \(\s*<div class="um-int-f" data-k=\{p\.k\} data-row="inline">\s*<span class="um-int-k">\{p\.name\}<\/span>\s*<p class="um-int-v">\{p\.children\}<\/p>\s*<\/div>/);
   assert.deepEqual([...body.matchAll(/<VaultRow k="(\w+)"/g)].map((m) => m[1]), ["server", "account", "unlocks"]);
   assert.doesNotMatch(body, /<Facts/, "no second style of row over Runs on");
+  // Its address is said once: by the form's own field where there is one, by a row, in code type, on a locked one's sheet.
+  assert.match(body, /<Show when=\{x\.again\?\.auth_state === "locked" && server\(\)\}>\s*<VaultRow k="server"[^>]*>\s*<code>\{server\(\)\}<\/code>\s*<\/VaultRow>\s*<\/Show>/);
+  assert.match(body, /<Show when=\{x\.again\?\.auth_state !== "locked"\}>\{f\.el\(\)\}<\/Show>/, "the form, and its address field, on every other");
+  assert.match(body, /<Show when=\{x\.again\?\.account_label\}>\s*<VaultRow k="account"/, "the account on both");
   assert.deepEqual([C.VAULT_UNLOCKS.k, C.VAULT_UNLOCKS.v], ["Unlocks", "Each time in Inbox"]);
   assert.doesNotMatch(body, /VAULT_LOCKED|"Locked"/, "nothing is called locked before there is a vault");
   assert.match(body, /<Show when=\{tokenVault && offered\(\) &&/, "no verify token for a hub that would drop it");
