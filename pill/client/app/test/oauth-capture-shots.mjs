@@ -17,6 +17,7 @@
 //   tablet's app), int-in-use, int-none (a browser), int-machine (a machine of the member's listens, by the hub's word: a
 //   desktop's alone), int-hub-help (a return to the hub), int-bounce-late, int-bounce-help (to the app's page), int-off
 //   int-open, int-opened: its page held back by the browser (no fresh press, or WebKit), then pressed open
+//   int-open-late, int-open-help, int-bounce-open-help: "Not working?" over a page never opened, and that pressed
 //   int-none-open, int-in-use-open (a phone's or tablet's app): the same, where the link is to be pasted
 // Google Analytics' sheet, a program put on its machine before its sign-in begins (the install held in the page):
 //   setup-quick    just pressed                        setup-slow     the install proved slow
@@ -495,6 +496,17 @@ async function integration(app, tag, mode, offered, finger) {
   await opens("int-open");
   await shot(app, "int-opened", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the page again", "Stop waiting"], without: ["Finish", "Open PagerDuty"] }, [...GONE, HELD]);
   check(`int-opened-${tag}`, "the button renamed in place keeps the focus, and is no primary", (await app.run(FOCUS)) === "Open the page again" && !(await app.run("!!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri')")), await app.run(FOCUS));
+  // Never opened, a minute on: help offers to open it, never "again".
+  await sheet("&nobridge");
+  await app.run("(__oac.mode = 'hub', true)");
+  await go(false);
+  await waitsFor(app, `${FACTS}.text.includes(${J(HELD)})`);
+  await late(app, "int-open", tag);
+  await shot(app, "int-open-late", tag, { chip: "", paste: false, says: [HELD], buttons: ["Not working?", "Open PagerDuty", "Stop waiting"], without: ["Finish", "Open the page again"] }, [...GONE, "Waiting for"]);
+  await press(app, "/^Not working\\?$/");
+  await shot(app, "int-open-help", tag, { paste: true, says: HELP, buttons: ["Open PagerDuty", "Keep waiting", "Finish"], without: ["Open the page again", "Stop waiting", "Not working?"] }, [...GONE, "Connect PagerDuty", "Waiting for sign-in"]);
+  await press(app, "/^Open PagerDuty$/");
+  check(`int-open-help-${tag}`, "opened from the help, once: its button says again", (await waitsFor(app, `${FACTS}.buttons.includes('Open the page again') && !${FACTS}.buttons.includes('Open PagerDuty')`)) && (await app.run("__oac.windows.length")) === 2, await app.run("__oac.windows.length"));
   await sheet();
   await app.run("(__oac.taken.push(51130), true)");
   await go();
@@ -543,6 +555,13 @@ async function integration(app, tag, mode, offered, finger) {
   await press(app, "/^Open the page again$/");
   const again = await waitsFor(app, `${FACTS}.text.includes('Waiting for sign-in') && !${FACTS}.buttons.includes('Not working?')`);
   check(`int-bounce-${tag}`, "opened again: back to waiting, help a minute off", again && (await app.run("__oac.windows.length")) === windows + 1, null);
+  await sheet("&nobridge");
+  await app.run("(__oac.mode = 'bounce', true)");
+  await go(false);
+  await waitsFor(app, `${FACTS}.text.includes(${J(HELD)})`);
+  await late(app, "int-bounce-open", tag);
+  await press(app, "/^Not working\\?$/");
+  await shot(app, "int-bounce-open-help", tag, { paste: false, says: ["Open PagerDuty", "Approve in the browser you started in. Pill can't hear back from another one."], buttons: ["Keep waiting", "Open PagerDuty"], without: ["Finish", "Open the page again"] }, [...GONE, "Paste", "Open the page again"]);
 }
 
 /** A program put on its machine first (`RemoteKind`'s `SettingUp`): nothing of the sign-in is said, or begun, until it is there. */
