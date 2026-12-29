@@ -158,7 +158,8 @@ export type ShutWhy = HostBlocked | "gone";
  * counted, never named. `names`: the machines still listed that keep it; with none, who may use it goes unsaid.
  * `triggers`: the owner's switch is on and its triggers run outside the sandbox (`triggersOutside`). The hub then still
  * runs them for a thread on another machine where that machine cannot sandbox, so "only threads on it" would be untrue:
- * said in its place, next to the machine it is true of.
+ * what threads elsewhere can still use is said in its place, next to the machine it is true of. It names who uses them,
+ * as the Triggers just below may say that Pill starts no routine from them.
  */
 export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ name: string; why: ShutWhy }>, names: readonly string[], triggers = false): string {
   // No machine keeps it yet: there is nothing to let other machines reach.
@@ -176,7 +177,7 @@ export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ na
   const cannot = of("cannot");
   if (cannot.length) lines.push(t(cannot.length === 1 ? "settingsInline.detail.cannotHoldCallsOtherMachines.one" : "settingsInline.detail.cannotHoldCallsOtherMachines.many", { said: cap(said(cannot)) }));
   const run = triggers && cannot.length > 0;
-  if (run) lines.push(t("settingsInline.detail.triggersStillRunNotSandboxed"));
+  if (run) lines.push(t("settingsInline.detail.threadsElsewhereOnlyTriggers"));
   const offline = of("offline");
   if (offline.length) {
     const one = offline.length === 1;

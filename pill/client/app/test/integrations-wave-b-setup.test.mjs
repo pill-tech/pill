@@ -1260,7 +1260,7 @@ test("Ruling 36: the switch is offered from a remote thread only where the machi
   // #19691 N1: written, and said, only where the machine still holds calls from elsewhere in its own sandbox: a word
   // that turned to no while the sheet was open never lets others in.
   assert.match(SHEET, /const proxyMeant = \(\) => proxyOn\(\) && letsIn\(\);/);
-  assert.match(SHEET, /if \(e\.local && !proxyMeant\(\)\) return "Only threads on that machine can use it\.";/);
+  assert.match(SHEET, /if \(e\.local && !proxyMeant\(\) && !shutSaid\(\)\) return [^\n]*"Only threads on that machine can use it\."/);
   assert.match(SHEET, /if \(m\.reach && !proxyMeant\(\)\) return m\.reach;/);
   assert.doesNotMatch(SHEET, /!proxyOn\(\)\) return|&& proxyOn\(\)\) await/, "no write or word on the switch alone");
 });

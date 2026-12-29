@@ -289,7 +289,7 @@ test("a machine that cannot sandbox: triggers that run outside it still run for 
   // `a_machine_that_cannot_sandbox_refuses_a_call_from_elsewhere_and_still_runs_an_unconfined_trigger_for_it`).
   const no = "Mac Studio cannot hold calls from other machines in its own sandbox yet.";
   const only = "Only threads on Mac Studio can use it.";
-  const still = "Triggers still run, not sandboxed.";
+  const still = "Threads elsewhere can use only its triggers, which are not sandboxed.";
   const at = (why, name = "Mac Studio") => ({ name, why });
   const said = (id, on, blocked = [at("cannot")], names = ["Mac Studio"]) => D.othersCannot(byId(id), blocked, names, on && D.triggersOutside(byId(id)));
 
@@ -314,6 +314,14 @@ test("a machine that cannot sandbox: triggers that run outside it still run for 
   assert.equal(W.outsideSandbox(runs("cli", { unconfined: true, triggers: polls })), "triggers");
   for (const r of [runs("cli", { triggers: polls }), runs("cli", { unconfined: true }), runs("cli")]) assert.notEqual(W.outsideSandbox(r), "triggers");
   assert.match(plugin, /othersCannot\(PLUGIN_AUTH, blocked\(\), listed\(\), proxyOn\(\) && outsideSandbox\(p\(\)\.runs\) === "triggers"\)/);
+
+  // The sheet that connects it (SetupSheet.tsx) says the same of it before it is connected: a new connection is open to
+  // other machines (`saveOthers` writes nothing unless flipped), so the hub runs its triggers for them from then on.
+  const sheet = code("settings/integrations/SetupSheet.tsx");
+  assert.ok(sheet.includes('const triggersOnly = () => proxyOn() && !letsIn() && hostShut() === "cannot" && triggersOutside(e);'));
+  assert.ok(sheet.includes("{triggersOnly()\n                ? `${cap(shutName())} cannot hold calls from other machines in a sandbox of its own, so threads elsewhere can use only ${e.name}'s triggers, which are not sandboxed.`"), "in the switch's place");
+  assert.ok(sheet.includes(`return triggersOnly() ? "${still}" : "Only threads on that machine can use it.";`), "under Runs on, where the sheet offers no switch");
+  assert.ok(sheet.includes("const shutSaid = () => offerProxy() && !gone() && !letsIn();") && sheet.includes("if (e.local && !proxyMeant() && !shutSaid())"), "who may use it is said once");
 
   // An access request (AccessRequestCard.tsx) says it only where the owner's switch is off, and then it is true.
   const host = [{ id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false }];

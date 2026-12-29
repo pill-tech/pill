@@ -806,7 +806,7 @@ async function uses(app, tag, mode, conn) {
   // Approved, its machine unable to sandbox: its triggers still run for other machines while the switch is on; off, only
   // threads there use it (itm_01MB1D4SPMNHYZ41DW3ZZCGSWE).
   const no = "Studio server cannot hold calls from other machines in its own sandbox yet.";
-  for (const [on, want] of [[true, `${no} Triggers still run, not sandboxed.`], [false, `${no} Only threads on Studio server can use it.`]]) {
+  for (const [on, want] of [[true, `${no} Threads elsewhere can use only its triggers, which are not sandboxed.`], [false, `${no} Only threads on Studio server can use it.`]]) {
     cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: on });
     await reload(app, mode, "cannot");
     await settings(app, "integrations", "plugins", NOTEDESK_OK);

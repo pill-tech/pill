@@ -23,8 +23,9 @@
 // Docker's, which is held whole (itm_01MB00TYSCGKXF821RDPYJYA4J).
 //
 // SHOTS_ONLY=caption takes instead what is said under the switch on a machine that cannot sandbox: Tailscale, whose
-// triggers still run there for other machines while the switch is on, then turned off; and Docker, which has none
-// (itm_01MB1D4SPMNHYZ41DW3ZZCGSWE).
+// triggers still run there for other machines while the switch is on, then turned off; and Docker, which has none. Then
+// the sheet that connects each, opened from a thread elsewhere and from Settings; and Tailscale's page and sheet in
+// Chinese (itm_01MB1D4SPMNHYZ41DW3ZZCGSWE).
 //
 // Seeded as a member makes it, through the hub's own commands (as integrations-wave-b-shots.mjs seeds it): Resend and
 // GitLab are kept on a second machine of the member's, and a thread on the Studio asks for each ("show me integrations
@@ -330,7 +331,7 @@ async function walkCaption(app, tag, mode, w) {
   await reload(app, mode, "cannot");
   const no = `${w.studio?.name} cannot hold calls from other machines in its own sandbox yet.`;
   const only = `${no} Only threads on ${w.studio?.name} can use it.`;
-  for (const [id, on, want] of [["tailscale", true, `${no} Triggers still run, not sandboxed.`], ["tailscale", false, only], ["docker", true, only]]) {
+  for (const [id, on, want] of [["tailscale", true, `${no} Threads elsewhere can use only its triggers, which are not sandboxed.`], ["tailscale", false, only], ["docker", true, only]]) {
     const name = `detail-${id}-cannot-${on ? "on" : "off"}`;
     if (!w.conn[id]) {
       missed.push(`${name}-${tag}: not connected`);
@@ -341,6 +342,45 @@ async function walkCaption(app, tag, mode, w) {
     // On, it can still be turned off; off, it cannot be turned on there.
     await shot(app, name, `${on ? `${switchOn} && !${switchShut}` : `!${switchOn} && ${switchShut}`} && ${caption} === ${J(want)}`, tag);
   }
+
+  // The sheet that connects it. `remote`: from a thread on another machine, which the switch would be offered to; else
+  // from Settings, where the hint under Runs on says it.
+  const sheetNo = `${w.studio?.name} cannot hold calls from other machines in a sandbox of its own, so`;
+  const from = async (id, remote) => {
+    await settings(app, "integrations", id);
+    await app.until(`!!document.querySelector('${HOST}')`, 12_000).catch(() => {});
+    await app.run(`__pill.integrations.openSetup({ integration: ${J(id)}, remote: ${remote}, node: ${J(w.studio?.id)} })`);
+    await app.until(`!!document.querySelector('.u-sheet .um-int-f[data-k=on]')`, 12_000).catch(() => {});
+    await app.run(`(document.querySelector('.u-sheet .um-int-f[data-k=on] ~ .um-int-say') ?? document.querySelector('.u-sheet .um-int-f[data-k=on]'))?.scrollIntoView({ block: 'center' })`);
+  };
+  const lone = "Only threads on that machine can use it.";
+  if (w.conn.tailscale) cmd(app.hub, "integration.update", { connection: w.conn.tailscale, proxy_allowed: true });
+  for (const [name, id, remote, says, never] of [
+    ["sheet-tailscale-elsewhere", "tailscale", true, `${sheetNo} threads elsewhere can use only Tailscale's triggers, which are not sandboxed.`, lone],
+    ["sheet-tailscale-settings", "tailscale", false, "Threads elsewhere can use only its triggers, which are not sandboxed.", lone],
+    ["sheet-uber-elsewhere", "uber", true, `${sheetNo} threads elsewhere can use only Uber's triggers, which are not sandboxed.`, lone],
+    ["sheet-docker-elsewhere", "docker", true, `${sheetNo} only threads on it can use Docker.`, lone],
+  ]) {
+    await from(id, remote);
+    await shot(app, name, `${SHEET_TEXT}.includes(${J(says)}) && !${SHEET_TEXT}.includes(${J(never)})`, tag);
+    await closeSheets(app);
+  }
+
+  for (const [locale, lang, page, sheet] of [
+    ["zh-CN", "zh-Hans", "别处的会话只能使用它的触发器，而触发器不在沙箱中运行。", "的触发器，而触发器不在沙箱中运行。"],
+    ["zh-TW", "zh-Hant", "別處的對話串只能使用它的觸發器，而觸發器不在沙箱中執行。", "的觸發器，而觸發器不在沙箱中執行。"],
+  ]) {
+    cmd(app.hub, "member.set_ui_prefs", { locale });
+    await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000).catch(() => {});
+    await runsOn(app, "tailscale");
+    await shot(app, `detail-tailscale-cannot-on-${locale}`, `${switchOn} && ${caption}.endsWith(${J(page)})`, tag);
+    await from("tailscale", true);
+    await shot(app, `sheet-tailscale-elsewhere-${locale}`, `${SHEET_TEXT}.includes(${J(sheet)})`, tag);
+    await app.run(`(() => { for (const b of document.querySelectorAll('.u-sheet .u-sheet-x')) b.click(); return true; })()`);
+    await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
+  }
+  cmd(app.hub, "member.set_ui_prefs", { locale: "en" });
+  await app.until(`document.documentElement.lang === "en"`, 20_000).catch(() => {});
 }
 
 const WINDOWS = process.env.SHOTS_ONLY === "windows";
