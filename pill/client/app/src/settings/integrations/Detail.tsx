@@ -156,8 +156,11 @@ export type ShutWhy = HostBlocked | "gone";
  * Said in the switch's place where a machine that keeps it is not let open yet (Ruling 42), each for its own reason: a
  * machine that is offline or has not been heard from yet is never said to be one that cannot, and one that is gone is
  * counted, never named. `names`: the machines still listed that keep it; with none, who may use it goes unsaid.
+ * `triggers`: the owner's switch is on and its triggers run outside the sandbox (`triggersOutside`). The hub then still
+ * runs them for a thread on another machine where that machine cannot sandbox, so "only threads on it" would be untrue:
+ * said in its place, next to the machine it is true of.
  */
-export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ name: string; why: ShutWhy }>, names: readonly string[]): string {
+export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ name: string; why: ShutWhy }>, names: readonly string[], triggers = false): string {
   // No machine keeps it yet: there is nothing to let other machines reach.
   if (!blocked.length) return t("settingsInline.detail.onceProfileMachineOtherMachines", { othersSays: othersSays(e, false, names) });
   // "its machine" said once (r5, M5): two machines not listed yet, before the machines have come, are both that. Two
@@ -172,6 +175,8 @@ export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ na
   if (gone) lines.push(gone === 1 ? t("settingsInline.detail.machineKeepsGoneSoOther") : t("settingsInline.detail.machinesKeepGoneSoOther", { gone }));
   const cannot = of("cannot");
   if (cannot.length) lines.push(t(cannot.length === 1 ? "settingsInline.detail.cannotHoldCallsOtherMachines.one" : "settingsInline.detail.cannotHoldCallsOtherMachines.many", { said: cap(said(cannot)) }));
+  const run = triggers && cannot.length > 0;
+  if (run) lines.push(t("settingsInline.detail.triggersStillRunNotSandboxed"));
   const offline = of("offline");
   if (offline.length) {
     const one = offline.length === 1;
@@ -180,8 +185,14 @@ export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ na
   const unknown = of("unknown");
   if (unknown.length) lines.push(t("settingsInline.detail.pillHasNotHeardYet", { said: said(unknown) }));
   // No machine still listed keeps it (its one machine is gone): no "who may use it" to say.
-  return names.length ? `${lines.join(" ")} ${othersSays(e, false, names)}` : lines.join(" ");
+  return names.length && !run ? `${lines.join(" ")} ${othersSays(e, false, names)}` : lines.join(" ");
 }
+
+/**
+ * Whether a tool's triggers run outside its machine's sandbox (the hub's `unconfined`). The manifest's own triggers:
+ * `Entry.triggers` leaves out those an agent alone subscribes to (Uber's), from any machine.
+ */
+export const triggersOutside = (e: Partial<Pick<Entry, "raw">>): boolean => e.raw?.runtime?.mode !== "stdio_mcp" && !!e.raw?.runtime?.unconfined && !!e.raw.triggers?.length;
 
 /**
  * Whether other machines and sandboxes reach it: on by default, for every entry, a machine's own (Docker, Dia) included.
@@ -199,8 +210,7 @@ export const othersOn = (k: Pick<ConnectionRow, "proxy_allowed"> | undefined): b
 export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw">>, profiles: number): { title: string; lead: string } {
   const need = t(profiles ? "settingsInline.detail.theyStillNeedAccessProfile.yes" : "settingsInline.detail.theyStillNeedAccessProfile.no");
   const mcp = e.raw?.runtime?.mode === "stdio_mcp";
-  // The manifest's own triggers: `triggers` leaves out those an agent alone subscribes to (Uber's), from any machine.
-  const outside = !!e.raw?.runtime?.unconfined && (mcp || !!e.raw.triggers?.length);
+  const outside = mcp ? !!e.raw?.runtime?.unconfined : triggersOutside(e);
   const how = t(mcp ? "settingsInline.detail.machineThroughPill" : outside ? "settingsInline.detail.hereSandboxedNotTriggers" : "settingsInline.detail.hereThroughPillHeldSandbox");
   const lead =
     e.auth === "extension_pair"
@@ -1103,7 +1113,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
   // The machines still listed that keep it: one that is gone is never named in "Only threads on …", nor is one only
   // looked for yet ("It always runs on its machine"). Once they have come, an open gate has every one of them listed.
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
-  const othersLine = () => (gate().open ? othersSays(e(), on(), listed()) : othersCannot(e(), blocked(), listed()));
+  const othersLine = () => (gate().open ? othersSays(e(), on(), listed()) : othersCannot(e(), blocked(), listed(), on() && triggersOutside(e())));
   const Others = () => <LSwitch find="Other machines and sandboxes" name={t("settingsInline.setupSheet.otherMachinesSandboxes")} checked={on()} disabled={!gate().open && !on()} onChange={flip} />;
   // One of several under one page's Runs on (Your Browser's extension, and Dia): its row alone, named by its browsers,
   // with who may use it under the name.

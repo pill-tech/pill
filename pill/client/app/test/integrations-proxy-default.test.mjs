@@ -284,6 +284,45 @@ test("P2-4: a request from elsewhere, independent of the owner's switch; the swi
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /import \{ plainWords \} from "\.\.\/\.\.\/shell\/refusals";/);
 });
 
+test("a machine that cannot sandbox: triggers that run outside it still run for other machines, so it is never 'only threads on' it while the switch is on", () => {
+  // As the hub runs them (hub/tests/integration_subscriptions.rs,
+  // `a_machine_that_cannot_sandbox_refuses_a_call_from_elsewhere_and_still_runs_an_unconfined_trigger_for_it`).
+  const no = "Mac Studio cannot hold calls from other machines in its own sandbox yet.";
+  const only = "Only threads on Mac Studio can use it.";
+  const still = "Triggers still run, not sandboxed.";
+  const at = (why, name = "Mac Studio") => ({ name, why });
+  const said = (id, on, blocked = [at("cannot")], names = ["Mac Studio"]) => D.othersCannot(byId(id), blocked, names, on && D.triggersOutside(byId(id)));
+
+  // A built-in's page (Detail.tsx): the switch on, then off, which is what keeps it to its machine.
+  for (const id of ["tailscale", "comfyui", "uber"]) {
+    assert.equal(said(id, true), `${no} ${still}`, id);
+    assert.equal(said(id, false), `${no} ${only}`, `${id}: turned off`);
+  }
+  // No trigger, or triggers held in the sandbox: as before, on or off.
+  assert.ok(byId("github").raw.triggers.length && !byId("docker").raw.triggers?.length);
+  for (const id of ["docker", "github"]) for (const on of [true, false]) assert.equal(said(id, on), `${no} ${only}`, `${id} ${on}`);
+  assert.equal(D.triggersOutside(byId("dia")), false, "an MCP server waits on no sandbox");
+  assert.equal(D.triggersOutside({}), false, "a hub that says nothing of it");
+  // Said only of a machine that cannot: one that is offline, not heard from or gone keeps its own words.
+  for (const why of ["offline", "unknown", "gone"]) assert.equal(said("tailscale", true, [at(why)]), said("tailscale", false, [at(why)]), why);
+  // Several: next to the machine it is true of, and "only threads on" is said of none.
+  assert.equal(said("tailscale", true, [at("offline", "Build box"), at("cannot")], ["Build box", "Mac Studio"]), `${no} ${still} Build box is offline, so Pill cannot confirm whether it can hold calls from other machines yet.`);
+  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\), on\(\) && triggersOutside\(e\(\)\)\)/);
+
+  // A plugin's page (PluginDetail.tsx): the same words, by what its details say is not sandboxed.
+  const polls = [{ id: "a", name: "A", kind: "poll", args: [] }];
+  assert.equal(W.outsideSandbox(runs("cli", { unconfined: true, triggers: polls })), "triggers");
+  for (const r of [runs("cli", { triggers: polls }), runs("cli", { unconfined: true }), runs("cli")]) assert.notEqual(W.outsideSandbox(r), "triggers");
+  assert.match(plugin, /othersCannot\(PLUGIN_AUTH, blocked\(\), listed\(\), proxyOn\(\) && outsideSandbox\(p\(\)\.runs\) === "triggers"\)/);
+
+  // An access request (AccessRequestCard.tsx) says it only where the owner's switch is off, and then it is true.
+  const host = [{ id: "m", name: "Mac Studio", os: "macOS", connected: true, hub: false }];
+  assert.equal(R.enableCannot(byId("tailscale"), ["m"], host, true, () => false, () => "cannot"), `${no} ${only}`);
+  const card = code("settings/integrations/AccessRequestCard.tsx");
+  assert.ok(card.includes('if (!remote() || !k || k.proxy_allowed !== false) return "";'), "`onlyOn`: the switch is off");
+  assert.ok(card.includes('if (!onlyOn() || !e || !k) return "";'), "`cannot`: said only then");
+});
+
 test("Remote cap: the most a call from elsewhere gets, read from the manifest (GitLab: Read-only)", () => {
   assert.equal(byId("gitlab").raw.runtime.proxy_max_tier, "read_only", "the roster carries it");
   assert.equal(R.remoteCapSays(byId("gitlab")), "Read-only");

@@ -853,6 +853,7 @@ export const settingsInline: Translated<typeof en> = {
   "detail.machinesKeepGoneSoOther": "保存它的{gone}台机器已不存在，因此无法允许其他机器使用。",
   "detail.cannotHoldCallsOtherMachines.one": "{said}目前无法在自己的沙箱中处理来自其他机器的调用。",
   "detail.cannotHoldCallsOtherMachines.many": "{said}目前无法在自己的沙箱中处理来自其他机器的调用。",
+  "detail.triggersStillRunNotSandboxed": "触发器仍会运行，但不在沙箱中。",
   "detail.offlineSoPillCannotConfirm.yes": "{said}已离线，因此 Pill 目前无法确认能否处理来自其他机器的调用。",
   "detail.offlineSoPillCannotConfirm.no": "{said}已离线，因此 Pill 目前无法确认能否处理来自其他机器的调用。",
   "detail.pillHasNotHeardYet": "Pill 尚不清楚{said}能否处理来自其他机器的调用。",
