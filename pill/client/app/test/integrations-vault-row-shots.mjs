@@ -37,7 +37,7 @@ const rows = (hub, kind) => run(["get", "rows", J({ kind }), "--data", hub]).res
 const MEASURED = `(() => {
   const sheet = document.querySelector('.u-sheet');
   if (!sheet) return null;
-  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = [...r.getClientRects()]; return { left: Math.round(b[0].left), right: Math.round(Math.max(...b.map((x) => x.right))), lines: new Set(b.map((x) => Math.round(x.top))).size, font: getComputedStyle(e).font, ink: getComputedStyle(e).color }; };
+  const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); const b = [...r.getClientRects()]; return { left: Math.round(b[0].left), right: Math.round(Math.max(...b.map((x) => x.right))), lines: new Set(b.map((x) => Math.round(x.top))).size, font: ((s) => [s.fontFamily, s.fontSize, s.fontWeight, s.fontStyle, s.lineHeight, s.letterSpacing].join(" | "))(getComputedStyle(e)), ink: getComputedStyle(e).color }; };
   const row = (k) => { const r = sheet.querySelector('.um-int-f[data-k="' + k + '"]'); const [n, v] = [r?.querySelector('.um-int-k'), r?.querySelector('.um-int-v')]; const end = r?.lastElementChild; return r ? { says: r.innerText.replace(/\\s+/g, ' ').trim(), name: words(n), value: v ? words(v) : null, end: Math.round(end.getBoundingClientRect().right) } : null; };
   const address = [...sheet.querySelectorAll('input')].find((i) => /^https:/.test(i.placeholder));
   const field = address?.closest('.u-field, .um-int-f');
