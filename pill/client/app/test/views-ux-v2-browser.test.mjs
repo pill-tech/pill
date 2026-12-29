@@ -723,7 +723,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
     }
   });
 
-  test("on an iPad the way to another View stands as near the name as on a desktop: a 32px face in a finger's 44px, pressed and open too", async () => {
+  test("on an iPad the way to another View stands as near the name as on a desktop: a 32px face in a finger's 44px, pressed, open and under a trackpad too", async () => {
     const measure = `(() => {
       const rtl = getComputedStyle(document.documentElement).direction === "rtl";
       const box = (e) => { const b = e.getBoundingClientRect(); return { start: rtl ? innerWidth - b.right : b.left, end: rtl ? innerWidth - b.left : b.right }; };
@@ -736,15 +736,34 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
       return {
         frame: document.documentElement.dataset.uAt, x: b.left + b.width / 2, y: b.top + b.height / 2, open: way.getAttribute("aria-expanded") === "true",
         gap: box(way.querySelector("svg")).start - nameEnd, box: [b.width, b.height], face: [way.clientWidth, way.clientHeight], clear: box(way).start + way.clientLeft - nameEnd,
-        clip: css.backgroundClip, edge: css.borderTopColor, filled: css.backgroundColor !== "rgba(0, 0, 0, 0)", reach,
+        clip: css.backgroundClip, edge: css.borderTopColor, filled: css.backgroundColor !== "rgba(0, 0, 0, 0)", shade: css.boxShadow, reach,
       };
     })()`;
     const faced = (m, filled, what) => {
-      assert.deepEqual([m.frame, m.box, m.face, m.clip, m.edge, m.filled], ["desk", [44, 44], [32, 32], "padding-box", "rgba(0, 0, 0, 0)", filled], `${what}: ${J(m)}`);
+      assert.deepEqual([m.frame, m.box, m.face, m.clip, m.edge, m.filled, m.shade], ["desk", [44, 44], [32, 32], "padding-box", "rgba(0, 0, 0, 0)", filled, "none"], `${what}: ${J(m)}`);
       assert.ok(m.clear >= 2, `${what}: its face is clear of the name: ${J(m)}`);
     };
+    // Pressed or under the pointer, held as the inspector holds it: by a node's id, good until the document is asked for again.
+    const hold = async (nodeId, states) => {
+      await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: states });
+      await sleep(300);
+    };
+    // A trackpad beside the finger: Chrome emulates none, so the app's own rules for one are let in, then put back.
+    const trackpad = (on) => app.run(`(() => {
+      const kept = (window.__trackpad ??= []);
+      if (!${on}) { for (const [rule, was] of kept.splice(0)) rule.media.mediaText = was; return 0; }
+      const walk = (rules) => { for (const rule of rules) {
+        if (rule instanceof CSSMediaRule && /any-hover: hover\\) and \\(any-pointer: fine/.test(rule.media.mediaText)) { kept.push([rule, rule.media.mediaText]); rule.media.mediaText = "all"; }
+        if (rule.cssRules) walk(rule.cssRules);
+      } };
+      for (const sheet of document.styleSheets) walk(sheet.cssRules);
+      return kept.length;
+    })()`);
+    const WAY = ".vw-screen .vw-switch", TOOL = ".vw-screen .u-bar-tools .u-ib";
     await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await app.send("DOM.enable");
+    await app.send("CSS.enable");
     try {
       assert.equal(await app.run("matchMedia('(pointer: coarse)').matches"), true, "a finger");
       for (const dir of ["ltr", "rtl"]) {
@@ -757,15 +776,21 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
         assert.ok(rest.gap >= 9 && rest.gap <= 13, `${dir}: on an iPad the way to another View is ${rest.gap}px from the name: ${J(rest)}`);
         faced(rest, false, `${dir}, at rest`);
         assert.ok(rest.reach >= 43, `${dir}: all of its target is its own: ${J(rest)}`);
-        // Pressed, held as the inspector holds it.
-        await app.send("DOM.enable");
-        await app.send("CSS.enable");
         const { root } = await app.send("DOM.getDocument", { depth: 0 });
-        const { nodeId } = await app.send("DOM.querySelector", { nodeId: root.nodeId, selector: ".vw-screen .vw-switch" });
-        await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["active"] });
-        await sleep(300);
+        const [way, tool] = await Promise.all([WAY, TOOL].map(async (selector) => (await app.send("DOM.querySelector", { nodeId: root.nodeId, selector })).nodeId));
+        assert.ok(way && tool, `${dir}: the way and a tool of the bar`);
+        await hold(way, ["active"]);
         faced(await app.run(measure), true, `${dir}, pressed`);
-        await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+        await hold(way, []);
+        // Under a trackpad: the kit's shade follows a button's whole box, so this one takes none; a bar's tool, whose face is its box, does.
+        assert.ok((await trackpad(true)) >= 2, "the rules for a trackpad");
+        await hold(tool, ["hover"]);
+        assert.notEqual(await app.run(`getComputedStyle(document.querySelector(${J(TOOL)})).boxShadow`), "none", "a tool of the bar takes the shade");
+        await hold(tool, []);
+        await hold(way, ["hover"]);
+        faced(await app.run(measure), true, `${dir}, under a trackpad`);
+        await hold(way, []);
+        await trackpad(false);
         // Open, by a finger.
         await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: rest.x, y: rest.y }] });
         await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -778,6 +803,7 @@ describe("a hub that offers views_ux_v2", { skip: !process.env.CHROME && "CHROME
         await app.until("!document.querySelector('[role=menu]')", 5000);
       }
     } finally {
+      await trackpad(false);
       await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
       await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
