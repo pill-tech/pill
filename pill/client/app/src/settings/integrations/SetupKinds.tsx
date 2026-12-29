@@ -1251,7 +1251,7 @@ function ImportKind(p: { x: Setup }): JSX.Element {
   );
 }
 
-// ------------------------------------------------------------------ session_vault: signed in, unlocked per secret in Inbox
+// ------------------------------------------------------------------ session_vault: signed in, unlocked each time in Inbox
 
 /** What unlocks a vault, in words: an unlock token where it hands back a token (`BAO_TOKEN`), else its master password. */
 export const vaultWord = (sessionEnv: string | undefined): string => (/TOKEN/i.test(sessionEnv ?? "") ? t("settingsInline.setupKinds.unlockToken") : t("settingsInline.setupKinds.masterPassword"));
@@ -1259,13 +1259,24 @@ export const vaultWord = (sessionEnv: string | undefined): string => (/TOKEN/i.t
 /** What the sheet says where the hub does not offer the unlock per lease (`vault_lease`): as it did before there was one. */
 export const vaultCannot = (name: string, word: string): string => t("settingsInline.setupKinds.pillNeverKeepsCannotUnlock", { word: word.toLowerCase(), name });
 
+/** One of a vault's rows, drawn as Runs on under them is: its name on the start edge, its value on the end edge. */
+function VaultRow(p: { k: "server" | "account" | "unlocks"; name: string; children: JSX.Element }): JSX.Element {
+  return (
+    <div class="um-int-f" data-k={p.k} data-row="inline">
+      <span class="um-int-k">{p.name}</span>
+      <p class="um-int-v">{p.children}</p>
+    </div>
+  );
+}
+
 /**
  * A vault's sign-in (6.2): only what the manifest declares (Bitwarden's server, its API key's client_id and its
  * client_secret; OpenBao's address and namespace), handed over as any other key is, then its own login and its test.
  * Nothing is sent that the manifest does not name: no unlock time among its fields, and no master password at all.
- * How the vault opens after is one row, as Runs on under it is: `Unlocks`, `Per secret in Inbox`. OpenBao may be given a token to check the
- * address with, once: `Not saved`, emptied as the sign-in starts (and when the sheet goes), sent once to its machine's
- * check, never kept. Both wait for the hub's word (`vault_lease`); without it the sheet says it cannot unlock yet.
+ * How the vault opens after is one row, as Runs on under it is: `Unlocks`, `Each time in Inbox`. One signed in to again
+ * has its server and its account in the same rows. OpenBao may be given a token to check the address with, once:
+ * `Not saved`, emptied as the sign-in starts (and when the sheet goes), sent once to its machine's check, never kept.
+ * Both wait for the hub's word (`vault_lease`); without it the sheet says it cannot unlock yet.
  */
 function VaultKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
@@ -1302,7 +1313,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
   const f = useInputs(x, { onEnter: signIn });
   x.use({
     fail: f.failSays,
-    // Signing in again is the sign-in; a vault is never unlocked here: it unlocks per secret in Inbox.
+    // Signing in again is the sign-in; a vault is never unlocked here: it unlocks each time in Inbox.
     act: () => (working(x) || (x.again && x.again.auth_state === "locked") ? null : { label: x.again ? t("settingsInline.deviceConnections.signAgain") : t("settingsInline.harnesses.sign2"), on: signIn }),
   });
   const server = () => x.values().server ?? x.values().address ?? "";
@@ -1311,7 +1322,16 @@ function VaultKind(p: { x: Setup }): JSX.Element {
     <>
       <div class="um-int-group" inert={working(x) || undefined}>
         <Show when={x.again} fallback={f.el()}>
-          <Facts facts={[...(server() ? [{ k: t("settingsInline.git.server"), v: <code>{server()}</code> }] : []), ...(x.again?.account_label ? [{ k: t("settingsInline.harnesses.account"), v: x.again.account_label }] : [])]} />
+          <Show when={server()}>
+            <VaultRow k="server" name={t("settingsInline.git.server")}>
+              {server()}
+            </VaultRow>
+          </Show>
+          <Show when={x.again?.account_label}>
+            <VaultRow k="account" name={t("settingsInline.harnesses.account")}>
+              {x.again?.account_label}
+            </VaultRow>
+          </Show>
           <Show when={x.again?.auth_state !== "locked"}>{f.el()}</Show>
         </Show>
         <Show when={tokenVault && offered() && x.again?.auth_state !== "locked"}>
@@ -1323,10 +1343,9 @@ function VaultKind(p: { x: Setup }): JSX.Element {
           </div>
         </Show>
         <Show when={offered()} fallback={<Note>{vaultCannot(x.entry.name, word)}</Note>}>
-          <div class="um-int-f" data-k="unlocks" data-row="inline">
-            <span class="um-int-k">{VAULT_UNLOCKS.k}</span>
-            <p class="um-int-v">{VAULT_UNLOCKS.v}</p>
-          </div>
+          <VaultRow k="unlocks" name={VAULT_UNLOCKS.k}>
+            {VAULT_UNLOCKS.v}
+          </VaultRow>
         </Show>
         {f.can()}
       </div>

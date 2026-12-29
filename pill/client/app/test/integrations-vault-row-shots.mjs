@@ -5,9 +5,11 @@
 //   openbao, bitwarden                         the sheet's top, and (`-row`) its foot: Unlocks over Runs on
 //   forgejo, nextcloud-files, nextcloud-talk   the server's address, asked for once under the guide
 //   profile-openbao                            the same words on a signed-in vault's Vault row
+//   openbao-again                              a signed-out vault's sheet: Server and Account over the form
+//   openbao-locked                             a locked one's: no form, so its rows stand together, its address a long one
 //
-// Each is measured too: Unlocks on one line, its name and its value on Runs on's own edges and in its type; no line under
-// the address field; nothing scrolling sideways. A miss is a failure (exit 1).
+// Each is measured too: Unlocks on one line, its name and its value on Runs on's own edges and in its type, as Server's
+// and Account's are; no line under the address field; nothing scrolling sideways. A miss is a failure (exit 1).
 //
 //   CHROME=… node test/integrations-vault-row-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/vault-row-shots)
 //   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_BEFORE=1 (the old words and row: pictures alone, nothing asked of them)
@@ -41,7 +43,7 @@ const MEASURED = `(() => {
   const row = (k) => { const r = sheet.querySelector('.um-int-f[data-k="' + k + '"]'); const [n, v] = [r?.querySelector('.um-int-k'), r?.querySelector('.um-int-v')]; const end = r?.lastElementChild; return r ? { says: r.innerText.replace(/\\s+/g, ' ').trim(), name: words(n), value: v ? words(v) : null, end: Math.round(end.getBoundingClientRect().right) } : null; };
   const address = [...sheet.querySelectorAll('input')].find((i) => /^https:/.test(i.placeholder));
   const field = address?.closest('.u-field, .um-int-f');
-  return { unlocks: row('unlocks'), on: row('on'), address: address ? { placeholder: address.placeholder, hint: field?.querySelector('.u-field-h')?.textContent ?? '' } : null, words: sheet.innerText, sideways: document.documentElement.scrollWidth - innerWidth };
+  return { server: row('server'), account: row('account'), unlocks: row('unlocks'), on: row('on'), address: address ? { placeholder: address.placeholder, hint: field?.querySelector('.u-field-h')?.textContent ?? '' } : null, words: sheet.innerText, sideways: document.documentElement.scrollWidth - innerWidth };
 })()`;
 
 async function shot(app, name, tag, check) {
@@ -58,30 +60,42 @@ async function shot(app, name, tag, check) {
   if (bad.length) missed.push(`${file}: ${bad.join("; ")}`);
 }
 
-const vaultRow = (m) => {
-  const [u, on] = [m?.unlocks, m?.on];
-  if (!u || !on) return [`no ${u ? "Runs on" : "Unlocks"} row`];
+/** What is not as Runs on's row is, of one row over it: its edges, its type and its ink. */
+const asRunsOn = (m, k) => {
+  const [r, on] = [m?.[k], m?.on];
+  if (!r || !on) return [`no ${r ? "Runs on" : k} row`];
   return [
-    ...(u.says === "Unlocks Per secret in Inbox" ? [] : [`it says ${J(u.says)}`]),
-    ...(u.value.lines === 1 ? [] : [`${u.value.lines} lines`]),
-    ...(u.name.left === on.name.left ? [] : [`its name starts at ${u.name.left}, Runs on's at ${on.name.left}`]),
-    ...(Math.abs(u.value.right - on.end) <= 1 ? [] : [`its value ends at ${u.value.right}, Runs on's at ${on.end}`]),
-    ...(u.name.font === on.name.font && u.name.ink === on.name.ink ? [] : ["its name is in other type than Runs on's"]),
-    ...(on.value && (u.value.font !== on.value.font || u.value.ink !== on.value.ink) ? ["its value is in other type than Runs on's"] : []),
-    ...(/\blease\b/i.test(m.words) ? ["it says lease"] : []),
+    ...(r.name.left === on.name.left ? [] : [`${k}: its name starts at ${r.name.left}, Runs on's at ${on.name.left}`]),
+    ...(Math.abs(r.value.right - on.end) <= 1 ? [] : [`${k}: its value ends at ${r.value.right}, Runs on's at ${on.end}`]),
+    ...(r.value.left > r.name.right ? [] : [`${k}: its value runs under its name`]),
+    ...(r.name.font === on.name.font && r.name.ink === on.name.ink ? [] : [`${k}: its name is in other type than Runs on's`]),
+    ...(on.value && (r.value.font !== on.value.font || r.value.ink !== on.value.ink) ? [`${k}: its value is in other type than Runs on's`] : []),
   ];
 };
+const vaultRow = (m) => [
+  ...asRunsOn(m, "unlocks"),
+  ...(m?.unlocks?.says === "Unlocks Each time in Inbox" ? [] : [`it says ${J(m?.unlocks?.says)}`]),
+  ...(m?.unlocks?.value.lines === 1 ? [] : [`${m?.unlocks?.value.lines} lines`]),
+  ...(/\blease\b/i.test(m?.words ?? "") ? ["it says lease"] : []),
+];
+/** A vault signed in to before: its server and its account in the same rows. */
+const known = (server, account) => (m) => [
+  ...vaultRow(m),
+  ...["server", "account"].flatMap((k) => asRunsOn(m, k)),
+  ...(m?.server?.says === `Server ${server}` ? [] : [`its server says ${J(m?.server?.says)}`]),
+  ...(m?.account?.says === `Account ${account}` ? [] : [`its account says ${J(m?.account?.says)}`]),
+];
 const once = (m) => [...(m?.address ? [] : ["no address field"]), ...(m?.address?.hint ? [`under the address: ${J(m.address.hint)}`] : [])];
 
 const settings = (app, ...path) => app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path })} }), true)`);
 
-async function sheet(app, integration) {
+async function sheet(app, integration, again) {
   await app.run(`(() => { for (const b of document.querySelectorAll('.u-sheet .u-sheet-x')) b.click(); return true; })()`);
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
   await settings(app, integration);
   await app.until(`!!document.querySelector('.us-page #us-t')?.textContent`, 20_000);
   await wait(300);
-  await app.run(`(__pill.integrations.openSetup(${J({ integration })}), true)`);
+  await app.run(`(__pill.integrations.openSetup(${J({ integration, again })}), true)`);
   await app.until(`!!document.querySelector('.u-sheet [data-k="on"]')`, 15_000);
   // What the sheet opened with has the focus: let go, so an empty field shows its example as it is first read.
   await wait(500);
@@ -138,7 +152,28 @@ for (const [view, width, height, finger] of VIEWS) {
         await app.until(`!!document.querySelector('.um-int-vault')`, 20_000);
         await app.run(`(document.querySelector('.um-int-vault').scrollIntoView({ block: 'center' }), true)`);
         const says = await app.run(`document.querySelector('.um-int-vault').innerText.replace(/\\s+/g, ' ')`);
-        await shot(app, "profile-openbao", `${view}-${theme}`, () => (says.includes("Unlocks per secret in Inbox") ? [] : [`the Vault row says ${J(says)}`]));
+        await shot(app, "profile-openbao", `${view}-${theme}`, () => (says.includes("Unlocks each time in Inbox") ? [] : [`the Vault row says ${J(says)}`]));
+      }
+    });
+    // After the profile's page is pictured: these two would be on it.
+    await at(`openbao-again-${view}`, async () => {
+      const node = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao").node_id;
+      const add = (name, address, account_label, auth_state) => {
+        cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name, account_label, capability_tier: "standard", node_id: node, fields: { address } });
+        const p = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao" && r.name === name);
+        cmd(app.hub, "hub.integration_profile_checked", { profile: p.id, auth_state }, ["--as-hub"]);
+        return { file: auth_state === "locked" ? "openbao-locked" : "openbao-again", id: p.id, check: known(address, account_label) };
+      };
+      const vaults = [
+        add("Platform", "https://bao.example.com:8200", "platform@example.com", "expired"),
+        add("Infra", "https://vault.platform.internal.northfield.example.com:8200", "infra@example.com", "locked"),
+      ];
+      for (const [mode, theme] of [["ink", "dark"], ["paper", "light"]]) {
+        await open(mode);
+        for (const v of vaults) {
+          await sheet(app, "openbao", v.id);
+          await shot(app, v.file, `${view}-${theme}`, v.check);
+        }
       }
     });
   } catch (e) {

@@ -68,7 +68,7 @@ export const keepsEach = (e: Pick<Entry, "id" | "perMachine"> & Partial<Pick<Ent
 
 /**
  * What coming back to a profile is called, and the word for having left: allow, pair, or sign in again. A vault is
- * signed in to again as any other is, never unlocked here: it unlocks per secret in Inbox (NI-W4).
+ * signed in to again as any other is, never unlocked here: it unlocks each time in Inbox (NI-W4).
  */
 export function againWords(e: Pick<Entry, "auth">): [fix: string, gone: string] {
   if (e.auth === "local_permission") return [t("settingsInline.setupSheet.allowAgain2"), t("settingsInline.catalog.notAllowed")];
@@ -733,7 +733,7 @@ function useVaultLeft(vault: () => { integration: string; profiles: readonly Pic
 }
 
 /**
- * A password vault's state (NI-W4): `Locked` as a chip with `Unlocks per secret in Inbox` under the row's name, or, while
+ * A password vault's state (NI-W4): `Locked` as a chip with `Unlocks each time in Inbox` under the row's name, or, while
  * an unlock of one lease runs, that it is open and its countdown, as the lease's own card says it. Lock now at its end
  * (every lease it lent revoked, and the vault locked on its machine). Never an unlock: that is per lease, in Inbox.
  * Drawn only where the hub offers `vault_lease`.
@@ -799,7 +799,7 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
   const fix = () => healthFix(props.entry, props.h, props.profiles);
   const rows = integrationRows();
   // A vault at rest is connected, with no line of its own (`healthDetailLine`): its Vault row alone says `Locked`, and that
-  // it `Unlocks per secret in Inbox`.
+  // it `Unlocks each time in Inbox`.
   const vault = () => hasFeature("vault_lease") && isLeaseVault(props.entry) && props.profiles.length > 0;
   // Open for a time the connection kept: its Auto-lock row says so in the Vault row's place.
   const open = () => vaultStandsOpen(props.k, props.profiles);

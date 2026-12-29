@@ -292,9 +292,9 @@ test("states, the worst first, in three words: away hides the rest; signed out; 
   // No "Unlock" is offered that cannot unlock: the master password would have to be sent (6.2, P1-5).
   assert.deepEqual([locked.word, locked.fault, locked.fix, locked.status, locked.notYet], ["Disconnected", false, undefined, "Locked", true]);
   assert.equal(locked.why, "Pill cannot unlock it from here yet.", "a hub that does not offer the unlock per lease");
-  // NI-W4: where it is offered, it stands locked and unlocks per secret in Inbox, said as tokens, never a sentence.
+  // NI-W4: where it is offered, it stands locked and unlocks each time in Inbox, said as tokens, never a sentence.
   const vaultAt = (...states) => C.health(bw, K({ integration_id: "bitwarden", vault_state: { state: "locked" } }), states.map((auth_state, i) => P({ integration_id: "bitwarden", id: `ipr_${i}`, name: `Vault ${i + 1}`, auth_state })), [M()], Date.now(), undefined, true);
-  assert.deepEqual(vaultAt("locked", "ok"), { word: "Connected", fault: false, why: "Unlocks per secret in Inbox", status: "Locked" });
+  assert.deepEqual(vaultAt("locked", "ok"), { word: "Connected", fault: false, why: "Unlocks each time in Inbox", status: "Locked" });
   // A second profile with something of its own to say is never hidden behind a vault at rest.
   for (const [state, word] of [["unreachable", "Unreachable"], ["unchecked", "Unchecked"], ["a_state_from_later", "Unchecked"], ["expired", "Signed out"], ["permission_revoked", "Not allowed"], ["missing_binary", "Not installed"]]) {
     for (const order of [["locked", state], [state, "locked"]]) {
@@ -304,7 +304,7 @@ test("states, the worst first, in three words: away hides the rest; signed out; 
       assert.ok(h.why.includes(`Vault ${order.indexOf(state) + 1}`), `${order}: named, ${h.why}`);
     }
   }
-  assert.deepEqual(C.VAULT_LOCKED, { word: "Locked", how: "Unlocks per secret in Inbox" });
+  assert.deepEqual(C.VAULT_LOCKED, { word: "Locked", how: "Unlocks each time in Inbox" });
   assert.ok(C.isLeaseVault(bw) && C.isLeaseVault(byId("openbao")) && !C.isLeaseVault(byId("github")));
   // A vendor's own server never waits on a machine.
   assert.equal(C.health(byId("notion"), K({ integration_id: "notion", default_node_id: undefined }), [P({ integration_id: "notion" })], []).word, "Connected");

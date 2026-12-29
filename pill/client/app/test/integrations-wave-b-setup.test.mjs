@@ -1718,17 +1718,21 @@ test("the pairing link is never drawn, logged or kept: copyPairLink alone reads 
   for (const f of FILES) assert.doesNotMatch(source(f), /\{\s*[a-z]*[lL]ink\(\)\s*\}/, `${f} draws no link value`);
 });
 
-// ------------------------------------------------------------------ NI-W4: a vault's sheet, unlocked per secret in Inbox
+// ------------------------------------------------------------------ NI-W4: a vault's sheet, unlocked each time in Inbox
 
-test("NI-W4: a vault's sheet says it unlocks per secret in Inbox, in one row, never a dead end; OpenBao's verify token is never kept", () => {
+test("NI-W4: a vault's sheet says it unlocks each time in Inbox, in one row, never a dead end; OpenBao's verify token is never kept", () => {
   const body = KINDS.slice(KINDS.indexOf("function VaultKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function VaultKind") + 10));
   // The dead end from before is said only where the hub does not offer the unlock per lease.
   assert.equal(body.match(/vaultCannot\(/g)?.length, 2);
   assert.match(body, /\.\.\.\(offered\(\) \? \{\} : \{ made: \(\) => \(\{ reach: vaultCannot\(x\.entry\.name, word\) \}\) \}\)/);
   assert.equal(K.vaultCannot("Bitwarden", "Master password"), "Pill never keeps your master password, and cannot unlock Bitwarden from here yet. Until it can, agents cannot read from it.");
   assert.equal(`${C.VAULT_UNLOCKS.k} ${C.VAULT_UNLOCKS.v.toLowerCase()}`, C.VAULT_LOCKED.how.toLowerCase().replace(/^u/, "U"), "the same words as every other screen");
-  assert.match(body, /<Show when=\{offered\(\)\} fallback=\{<Note>\{vaultCannot\(x\.entry\.name, word\)\}<\/Note>\}>\s*<div class="um-int-f" data-k="unlocks" data-row="inline">\s*<span class="um-int-k">\{VAULT_UNLOCKS\.k\}<\/span>\s*<p class="um-int-v">\{VAULT_UNLOCKS\.v\}<\/p>\s*<\/div>/, "one row, drawn as Runs on's machine is");
-  assert.deepEqual([C.VAULT_UNLOCKS.k, C.VAULT_UNLOCKS.v], ["Unlocks", "Per secret in Inbox"]);
+  assert.match(body, /<Show when=\{offered\(\)\} fallback=\{<Note>\{vaultCannot\(x\.entry\.name, word\)\}<\/Note>\}>\s*<VaultRow k="unlocks" name=\{VAULT_UNLOCKS\.k\}>\s*\{VAULT_UNLOCKS\.v\}\s*<\/VaultRow>/, "one row, drawn as Runs on's machine is");
+  // One signed in to again has its server and its account in the same rows, so all of a vault's sheet reads as one ledger.
+  assert.match(KINDS, /function VaultRow\([^)]*\): JSX\.Element \{\s*return \(\s*<div class="um-int-f" data-k=\{p\.k\} data-row="inline">\s*<span class="um-int-k">\{p\.name\}<\/span>\s*<p class="um-int-v">\{p\.children\}<\/p>\s*<\/div>/);
+  assert.deepEqual([...body.matchAll(/<VaultRow k="(\w+)"/g)].map((m) => m[1]), ["server", "account", "unlocks"]);
+  assert.doesNotMatch(body, /<Facts/, "no second style of row over Runs on");
+  assert.deepEqual([C.VAULT_UNLOCKS.k, C.VAULT_UNLOCKS.v], ["Unlocks", "Each time in Inbox"]);
   assert.doesNotMatch(body, /VAULT_LOCKED|"Locked"/, "nothing is called locked before there is a vault");
   assert.match(body, /<Show when=\{tokenVault && offered\(\) &&/, "no verify token for a hub that would drop it");
   assert.match(body, /let token = tokenVault && offered\(\) \? \(verify\?\.read\(\) \?\? ""\) : "";/, "nor read for one");

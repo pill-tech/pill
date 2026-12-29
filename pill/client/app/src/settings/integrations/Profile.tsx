@@ -3,7 +3,7 @@
 // - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting, "Health" where it signs in to
 //   nothing): the account, the way in it took, its server, what was typed that is not secret, then its state, the
 //   machine it is on, when it was last checked and what ends by itself, a fact a row; the fix as the section's action.
-//   Its level is Can do's alone. A password vault (Bitwarden, OpenBao) says `Locked` and `Unlocks per secret in Inbox`
+//   Its level is Can do's alone. A password vault (Bitwarden, OpenBao) says `Locked` and `Unlocks each time in Inbox`
 //   on a Vault row, with Lock now (NI-W4).
 // - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
 //   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
