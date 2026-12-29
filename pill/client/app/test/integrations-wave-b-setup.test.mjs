@@ -1246,7 +1246,8 @@ test("Ruling 36: the switch is offered from a remote thread only where the machi
   // A gone machine is said by the sheet itself in the switch's stead (gone-host follow-up): no switch line at all.
   assert.match(SHEET, /<Show when=\{offerProxy\(\) && !gone\(\)\}>/);
   assert.match(SHEET, /const shutName = \(\) => machine\(\)\?\.name \|\| "that machine";/);
-  const shut = SHEET.slice(SHEET.indexOf("hostShut() === \"cannot\""), SHEET.indexOf('label="Other machines and sandboxes"'));
+  const shut = SHEET.slice(at, sw);
+  assert.ok(shut.includes("{triggersOnly()") && shut.includes('hostShut() === "cannot"'), "every sentence said there");
   assert.doesNotMatch(shut, /hostName\(\)/, "no sentence in the switch's place names a machine by machineIn");
   assert.doesNotMatch(SHEET, /\{nodeCapabilities\(host\(\)\)\s*\?/, "capabilities heard is no longer taken as a 'cannot'");
   assert.match(SHEET, /onChange=\{\(on\) => \(on \? setAsking\(true\) : setProxyOn\(false\)\)\}/, "on asks first");
