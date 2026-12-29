@@ -557,7 +557,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   // A hosted server's sign-in runs nothing on a machine; a program's own (`cli`, `oauth_pkce` with a `token_env`) adds
   // the program first and tests it there after, and only then.
   assert.match(body, /if \(cli\) \{\n\s+const added = await x\.install\(\);/);
-  assert.match(body, /return takeBack\(\);\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+setSending\(true\);\n\s+setMiss\(""\);\n\s+setLanded\(true\);\n(?:\s+\/\/[^\n]*\n)*\s+if \(!auto\(\)\) nowOpen\(\);\n\s+if \(cli\) \{/, "signed in: the paste is over, whichever way it came back, an old refusal with it");
+  assert.match(body, /return takeBack\(\);\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+setSending\(true\);\n\s+setMiss\(""\);\n\s+setLanded\(true\);\n(?:\s+\/\/[^\n]*\n)*\s+nowOpen\(\);\n\s+if \(cli\) \{/, "signed in: the paste is over, whichever way it came back, an old refusal with it");
   assert.match(body, /if \(cli\) \{\n\s+\/\/ The hub handed the machine its token: the program's own test, there\.\n\s+if \(!auto\(\)\) saysCheck\(\);\n\s+const t = await profileTest\(/);
   assert.equal(body.match(/install\(|profileTest\(/g).length, 2, "nowhere else");
   assert.doesNotMatch(body, /window\.open\(/);
