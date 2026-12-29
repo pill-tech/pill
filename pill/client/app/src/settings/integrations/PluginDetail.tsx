@@ -237,7 +237,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
   const othersAt = () => pluginOthersAt(p(), rows.loaded(), conn());
   const shut = () => (p().node ? pluginShut(p(), p().node!, machines(), machines.loaded()) : "unknown");
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
-  const othersLine = () => (gate().open ? othersSays(PLUGIN_AUTH, proxyOn(), listed()) : othersCannot(PLUGIN_AUTH, blocked(), listed(), proxyOn() && outsideSandbox(p().runs) === "triggers"));
+  const othersLine = () => (gate().open ? othersSays(PLUGIN_AUTH, proxyOn(), listed()) : othersCannot(PLUGIN_AUTH, blocked(), listed(), proxyOn() && outsideSandbox(p().runs) === "triggers" ? p().name : ""));
   const [asking, setAsking] = createSignal(false);
   const [askBusy, setAskBusy] = createSignal(false);
   const [askWhy, setAskWhy] = createSignal("");

@@ -856,7 +856,7 @@ export const settingsInline = english("settingsInline", {
   "detail.machinesKeepGoneSoOther": "{gone} machines that keep it are gone, so other machines cannot be let in.",
   "detail.cannotHoldCallsOtherMachines.one": "{said} cannot hold calls from other machines in its own sandbox yet.",
   "detail.cannotHoldCallsOtherMachines.many": "{said} cannot hold calls from other machines in their own sandbox yet.",
-  "detail.threadsElsewhereOnlyTriggers": "Threads elsewhere can use only its triggers, which are not sandboxed.",
+  "detail.threadsElsewhereOnlyTriggers": "Threads elsewhere can use only {name}'s triggers, which are not sandboxed.",
   "detail.offlineSoPillCannotConfirm.yes": "{said} is offline, so Pill cannot confirm whether it can hold calls from other machines yet.",
   "detail.offlineSoPillCannotConfirm.no": "{said} are offline, so Pill cannot confirm whether they can hold calls from other machines yet.",
   "detail.pillHasNotHeardYet": "Pill has not heard yet whether {said} can hold calls from other machines.",

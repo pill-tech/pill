@@ -2260,7 +2260,7 @@ function Frame(props: FrameProps): JSX.Element {
   const kept = () => {
     ver();
     // Said once: not here where the sentence in the switch's place, just below, says who may use it.
-    if (e.local && !proxyMeant() && !shutSaid()) return t(triggersOnly() ? "settingsInline.detail.threadsElsewhereOnlyTriggers" : "settingsInline.setupSheet.onlyThreadsMachineCanUse");
+    if (e.local && !proxyMeant() && !shutSaid()) return triggersOnly() ? t("settingsInline.detail.threadsElsewhereOnlyTriggers", { name: e.name }) : t("settingsInline.setupSheet.onlyThreadsMachineCanUse");
     return parts.kept?.() ?? "";
   };
   /** A hosted server that signs in to nothing (CoinGecko, Kiwi): no sign-in to keep, so no row says where it is kept. */

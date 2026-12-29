@@ -331,7 +331,7 @@ async function walkCaption(app, tag, mode, w) {
   await reload(app, mode, "cannot");
   const no = `${w.studio?.name} cannot hold calls from other machines in its own sandbox yet.`;
   const only = `${no} Only threads on ${w.studio?.name} can use it.`;
-  for (const [id, on, want] of [["tailscale", true, `${no} Threads elsewhere can use only its triggers, which are not sandboxed.`], ["tailscale", false, only], ["docker", true, only]]) {
+  for (const [id, on, want] of [["tailscale", true, `${no} Threads elsewhere can use only Tailscale's triggers, which are not sandboxed.`], ["tailscale", false, only], ["docker", true, only]]) {
     const name = `detail-${id}-cannot-${on ? "on" : "off"}`;
     if (!w.conn[id]) {
       missed.push(`${name}-${tag}: not connected`);
@@ -357,7 +357,7 @@ async function walkCaption(app, tag, mode, w) {
   if (w.conn.tailscale) cmd(app.hub, "integration.update", { connection: w.conn.tailscale, proxy_allowed: true });
   for (const [name, id, remote, says, never] of [
     ["sheet-tailscale-elsewhere", "tailscale", true, `${sheetNo} threads elsewhere can use only Tailscale's triggers, which are not sandboxed.`, lone],
-    ["sheet-tailscale-settings", "tailscale", false, "Threads elsewhere can use only its triggers, which are not sandboxed.", lone],
+    ["sheet-tailscale-settings", "tailscale", false, "Threads elsewhere can use only Tailscale's triggers, which are not sandboxed.", lone],
     ["sheet-uber-elsewhere", "uber", true, `${sheetNo} threads elsewhere can use only Uber's triggers, which are not sandboxed.`, lone],
     ["sheet-docker-elsewhere", "docker", true, `${sheetNo} only threads on it can use Docker.`, lone],
   ]) {
@@ -367,11 +367,11 @@ async function walkCaption(app, tag, mode, w) {
   }
 
   for (const [locale, lang, page, sheet] of [
-    ["zh-CN", "zh-Hans", "别处的会话只能使用它的触发器，而触发器不在沙箱中运行。", "的触发器，而触发器不在沙箱中运行。"],
-    ["zh-TW", "zh-Hant", "別處的對話串只能使用它的觸發器，而觸發器不在沙箱中執行。", "的觸發器，而觸發器不在沙箱中執行。"],
+    ["zh-CN", "zh-Hans", "别处的会话只能使用Tailscale的触发器，而触发器不在沙箱中运行。", "的触发器，而触发器不在沙箱中运行。"],
+    ["zh-TW", "zh-Hant", "別處的對話串只能使用Tailscale的觸發器，而觸發器不在沙箱中執行。", "的觸發器，而觸發器不在沙箱中執行。"],
   ]) {
-    cmd(app.hub, "member.set_ui_prefs", { locale });
-    await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000).catch(() => {});
+    const set = said(cmd(app.hub, "member.set_ui_prefs", { locale }));
+    await app.until(`document.documentElement.lang === ${J(lang)}`, 20_000).catch(() => missed.push(`${tag}: the app does not speak ${locale} (${set})`));
     await runsOn(app, "tailscale");
     await shot(app, `detail-tailscale-cannot-on-${locale}`, `${switchOn} && ${caption}.endsWith(${J(page)})`, tag);
     await from("tailscale", true);
@@ -386,6 +386,8 @@ async function walkCaption(app, tag, mode, w) {
 const WINDOWS = process.env.SHOTS_ONLY === "windows";
 const TRIGGERS = process.env.SHOTS_ONLY === "triggers";
 const CAPTION = process.env.SHOTS_ONLY === "caption";
+// The app speaks Chinese only where its hub offers it.
+if (CAPTION) process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "i18n_chinese" });
 const VIEWS = [
   ["desktop", 1440, 900, false],
   ["tablet", 834, 1194, true],
