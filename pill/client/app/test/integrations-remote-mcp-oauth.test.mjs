@@ -532,7 +532,9 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /const redirect = \(\): string \| undefined => redirectShown\(x\.way, cli, routeOf\(x\.way, cli, by\(\)\), \{ made, hasGuide, moved: moved\(\) \}\);/, "a program's own sign-in, or the member's own client: the one address sent, by how this screen is connected");
   assert.match(KINDS, /return way\.remote_mcp_oauth\?\.client_id && pages\.length && !pages\.some\(\(u\) => readyMade\(u, pinned\)\) \? pinned : undefined;/, "only for a client the member makes, and the address pinned for it alone");
   assert.equal(body.match(/f\.clear\(\)/g).length, 1, "emptied once, before the hub has even been asked");
-  assert.match(body, /openOut\(s\.authorize_url\)/, "the vendor's page opens only through openOut (https alone)");
+  assert.match(body, /tryPage\(s\.authorize_url, /);
+  assert.match(body, /const tryPage = \(url: string, [^\n]+\n(?:(?!\n  \};)[\s\S])*?\n    openOut\(url\);/, "the vendor's page opens only through openOut (https alone)");
+  assert.doesNotMatch(body, /window\.open\(/, "and never past it");
   assert.match(body, /onRemoteMcpCallback\(w\.poke\)/);
   assert.match(body, /cancel: drop,/, "closing the sheet calls it off on the hub");
   assert.match(body, /label: "Stop waiting"/);
