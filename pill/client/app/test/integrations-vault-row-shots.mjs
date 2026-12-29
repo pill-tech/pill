@@ -110,7 +110,10 @@ for (const [view, width, height, finger] of VIEWS) {
     try {
       await does();
     } catch (e) {
-      missed.push(`${name}: ${String(e.message ?? e).slice(0, 300)}`);
+      // What stood there instead, in words and as a picture.
+      const there = await app.run(`document.querySelector('.u-sheet')?.innerText.replace(/\\s+/g, ' ').slice(0, 900) ?? null`).catch(() => null);
+      await app.shot(join(out, `missed-${name}.png`)).catch(() => {});
+      missed.push(`${name}: ${String(e.message ?? e).slice(0, 300)}; the sheet: ${J(there)}`);
     }
   };
   const open = async (mode) => {
@@ -141,8 +144,8 @@ for (const [view, width, height, finger] of VIEWS) {
     await at(`profile-openbao-${view}`, async () => {
       const nodes = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox);
       const node = (nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0]).id;
-      cmd(app.hub, "integration.connect", { integration_id: "openbao", default_node_id: node });
-      cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name: "Work", capability_tier: "standard", node_id: node, fields: { address: "https://bao.example.com:8200" } });
+      cmd(app.hub, "integration.connect", { integration_id: "openbao", default_node: node });
+      cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name: "Work", capability_tier: "standard", node, fields: { address: "https://bao.example.com:8200" } });
       signInSeeded(HUB, app.hub, (p) => p.integration_id === "openbao");
       const p = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao");
       cmd(app.hub, "hub.integration_profile_checked", { profile: p.id, auth_state: "locked" }, ["--as-hub"]);
@@ -157,9 +160,9 @@ for (const [view, width, height, finger] of VIEWS) {
     });
     // After the profile's page is pictured: these two would be on it.
     await at(`openbao-again-${view}`, async () => {
-      const node = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao").node_id;
+      const node = rows(app.hub, "integration_connection").find((r) => r.integration_id === "openbao").default_node_id;
       const add = (name, address, account_label, auth_state) => {
-        cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name, account_label, capability_tier: "standard", node_id: node, fields: { address } });
+        cmd(app.hub, "integration.profile_add", { integration_id: "openbao", name, account_label, capability_tier: "standard", node, fields: { address } });
         const p = rows(app.hub, "integration_profile").find((r) => r.integration_id === "openbao" && r.name === name);
         cmd(app.hub, "hub.integration_profile_checked", { profile: p.id, auth_state }, ["--as-hub"]);
         return { file: auth_state === "locked" ? "openbao-locked" : "openbao-again", id: p.id, check: known(address, account_label) };
