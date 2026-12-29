@@ -141,7 +141,7 @@ test("#19563: a machine that is offline or not heard from yet is never said to b
   assert.equal(mixed, "Mac mini cannot hold calls from other machines in its own sandbox yet. Build box is offline, so Pill cannot confirm whether it can hold calls from other machines yet. Pill has not heard yet whether Studio can hold calls from other machines. Only threads on a browser's own machine can use it.");
   // The page gives each machine its reason from the catalog and the health; the gate itself stays strict (Ruling 42).
   assert.match(detail, /why: gone \? \("gone" as const\) : hostBlocked\(nodeCapabilities\(id\), hostConnected\(m\)\)/);
-  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\), on\(\) && triggersOutside\(e\(\)\)\)/);
+  assert.match(detail, /othersCannot\(e\(\), blocked\(\), listed\(\), on\(\) && triggersOutside\(e\(\)\) \? e\(\)\.name : ""\)/);
   assert.match(detail, /disabled=\{!gate\(\)\.open && !on\(\)\}/, "fail closed whatever the reason");
   assert.match(detail, /const catalog = useCatalog\(\);\n  const e = \(\) => props\.entry;\n  \/\/ No machine named at all/, "Runs on asks for the catalog (a read that failed is asked again)");
 });
