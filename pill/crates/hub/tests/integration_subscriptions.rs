@@ -569,6 +569,48 @@ async fn a_thread_elsewhere_waits_on_an_unconfined_trigger_and_its_own_calls_sta
     assert!(run.proxied, "the same words, called from another machine: {run:?}");
 }
 
+/// A machine with no sandbox pill can use holds no call from elsewhere, and
+/// refuses it. A trigger that runs outside the sandbox asks for none, so a
+/// thread on another machine still wakes on it there, until the owner turns
+/// off Other machines and sandboxes: what the switch's caption says in
+/// Settings (`othersCannot`). One that runs only held is refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_cannot_sandbox_refuses_a_call_from_elsewhere_and_still_runs_an_unconfined_trigger_for_it() {
+    let mut w = World::open_as("isb-no-sandbox", true, &[INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).await;
+    w.connect("uber", "me").await;
+    w.connect("github", "work").await;
+    let laptop_id = "nod_01JD0000000000000000000002";
+    w.member.done("node.pair", json!({ "id": laptop_id, "name": "laptop", "public_key": pill_hub::keys::digest("the-key-of-the-laptop") }));
+    let Greeted::Welcomed(_laptop, _) = StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), laptop_id, "the-key-of-the-laptop", None, false, WIRE_FEATURES).await else { panic!("the laptop is not welcomed") };
+    let thread = w.thread("Meets the car from afar", json!({ "target": format!("node:{laptop_id}") }));
+    let connection = w.rows("integration_connection").into_iter().find(|c| c["integration_id"] == "uber").expect("its connection");
+    assert_ne!(connection["proxy_allowed"], json!(false), "the owner's switch is on, as it is by default: {connection}");
+
+    // Its own call is refused: the studio has no sandbox to hold it in.
+    let refused = w.call(&thread, "integration_exec", json!({ "integration": "uber", "args": ["rides", "status", "--json"] })).await.expect_err("nothing holds it");
+    assert!(refused.contains("cannot hold a call from another machine"), "{refused}");
+
+    // The trigger's poll goes to the studio all the same, outside a sandbox,
+    // and what it finds wakes the thread on the laptop.
+    w.subscribe(&thread, json!({ "integration": "uber", "trigger": "rides.status_changed" })).await;
+    let spec = w.one_watch("the ride's poll, on the studio", |_| true).await;
+    assert!(!spec.integration.as_ref().unwrap().run.proxied, "{spec:?}");
+    w.say(&spec, &[("r1", json!({ "change": "changed", "current": { "state": "arrived" }, "changed_fields": ["state"] }))]).await;
+    assert_eq!(read(&w.told_of(&thread, 1).await[0]).1, ["r1"]);
+
+    // One that runs only held is refused there, saying why.
+    let refused = w.call(&thread, "integration_subscribe", json!({ "integration": "github", "trigger": "prs.opened" })).await.expect_err("nothing holds it");
+    assert!(refused.contains("cannot hold an integration's run in its own sandbox"), "{refused}");
+
+    // The owner's switch off ends it: then only threads on the studio may.
+    w.member.done("integration.update", json!({ "connection": connection["id"], "proxy_allowed": false }));
+    w.no_watch("no other machine may listen").await;
+    let told = w.told_of(&thread, 2).await;
+    assert!(told[1].starts_with("[Integration subscription ended — uber · rides.status_changed]") && told[1].contains("access_lost"), "{}", told[1]);
+    let refused = w.call(&thread, "integration_subscribe", json!({ "integration": "uber", "trigger": "rides.status_changed" })).await.expect_err("turned off");
+    assert!(refused.contains("turned off Other machines and sandboxes"), "{refused}");
+}
+
 // ------------------------------------------------------- how each one ends
 
 /// Events that come together go as one message; one made for so many events
