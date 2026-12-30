@@ -2749,6 +2749,135 @@ async fn a_forges_profile_moved_with_its_git_account_leaves_nothing_where_it_was
     }
 }
 
+/// A Git account switched from a machine's CLI to a token pasted in Settings
+/// goes to its connection's machine, whether the change names the new way in
+/// or the token alone: the token is kept, and what its profile kept on the
+/// machine it left is wiped. Refused, the token is let go of, and nothing is
+/// moved or wiped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_account_given_a_pasted_token_leaves_nothing_on_its_clis_machine() {
+    const PASTED: &str = "ghp_pasted0123456789";
+    for named in [true, false] {
+        let (dir, hub, actor, node) = connected_hub("git-account-pasted").await;
+        let attic = another_machine(&hub, &actor).await;
+        let (left, now) = (Machine::connect(&hub, &attic, 1), Machine::connect(&hub, &node, 1));
+        let (account, row) = git_account(&hub, &actor, &attic, "git-add").await;
+        assert_eq!(row.node_id.as_ref(), Some(&attic), "the premise: its connection's is another");
+        signs_in(&hub, &attic, &row, "secret-P").await.unwrap();
+        let mut args = json!({ "git_account": account, "token": PASTED });
+        if named {
+            args["sign_in"] = json!({ "kind": "app", "how": "token" });
+        }
+        let place = (attic.clone(), "github".to_owned(), row.slug.clone());
+        let wipes = |machine: &Machine| machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).cloned().collect::<Vec<_>>();
+        let stands = async || {
+            let id = row.id.clone();
+            hub.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.unwrap().unwrap()
+        };
+        let git_secrets = || hub.keys.secret_names().into_iter().map(|(name, _)| name).filter(|name| name.starts_with("git:")).collect::<Vec<_>>();
+
+        let mut unnamed = args.clone();
+        unnamed["login"] = json!("  ");
+        let unnamed = serde_json::from_value::<Command>(json!({ "name": "git_account.update", "args": unnamed })).unwrap();
+        assert!(hub.way.apply(pill_proto::Envelope::new("git-refused", actor.clone(), unnamed)).await.is_err(), "named: {named}");
+        assert_eq!((stands().await.node_id.as_ref(), git_secrets()), (Some(&attic), Vec::new()), "named: {named}");
+        assert!(!hub.way.files().unwrap().wipe_pending(&place) && wipes(&left).is_empty(), "named: {named}");
+        assert_eq!(left.kept("github", &row.slug).as_deref(), Some("secret-P"), "named: {named}");
+
+        on_the_way_in(&hub, &actor, "git-pasted", json!({ "name": "git_account.update", "args": args })).await;
+        until_so("the wipe where it was", || left.kept("github", &row.slug).is_none()).await;
+        until_so("its end", || !hub.way.files().unwrap().wipe_pending(&place)).await;
+        let moved = stands().await;
+        assert_eq!(moved.node_id, None, "on its connection's; named: {named}");
+        let of = account.clone();
+        let kept = hub.record.read(move |store| store.find::<pill_proto::GitAccount>(&of)).await.unwrap().unwrap();
+        let pill_proto::GitSignIn::App { secret_ref, .. } = &kept.sign_in else { panic!("{kept:?}") };
+        assert_eq!(git_secrets(), std::slice::from_ref(secret_ref), "named: {named}");
+        assert_eq!(hub.keys.secret(secret_ref).map(|(value, _)| value).as_deref(), Some(PASTED), "named: {named}");
+        signs_in(&hub, &node, &moved, "secret-P2").await.unwrap();
+        assert_eq!(runs(&hub, &node, &moved).await.as_deref(), Ok("secret-P2"));
+        assert_eq!((wipes(&left), wipes(&now)), (vec![format!("wipe {}: Does", row.slug)], Vec::new()), "named: {named}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// An owner's own profile that goes to another machine with its Git account
+/// is not checked yet there: a token kept on that one from before is not said
+/// to be its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owners_own_profile_moved_with_its_git_account_is_not_checked_yet() {
+    use pill_proto::ProfileAuthState::{Ok as Good, Unchecked};
+    let (dir, hub, actor, node) = connected_hub("git-account-own-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    // Its connection names no machine.
+    send_wiped(&hub, &actor, "connect-forgejo", json!({ "name": "integration.connect", "args": { "integration_id": "forgejo" } })).await;
+    let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Own", "account_label": "octo", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
+    let pill_proto::Output::Created { row: own } = send_wiped(&hub, &actor, "add-own", add).await else { panic!("no profile") };
+    let id: pill_proto::IntegrationProfileId = own.id.parse().unwrap();
+    let add = json!({ "name": "git_account.add", "args": { "forge": "forgejo", "host": "git.example.org", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
+    let pill_proto::Output::Created { row: account } = send_wiped(&hub, &actor, "git-add", add).await else { panic!("no account") };
+    let passed = json!({ "name": "hub.integration_profile_checked", "args": { "profile": id, "auth_state": "ok" } });
+    hub.record.hub("passed".to_owned(), serde_json::from_value::<Command>(passed).unwrap()).await.unwrap();
+    let files = hub.way.files().unwrap().clone();
+    let stands = async || {
+        let of = id.clone();
+        let row = hub.record.read(move |store| store.find::<IntegrationProfileRow>(of.as_str())).await.unwrap().unwrap();
+        (row.node_id, row.auth_state, files.git_token_checked(&id, "git.example.org").await)
+    };
+    assert_eq!(stands().await, (Some(node.clone()), Good, true), "the premise: on the account's machine, and checked there");
+    for (id, change, after) in [
+        ("git-same", json!({ "sign_in": { "kind": "cli", "node": node } }), (Some(node.clone()), Good, true)),
+        ("git-move", json!({ "sign_in": { "kind": "cli", "node": attic } }), (Some(attic.clone()), Unchecked, false)),
+    ] {
+        let mut args = change.clone();
+        args["git_account"] = json!(account.id);
+        on_the_way_in(&hub, &actor, id, json!({ "name": "git_account.update", "args": args })).await;
+        assert_eq!(stands().await, after, "{change}");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A yes to a thread's change of a Git account, refused as it is told, is
+/// spent: never done again at a later start, over whatever was changed since.
+/// Nothing is moved or wiped for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_yes_to_a_git_accounts_change_is_spent() {
+    let (dir, hub, actor, node) = connected_hub("git-account-refused-yes").await;
+    let attic = another_machine(&hub, &actor).await;
+    let left = Machine::connect(&hub, &node, 1);
+    let (account, row) = git_account(&hub, &actor, &node, "git-add").await;
+    signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Tidy", "target": format!("node:{node}") } })).await {
+        pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    // An account with no login is refused only as it is done.
+    let args = json!({ "git_account": account, "login": "  ", "sign_in": { "kind": "cli", "node": attic } });
+    let ask = match hub.way.send(Actor::Thread { thread }, None, "git_account.update", args, vec![]).await.unwrap().output {
+        pill_proto::Output::Raised { ask } => ask.id,
+        other => panic!("{other:?}"),
+    };
+    let part_of = async || {
+        let raised = ask.clone();
+        hub.record.read(move |store| store.find::<pill_proto::Ask>(raised.as_str())).await.unwrap().unwrap().parts.remove(0)
+    };
+    let part = part_of().await.id;
+    let told = hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await;
+    let why = format!("{:?}", told.expect_err("a login of nothing"));
+    assert!(why.contains("could not be done") && !why.contains("was kept"), "refused and spent: {why}");
+    let answer = part_of().await.answer.expect("its yes");
+    assert!(answer.used.is_some(), "left to be done again: {answer:?}");
+    let id = row.id.clone();
+    let stands = hub.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.unwrap().unwrap();
+    assert_eq!(stands.node_id.as_ref(), Some(&node));
+    assert!(!hub.way.files().unwrap().wipe_pending(&(node.clone(), "github".to_owned(), row.slug.clone())));
+    assert_eq!(left.kept("github", &row.slug).as_deref(), Some("secret-P"));
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Only where the profile goes with its Git account does that leave anything:
 /// one its owner put on a machine himself, or had before on its connection's,
 /// stays there.

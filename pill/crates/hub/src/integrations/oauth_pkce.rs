@@ -2513,6 +2513,18 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
     }
 }
 
+/// What `command` leaves once it moves what it may: the hub-signed profiles to
+/// settle ([`may_move`]), and what is to be wiped ([`super::renaming`]).
+pub(crate) type Leaving = (Vec<(IntegrationProfileId, bool)>, super::Renaming);
+
+/// What `command` leaves, read and noted before the record is told of it.
+/// Nothing for one that moves nothing ([`moving`]).
+pub(crate) async fn leaving(way: &WayIn, command: &Command) -> Result<Leaving, Rejected> {
+    let Some(moves) = moving(command) else { return Ok(Leaving::default()) };
+    let renaming = super::renaming(way, command).await?;
+    Ok((may_move(way, moves).await?, renaming))
+}
+
 /// The hub-signed profiles `moving` may move whose machines hold something
 /// of their sign-in, each noted where it is now ([`handed`]) before it
 /// moves: one signed in before the hub kept that list is taken back all the
@@ -2593,6 +2605,15 @@ pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, fields_moved: Op
         Ok(applied)
     }));
     moved.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
+}
+
+/// A Git account's change with a token pasted in it: kept, applied, and what its
+/// profile left settled ([`WayIn::keep_pasted`]), in a task of its own as
+/// [`apply_move`]'s is.
+pub(crate) async fn keep_and_move(way: &WayIn, envelope: Envelope) -> Result<Applied, Rejected> {
+    let Some(way) = way.me.get().and_then(Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+    let kept = tokio::spawn(crate::reads::built_on_heap(|| async move { way.keep_pasted(envelope).await }));
+    kept.await.unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the change was cut short: {err}") }))
 }
 
 /// What an update `applied` left: the profile whose values it changed

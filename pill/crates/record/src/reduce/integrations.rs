@@ -2341,7 +2341,8 @@ pub(crate) fn git_account_changed(ctx: &mut Ctx, account: &GitAccount) -> R<()> 
     // was given it (its connection names none).
     let connection = if moved_onto_own(&profile, &account.id) { connection_of(ctx, &profile.integration_id)? } else { None };
     let node = git_account_node(&profile, &account.id, &account.sign_in, connection.as_ref());
-    if profile.node_id != node {
+    let moved = profile.node_id != node;
+    if moved {
         profile.node_id = node;
         changed.push("node");
     }
@@ -2359,6 +2360,12 @@ pub(crate) fn git_account_changed(ctx: &mut Ctx, account: &GitAccount) -> R<()> 
     if !own && (profile.auth_state != auth || profile.auth_reason != account.reason) {
         profile.auth_state = auth;
         profile.auth_reason = account.reason.clone();
+        changed.push("auth_state");
+    }
+    // Moved with it, what its last check found is of the machine it left, as
+    // for a move of its own ([`profile_update`]). Not another forge's
+    // (`git`), which no check of its own would find good again.
+    if own && moved && !profile.forge_servers().is_empty() && unchecked_again(&mut profile) {
         changed.push("auth_state");
     }
     // Signed in again on the Git screen: its health starts over, as a check

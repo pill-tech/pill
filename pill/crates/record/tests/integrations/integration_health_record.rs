@@ -751,6 +751,31 @@ fn a_forges_profile_given_another_server_is_not_checked_yet() {
     }
 }
 
+/// The owner's own profile that goes to another machine, or to none, with its
+/// Git account is not checked yet there; a change that leaves it where it is
+/// keeps what its check found.
+#[test]
+fn an_owners_own_profile_moved_with_its_git_account_is_not_checked_yet() {
+    let mut w = World::new();
+    let (mac, studio) = (machine(&mut w, "Mac", 1), machine(&mut w, "Studio", 2));
+    w.ok(w.member(), command("integration.connect", json!({ "integration_id": "forgejo" })));
+    let own: IntegrationProfileId = made(&w.ok(w.member(), command("integration.profile_add", json!({ "integration_id": "forgejo", "name": "Own", "account_label": "octo", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } }))));
+    let account: GitAccountId = made(&w.ok(w.member(), command("git_account.add", json!({ "forge": "forgejo", "host": "git.example.org", "login": "octo", "sign_in": { "kind": "cli", "node": mac } }))));
+    assert_eq!(profile(&w, &own).node_id.as_ref(), Some(&mac), "the premise: on the account's machine");
+    for (change, on, after) in [
+        (json!({ "login": "octo-too" }), Some(&mac), ProfileAuthState::Ok),
+        (json!({ "sign_in": { "kind": "cli", "node": studio } }), Some(&studio), ProfileAuthState::Unchecked),
+        (json!({ "sign_in": { "kind": "app", "secret_ref": "git:octo" } }), None, ProfileAuthState::Unchecked),
+    ] {
+        checked(&mut w, &own, ProfileAuthState::Ok, None, false);
+        let mut args = change.clone();
+        args["git_account"] = json!(account);
+        w.ok(w.member(), command("git_account.update", args));
+        let row = profile(&w, &own);
+        assert_eq!((row.node_id.as_ref(), row.auth_state), (on, after), "{change}");
+    }
+}
+
 /// A connection's machine moved: each profile that follows it (no machine
 /// of its own) and signs in (the hub's word) is not checked yet. A profile
 /// on a machine of its own, or one whose way in signs in to nothing (not
