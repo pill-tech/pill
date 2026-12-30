@@ -2787,7 +2787,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     assert!(refused.to_string().contains("not a secret"), "{refused}");
     let asked = cmd(&w, "integration.profile_secret_set", json!({ "integration_id": "aws", "profile_id": work, "secrets": { "secret_access_key": SECRET } }));
     let order = w.studio_answers(IntegrationResult::SecretsSaved { saved: vec!["AWS_SECRET_ACCESS_KEY".into()] }).await;
-    let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } = &order.op else { panic!("{:?}", order.op) };
+    let IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, .. } = &order.op else { panic!("{:?}", order.op) };
     assert_eq!((integration_id.as_str(), profile.as_str()), ("aws", "work"));
     assert_eq!(secrets.0.get("AWS_SECRET_ACCESS_KEY").map(String::as_str), Some(SECRET), "by variable, to the studio alone");
     assert!(!format!("{:?}", order.op).contains(SECRET), "an order never prints a secret");
@@ -12386,8 +12386,9 @@ async fn input_files_are_for_integrations_whose_manifest_takes_them() {
 }
 
 /// The machine a run goes to given to another, or its access taken away,
-/// while the run's files are read: nothing is sent to it. A profile moved is
-/// signed in to again where it went, so only its machine has changed.
+/// while the run's files are read: the run is not sent to it. A profile moved
+/// is signed in to again where it went, so only its machine has changed; the
+/// one it left is sent the wipe of what it kept there, and nothing else.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machine_changed_while_input_files_are_read_runs_nothing() {
     for (revoked, why) in [(false, "changed while `input_files` were read"), (true, "is no longer paired")] {
@@ -12409,6 +12410,8 @@ async fn a_machine_changed_while_input_files_are_read_runs_nothing() {
         let (result, _) = laptop_gives(&mut w.laptop, &w.thread, &own.dir, &call, false).await;
         assert!(result.error.as_deref().is_some_and(|said| said.contains(why)), "{why}: {result:?}");
         if !revoked {
+            let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None }).await;
+            assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: "work".into() });
             studio_never_asked(&mut w).await;
         }
         let _ = &w.hub;

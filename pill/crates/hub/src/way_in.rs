@@ -1942,10 +1942,12 @@ impl WayIn {
         }
         // A profile given another slug: what it leaves on its machines under
         // the old one is noted, and wiped once it is renamed, as a removed
-        // one's is. Refused where that does not read, as is the move below.
-        let renaming = match &envelope.command {
-            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await?,
-            _ => crate::integrations::Renaming::default(),
+        // one's is. So is what a forge's leaves on the machine it is moved
+        // off. Refused where that does not read, as is the move below.
+        let renaming = if crate::integrations::oauth_pkce::moving(&envelope.command).is_some() {
+            built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await?
+        } else {
+            crate::integrations::Renaming::default()
         };
         // A profile whose sign-in the hub hands its machine, moved to
         // another one, renamed or given another way in: where it is signed

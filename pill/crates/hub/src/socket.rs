@@ -264,8 +264,8 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
             }
             None => false,
         },
-        // It takes the profile made for it, whose machine is never asked to
-        // forget its token, or takes its own address back from one there
+        // It takes the profile made for it, whose machine is asked to forget
+        // its token only after, or takes its own address back from one there
         // was already, which is then at the forge's own.
         Command::GitAccountRemove(a) => {
             store.all::<IntegrationProfileRow>()?.iter().any(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&a.git_account))

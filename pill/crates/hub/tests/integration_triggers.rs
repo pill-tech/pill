@@ -528,7 +528,11 @@ async fn a_machine_only_a_trigger_ran_on_is_wiped_of_the_profile_that_left_it() 
     let profile = github_on(&mut s, &studio_id).await;
     let id = new_prs_routine(&mut s).await;
     sync_where(&mut studio, "the trigger on the studio", |sync| names(sync, &id)).await;
-    s.member.done("integration.profile_update", json!({ "profile": profile, "node": attic_id }));
+    // Straight to the record, past the way in that has a forge's wiped as it
+    // is moved.
+    let owner = s.hub.record.read(|store| Ok(store.all::<pill_proto::Member>()?.remove(0).id)).await.unwrap();
+    let moved = serde_json::from_value(json!({ "name": "integration.profile_update", "args": { "profile": profile, "node": attic_id } })).unwrap();
+    s.hub.record.apply(pill_proto::Envelope::new("move-unwiped", pill_proto::Actor::Member { member: owner }, moved)).await.unwrap();
     sync_where(&mut studio, "the trigger gone from it", |sync| !names(sync, &id)).await;
     s.member.done("integration.profile_remove", json!({ "profile": profile }));
     wipe_ordered(&mut studio, "work").await;

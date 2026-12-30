@@ -1288,7 +1288,7 @@ async fn a_profile_signed_in_another_way_is_never_put_back_over_it() {
             std::fs::write(at.join(BEFORE_SECRETS), "{").unwrap();
         }
         let secrets = SecretMap([("RAILWAY_API_TOKEN".to_owned(), "a-token-saved-since-01".to_owned())].into());
-        let said = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "railway".into(), profile: "work".into(), secrets }).await;
+        let said = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "railway".into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await;
         assert!(matches!(said, IntegrationResult::SecretsSaved { .. }), "{said:?}");
         assert_eq!(sweep(&runner.data), 0, "closed already");
         assert_eq!(read_secrets(&file).unwrap()["RAILWAY_API_TOKEN"], "a-token-saved-since-01");
@@ -1314,7 +1314,7 @@ fn changes(dir: &Path) -> Vec<(&'static str, IntegrationOp)> {
     let secrets = SecretMap([("RAILWAY_API_TOKEN".to_owned(), "a-token-saved-since-01".to_owned())].into());
     let ((set_id, set), (clear_id, clear)) = (of(), of());
     vec![
-        ("set", IntegrationOp::ProfileSecretSet { integration_id: set_id, profile: set, secrets }),
+        ("set", IntegrationOp::ProfileSecretSet { integration_id: set_id, profile: set, secrets, forge_hosts: Vec::new() }),
         ("clear", IntegrationOp::ProfileSecretClear { integration_id: clear_id, profile: clear, keys: vec!["OTHER".into()] }),
         ("sign-in", step(OwnerStep::Login)),
         ("sign-out", step(OwnerStep::Logout)),

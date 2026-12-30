@@ -1563,7 +1563,7 @@ async fn a_profile_added_as_the_last_is_wiped_is_first_signed_in_after_it() {
     let mut sent = wiped_machine(&hub, &node);
     let wipe = removed_wiped(&hub, &actor, &row).await;
     let files = hub.way.files().unwrap().clone();
-    let set = |profile: &str| IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: profile.into(), secrets: pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), "a-new-token-0001".to_owned())].into()) };
+    let set = |profile: &str| IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: profile.into(), secrets: pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), "a-new-token-0001".to_owned())].into()), forge_hosts: Vec::new() };
     let saved = IntegrationResult::SecretsSaved { saved: vec!["GH_TOKEN".into()] };
 
     let (looked, go) = (std::sync::Arc::new(tokio::sync::Notify::new()), std::sync::Arc::new(tokio::sync::Notify::new()));
@@ -1768,7 +1768,7 @@ async fn runs_as(hub: &crate::Hub, node: &NodeId, slug: &str, planned: Option<&p
 
 async fn signs_in_as(hub: &crate::Hub, node: &NodeId, slug: &str, planned: Option<&pill_proto::IntegrationProfileId>, value: &str) -> Result<(), String> {
     let secrets = pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), value.to_owned())].into());
-    hub.way.files().unwrap().integration_for_profile(node, planned, IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: slug.into(), secrets }, KEEPS_WAIT).await.map(|_| ())
+    hub.way.files().unwrap().integration_for_profile(node, planned, IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: slug.into(), secrets, forge_hosts: Vec::new() }, KEEPS_WAIT).await.map(|_| ())
 }
 
 async fn runs(hub: &crate::Hub, node: &NodeId, of: &IntegrationProfileRow) -> Result<String, String> {
@@ -1971,7 +1971,7 @@ async fn runs_planned(hub: &crate::Hub, node: &NodeId, planned: &Planned) -> Res
 /// A sign-in kept under [`DEFAULT_PROFILE`].
 async fn signs_in_planned(hub: &crate::Hub, node: &NodeId, planned: &Planned, value: &str) -> Result<(), String> {
     let secrets = pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), value.to_owned())].into());
-    let op = IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), secrets };
+    let op = IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), secrets, forge_hosts: Vec::new() };
     hub.way.files().unwrap().integration_planned(node, planned, op, KEEPS_WAIT).await.map(|_| ())
 }
 
@@ -2646,9 +2646,9 @@ async fn a_moved_profile_is_wiped_wherever_it_was_though_the_hub_started_again()
     let attic = another_machine(&hub, &actor).await;
     let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
     signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    assert!(hub.way.outbox.take(&node, 1));
     on_the_way_in(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
     signs_in(&hub, &attic, &row, "secret-P2").await.unwrap();
-    assert!(hub.way.outbox.take(&node, 1));
     removes(&hub, &actor, &row).await;
     until_so("the wipe where it was last", || now.kept("github", "work").is_none()).await;
     assert_eq!(left.kept("github", "work").as_deref(), Some("secret-P"), "away");
@@ -2666,6 +2666,98 @@ async fn a_moved_profile_is_wiped_wherever_it_was_though_the_hub_started_again()
     left.back(&hub, &node, 3);
     assert_eq!(runs(&hub, &node, &again).await.as_deref(), Ok("secret-Q"));
     assert_eq!(left.wiped(), 1);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A forge's profile moved to another machine, by itself or as its connection
+/// is: what it kept on the one it left is wiped as it moves. Moved back, it
+/// finds nothing of it, and what it signs in with from then on stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_profile_leaves_nothing_on_the_machine_it_is_moved_off() {
+    let (dir, hub, actor, node, row) = wiped_hub("used-forge-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+    let connection = connection_of(&hub).await;
+    let to = |by_connection: bool, node: &NodeId| match by_connection {
+        true => json!({ "name": "integration.update", "args": { "connection": connection, "default_node": node } }),
+        false => json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } }),
+    };
+    // It names no machine of its own until it is moved by itself.
+    for (n, by_connection) in [true, false].into_iter().enumerate() {
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        on_the_way_in(&hub, &actor, &format!("stays-{n}"), json!({ "name": "integration.profile_update", "args": { "profile": row.id, "name": format!("Named {n}") } })).await;
+        on_the_way_in(&hub, &actor, &format!("move-{n}"), to(by_connection, &attic)).await;
+        until_so("the wipe where it was", || left.kept("github", "work").is_none()).await;
+        until_so("its end", || !hub.way.files().unwrap().wipe_pending(&work_on(&node))).await;
+        signs_in(&hub, &attic, &row, "secret-P2").await.unwrap();
+        assert_eq!((left.wiped(), now.wiped()), (n + 1, n));
+        on_the_way_in(&hub, &actor, &format!("back-{n}"), to(by_connection, &node)).await;
+        until_so("the wipe where it was since", || now.kept("github", "work").is_none()).await;
+        until_so("its end", || !hub.way.files().unwrap().wipe_pending(&work_on(&attic))).await;
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("nothing"));
+    }
+    signs_in(&hub, &node, &row, "secret-Q").await.unwrap();
+    assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-Q"));
+    assert_eq!((left.wiped(), now.wiped()), (2, 2));
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Its machine away as it moved, and the hub started again since: moved
+/// back, it is wiped before its first order there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_profile_moved_off_a_machine_away_is_wiped_before_it_is_used_there_again() {
+    let (dir, hub, actor, node, row) = wiped_hub("used-forge-away").await;
+    let attic = another_machine(&hub, &actor).await;
+    let left = Machine::connect(&hub, &node, 1);
+    signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+    assert!(hub.way.outbox.take(&node, 1));
+    on_the_way_in(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+    on_the_way_in(&hub, &actor, "back", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+    let hub = started_again(hub, &dir).await;
+    assert!(hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+    left.back(&hub, &node, 2);
+    assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("nothing"));
+    assert_eq!(left.seen(), ["set work: secret-P", "wipe work: Does", "run work: nothing"]);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Only a move to a machine that is named, and is another, leaves anything,
+/// and only a forge's: any other integration's profile may be moved back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_forges_move_to_another_machine_leaves_something_to_wipe() {
+    let (dir, hub, actor, node, row) = wiped_hub("wipe-forge-moves").await;
+    let attic = another_machine(&hub, &actor).await;
+    send_wiped(&hub, &actor, "connect-vercel", json!({ "name": "integration.connect", "args": { "integration_id": "vercel", "default_node": node } })).await;
+    let pill_proto::Output::Created { row: site } = send_wiped(&hub, &actor, "add-vercel", json!({ "name": "integration.profile_add", "args": { "integration_id": "vercel", "name": "Site" } })).await else { panic!("no profile") };
+    let rows = hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap();
+    let id_of = |integration: &str| rows.iter().find(|row| row.integration_id == integration).unwrap().id.clone();
+    let (github, vercel) = (id_of("github"), id_of("vercel"));
+    let used = vec![used_places::Used::of(&work_on(&node), row.id.as_str()), used_places::Used::of(&work_on(&attic), row.id.as_str())];
+    let left = async |name: &str, args: Value| -> Vec<NodeId> {
+        let (command, used) = (serde_json::from_value::<Command>(json!({ "name": name, "args": args })).unwrap(), used.clone());
+        hub.record.read(move |store| wipe_targets(store, &command, &used)).await.unwrap().into_iter().map(|target| target.node).collect()
+    };
+    assert_eq!(left("integration.profile_update", json!({ "profile": row.id, "node": attic })).await, std::slice::from_ref(&node));
+    assert_eq!(left("integration.update", json!({ "connection": github, "default_node": attic })).await, std::slice::from_ref(&node));
+    for (name, args) in [
+        ("integration.profile_update", json!({ "profile": row.id, "node": node })),
+        ("integration.profile_update", json!({ "profile": row.id, "clear": ["node"] })),
+        ("integration.profile_update", json!({ "profile": row.id, "slug": "work", "name": "Same" })),
+        ("integration.update", json!({ "connection": github, "default_node": node })),
+        ("integration.update", json!({ "connection": github, "clear": ["default_node"] })),
+        ("integration.profile_update", json!({ "profile": site.id, "node": attic })),
+        ("integration.update", json!({ "connection": vercel, "default_node": attic })),
+    ] {
+        assert_eq!(left(name, args.clone()).await, Vec::<NodeId>::new(), "{name} {args}");
+    }
+    // Given another name as it moves, it leaves both.
+    assert_eq!(left("integration.profile_update", json!({ "profile": row.id, "node": attic, "slug": "home" })).await.len(), 2);
+    // One pinned stays as its connection moves.
+    send_wiped(&hub, &actor, "pin", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+    assert!(left("integration.update", json!({ "connection": github, "default_node": attic })).await.is_empty());
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2918,7 +3010,7 @@ async fn what_a_git_accounts_profile_kept_goes_with_the_account() {
                 pill_proto::Output::Raised { ask } => ask.id,
                 other => panic!("{other:?}"),
             };
-            assert!(left.kept("github", &row.slug).is_some() && now.kept("github", &row.slug).is_some(), "only asked");
+            assert!(now.kept("github", &row.slug).is_some(), "only asked");
             let raised = ask.clone();
             let part = hub.record.read(move |store| store.find::<pill_proto::Ask>(raised.as_str())).await.unwrap().unwrap().parts[0].id.clone();
             hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
@@ -3133,7 +3225,7 @@ async fn an_order_that_does_not_say_whose_it_is_is_refused() {
     let machine = Machine::connect(&hub, &node, 1);
     let files = hub.way.files().unwrap();
     let secrets = pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), "secret-stray".to_owned())].into());
-    let set = IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), secrets };
+    let set = IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), secrets, forge_hosts: Vec::new() };
     let refused = files.integration_checked(&node, set, KEEPS_WAIT).await.unwrap_err();
     assert!(refused.not_sent() && !refused.is_transport(), "{refused:?}");
     let copy = IntegrationOp::ProfileSecretCopy { from_integration: "emails".into(), from_profile: "work".into(), to_integration: "github".into(), to_profile: "work".into(), map: BTreeMap::new() };

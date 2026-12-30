@@ -1361,7 +1361,7 @@ impl Forges {
             FeatureGate::Away => return Err(format!("{node_name} is away")),
             FeatureGate::Unsupported => return Err(format!("{node_name} runs a pill.dev from before forge profiles' Git tokens")),
         }
-        let op = IntegrationOp::ProfileGitToken { integration_id: integration_id.to_owned(), profile: profile.to_owned(), host: Some(host.trim().to_owned()).filter(|h| !h.is_empty()) };
+        let op = IntegrationOp::ProfileGitToken { integration_id: integration_id.to_owned(), profile: profile.to_owned(), host: Some(host.trim().to_owned()).filter(|h| !h.is_empty()), checked: Some(self.files.git_token_checked(id).await) };
         match self.files.integration_for_profile(node, Some(id), op, within.min(TOKEN_WAIT)).await {
             Ok(IntegrationResult::GitToken { token }) => {
                 let token = token.expose().trim();

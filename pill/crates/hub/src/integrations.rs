@@ -117,11 +117,11 @@ pub use planning::{
     plan_profile_with_provider, plan_run, plan_run_for_tier, plan_setup, probe, proxy_granted, site_probe,
 };
 pub(crate) use planning::{
-    bound_args, github_git_blocked_stderr, proxied_github_git_check, proxied_path_check,
-    proxied_path_check_for_os, runs_offline, site_bills_2xx, GITHUB_GIT_BLOCKED_HINT,
+    bound_args, git_token_checked, github_git_blocked_stderr, proxied_github_git_check,
+    proxied_path_check, proxied_path_check_for_os, runs_offline, site_bills_2xx, GITHUB_GIT_BLOCKED_HINT,
 };
 use planning::{
-    flags_pass_at, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
+    flags_pass_at, forge_token_hosts, manifest_cidrs, manifest_hosts, pin_level, pinned_split, plan_run_held, plugin_tier,
     profiles_add_no_host, proto_tier, proxy_clamp_said, signing_way, PASTED_CODE_IS_THE_OWNERS,
     PASTED_CODE_NEEDS_A_NEWER_SCREEN,
 };

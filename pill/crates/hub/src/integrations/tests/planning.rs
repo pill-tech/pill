@@ -1570,6 +1570,45 @@ fn a_flag_blocked_at_a_lower_level_alone_names_the_level_that_allows_it() {
 /// as the host's own `~/.netrc`); never an optional one, a vault's
 /// session or an OAuth token, and never another way's for an unchosen
 /// profile.
+/// A forge's kept Git token is saved for, and sent to, the server its
+/// profile names. One kept from before is the profile's own only once a
+/// check of it passed with that very token.
+#[test]
+fn a_forges_token_is_planned_for_the_server_its_profile_names() {
+    let catalog = bundled();
+    let planned = |row: &IntegrationProfileRow| {
+        let entry = catalog.get(&row.integration_id).unwrap();
+        plan_profile(entry, Some(row), plan_setup(entry, "work").unwrap()).unwrap().forge_token.map(|used| (used.host, used.checked))
+    };
+    let saved_for = |row: &IntegrationProfileRow| forge_token_hosts(catalog.get(&row.integration_id).unwrap(), Some(row));
+    let lab = |fields: &[(&str, &str)]| with_values(8, "gitlab", Some("token"), fields);
+    let forge = |fields: &[(&str, &str)]| with_values(8, "forgejo", None, fields);
+    for (row, host) in [(lab(&[]), "gitlab.com"), (lab(&[("host", "Git.Example.org")]), "git.example.org"), (forge(&[]), "codeberg.org"), (forge(&[("server", "https://git.example.org/")]), "git.example.org")] {
+        let mut row = row;
+        row.auth_state = ProfileAuthState::Ok;
+        row.last_tested_at = Some(1);
+        assert_eq!(planned(&row), Some((host.to_owned(), Some(true))), "{host}");
+        assert_eq!(saved_for(&row), [host], "{host}");
+        row.last_tested_at = None;
+        assert_eq!(planned(&row), Some((host.to_owned(), Some(false))), "{host}: never checked");
+        (row.last_tested_at, row.auth_state) = (Some(1), ProfileAuthState::Unchecked);
+        assert_eq!(planned(&row), Some((host.to_owned(), Some(false))), "{host}: moved since");
+    }
+    // Its repositories on another server than its program asks: both.
+    let mut both = lab(&[("host", "git.example.org")]);
+    both.host = Some("code.example.org".into());
+    assert_eq!(saved_for(&both), ["code.example.org", "git.example.org"]);
+    // Signed in by its CLI, a check says nothing of a token left there.
+    let mut browser = with_values(8, "gitlab", Some("browser"), &[]);
+    (browser.last_tested_at, browser.auth_state) = (Some(1), ProfileAuthState::Ok);
+    assert_eq!(planned(&browser), None);
+    assert!(!git_token_checked(catalog.get("gitlab").unwrap(), &browser));
+    // No other integration's.
+    let site = with_values(8, "wp-cli", Some("site"), &[("site", "https://site.example.org"), ("username", "ana")]);
+    assert_eq!(saved_for(&site), Vec::<String>::new());
+    assert_eq!(planned(&with_values(8, "vercel", None, &[])), None);
+}
+
 #[test]
 fn a_run_names_the_secrets_its_way_in_requires() {
     let catalog = bundled();

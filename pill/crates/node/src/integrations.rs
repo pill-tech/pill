@@ -102,7 +102,7 @@ use pill_proto::integrations_exec::{
     cut_outside_patterns, partial_secret_tail_bytes, scrub_owned_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, refused_after_start, started_then, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
-    SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
+    SecretString, GIT_TOKEN_SECRETS, git_token_secrets, owner_step_code_check, owner_step_code_slot,
 };
 use pill_proto::wire::NodeFrame;
 use serde_json::Value;
@@ -116,6 +116,7 @@ mod agent_browser_skills;
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
+mod forge_hosts;
 mod helper_service;
 mod home_secrets;
 mod oauth_device;
@@ -1540,6 +1541,7 @@ impl Runner {
             Err(_) => false,
         };
         short_dirs::remove(&self.data, integration, profile)?;
+        self.forget_hosts(integration, profile)?;
         // What was noted of the sign-in files in its home, last: a folder that
         // could not be removed is asked for again, and still known of.
         match std::fs::remove_file(file.with_extension("json.home")) {
@@ -1591,7 +1593,11 @@ impl Runner {
     /// machine's own sign-in in its environment. Never logged; a reason
     /// names no token. A removal of the profile ends that CLI before its
     /// folder goes, as it does an agent's run ([`Runner::let_on`]).
-    async fn profile_git_token(&self, integration: &str, profile: &str, host: Option<&str>) -> IntegrationResult {
+    ///
+    /// A kept one is handed over only for the server it was saved for
+    /// ([`Runner::token_goes_to`]): for any other it is as if none were kept,
+    /// and why is said where the CLI, which keeps its own by server, has none.
+    async fn profile_git_token(&self, integration: &str, profile: &str, host: Option<&str>, checked: Option<bool>) -> IntegrationResult {
         // Before anything is waited for.
         let wipes = local_import::wipes_over(self, integration, profile);
         let Some((_, names)) = GIT_TOKEN_SECRETS.iter().find(|(id, _)| *id == integration) else {
@@ -1606,13 +1612,24 @@ impl Runner {
             Ok(kept) => kept,
             Err(why) => return refused(&self.redact(&why)),
         };
-        if let Some(token) = names.iter().filter_map(|name| kept.get(*name)).map(|value| value.trim()).find(|value| git_token_ok(value)) {
-            return IntegrationResult::GitToken { token: SecretString::new(token) };
+        let mut held = None;
+        if let Some((name, value)) = names.iter().filter_map(|name| Some((*name, kept.get(*name)?))).find(|(_, value)| git_token_ok(value.trim())) {
+            let usual = match integration {
+                "github" => "github.com",
+                "gitlab" => "gitlab.com",
+                _ => "",
+            };
+            match self.token_goes_to(integration, profile, (name, value), host.as_deref().unwrap_or(usual), checked) {
+                Ok(()) => return IntegrationResult::GitToken { token: SecretString::new(value.trim()) },
+                Err(why) => held = Some(why),
+            }
         }
+        // What is said where the CLI gives none either.
+        let none = |why: String| refused(&self.redact(&held.as_ref().map_or(why.clone(), |held| format!("{held} ({why})"))));
         let (program, config_env, args): (&str, &str, Vec<String>) = match integration {
             "github" => ("gh", "GH_CONFIG_DIR", ["auth", "token", "--hostname", host.as_deref().unwrap_or("github.com")].map(str::to_owned).to_vec()),
             "gitlab" => ("glab", "GLAB_CONFIG_DIR", ["config", "get", "token", "--host", host.as_deref().unwrap_or("gitlab.com")].map(str::to_owned).to_vec()),
-            _ => return refused(&format!("no token is kept for {integration}'s profile {profile} on this machine")),
+            _ => return refused(&held.map_or_else(|| format!("no token is kept for {integration}'s profile {profile} on this machine"), |held| self.redact(&held))),
         };
         let run = IntegrationRunSpec {
             integration_id: integration.to_owned(),
@@ -1661,7 +1678,7 @@ impl Runner {
         }
         let said: String = said.chars().take(200).collect();
         let on = host.as_deref().unwrap_or(if integration == "github" { "github.com" } else { "gitlab.com" });
-        refused(&self.redact(&if said.trim().is_empty() { format!("{program} in this profile gave no token for {on}") } else { format!("{program} in this profile gave no token for {on}: {}", said.trim()) }))
+        none(if said.trim().is_empty() { format!("{program} in this profile gave no token for {on}") } else { format!("{program} in this profile gave no token for {on}: {}", said.trim()) })
     }
 
     /// Keeps `secrets` for a profile beside the ones it keeps already, in
@@ -1670,6 +1687,12 @@ impl Runner {
     /// may go in, its value one non-empty text of at most
     /// [`SECRET_VALUE_MOST`] bytes with no NUL. Never logged.
     fn secrets_set(&self, integration: &str, profile: &str, secrets: &SecretMap) -> Result<IntegrationResult, String> {
+        self.secrets_set_for(integration, profile, secrets, &[])
+    }
+
+    /// [`Runner::secrets_set`], a forge's Git token among them for
+    /// `forge_hosts` alone ([`forge_hosts`]).
+    fn secrets_set_for(&self, integration: &str, profile: &str, secrets: &SecretMap, forge_hosts: &[String]) -> Result<IntegrationResult, String> {
         if secrets.0.is_empty() {
             return Err("no secret was given to keep".into());
         }
@@ -1685,6 +1708,7 @@ impl Runner {
         let mut kept = read_secrets(&file)?;
         kept.extend(secrets.0.iter().map(|(name, value)| (name.clone(), value.clone())));
         home_secrets::drop_left_over(integration, &secrets.0, &mut kept);
+        self.bind_forge_tokens(integration, profile, &secrets.0, forge_hosts)?;
         self.write_secrets(&file, &kept)?;
         Ok(IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() })
     }
@@ -1748,6 +1772,9 @@ impl Runner {
         let cleared: Vec<String> = if keys.is_empty() { std::mem::take(&mut kept).into_keys().collect() } else { keys.iter().filter(|name| kept.remove(name.as_str()).is_some()).cloned().collect() };
         if !cleared.is_empty() {
             self.write_secrets(&file, &kept)?;
+            if !git_token_secrets(integration).iter().any(|name| kept.contains_key(*name)) {
+                self.forget_hosts(integration, profile)?;
+            }
         }
         // And what was written of them to the profile's own home, its secret
         // kept no more: asked again, one that could not go before goes now.
@@ -2653,12 +2680,12 @@ impl Runner {
             IntegrationOp::ProfileSecretsStatus { integration_id, profile } => self.secrets_status(&integration_id, &profile).unwrap_or_else(|why| refused(&why)),
             // One profile's kept secrets and folder are changed by one order
             // at a time: two saves never lose one another's keys.
-            IntegrationOp::ProfileSecretSet { integration_id, profile, secrets } => {
+            IntegrationOp::ProfileSecretSet { integration_id, profile, secrets, forge_hosts } => {
                 let _turn = match self.sign_in_turn(&integration_id, &profile).await {
                     Ok(turn) => turn,
                     Err(why) => return refused(&why),
                 };
-                self.secrets_set(&integration_id, &profile, &secrets).unwrap_or_else(|why| refused(&why))
+                self.secrets_set_for(&integration_id, &profile, &secrets, &forge_hosts).unwrap_or_else(|why| refused(&why))
             }
             IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
                 let _turn = match self.sign_in_turn(&integration_id, &profile).await {
@@ -2744,7 +2771,7 @@ impl Runner {
             // upload token on its stdin alone ([`appdrop`]).
             IntegrationOp::AppDropInspect { path, within } => appdrop::inspect(self, &path, &within).await,
             IntegrationOp::AppDropUpload { path, within, drop_id, endpoint, upload_token, expect_size } => appdrop::upload(self, &path, &within, &drop_id, endpoint, &upload_token, expect_size).await,
-            IntegrationOp::ProfileGitToken { integration_id, profile, host } => self.profile_git_token(&integration_id, &profile, host.as_deref()).await,
+            IntegrationOp::ProfileGitToken { integration_id, profile, host, checked } => self.profile_git_token(&integration_id, &profile, host.as_deref(), checked).await,
             // A vault opened for one approved lease, one item read from it
             // and the vault locked again ([`vault_lease`]): the host's own
             // steps, its session in this process's memory alone.
@@ -3629,6 +3656,8 @@ impl Runner {
             // Unless its own files sign it in: scrubbed as a secret is.
             secrets.extend(local_signin::in_place_of_secrets(run, &dir).ok_or(why)?);
         }
+        // A forge's token goes to the server it was saved for alone.
+        self.forge_tokens_fit(run, &kept)?;
         for name in &run.secret_envs {
             // An IAM Identity Center session reaches every role its person
             // has, not the profile's one: it never leaves this machine's
@@ -15769,7 +15798,7 @@ done
     async fn a_profiles_secrets_are_kept_told_and_forgotten_by_variable() {
         let dir = scratch("secrets-set");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\necho \"token=$EX_TOKEN\"\n");
-        let set = |secrets: &[(&str, &str)]| IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap(secrets.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()) };
+        let set = |secrets: &[(&str, &str)]| IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap(secrets.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()), forge_hosts: Vec::new() };
         let status = || IntegrationOp::ProfileSecretsStatus { integration_id: "example".into(), profile: "work".into() };
         match runner.answer(status()).await {
             IntegrationResult::SecretsStatus { present } => assert!(present.is_empty(), "nothing kept yet"),
@@ -15859,7 +15888,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
     }
 
     fn save_token() -> IntegrationOp {
-        IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap([("EX_TOKEN".to_owned(), "tok_live_abcdef123456".to_owned())].into()) }
+        IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap([("EX_TOKEN".to_owned(), "tok_live_abcdef123456".to_owned())].into()), forge_hosts: Vec::new() }
     }
 
     fn needs_token(argv: &[&str]) -> IntegrationRunSpec {
@@ -16019,7 +16048,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert!(refusal(&runner, run.clone()).await.contains("missing required secret(s) (EX_KEY_FILE)"));
         assert!(!runs.exists(), "no folder made for the run's file");
         assert!(spawned(&runner).is_empty(), "never spawned");
-        let set = IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap([("EX_KEY_FILE".to_owned(), r#"{"private_key":"kept-key-value-123"}"#.to_owned())].into()) };
+        let set = IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets: SecretMap([("EX_KEY_FILE".to_owned(), r#"{"private_key":"kept-key-value-123"}"#.to_owned())].into()), forge_hosts: Vec::new() };
         assert_eq!(runner.answer(set).await, IntegrationResult::SecretsSaved { saved: vec!["EX_KEY_FILE".into()] });
         assert!(ran(&runner, run).await.stdout.contains("file=yes"));
         assert_eq!(spawned(&runner), vec!["ran-list".to_owned()]);
@@ -18551,7 +18580,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
                 let runner = runner.clone();
                 tokio::spawn(async move {
                     let secrets = SecretMap([(format!("EX_KEY_{n}"), format!("value-{n}-abcdef"))].into());
-                    runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets }).await
+                    runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await
                 })
             })
             .collect();
@@ -20494,7 +20523,7 @@ done
     }
 
     fn token_op(integration: &str, host: Option<&str>) -> IntegrationOp {
-        IntegrationOp::ProfileGitToken { integration_id: integration.into(), profile: "work".into(), host: host.map(str::to_owned) }
+        IntegrationOp::ProfileGitToken { integration_id: integration.into(), profile: "work".into(), host: host.map(str::to_owned), checked: None }
     }
 
     #[tokio::test]
@@ -20503,7 +20532,7 @@ done
         let runner = runner(&dir, "tea", "#!/bin/sh\nexit 1\n");
         for (integration, name, value) in [("forgejo", "GITEA_TOKEN", "gitea-token-0001"), ("gitlab", "GITLAB_TOKEN", "glpat-kept-0002"), ("github", "GH_TOKEN", "gho_kept0003")] {
             let secrets = SecretMap([(name.to_owned(), value.to_owned())].into());
-            assert!(matches!(runner.answer(IntegrationOp::ProfileSecretSet { integration_id: integration.into(), profile: "work".into(), secrets }).await, IntegrationResult::SecretsSaved { .. }));
+            assert!(matches!(runner.answer(IntegrationOp::ProfileSecretSet { integration_id: integration.into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await, IntegrationResult::SecretsSaved { .. }));
             assert_eq!(git_token(runner.answer(token_op(integration, None)).await), value, "{integration}");
             let said = format!("{:?}", IntegrationResult::GitToken { token: SecretString::new(value) });
             assert!(!said.contains(value) && said.contains("redacted"), "{said}");
@@ -20552,7 +20581,7 @@ done
         std::fs::write(folder.join("hosts.yml"), gh_hosts("octocat")).unwrap();
         for (token, fails) in [(GH_ACTIVE, false), (GH_ACTIVE, true), ("octocats-own-words", true)] {
             let secrets = SecretMap([("GH_ENTERPRISE_TOKEN".to_owned(), token.to_owned())].into());
-            assert!(matches!(runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: "work".into(), secrets }).await, IntegrationResult::SecretsSaved { .. }));
+            assert!(matches!(runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: "work".into(), secrets, forge_hosts: Vec::new() }).await, IntegrationResult::SecretsSaved { .. }));
             if !fails {
                 assert_eq!(git_token(runner.answer(token_op("github", None)).await), token);
                 continue;

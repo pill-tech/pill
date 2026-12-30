@@ -189,7 +189,7 @@ async fn a_pairing_that_waited_behind_a_removal_never_starts() {
 }
 
 fn git_token() -> IntegrationOp {
-    IntegrationOp::ProfileGitToken { integration_id: "gitlab".into(), profile: "work".into(), host: None }
+    IntegrationOp::ProfileGitToken { integration_id: "gitlab".into(), profile: "work".into(), host: None, checked: None }
 }
 
 /// A forge's CLI asked for its profile's Git token writes its config, token

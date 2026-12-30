@@ -1700,7 +1700,7 @@ pub fn wrong_region(returned: &str, token_url: &str, why: String) -> String {
 /// logged, never in an error. `profile`: the one it is for, by its id.
 async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<String, String>) -> Result<(), String> {
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    let op = IntegrationOp::ProfileSecretSet { integration_id: spot.integration.clone(), profile: spot.slug.clone(), secrets: SecretMap(payload.clone()) };
+    let op = IntegrationOp::ProfileSecretSet { integration_id: spot.integration.clone(), profile: spot.slug.clone(), secrets: SecretMap(payload.clone()), forge_hosts: Vec::new() };
     let profile: IntegrationProfileId = profile.parse().map_err(|_| "the sign-in names no profile")?;
     match files.integration_for_profile(&spot.node, Some(&profile), op, DELIVER_WITHIN).await {
         Ok(IntegrationResult::SecretsSaved { .. }) => Ok(()),
@@ -3762,7 +3762,7 @@ pub(crate) mod tests {
             tokio::spawn(async move { hand_over(&way, "remote_mcp:zoho-cliq:new", &to, &payload).await })
         };
         let kept = order(10_000).await.expect("handed over");
-        assert_eq!(kept.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload("at-new")) });
+        assert_eq!(kept.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload("at-new")), forge_hosts: Vec::new() });
         files.answered(&node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: kept.id, result: IntegrationResult::SecretsSaved { saved: v(&[ENV]) } }));
         assert_eq!(handed.await.unwrap(), Ok(()));
         assert_eq!(pay_all(&way, &old.places(), true).await, [(old.spot.clone(), Gave::Back)], "nothing is owed there now");
@@ -4886,7 +4886,7 @@ pub(crate) mod tests {
             }
             if when != "during" {
                 let handed = order(&mut machine, 10_000).await.expect("handed over");
-                assert_eq!(handed.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload) }, "{when}");
+                assert_eq!(handed.op, IntegrationOp::ProfileSecretSet { integration_id: "zoho-cliq".into(), profile: "work".into(), secrets: SecretMap(payload), forge_hosts: Vec::new() }, "{when}");
                 done(&machine, handed);
             }
             assert_eq!(using.await.unwrap(), Ok(()), "{when}");
