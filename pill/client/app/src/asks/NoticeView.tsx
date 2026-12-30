@@ -321,6 +321,14 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const o = open();
     return o ? (pins()?.find((p) => p.deliverable === o.deliverable) ?? null) : null;
   };
+  // The page's own foot has no reply line while a file is over the window: its height then, kept, so the page behind is as
+  // long as it was and Back finds it scrolled where it was (as `.akp-hold` keeps the file's).
+  let footBar: HTMLDivElement | undefined;
+  const [footHeld, setFootHeld] = createSignal(0, { ownedWrite: true });
+  const openOver = (to: { deliverable: string; placement: DeliverablePlacement }) => {
+    if (!opened()) setFootHeld(footBar?.getBoundingClientRect().height ?? 0);
+    setOpen(to);
+  };
   /** The file the page speaks for: the one open over the window, else its one file; none in the column of several. */
   const focus = () => opened() ?? sole();
   /** The notice's title and body as its sheet reads them: one read of its words for the head and the body alike. */
@@ -927,7 +935,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                             model={modelOf(p())}
                             head={live(p()).head_revision ?? p().head_revision ?? null}
                             placement={placementOf(id)}
-                            onOpen={(pl) => setOpen(pl === "panel" ? null : { deliverable: id, placement: pl })}
+                            onOpen={(pl) => (pl === "panel" ? setOpen(null) : openOver({ deliverable: id, placement: pl }))}
                             sendBack={loadedOf(id) ? sendBackThread(id) : null}
                             fromThread={fromThread()}
                             onOpenThread={fromThread() ? () => openThread(fromThread()!) : undefined}
@@ -958,7 +966,9 @@ export function NoticeView(props: { id: string }): JSX.Element {
               <footer class="akn-foot">
                 <div class="akn-tray" ref={(el) => setTrayMount(el)} />
                 <Show when={v2()} fallback={actions(!opened())}>
-                  <div class="akn-bar">{actions(!opened(), true)}</div>
+                  <div class="akn-bar" ref={(el) => (footBar = el)} style={{ "min-height": opened() ? `${footHeld()}px` : undefined }}>
+                    {actions(!opened(), true)}
+                  </div>
                 </Show>
               </footer>
               {/* Made only while asked, at the body's end: a file Expanded over the window (`PinFrame`) made what was there

@@ -1037,7 +1037,7 @@ describe("a comment on a notice as a whole, back to the thread that posted it (#
     assert.match(view, /<NoticeCommentBox [^>]*notice=\{props\.id\}/);
     assert.match(view, /foot=\{placementOf\(id\) !== "panel" \? actions\(true\) : undefined\}/);
     // The page's foot: the phone's tray box (the one file's Send, `trayMount`), then the actions, in the column.
-    assert.match(view, /<footer class="akn-foot">\s*<div class="akn-tray" ref=\{\(el\) => setTrayMount\(el\)\} \/>\s*<Show when=\{v2\(\)\} fallback=\{actions\(!opened\(\)\)\}>\s*<div class="akn-bar">\{actions\(!opened\(\), true\)\}<\/div>\s*<\/Show>\s*<\/footer>/);
+    assert.match(view, /<footer class="akn-foot">\s*<div class="akn-tray" ref=\{\(el\) => setTrayMount\(el\)\} \/>\s*<Show when=\{v2\(\)\} fallback=\{actions\(!opened\(\)\)\}>\s*<div class="akn-bar" ref=\{\(el\) => \(footBar = el\)\} style=\{\{ "min-height": opened\(\) \? `\$\{footHeld\(\)\}px` : undefined \}\}>\s*\{actions\(!opened\(\), true\)\}\s*<\/div>\s*<\/Show>\s*<\/footer>/);
     assert.match(view, /trayMount=\{trayHere\(id\) \? trayMount\(\) : null\}/);
     assert.match(view, /const trayHere = \(id: string\) => phone\(\) && !many\(\) && placementOf\(id\) === "panel";/);
     const css = read("asks/notice-sheet.css");
