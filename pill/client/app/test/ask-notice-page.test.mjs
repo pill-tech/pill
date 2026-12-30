@@ -131,7 +131,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
     };
 
     for (const theme of ["dark", "light"]) {
-      // ---- A desktop, beside the list: Snooze is the open ask's there, whose row leaves it to it.
+      // ---- A desktop, beside the list.
       await device({ width: 1440, height: 900 }, theme);
       await beside(three);
       const f = await holds(three, ["Open thread", "Snooze", "Copy ask ID", "More"], `beside the list, ${theme}`);
@@ -176,8 +176,8 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
         await app.until(`location.hash.includes(${J(thread)})`, 15_000);
         await open(three, "ask");
-        // On a phone Copy ID is in More, the title taking its room.
-        const h = await holds(three, phone ? ["Open thread", "More"] : ["Open thread", "Copy ask ID", "More"], at, { finger: !!d.touch });
+        // On a phone Copy ID is in More, the title taking its room, and Snooze is the row's own swipe.
+        const h = await holds(three, phone ? ["Open thread", "More"] : ["Open thread", "Snooze", "Copy ask ID", "More"], at, { finger: !!d.touch });
         assert.equal(h.words.some(Boolean), d.name === "1440", `their words where the row has the room: ${at}: ${J(h.words)}`);
         assert.equal(h.index, 3, at);
         if (phone) assert.equal(h.dock, "off", `no dock under an ask: ${at}`);

@@ -767,7 +767,9 @@ test("a web page's element note refused while another ask's view of the page is 
     };
     const x = raise("Sign off the hero board (X)");
     const y = raise("Sign off the hero board (Y)");
-    const sec = (ask) => `[...document.querySelectorAll(${J(`.main.akv[data-ask="${ask}"] section.pgr`)})].find((s) => s.querySelector('.pgr-t span')?.textContent.trim() === 'Hero board')`;
+    // On screen only: an ask just left stays drawn out of sight for a moment (`data-parked`, `AskPanes.tsx`), and a note
+    // refused meanwhile is never opened again in it, where no one would see it.
+    const sec = (ask) => `[...document.querySelectorAll(${J(`.main.akv[data-ask="${ask}"]:not([data-parked]) section.pgr`)})].find((s) => s.querySelector('.pgr-t span')?.textContent.trim() === 'Hero board')`;
     const box = (ask) => `${sec(ask)}?.querySelector('.vhv .cmb textarea')`;
     const why = (ask) => `${sec(ask)}?.querySelector('.vhv .ask-err')`;
     const notAdded = (words) => `[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].filter((t) => t.querySelector('.u-toast-t')?.textContent.trim() === 'Note not added' && (t.querySelector('.u-toast-s')?.textContent ?? '').includes(${J(words)}))`;
@@ -798,7 +800,7 @@ test("a web page's element note refused while another ask's view of the page is 
     await noteOn(x, "X: bigger hero.");
     assert.equal(await app.run(`window.__held.length`), 1, "on its way");
     await open(y);
-    assert.equal(await app.run(`!!document.querySelector(${J(`.main.akv[data-ask="${x}"]`)})`), false, "X's view is gone");
+    assert.equal(await app.run(`!!document.querySelector(${J(`.main.akv[data-ask="${x}"]:not([data-parked])`)})`), false, "X's view is gone");
     // Y's view is where notes go (its ask open), so it is free as the note is refused, not barred.
     assert.equal(await app.run(`${sec(y)}.querySelector('.pgr-note')?.disabled === false`), true, "Y's view offers Note");
     await sleep(400);
