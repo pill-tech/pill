@@ -4,11 +4,23 @@
 // the button on screen with it, and holds there while it is still being drawn. An access request, which never leaves
 // the screen, keeps its place the same way.
 
+import { pageFocus } from "../thread/parked";
+
 /** Which button sent an answer: a verdict of its own, or the one that sends what was picked. Drawn on it as `data-answers`. */
 export type AnswerButton = "yes" | "no" | "always" | "send";
 
 /** Where an ask's page was read as its answer went, and the button that sent it. */
 export type Place = { readonly top: number; readonly button: AnswerButton };
+
+/**
+ * Whether the page's focus is nowhere the member put it: on nothing, in a pane out of sight that has yet to let go of it
+ * (the ask this one comes back over), or on the title the screen itself gave it to as it opened (the list's, after the
+ * last ask). A title takes no key of its own, so one pressed there would be the ask's: a yes, where a no was refused.
+ */
+function focusNowhere(): boolean {
+  const on = pageFocus();
+  return !on || on === document.body || !!on.closest("[inert]") || on.matches('h1[tabindex="-1"]');
+}
 
 /** What the member does to the page: from then on it is theirs to move. */
 const BY_HAND = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const;
@@ -98,8 +110,7 @@ export function keepPlace(pane: HTMLElement, { top, button }: Place): () => void
     stop();
   }, HOLD_MS);
   const refocus = (bar: HTMLElement | null): void => {
-    const on = document.activeElement;
-    if (on && on !== document.body) return;
+    if (!focusNowhere()) return;
     const again = bar?.querySelector<HTMLButtonElement>(`[data-answers="${button}"]`);
     // Still held back: looked at again as the page is drawn, and at the end.
     if (again?.disabled) return;
