@@ -68,8 +68,9 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
         assert.deepEqual(await app.run(`[location.hash, history.length]`), [hash, before], `${hash}: Overview from Overview`);
       };
       const OVER = name === "phone" ? [] : ["Overview"];
-      const HOME = [...OVER, "Deliverables"];
-      const PROJECT = [...OVER, "Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Pause", "Stop"];
+      // Home's Terminal is in a phone's More instead.
+      const HOME = name === "phone" ? ["Deliverables"] : [...OVER, "Deliverables", "Terminal"];
+      const PROJECT = [...OVER, "Agent Activity", "Deliverables", "Queue", "Settings", "Message board", "Terminal", "Pause", "Stop"];
       const empty = () => app.until(`document.querySelector('.dlx')?.textContent.includes('Nothing delivered yet')`, 15_000);
 
       cmd(app.hub, "harness.add", { name: "claude-code", version: "1" });

@@ -83,7 +83,7 @@ test("phone: More's dot and its Health, the member row, the projects' row and a 
     await openMore(app);
     assert.equal(await app.run(sheetTitle), "More");
     const list = await app.run(`[...document.querySelectorAll('.u-more .u-more-l:not(.u-more-foot) .u-more-b')].map((b) => b.textContent.trim())`);
-    assert.deepEqual(list, ["Overview", "Assistant", "Routines", "Files", "Usage", "Views", "Settings"]);
+    assert.deepEqual(list, ["Overview", "Assistant", "Routines", "Files", "Terminal", "Usage", "Views", "Settings"]);
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.u-more .u-more-l:not(.u-more-foot) .u-more-b')].map((b) => [b.getAttribute('aria-label'), !!b.querySelector('.u-more-sig')])`), list.map(() => [null, false]), "no row says a signal at zero");
     const foot = await app.run(`(() => {
       const f = document.querySelector('.u-more .u-more-foot'), h = f.querySelector('.u-more-health'), w = f.querySelector('.u-more-who'), pic = w.querySelector('.u-more-pic');

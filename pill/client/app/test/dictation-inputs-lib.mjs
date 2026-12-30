@@ -344,9 +344,8 @@ export async function openNotice(app, s) {
     await app.until(`!!${face}`, 30_000);
     await app.run(`${face}.click()`);
   }
-  const comment = `[...document.querySelectorAll('.u-sheet.mbi-sheet button')].find((b) => b.textContent.trim() === 'Comment')`;
-  await app.until(`!!${comment} || !!document.querySelector('.u-sheet.mbi-sheet .nc-input')`, 10_000);
-  if (!(await app.run(`!!document.querySelector('.u-sheet.mbi-sheet .nc-input')`))) await app.run(`${comment}.click()`);
-  await app.until(`!!document.querySelector('.u-sheet.mbi-sheet .nc-input')`, 5_000);
-  return { host: `document.querySelector('.u-sheet.mbi-sheet .nc-box')`, field: `document.querySelector('.u-sheet.mbi-sheet .nc-input')` };
+  // The reply line, always in the sheet's foot; its Send is there once there are words.
+  const host = `document.querySelector('.u-sheet.mbi-sheet .nc-line')`;
+  await app.until(`!!${host}?.querySelector('textarea')`, 10_000);
+  return { host, field: `${host}?.querySelector('textarea')`, send: `${host}.querySelector('.nc-go')` };
 }

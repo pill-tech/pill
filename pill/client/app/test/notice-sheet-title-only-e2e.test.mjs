@@ -3,7 +3,8 @@
 // rather than keep the room a body would fill. A notice with words keeps that room, and one with many words scrolls
 // its body behind the actions. Measured on every surface the sheet is drawn on: the desktop (1200x900, a mouse; a window of 1240 and over opens it beside the list instead, `shell/inboxSplit.ts`), the
 // tablet (834x1194, a finger) and the phone (390x844, a finger), Dark and Light. A comment box opened on a
-// title-only notice takes its room back (`mbi-solo` lifts while it is drawn) and gives it up again once Escape folds it.
+// title-only notice takes its room back (`mbi-solo` lifts while it is drawn) and gives it up again once Escape folds it;
+// where the hub offers the reply line (`asks_notices_ux_v2`), the line is in the foot from the start and the sheet stays closed up.
 // And when it was sent, opened eight days on: under a finger (the iPad as the phone) the moment itself ("15 Dec, 14:03"),
 // under a mouse the list's own words (the day) with the moment in their tooltip; left to right and right to left.
 //
@@ -97,7 +98,14 @@ const MEASURE = `(() => {
   };
 })()`;
 
-test("a title-only notice's sheet closes up on its actions; one with words keeps its room and scrolls when long — desktop, tablet, phone, Dark and Light", { timeout: 900_000 }, async (t) => {
+for (const line of [true, false])
+test(`a title-only notice's sheet closes up on its actions; one with words keeps its room and scrolls when long — desktop, tablet, phone, Dark and Light${line ? "" : "; answered through Comment"}`, { timeout: 900_000 }, async (t) => {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: line ? "asks_notices_ux_v2" : "-asks_notices_ux_v2" });
+  t.after(() => {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  });
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   // A mouse for the desktop, said to Chrome as it starts (left to itself, a headless one may have none); touch emulation is a
   // finger over it on the tablet and the phone.
@@ -160,28 +168,43 @@ test("a title-only notice's sheet closes up on its actions; one with words keeps
         await app.run(`${face(s.solo)}.click()`);
         await app.until(`!!document.querySelector('.u-sheet.mbi-sheet.mbi-solo .u-sheet-f button')`, 10_000);
         await app.run(`Promise.race([Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))), new Promise((r) => setTimeout(r, 1500))]).then(() => true)`);
-        await app.run(`[...document.querySelectorAll('.u-sheet.mbi-sheet .u-sheet-f button')].find((b) => b.textContent.trim() === 'Comment').click()`);
-        await app.until(`!!document.querySelector('.u-sheet.mbi-sheet .nc-box textarea')`, 5_000);
-        await sleep(250);
-        const boxed = await app.run(`(() => {
-          const s = document.querySelector('.u-sheet.mbi-sheet');
-          const meta = s.querySelector('.u-sheet-b > .mbi-sm').getBoundingClientRect(), box = s.querySelector('.nc-box').getBoundingClientRect();
-          const foot = Math.min(...[...s.querySelectorAll('.u-sheet-f button')].map((b) => b.getBoundingClientRect().top));
-          return { solo: s.classList.contains('mbi-solo'), boxH: Math.round(box.height), metaToBox: Math.round(box.top - meta.bottom), boxToFoot: Math.round(foot - box.bottom) };
-        })()`);
-        const btag = `${d.name}-${theme}-comment: ${J(boxed)}`;
-        measured[`${d.name}-${theme}-comment`] = boxed;
-        assert.ok(!boxed.solo && boxed.boxH > 0, `the comment box drawn, the sheet no longer closed up: ${btag}`);
-        assert.ok(boxed.metaToBox >= 16 && boxed.boxToFoot >= 16, `room over and under the comment box: ${btag}`);
-        await app.run(`(document.querySelector('.u-sheet.mbi-sheet .nc-box textarea').focus(), true)`);
-        for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
-        await app.until(`!document.querySelector('.u-sheet.mbi-sheet .nc-box') && !!document.querySelector('.u-sheet.mbi-sheet.mbi-solo')`, 5_000);
-        await sleep(250);
-        const folded = await app.run(MEASURE);
-        const ftag = `${d.name}-${theme}-comment-folded: ${J(folded)}`;
-        measured[`${d.name}-${theme}-comment-folded`] = folded;
-        // Under a finger 20: Copy ID's own 44 reaches down to the actions.
-        assert.ok(folded.solo && !folded.words && folded.metaToFoot >= 12 && folded.metaToFoot <= (d.touch ? 20 : 16), `folded by Escape, the sheet open and closed up again: ${ftag}`);
+        if (line) {
+          // Written in, the line grows the foot, never the body: still closed up; Escape leaves the line, the sheet and its words stay.
+          const LINE = `document.querySelector('.u-sheet.mbi-sheet .u-sheet-f .nc-line textarea')`;
+          await app.run(`(${LINE}.focus(), true)`);
+          await app.send("Input.insertText", { text: "Thanks, noted" });
+          await sleep(250);
+          const written = await app.run(MEASURE);
+          const wtag = `${d.name}-${theme}-line: ${J(written)}`;
+          measured[`${d.name}-${theme}-line`] = written;
+          assert.ok(written.solo && !written.words && written.metaToFoot >= 8 && written.metaToFoot <= 20, `closed up on the line being written: ${wtag}`);
+          assert.ok(written.sheetTop >= 0 && written.sheetBottom <= written.vh, `inside the screen: ${wtag}`);
+          for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+          await app.until(`document.activeElement !== ${LINE} && ${LINE}?.value === 'Thanks, noted'`, 5_000);
+        } else {
+          await app.run(`[...document.querySelectorAll('.u-sheet.mbi-sheet .u-sheet-f button')].find((b) => b.textContent.trim() === 'Comment').click()`);
+          await app.until(`!!document.querySelector('.u-sheet.mbi-sheet .nc-box textarea')`, 5_000);
+          await sleep(250);
+          const boxed = await app.run(`(() => {
+            const s = document.querySelector('.u-sheet.mbi-sheet');
+            const meta = s.querySelector('.u-sheet-b > .mbi-sm').getBoundingClientRect(), box = s.querySelector('.nc-box').getBoundingClientRect();
+            const foot = Math.min(...[...s.querySelectorAll('.u-sheet-f button')].map((b) => b.getBoundingClientRect().top));
+            return { solo: s.classList.contains('mbi-solo'), boxH: Math.round(box.height), metaToBox: Math.round(box.top - meta.bottom), boxToFoot: Math.round(foot - box.bottom) };
+          })()`);
+          const btag = `${d.name}-${theme}-comment: ${J(boxed)}`;
+          measured[`${d.name}-${theme}-comment`] = boxed;
+          assert.ok(!boxed.solo && boxed.boxH > 0, `the comment box drawn, the sheet no longer closed up: ${btag}`);
+          assert.ok(boxed.metaToBox >= 16 && boxed.boxToFoot >= 16, `room over and under the comment box: ${btag}`);
+          await app.run(`(document.querySelector('.u-sheet.mbi-sheet .nc-box textarea').focus(), true)`);
+          for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+          await app.until(`!document.querySelector('.u-sheet.mbi-sheet .nc-box') && !!document.querySelector('.u-sheet.mbi-sheet.mbi-solo')`, 5_000);
+          await sleep(250);
+          const folded = await app.run(MEASURE);
+          const ftag = `${d.name}-${theme}-comment-folded: ${J(folded)}`;
+          measured[`${d.name}-${theme}-comment-folded`] = folded;
+          // Under a finger 20: Copy ID's own 44 reaches down to the actions.
+          assert.ok(folded.solo && !folded.words && folded.metaToFoot >= 12 && folded.metaToFoot <= (d.touch ? 20 : 16), `folded by Escape, the sheet open and closed up again: ${ftag}`);
+        }
         await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true`);
         await app.until(`!document.querySelector('.u-sheet.mbi-sheet')`, 5_000);
         await sleep(300);

@@ -330,7 +330,8 @@ for (const d of DEVICES)
           const chips = await app.run(`[...document.querySelectorAll('.akn-h .akn-chip')].map((c) => c.textContent)`);
           assert.deepEqual(chips, name === "past" ? ["Dismissed"] : [], "never Delivered: it delivers nothing");
           const foot = await app.run(buttons(`document.querySelector('.akn-foot')`));
-          assert.deepEqual(foot, name === "past" ? ["Comment"] : ["Dismiss", "Comment"], "no Start thread");
+          assert.deepEqual(foot, name === "past" ? ["Comment"] : ["Speak", "Dismiss"], "no Start thread");
+          assert.equal(await app.run(`!!document.querySelector('.akn-foot .nc-line textarea')`), name !== "past", "a reply line, but on a past one");
           assert.equal(await app.run(`[...document.querySelectorAll('.akn-focus .akv-acts .ask-src')].filter((b) => b.getClientRects().length && b.textContent.trim() === 'Open thread').length`), 1, "one Open thread, in view");
           assert.ok(await app.run(`!!document.querySelector('.akn-focus .akv-m .akv-from a.ask-from-l')?.textContent.trim()`), "the thread it came from, named under the title");
           await fits(`${name} notice`, ".akv-acts button, .akn-foot button");
@@ -384,7 +385,7 @@ for (const d of DEVICES)
         await sleep(600);
         if (await app.run(`!!${SHEET}`)) {
           const said = await app.run(buttons(SHEET));
-          for (const want of ["Copy notice ID", "Open thread", "Comment", "Dismiss"]) assert.ok(said.includes(want), `${want}: ${J(said)}`);
+          for (const want of ["Copy notice ID", "Open thread", "Speak", "Dismiss"]) assert.ok(said.includes(want), `${want}: ${J(said)}`);
           await fits("the notice's sheet", ".u-sheet.mbi-sheet :is(.mbi-cp, .u-sheet-f button)");
           await shot("notice-sheet", theme);
           const mids = await app.run(`['.mbi-cp svg', '.u-sheet-h button:last-of-type svg'].map((sel) => { const r = document.querySelector('.u-sheet.mbi-sheet ' + sel).getBoundingClientRect(); return r.left + r.width / 2; })`);

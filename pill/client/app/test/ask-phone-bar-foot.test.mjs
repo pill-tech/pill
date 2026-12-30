@@ -479,14 +479,13 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
         }
       });
 
-      // m4: Notice Focus with the keys up for its comment box (opened in the foot): the Dock away, the foot on the
+      // m4: Notice Focus with the keys up for its reply line (in the foot): the Dock away, the foot on the
       // pane's foot, which stands on the keys.
       await one(`${tag} notice focus, the keyboard up`, async () => {
         await go(s.project, { kind: "needs", notice }, `!!document.querySelector(${J(`${npane} .akn-foot .akn-actions .btn`)})`);
-        // The comment box opened (Comment, in the foot's actions): its field is what the keys come up for.
-        const opened = await app.run(`(() => { const b = [...document.querySelectorAll(${J(`${npane} .akn-foot .akn-actions button`)})].find((x) => x.textContent.trim() === 'Comment'); if (!b) return false; b.click(); return true; })()`);
-        assert.ok(opened, `${tag}: Notice Focus's Comment`);
-        await app.until(`!!document.querySelector(${J(`${npane} .akn-foot .nc-box textarea`)})`, 10_000);
+        // The reply line, always there: its field is what the keys come up for.
+        const field = `document.querySelector(${J(`${npane} .akn-foot .nc-line textarea`)})`;
+        assert.ok(await app.run(`(${field}?.focus(), document.activeElement === ${field} && !!${field})`), `${tag}: Notice Focus's reply line`);
         await keysUp(app, height);
         await sleep(200);
         try {

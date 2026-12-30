@@ -364,8 +364,8 @@ test("a notice beside the list: J and K step to the next and the one before, one
     await app.run(`new Promise((r) => setTimeout(r, 300))`);
     assert.equal(await app.run(drawn(seen[6])), true, "J on the last stays on it");
     assert.equal(await stepTo("k", seen[6]), seen[5]);
-    // Typed in the comment: a letter, never a step.
-    await app.run(`[...${VIEW(seen[5])}.querySelectorAll('.akn-actions button')].find((b) => /Comment/.test(b.textContent + (b.getAttribute('aria-label') ?? ''))).click()`);
+    // Typed in the reply: a letter, never a step.
+    await app.run(`${VIEW(seen[5])}.querySelector('.akn-foot .nc-line textarea').focus()`);
     await app.until(`document.activeElement?.matches?.('textarea, [contenteditable="true"]')`, 5_000);
     await press(app, "j");
     await press(app, "k");
@@ -405,7 +405,7 @@ test("a notice stepped to on a slow line has the keyboard at once, and its files
     await app.until(`!${VIEW(first)} && !!${VIEW(second)}?.querySelector('.akn-actions') && window.__files.begun > 0`, 10_000);
     await app.run(`new Promise((r) => setTimeout(r, 200))`);
     assert.deepEqual(await app.run(`[window.__files.answered, document.activeElement === ${VIEW(second)}.querySelector('h1'), document.activeElement.tagName]`), [0, true, "H1"], "its files not read yet, its title has the keyboard");
-    await app.run(`[...${VIEW(second)}.querySelectorAll('.akn-actions button')].find((b) => b.textContent.trim() === 'Comment').click()`);
+    await app.run(`${VIEW(second)}.querySelector('.akn-foot .nc-line textarea').focus()`);
     await app.until(`document.activeElement?.matches?.('textarea, [contenteditable="true"]')`, 5_000);
     for (const key of ["a", "b"]) await press(app, key);
     assert.equal(await app.run(`window.__files.answered`), 0, "written while its files are still read");

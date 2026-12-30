@@ -390,7 +390,14 @@ test("Journey 6: the card in its thread keeps the secret once its choice is answ
 const btnIn = (root, label) => `[...(${root}?.querySelectorAll('button') ?? [])].find((b) => b.getClientRects().length && b.textContent.trim() === ${J(label)})`;
 const EXTRA = { id: "extra", kind: "text", question: "Anything else to know?", required: false };
 
+// The card as a hub told not to send drafts itself draws it (`-outward_email_cal_drafts`).
 test("P1-1: an outward draft is edited only while an edit can be saved, and never goes without one", { timeout: 300_000 }, async (t) => {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: "-outward_email_cal_drafts" });
+  t.after(() => {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  });
   await withApp(t, async (app, thread) => {
     const draft = { id: "p2", kind: "outward_draft", channel: "email", to: ["dana@example.com"], subject: "The new sign-in", body: "It ships on Friday.", required: false, when: WHEN };
     const fields = (id) => app.run(`${part(id, "p2")}.querySelectorAll('input:not([type=hidden]), textarea').length`);

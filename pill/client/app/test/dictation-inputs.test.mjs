@@ -355,17 +355,17 @@ test("every voice input besides the composer takes the bar, keeps its words, and
         ...f,
         draft: "Split by region",
         guard: async () => {
-          await app.run(`[...${f.host}.querySelectorAll('.nc-acts button')].find((b) => /^Send/.test(b.textContent.trim())).click()`);
+          await app.run(`${f.send}.click()`);
           await sleep(500);
           assert.equal(await app.run(`window.__ncSent.length`), 0, "nothing sent from under the bar");
         },
       });
       assert.equal(await app.run(`!!document.querySelector('.u-sheet.mbi-sheet .nc-box')`), true, "Escape folded nothing");
-      await app.run(`[...${f.host}.querySelectorAll('.nc-acts button')].find((b) => /^Send/.test(b.textContent.trim())).click()`);
-      await app.until(`window.__ncSent.length === 1 && !document.querySelector('.nc-box')`, 15_000);
+      await app.run(`${f.send}.click()`);
+      await app.until(`window.__ncSent.length === 1 && ${f.field}?.value === ''`, 15_000);
       const sent = await app.run(`window.__ncSent[0]`);
       assert.ok(sent.includes("Split by region") && sent.includes(SIG.slice(1, 40)), `signed: ${sent.slice(0, 400)}`);
-      // Escape twice on a fresh one: the first drops a recording, the second folds the field, the sheet stays.
+      // Escape twice on a fresh one: the first drops a recording, the second leaves the field, the sheet and the words stay.
       const g = await L.openNotice(app, s);
       await app.run(typeInto(g.field, "again"));
       await stage(app, g.host, "recording");
@@ -373,7 +373,7 @@ test("every voice input besides the composer takes the bar, keeps its words, and
       await escape(app);
       await app.until(`!${g.host}?.querySelector('.vcb') && document.activeElement === ${g.field}`, 5_000);
       await escape(app);
-      await app.until(`!document.querySelector('.nc-box') && !!document.querySelector('.u-sheet.mbi-sheet')`, 5_000);
+      await app.until(`document.activeElement !== ${g.field} && ${g.field}?.value === 'again'`, 5_000);
     }
   } finally {
     await app.close();
@@ -480,17 +480,17 @@ test("nothing goes from under a recording, Escape is the recording's wherever th
       await stage(app, a.host, "recording");
       await stage(app, a.host, null, "spoken on A");
       await app.until(`(${a.field}?.value ?? '').includes('spoken on A')`, 5_000);
-      // Escape folds the comment, the next closes the sheet: A's comment never sent.
+      // Escape leaves the reply, the next closes the sheet: A's reply never sent.
       await app.until(`document.activeElement === ${a.field}`, 5_000);
       await escape(app);
-      await app.until(`!document.querySelector('.u-sheet.mbi-sheet .nc-box')`, 5_000);
+      await app.until(`document.activeElement !== ${a.field}`, 5_000);
       await escape(app);
       await app.until(`!document.querySelector('.u-sheet.mbi-sheet')`, 5_000);
       const sentBefore = await app.run(`window.__ncSent.length`);
       const b = await L.openNotice(app, { project: s.project });
       await app.run(`${b.field}.focus()`);
       await app.run(typeInto(b.field, "Ship it"));
-      await app.run(`[...${b.host}.querySelectorAll('.nc-acts button')].find((x) => /^Send/.test(x.textContent.trim())).click()`);
+      await app.run(`${b.send}.click()`);
       await app.until(`window.__ncSent.length > ${sentBefore}`, 15_000);
       const sent = await app.run(`window.__ncSent.at(-1)`);
       assert.ok(sent.includes("Ship it"), sent.slice(0, 300));
