@@ -1090,11 +1090,13 @@ for (const [label, width, height, coarse] of [
               assert.deepEqual(q.edge, [0, 0], `${what}: no border on the pill (capsule, drawn): ${J}`);
               assert.ok(q.pill.left >= q.who.right - 1, `${what}: the pill past the name: ${J}`);
               if (q.tools) assert.ok(q.pill.right <= q.tools.left + 1, `${what}: the pill ends before the tools start: ${J}`);
-              // An ask opened on its own (no queue) has nothing in its end: gone, taking no gap (#43050 m-b); this one is
-              // opened so, and what stands last (the pill settled, the words syncing) ends on the bar's end (M3, M4).
+              // An ask's end holds its keys, however it was opened, drawn for a mouse that hovers alone. With none it is gone,
+              // taking no gap (#43050 m-b), and what stands last (the pill settled, the words syncing) ends on the bar's end
+              // (M3, M4).
               if (short === "ask") {
-                assert.equal(q.toolsEmpty, true, `${what}: an ask opened on its own, its ${tools} empty: ${J}`);
-                if (sync && !q.wordsInTools) assert.ok(q.words && Math.abs(q.end - q.words.right) <= 1, `${what}: the words last in the bar, on its end (${q.words && q.end - q.words.right}px short): ${J}`);
+                const mouse = await app.run(`matchMedia('(hover:hover) and (pointer:fine)').matches`);
+                assert.equal(q.toolsDisplay, mouse ? "flex" : "none", `${what}: its ${tools} drawn for a mouse alone (${mouse}): ${J}`);
+                if (!mouse && sync && !q.wordsInTools) assert.ok(q.words && Math.abs(q.end - q.words.right) <= 1, `${what}: the words last in the bar, on its end (${q.words && q.end - q.words.right}px short): ${J}`);
               }
               if (q.toolsEmpty) assert.equal(q.toolsDisplay, "none", `${what}: the empty ${tools} drawn: ${J}`);
               // Snug: what follows it (the words or the tools) a gap and a margin away, never the room split between them;

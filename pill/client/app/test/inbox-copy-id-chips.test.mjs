@@ -289,7 +289,8 @@ for (const d of DEVICES)
           assert.ok(!said.includes("Discuss"), J(said));
           // A phone's bar has one: in More where there is a More, else in the bar.
           if (d.name === "phone" && state === "open") assert.deepEqual(said, ["Open thread", "More"]);
-          else assert.equal(said.indexOf("Copy ask ID"), said.indexOf("Open thread") + 1, `Copy ID right after Open thread: ${J(said)}`);
+          // An open ask has its Snooze between them, however it was opened (S opens its menu); a closed one has none.
+          else assert.deepEqual(said.slice(said.indexOf("Open thread"), said.indexOf("Copy ask ID") + 1), state === "open" ? ["Open thread", "Snooze", "Copy ask ID"] : ["Open thread", "Copy ask ID"], `Copy ID after Open thread and Snooze: ${J(said)}`);
           await fits(`${state} ask`, ".akv-acts :is(.ask-src, .cpi, .akd-more)");
           await shot(`ask-${state}`, theme);
           if (state === "open") {

@@ -1491,7 +1491,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   assert.match(view, /const why = await notesLanded\(pages\);\s*setBusy\(false\);\s*if \(why\) \{[^}]*hapticNotify\("warning"\);\s*return void setRefused\(why\);/);
   // What changes? opened instead is no refusal: nothing is felt (waves/active #57968 Minor 2; mounted, in Chrome:
   // deliverables-un1-browser.test.mjs).
-  assert.match(view, /const stoppedCarry = \([^)]*\) => \{\s*if \(end !== "prompted"\) hapticNotify\("warning"\);\s*setBusy\(false\);\s*\};/);
+  assert.match(view, /const stoppedCarry = \([^)]*\) => \{\s*if \(end !== "prompted"\) hapticNotify\("warning"\);\s*dropPlace\(\);\s*setBusy\(false\);\s*\};/);
   assert.equal((view.match(/const end = await carried\([^\n]*\);\s*if \(end !== true\) return void stoppedCarry\(end\);/g) ?? []).length, 2, "both carries felt when refused");
   // Before a part with its own controls (`ensureActive`): refused, felt and said by that part; What changes? opened, neither
   // that part's answer nor any other goes.
