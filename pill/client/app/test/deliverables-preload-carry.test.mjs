@@ -58,7 +58,7 @@ describe("Ask Focus: an answer pressed before a pinned file loads", () => {
 
   test("AskPin's carry checks a yes, then reads every file not loaded before it plans; the head approved is the pin's", () => {
     const a = code(read("asks/AskPin.tsx"));
-    const carry = a.slice(a.indexOf("const carry = async"), a.indexOf("createEffect(", a.indexOf("const carry = async")));
+    const carry = a.slice(a.indexOf("const carry = async"), a.indexOf("const clean = "));
     // The reads of every file go in one wait (Wave Instant-Client, #33256); the replies that wait ride IN the review
     // (`replies`, #36396 B1), never posted one by one ahead of it.
     assert.match(carry, /const files = await pinCarries\(\s*pins\(\)\.map\(\(p\) => p\.deliverable\),\s*\(id\) => loaded\(\)\.get\(id\),\s*\(id\) => readStartFacts\(id, undefined, false\),\s*\);/);

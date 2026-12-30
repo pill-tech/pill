@@ -187,6 +187,9 @@
 /* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; only for a mouse that
    hovers on a column over 560px (a 592px pane, its rows 16px in from each side), never a finger or the phone ---- */
 .bd .main.akv{container:akv-pane/inline-size}
+/* An ask drawn ahead of its turn, or just left (AskPanes.tsx): out of sight, wherever the Inbox is opened from. Said here
+   too: a thread's own rule (thread-lineage.css) comes only with the thread screen. */
+.akv[data-parked]{display:none !important}
 /* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
    specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
@@ -440,18 +443,17 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
    its whole width and `akv-pane` measures all of it. Its other rows, and the page's own parts, hold the column: 752px at
    most, centred, 16px in from each side (by margin, so a row with a ground of its own, the offline strip, ends where the
    words do). The 356px toast stands 16px in from the window's right edge, which the pane's right edge never passes: the
-   column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane. An ask on its way out is a picture in
-   a copy of its pane that no longer says which ask it was (`data-u-leave`, kit/handoff.ts): it keeps the column it left. */
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave]){padding-inline:0}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a{box-sizing:border-box;width:100%}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])>.akv-a>:not(:is(.akb,.akn-foot)){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
+   column clears its side by 12px or more once (pane - 752) / 2 >= 384, a 1520px pane. */
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice]){padding-inline:0}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.akv-a{box-sizing:border-box;width:100%}
+.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>:is(.akv-nav,.sy-off,.akv-ld,.akv-nf),.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.akv-a>:not(:is(.akb,.akn-foot)){box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
 /* The pane's width and how far in the column starts, as lengths, for the one bar that reaches the pane's sides from
    inside the column (a secret's, below). The ask is as wide as the room its pane has, so it is what is measured, on its
    own body: `100cqi` of the pane itself takes in a scrollbar that is always shown, and the bar would run under it and
    scroll the pane sideways. Anything deeper would measure the ask's body. */
 @property --akv-w{syntax:"<length>";inherits:true;initial-value:0px}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a{container-type:inline-size}
-.bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-u-leave])>.akv-a>.akv-b{--akv-w:100cqi;--akv-in:max(16px,calc((var(--akv-w) - 752px)/2))}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.akv-a{container-type:inline-size}
+.bd .app.r27:not(.phn)>.main.akv[data-ask]>.akv-a>.akv-b{--akv-w:100cqi;--akv-in:max(16px,calc((var(--akv-w) - 752px)/2))}
 /* A window of the ask's own (Wave N3) has the sync's words as a row by themselves, at the pane's end. */
 .bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])>.sy-st{margin-inline-end:16px}
 /* The ask's foot on the pane's foot whatever the ask's length, on a desktop and an iPad as on the phone

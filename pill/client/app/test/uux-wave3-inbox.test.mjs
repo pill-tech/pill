@@ -155,8 +155,10 @@ test("N3: no ask from a channel is listed, counted, stepped to or swept", () => 
   assert.match(needs, /listed\(m\.asks\(\)\)/, "the list and its count");
   assert.match(needs, /listed\(m\.asksAway\(\)\.snoozed\)/, "Snoozed");
   assert.match(needs, /listed\(m\.asksAway\(\)\.settled\)/, "Settled");
-  const view = read("asks/AskView.tsx");
-  assert.match(view, /!fromChannel\(m\.askThreads\(\)\.get\(str\(a\.thread\)\)\)/, "the order and its 3 of 10");
+  // The order and its 3 of 10: what an open ask steps through is the queue's own (`waitingQueueIds`).
+  assert.match(read("asks/AskView.tsx"), /inboxOrder\(m, /);
+  assert.match(read("asks/inboxOrder.ts"), /waitingQueueIds\(m\.asks\(\), m\.askThreads\(\), /);
+  assert.match(read("asks/reviewQueue.ts"), /const listed = asks\.filter\(\(a\) => !fromChannel\(askThreads\.get\(str\(a\.thread\)\)\)\);/, "the order and its 3 of 10");
   // No channel's name is printed anywhere in the Inbox.
   for (const f of ["asks/NeedsYou.tsx", "asks/AskOrigin.tsx"]) assert.ok(!/on_channel|\.channel\)/.test(read(f).replace(/\/\/.*$/gm, "")), f);
 });
@@ -174,8 +176,9 @@ test("N3: no filter bar above the list, its groups and the keys on the open ask"
   for (const words of ["Show all", "Show less"]) assert.ok(!needs.includes(words), `no ${words} in the list`);
   assert.ok(!needs.includes("<kbd>"), "no key hint on the list");
   assert.ok(needs.includes('send("notice.dismiss"'), "a notice is dismissed on the wire");
-  const view = read("asks/AskView.tsx");
-  assert.ok(view.includes('<kbd>J</kbd> <kbd>K</kbd>{" "}Move') && view.includes("<kbd>A</kbd> Answer"), "the keys beside the stepper");
+  assert.match(read("asks/AskView.tsx"), /<ReviewQueueKeys root=/, "the keys on the open ask, in a Quick review or not");
+  const keys = read("asks/ReviewQueueBar.tsx");
+  assert.ok(keys.includes('<kbd>←</kbd> <kbd>→</kbd>{" "}Move') && keys.includes("<kbd>Enter</kbd> {w()}"), "Move, and what Enter answers");
   // A group shows five rows and "Show N more", never hiding a single row: a group of six shows whole.
   assert.deepEqual(K.folded(6, false, 5, 2), { shown: 6, hidden: 0 });
   assert.deepEqual(K.folded(7, false, 5, 2), { shown: 5, hidden: 2 });

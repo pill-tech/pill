@@ -44,6 +44,23 @@ const waitFor = async (what, get, ms = 15_000) => {
 };
 
 /**
+ * The second press of a mouse that bounces, in the page: `down` as it starts, right after the first press, and `up` on what
+ * stands under it by then, let go only once a press starting now would count for `key` (`false`: none ever did). The page
+ * times a press from its start (`clickStart`), so this one is too early however long the machine takes to draw.
+ */
+const BOUNCE = `(() => {
+  const at = { bubbles: true, cancelable: true, button: 0 };
+  return {
+    down: () => document.body.dispatchEvent(new PointerEvent('pointerdown', { ...at, isPrimary: true, pointerType: 'mouse' })),
+    up: async (key, el) => {
+      for (const end = performance.now() + 5000; !__pillFocus.pressCounts(key, performance.now()); await new Promise((r) => setTimeout(r)))
+        if (performance.now() > end) return false;
+      return (el().dispatchEvent(new MouseEvent('click', { ...at, detail: 1 })), true);
+    },
+  };
+})()`;
+
+/**
  * Waits until a press on `key` (`row:<ask>`, `ask:<ask>`) would count: the page's own press guard (`focusQueue.ts`),
  * read on the page's clock. However slow the machine draws, the click that follows is one the guard takes.
  */
@@ -81,6 +98,33 @@ test("Focus, as pure functions: the groups, the next ask, the press guard, a row
   assert.equal(F.pressCounts("row:x", 1399), false);
   assert.equal(F.pressCounts("row:x", 1400), true);
   assert.equal(F.pressCounts("row:y", 0), true, "never moved: counts");
+  // Brought by the member's own answer: the next press counts 80ms on, past a mouse's bounce and no later.
+  F.advanced(["ask:n"], () => 2000);
+  assert.equal(F.ADVANCE_HOLD, 80);
+  assert.deepEqual([F.pressCounts("ask:n", 1990), F.pressCounts("ask:n", 2079), F.pressCounts("ask:n", 2080)], [false, false, true]);
+  // An answer no Undo takes back waits the whole while, whatever brought its ask.
+  assert.deepEqual([F.pressSettled("ask:n", 2399), F.pressSettled("ask:n", 2400), F.pressSettled("ask:never", 0)], [false, true, true]);
+  // Never before the frame that first shows it, however long that takes.
+  const frames = [];
+  const had = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (fn) => frames.push(fn);
+  try {
+    let at = 3000;
+    F.advanced(["ask:slow"], () => at);
+    assert.equal(F.pressCounts("ask:slow", 3300), false, "not shown yet");
+    at = 3250;
+    assert.equal(frames.length, 1, "one frame, never two");
+    frames.shift()();
+    assert.deepEqual([F.pressCounts("ask:slow", 3249), F.pressCounts("ask:slow", 3250)], [false, true]);
+  } finally {
+    if (had) globalThis.requestAnimationFrame = had;
+    else delete globalThis.requestAnimationFrame;
+  }
+  // What an answer goes on to: after it, else one above it that still waits, else nothing.
+  assert.equal(F.nextOpen(["b", "c", "e", "a", "d"], "c", ["b", "c", "e", "a", "d"]), "e");
+  assert.equal(F.nextOpen(["b", "c", "e", "a", "d"], "d", ["b", "a", "d"]), "b", "after the last: the first that waits");
+  assert.equal(F.nextOpen(["b", "d"], "d", ["d"]), null, "nothing waits: the list");
+  assert.equal(F.nextOpen(["b"], "gone", ["b"]), "b", "one the order never held");
   assert.equal(F.pressTime({ isTrusted: true, timeStamp: 50 }, 100), 50, "timed from when the press began");
   assert.equal(F.pressTime({ isTrusted: false, timeStamp: 50 }, 100), 100);
 
@@ -347,7 +391,7 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     await app.run(`history.back(), true`);
     await app.until(`location.hash === ${J(`#/p/${s.project}/inbox/${s.venue}`)} && ${part(s.venue, "rain")}?.querySelector('textarea')?.value === 'Move under the trees'`, 15_000);
 
-    step("sent: every answer at once with its comment, and the next ask opens by itself, held from a press for 400ms");
+    step("sent: every answer at once with its comment, and the next ask is there at once, held from a second press of a mouse that bounces");
     await app.until(`!!${view(s.venue)}?.querySelector('.akb .btn.pri')`);
     // The way back put the stepper's place aside: opened from the list again, so the next follows.
     // Beside the sidebar's one Back, the ask draws none of its own (#38479).
@@ -356,7 +400,20 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     await app.run(`${li(s.venue)}.querySelector('.ar').click()`);
     await app.until(`!!${view(s.venue)}?.querySelector('.akb .btn.pri')`);
     await settled(app, `ask:${s.venue}`);
-    await app.run(`${view(s.venue)}.querySelector('.akb .btn.pri').click()`);
+    const next = order.slice(i + 1)[0] ?? null;
+    // Answered, and pressed again at once (`BOUNCE`): it lets go on the next ask, once that takes a press.
+    const bounced = await app.run(`(async () => {
+      const bounce = ${BOUNCE};
+      ${view(s.venue)}.querySelector('.akb .btn.pri').click();
+      bounce.down();
+      if (!${J(next)}) return null;
+      for (const end = performance.now() + 5000; performance.now() < end; await new Promise((r) => setTimeout(r))) {
+        const b = () => ${view(next)}?.querySelector('.akb .btn.pri');
+        if (b()) return bounce.up(${J(`ask:${next}`)}, b);
+      }
+      return false;
+    })()`);
+    if (next) assert.equal(bounced, true, "the next ask came up, its answer under the hand");
     const sent = await waitFor("the venue answered", () => (askRow(app.hub, s.venue)?.state === "answered" ? askRow(app.hub, s.venue) : null));
     const ans = Object.fromEntries((sent.parts ?? []).map((p) => [p.id, p.answer ?? null]));
     assert.deepEqual(ans.venue?.value, { kind: "chosen", options: ["park"] });
@@ -364,11 +421,8 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     assert.deepEqual(ans.rain?.value, { kind: "text", text: "Move under the trees" });
     assert.equal(ans.food, null, "skipped: left out");
     assert.deepEqual(ans.book?.value, { kind: "yes" });
-    const next = order.slice(i + 1)[0] ?? null;
     if (next) {
       await app.until(`location.hash.endsWith(${J(`/inbox/${next}`)}) && !!${view(next)}?.querySelector('.akb .btn')`, 15_000);
-      // A press the moment it opened does not count.
-      await app.run(`${view(next)}.querySelector('.akb .btn.pri')?.click()`);
       await sleep(300);
       assert.equal(askRow(app.hub, next)?.state, "open", "the ask that opened by itself took no press yet");
     }
@@ -382,16 +436,25 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     step("ticks in a run share one toast and one Undo; a row that just moved takes no press");
     await list();
     await settled(app, `row:${s.handbook}`);
-    await app.run(`${li(s.handbook)}.querySelector(':scope > .apr').click()`);
+    // Ticked, then the row that closes up under the hand pressed at once (a mouse's bounce): not taken. The one that deletes,
+    // pressed as soon as any other row takes a press, is not either: nothing takes that answer back, so it waits longer.
+    const early = await app.run(`(async () => {
+      const F = __pillFocus, bounce = ${BOUNCE}, tick = (l) => l?.querySelector(':scope > .apr'), end = performance.now() + 8000;
+      const until = async (ok) => { while (!ok()) { if (performance.now() > end) return false; await new Promise((r) => setTimeout(r)); } return true; };
+      tick(${li(s.handbook)}).click();
+      bounce.down();
+      if (!(await until(() => !${li(s.handbook)}))) return 'the row never left';
+      if (!(await bounce.up(${J(`row:${s.name}`)}, () => tick(${li(s.name)})))) return 'no press on the next row counts';
+      if (!(await until(() => F.pressCounts(${J(`row:${s.name}`)}, performance.now()) && F.pressCounts(${J(`row:${s.purge}`)}, performance.now())))) return 'no row takes a press';
+      if (F.pressSettled(${J(`row:${s.purge}`)}, performance.now())) return 'the one that deletes waits no longer';
+      tick(${li(s.purge)}).click();
+      return 'pressed';
+    })()`);
+    assert.equal(early, "pressed");
     await waitFor("the handbook published", () => askRow(app.hub, s.handbook)?.state === "answered");
-    await app.until(`!${li(s.handbook)}`);
-    // Rows below the one that left moved up: a press on one at once is not taken.
-    const below = order.slice(order.indexOf(s.handbook) + 1).find((x) => [s.name, s.board].includes(x));
-    if (below) {
-      await app.run(`${li(below)}.querySelector(':scope > .apr')?.click()`);
-      await sleep(250);
-      assert.equal(askRow(app.hub, below)?.state, "open", "a row that just moved takes no press");
-    }
+    await sleep(250);
+    assert.equal(askRow(app.hub, s.name)?.state, "open", "a row that just moved takes no press");
+    assert.equal(askRow(app.hub, s.purge)?.state, "open", "nor the one that deletes, a while longer");
     await settled(app, `row:${s.name}`);
     await app.run(`${li(s.name)}.querySelector(':scope > .apr').click()`);
     await waitFor("the release named", () => askRow(app.hub, s.name)?.state === "answered");

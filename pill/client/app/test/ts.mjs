@@ -31,6 +31,7 @@ export const MODEL_STUBS = {
   "./seen": "const makeSeen = () => ({});",
   "./asks/reviewQueue": "const reviewQueueHasActed = () => false, syncReviewQueueRejoin = () => {};",
   "./asks/reviewQueuePalette": "const registerQuickReviewPaletteCommand = () => () => {};",
+  "./settings/integrations/rows": "const integrationRows = () => ({ requests: () => [] });",
   "./settings/vaultLock": "const vaultLockFrom = () => () => {};",
 };
 

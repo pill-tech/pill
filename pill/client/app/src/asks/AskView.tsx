@@ -57,7 +57,8 @@ import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
 import { leavesBehind, planBefore, waitsOn } from "./planOwn";
 import type { PlanPage } from "./planOwn";
-import { isOwnPart, lateOwnPart } from "./ownParts";
+import { outsideOrDeleting } from "./quick";
+import { isElsewherePart, isOwnPart, lateOwnPart, ownGoesAtOnce } from "./ownParts";
 import type { Value } from "./when";
 import { dismissChanged, heldNow, heldOf, hold, refusedAsRewritten, release, unseenSince } from "./held";
 import { commentFold } from "./commentFold";
@@ -65,9 +66,12 @@ import { expectRev } from "./expect";
 import { withOnce } from "./ShownOnce";
 import { armSetup } from "./setupPush";
 import type { SetupPush } from "./setupPush";
-import { answerManyNow, atOnceNow, batchGoesAtOnce, beginAtOnce, endAtOnce, goesAtOnce, trackAnswer } from "./sendRow";
+import { answerBehind, answerManyNow, atOnceNow, batchGoesAtOnce, beginAtOnce, endAtOnce, goesAtOnce, trackAnswer } from "./sendRow";
+import { isLeaving, leave, stay } from "./leaving";
+import { inboxOrder, readyNext } from "./inboxOrder";
+import { useParked, whileShown } from "../thread/parked";
 import { sayFault, unsay } from "./UndoToast";
-import type { Settled } from "./sendRow";
+import type { Ahead, Settled } from "./sendRow";
 import { sendDraft } from "./Draft";
 import { askNotesFor, clearAskNotes } from "./askNotes";
 import { openNotesOf, revalidatePages } from "./pageCache";
@@ -84,8 +88,8 @@ import { AnswerBar, CommentField, CommentIcon, PartLead, Question, RequestCompos
 import type { Missing } from "./Questions";
 import { Backing, Ledger } from "./Ledger";
 import { OpenSource, ProjectTag, useSource } from "./Provenance";
-import { AskOrigin, fromChannel } from "./AskOrigin";
-import { AskPin, type CarryEnd } from "./AskPin";
+import { AskOrigin } from "./AskOrigin";
+import { AskPin, type AnswerCarry, type CarryEnd } from "./AskPin";
 import { pinsExpected } from "./askPin";
 import { KEEP_LIVE } from "./PinFrame";
 import { CopyIdButton } from "../CopyId";
@@ -96,14 +100,14 @@ import { arriveFrom, handOff, handingOver } from "../kit/handoff";
 import { byHand } from "./byHand";
 import { leftAsk } from "./cleared";
 import { backToList, listPlace, openAsk } from "./openAsk";
-import { inboxPlace, inboxScopeOf, matchesInboxScope } from "./inboxScope";
-import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
+import { inboxPlace, inboxScopeOf } from "./inboxScope";
+import { advanced, clickStart, moved, nextOpen, openedFromList, pressCounts, pressSettled, pressTime, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
 import { createMenuController } from "@ui-sdk/solid/menu";
 import { RQ_ARROWS, RQ_COMPOSITES, RQ_CONTROLS, RQ_OWN_KEYS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, openRequestField, recordQueueAction, reviewQueue, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "./reviewQueue";
 import { titleOf } from "./askTitle";
 import type { QueueAction } from "./reviewQueue";
-import { QueueSnooze, ReviewQueueBar, ReviewQueueKeys, SingleAskFocusBar } from "./ReviewQueueBar";
+import { QueueSnooze, QueueSteps, ReviewQueueBar, ReviewQueueKeys, SingleAskFocusBar } from "./ReviewQueueBar";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "./askExpand";
 import type { About } from "./askToast";
 import { AccessRequestPage, isAccessRequestId } from "../settings/integrations/AccessRequestCard";
@@ -263,26 +267,29 @@ function sameQ(a: QState, b: QState): boolean {
 
 function AskOfRecord(props: { id: string }): JSX.Element {
   const m = useModel();
-  const got = useAskRow(() => props.id);
+  /** Drawn ahead of its turn, or just left (`AskPanes.tsx`): out of sight, it takes no key and no focus, and moves nothing. */
+  const parked = useParked();
+  const got = useAskRow(() => props.id, parked);
   const live = got.row;
   // An update from its asker (`ask.update`) while the ask is open here waits for the member (DESIGN.md, Update strip):
   // nothing moves until Show changes; what they typed and picked stays (`held.ts`). Anything else (an answer, the ask
   // closing, an ask read for the first time) shows at once.
   const [kept, setKept] = createSignal<Row | undefined>(undefined, { ownedWrite: true });
   const updatesOf = (r: Row | null | undefined) => ((r?.updates as unknown[] | undefined) ?? []).length;
+  // Out of sight nothing of it is being read: it is drawn as its asker has it now.
   createEffect(
-    () => live(),
-    (l) => {
+    () => [live(), parked()] as const,
+    ([l, away]) => {
       if (!l) return;
       const k = untrack(kept);
-      if (!k || str(l.state) !== "open" || updatesOf(l) <= updatesOf(k)) setKept(() => l);
+      if (!k || away || str(l.state) !== "open" || updatesOf(l) <= updatesOf(k)) setKept(() => l);
     },
   );
   /** An update from its asker the member has not looked at yet. */
   const waiting = () => {
     const l = live();
     const k = kept();
-    return !!l && !!k && str(l.state) === "open" && updatesOf(l) > updatesOf(k);
+    return !!l && !!k && !parked() && str(l.state) === "open" && updatesOf(l) > updatesOf(k);
   };
   const ask = () => (waiting() ? kept() : live());
   // Answered, it leaves the device's copy: a crumb and a Back to it read the title said here.
@@ -302,8 +309,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const a = ask();
     return !!a && asksMember(a);
   };
-  // Answered here now: open, the member's, and no answer settling.
-  const answerable = () => open() && member() && !got.settling();
+  // Answered here now: open, the member's, and no answer settling, nor one given and still to be sent (`leaving.ts`).
+  const answerable = () => open() && member() && !got.settling() && !isLeaving(props.id);
   const why = () => {
     const a = ask();
     return a && open() && !member() ? readOnlyWhy(a) : "";
@@ -454,24 +461,23 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   // ---- Where it was opened from: the list's order, the stepper, J, K and Escape ----
   const where = untrack(() => inboxScopeOf(place()));
-  const order = createMemo(() => {
-    // Never an ask from a thread that started on a channel (ruling 7): it is in no order, so no "3 of 10" counts it.
-    const listed = m.asks().filter((a) => !fromChannel(m.askThreads().get(str(a.thread))));
-    const asks = where ? listed.filter((a) => matchesInboxScope(m.projectOf(a), where)) : listed;
-    return queueIds(groupsOf(asks));
-  });
+  // Never an ask from a thread that started on a channel (ruling 7): it is in no order, so no "3 of 10" counts it. The open
+  // integration access requests are, first, as the list has them (`inboxOrder.ts`).
+  const order = inboxOrder(m, where);
   const queued = () => openedFromList() === props.id;
   /** Opened in a Review queue session (`reviewQueue.ts`): its bar, its keys and its moving on. Otherwise nothing changes. */
   const rqOn = () => isReviewQueueActive() && queued();
   /** Expanded on its own (`askExpand.ts`): a Quick review's keys over this ask alone, with no queue to move on in. */
   const singleExpanded = () => isAskExpanded(props.id) && !rqOn() && !isPopoutWindow();
+  /** Opened from its thread or by its address: nothing around it to step to, and Back leads where it was opened. */
+  const alone = () => !queued() && !singleExpanded();
   /** Expanded, it goes back beside the Inbox's list: it came from there, and the window still has room for both. */
   const besideAgain = () => singleExpanded() && expandedFromSplit() && inboxWide();
-  /** The thread Snooze puts to sleep from the expanded ask, none while an answer settles: its button, S and the hint read this one. */
-  const snoozeThread = () => (open() && !got.settling() ? threadId() : null);
+  /** The thread Snooze puts to sleep from the ask's own row, none while an answer settles: its button, S and the hint read this one. */
+  const snoozeThread = () => (open() && !got.settling() && !isLeaving(props.id) ? threadId() : null);
   /** The Review queue's Snooze, open (by its button, or S), and the menu itself, which S opens with the focus in it. */
   const [rqSnooze, setRqSnooze] = createSignal(false, { ownedWrite: true });
-  /** In a Quick review, the question the focus is in (its heading too): its options take 1 to 9 and show the keycaps. */
+  /** The question the focus is in (its heading too): its options take 1 to 9 and show the keycaps. */
   const [rqFocusPart, setRqFocusPart] = createSignal("", { ownedWrite: true });
   const snoozeMenu = createMenuController<string>();
   /** This view has moved the Review queue on already (answered, snoozed, dismissed, or gone): never twice. */
@@ -487,6 +493,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     },
   );
   const pos = () => order().indexOf(props.id);
+  // The asks an answer goes on to from here are read and drawn ahead (`askWarm.ts`, `AskPanes.tsx`).
+  readyNext(() => props.id, order, queued, parked);
   // In a Quick review, the order `←` and `→` step through: never an ask it already answered, snoozed or dismissed that
   // is still listed for a moment. The bar's Previous and Next read the same order, so they never offer a step that goes nowhere.
   const rqOrder = () => (rqOn() ? order().filter((id) => id === props.id || !isQueueActedOn(id)) : order());
@@ -517,6 +525,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    *  is another view: the one left never moves the member). */
   let gone = false;
   onCleanup(() => (gone = true));
+  // Left, it is drawn a moment longer out of sight, and never comes back: opened again, the ask is another view.
+  createEffect(parked, (away, was) => void (away && was === false && (gone = true)));
   const onThisAsk = () => {
     if (gone) return false;
     const s = untrack(place).screen;
@@ -562,7 +572,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   /** The thread that raised it stands right above it: the line under the title need not say it again. */
   const underThread = createMemo(() => !!threadId() && trailThread() === threadId());
 
-  onSettled(() => {
+  whileShown(parked, () => {
     // A modal over this view (an HtmlView full screen, a sheet, a dialog) has the keys: J, K, A and Escape are its,
     // whether focus went into it or not. One that holds this view is not over it.
     const modalOver = () => {
@@ -652,13 +662,19 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         arrows: pressedIn(e, RQ_ARROWS),
         rtl: getComputedStyle(root).direction === "rtl",
         answerable: answerable(),
-        snoozable: singleExpanded() ? !!snoozeThread() : open() && !!threadId(),
-        single: singleExpanded(),
+        snoozable: rqOn() ? open() && !!threadId() : !!snoozeThread(),
+        single: singleExpanded() || alone(),
       });
       if (!act) return false;
       if (act.do === "exit" && singleExpanded()) {
         e.preventDefault();
         leaveExpanded();
+        return true;
+      }
+      // Opened from its thread, or by its address: Escape goes back where it was opened, as its trail does.
+      if (act.do === "exit" && alone()) {
+        e.preventDefault();
+        if (onThisAsk()) back();
         return true;
       }
       switch (act.do) {
@@ -710,9 +726,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (inPath(e, ".slm")) return;
       // A toast or the announcer has its own Escape (as PinFrame and full screen leave it), whatever is under it.
       if (inPath(e, KEEP_LIVE)) return;
-      // Expanded, an ask opened from its thread has the keys too.
+      // Every ask open here has the keys, however it was opened (owner, 30 Dec 2026); a window of its own has none.
       const single = singleExpanded();
-      if (!queued() && !single) return;
+      if (isPopoutWindow()) return;
       if (modalOver()) return;
       // A pinned file in the column has its own keys (a sheet's grid, a document's text): in a Quick review none of the
       // queue's, J, K or A is taken from it, and nothing is prevented. An Escape it left alone (nothing open in it to
@@ -724,18 +740,13 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         // J and K step nowhere: the ask stands alone.
         if (queueKey(e, t) || /^[jk]$/i.test(e.key)) return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        backToList();
-        return;
+      if (!rqOn() && !single) {
+        // Beside the list, or in its place: a Quick review's keys, over the list's own order. A pinned file's are its own.
+        if (e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;
+        if (queueKey(e, t)) return;
       }
       const k = e.key.toLowerCase();
-      if (k === "j" || k === "k") {
-        // A pinned file's own J and K (a document's text, a sheet's grid): never a step.
-        if (pressedIn(e, RQ_OWN_KEYS)) return;
-        e.preventDefault();
-        step(k === "j" ? 1 : -1);
-      } else if (k === "a" && (pressedIn(e, RQ_OWN_KEYS) || pressedIn(e, RQ_COMPOSITES))) {
+      if (k === "a" && (pressedIn(e, RQ_OWN_KEYS) || pressedIn(e, RQ_COMPOSITES))) {
         // A in a pinned file or a widget of its own (a grid, a tree, a toolbar): the widget's key, never an answer.
         return;
       } else if (k === "a" && !e.repeat && answerable() && focusSecretIn(document.querySelector(`.main.akv[data-ask="${CSS.escape(props.id)}"]`) ?? document)) {
@@ -776,10 +787,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       return sec && root.contains(sec) ? (sec.dataset.part ?? "") : "";
     };
     const into = (e: FocusEvent) => {
-      if (untrack(rqOn) || untrack(singleExpanded)) setRqFocusPart(partOf(e.target));
+      if (!isPopoutWindow()) setRqFocusPart(partOf(e.target));
     };
     const out = (e: FocusEvent) => {
-      if ((untrack(rqOn) || untrack(singleExpanded)) && !(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
+      if (!(e.relatedTarget instanceof Node && root.contains(e.relatedTarget))) setRqFocusPart("");
     };
     root.addEventListener("focusin", into);
     root.addEventListener("focusout", out);
@@ -802,10 +813,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     return target();
   });
 
-  // The ask before it leaves as this one is first drawn, before it is painted (`kit/handoff.ts`).
+  // It comes to rest as it is first in sight, before it is painted (`kit/handoff.ts`).
   let drawnOnce = false;
   createEffect(
-    () => !!ask(),
+    () => !!ask() && !parked(),
     (has) => {
       if (!has || drawnOnce) return;
       drawnOnce = true;
@@ -816,38 +827,46 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const hid = `akv-${props.id}-h`;
   // Opened, the ask's title takes the focus (once), with no ring: Tab starts inside the ask.
   let focused = false;
+  let firstTry = true;
+  const takeTitle = (): void => {
+    if (gone || !titleWaits || !focused) return;
+    const at = document.activeElement;
+    const h = document.getElementById(hid);
+    if (firstTry) {
+      firstTry = false;
+      // Never taken from a control of this ask the member already reached (More, opening its menu), nor from a
+      // menu or window open over it: that would close what they just opened.
+      // One closing (its exit still drawn) holds nothing: the focus it leaves is this title's.
+      if (at instanceof Element && (at.closest(`.main.akv[data-ask="${CSS.escape(props.id)}"]`) || at.closest("[role=menu]:not([data-ending-style]), [role=dialog]:not([data-ending-style])"))) return void (titleWaits = false);
+      h?.focus({ preventScroll: true });
+    } else if (h && at !== h && (!at || at === document.body)) h.focus({ preventScroll: true });
+  };
+  // Given in the step that shows it. It can be lost with nothing to say so (the title drawn again as the screen settles, a
+  // menu that closed after it), so it is looked at a few times more, and only where the focus is nowhere: one the member
+  // moved elsewhere is theirs. While the app's frame is inert (the first sync's screen over a page just loaded, the App
+  // lock) it can take none: given as that is lifted.
   createEffect(
-    () => !!ask(),
-    (has) => {
-      if (!has || focused) return;
+    () => !!ask() && !parked(),
+    (on) => {
+      if (!on || focused) return;
       focused = true;
-      // Tried until the title holds it: the ask can be known while the app's frame is still inert (the first sync's
-      // screen over a page just loaded, the App lock), or its title redrawn as the screen settles, and a focus given
-      // then is lost to the page with nothing to say so. Each frame for a while (longer while inert), and only where
-      // the focus is nowhere: one the member moved elsewhere is theirs.
-      const start = performance.now();
-      let until = start + 1500;
-      let first = true;
-      const place = () => {
-        if (gone || !titleWaits) return;
-        const at = document.activeElement;
-        const h = document.getElementById(hid);
-        if (first) {
-          first = false;
-          // Never taken from a control of this ask the member already reached (More, opening its menu), nor from a
-          // menu or window open over it: that would close what they just opened.
-          // One closing (its exit still drawn) holds nothing: the focus it leaves is this title's.
-          if (at instanceof Element && (at.closest(`.main.akv[data-ask="${CSS.escape(props.id)}"]`) || at.closest("[role=menu]:not([data-ending-style]), [role=dialog]:not([data-ending-style])"))) return;
-          h?.focus({ preventScroll: true });
-        } else if (h && at !== h) {
-          if (at && at !== document.body) return;
-          h.focus({ preventScroll: true });
-        }
-        const now = performance.now();
-        if (h?.closest("[inert]")) until = Math.min(start + 15_000, Math.max(until, now + 1500));
-        if (now < until) requestAnimationFrame(place);
+      queueMicrotask(takeTitle);
+      const looks = [0, 120, 400, 1000, 1500].map((ms) => setTimeout(takeTitle, ms));
+      let lifted: MutationObserver | undefined;
+      queueMicrotask(() => {
+        const held = gone ? null : document.getElementById(hid)?.closest("[inert]");
+        if (!held) return;
+        lifted = new MutationObserver(() => {
+          if (held.hasAttribute("inert")) return;
+          lifted?.disconnect();
+          takeTitle();
+        });
+        lifted.observe(held, { attributes: true, attributeFilter: ["inert"] });
+      });
+      return () => {
+        for (const l of looks) clearTimeout(l);
+        lifted?.disconnect();
       };
-      queueMicrotask(place);
     },
   );
 
@@ -889,8 +908,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   /**
    * A part answered by its own controls (a private value, a sign-in) holds as the answer bar does: while its asker's
    * update waits, the press shows it and sends nothing; just after, or after the ask opened by itself, a press waits.
+   * `sure`: what it sends cannot be taken back (`pressSettled`).
    */
-  const ownSend = (e?: Event): boolean => {
+  const ownSend = (e?: Event, sure = false): boolean => {
     // Answered already, a part of its own is still taken (`partLive`); so is one pressed while an earlier answer is on its
     // way, which `ensureActive` waits for.
     if (!answerable() && !(member() && (going() || state() === "answered" || (got.settling() && ownAtRest().size > 0)))) return false;
@@ -898,7 +918,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       showChanges();
       return false;
     }
-    return pressCounts(`ask:${props.id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e));
+    return (sure ? pressSettled : pressCounts)(`ask:${props.id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e));
   };
 
   // ---- Sending ----
@@ -907,7 +927,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   // The one change that kept the others from being made (`stopped.ts`): gone to once it is drawn to be answered again,
   // whichever screen the answers were sent from.
   createEffect(
-    () => ((pid) => (pid && answerable() && !busy() && openParts().some((p) => str(p.id) === pid) ? pid : null))(stoppedIn(props.id)),
+    () => ((pid) => (pid && !parked() && answerable() && !busy() && openParts().some((p) => str(p.id) === pid) ? pid : null))(stoppedIn(props.id)),
     (pid) => {
       if (!pid) return;
       stopSeen(props.id);
@@ -964,21 +984,29 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /**
    * After an answer taken whole, or sent at once and drawn ahead of the hub: the toast, and from the list's order the
-   * next ask, or the list after the last. A part answered by its own controls (a secret saved) says so in the toast and
-   * moves nothing (`stay`). Says what the toast was about and where the screen went: the next ask, the list (`null`),
+   * next ask that waits (one above it too, after the last), or the list once none does. `own`: a part answered by its own
+   * controls (a secret saved, a pre-flight approval), which lets go of what was typed in it. Says what the toast was about
+   * and where the screen went: the next ask, the list (`null`),
    * or nowhere (`undefined`). `rqSessionId`: the Quick review session the answer was sent in (read by `submit` before
    * any wait), so an answer that lands after the member stepped on (`←`, `→`, which open a sibling in place and so leave
    * this ask no longer the list's) still counts in that session, and never in one started since. `push`: the yes makes a
    * project, whose Project setup discussion is next (`setupPush.ts`): counted, and the screen waits here for it.
    */
-  const after = (taken: Array<{ ask: string; part: string }>, approve: boolean, values: Readonly<Record<string, Row | null | undefined>> = {}, stay = false, rqSessionId: number | null = null, push: SetupPush | null = null): { about: About; went: string | null | undefined } => {
+  const after = (taken: Array<{ ask: string; part: string }>, approve: boolean, values: Readonly<Record<string, Row | null | undefined>> = {}, own = false, rqSessionId: number | null = null, push: SetupPush | null = null): { about: About; went: string | null | undefined } => {
     const about = [aboutNow(taken, approve, values)];
     // Kept by its own controls: nothing typed in it is left to hold on the page (`going`).
-    if (stay) for (const x of taken) dropOwn(x.part);
+    if (own) for (const x of taken) dropOwn(x.part);
     const fromList = queued();
     const sameRqSession = rqSessionId !== null && isReviewQueueActive() && reviewQueue()?.id === rqSessionId;
     showToast({ text: toastText(about), taken, asks: [props.id], reopen: fromList || sameRqSession ? props.id : null, ticks: false }, about);
-    const said = { about: about[0]!, went: undefined as string | null | undefined };
+    return goOn(about[0]!, new Set(taken.map((x) => x.part)), values, rqSessionId, push);
+  };
+
+  /** `after`, once what was done is said: where the screen goes from here. `sent`: the parts just answered. */
+  const goOn = (about: About, sent: ReadonlySet<string>, values: Readonly<Record<string, Row | null | undefined>>, rqSessionId: number | null, push: SetupPush | null): { about: About; went: string | null | undefined } => {
+    const fromList = queued();
+    const sameRqSession = rqSessionId !== null && isReviewQueueActive() && reviewQueue()?.id === rqSessionId;
+    const said = { about, went: undefined as string | null | undefined };
     if (push) {
       if ((sameRqSession || (fromList && isReviewQueueActive())) && !rqAdvanced) {
         rqAdvanced = true;
@@ -986,12 +1014,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       }
       return said;
     }
-    // A part answered by its own controls (a secret saved) stays, except in a Review queue: there the ask counts as
-    // answered and the queue moves on once nothing required is left open on it.
-    if ((!fromList && !sameRqSession) || (stay && !isReviewQueueActive())) return said;
+    if (!fromList && !sameRqSession) return said;
     // A required part still open, or one answered by its own controls (a secret, a sign-in), required or not: it stays.
     // Asked under what was just sent: a verdict pressed was never picked on the page, and may bring a part in.
-    const sent = new Set(taken.map((x) => x.part));
     const askedAfter = activePartIds(parts(), (pid) => (values[pid] as Value | null | undefined) ?? staged(pid));
     if (parts().some((p) => !p.answer && askedAfter.has(str(p.id)) && !sent.has(str(p.id)) && (p.required !== false || isOwnPart(p)))) return said;
     // The answer landed after the member left this ask (the list, another ask, a sibling stepped to, anywhere): they stay
@@ -1003,6 +1028,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       }
       return said;
     }
+    // Its answer still on its way, it waits in no list from this step on, whenever the copy says so (`leaving.ts`).
+    if (atOnceNow(props.id)) leave(props.id);
     // In a Review queue: counted, then the next that waits (one stepped past too), or Queue cleared.
     if (isReviewQueueActive()) return { ...said, went: rqMoveOn("answered") };
     // Expanded on its own: back to the list, never on into another ask.
@@ -1010,10 +1037,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       leaveLast("answered");
       return { ...said, went: null };
     }
-    const next = nextAfter(lastOrder, props.id, new Set(order()));
+    const next = nextOpen(lastOrder, props.id, order());
     if (next) {
-      // The ask that opens by itself waits before a press counts: it came under the pointer, not by the member's hand.
-      moved([`ask:${next}`]);
+      // It came under the hand by the member's own answer: the next press counts at once, but for the bounce of this one.
+      advanced([`ask:${next}`]);
       handOff(rootEl, "answered");
       openAsk(next, { replace: true });
     } else leaveLast("answered");
@@ -1043,8 +1070,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     void settle
       .then((s) => {
         if (s.ok) return void landIn(push, rqSessionId);
-        // Never counted in a Quick review as answered: refused, or taken back by Undo before it went.
+        // It waits again. Never counted in a Quick review as answered: refused, or taken back by Undo before it went.
+        endAtOnce(id, token);
+        stay(id);
         unrecordQueueAction(id);
+        // Still here (another part of the ask was open): answered by its own controls, the part is answerable again.
+        setKeptOwn((was) => new Set([...was].filter((x) => !taken.some((t) => t.part === x))));
         // The screen waited here for the project: the queue moves on from this ask once it is answered again.
         if (push) rqAdvanced = false;
         unsay(taken, s.taken);
@@ -1058,7 +1089,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         moved([`ask:${id}`]);
         openAsk(id);
       })
-      .finally(() => endAtOnce(id, token));
+      .finally(() => {
+        endAtOnce(id, token);
+        stay(id);
+      });
   };
 
   /**
@@ -1076,8 +1110,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (kind) recordQueueAction(kind, props.id);
     const next = nextReviewAsk(lastOrder, props.id, order().filter((id) => !gone.has(id)));
     if (next) {
-      // It comes under the keys, not by the member's hand: a press waits a moment before it counts there.
-      moved([`ask:${next}`]);
+      // Brought by what the member did here, the next press counts at once; the ask gone by itself, a press waits a while.
+      (hand ? advanced : moved)([`ask:${next}`]);
       if (hand) handOff(rootEl, hand);
       openAsk(next, { replace: true });
     } else {
@@ -1113,9 +1147,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (!onThisAsk() || !queued() || !lastOrder.includes(props.id)) return;
     const th = threadId();
     const same = new Set(m.asks().filter((a) => str(a.thread) === th).map((a) => str(a.id)));
-    const next = nextAfter(lastOrder, props.id, new Set(order().filter((id) => !same.has(id))));
+    const next = nextOpen(lastOrder, props.id, order().filter((id) => !same.has(id)));
     if (next) {
-      moved([`ask:${next}`]);
+      advanced([`ask:${next}`]);
       handOff(rootEl, "snoozed");
       openAsk(next, { replace: true });
     } else leaveLast("snoozed", same);
@@ -1145,9 +1179,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (!queued()) return void goBack(needs());
     if (isReviewQueueActive()) return void rqMoveOn("dismissed");
     if (singleExpanded()) return void leaveLast("dismissed");
-    const next = nextAfter(lastOrder, props.id, new Set(order()));
+    const next = nextOpen(lastOrder, props.id, order());
     if (next) {
-      moved([`ask:${next}`]);
+      advanced([`ask:${next}`]);
       handOff(rootEl, "dismissed");
       openAsk(next, { replace: true });
     } else leaveLast("dismissed");
@@ -1177,12 +1211,29 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * for a bounded while, and only then reads each file's save state: the held edits go with the answer only while every
    * pinned file is saved.
    */
-  let carry: ((verdict: "yes" | "no" | null) => Promise<CarryEnd>) | null = null;
-  const carried = (verdict: "yes" | "no" | null): Promise<CarryEnd> => (carry ? carry(verdict) : Promise.resolve(true));
+  let carry: AnswerCarry | null = null;
+  const carried = (verdict: "yes" | "no" | null): Promise<CarryEnd> => (carry ? carry.run(verdict) : Promise.resolve(true));
+  /**
+   * What goes ahead of an answer the screen does not wait for: nothing (null) with no pinned file; with some, what checks
+   * them, when nothing of the member's is on them (`AnswerCarry.clean`). `false`: the answer waits for its carry.
+   */
+  const aheadOf = (verdict: "yes" | "no" | null) => (carry ? (carry.clean(verdict) ?? false) : null);
   /** The carry stopped the answer: refused (its toast says why), felt as one refused (`warning`); What changes? opened, not. */
   const stoppedCarry = (end: Exclude<CarryEnd, true>) => {
     if (end !== "prompted") hapticNotify("warning");
     setBusy(false);
+  };
+  /**
+   * One part's answer, sent now, or behind what goes ahead of it (`answerBehind`): what the toast can take back, and how it
+   * ends. Null when it was refused here before anything went: why is said on the part.
+   */
+  const sendOne = (pid: string, value: Record<string, unknown>, ahead: Ahead | null): { taken: Array<{ ask: string; part: string }>; settle: Promise<Settled> } | null => {
+    const id = props.id;
+    const taken = [{ ask: id, part: pid }];
+    const ends = (settle: Promise<string | null>): Promise<Settled> => settle.then((why) => ({ ok: !why, taken: why ? [] : taken, why: why ?? "" }));
+    if (ahead) return { taken, settle: trackAnswer(taken, answerBehind(id, taken, ahead, () => ends(answerStart(id, pid, value, undefined, { behind: true }).settle))) };
+    const started = answerStart(id, pid, value);
+    return started.sent ? { taken, settle: trackAnswer(taken, ends(started.settle)) } : null;
   };
   /** `verdict` "rest": a yes to every question not answered yet, sent with the others (a bundle's Approve all). */
   const submit = async (e: MouseEvent, verdict?: "yes" | "no" | "always" | "rest") => {
@@ -1199,8 +1250,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const rqSessionId = rqOn() ? (reviewQueue()?.id ?? null) : null;
     // Updated by its asker and not looked at yet: the press shows what changed, and sends nothing it did not read.
     if (waiting()) return showChanges();
-    // An ask that opened by itself after an answer takes a press only once it had been in place a while.
-    if (!pressCounts(`ask:${props.id}`, clickStart(e))) return;
+    // An ask that opened by itself after an answer takes a press only once it had been in place a while: a moment where
+    // Undo takes the answer back, longer where nothing does (it goes outside, deletes, or sends a draft).
+    const final = pressed !== "no" && (outsideOrDeleting(ask() ?? {}) || qs().some((q) => str(spec(q.part).kind) === "draft"));
+    if (!(final ? pressSettled : pressCounts)(`ask:${props.id}`, clickStart(e))) return;
     if (pressed === "rest") {
       if (uploading()) return;
       stageAll(
@@ -1238,16 +1291,15 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const push = armSetup(ask(), [{ part: pid, value }]);
       const draftYes = verdict === "yes" && str(spec(p).kind) === "draft";
       // Nothing to carry and nothing that must go first: the answer goes now and the screen moves on at once.
-      if (!carry && goesAtOnce(props.id, [{ part: p, value, draftYes }])) {
+      const ahead = goesAtOnce(props.id, [{ part: p, value, draftYes }]) ? aheadOf(verdict === "no" ? "no" : "yes") : false;
+      if (ahead !== false) {
         const id = props.id;
         const token = beginAtOnce(id);
         if (!token) return;
-        const started = answerStart(id, pid, value);
-        // Refused here before anything went: said on the part.
-        if (!started.sent) return void endAtOnce(id, token);
-        const taken = [{ ask: id, part: pid }];
-        const said = after(taken, verdict !== "no", { [pid]: { kind: verdict === "always" ? "yes" : verdict } }, false, rqSessionId, push);
-        settleLater(id, token, taken, trackAnswer(taken, started.settle.then((why) => ({ ok: !why, taken: why ? [] : taken, why: why ?? "" }))), said, push, rqSessionId);
+        const now = sendOne(pid, value, ahead);
+        if (!now) return void endAtOnce(id, token);
+        const said = after(now.taken, verdict !== "no", { [pid]: { kind: verdict === "always" ? "yes" : verdict } }, false, rqSessionId, push);
+        settleLater(id, token, now.taken, now.settle, said, push, rqSessionId);
         return;
       }
       setBusy(true);
@@ -1283,7 +1335,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     // Several go in one batch only for an ask the record answers in one (`batchGoesAtOnce`): one that goes outside or
     // deletes is answered part by part after the batch's answer, so it waits for the hub before its toast and Undo.
     const several = list.length > 1;
-    if (!carry && (!several || batchGoesAtOnce(props.id)) && goesAtOnce(props.id, sending.map((q) => ({ part: q.part, value: q.value as Record<string, unknown>, draftYes: isDraftYes(q) })))) {
+    const only = sending.length === 1 ? sending[0]!.value?.kind : null;
+    const ahead = (!several || batchGoesAtOnce(props.id)) && goesAtOnce(props.id, sending.map((q) => ({ part: q.part, value: q.value as Record<string, unknown>, draftYes: isDraftYes(q) }))) ? aheadOf(only === "yes" || only === "no" ? only : null) : false;
+    if (ahead !== false) {
       const id = props.id;
       const token = beginAtOnce(id);
       if (!token) return;
@@ -1291,17 +1345,15 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (!several) {
         const q = sending[0]!;
         const pid = str(q.part.id);
-        const started = answerStart(id, pid, q.value as Record<string, unknown>);
-        if (!started.sent) return void endAtOnce(id, token);
-        const taken = [{ ask: id, part: pid }];
-        const said = after(taken, q.value!.kind === "yes", values, false, rqSessionId, push);
-        settleLater(id, token, taken, trackAnswer(taken, started.settle.then((why) => ({ ok: !why, taken: why ? [] : taken, why: why ?? "" }))), said, push, rqSessionId);
+        const now = sendOne(pid, q.value as Record<string, unknown>, ahead);
+        if (!now) return void endAtOnce(id, token);
+        const said = after(now.taken, q.value!.kind === "yes", values, false, rqSessionId, push);
+        settleLater(id, token, now.taken, now.settle, said, push, rqSessionId);
         return;
       }
-      const now = answerManyNow(
-        id,
-        sending.map((q) => ({ part: str(q.part.id), value: q.value as Record<string, unknown> })),
-      );
+      const answers = sending.map((q) => ({ part: str(q.part.id), value: q.value as Record<string, unknown> }));
+      const behind = answers.map((a) => ({ ask: id, part: a.part }));
+      const now = ahead ? { taken: behind, settle: trackAnswer(behind, answerBehind(id, behind, ahead, () => answerManyNow(id, answers, { quiet: true }).settle)) } : answerManyNow(id, answers);
       const said = after(now.taken, sending.every((q) => q.value?.kind === "yes"), values, false, rqSessionId, push);
       settleLater(id, token, now.taken, now.settle, said, push, rqSessionId);
       return;
@@ -1457,6 +1509,45 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     void until(() => idle() && !!parts().find((p) => str(p.id) === pid)?.answer, 15_000).then(() => setKeptOwn((was) => new Set([...was].filter((x) => x !== pid))));
   };
 
+  /**
+   * A part answered by its own controls, its answer just sent (`OwnSent`): an answer the copy draws ahead of the hub
+   * (`ownGoesAtOnce`: a no, a pre-flight approval) moves the screen on at once, as the bar's does, and is taken back the
+   * same way if refused; one that is only done once the hub says so (a message sent out, a secret, a lease, a payment, a
+   * vault unlocked) moves it on as it is.
+   */
+  const ownSent = (p: Row, value: Value, going: Promise<string | null>) => {
+    const id = props.id;
+    const pid = str(p.id);
+    const rqSessionId = rqOn() ? (reviewQueue()?.id ?? null) : null;
+    const taken = [{ ask: id, part: pid }];
+    const values = { [pid]: value as Row };
+    const yes = value.kind === "yes" || value.kind === "given";
+    const token = ownGoesAtOnce(p, value) ? beginAtOnce(id) : null;
+    if (!token) return void going.then((why) => void (why || after(taken, yes, values, true, rqSessionId)));
+    const settle = trackAnswer(taken, going.then((why) => ({ ok: !why, taken: why ? [] : taken, why: why ?? "" })));
+    settleLater(id, token, taken, settle, after(taken, yes, values, true, rqSessionId), null, rqSessionId);
+  };
+  // What is answered away from the controls here (a sign-in that passed, computer use ready, a payment approved in Link)
+  // is answered by the hub itself: the ask that waited on it alone closes under the member, and the screen goes on as from
+  // any answer. In a Quick review the queue moves on by its own rule (below the sends).
+  let waitedOn: ReadonlySet<string> | null = null;
+  createEffect(
+    () => (!parked() && ask() ? ([state(), got.settling() || busy() || atOnceNow(props.id), parts()] as const) : null),
+    (now) => {
+      if (!now) return;
+      const [st, mine, list] = now;
+      if (st === "open") return void (waitedOn = new Set(list.filter((p) => !p.answer && isElsewherePart(p)).map((p) => str(p.id))));
+      if (mine || st !== "answered" || !waitedOn?.size) return;
+      const done = list.filter((p) => waitedOn!.has(str(p.id)) && p.answer);
+      waitedOn = null;
+      if (!done.length || untrack(rqOn) || !untrack(queued) || !onThisAsk()) return;
+      const values = Object.fromEntries(done.map((p) => [str(p.id), ((p.answer as Row).value ?? null) as Row | null]));
+      const about = untrack(() => aboutNow(done.map((p) => ({ ask: props.id, part: str(p.id) })), true, values));
+      showToast({ text: toastText([about]), taken: [], asks: [props.id], reopen: null, ticks: false }, [about]);
+      untrack(() => goOn(about, new Set(done.map((p) => str(p.id))), values, null, null));
+    },
+  );
+
   /** A part as it is named to the member: the number it has on the page. */
   const answerFirst = (pid: string) => {
     const n = numbers().get(pid);
@@ -1578,35 +1669,16 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     </Show>
   );
 
-  // The keys, on the open ask where moving between asks happens (never on the list): one line, before "3 of 10".
+  // The keys, on every open ask but a phone's: each said only where it does something here, one line, at the row's end.
   const keys = () => (
-    <Show when={queued() && pos() >= 0 && !phone() && !rqOn()}>
-      <p class="kh q akv-kh">
-        <span>
-          <kbd>J</kbd> <kbd>K</kbd>{" "}{t("asks.view.move")}
-        </span>
-        <span>
-          <kbd>A</kbd> {t("asks.answer")}
-        </span>
-      </p>
+    <Show when={!phone()}>
+      <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={rqOn() ? open() && !!threadId() : !!snoozeThread()} single={!rqOn() && (singleExpanded() || alone())} beside={besideAgain()} closes={!rqOn() && !singleExpanded()} />
     </Show>
   );
 
   const stepper = () => (
     <Show when={queued() && pos() >= 0 && !rqOn()}>
-      <span class="akv-sp" role="group" aria-label={t("asks.view.asks")}>
-        <button type="button" class="ib" aria-label={t("asks.view.previous")} title={t("asks.view.previousKey")} disabled={pos() <= 0} onClick={() => step(-1)}>
-          <Ic i="i-upc" class="ic s" />
-        </button>
-        <span class="num akv-pos">
-          <bdi>
-            {t("asks.view.of", { i: pos() + 1, n: order().length })}
-          </bdi>
-        </span>
-        <button type="button" class="ib" aria-label={t("asks.view.next")} title={t("asks.view.nextKey")} disabled={pos() >= order().length - 1} onClick={() => step(1)}>
-          <Ic i="i-down" class="ic s" />
-        </button>
-      </span>
+      <QueueSteps at={pos() + 1} of={order().length} onStep={step} />
     </Show>
   );
 
@@ -1720,9 +1792,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const actions = () => (
     <span class="akv-acts" role="group" aria-label={t("asks.view.this")}>
       <OpenSource ask={ask()!} class="btn ask-src" />
-      {/* Beside the Inbox's list, whose rows leave it to the open ask: Snooze, never while an answer settles. */}
-      <Show when={inboxBeside() && open() && !got.settling() && threadId()}>
-        {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label={t("asks.snooze")} name={str(src.thread()?.title) || undefined} onSnoozed={snoozedBeside} />}
+      {/* Snooze, never while an answer settles: the menu S opens. A phone's is the row's own swipe. */}
+      <Show when={!phone() && !isPopoutWindow() && !rqOn() && !singleExpanded() && snoozeThread()}>
+        {(id) => <SnoozeMenu thread={id()} until={snoozedUntil(src.thread(), now())} class="btn akv-sz" label={t("asks.snooze")} name={str(src.thread()?.title) || undefined} menu={snoozeMenu} onOpen={(o) => setRqSnooze(o)} onSnoozed={snoozedBeside} />}
       </Show>
       {/* Expanded, in the same place: its menu is the one S opens. */}
       <Show when={singleExpanded() && snoozeThread()}>
@@ -1846,7 +1918,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <SecretPart ask={ask()!} part={p()} heading={false} live={partLive(p())} words={wordsTaken(ask(), p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} stick={soleSecretBar()} onKept={(name) => after([{ ask: props.id, part: str(p().id) }], true, { [str(p().id)]: { kind: "secret", saved: name } }, true)} />
+                    <SecretPart ask={ask()!} part={p()} heading={false} live={partLive(p())} words={wordsTaken(ask(), p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} stick={soleSecretBar()} onKept={(name) => after([{ ask: props.id, part: str(p().id) }], true, { [str(p().id)]: { kind: "secret", saved: name } }, true, rqOn() ? (reviewQueue()?.id ?? null) : null)} />
                   </div>
                 </section>
               }
@@ -1860,7 +1932,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     <span class="akv-q">{spendHeading(p(), ask()?.state)}</span>
                   </h2>
                   <div class="akq-b">
-                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} checks={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} checks={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                   </div>
                 </section>
               }
@@ -1875,7 +1947,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <ComputerUsePart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <ComputerUsePart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                   </div>
                 </section>
               }
@@ -1895,12 +1967,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <ConnectPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <ConnectPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too, as any sign-in is ("Use the shared mailbox instead"). */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -1918,7 +1990,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={outwardDraftsOffered() ? inWords(p) : undefined} />
+                    <OutwardDraftPart ask={ask()!} part={p()} heading={false} canEdit={canEdit(str(p().id))} canSaveEdits={hubAsked().has(str(p().id))} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={(e) => ownSend(e, true)} ensureActive={(value) => ensureActive(str(p().id), value)} trail={outwardDraftsOffered() ? inWords(p) : undefined} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never send, sign or lease anything. The button is the card's own,
                         at the end of its answers; the field it opens stands under the card. Under the card from before
                         NI-W5, both stand here. */}
@@ -1928,14 +2000,14 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                         fallback={
                           <div class="ask akv-ctl">
                             <div class="pt">
-                              <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                              <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                             </div>
                           </div>
                         }
                       >
                         <div class="ask akv-ctl od-words">
                           <div class="pt">
-                            <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                            <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                           </div>
                         </div>
                       </Show>
@@ -1954,13 +2026,13 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={inWords(p)} />
+                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} trail={inWords(p)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never send, sign or lease anything. Its button ends the answers;
                         the field it opens stands here. */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl od-words">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words={false} note beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -1978,10 +2050,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <CardApprovalPart ask={ask()!} part={p()} beforeSend={ownSend} onTerms={setTermsTold} />
+                    <CardApprovalPart ask={ask()!} part={p()} beforeSend={ownSend} onTerms={setTermsTold} onSent={(value, going) => ownSent(p(), value, going)} />
                     <div class="ask akv-ctl">
                       <div class="pt">
-                        <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words wordsOnly note={false} beforeSend={ownSend} />
+                        <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words wordsOnly note={false} beforeSend={ownSend} onSent={(value, going) => ownSent(p(), value, going)} />
                       </div>
                     </div>
                   </div>
@@ -1998,12 +2070,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <SecretLeasePart ask={ask()!} part={p()} heading={false} live={partLive(p())} manage={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <SecretLeasePart ask={ask()!} part={p()} heading={false} live={partLive(p())} manage={member()} beforeSend={(e) => ownSend(e, true)} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never send, sign or lease anything. */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -2021,12 +2093,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <VaultUnlockPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <VaultUnlockPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never unlock anything. */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -2044,12 +2116,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <CardSavePart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <CardSavePart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never save a card. */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -2067,12 +2139,12 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <VaultSpendPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    <VaultSpendPart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                     {/* Answered in words here too: words never unlock anything. */}
                     <Show when={partLive(p())}>
                       <div class="ask akv-ctl">
                         <div class="pt">
-                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />
                         </div>
                       </div>
                     </Show>
@@ -2116,7 +2188,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 under={under(p())}
                 // Several questions: a comment is one quiet line under each until it is wanted, never an open field on every one.
                 quiet={!!bundled.bundle() || numbers().size > 1}
-                rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
+                rqOptTarget={!isPopoutWindow() && optTarget() === str(p().id)}
               />
             </Show>
             </Show>
@@ -2149,7 +2221,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   };
 
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} data-stage={sideBySide() ? "" : undefined} data-glanced={glanced() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class={{ main: !parked(), nar: true, akv: true }} data-parked={parked() ? "" : undefined} data-keys={!isPopoutWindow() ? "" : undefined} data-ask={props.id} data-state={state() || undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} data-stage={sideBySide() ? "" : undefined} data-glanced={glanced() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
       {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue. Its
           sync's words stay; narrow, its title stays too. Its trail starts at the screen it was opened on. */}
       <Show
@@ -2184,12 +2256,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
             <SyncChromeStatus />
             <Show when={!isPopoutWindow()}>
               <span class="akv-end">
-                {/* Expanded, or in a Quick review, its keys stand where J, K and A do beside the list: the title never moves. */}
-                <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
-                  <Show when={rqOn()} fallback={keys()}>
-                    <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={open() && !!threadId()} />
-                  </Show>
-                </Show>
+                {/* Expanded, or in a Quick review, they stand where they do beside the list: the title never moves. */}
+                {keys()}
               </span>
             </Show>
           </div>

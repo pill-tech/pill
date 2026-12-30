@@ -79,6 +79,16 @@ export function nextAfter(order: readonly string[], current: string, live: Reado
   return order.slice(i + 1).find((id) => id !== current && live.has(id)) ?? null;
 }
 
+/**
+ * The ask to open after `current` leaves by the member's hand: the next one after it in the order last seen that still
+ * waits, else the first one still waiting (one stepped past, or listed above it); none only when nothing waits at all.
+ * `live`: what waits now, in the list's order.
+ */
+export function nextOpen(order: readonly string[], current: string, live: readonly string[]): string | null {
+  const waits = live.filter((id) => id !== current);
+  return nextAfter(order, current, new Set(waits)) ?? waits[0] ?? null;
+}
+
 /** The list's order as last seen, by either screen: where an ask that has left it stood. */
 let lastQueue: readonly string[] = [];
 export function rememberQueue(ids: readonly string[]): void {
@@ -141,26 +151,49 @@ export const forgetRow = (): void => {
 // ---- The press guard ----------------------------------------------------------------------------------------------
 
 /**
- * An answer never lands on what has only just come under the pointer. A press counts for an ask, or a row's tick, only
- * when that ask or row had been in its place for `HOLD` ms when the press began: the ask that opened by itself after an
- * answer, and every row that moved when another left, came back with Undo or had its group shown whole. Timed from when
- * the press began (its pointer went down, its key went down), not from when it was handled, so a slow machine cannot
- * let a late one through.
+ * An answer never lands on what has only just come under the pointer by itself. A press counts for an ask, or a row's
+ * tick, only when that ask or row had been in its place for a while when the press began: `HOLD` ms for what moved with
+ * nothing the member did (an ask a refusal opened again, a row another device's answer moved, one back with Undo, its
+ * group shown whole); `ADVANCE_HOLD` ms for what their own answer brought, long enough for the second press of a mouse
+ * that bounces and no more, so Approve, Approve, Approve each land (owner, 30 Dec 2026). Timed from when the press began
+ * (its pointer went down, its key went down), not from when it was handled, so a slow machine cannot let a late one
+ * through.
  */
 export const HOLD = 400;
+export const ADVANCE_HOLD = 80;
 
-/** When each guarded thing came into its place, on the page's clock: Infinity while it is drawn and not yet shown. */
+/** When a press on each guarded thing first counts, on the page's clock: Infinity while it is drawn and not yet shown. */
 const placed = new Map<string, number>();
+/** When what the member's own answer brought came into its place (`advanced`). */
+const came = new Map<string, number>();
 
-/** The guarded things that moved: drawn on the next frames, and from then on counted. */
+/** The guarded things that moved by themselves: drawn on the next frames, and `HOLD` ms from then on counted. */
 export function moved(keys: Iterable<string>, now: () => number = () => performance.now()): void {
   const these = [...keys];
   for (const k of these) placed.set(k, Infinity);
   const land = () => {
-    const t = now();
-    for (const k of these) if (placed.get(k) === Infinity) placed.set(k, t);
+    const from = now() + HOLD;
+    for (const k of these) if (placed.get(k) === Infinity) placed.set(k, from);
   };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(land));
+  else land();
+}
+
+/**
+ * The guarded things the member's own answer, snooze, dismissal or step just brought under the hand: a press counts
+ * `ADVANCE_HOLD` ms from now, and never before the frame that first shows them (a press made on what stood there before
+ * is timed from before it).
+ */
+export function advanced(keys: Iterable<string>, now: () => number = () => performance.now()): void {
+  const these = [...keys];
+  const start = now();
+  const from = start + ADVANCE_HOLD;
+  for (const k of these) (placed.set(k, Infinity), came.set(k, start));
+  const land = () => {
+    const at = Math.max(from, now());
+    for (const k of these) if (placed.get(k) === Infinity) placed.set(k, at);
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(land);
   else land();
 }
 
@@ -189,7 +222,7 @@ export function standsAt(el: HTMLElement, within: HTMLElement): number {
 }
 
 /** A guarded thing gone from the page: nothing kept of where it stood. */
-export const forgetPlace = (key: string): void => void placed.delete(key);
+export const forgetPlace = (key: string): void => void (placed.delete(key), came.delete(key));
 
 /** Everything guarded waits again (after Undo, whose toast uncovered what lay under it). */
 export function movedAll(): void {
@@ -214,14 +247,24 @@ export function rowsUnmeasured(on: boolean): void {
   unmeasured = on;
 }
 
-/** Whether a press that began at `at` counts for `key`: it had been in its place for `HOLD` ms by then. */
+/** Whether a press that began at `at` counts for `key`: it had been in its place long enough by then (`moved`, `advanced`). */
 export function pressCounts(key: string, at: number): boolean {
   if (unmeasured && key.startsWith("row:")) return false;
   for (const k of [key, ALL]) {
     const p = placed.get(k);
-    if (p !== undefined && at < p + HOLD) return false;
+    if (p !== undefined && at < p) return false;
   }
   return true;
+}
+
+/**
+ * `pressCounts` for an answer no Undo takes back (a message sent out, a credential leased, anything the ask says cannot be
+ * undone): the short guard of what the member's own answer brought leans on Undo, so this one waits `HOLD` ms whatever
+ * brought it, and a run of Approves never sends what came up under the last of them.
+ */
+export function pressSettled(key: string, at: number): boolean {
+  const c = came.get(key);
+  return pressCounts(key, at) && (c === undefined || at >= c + HOLD);
 }
 
 /** The pointer or key that started the press being handled now, so a click is timed from its start. */
@@ -340,5 +383,5 @@ export function dropToast(only?: Toast): void {
 
 // For the tests only.
 if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
-  (globalThis as { __pillFocus?: unknown }).__pillFocus = { HOLD, pressCounts, moved, movedAll, placed, currentToast, openedFromList, rowToFocus, showToast, dropToast };
+  (globalThis as { __pillFocus?: unknown }).__pillFocus = { HOLD, ADVANCE_HOLD, pressCounts, pressSettled, moved, advanced, movedAll, placed, currentToast, openedFromList, rowToFocus, showToast, dropToast };
 }

@@ -490,7 +490,7 @@ test("the last access request granted, and Notices opened before the hub says so
     await app.until(`(document.querySelector('#mbi-panel-notices .mbi-more')?.click(), ${list}.scrollHeight - ${list}.clientHeight > 400)`, 5_000);
     const top = await app.run(`(${list}.scrollTop = 300, ${list}.scrollTop)`);
     assert.equal(top, 300);
-    assert.deepEqual([await app.run(count), sent.forwardedAt ?? null], ["1", null], "scrolled while the request still waits");
+    assert.deepEqual([await app.run(count), sent.forwardedAt ?? null], ["0", null], "scrolled before the hub has said so, the request counted as gone at the press");
 
     await app.until(`${count} === '0'`, 15_000);
     await sleep(500);

@@ -162,7 +162,7 @@ const FACTS = `(() => {
     return { name: k.textContent, says: w.textContent, at: Math.round(wr.left), clear: Math.round(wr.left - kr.right), name_on: on(k), says_on: on(w), h: Math.round(d.getBoundingClientRect().height) };
   }) : null;
   const tile = v?.querySelector('.akv-m .akp-i.ltr'), tr = tile?.getBoundingClientRect(), lr = tile && wordsOf(tile);
-  const bar = v?.querySelector(':scope > .akv-a > .akb'), b = bar?.getBoundingClientRect(), m = v?.getBoundingClientRect(), kh = v?.querySelector('.akv-kh'), end = v?.querySelector('.akv-nav > .akv-end');
+  const bar = v?.querySelector(':scope > .akv-a > .akb'), b = bar?.getBoundingClientRect(), m = v?.getBoundingClientRect(), kh = v?.querySelector(':is(.akv-kh, .rq-kh)'), end = v?.querySelector('.akv-nav > .akv-end');
   return {
     pointer: matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine',
     overflow: document.documentElement.scrollWidth > innerWidth + 1 || (v ? v.scrollWidth > v.clientWidth + 1 : false),

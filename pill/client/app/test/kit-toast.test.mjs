@@ -758,8 +758,8 @@ test("an open ask under a toast that stays: the ask starts clear of the deck, th
   assert.match(view, /\.bd \.main\.akv\{container:akv-pane\/inline-size\}/);
   // `akv-pane` measures the whole pane (the rows centre the 752px column and keep its 16px sides, never the pane's
   // padding): at 1520px the column clears the 356px toast's side by 12px.
-  assert.match(ruleOf(view, ".bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice],[data-u-leave])"), /padding-inline:0/);
-  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\],\[data-u-leave\]\)>:is\(\.akv-nav,\.sy-off,\.akv-ld,\.akv-nf\),[^{}]*>\.akv-a>:not\(:is\(\.akb,\.akn-foot\)\)\{box-sizing:border-box;width:calc\(100% - 32px\);max-width:752px;margin-inline:auto\}/);
+  assert.match(ruleOf(view, ".bd .app.r27:not(.phn)>.main.akv:is([data-ask],[data-notice])"), /padding-inline:0/);
+  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\]\)>:is\(\.akv-nav,\.sy-off,\.akv-ld,\.akv-nf\),[^{}]*>\.akv-a>:not\(:is\(\.akb,\.akn-foot\)\)\{box-sizing:border-box;width:calc\(100% - 32px\);max-width:752px;margin-inline:auto\}/);
   const pane = view.match(/@container akv-pane \(max-width:1519\.98px\)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/);
   assert.ok(pane, "the desktop's clearance sits in @container akv-pane (max-width:1519.98px)");
   assert.match(ruleOf(pane[1], DESK), /padding-top:calc\(max\(0px, 14px - var\(--u-safe-t\)\) \+ var\(--u-bar\) \+ 14px \+ var\(--u-toast-persistent-h, 52px\) \+ 12px - var\(--akv-lead\)\)/);

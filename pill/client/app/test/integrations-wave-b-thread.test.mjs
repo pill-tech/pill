@@ -47,7 +47,7 @@ async function loadTsx(rel, real = {}) {
 const B = await load("thread/blocks", SYNC_FRAMES);
 const S = await loadTsx("settings/integrations/ThreadSuggestCard");
 // Whose Inbox lists a request is the Inbox's own rule: the real one.
-const R = await loadTsx("settings/integrations/AccessRequestCard", { "../../asks/inboxScope": await load("asks/inboxScope") });
+const R = await loadTsx("settings/integrations/AccessRequestCard", { "../../asks/inboxScope": await load("asks/inboxScope"), "../../asks/leaving": { isLeaving: () => false } });
 
 const start = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "started", harness: "claude-code", model: "opus" } });
 const end = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "ended", outcome: "completed" } });

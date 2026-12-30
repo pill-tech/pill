@@ -53,18 +53,18 @@ html[data-u-at="phone"] .bd .app.r27.phn>.main.akv[data-review-queue]>.pgh>h1.ak
 /* ---- 1 to 9 on the options the keys pick (the question marked `data-rq-opt-target`), as the keys hint does ---- */
 @media (hover:hover) and (pointer:fine){
   @container akv-pane (min-width:593px){
-    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
-    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
+    .bd .main.akv[data-keys] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
+    .bd .main.akv[data-keys] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
     /* The row is a grid of its mark and its words (asks-fixes.css): the key stands at its end, out of the grid, the
        words kept clear of it.
        On a picked or hovered option, whose fill is its own, it steps past that fill, as Recommended does there
        (asks-fixes.css). */
-    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
-    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
+    .bd .main.akv[data-keys] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
+    .bd .main.akv[data-keys] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
       content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
       border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
     }
-    .bd .main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:color-mix(in srgb,var(--u-text) 8%,var(--step));color:var(--u-text)}
+    .bd .main.akv[data-keys] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:color-mix(in srgb,var(--u-text) 8%,var(--step));color:var(--u-text)}
   }
 }
 

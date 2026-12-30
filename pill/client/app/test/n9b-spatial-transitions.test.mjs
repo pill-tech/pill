@@ -703,7 +703,7 @@ test("Inbox: the guard's measure reads true layout first (moves stopped), calls 
   const body = n.slice(i, n.indexOf("const matters", i));
   const sample = body.indexOf("reflow.sample()");
   const read = body.indexOf("getBoundingClientRect().top - base");
-  const moved = body.indexOf("moved(shifted)");
+  const moved = body.indexOf("moved)(shifted)");
   const commit = body.indexOf("reflow.commit(");
   assert.ok(sample > 0 && sample < read && read < moved && moved < commit, JSON.stringify({ sample, read, moved, commit }));
   assert.match(n, /reflow\.dispose\(\);/);

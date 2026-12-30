@@ -918,8 +918,8 @@ test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, th
   // The ask page's gutter at tablet widths, centred past 752px: ask-view.css's 752px column 16px in each side, the
   // one rule that holds it (asks-focus.css's end padding under it was dead and is gone; #32068 N4).
   const view = src("asks/ask-view.css");
-  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\],\[data-u-leave\]\)\{padding-inline:0\}/, "the pane leaves the gutters to its rows");
-  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\],\[data-u-leave\]\)>:is\(\.akv-nav,\.sy-off,\.akv-ld,\.akv-nf\),[^{}]*>\.akv-a>:not\(:is\(\.akb,\.akn-foot\)\)\{box-sizing:border-box;width:calc\(100% - 32px\);max-width:752px;margin-inline:auto\}/, "its column 752px at most, centred");
+  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\]\)\{padding-inline:0\}/, "the pane leaves the gutters to its rows");
+  assert.match(view, /\.bd \.app\.r27:not\(\.phn\)>\.main\.akv:is\(\[data-ask\],\[data-notice\]\)>:is\(\.akv-nav,\.sy-off,\.akv-ld,\.akv-nf\),[^{}]*>\.akv-a>:not\(:is\(\.akb,\.akn-foot\)\)\{box-sizing:border-box;width:calc\(100% - 32px\);max-width:752px;margin-inline:auto\}/, "its column 752px at most, centred");
   assert.doesNotMatch(src("design/asks-focus.css"), /\.main\.akv\{[^}]*padding-(?:right|inline(?:-end)?)\s*:/, "no end padding for every `.main.akv`: ask-view.css's is the one");
   // A notice's own page is named in the same rule (`data-notice`, NoticeView.tsx): one column for both, none of its own.
   assert.match(src("asks/NoticeView.tsx"), /class="main nar akv akn-focus" data-notice=\{props\.id\}/);

@@ -481,6 +481,20 @@ function raise(): void {
   }
 }
 
+let raising = false;
+/**
+ * Raised once what the press changes is all on the page, still ahead of the frame: opening the host lays the page out, and
+ * a toast shown first (an answer's, then the next ask drawn) had it laid out twice.
+ */
+function raiseSoon(): void {
+  if (raising) return;
+  raising = true;
+  queueMicrotask(() => {
+    raising = false;
+    raise();
+  });
+}
+
 /**
  * Shows a toast and says its id. `toast("Saved")`, `toast("Dismissed", { label: "Undo", run })`, or the whole of it:
  * `toast({ id, text, subtitle, tone, icon, actions, details, duration, ... })`. One with the id of a toast that is up
@@ -494,7 +508,7 @@ export function toast(a: string | ToastOptions, action?: ToastAction): string {
   const before = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id)?.text;
   const id = model.show(o);
   if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
-  raise();
+  raiseSoon();
   relayout();
   return id;
 }

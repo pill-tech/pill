@@ -511,10 +511,10 @@ test("the keys' hint on a notice beside the list is an ask's own, and comes and 
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     await app.until(`[${[...asks, one, two, three].map(ROW).join(", ")}].every(Boolean)`, 20_000);
 
-    // The hint as drawn: its words, its type, and where it stands in the head. An ask's says A Answer too, and has its
-    // stepper after it; a notice has nothing to answer.
+    // The hint as drawn: its words, its type, and where it stands in the head. An ask's says every key it
+    // takes (Enter, S, N, the arrows, Esc); a notice has nothing to answer.
     const hint = (id) => `(() => {
-      const nav = ${VIEW(id)}?.querySelector('.akv-nav'), k = nav?.querySelector('.akv-kh');
+      const nav = ${VIEW(id)}?.querySelector('.akv-nav'), k = nav?.querySelector('.akv-end > :is(.akv-kh, .rq-kh)');
       if (!k || !k.getClientRects().length) return null;
       const s = getComputedStyle(k), c = getComputedStyle(k.querySelector('kbd')), n = nav.getBoundingClientRect(), r = k.getBoundingClientRect(), x = nav.querySelector('.akv-x').getBoundingClientRect();
       return { words: k.textContent.replace(/\\s+/g, ' ').trim(), type: [s.fontSize, s.fontWeight, s.color, c.fontSize, c.fontWeight, c.color, c.borderRadius, c.height], end: Math.round(n.right - r.right), off: Math.round(Math.abs((r.top + r.bottom - x.top - x.bottom) / 2)) };
@@ -529,7 +529,7 @@ test("the keys' hint on a notice beside the list is an ask's own, and comes and 
     await app.until(`!!${hint(two)}`, 15_000);
     const told = await app.run(hint(two));
     assert.deepEqual([told.words, told.type, told.end], ["J K Move", asked.type, 0], `an ask's hint, at the head's end: ${J({ asked, told })}`);
-    assert.ok(asked.words.startsWith("J K Move") && told.off <= 1, `on Close's line: ${J({ asked, told })}`);
+    assert.ok(asked.words.includes("← → Move") && asked.words.includes("Enter Answer") && told.off <= 1, `on Close's line: ${J({ asked, told })}`);
     // The title reads as an ask's does, on the same line of the pane, and its time as its row's.
     assert.deepEqual(await app.run(title(two)), askTitle, "whatever the pointer: Close is a finger's size where the stepper is");
     assert.equal(await app.run(`${VIEW(two)}.querySelector('.akv-m > .akv-fact:last-of-type > bdi').textContent`), await app.run(`${ROW(two)}.querySelector('.akr-at').textContent`));

@@ -8,6 +8,7 @@ import type { Row } from "@pill/sync";
 import { send } from "../sync";
 import { hapticNotify } from "../platform/haptics";
 import { answering } from "./askRow";
+import { refusalWords } from "./refusalWords";
 
 /** The hub's answer to one `ask.answer`. */
 export type Answered = Awaited<ReturnType<typeof send>["answer"]>;
@@ -36,3 +37,10 @@ export function answerFelt(ask: string, part: string, value: Row | Record<string
     },
   );
 }
+
+/** How an answer sent here ends, for the ask's screen (`OwnSent`): null once the hub took it, else why not, in plain words. */
+export const whyNot = (going: Promise<Answered>): Promise<string | null> =>
+  going.then(
+    (a) => (a.ok ? null : refusalWords(a.reason)),
+    (e: unknown) => refusalWords(e instanceof Error ? e.message : "connection"),
+  );

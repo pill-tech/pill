@@ -694,7 +694,7 @@ test("NI-W5: one press sends the member's edit first, then the yes; Reset edits 
   const saved = send.indexOf("await save(e)");
   const yes = send.indexOf('answerOnce(ask, part, { kind: "yes" }');
   assert.ok(saved > 0 && yes > saved, "the edit is saved before the yes is sent");
-  assert.match(send, /setWhy\(s\.why \|\| \(await answerOnce/, "a refused edit never sends the yes");
+  assert.match(send, /const going = s\.why \? null : answerOnce\(/, "a refused edit never sends the yes");
   assert.ok(!/Save edits|>\s*Discard\s*</.test(part), "no separate save: one press sends");
   assert.match(part, /Reset edits/);
   assert.ok(!/Unsaved edits/.test(part));

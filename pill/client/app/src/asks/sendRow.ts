@@ -24,6 +24,9 @@ import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
 import type { Planned } from "./rowAnswer";
 import { hapticNotify } from "../platform/haptics";
+import { leave, stay } from "./leaving";
+import { sentByHand } from "./byHand";
+import { otherAnswer } from "./setupPush";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -101,6 +104,8 @@ export function markUndone(ask: string): void {
   undone.add(ask);
   // The ask is the member's to answer again at once: a press on it never waits on the answer Undo took back.
   atOnce.delete(ask);
+  // One still waiting to be sent never will be: the ask waits again now.
+  stay(ask);
 }
 
 /**
@@ -171,7 +176,7 @@ export function goesAtOnce(ask: string, answers: readonly { part: Row; value: Re
  * held; answered only part by part (`left_asks`), each goes as its own button sends it, stopping at the first refused;
  * refused, why is said on each part and what it held stays. Call it only when `goesAtOnce` says so.
  */
-export function answerManyNow(ask: string, answers: readonly PlannedAnswer[]): { taken: Taken[]; settle: Promise<Settled> } {
+export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], opts?: { quiet?: boolean }): { taken: Taken[]; settle: Promise<Settled> } {
   const sent = answers.map((p) => {
     // The comment's files and references go with each answer (`note_files`, `note_refs`), as its own button sends them.
     const { value, note, ...carried } = joinNotes(ask, p.part, p.value);
@@ -200,7 +205,8 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[]): {
     return { taken, settle: trackAnswer(taken, felt(Promise.resolve(refuse(refusalWords(e instanceof Error ? e.message : "connection"), false)))) };
   }
   // Sent: felt now, on the tap, as the copy draws it answered, never once the hub answers (`felt` warns if refused).
-  hapticNotify("success");
+  // `quiet`: felt already, on the press it waited behind (`answerBehind`).
+  if (!opts?.quiet) hapticNotify("success");
   const settle = out.answer.then(
     async (res): Promise<Settled> => {
       if (!res.ok) return refuse(refusalWords(res.reason), isRewrittenRefusal(res.reason), [], stoppedPart(res.rejected));
@@ -226,6 +232,41 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[]): {
     (e: unknown) => refuse(refusalWords(e instanceof Error ? e.message : "connection"), false),
   );
   return { taken, settle: trackAnswer(taken, felt(settle)) };
+}
+
+/** Why what goes ahead of an answer stops it, in plain words; null: the answer may go. */
+export type Ahead = () => Promise<string | null>;
+
+/**
+ * An answer given now and sent once what goes ahead of it has gone (`ahead`: a pinned file checked against the hub, and
+ * what the member wrote on one not drawn yet, `AskPin.tsx`): the screen moves on in the press that gave it, and the ask
+ * waits in no list meanwhile (`leaving.ts`). The hub hears them in the order they would go one by one: `ahead` whole, then
+ * the answer (`send`). Stopped, nothing is sent, and why is said on each part, as a refusal is; Undo pressed meanwhile
+ * sends nothing either. Felt once, on the tap, and again only if it did not go.
+ */
+export function answerBehind(ask: string, taken: readonly Taken[], ahead: Ahead, send: () => Promise<Settled>): Promise<Settled> {
+  undone.delete(ask);
+  leave(ask);
+  otherAnswer(ask);
+  hapticNotify("success");
+  const settle = (async (): Promise<Settled> => {
+    try {
+      const why = await ahead().catch((e: unknown) => refusalWords(e instanceof Error ? e.message : "connection"));
+      if (undone.has(ask)) return { ok: false, taken: [], why: "", undone: true };
+      if (why) {
+        for (const t of taken) hold(ask, t.part, { why });
+        hapticNotify("warning");
+        return { ok: false, taken: [], why };
+      }
+      return await send();
+    } finally {
+      // Sent and taken, the copy has let the ask go by now; else it waits again.
+      stay(ask);
+    }
+  })();
+  // It leaves by the member's hand from the press on, not from the moment it is sent (`cleared.ts`).
+  sentByHand("ask.answer", { ask }, settle);
+  return settle;
 }
 
 /** A part answered on its own inside a batch: the batch is felt once, as a whole (`felt`, `sendRow`). */

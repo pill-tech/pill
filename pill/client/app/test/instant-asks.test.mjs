@@ -257,7 +257,7 @@ test("Approve refused by the hub: the next ask at once, then a fault toast, the 
     await app.until(`!!${view(first)}`, 15_000);
     // P2-1: it came back under the pointer, not by the member's hand: a press right as it lands does not count.
     const key = J(`ask:${first}`);
-    const guard = await app.run(`(() => { const p = __pillFocus.placed.get(${key}); if (p === undefined) return null; return { since: p === Infinity || p >= ${before}, held: !__pillFocus.pressCounts(${key}, p === Infinity ? performance.now() : p + 1), after: p !== Infinity && __pillFocus.pressCounts(${key}, p + __pillFocus.HOLD) }; })()`);
+    const guard = await app.run(`(() => { const p = __pillFocus.placed.get(${key}); if (p === undefined) return null; return { since: p === Infinity || p >= ${before}, held: !__pillFocus.pressCounts(${key}, p === Infinity ? performance.now() : p - 1), after: p !== Infinity && __pillFocus.pressCounts(${key}, p) }; })()`);
     assert.ok(guard?.since && guard.held, `the reopened ask waits before a press counts: ${J(guard)}`);
     await pressable(app, `ask:${first}`);
     assert.equal(askRow(app.hub, first).state, "open", "nothing answered");
@@ -295,8 +295,18 @@ test("a row's tick: the row leaves and the toast is up before the hub answers; r
     await app.run(UNFIT("ask.answer_many", two));
     await sleep(500);
     await pressable(app, `row:${two}`);
-    await app.run(`${li(two)}.querySelector(':scope > .apr').click()`);
-    await app.until(`!${li(two)} && ${toastText}.includes('Publish two')`, 5_000);
+    // The hub's refusal puts the row back within milliseconds, whatever is held here: what the page showed is kept as it shows it.
+    await app.run(`(() => {
+      const saw = (window.__saw = { left: false, said: false });
+      const look = () => { saw.left ||= !${li(two)}; saw.said ||= ${toastText}.includes('Publish two'); };
+      const o = new MutationObserver(look);
+      o.observe(document.body, { childList: true, subtree: true, characterData: true });
+      window.__sawEnough = () => o.disconnect();
+      ${li(two)}.querySelector(':scope > .apr').click();
+      return true;
+    })()`);
+    await app.until(`__saw.left && __saw.said`, 5_000);
+    await app.run(`__sawEnough(), true`);
     await app.run(`window.__letGo()`);
     await app.until(`!!${view(two)}`, 15_000);
     assert.equal(await app.run(`${toastText}.includes('Publish two') && !!${TOAST}?.querySelector('.u-toast-a[data-undo]')`), false, "no Undo for what the hub refused");

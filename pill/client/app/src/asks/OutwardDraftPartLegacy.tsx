@@ -252,7 +252,9 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
     // Its edit refused, rewritten under it or lost on the way: nothing went, felt as one refused (`warning`), as
     // AskCard's are. Sent, `answerOnce` feels it (`answerFelt`).
     if (s.why) hapticNotify("warning");
-    setWhy(s.why || (await answerOnce(ask, part, { kind: "yes" }, s.rev)));
+    const going = s.why ? null : answerOnce(ask, part, { kind: "yes" }, s.rev);
+    if (going) props.onSent?.({ kind: "yes" }, going);
+    setWhy(s.why || (await going) || "");
     setBusy("");
   };
 
@@ -262,7 +264,10 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
     setBusy("no");
     setWhy("");
     const [ask, part] = [askId(), pid()];
-    const w = (await props.ensureActive?.({ kind: "no" })) || (await answerOnce(ask, part, { kind: "no" }));
+    const stuck = await props.ensureActive?.({ kind: "no" });
+    const going = stuck ? null : answerOnce(ask, part, { kind: "no" });
+    if (going) props.onSent?.({ kind: "no" }, going);
+    const w = stuck || (await going) || "";
     if (!w) forget();
     setWhy(w);
     setBusy("");

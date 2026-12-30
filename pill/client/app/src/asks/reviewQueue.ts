@@ -9,11 +9,12 @@
 
 import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
-import { fromChannel, groupsOf, nextAfter, queueIds } from "./focusQueue";
+import { fromChannel, groupsOf, nextOpen, queueIds } from "./focusQueue";
 import { inboxScopeOf, isHomeScope, matchesInboxScope, type InboxScopeId } from "./inboxScope";
 import { onAskOpenedFromList, openAsk } from "./openAsk";
 import { collapseExpandedAsk } from "./askExpand";
 import { place } from "../route";
+import { requestOpen, requestProject } from "../shell/inbox";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 
@@ -53,12 +54,13 @@ function actedOn(q: ReviewQueue | null): Set<string> {
 
 /**
  * The asks that wait, in the Inbox's order: never a channel thread's (ruling 7, `fromChannel`), only `project`'s when
- * one is given (Home's own: `HOME_SCOPE`), Blocking then Non-blocking (`groupsOf`), each group newest first.
+ * one is given (Home's own: `HOME_SCOPE`), Blocking then Non-blocking (`groupsOf`), each group newest first. The open
+ * integration access requests (`requests`, as the device lists them) come first, as the Inbox lists them.
  */
-export function waitingQueueIds(asks: readonly Row[], askThreads: ReadonlyMap<string, Row>, projectOf: (a: Row) => string | null | undefined, project?: string | null): string[] {
+export function waitingQueueIds(asks: readonly Row[], askThreads: ReadonlyMap<string, Row>, projectOf: (a: Row) => string | null | undefined, project?: string | null, requests: readonly Row[] = []): string[] {
   const listed = asks.filter((a) => !fromChannel(askThreads.get(str(a.thread))));
   const scoped = project ? listed.filter((a) => matchesInboxScope(projectOf(a), project)) : listed;
-  return queueIds(groupsOf(scoped));
+  return [...requests.filter((r) => requestOpen(r) && matchesInboxScope(requestProject(r), project)).map((r) => str(r.id)), ...queueIds(groupsOf(scoped))];
 }
 
 /** Where `startReviewQueue` reads the waiting asks when it is given none: the Inbox drawn now registers its own. */
@@ -248,10 +250,7 @@ export function reviewQueuePosition(currentAskId: string, liveOrder: readonly st
  * else the first one still waiting that was stepped past; none when the queue is clear. `acted`: those already done.
  */
 export function nextQueueAsk(lastOrder: readonly string[], currentId: string, liveOrder: readonly string[], acted: ReadonlySet<string> = new Set()): string | null {
-  const live = liveOrder.filter((id) => id !== currentId && !acted.has(id));
-  const after = nextAfter(lastOrder, currentId, new Set(live));
-  if (after) return after;
-  return live[0] ?? null;
+  return nextOpen(lastOrder, currentId, liveOrder.filter((id) => !acted.has(id)));
 }
 
 /** `nextQueueAsk` for the session running now. */

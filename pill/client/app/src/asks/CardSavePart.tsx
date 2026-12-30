@@ -64,6 +64,7 @@ export function CardSavePart(props: VaultUnlockPartProps): JSX.Element {
           trail={props.trail}
           beforeSend={props.beforeSend}
           ensureActive={props.ensureActive}
+          onSent={props.onSent}
         />
       </Show>
     </section>

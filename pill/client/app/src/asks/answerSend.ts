@@ -98,12 +98,13 @@ export async function answerEach(ask: string, go: ReadonlyArray<{ part: Row; val
  * that sends the answer, in this same call, as the copy draws it answered (never after the hub's round trip, which
  * lands long after the card has gone); a warning if it is refused, here or later by the hub. Never success twice.
  */
-export function answerStart(ask: string, part: string, value: Record<string, unknown>, note?: string, opts?: { quiet?: boolean }): { sent: boolean; settle: Promise<string | null> } {
+export function answerStart(ask: string, part: string, value: Record<string, unknown>, note?: string, opts?: { quiet?: boolean; behind?: boolean }): { sent: boolean; settle: Promise<string | null> } {
   const warn = (): void => {
     if (!opts?.quiet) hapticNotify("warning");
   };
-  // An answer to another ask: a made project's setup discussion no longer takes the screen (`setupPush.ts`).
-  otherAnswer(ask);
+  // An answer to another ask: a made project's setup discussion no longer takes the screen (`setupPush.ts`). One sent
+  // behind something else (`behind`) said so as it was given: the member may have answered another ask since.
+  if (!opts?.behind) otherAnswer(ask);
   // A file of the comment still on its way up: nothing is sent until it is (the buttons say Uploading…).
   if (noteGoing(heldNow(ask, part))) {
     hold(ask, part, { why: NOTE_UPLOADING() });
@@ -134,7 +135,7 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
       return Promise.resolve(finish(refusalWords(e instanceof Error ? e.message : "connection"), false));
     }
     // Sent: felt now, on the tap, not once the hub answers.
-    if (!opts?.quiet) hapticNotify("success");
+    if (!opts?.quiet && !opts?.behind) hapticNotify("success");
     const refused = (why: string | null): string | null => {
       if (why) warn();
       return why;

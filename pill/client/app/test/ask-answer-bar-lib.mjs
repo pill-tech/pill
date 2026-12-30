@@ -144,10 +144,10 @@ const STILL = (el) => `(async () => {
 })()`;
 
 /**
- * The ask on screen, dismissed as a member does (More, Dismiss ask, and its question's own Dismiss), and where its parts
- * stood as it left: `live`, read from the ask itself at the moment its picture is taken (kit/handoff.ts copies the pane
- * then), and `left`, the same parts in the picture before it is painted once, its motion at its start. The harness keeps
- * the app still unless asked (`__PILL_MOTION__`). `press(x, y)`: the browser's own press. Null parts: no picture was made.
+ * The ask on screen, dismissed as a member does (More, Dismiss ask, and its question's own Dismiss): where its parts stood
+ * (`was`), where the next ask's stand on the first frame that shows it (`now`; null once none is left), and how many
+ * copies of an ask were ever in the page meanwhile (kit/handoff.ts makes none). `gutter`: the room each one's own scrollbar
+ * takes, a long ask's alone. `press(x, y)`: the browser's own press.
  */
 export async function dismissed(app, press, id) {
   const at = async (el) => {
@@ -159,25 +159,24 @@ export async function dismissed(app, press, id) {
   await app.until(`!!document.querySelector('.akd .akd-go')`, 15_000);
   await app.run(`(() => {
     globalThis.__PILL_MOTION__ = true;
-    const v = ${paneOf(id)}, copy = v.cloneNode, seen = (window.__left = { live: null, left: null });
-    const read = (root) => Object.fromEntries([['head', '.akv-h'], ['body', '.akv-b'], ['bar', ${J(`${BAR}, ${SECRET_BAR}`)}]].map(([k, q]) => {
-      const r = root.querySelector(q)?.getBoundingClientRect();
-      return [k, r ? { l: r.left, r: r.right, t: r.top } : null];
-    }));
-    v.cloneNode = function (deep) { delete v.cloneNode; seen.live = read(v); return copy.call(v, deep); };
-    const look = new MutationObserver(() => {
-      const pic = document.querySelector('.main.akv[data-u-leave]');
-      if (!pic) return;
-      look.disconnect();
-      for (const a of pic.getAnimations({ subtree: true })) a.currentTime = 0;
-      seen.left = read(pic);
-    });
-    look.observe(document.body, { childList: true, subtree: true });
+    const read = (root) => ({ gutter: root.offsetWidth - root.clientWidth - root.clientLeft - parseFloat(getComputedStyle(root).borderRightWidth), ...Object.fromEntries([['head', '.akv-h'], ['body', '.akv-b'], ['bar', ${J(`${BAR}, ${SECRET_BAR}`)}]].map(([k, q]) => {
+      const e = root.querySelector(q), r = e?.getBoundingClientRect();
+      // Where it will rest: its few pixels of arriving are left out.
+      const [x, y] = e ? (getComputedStyle(e).translate === 'none' ? [0, 0] : getComputedStyle(e).translate.split(' ').map(parseFloat)) : [0, 0];
+      return [k, r ? { l: r.left - (x || 0), r: r.right - (x || 0), t: r.top - (y || 0) } : null];
+    })) });
+    const seen = (window.__left = { was: read(${paneOf(id)}), now: null, copies: 0 });
+    const look = () => {
+      seen.copies = Math.max(seen.copies, document.querySelectorAll('.main.akv').length - 1);
+      const next = document.querySelector('.main.akv[data-ask]');
+      if (next && next.dataset.ask !== ${J(id)}) return void (seen.now = read(next));
+      if (next) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
     return true;
   })()`);
   await at(`document.querySelector('.akd .akd-go')`);
   await app.until(`${SHOWN} !== ${J(id)}`, 15_000);
-  // The picture is gone before the next ask is looked at.
-  await app.until(`!document.querySelector('[data-u-leave]')`, 5_000);
+  await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
   return app.run(`window.__left`);
 }

@@ -16,7 +16,7 @@ import { Btn, Field, toast } from "../kit";
 import { str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { onPark, useParked } from "../thread/parked";
-import type { BeforeSend } from "./AskCard";
+import type { BeforeSend, OwnSent } from "./AskCard";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
 import { SETTLED, TERMS_AGAIN, alwaysLabel, answerNotes, answeredRows, guarded, maybeYet, noTerms, offersAlways, readsLive, shareChoiceOf, shareDone, shareHeading, termRows, waitingNotes, waitingRows } from "./cardApproval";
 import type { LinkOut, ShareChoice, ShareTerms } from "./cardApproval";
@@ -38,6 +38,8 @@ export function CardApprovalPart(props: {
   headed?: boolean;
   /** The ask's hold: false keeps a press from sending. */
   beforeSend?: BeforeSend;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
   /** What ends the card's row (Open thread, Dismiss). */
   trail?: JSX.Element;
   /** Answered here, as it reads in a few words: told as it is sent, and "" if it was refused. */
@@ -200,13 +202,18 @@ export function CardApprovalPart(props: {
       try {
         await approveShare({ ask: askId(), choice: yes, password: given, ...expectRev(askId(), pid()) });
         setPassword("");
+        props.onSent?.({ kind: "chosen", options: [yes] }, Promise.resolve(null));
       } catch (err) {
         const reason = String((err as Error)?.message || "");
         // Rewritten since it was read: said so, and the next press goes with the part as it is now (as `answerOnce`).
         if (isRewrittenRefusal(reason)) refusedAsRewritten(askId(), pid(), REWRITTEN());
         refused = isRewrittenRefusal(reason) ? REWRITTEN() : lineDown(err) ? t("asks.offlineRetry") : plainWords(reason, t("asks.notSent")) || t("asks.notSent");
       }
-    } else refused = await answerOnce(askId(), pid(), { kind: "chosen", options: [choice] });
+    } else {
+      const going = answerOnce(askId(), pid(), { kind: "chosen", options: [choice] });
+      props.onSent?.({ kind: "chosen", options: [choice] }, going);
+      refused = await going;
+    }
     setBusy("");
     setWhy(refused);
     if (!refused) return;

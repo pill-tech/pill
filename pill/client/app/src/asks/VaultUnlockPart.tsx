@@ -24,7 +24,7 @@ import { actionWords } from "../secret-form/vaultWords";
 import { lineUp, noLine, vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import { onPark, useParked } from "../thread/parked";
 import { answering } from "./askRow";
 import { expectRev } from "./expect";
@@ -51,6 +51,8 @@ export interface VaultAnswerProps {
   trail?: JSX.Element;
   beforeSend?: BeforeSend;
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
 }
 
 /** The password, and the two answers. */
@@ -98,14 +100,18 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     }
     // Its own command is the owner's, while the vault is locked; any other answer is one like any part's.
     if (!locked || !owner()) {
-      const no = await answerOnce(ask, part, { kind: yes ? "yes" : "no" });
+      const going = answerOnce(ask, part, { kind: yes ? "yes" : "no" });
+      props.onSent?.({ kind: yes ? "yes" : "no" }, going);
+      const no = await going;
       if (gone) return;
       setBusy("");
       if (no) say(no, "acts");
       return;
     }
     // As `ask.answer` goes: a screen showing the hub's record, the copy never having held the ask, reads it again.
-    const did = await answering([ask], { answer: unlockForAsk(ask, part, typed ?? { deny: true }, expectRev(ask, part)) }).answer;
+    const unlocking = answering([ask], { answer: unlockForAsk(ask, part, typed ?? { deny: true }, expectRev(ask, part)) }).answer;
+    props.onSent?.({ kind: yes ? "yes" : "no" }, unlocking.then((d) => (d.ok ? null : d.why || t("asks.notSent"))));
+    const did = await unlocking;
     if (did.ok) release(ask, part);
     if (gone) return;
     setBusy("");
@@ -182,7 +188,7 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
           </>
         }
       >
-        <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.unl.unlockAllow")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
+        <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.unl.unlockAllow")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} onSent={props.onSent} />
       </Show>
     </section>
   );

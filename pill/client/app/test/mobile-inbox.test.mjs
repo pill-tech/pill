@@ -571,7 +571,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   const list = strip.slice(strip.indexOf('role="tablist"'), strip.indexOf("</For>"));
   assert.ok(list.length > 0 && !/Quick review|Clear all|<Btn/.test(list), "only tabs in the tab list");
   const after = strip.slice(strip.indexOf("</For>"));
-  assert.match(after, /<\/div>\s*<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq"/);
+  assert.match(after, /<\/div>\s*<Show when=\{tab\(\) === "asks" && queueAll\(\)\.length > 0\}>\s*<Btn kind="quiet" class="mbi-rq"/);
   assert.match(after, /<Show when=\{tab\(\) === "notices" && props\.notices\.length > 0\}>\s*<Btn kind="quiet" class="mbi-clear"/);
   for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "{`Show ${fold().hidden} more`}"]) assert.ok(src.includes(w), w);
   // Flat rows: no legacy card, no file drawn in the list, nothing from the desktop's row grid.
@@ -588,7 +588,9 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.match(src, /onPointerDown=\{\(e\) => props\.sweep\.down\(key\(\), e\)\} onClick=\{\(e\) => props\.sweep\.tick\(key\(\), e\)\}/);
   assert.match(src, /onPointerDown=\{\(e\) => props\.onTickDown\(e\)\} onClick=\{\(e\) => props\.onTick\(e\)\}/);
   assert.ok(!src.includes("sweepRange") && !src.includes("pressCounts") && !src.includes("answerRows"), "no sweep, guard or send of its own");
-  assert.match(read("asks/inboxSweep.ts"), /if \(!pressCounts\(`row:\$\{keyId\(key\)\}`, clickStart\(e\)\)\) return;/);
+  const guard = read("asks/inboxSweep.ts");
+  assert.match(guard, /if \(!counts\(key, clickStart\(e\)\)\) return;/);
+  assert.match(guard, /\(opts\.risky\(key\) \? pressSettled : pressCounts\)\(`row:\$\{keyId\(key\)\}`, at\)/, "what no Undo takes back waits longer");
   // Notices are dismissed with Undo (the shared batch), one or all.
   assert.match(src, /dropNotices\(\[id\], "dismissed", focusBack\)/);
   assert.match(src, /"cleared",/);

@@ -55,6 +55,11 @@ test("the queue's asks: never a channel thread's, a project's alone when named, 
   assert.equal(RQ.waitingQueueIds(asks, threads, projectOf, "p2").length, 1);
   assert.deepEqual(RQ.waitingQueueIds(asks, threads, (a) => (a.id === "a4" ? "" : "p1"), "home"), ["a4"], "Home's own: those of no project");
   assert.deepEqual(RQ.waitingQueueIds([], threads, projectOf), []);
+  // Open access requests first, as the list has them; an answered one, or another place's, never.
+  const requests = [{ id: "irq_1", place: { kind: "project", project: "p1" } }, { id: "irq_2", place: { kind: "home" } }, { id: "irq_3", state: "answered", place: { kind: "home" } }];
+  assert.deepEqual(RQ.waitingQueueIds(asks, threads, projectOf, null, requests), ["irq_1", "irq_2", "a2", "a4", "a1", "a5"]);
+  assert.deepEqual(RQ.waitingQueueIds([], threads, projectOf, "p1", requests), ["irq_1"]);
+  assert.deepEqual(RQ.waitingQueueIds([], threads, projectOf, "home", requests), ["irq_2"]);
 });
 
 test("starting: nothing when no ask waits; else the first opens as one from the list, in the place named", () => {
@@ -228,28 +233,31 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   const fileGuard = at('if (rqOn() && e.key !== "Escape" && pressedIn(e, RQ_OWN_KEYS)) return;');
   assert.ok(at("if (modalOver()) return;") < fileGuard && fileGuard < guard);
   assert.match(v, /const t = \(e\.composedPath\?\.\(\)\[0\] \?\? e\.target\) as HTMLElement \| null;/, "the target through shadow roots");
-  assert.match(v, /\} else if \(k === "a" && \(pressedIn\(e, RQ_OWN_KEYS\) \|\| pressedIn\(e, RQ_COMPOSITES\)\)\) \{\s*return;/, "A never taken from a pinned file or a widget");
+  assert.match(v, /if \(k === "a" && \(pressedIn\(e, RQ_OWN_KEYS\) \|\| pressedIn\(e, RQ_COMPOSITES\)\)\) \{\s*return;/, "A never taken from a pinned file or a widget");
   // S opens Snooze through its controller with the focus in it (P2-1); an ask moves the queue on once (P2-2).
   assert.match(v, /setRqSnooze\(true\);\s*void snoozeMenu\.open\(\{ focus: "first" \}\);/);
   assert.match(v, /if \(rqAdvanced\) return null;\s*rqAdvanced = true;\s*if \(kind\) recordQueueAction\(kind, props\.id\);/);
-  assert.match(v, /if \(\(!fromList && !sameRqSession\) \|\| \(stay && !isReviewQueueActive\(\)\)\) return said;/, "a secret saved moves the queue on");
+  assert.match(v, /if \(!fromList && !sameRqSession\) return said;/, "a part answered by its own controls moves on as any answer does");
   assert.match(v, /rqMoveOn\(kind, undefined, byHand\(/, "an ask gone with no move here moves the queue on");
   assert.ok(at('if (t && (t.isContentEditable || t.matches?.("textarea, select, input:not(.aop-o > input)") || (t instanceof HTMLInputElement && t.value === WORDS))) return;') < guard, "a field has its keys; an option is no field, but for Answer in words");
   assert.ok(at("if (inPath(e, KEEP_LIVE)) return;") < guard);
   assert.ok(at("if (modalOver()) return;") < guard);
-  assert.ok(guard < v.indexOf('if (e.key === "Escape") {\n        e.preventDefault();\n        backToList();'));
+  // Outside a session every open ask has the same keys (owner, 30 Dec 2026), after the same guards; a pinned file's are its own.
+  const always = at("if (!rqOn() && !single) {");
+  assert.ok(guard < always);
+  assert.match(v.slice(always, always + 260), /if \(e\.key !== "Escape" && pressedIn\(e, RQ_OWN_KEYS\)\) return;\s*if \(queueKey\(e, t\)\) return;/);
   assert.match(v, /const rqOn = \(\) => isReviewQueueActive\(\) && queued\(\);/);
   // The stepper and its keys give way to the bar in a session alone.
-  assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !phone\(\) && !rqOn\(\)\}>\s*<p class="kh q akv-kh">/);
-  assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !rqOn\(\)\}>\s*<span class="akv-sp"/);
+  assert.match(v, /<Show when=\{!phone\(\)\}>\s*<ReviewQueueKeys root=/, "the hints on every open ask, a session's too, at the row's end");
+  assert.equal(v.match(/<ReviewQueueKeys /g).length, 1);
+  assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !rqOn\(\)\}>\s*<QueueSteps at=/);
   assert.match(v, /data-review-queue=\{rqRow\(\) \? "" : undefined\}/, "never in a pop-out, which has no bar for it");
-  assert.match(v, /class="main nar akv" data-ask=\{props\.id\}/, "the view's classes kept");
+  assert.match(v, /class=\{\{ main: !parked\(\), nar: true, akv: true \}\} data-parked=\{parked\(\) \? "" : undefined\}/, "the view's classes kept; one drawn ahead is never the page's main");
   // No trail in a session but in a pop-out, which has no bar; the keys at the row's end.
   assert.match(v, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
   assert.equal(v.match(/<ScreenTrail /g).length, 2);
   assert.match(v, /<Show when=\{!rqRow\(\)\}>\s*<ScreenTrail /);
   assert.match(v, /<Show when=\{rqRow\(\)\} fallback=\{<ScreenTrail shape="stacked" onGo=\{goUp\} \/>\}>/);
-  assert.match(v, /<Show when=\{rqOn\(\)\} fallback=\{keys\(\)\}>\s*<ReviewQueueKeys /);
 
   // Enter: the unseen update shown, the press guard, a secret focused, then the ask's own filled button, never while busy.
   // The filled button is never an open request's (bugs/triage #41004): its bar is focused instead.
@@ -294,7 +302,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.match(v, /rqMoveOn\("snoozed", /);
   const move = v.slice(at("const rqMoveOn ="), at("const rqSnoozed ="));
   inOrder(move, "recordQueueAction(kind, props.id)", "nextReviewAsk(", "counted, then moved on");
-  assert.match(move, /moved\(\[`ask:\$\{next\}`\]\);\s*if \(hand\) handOff\(rootEl, hand\);\s*openAsk\(next, \{ replace: true \}\);/, "the next ask waits 400ms before a press counts");
+  assert.match(move, /\(hand \? advanced : moved\)\(\[`ask:\$\{next\}`\]\);\s*if \(hand\) handOff\(rootEl, hand\);\s*openAsk\(next, \{ replace: true \}\);/, "the member's own answer's next takes a press at once; one that came by itself waits");
   assert.match(move, /completeReviewQueue\(\{ remote: !hand \}\);\s*if \(hand\) leaveLast\(hand, gone\);\s*else backToList\(\);/);
   // The last one left: pictured as it goes, then the list, always (Wave N9e).
   assert.match(v, /const leaveLast = \(verb: QueueAction, gone: ReadonlySet<string> = new Set\(\)\) => \{[\s\S]{0,260}?backToList\(\);\s*\};/);
@@ -302,12 +310,12 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
 
 test("the Inbox, the phone's Inbox, Undo and the question: the way in, the cleared panel, the resume, the keys' mark", () => {
   const needs = code(read("asks/NeedsYou.tsx"));
-  assert.match(needs, /<Show when=\{waits\(\) > 0\}>\s*<button type="button" class="btn rq-go" onClick=\{startQueue\}>\s*Quick review\s*<span class="num rq-cnt">\{waits\(\)\}<\/span>/);
+  assert.match(needs, /<Show when=\{queueAll\(\)\.length > 0\}>\s*<button type="button" class="btn rq-go" onClick=\{startQueue\}>\s*Quick review\s*<span class="num rq-cnt">\{queueAll\(\)\.length\}<\/span>/);
   assert.match(needs, /if \(untrack\(isReviewQueueActive\) && !untrack\(openBeside\)\) exitReviewQueue\(\);/, "the list shown again, with nothing open beside it, ends a running session");
   assert.match(needs, /registerReviewQueueSource\(/);
   assert.match(needs, /<ReviewQueueComplete/);
   const mobile = code(read("asks/MobileInbox.tsx"));
-  assert.match(mobile, /<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq" onClick=\{startQueue\}>\s*Quick review/);
+  assert.match(mobile, /<Show when=\{tab\(\) === "asks" && queueAll\(\)\.length > 0\}>\s*<Btn kind="quiet" class="mbi-rq" onClick=\{startQueue\}>\s*Quick review/);
   assert.match(mobile, /<ReviewQueueComplete/);
   const open = code(read("asks/openAsk.ts"));
   assert.match(open, /if \(fromList && !opts\?\.replace\) for \(const fn of \[\.\.\.fromListHooks\]\) fn\(id\);/);
@@ -348,9 +356,9 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   assert.match(rules, /\.bd \.rq-kh\{display:none\}/);
   const blocks = [...rules.matchAll(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{([\s\S]*?)\}\s*\}/g)].map((m) => m[0]);
   const fine = blocks.join("\n");
-  // Laid out at the row's end by ask-expand.css, for a Quick review and one ask expanded alike.
+  // Laid out at the row's end by ask-expand.css, for every open ask alike.
   const lay = read("asks/ask-expand.css").replace(/\/\*[\s\S]*?\*\//g, "").match(/@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{[\s\S]*?\n\}/)?.[0] ?? "";
-  assert.ok(lay.includes(".bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.akv-end>.rq-kh{display:flex"), "the keys only there");
+  assert.ok(lay.includes(".bd .main.akv[data-keys]>.akv-nav>.akv-end>.rq-kh{display:flex"), "the keys only there");
   assert.ok(!/\.rq-kh\{[^}]*display:(?!none)/.test(rules), "never drawn by this sheet");
   assert.ok(fine.includes("::after{") && fine.includes("counter(rq-opt)"), "the keycaps only there");
   assert.ok(!blocks.reduce((r, b) => r.replace(b, ""), rules).includes("counter(rq-opt)"), "no keycap anywhere else");
@@ -435,7 +443,7 @@ test("M3: an answer that never landed is no longer counted (a cleared session ru
 
   const v = code(read("asks/AskView.tsx"));
   // M3a (an answer landing after ← or → counts once, in the session it was sent in) is proven in Chrome below.
-  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*unrecordQueueAction\(id\);/, "refused or undone: never counted");
+  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id\);\s*unrecordQueueAction\(id\);/, "refused or undone: never counted");
   // M3b: ← and → step over an ask already acted on, and the bar's Previous and Next read the same order (Minor 1).
   assert.match(v, /const rqOrder = \(\) => \(rqOn\(\) \? order\(\)\.filter\(\(id\) => id === props\.id \|\| !isQueueActedOn\(id\)\) : order\(\)\);/);
   assert.match(v, /const step = \(d: number\) => \{\s*const o = rqOrder\(\);\s*const i = o\.indexOf\(props\.id\);/);
@@ -544,7 +552,7 @@ test("the undone snooze: a snoozed ask that left the asks and came back rejoins 
   RQ.syncReviewQueueRejoin(new Set());
   // Wired once in the model, never in settle.tsx.
   const model = code(read("model.ts"));
-  assert.match(model, /createEffect\(\s*\(\) => \(reviewQueueHasActed\(\) \? new Set\(asks\(\)\.map\(\(a\) => str\(a\.id\)\)\) : null\),\s*\(live\) => \{\s*syncReviewQueueRejoin\(live \?\? new Set\(\)\);/);
+  assert.match(model, /createEffect\(\s*\(\) => \(reviewQueueHasActed\(\) \? new Set\(\[\.\.\.asks\(\)\.map\(\(a\) => str\(a\.id\)\), \.\.\.integrationRows\(\)\.requests\(\)\.map\(\(r\) => r\.id\)\]\) : null\),\s*\(live\) => \{\s*syncReviewQueueRejoin\(live \?\? new Set\(\)\);/);
   assert.doesNotMatch(code(read("shell/settle.tsx")), /reviewQueue|syncReviewQueueRejoin|rejoinSnoozedAsk/, "settle.tsx untouched");
 });
 
@@ -570,7 +578,7 @@ test("R2-M4: inPath reads the key's whole way, through shadow roots, else the ta
 
 test("R2-M1 and R2-M3: outside a session J and K in a pinned file are the file's; in one, an Escape the file left alone exits", () => {
   const v = code(read("asks/AskView.tsx"));
-  assert.match(v, /if \(k === "j" \|\| k === "k"\) \{\s*if \(pressedIn\(e, RQ_OWN_KEYS\)\) return;\s*e\.preventDefault\(\);\s*step\(/);
+  assert.match(v, /if \(!rqOn\(\) && !single\) \{\s*if \(e\.key !== "Escape" && pressedIn\(e, RQ_OWN_KEYS\)\) return;\s*if \(queueKey\(e, t\)\) return;/);
   assert.match(v, /if \(rqOn\(\) && e\.key !== "Escape" && pressedIn\(e, RQ_OWN_KEYS\)\) return;/);
   // An Escape the file used (a cell's edit, a menu, Compare) is prevented, and the view's keys return on it first.
   const onKey = v.slice(v.indexOf("const onKey = (e: KeyboardEvent) => {"), v.indexOf('window.addEventListener("keydown", onKey);'));
@@ -583,8 +591,8 @@ test("M5: the keycaps and 1 to 9 on a yes or no among several questions, followi
   assert.match(code(read("asks/Questions.tsx")), /VERDICTS\.has\(kind\) && !single\(\) \? verdicts\(\)/, "Questions.tsx: verdicts as options among several");
   assert.match(v, /const focused = rqFocusPart\(\);/);
   assert.match(v, /root\.addEventListener\("focusin", into\);\s*root\.addEventListener\("focusout", out\);/);
-  assert.match(v, /if \(untrack\(rqOn\) \|\| untrack\(singleExpanded\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "only in a session, or on an ask expanded (ask-expand.test.mjs)");
-  assert.match(v, /rqOptTarget=\{\(rqOn\(\) \|\| singleExpanded\(\)\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
+  assert.match(v, /if \(!isPopoutWindow\(\)\) setRqFocusPart\(partOf\(e\.target\)\);/, "on every ask open here, but in a window of its own");
+  assert.match(v, /rqOptTarget=\{!isPopoutWindow\(\) && optTarget\(\) === str\(p\(\)\.id\)\}/);
 });
 
 test("M7: one fromChannel, in focusQueue.ts, re-exported by AskOrigin and used by the queue", () => {
@@ -595,7 +603,7 @@ test("M7: one fromChannel, in focusQueue.ts, re-exported by AskOrigin and used b
   assert.doesNotMatch(origin, /function fromChannel/);
   const rq = code(read("asks/reviewQueue.ts"));
   assert.doesNotMatch(rq, /startedOnChannel/);
-  assert.match(rq, /import \{ fromChannel, groupsOf, nextAfter, queueIds \} from "\.\/focusQueue";/);
+  assert.match(rq, /import \{ fromChannel, groupsOf, nextOpen, queueIds \} from "\.\/focusQueue";/);
   assert.match(rq, /asks\.filter\(\(a\) => !fromChannel\(askThreads\.get\(str\(a\.thread\)\)\)\)/);
   assert.doesNotMatch(fq, /from "\.\/AskOrigin"|from "solid-js\/web"|\.css"/, "focusQueue stays pure");
 });
@@ -734,7 +742,7 @@ test("Quick review in ⌘K: its contract, where it lands on an empty open, its f
 test("Quick review in ⌘K: registered by the model, disposed with it; zero Review queue words; none of the waves' files touched", () => {
   const model = code(read("model.ts"));
   const make = model.slice(model.indexOf("export function makeModel()"), model.indexOf("/** How a thread's claim"));
-  assert.match(make, /onCleanup\(registerQuickReviewPaletteCommand\(\{ asks, askThreads, projectOf \}\)\);/);
+  assert.match(make, /onCleanup\(registerQuickReviewPaletteCommand\(\{ asks, askThreads, projectOf, requests: [^\n]* \}\)\);/);
   const pal = read("asks/reviewQueuePalette.ts");
   assert.match(pal, /registerPaletteCommandProvider\(QUICK_REVIEW_ID, /);
   assert.match(pal, /export const QUICK_REVIEW_ID = "asks\.quick-review";/);
@@ -960,14 +968,14 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     assert.equal(askState(app, d), "answered");
     assert.equal(await app.run(POS), "2 / 4", "monotonic: one done, the second of four");
 
-    step("Enter at once on the ask that came by itself: the 400ms guard holds it");
+    step("Enter at once on the ask its answer brought: the guard against a bounce holds it");
     assert.equal(await app.run(`(__pillFocus.placed.get(${J(`ask:${c}`)}) ?? 0) >= ${pressed}`), true, "the advance itself had the incoming ask wait");
     // A key of a session, once its hints say so. How long after the advance a slow machine presses is its own affair, so
-    // the time is set here: the guard's clock reads the very press as begun 399ms after the ask came.
+    // the time is set here: the guard's clock reads the very press as begun 1ms before one counts.
     await untilDrawn(app, `!!${view(c)}?.querySelector('.akv-end > .rq-kh')?.textContent.includes('Enter')`);
     await app.run(`(() => {
       window.__held = null;
-      addEventListener('keydown', (e) => { if (e.key === 'Enter') __pillFocus.placed.set(${J(`ask:${c}`)}, e.timeStamp - 399); }, { capture: true, once: true });
+      addEventListener('keydown', (e) => { if (e.key === 'Enter') __pillFocus.placed.set(${J(`ask:${c}`)}, e.timeStamp + 1); }, { capture: true, once: true });
       addEventListener('keydown', (e) => { window.__held = [e.key, e.isTrusted, e.defaultPrevented]; }, { once: true });
       return true;
     })()`);
@@ -1748,7 +1756,7 @@ const holdAnswers = (app) =>
     return true;
   })()`);
 
-/** A pinned file the ask signs off: its answer waits for the file's carry first, so it is never sent at once. */
+/** A pinned file the ask signs off. */
 function pinnedAsk(app, project, thread, title) {
   const bytes = Buffer.from(`# ${title}\n\n- Ships Friday\n`, "utf8");
   const deliverable = registerKept(app.hub, { project, thread, name: `${title}.md`, mime: "text/markdown", bytes });
@@ -1760,11 +1768,15 @@ function pinnedAsk(app, project, thread, title) {
   return id;
 }
 
-/** The pinned ask's own Approve, pressed past the guard; its answer held. */
+/** A draft to send: its Send goes outside, so the screen waits for the hub's word and is never gone on from at once. */
+const draftAsk = (app, thread, title) => raise(app, thread, title, { parts: [{ id: "note", kind: "draft", recipient: "the venue", text: "We confirm Monday." }] });
+
+/** The draft's own Send, pressed past the guard; its answer held. */
 async function approveHeld(app, id) {
-  const PRI = `${view(id)}?.querySelector('.akp-answers .btn.pri')`;
-  await app.until(`!!${PRI} && !/^Compare\\b/.test(${PRI}.textContent.trim()) && !${PRI}.disabled`, 40_000);
+  const PRI = `${view(id)}?.querySelector('.akb .btn.pri')`;
+  await app.until(`!!${PRI} && !${PRI}.disabled`, 40_000);
   await settled(app, id);
+  await untilDrawn(app, `__pillFocus.pressSettled(${J(`ask:${id}`)}, performance.now())`);
   await app.run(`(window.__rqHold = ${J(id)}, true)`);
   const held = await app.run(`window.__rqHeld`);
   await app.run(`${PRI}.click()`);
@@ -1776,19 +1788,21 @@ test("P2-1: an answer that waits while the member steps on with → counts in th
   await app.listen();
   try {
     const { project, thread } = world(app, "Queue answer waits");
+    // Its thread's role may write what goes outside: a member's to allow, or the hub refuses the drafts.
+    cmd(app.hub, "role.update", { role: rows(app.hub, "thread").find((x) => x.id === thread).role, drafts_outward: true });
     const older2 = raise(app, thread, "Pick the press day");
     const older1 = raise(app, thread, "Pick the launch day");
     // Raised last: the newest, first in the session.
-    const pinned = pinnedAsk(app, project, thread, "Launch note");
+    const sent = draftAsk(app, thread, "Launch note");
     await holdAnswers(app);
 
-    step("the pinned ask approved; its answer waits on the line");
+    step("the draft sent; its answer waits on the line");
     const first = await startFromInbox(app, project, 3);
-    assert.equal(first, pinned, "the newest first");
+    assert.equal(first, sent, "the newest first");
     assert.equal(await app.run(POS), "1 / 3");
     const session = await app.run(`__pillReviewQueue.reviewQueue().id`);
-    await approveHeld(app, pinned);
-    assert.equal(askState(app, pinned), "open", "nothing sent yet");
+    await approveHeld(app, sent);
+    assert.equal(askState(app, sent), "open", "nothing sent yet");
 
     step("→ while it waits: the next ask, nothing counted yet");
     await blur(app);
@@ -1799,22 +1813,22 @@ test("P2-1: an answer that waits while the member steps on with → counts in th
 
     step("the answer lands: counted as answered in this session, the member stays, the total holds");
     assert.equal(await app.run(`window.__rqRelease()`), true);
-    for (let i = 0; i < 40 && askState(app, pinned) !== "answered"; i++) await sleep(250);
-    assert.equal(askState(app, pinned), "answered");
-    await app.until(`__pillReviewQueue.reviewQueue()?.answered.includes(${J(pinned)})`, 15_000);
-    await app.until(`!document.querySelector('.main.akv[data-ask=${J(pinned)}]')?.getClientRects().length && ${POS} === '2 / 3'`, 15_000);
+    for (let i = 0; i < 40 && askState(app, sent) !== "answered"; i++) await sleep(250);
+    assert.equal(askState(app, sent), "answered");
+    await app.until(`__pillReviewQueue.reviewQueue()?.answered.includes(${J(sent)})`, 15_000);
+    await app.until(`!document.querySelector('.main.akv[data-ask=${J(sent)}]')?.getClientRects().length && ${POS} === '2 / 3'`, 15_000);
     const q = await app.run(`({ ...__pillReviewQueue.reviewQueue() })`);
-    assert.deepEqual([q.id, q.status, q.answered, q.snoozed, q.dismissed], [session, "active", [pinned], [], []], "once, in its session");
+    assert.deepEqual([q.id, q.status, q.answered, q.snoozed, q.dismissed], [session, "active", [sent], [], []], "once, in its session");
     assert.equal(await app.run(SHOWN), older1, "the member stays where they went");
     assert.equal(await app.run(POS), "2 / 3", "the total never shrinks under the member");
 
     step("another answer waits; the member leaves and starts a session again before it lands: never counted there");
     await app.run(`__pillReviewQueue.exitReviewQueue()`);
-    const pinned2 = pinnedAsk(app, project, thread, "Press note");
-    await app.run(`__pillReviewQueue.startReviewQueue(${J(project)}, ${J([pinned2, older2])})`);
-    await app.until(`${SHOWN} === ${J(pinned2)} && ${IN_QUEUE}`, 20_000);
+    const sent2 = draftAsk(app, thread, "Press note");
+    await app.run(`__pillReviewQueue.startReviewQueue(${J(project)}, ${J([sent2, older2])})`);
+    await app.until(`${SHOWN} === ${J(sent2)} && ${IN_QUEUE}`, 20_000);
     const old = await app.run(`__pillReviewQueue.reviewQueue().id`);
-    await approveHeld(app, pinned2);
+    await approveHeld(app, sent2);
     await blur(app);
     // → walks the Inbox's live order, newest first: the press note, then the launch day.
     await press(app, "ArrowRight");
@@ -1827,8 +1841,8 @@ test("P2-1: an answer that waits while the member steps on with → counts in th
     const fresh = await app.run(`__pillReviewQueue.reviewQueue().id`);
     assert.notEqual(fresh, old, "a session started again is another");
     assert.equal(await app.run(`window.__rqRelease()`), true);
-    for (let i = 0; i < 40 && askState(app, pinned2) !== "answered"; i++) await sleep(250);
-    assert.equal(askState(app, pinned2), "answered");
+    for (let i = 0; i < 40 && askState(app, sent2) !== "answered"; i++) await sleep(250);
+    assert.equal(askState(app, sent2), "answered");
     await sleep(1000);
     const q2 = await app.run(`({ ...__pillReviewQueue.reviewQueue() })`);
     assert.deepEqual([q2.id, q2.status, q2.answered], [fresh, "active", []], "the old session's answer is never the new one's");

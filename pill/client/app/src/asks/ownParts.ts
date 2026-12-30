@@ -25,3 +25,22 @@ export function isOwnPart(part: { spec?: unknown } | null | undefined): boolean 
 export function lateOwnPart(ask: { state?: unknown } | null | undefined, part: { id?: unknown; spec?: unknown; answer?: unknown }, asked: ReadonlySet<string>): boolean {
   return ask?.state === "answered" && !part.answer && asked.has(String(part.id)) && isOwnPart(part);
 }
+
+/**
+ * Whether an answer given with a part's own controls may move the screen on as it is sent, before the hub has said it took
+ * it: only one the device's copy draws ahead (`predict.ts`) and that does nothing outside by itself. A no is (a decline, a
+ * Not now, a Deny), and so are words in its place and a pre-flight approval, which records a yes the asker then acts on. A
+ * message going out, a link shared, a secret, a lease, a payment or a vault opened is done only once the hub says so.
+ */
+export function ownGoesAtOnce(part: { spec?: unknown }, value: { kind?: unknown }): boolean {
+  const kind = (part.spec as { kind?: unknown } | null | undefined)?.kind;
+  if (kind === "secret" || kind === "secret_lease" || kind === "vault_unlock" || kind === "card_save") return false;
+  if (value.kind === "no" || value.kind === "text") return true;
+  return kind === "preflight_approval" && value.kind === "yes";
+}
+
+/** Whether a part may be answered away from its controls here, by the hub itself: a sign-in, computer use set up, a payment approved in Link. */
+export function isElsewherePart(part: { spec?: unknown }): boolean {
+  const kind = (part.spec as { kind?: unknown } | null | undefined)?.kind;
+  return kind === "connect" || kind === "computer_use" || isLinkSpendPart(part);
+}

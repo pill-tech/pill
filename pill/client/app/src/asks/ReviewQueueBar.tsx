@@ -63,6 +63,23 @@ export function QueueSnooze(props: { thread: string; name: string; menu: SnoozeM
   );
 }
 
+/** Where an ask stands in the list's order, "3 of 10", and the way to the one before and after it. */
+export function QueueSteps(props: { at: number; of: number; onStep: (by: 1 | -1) => void }): JSX.Element {
+  return (
+    <span class="akv-sp" role="group" aria-label={t("asks.view.asks")}>
+      <button type="button" class="ib" aria-label={t("asks.view.previous")} title={t("asks.view.previousKey")} disabled={props.at <= 1} onClick={() => props.onStep(-1)}>
+        <Ic i="i-upc" class="ic s" />
+      </button>
+      <span class="num akv-pos">
+        <bdi>{t("asks.view.of", { i: props.at, n: props.of })}</bdi>
+      </span>
+      <button type="button" class="ib" aria-label={t("asks.view.next")} title={t("asks.view.nextKey")} disabled={props.at >= props.of} onClick={() => props.onStep(1)}>
+        <Ic i="i-down" class="ic s" />
+      </button>
+    </span>
+  );
+}
+
 export function ReviewQueueBar(props: {
   /** Where the session stands (`reviewQueuePosition`). */
   current: number;
@@ -137,9 +154,10 @@ type Seen = { options: number; enter: string | null; note: boolean };
  * The keys the queue takes, on a desktop's wide pane only (`review-queue.css`): each said only where it does something
  * on this ask (1 to 9 with options to pick, Enter with a filled button and What changes? closed (`rqEnterHint`), reading
  * Compare while a pinned file has changed, S with a thread, N with a comment field), read from the ask as drawn.
- * `single`: one ask expanded, with nothing to move to; `beside`: Escape puts it back beside the Inbox's list.
+ * `single`: one ask on its own, with nothing to move to; `beside`: Escape puts it back beside the Inbox's list; `closes`:
+ * there is no session to exit, Escape closes the ask.
  */
-export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean; single?: boolean; beside?: boolean }): JSX.Element {
+export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; answerable: boolean; snoozable: boolean; single?: boolean; beside?: boolean; closes?: boolean }): JSX.Element {
   const [seen, setSeen] = createSignal<Seen>({ options: 0, enter: null, note: false }, { ownedWrite: true, equals: (a, b) => a.options === b.options && a.enter === b.enter && a.note === b.note });
   onSettled(() => {
     const root = props.root();
@@ -203,7 +221,7 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
         </span>
       </Show>
       <span>
-        <kbd>Esc</kbd> {props.beside ? t("asks.rq.besideShort") : t("asks.rq.exit")}
+        <kbd>Esc</kbd> {props.beside ? t("asks.rq.besideShort") : props.closes ? t("asks.w.close") : t("asks.rq.exit")}
       </span>
     </p>
   );

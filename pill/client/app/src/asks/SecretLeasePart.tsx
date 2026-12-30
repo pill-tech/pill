@@ -41,7 +41,7 @@ import { AUTO_LOCK, CREDENTIAL_MAX, NOT_OFFERED, afterPrompt, canApprove, creden
 import type { LeaseStatus, Verifier, VaultState } from "./secretLease";
 import type { Fact } from "./preflightApproval";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
-import type { BeforeSend, EnsureActive } from "./AskCard";
+import type { BeforeSend, EnsureActive, OwnSent } from "./AskCard";
 import { onPark, useParked } from "../thread/parked";
 import "../design/ni-p3-asks.css";
 import { midSentence } from "./saidWith";
@@ -92,6 +92,8 @@ export interface SecretLeasePartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** Told as its answer goes (`OwnSent`). */
+  onSent?: OwnSent;
 }
 
 /**
@@ -266,7 +268,10 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     setWhyAt("acts");
     setWhy("");
     const [ask, part] = [askId(), pid()];
-    setWhy((await props.ensureActive?.({ kind })) || (await answerOnce(ask, part, { kind })));
+    const first = await props.ensureActive?.({ kind });
+    const going = first ? null : answerOnce(ask, part, { kind });
+    if (going) props.onSent?.({ kind }, going);
+    setWhy(first || (await going) || "");
     setBusy("");
   };
 

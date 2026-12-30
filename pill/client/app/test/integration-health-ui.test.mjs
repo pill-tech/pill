@@ -456,7 +456,7 @@ test("the scope it touches: names alone, never ids", () => {
 
 test("wired where every other part of its own is: the ask's page, a card, the row, the heading", () => {
   const view = code("asks/AskView.tsx");
-  assert.ok(view.includes("when={!drawsAsConnect(p())}") && view.includes("<ConnectPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />"));
+  assert.ok(view.includes("when={!drawsAsConnect(p())}") && view.includes("<ConnectPart ask={ask()!} part={p()} heading={false} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} onSent={(value, going) => ownSent(p(), value, going)} />"));
   // P2-1: the part brings its own host once its action is pressed; the ask's page mounts none of its own.
   assert.equal((view.match(/<SetupHost \/>/g) ?? []).length, 0, "no host of the page's own");
   const part = code("asks/ConnectPart.tsx");

@@ -186,7 +186,7 @@ test("a snoozed or settled thread's ask is out of every count: the picker counts
   assert.match(model, /else if \(until\) \{\s*out\.snoozed\.push\(a\);/, "snoozed: apart");
   assert.match(model, /if \(t\?\.state === "archived"\) out\.settled\.push\(a\);/, "settled: apart");
   assert.match(model, /const asks = createMemo\(\(\) => split\(\)\.asks/, "asks: the rest");
-  assert.match(model, /const open = createMemo\(\(\) => raw\(\)\.filter\(asksMember\)\)/, "never one for Hive or held");
+  assert.match(model, /const open = createMemo\(\(\) => raw\(\)\.filter\(\(a\) => asksMember\(a\) && !isLeaving\(str\(a\.id\)\)\)\)/, "never one for Hive, held, or just answered");
   const picker = source("asks/InboxScopePicker.tsx");
   assert.match(picker, /inboxCounts\(m\.asks\(\), m\.askThreads\(\), m\.projectOf, integrations\.requests\(\)/, "the Dock's and the sidebar's count");
   assert.ok(!picker.includes("asksAway"), "never the snoozed or settled asks");

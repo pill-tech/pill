@@ -1,32 +1,24 @@
 /* One ask expanded (waves/active #75715; askExpand.ts): the ask alone in the full column, `data-single-expand` on its
    view. Its row is its trail's, then a Quick review's bar (`.rq-bar`, review-queue.css) with nothing of a queue in it, only
-   the way back beside the list; the keys it takes, at that row's end as a Quick review's are (both laid out here), and the
-   1 to 9 on its options show by a Quick review's measure. Then the buttons that
+   the way back beside the list; the keys every open ask takes, at that row's end (laid out here), and the 1 to 9 on its
+   options (review-queue.css) show by one measure. Then the buttons that
    open and close it: Expand beside the reading pane's Close (`.akv-exp`; its place there: design/inbox-split.css) and in
    a card's head (`.ask-exp`), and Show beside Inbox (`.akv-col`). Flat, the app's tokens alone. */
 
 /* ---- The row's end with no keys drawn in it: gone, so what stands last (the sync's words, the sessions' pill) keeps the
    column's end, as with an empty one (ask-view.css) ---- */
-.bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.akv-end{display:none}
-.bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.sy-st,.bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.scp-at>.scp{margin-inline-end:0}
+.bd .main.akv[data-keys]>.akv-nav>.akv-end{display:none}
+.bd .main.akv[data-keys]>.akv-nav>.sy-st,.bd .main.akv[data-keys]>.akv-nav>.scp-at>.scp{margin-inline-end:0}
 
 /* ---- The keys and the keycaps: a mouse that hovers and a column over 560px (a 592px pane), never a finger or a phone ---- */
 @media (hover:hover) and (pointer:fine){
   @container akv-pane (min-width:593px){
-    /* In the row's end, where J, K and A stand beside the list, so the title keeps its place. One line: with no room (the
-       sync's words, the sessions' pill) a hint wraps out of sight whole, never cut. They alone give way: what stands
-       before them shrinks only once they are gone. */
-    .bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.akv-end{display:flex;flex-shrink:99999}
-    .bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.sy-st,.bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.scp-at>.scp{margin-inline-end:8px}
-    .bd .main.akv:is([data-single-expand],[data-review-queue])>.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px 16px;height:20px;margin:0;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop{counter-reset:rq-opt}
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o{counter-increment:rq-opt}
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9){padding-inline-end:44px}
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:nth-of-type(-n+9)::after{
-      content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
-      border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
-    }
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:color-mix(in srgb,var(--u-text) 8%,var(--step));color:var(--u-text)}
+    /* In the row's end, so the title keeps its place: on its own, beside the list and in a Quick review alike. One line:
+       with no room (the sync's words, the sessions' pill) a hint wraps out of sight whole, never cut. They alone give way:
+       what stands before them shrinks only once they are gone. */
+    .bd .main.akv[data-keys]>.akv-nav>.akv-end{display:flex;flex-shrink:99999}
+    .bd .main.akv[data-keys]>.akv-nav>.sy-st,.bd .main.akv[data-keys]>.akv-nav>.scp-at>.scp{margin-inline-end:8px}
+    .bd .main.akv[data-keys]>.akv-nav>.akv-end>.rq-kh{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px 16px;height:20px;margin:0;overflow:hidden;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
   }
 }
 
@@ -46,8 +38,7 @@
 }
 .bd .phn article.ask.ask .ask-exp{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-12px}
 
-/* ---- It comes in gently, never from nothing: beside the list it was on screen already (never the picture of one leaving,
-   which has no `data-ask`: kit/handoff.ts) ---- */
+/* ---- It comes in gently, never from nothing: beside the list it was on screen already ---- */
 .bd .main.akv[data-ask][data-single-expand]>.akv-a{animation:akv-one-in 140ms ease-out both}
 @keyframes akv-one-in{from{opacity:.6}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.bd .main.akv[data-ask][data-single-expand]>.akv-a{animation:none}}

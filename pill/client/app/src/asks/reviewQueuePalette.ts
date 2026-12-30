@@ -16,6 +16,8 @@ export interface QuickReviewReads {
   asks: () => readonly Row[];
   askThreads: () => ReadonlyMap<string, Row>;
   projectOf: (a: Row) => string | null | undefined;
+  /** The integration access requests the device lists, open or not (`integrationRows`): the Inbox lists them too. */
+  requests?: () => readonly Row[];
 }
 
 export const QUICK_REVIEW_ID = "asks.quick-review";
@@ -28,7 +30,7 @@ export const QUICK_REVIEW_KEYWORDS: readonly string[] = ["quick", "review", "ask
  * be listed for a moment, and waits for nobody.
  */
 export function quickReviewTarget(read: QuickReviewReads, project: InboxScopeId): { project: InboxScopeId; ids: string[] } {
-  const waiting = (at: InboxScopeId) => waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at).filter((id) => !isQueueActedOn(id));
+  const waiting = (at: InboxScopeId) => waitingQueueIds(read.asks(), read.askThreads(), read.projectOf, at, read.requests?.()).filter((id) => !isQueueActedOn(id));
   if (project !== null) {
     const here = waiting(project);
     if (here.length > 0) return { project, ids: here };

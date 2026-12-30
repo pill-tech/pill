@@ -43,6 +43,7 @@ import { mode } from "./theme";
 import { status, the, useList, useListLoaded, useRow, warm } from "./sync";
 import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
+import { visiting } from "./asks/inboxVisit";
 import { inboxScopeOf } from "./asks/inboxScope";
 import { terminalAway, terminalOffered } from "./terminal/offered";
 import { t } from "./i18n/t";
@@ -159,7 +160,7 @@ export function firstScreen(screen: Screen): Promise<unknown> {
 
 const NeedsYou = later(() => import("./asks/NeedsYou"), "NeedsYou");
 const InboxHistory = later(() => import("./asks/InboxHistory"), "InboxHistory");
-const AskView = later(() => import("./asks/AskView"), "AskView");
+const AskPanes = later(() => import("./asks/AskPanes"), "AskPanes");
 const Outcome = later(() => import("./outcome/Outcome"), "Outcome");
 const Board = later(() => import("./board/Board"), "Board");
 const Usage = later(() => import("./usage/Usage"), "Usage");
@@ -172,7 +173,7 @@ const ChannelChat = later(() => import("./chat/ChannelChat"), "ChannelChat");
 const ViewsIndex = later(() => import("./views/ViewsIndex"), "ViewsIndex");
 const DeliverablesIndex = later(() => import("./deliverables/DeliverablesIndex"), "DeliverablesIndex");
 const InAppChat = later(() => import("./chat/InAppChat"), "InAppChat");
-const LATER = [NeedsYou, InboxHistory, AskView, Outcome, Board, Files, TerminalScreen, Assistant, Usage, Queue, AgentDiscussions, ChannelChat, ViewsIndex, DeliverablesIndex, ViewRoute, InAppChat];
+const LATER = [NeedsYou, InboxHistory, AskPanes, Outcome, Board, Files, TerminalScreen, Assistant, Usage, Queue, AgentDiscussions, ChannelChat, ViewsIndex, DeliverablesIndex, ViewRoute, InAppChat];
 
 /**
  * The rest of the app, fetched by itself after its launch (`SOON`, then `LATER`), so opening any of it later draws at
@@ -559,6 +560,18 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // by whose list it is (a project's, Home's own, or every place's): another's ask opened meanwhile lets it go, and never
   // draws that one's own list out of sight (drawn, it would count as looked at: `m.seen.look`).
   const inboxOf = () => inboxScopeOf({ project: shownProject(), screen: shown() }) ?? "__all";
+  // A visit to an Inbox, for the list to open the first thing that waits beside it once (`asks/inboxVisit.ts`).
+  createEffect(
+    () => {
+      const s = shown();
+      return s.kind === "needs" && !inboxHistoryActive(s) ? `${inboxOf()}\u0001${inboxOpen() ? 1 : 0}` : "";
+    },
+    (at) => {
+      if (!at) return visiting("away");
+      const [scope, open] = at.split("\u0001");
+      visiting({ scope: scope === "__all" ? null : scope!, open: open === "1" });
+    },
+  );
   const inboxKept = createMemo<string | null>((was) => (shown().kind === "needs" && !inboxHistoryActive(shown()) && !!inboxOpen() && !pop && !phone() && underInbox() && !isReviewQueueActive() && (inboxSplit() || was === inboxOf()) ? inboxOf() : null));
   /** Whose list the Inbox draws, in sight or kept; none with something open alone. One key, so no list is made on the way to none. */
   const inboxList = createMemo<string | null>(() => (!inboxOpen() || inboxKept() === inboxOf() ? inboxOf() : null));
@@ -824,8 +837,9 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
               <Show when={(shown() as { notice?: string }).notice} keyed>
                 {(id) => <NoticeView id={id} />}
               </Show>
-              <Show when={(shown() as { ask?: string }).ask} keyed>
-                {(id) => <AskView id={id} />}
+              {/* The ask open, and the next ones drawn ahead of it out of sight, so an answer only shows the next. */}
+              <Show when={!!(shown() as { ask?: string }).ask}>
+                <AskPanes id={(shown() as { ask?: string }).ask} />
               </Show>
             </Match>
             <Match when={shown().kind === "outcome"}>

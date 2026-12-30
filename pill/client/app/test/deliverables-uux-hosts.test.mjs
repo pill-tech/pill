@@ -66,14 +66,22 @@ describe("an ask's answer carries what was written on its files", () => {
     // Let go in a `finally` (#36396 m-B): a throw anywhere after the take never leaves them on their way.
     assert.match(pin, /let answered = false;\s*try \{/);
     assert.match(pin, /answered = true;\s*\} finally \{\s*for \(const r of replies\) r\.done\(answered\);\s*\}/);
-    // Sent at once (Wave Instant-Client, #33256) only when nothing is carried: a pinned ask always waits for its carry.
-    assert.equal((view.match(/if \(!carry && [^\n]*goesAtOnce\(/g) ?? []).length, 2, "both paths that go at once check there is no carry");
+    // Sent at once (Wave Instant-Client, #33256) only when nothing is carried: a pinned ask waits for its carry, but one
+    // with nothing of the member's on its files, whose check then runs ahead of the answer (`AnswerCarry.clean`).
+    assert.equal((view.match(/const ahead = [^\n]*goesAtOnce\([^\n]* \? aheadOf\([^\n]*\) : false;\s*if \(ahead !== false\) \{/g) ?? []).length, 2, "both paths that go at once ask the carry first");
+    assert.match(view, /const aheadOf = \(verdict: "yes" \| "no" \| null\) => \(carry \? \(carry\.clean\(verdict\) \?\? false\) : null\);/, "anything to carry: it waits");
+    const clean = pin.slice(pin.indexOf("const clean = "), pin.indexOf("createEffect(", pin.indexOf("const clean = ")));
+    assert.match(clean, /if \(totalNotes\(\) > 0 \|\| list\.some\(\(p\) => queuedReplies\(p\.deliverable\)\.size > 0\)\) return null;/, "a note or a reply waiting");
+    assert.match(clean, /if \(pinsUnsaved\([^\n]*\.edits\)\) return null;/, "an edit");
+    assert.match(clean, /if \(list\.some\(\(p\) => modelOf\(p\)\.state !== "fresh"\)\) return null;/, "a file that moved");
+    assert.ok(clean.indexOf("await readPins({ ask })") > 0 && clean.indexOf("await readPins({ ask })") < clean.indexOf("approvalCheck("), "a yes is checked with the hub before it is sent");
+    assert.ok(clean.indexOf("approvalCheck(") < clean.indexOf('"deliverable.answer_review"'), "and before anything else is");
   });
 
   test("every file the ask pins is shown, and the foot is drawn only with answers in it", () => {
     const pin = code(read("asks/AskPin.tsx"));
     assert.doesNotMatch(pin, /deliverables\?\.\[0\]/);
-    assert.match(pin, /<For each=\{pins\(\)\.map\(\(p\) => p\.deliverable\)\}>/);
+    assert.match(pin, /<For each=\{opened\(\) \? pins\(\)\.map\(\(p\) => p\.deliverable\) : \[\]\}>/);
     assert.match(pin, /foot=\{answerable\(\) \? answers\(true\) : undefined\}/);
     assert.match(pin, /foot=\{props\.open !== "panel" \? props\.foot : undefined\}/);
   });
@@ -583,7 +591,8 @@ describe("DL-3B-UI #4: the pin is read as the file is here (#16423)", () => {
     assert.match(ask, /askPinModel\(\{ pin: live\.pin, me: me\(\),[^}]*headSeq: seqOf\(p, live\.pin\.head_revision\), edits: live\.edits/);
     // A pin made again (V2 over V1) shows at once (#36396 A3), and one landed while open: `pins_rev` and the count, or
     // the ask's own revision on a row with no count (an older hub's). Also on Try again (#38128).
-    assert.match(ask, /const pinsKey = createMemo\(\(\) => \(props\.pinnedCount === undefined \? `row\|\$\{props\.askRev \?\? ""\}` : `\$\{props\.pinsRev \?\? 0\}\|\$\{props\.pinnedCount\}`\)\);/);
+    assert.match(ask, /const pinsKey = createMemo\(\(\) => pinsKeyOf\(props\.pinnedCount, props\.pinsRev, props\.askRev\)\);/);
+    assert.match(code(read("asks/askWarm.ts")), /pinsKeyOf = [^\n]*count === undefined \? `row\|\$\{askRev \?\? ""\}` : `\$\{pinsRev \?\? 0\}\|\$\{count\}`/);
     assert.match(ask, /\(\) => \[props\.ask, link\(\), again\(\), pinsKey\(\), retried\(\)\] as const,/);
     assert.match(ask, /if \(moved\) setAgain\(\(n\) => n \+ 1\);/);
     const notice = code(read("asks/NoticeView.tsx"));

@@ -3,7 +3,7 @@
    themselves are kit/handoff.ts, kit/lockIn.ts, kit/pullAway.ts and shell/morph.ts. Tokens only. Before motion.css. */
 
 /* ── An ask, handed over (kit/handoff.ts) ─────────────────────────────────────────────────────────────────────────── */
-/* It comes in as the one before it leaves: the queue's own small arrival is for the first one of a session. */
+/* It is there whole on the first frame: the queue's own small arrival is for the first one of a session. */
 .bd .main.akv[data-review-queue][data-handed]>.akv-a{animation:none}
 
 /* ── All clear (asks/AllClear.tsx) ────────────────────────────────────────────────────────────────────────────────── */
