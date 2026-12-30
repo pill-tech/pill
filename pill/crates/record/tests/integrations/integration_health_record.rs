@@ -722,6 +722,35 @@ fn a_profile_moved_to_another_machine_or_way_in_is_not_checked_yet() {
     assert!(serde_json::to_value(&bare).unwrap().get("reset_unchecked").is_none());
 }
 
+/// A forge's profile given another server, by its values, its host or its Git
+/// settings, is not checked yet, on the hub's word as a move is; its server said
+/// again as it was moves nothing. Another integration's values are no server.
+#[test]
+fn a_forges_profile_given_another_server_is_not_checked_yet() {
+    let mut w = World::new();
+    let mac = machine(&mut w, "Mac", 1);
+    uber_on(&mut w, &mac);
+    w.ok(w.member(), command("integration.connect", json!({ "integration_id": "gitlab", "default_node": mac })));
+    let lab: IntegrationProfileId = made(&w.ok(w.member(), command("integration.profile_add", json!({ "integration_id": "gitlab", "name": "Lab", "provider": "token", "capability_tier": "standard" }))));
+    let uber = uber_profile(&mut w, "Home", None);
+    for (of, change, hub_says, after) in [
+        (&lab, json!({ "fields": { "host": "GitLab.com" } }), true, ProfileAuthState::Ok),
+        (&lab, json!({ "fields": { "host": "git.example.org" } }), false, ProfileAuthState::Ok),
+        (&lab, json!({ "fields": { "host": "git.example.net" } }), true, ProfileAuthState::Unchecked),
+        (&lab, json!({ "host": "code.example.org" }), true, ProfileAuthState::Unchecked),
+        (&lab, json!({ "git": { "forge": "gitlab", "base_url": "https://code.example.net" } }), true, ProfileAuthState::Unchecked),
+        (&lab, json!({ "clear": ["fields"] }), true, ProfileAuthState::Unchecked),
+        (&uber, json!({ "fields": { "host": "git.example.org" } }), true, ProfileAuthState::Ok),
+    ] {
+        checked(&mut w, of, ProfileAuthState::Ok, None, false);
+        let mut args = change.clone();
+        args["profile"] = json!(of);
+        args["reset_unchecked"] = json!(hub_says);
+        w.ok(w.member(), command("integration.profile_update", args));
+        assert_eq!(profile(&w, of).auth_state, after, "{change}");
+    }
+}
+
 /// A connection's machine moved: each profile that follows it (no machine
 /// of its own) and signs in (the hub's word) is not checked yet. A profile
 /// on a machine of its own, or one whose way in signs in to nothing (not

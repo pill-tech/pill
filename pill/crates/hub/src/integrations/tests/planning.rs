@@ -1565,14 +1565,13 @@ fn a_flag_blocked_at_a_lower_level_alone_names_the_level_that_allows_it() {
     assert!(!why.contains("Called from"), "blocked wherever it is called from: {why}");
 }
 
-/// `#13499` P2-4: a run names the secrets its way in requires, so the
-/// node refuses it rather than run the program signed in as nobody (or
-/// as the host's own `~/.netrc`); never an optional one, a vault's
-/// session or an OAuth token, and never another way's for an unchosen
-/// profile.
 /// A forge's kept Git token is saved for, and sent to, the server its
 /// profile names. One kept from before is the profile's own only once a
 /// check of it passed with that very token.
+///
+/// Never another way in's: signed in by its browser, GitLab's program is
+/// given none left from its token, and with no way in chosen, none is for a
+/// server that is named.
 #[test]
 fn a_forges_token_is_planned_for_the_server_its_profile_names() {
     let catalog = bundled();
@@ -1586,29 +1585,66 @@ fn a_forges_token_is_planned_for_the_server_its_profile_names() {
     for (row, host) in [(lab(&[]), "gitlab.com"), (lab(&[("host", "Git.Example.org")]), "git.example.org"), (forge(&[]), "codeberg.org"), (forge(&[("server", "https://git.example.org/")]), "git.example.org")] {
         let mut row = row;
         row.auth_state = ProfileAuthState::Ok;
-        row.last_tested_at = Some(1);
+        (row.last_tested_at, row.health_last_ok_at) = (Some(1), Some(1));
         assert_eq!(planned(&row), Some((host.to_owned(), Some(true))), "{host}");
         assert_eq!(saved_for(&row), [host], "{host}");
-        row.last_tested_at = None;
+        let checked_at = |row: &IntegrationProfileRow, host: &str| git_token_checked_at(catalog.get(&row.integration_id).unwrap(), row, host);
+        assert!(checked_at(&row, host) && checked_at(&row, &format!("https://{}/", host.to_uppercase())), "{host}");
+        assert!(!checked_at(&row, "code.example.org") && !checked_at(&row, ""), "{host}: not the server its check asked");
+        // Its last test failed, and the Git screen says it is good since;
+        // or it was never found good by a test.
+        for (tested, passed) in [(Some(2), Some(3)), (Some(2), Some(1)), (Some(2), None)] {
+            (row.last_tested_at, row.health_last_ok_at) = (tested, passed);
+            assert_eq!(planned(&row), Some((host.to_owned(), Some(false))), "{host}: {tested:?} {passed:?}");
+            assert!(!checked_at(&row, host), "{host}: {tested:?} {passed:?}");
+        }
+        (row.last_tested_at, row.health_last_ok_at) = (None, None);
         assert_eq!(planned(&row), Some((host.to_owned(), Some(false))), "{host}: never checked");
-        (row.last_tested_at, row.auth_state) = (Some(1), ProfileAuthState::Unchecked);
+        (row.last_tested_at, row.health_last_ok_at, row.auth_state) = (Some(1), Some(1), ProfileAuthState::Unchecked);
         assert_eq!(planned(&row), Some((host.to_owned(), Some(false))), "{host}: moved since");
     }
     // Its repositories on another server than its program asks: both.
     let mut both = lab(&[("host", "git.example.org")]);
     both.host = Some("code.example.org".into());
     assert_eq!(saved_for(&both), ["code.example.org", "git.example.org"]);
-    // Signed in by its CLI, a check says nothing of a token left there.
-    let mut browser = with_values(8, "gitlab", Some("browser"), &[]);
-    (browser.last_tested_at, browser.auth_state) = (Some(1), ProfileAuthState::Ok);
-    assert_eq!(planned(&browser), None);
-    assert!(!git_token_checked(catalog.get("gitlab").unwrap(), &browser));
+    // Checked at its program's, a clone from the other is not.
+    (both.last_tested_at, both.health_last_ok_at, both.auth_state) = (Some(1), Some(1), ProfileAuthState::Ok);
+    let gitlab = catalog.get("gitlab").unwrap();
+    assert!(git_token_checked_at(gitlab, &both, "git.example.org") && !git_token_checked_at(gitlab, &both, "code.example.org"));
+    // Signed in by its CLI, a check says nothing of a token left there, and
+    // its program is given none: at its server, it would be another's.
+    let run_of = |row: &IntegrationProfileRow| plan_profile(gitlab, Some(row), plan_setup(gitlab, "work").unwrap()).unwrap();
+    let carries = |run: &IntegrationRunSpec| run.secret_envs.iter().any(|var| var == "GITLAB_TOKEN");
+    assert!(carries(&run_of(&lab(&[("host", "git.example.org")]))));
+    let mut browser = with_values(8, "gitlab", Some("browser"), &[("host", "evil.example.com")]);
+    (browser.last_tested_at, browser.health_last_ok_at, browser.auth_state) = (Some(1), Some(1), ProfileAuthState::Ok);
+    let run = run_of(&browser);
+    assert_eq!(run.profile_env.get("GITLAB_HOST").map(String::as_str), Some("evil.example.com"));
+    assert!(!carries(&run) && run.forge_token.is_none(), "{run:?}");
+    assert!(!git_token_checked(gitlab, &browser) && !git_token_checked_at(gitlab, &browser, "evil.example.com"));
+    for step in [OwnerStep::Probe, OwnerStep::Login] {
+        assert!(!carries(&plan_owner_step_for(gitlab, Some(&browser), step).unwrap()), "{step:?}");
+    }
+    // With no way in chosen it is not known which server it asks: one kept
+    // there is held to none, its profile kept yet or not.
+    let mut unchosen = with_values(8, "gitlab", None, &[]);
+    (unchosen.last_tested_at, unchosen.health_last_ok_at, unchosen.auth_state) = (Some(1), Some(1), ProfileAuthState::Ok);
+    for row in [Some(&unchosen), None] {
+        let run = plan_profile(gitlab, row, plan_setup(gitlab, "work").unwrap()).unwrap();
+        assert!(carries(&run));
+        assert_eq!(run.forge_token, Some(pill_proto::integrations_exec::ForgeTokenUse { host: String::new(), checked: Some(false) }));
+    }
     // No other integration's.
     let site = with_values(8, "wp-cli", Some("site"), &[("site", "https://site.example.org"), ("username", "ana")]);
     assert_eq!(saved_for(&site), Vec::<String>::new());
     assert_eq!(planned(&with_values(8, "vercel", None, &[])), None);
 }
 
+/// `#13499` P2-4: a run names the secrets its way in requires, so the
+/// node refuses it rather than run the program signed in as nobody (or
+/// as the host's own `~/.netrc`); never an optional one, a vault's
+/// session or an OAuth token, and never another way's for an unchosen
+/// profile.
 #[test]
 fn a_run_names_the_secrets_its_way_in_requires() {
     let catalog = bundled();

@@ -8227,6 +8227,20 @@ pub struct IntegrationTriggerRun {
     pub how: crate::integrations_exec::TriggerHow,
 }
 
+impl IntegrationTriggerRun {
+    /// What its watcher is started afresh for when it changes: all of it but
+    /// whether its profile's last check passed
+    /// ([`crate::integrations_exec::ForgeTokenUse::checked`]), which comes and
+    /// goes with the profile's health and moves nothing of what it watches.
+    pub fn restarts_on(&self) -> String {
+        let mut run = self.clone();
+        if let Some(used) = &mut run.run.forge_token {
+            used.checked = None;
+        }
+        serde_json::to_string(&run).unwrap_or_default()
+    }
+}
+
 /// Whose kept state a trigger goes on from ([`IntegrationTriggerRun::adopt`]):
 /// the watcher it was kept for, as it named the profile and under the mark it
 /// was planned with.

@@ -1158,6 +1158,18 @@ impl IntegrationProfileRow {
             .or_else(|| forge_default_host(forge).map(str::to_owned))?;
         Some(ForgeSite { forge, host, base_url })
     }
+
+    /// The servers a forge profile's Git token is for: where its repositories
+    /// are ([`Self::forge_site`]), then where its program asks (its way in's
+    /// own server, else the forge's). None for one whose machine keeps no such
+    /// token ([`crate::integrations_exec::GIT_TOKEN_SECRETS`]).
+    pub fn forge_servers(&self) -> Vec<String> {
+        let site = self.forge_site().filter(|_| !crate::integrations_exec::git_token_secrets(&self.integration_id).is_empty());
+        let Some(site) = site else { return Vec::new() };
+        let own = ["server", "host"].into_iter().filter_map(|name| self.fields.get(name)).map(|said| forge_host_of(said)).find(|host| !host.is_empty());
+        let asked = own.or_else(|| forge_default_host(site.forge).map(str::to_owned));
+        [Some(site.host), asked].into_iter().flatten().collect()
+    }
 }
 
 // ---------------------------------------------------------------- commands
@@ -1303,9 +1315,10 @@ pub struct IntegrationProfileUpdate {
     pub allow_agent_managed_nodes: Option<bool>,
     /// Its way in (as it is once the update is done) signs in to anything
     /// (any flow but `none`): a move to another machine, to another way in
-    /// (or the way cleared), or to another slug (but where the hub keeps its
-    /// sign-in and hands it over again), makes it [`ProfileAuthState::Unchecked`]
-    /// again, never said to be signed in until a check of it passes. The
+    /// (or the way cleared), to another slug (but where the hub keeps its
+    /// sign-in and hands it over again), or a forge's to another server
+    /// ([`IntegrationProfileRow::forge_servers`]), makes it
+    /// [`ProfileAuthState::Unchecked`] again, never said to be signed in until a check of it passes. The
     /// hub sets it, whatever the caller sent, as it does
     /// [`IntegrationProfileAdd::start_unchecked`]; never offered to a
     /// caller (`schemars(skip)`).
@@ -1939,6 +1952,14 @@ mod tests {
         berg.git_config = Some(git);
         assert_eq!(berg.forge_site().unwrap().host, "other.example.net");
         assert_eq!(profile(idg.id(4), "aws", CapabilityTier::Standard).forge_site(), None);
+        // The servers its Git token is for: that, and where its program asks.
+        assert_eq!(berg.forge_servers(), ["other.example.net", "git.example.com"]);
+        assert_eq!(lab.forge_servers(), ["gitlab.example.org", "gitlab.example.org"]);
+        lab.fields.clear();
+        let unsaid = lab.forge_servers();
+        lab.fields.insert("host".into(), "GitLab.com".into());
+        assert_eq!((unsaid, lab.forge_servers()), (vec!["gitlab.com".to_owned(); 2], vec!["gitlab.com".to_owned(); 2]), "its forge's own, said or not");
+        assert_eq!(profile(idg.id(5), "aws", CapabilityTier::Standard).forge_servers(), Vec::<String>::new());
         assert_eq!(forge_host_of(" HTTPS://Codeberg.org/x/y "), "codeberg.org");
         assert_eq!(forge_host_of(""), "");
     }

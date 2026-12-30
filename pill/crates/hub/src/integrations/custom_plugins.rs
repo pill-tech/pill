@@ -1171,10 +1171,11 @@ pub struct WipeTarget {
 /// On every machine still paired that each was `used` on, moved since or not
 /// ([`used_places`]), and the one it is on now.
 ///
-/// A forge's profile moved to another machine, by itself or as its connection
-/// is, leaves all but that one: the Git token it kept goes with it nowhere, and
-/// is not left for whatever has that slug there next. Any other integration's
-/// is there still, for it to be moved back to.
+/// A forge's profile moved to another machine, by itself, as its connection is
+/// or as the Git account it is on is (`git_account.update`), leaves all but
+/// that one: the Git token it kept goes with it nowhere, and is not left for
+/// whatever has that slug there next. Any other integration's is there still,
+/// for it to be moved back to.
 ///
 /// Another integration's profile or connection that does not read is no error
 /// here: neither leaves anything by it. One of its own is, never nothing left.
@@ -1194,12 +1195,20 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
                 }
                 let connection = store.integration_connection_of(&row.integration_id)?;
                 let own = if update.clear.contains(&pill_proto::IntegrationProfileField::Node) { None } else { update.node.clone().or_else(|| row.node_id.clone()) };
-                // With no machine named, it is used on any.
-                let to = own.or_else(|| connection.as_ref().and_then(|c| c.default_node_id.clone()));
-                if to.is_none() || to == pair_node(connection.as_ref(), Some(&row)) {
+                stays_on = moves_to(connection.as_ref(), &row, own);
+                if stays_on.is_none() {
                     return Ok(Vec::new());
                 }
-                stays_on = to;
+            }
+            (None, vec![row])
+        }
+        Command::GitAccountUpdate(update) => {
+            let Some(sign_in) = &update.sign_in else { return Ok(Vec::new()) };
+            let Some((row, connection)) = on_git_account(store, &update.git_account)?.filter(|(row, _)| git_token_kept(&row.integration_id)) else { return Ok(Vec::new()) };
+            let own = pill_record::git_account_node(&row, &update.git_account, sign_in, connection.as_ref());
+            stays_on = moves_to(connection.as_ref(), &row, own);
+            if stays_on.is_none() {
+                return Ok(Vec::new());
             }
             (None, vec![row])
         }
@@ -1248,6 +1257,22 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
     let mut seen = std::collections::HashSet::new();
     targets.retain(|target| stays_on.as_ref() != Some(&target.node) && seen.insert(target.key()));
     Ok(targets)
+}
+
+/// The machine `row` is on once its own is `own`, where that is another than it
+/// is on now. With none named, it is used on any, and leaves none.
+fn moves_to(connection: Option<&IntegrationConnectionRow>, row: &IntegrationProfileRow, own: Option<NodeId>) -> Option<NodeId> {
+    own.or_else(|| connection.and_then(|c| c.default_node_id.clone())).filter(|to| pair_node(connection, Some(row)).as_ref() != Some(to))
+}
+
+/// The profile a Git account is on, and its integration's connection: none
+/// where there is no such account, or it is on none.
+pub(crate) fn on_git_account(store: &SqliteStore, account: &pill_proto::GitAccountId) -> Result<Option<(IntegrationProfileRow, Option<IntegrationConnectionRow>)>, pill_record::StoreError> {
+    let Some(account) = store.find::<pill_proto::GitAccount>(account.as_str())? else { return Ok(None) };
+    let integration = pill_proto::integrations::git_integration_id(account.forge);
+    let on = |row: &IntegrationProfileRow| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&account.id);
+    let Some(row) = store.integration_profiles_of(integration)?.into_iter().find(on) else { return Ok(None) };
+    Ok(Some((row, store.integration_connection_of(integration)?)))
 }
 
 /// Whether a machine may keep a forge's Git token for that integration's

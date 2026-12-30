@@ -2492,11 +2492,12 @@ pub(crate) fn let_go_soon(way: &WayIn, key: &str, late: bool) {
 // ------------------------------------------------------------------ moves
 
 /// What an update may move a hub-signed profile's credentials by: a
-/// profile's own machine, slug or way in, or its connection's machine under
-/// the profiles that follow it.
+/// profile's own machine, slug or way in, its connection's machine under
+/// the profiles that follow it, or the machine of the Git account it is on.
 pub(crate) enum Moving {
     Profile(IntegrationProfileId),
     Connection(IntegrationConnectionId),
+    GitAccount(pill_proto::GitAccountId),
 }
 
 /// What `command` may move, if anything.
@@ -2507,6 +2508,7 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
             (update.node.is_some() || update.slug.is_some() || update.provider.is_some() || cleared).then(|| Moving::Profile(update.profile.clone()))
         }
         Command::IntegrationUpdate(update) => (update.default_node.is_some() || update.clear.contains(&IntegrationConnectionField::DefaultNode)).then(|| Moving::Connection(update.connection.clone())),
+        Command::GitAccountUpdate(update) => update.sign_in.is_some().then(|| Moving::GitAccount(update.git_account.clone())),
         _ => None,
     }
 }
@@ -2533,6 +2535,10 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(Integra
                         let following = store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|p| p.node_id.is_none()).collect();
                         (Some(connection), following)
                     }
+                    None => (None, Vec::new()),
+                },
+                Moving::GitAccount(account) => match super::on_git_account(store, account)? {
+                    Some((row, connection)) => (connection, vec![row]),
                     None => (None, Vec::new()),
                 },
             };

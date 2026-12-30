@@ -970,7 +970,7 @@ fn restart_key(spec: &RoutineWatchSpec) -> String {
         &spec.debounce_ms.to_string(),
         if spec.coalesce { "1" } else { "0" },
         &spec.restart_nonce.to_string(),
-        &spec.integration.as_ref().map(|run| serde_json::to_string(run).unwrap_or_default()).unwrap_or_default(),
+        &spec.integration.as_ref().map(pill_proto::wire::IntegrationTriggerRun::restarts_on).unwrap_or_default(),
     ];
     for part in parts {
         hasher.update((part.len() as u64).to_le_bytes());
@@ -1783,6 +1783,29 @@ impl Inner {
 mod tests {
     use super::*;
     use pill_proto::wire::ROUTINE_WATCH_EVENT_PAYLOADS_MAX;
+
+    /// A forge's profile found good or not at its last check starts no watcher
+    /// of it afresh; its server changed does.
+    #[test]
+    fn a_profiles_health_restarts_no_watcher_of_it() {
+        let key = |forge: serde_json::Value| {
+            let run = serde_json::json!({ "run": { "integration_id": "forgejo", "profile": "work", "program": "tea", "forge_token": forge }, "integration_id": "forgejo", "profile_id": "work", "trigger_id": "issues.new", "kind": "poll" });
+            restart_key(&RoutineWatchSpec {
+                routine: "rtn_01J00000000000000000000001".parse().unwrap(),
+                script: RoutineWatchSpec::trigger_placeholder(),
+                fingerprint: "as planned".into(),
+                content_sha256: None,
+                debounce_ms: 1_000,
+                coalesce: true,
+                env: BTreeMap::new(),
+                restart_nonce: 0,
+                integration: Some(serde_json::from_value(run).unwrap()),
+            })
+        };
+        let good = key(serde_json::json!({ "host": "codeberg.org", "checked": true }));
+        assert_eq!(good, key(serde_json::json!({ "host": "codeberg.org", "checked": false })));
+        assert_ne!(good, key(serde_json::json!({ "host": "git.example.org", "checked": true })));
+    }
 
     #[test]
     fn a_redactor_scrubs_longest_first_and_in_one_pass() {

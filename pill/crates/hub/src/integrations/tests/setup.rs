@@ -2704,6 +2704,138 @@ async fn a_forges_profile_leaves_nothing_on_the_machine_it_is_moved_off() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The machine of the Git account it is on moved, by its owner or by his yes
+/// to a thread's ask: its profile goes there with it, and what that kept on
+/// the one it left is wiped, as by a move of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_profile_moved_with_its_git_account_leaves_nothing_where_it_was() {
+    for by_ask in [false, true] {
+        let (dir, hub, actor, node) = connected_hub("git-account-moved").await;
+        let attic = another_machine(&hub, &actor).await;
+        let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+        let (account, row) = git_account(&hub, &actor, &node, "git-add").await;
+        assert_eq!(row.node_id.as_ref(), Some(&node), "the premise");
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        on_the_way_in(&hub, &actor, "git-login", json!({ "name": "git_account.update", "args": { "git_account": account, "login": "octo-too" } })).await;
+        let args = json!({ "git_account": account, "sign_in": { "kind": "cli", "node": attic } });
+        if by_ask {
+            let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Tidy", "target": format!("node:{node}") } })).await {
+                pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+                other => panic!("{other:?}"),
+            };
+            let ask = match hub.way.send(Actor::Thread { thread }, None, "git_account.update", args, vec![]).await.unwrap().output {
+                pill_proto::Output::Raised { ask } => ask.id,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((left.kept("github", &row.slug).as_deref(), left.wiped()), (Some("secret-P"), 0), "only asked");
+            let raised = ask.clone();
+            let part = hub.record.read(move |store| store.find::<pill_proto::Ask>(raised.as_str())).await.unwrap().unwrap().parts[0].id.clone();
+            hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+        } else {
+            on_the_way_in(&hub, &actor, "git-move", json!({ "name": "git_account.update", "args": args })).await;
+        }
+        until_so("the wipe where it was", || left.kept("github", &row.slug).is_none()).await;
+        let place = (node.clone(), "github".to_owned(), row.slug.clone());
+        until_so("its end", || !hub.way.files().unwrap().wipe_pending(&place)).await;
+        let id = row.id.clone();
+        let moved = hub.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.unwrap().unwrap();
+        assert_eq!(moved.node_id.as_ref(), Some(&attic), "by ask: {by_ask}");
+        signs_in(&hub, &attic, &moved, "secret-P2").await.unwrap();
+        assert_eq!(runs(&hub, &attic, &moved).await.as_deref(), Ok("secret-P2"));
+        assert_eq!((left.wiped(), now.wiped()), (1, 0), "by ask: {by_ask}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Only where the profile goes with its Git account does that leave anything:
+/// one its owner put on a machine himself, or had before on its connection's,
+/// stays there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_accounts_move_leaves_only_what_its_profile_is_moved_off() {
+    async fn left(hub: &crate::Hub, account: &str, change: Value) -> Vec<NodeId> {
+        let mut args = change;
+        args["git_account"] = json!(account);
+        let command = serde_json::from_value::<Command>(json!({ "name": "git_account.update", "args": args })).unwrap();
+        hub.record.read(move |store| wipe_targets(store, &command, &[])).await.unwrap().into_iter().map(|target| target.node).collect()
+    }
+    let cli = |node: &NodeId| json!({ "sign_in": { "kind": "cli", "node": node } });
+    let app = json!({ "sign_in": { "kind": "app", "secret_ref": "git:octo", "how": "token" } });
+    let (dir, hub, actor, node) = connected_hub("git-account-moves").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (account, row) = git_account(&hub, &actor, &node, "git-add").await;
+    assert_eq!(left(&hub, &account, cli(&attic)).await, std::slice::from_ref(&node));
+    for (change, why) in [(cli(&node), "as it was"), (json!({ "login": "octo-too" }), "its login alone"), (app.clone(), "on its connection's, which is that one")] {
+        assert_eq!(left(&hub, &account, change).await, Vec::<NodeId>::new(), "{why}");
+    }
+    assert!(left(&hub, "gac_01ARZ3NDEKTSV4RRFFQ69G5F01", cli(&attic)).await.is_empty(), "no such account");
+    // Signed in by the app from another machine's, it is on its connection's.
+    send_wiped(&hub, &actor, "git-move", json!({ "name": "git_account.update", "args": { "git_account": account, "sign_in": { "kind": "cli", "node": attic } } })).await;
+    assert_eq!(left(&hub, &account, app).await, std::slice::from_ref(&attic));
+    // Put on a machine by its owner, it stays there.
+    send_wiped(&hub, &actor, "pin", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": node } })).await;
+    assert!(left(&hub, &account, cli(&attic)).await.is_empty(), "its owner's own word");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+
+    // His own from before the account was, on its connection's machine.
+    let (dir, hub, actor, node, row) = wiped_hub("git-account-moves-own").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (account, tied) = git_account(&hub, &actor, &node, "git-add").await;
+    assert!(tied.id == row.id && tied.git_config.is_some() && tied.node_id.is_none(), "the premise");
+    assert!(left(&hub, &account, cli(&attic)).await.is_empty(), "it stays on its connection's");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A forge's profile given another server is not checked yet: what its last
+/// check passed at is not where its token would go next. Its server said
+/// again as it was, or anything else of it changed, moves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forges_profile_given_another_server_is_not_checked_yet() {
+    use pill_proto::ProfileAuthState::{Ok as Good, Unchecked};
+    let (dir, hub, actor, node) = connected_hub("forge-server-changed").await;
+    send_wiped(&hub, &actor, "connect-forgejo", json!({ "name": "integration.connect", "args": { "integration_id": "forgejo", "default_node": node } })).await;
+    let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Work", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
+    let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, "add", add).await else { panic!("no profile") };
+    let id: IntegrationProfileId = row.id.parse().unwrap();
+    let checked = async |n: usize| {
+        let passed = json!({ "name": "hub.integration_profile_checked", "args": { "profile": id, "auth_state": "ok" } });
+        hub.record.hub(format!("passed-{n}"), serde_json::from_value::<Command>(passed).unwrap()).await.unwrap();
+    };
+    let stands = async || {
+        let of = id.clone();
+        hub.record.read(move |store| store.find::<IntegrationProfileRow>(of.as_str())).await.unwrap().unwrap().auth_state
+    };
+    let files = hub.way.files().unwrap().clone();
+    for (n, (change, host, after)) in [
+        (json!({ "name": "Renamed" }), "git.example.org", Good),
+        (json!({ "fields": { "server": "https://GIT.example.org/" } }), "git.example.org", Good),
+        (json!({ "fields": { "server": "https://git.example.net" } }), "git.example.net", Unchecked),
+        (json!({ "clear": ["fields"] }), "codeberg.org", Unchecked),
+        (json!({ "fields": { "server": "https://codeberg.org" } }), "codeberg.org", Good),
+        (json!({ "host": "code.example.org" }), "codeberg.org", Unchecked),
+        (json!({ "git": { "forge": "forgejo", "base_url": "https://code.example.net" } }), "codeberg.org", Unchecked),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        checked(n).await;
+        assert_eq!(stands().await, Good, "the premise: {change}");
+        let mut args = change.clone();
+        args["profile"] = json!(id);
+        on_the_way_in(&hub, &actor, &format!("change-{n}"), json!({ "name": "integration.profile_update", "args": args })).await;
+        assert_eq!(stands().await, after, "{change}");
+        assert_eq!(files.git_token_checked(&id, host).await, after == Good, "{change}");
+    }
+    // Found good there by a check, one kept from before is its own; its
+    // repositories' other server is not what was checked.
+    checked(99).await;
+    assert!(files.git_token_checked(&id, "codeberg.org").await && !files.git_token_checked(&id, "code.example.net").await);
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Its machine away as it moved, and the hub started again since: moved
 /// back, it is wiped before its first order there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

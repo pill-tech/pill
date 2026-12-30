@@ -1353,6 +1353,11 @@ pub fn hub_finishes(command: &crate::Command) -> bool {
                 | C::IntegrationProfileRemove(_)
                 | C::IntegrationSetAccess(_)
                 | C::IntegrationRevokeOnce(_)
+                // A Git account's machine moved takes its forge profile with
+                // it, whose old machine the hub wipes, as it does for the
+                // member's own change: taken by the record alone on his yes,
+                // the profile's Git token would be left there.
+                | C::GitAccountUpdate(_)
                 // A thread's stop of its computer use: the hub says which
                 // machines it passed the thread's calls to this turn
                 // (`resolved_nodes`, `hub_filled`), cuts the call under way
@@ -3067,6 +3072,8 @@ mod tests {
         let usage = Command::UsageSetSettings(UsageSetSettings { change: crate::usage::UsageChange::Tz { tz: "UTC".into() } });
         assert!(hub_finishes(&usage) && !hub_acts_first(&usage));
         assert!(!hub_finishes(&Command::WorkspaceRename(Named { name: "x".into() })));
+        let moved: Command = serde_json::from_value(serde_json::json!({ "name": "git_account.update", "args": { "git_account": "gac_01ARZ3NDEKTSV4RRFFQ69G5F01", "login": "octo" } })).unwrap();
+        assert!(hub_finishes(&moved) && !hub_acts_first(&moved) && !mints_once(&moved), "its profile may leave a machine to wipe");
     }
 
     /// Every setting a thread may ask for whose doing needs the hub after

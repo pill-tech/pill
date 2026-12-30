@@ -102,7 +102,7 @@ use pill_proto::integrations_exec::{
     cut_outside_patterns, partial_secret_tail_bytes, scrub_owned_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, refused_after_start, started_then, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
-    SecretString, GIT_TOKEN_SECRETS, git_token_secrets, owner_step_code_check, owner_step_code_slot,
+    SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
 };
 use pill_proto::wire::NodeFrame;
 use serde_json::Value;
@@ -1708,8 +1708,7 @@ impl Runner {
         let mut kept = read_secrets(&file)?;
         kept.extend(secrets.0.iter().map(|(name, value)| (name.clone(), value.clone())));
         home_secrets::drop_left_over(integration, &secrets.0, &mut kept);
-        self.bind_forge_tokens(integration, profile, &secrets.0, forge_hosts)?;
-        self.write_secrets(&file, &kept)?;
+        self.bind_forge_tokens(integration, profile, &secrets.0, forge_hosts, || self.write_secrets(&file, &kept))?;
         Ok(IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() })
     }
 
@@ -1771,10 +1770,7 @@ impl Runner {
         let mut kept = read_secrets(&file)?;
         let cleared: Vec<String> = if keys.is_empty() { std::mem::take(&mut kept).into_keys().collect() } else { keys.iter().filter(|name| kept.remove(name.as_str()).is_some()).cloned().collect() };
         if !cleared.is_empty() {
-            self.write_secrets(&file, &kept)?;
-            if !git_token_secrets(integration).iter().any(|name| kept.contains_key(*name)) {
-                self.forget_hosts(integration, profile)?;
-            }
+            self.clear_forge_tokens(integration, profile, &kept, || self.write_secrets(&file, &kept))?;
         }
         // And what was written of them to the profile's own home, its secret
         // kept no more: asked again, one that could not go before goes now.

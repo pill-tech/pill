@@ -526,6 +526,9 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
     let connection_node = if a.reset_unchecked { connection_of(ctx, &row.integration_id)?.and_then(|c| c.default_node_id) } else { None };
     let (node_before, provider_before) = (row.node_id.clone().or_else(|| connection_node.clone()), row.provider.clone());
     let slug_before = row.slug.clone();
+    // And the servers a forge's Git token is for: a check passed at one says
+    // nothing of another.
+    let servers_before = row.forge_servers();
     let mut changed = Vec::new();
     let mut kept: Vec<IntegrationProfileField> = Vec::new();
     for field in &a.clear {
@@ -632,11 +635,11 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
         row.allow_agent_managed_nodes = allow;
         changed.push("allow_agent_managed_nodes");
     }
-    // Moved to another machine, slug or way in, where its way signs in (the
-    // hub's word: `reset_unchecked`): its sign-in is not where it runs now,
-    // so it is not checked yet, never said to be signed in until a check of
-    // it passes.
-    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before || row.slug != slug_before;
+    // Moved to another machine, slug, way in or forge's server, where its way
+    // signs in (the hub's word: `reset_unchecked`): its sign-in is not where
+    // it runs now, so it is not checked yet, never said to be signed in until
+    // a check of it passes.
+    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before || row.slug != slug_before || row.forge_servers() != servers_before;
     if a.reset_unchecked && moved && unchecked_again(&mut row) {
         changed.push("auth_state");
     }
@@ -1934,8 +1937,16 @@ fn same_account_profile(ctx: &Ctx, integration_id: &str, account: &GitAccount) -
 
 /// Whether a moved account's profile is one the member had already
 /// ([`same_account_profile`]), not one made for it.
-fn moved_onto_own(profile: &IntegrationProfileRow, account: &GitAccount) -> bool {
-    made_from::<IntegrationProfileId>("ipf_", &account.id).as_ref() != Some(&profile.id)
+fn moved_onto_own(profile: &IntegrationProfileRow, account: &GitAccountId) -> bool {
+    made_from::<IntegrationProfileId>("ipf_", account).as_ref() != Some(&profile.id)
+}
+
+/// The machine of its own `profile` has once the Git `account` it is on signs
+/// in by `sign_in`: that one's, but where the member named it one, or it is
+/// their own and its `connection` names one, which it stays on.
+pub fn git_account_node(profile: &IntegrationProfileRow, account: &GitAccountId, sign_in: &GitSignIn, connection: Option<&IntegrationConnectionRow>) -> Option<NodeId> {
+    let on_connection = moved_onto_own(profile, account) && connection.is_some_and(|c| c.default_node_id.is_some());
+    if on_connection || profile.kept_by_member.contains(&IntegrationProfileField::Node) { profile.node_id.clone() } else { node_of(sign_in) }
 }
 
 /// Moves a Git account onto the member's own profile: its Git settings
@@ -2316,12 +2327,7 @@ pub(crate) fn git_account_changed(ctx: &mut Ctx, account: &GitAccount) -> R<()> 
         return Ok(());
     };
     let mine = |field| profile.kept_by_member.contains(&field);
-    let (keep_label, keep_host, keep_node, keep_git) = (
-        mine(IntegrationProfileField::AccountLabel),
-        mine(IntegrationProfileField::Host),
-        mine(IntegrationProfileField::Node),
-        mine(IntegrationProfileField::Git),
-    );
+    let (keep_label, keep_host, keep_git) = (mine(IntegrationProfileField::AccountLabel), mine(IntegrationProfileField::Host), mine(IntegrationProfileField::Git));
     let mut changed = Vec::new();
     if !keep_label && profile.account_label != account.login {
         profile.account_label = account.login.clone();
@@ -2331,11 +2337,11 @@ pub(crate) fn git_account_changed(ctx: &mut Ctx, account: &GitAccount) -> R<()> 
         profile.host = Some(account.host.clone());
         changed.push("host");
     }
-    let node = node_of(&account.sign_in);
     // The member's own profile follows the account's machine only where it
     // was given it (its connection names none).
-    let own_on_connection = moved_onto_own(&profile, account) && connection_of(ctx, &profile.integration_id)?.is_some_and(|c| c.default_node_id.is_some());
-    if !keep_node && !own_on_connection && profile.node_id != node {
+    let connection = if moved_onto_own(&profile, &account.id) { connection_of(ctx, &profile.integration_id)? } else { None };
+    let node = git_account_node(&profile, &account.id, &account.sign_in, connection.as_ref());
+    if profile.node_id != node {
         profile.node_id = node;
         changed.push("node");
     }
@@ -2347,7 +2353,7 @@ pub(crate) fn git_account_changed(ctx: &mut Ctx, account: &GitAccount) -> R<()> 
     }
     // A profile the member had already is checked on its own (its
     // integration's health): the Git screen's check never says for it.
-    let own = moved_onto_own(&profile, account);
+    let own = moved_onto_own(&profile, &account.id);
     let auth = auth_of(account);
     let good_again = !own && auth == ProfileAuthState::Ok && profile.auth_state != ProfileAuthState::Ok;
     if !own && (profile.auth_state != auth || profile.auth_reason != account.reason) {
@@ -2387,7 +2393,7 @@ pub(crate) fn git_account_gone(ctx: &mut Ctx, account: &GitAccount) -> R<()> {
     let Some(mut profile) = moved_profile(ctx, account)? else {
         return Ok(());
     };
-    if !moved_onto_own(&profile, account) {
+    if !moved_onto_own(&profile, &account.id) {
         return remove_profile(ctx, &profile, "git_account_removed");
     }
     // What the move filled in goes with it; what the member had or has

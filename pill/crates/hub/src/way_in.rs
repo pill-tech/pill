@@ -2267,7 +2267,9 @@ impl WayIn {
     /// wiped, unless the hub keeps that sign-in and hands it over again
     /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
-    /// follows it (no machine of its own) and signs in there. The record
+    /// follows it (no machine of its own) and signs in there. And a forge's
+    /// profile whose server may change (its `host`, values or Git settings):
+    /// what its last check passed at is not where its token would go. The record
     /// holds it to what moved: a field given as it was moves nothing. Refused
     /// where one of those rows does not read, never for another integration's.
     async fn mark_moves_unchecked(&self, command: &mut Command) -> Result<(), Rejected> {
@@ -2280,7 +2282,9 @@ impl WayIn {
                 let to_connections = update.clear.contains(&IntegrationProfileField::Node);
                 let slug = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok());
                 let moves = update.node.is_some() || to_connections || update.provider.is_some() || cleared;
-                if !moves && slug.is_none() {
+                let names_server = |field: &IntegrationProfileField| matches!(field, IntegrationProfileField::Host | IntegrationProfileField::Fields | IntegrationProfileField::Git);
+                let serves = update.host.is_some() || update.fields.is_some() || update.git.is_some() || update.clear.iter().any(names_server);
+                if !moves && !serves && slug.is_none() {
                     return Ok(());
                 }
                 let id = update.profile.clone();
@@ -2288,6 +2292,7 @@ impl WayIn {
                     // No such profile: the record says so.
                     return Ok(());
                 };
+                let served = serves && !row.forge_servers().is_empty();
                 let renamed = slug.is_some_and(|slug| slug != row.slug);
                 let same_machine = !to_connections && update.node.as_ref().is_none_or(|node| row.node_id.as_ref() == Some(node));
                 let trimmed = |p: Option<String>| p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
@@ -2298,7 +2303,7 @@ impl WayIn {
                 // Renamed alone, whatever else is given as it was, one the hub
                 // hands its sign-in stays signed in.
                 let stays = renamed && handed && same_machine && provider == was;
-                update.reset_unchecked = (moves || renamed) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
+                update.reset_unchecked = (moves || renamed || served) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
             }
             Command::IntegrationUpdate(update) => {
                 update.reset_unchecked = Vec::new();
