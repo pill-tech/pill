@@ -211,6 +211,58 @@ class Check(Builds):
         os.symlink("/etc/passwd", f"{root}/assets/x.css")
         self.assertIn("is a symlink", run("--project", "pill-secrets", "--dist", root, "--check").stderr)
 
+    def weighed(self, name, own, chunks, page=""):
+        """What --check says of a secret form whose own script is `own` bytes,
+        with `chunks` (name: bytes) beside it and `page` added to its page."""
+        root = self.secrets(name)
+        script = read(f"{root}/assets/index-f0.js")
+        write(f"{root}/assets/index-f0.js", script + "x" * (own - len(script)))
+        for chunk, size in chunks.items():
+            write(f"{root}/assets/{chunk}", "x" * size)
+        write(f"{root}/index.html", read(f"{root}/index.html") + page)
+        got = run("--project", "pill-secrets", "--dist", root, "--check")
+        self.assertEqual(got.returncode == 0, got.stderr == "", got.stderr)
+        return got.stderr
+
+    def test_each_languages_words_are_weighed_with_the_page_and_never_with_anothers(self):
+        most, with_words = pages.SECRETS_SCRIPT_MOST, pages.SECRETS_I18N_SCRIPT_MOST
+        own = most - 10_000
+        room = with_words - own  # what one language's words must be under
+        cn, tw, dashed = "secretForm-zh-CN-a0.js", "secretForm-zh-TW-b0.js", "secretForm-zh-CN-aB-cD12.js"
+        self.assertGreater(own + 2 * (room - 1), with_words, "together they are over both")
+        taken = [
+            (own, {cn: room - 1, tw: room - 1}),
+            (own, {dashed: room - 1, "secretForm-zh-TW-_b-0.mjs": room - 1}),
+            (own, {"secretForm-de-a0.js": room - 1, "secretForm-zh-Hant-HK-a0.js": room - 1, "secretForm-es-419-a0.js": room - 1}),
+            (most - 1, {cn: with_words - most, tw: with_words - most}),
+        ]
+        for i, (size, chunks) in enumerate(taken):
+            with self.subTest(size=size, chunks=chunks):
+                self.assertEqual(self.weighed(f"taken-{i}", size, chunks), "")
+        named = '<script type="module" src="/assets/{}"></script>', '<link rel="modulepreload" href="/assets/{}">'
+        over_own, over_words = f"not under {most}: more than the form", f"words are {with_words} bytes, not under {with_words}"
+        refused = [
+            # (its own, the chunks, added to its page, why it is refused, what is not said)
+            (own, {cn: room, tw: 1}, "", f"its zh-CN {over_words}", "zh-TW"),
+            (own, {cn: room - 1, dashed: 1}, "", f"its zh-CN {over_words}", over_own),
+            (most, {cn: 1, tw: 1}, "", f"scripts are {most} bytes, {over_own}", "words are"),
+            *((own, {chunk: 10_000}, "", f"scripts are {most} bytes, {over_own}", "words are")
+              for chunk in ("chunk-0.js", "vendor-a0.js", "secretForm-a0.js", "secretForm-ZH-CN-a0.js", "secretFormat-zh-CN-a0.js", "deep/secretForm-zh-CN-a0.js")),
+            *((own, {cn: 10_000}, tag.format(cn), f"scripts are {most} bytes, {over_own}", "words are") for tag in named),
+        ]
+        for i, (size, chunks, page, why, unsaid) in enumerate(refused):
+            with self.subTest(size=size, chunks=chunks, page=page):
+                said = self.weighed(f"refused-{i}", size, chunks, page)
+                self.assertIn(why, said)
+                self.assertNotIn(unsaid, said)
+
+    def test_a_languages_words_hold_nothing_the_form_may_not(self):
+        for i, word in enumerate(pages.SECRETS_NEVER):
+            with self.subTest(word):
+                root = self.secrets(f"words-{i}")
+                write(f"{root}/assets/secretForm-zh-CN-a0.js", f"/* {word} */")
+                self.assertIn(f"hold {word!r}", run("--project", "pill-secrets", "--dist", root, "--check").stderr)
+
     def test_the_words_the_form_may_not_hold_are_the_apps_own_tests(self):
         said = read(os.path.join(APP, "test", "secret-bundle.test.mjs"))
         for word in pages.SECRETS_NEVER + pages.SECRETS_HOLDS:
@@ -307,8 +359,11 @@ class Release(Builds):
             "SECRETS_HOLDS": (*pages.SECRETS_HOLDS, "a-new-field"),
             "SECRETS_NEVER": (*pages.SECRETS_NEVER, "secret_intake"),
             "SECRETS_SCRIPT_MOST": 1,
+            "SECRETS_I18N_SCRIPT_MOST": 1,
         }
         cuts = {project: self.cut(project, project) for project in ("pill-app", "pill-secrets")}
+        for locale in ("zh-CN", "zh-TW"):
+            write(f"{cuts['pill-secrets'][0]}/assets/secretForm-{locale}-a0.js", "export const words = 1;\n")
         for names in (*([name] for name in tighter), list(tighter)):
             with self.subTest(names), mock.patch.multiple(pages, **{name: tighter[name] for name in names}):
                 self.assertTrue(any(pages.check(root, project) for project, (root, _) in cuts.items()), "a rule that refuses neither is not tightened")
@@ -376,7 +431,7 @@ class Release(Builds):
             ("pill-secrets", put("whats-new-stable.json", "{}"), "whats-new-stable.json is not in the release's source"),
             ("pill-secrets", put("_redirects", ""), "_redirects is not in the release's source"),
             ("pill-secrets", put("404.html", ""), "404.html: Pages would serve it"),
-            *(("pill-secrets", put("assets/chunk.js", f"/* {word} */"), f"hold {word!r}") for word in pages.FLOOR_SECRETS_NEVER),
+            *(("pill-secrets", put(f"assets/{chunk}.js", f"/* {word} */"), f"hold {word!r}") for chunk in ("chunk", "secretForm-zh-CN-a0") for word in pages.FLOOR_SECRETS_NEVER),
         ]
         for i, (project, change, why) in enumerate(cases):
             with self.subTest(project=project, why=why):

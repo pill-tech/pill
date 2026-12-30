@@ -322,8 +322,13 @@ SECRETS_NEVER = (
     "Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine",
 )
 SECRETS_HOLDS = ("secret_intake", "cc-number", "otpauth")
-# In bytes, and that test's own limit too: it reads this line, and says what the form's scripts weigh.
+# In bytes, and that test's own limits too: it reads these two lines, and says what the form's scripts weigh. The
+# first is for the page's own scripts, the second for those and one language's words: a page fetches no other's.
 SECRETS_SCRIPT_MOST = 215_000
+SECRETS_I18N_SCRIPT_MOST = 225_000
+# One language's words, as vite.secrets.config.ts names their chunk: `secretForm-<locale>-<hash>.js`. The locale is
+# matched as a language tag is written, since a hash may hold a `-` too.
+SECRETS_LOCALE_CHUNK = re.compile(r"assets/secretForm-([a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?)-[^/]+\.m?js", re.ASCII)
 
 # The floor under every release's build (`--source`), whatever its commit: what
 # no release may ever be without. Apart from the rules above on purpose. Those
@@ -750,15 +755,29 @@ def files_in(root):
 
 
 def scripts_of(root):
-    """Every script under `root` as one text, and their size in bytes."""
-    texts, size = [], 0
+    """Every script under `root` as one text, and the size of each in bytes, by its path."""
+    texts, sizes = [], {}
     for rel in files_in(root):
         if rel.endswith((".js", ".mjs")):
             with open(os.path.join(root, rel), "rb") as f:
                 raw = f.read()
-            size += len(raw)
+            sizes[rel] = len(raw)
             texts.append(raw.decode("utf-8", "replace"))
-    return "\n".join(texts), size
+    return "\n".join(texts), sizes
+
+
+def secrets_weight(sizes, named):
+    """What the secret form's scripts weigh, in bytes: the page's own, and each
+    language's words by its locale. A chunk of words the page itself names
+    (`named`) is fetched whatever is spoken, so it is the page's own."""
+    own, words = 0, {}
+    for rel, size in sizes.items():
+        chunk = None if f"/{rel}" in named else SECRETS_LOCALE_CHUNK.fullmatch(rel)
+        if chunk:
+            words[chunk[1]] = words.get(chunk[1], 0) + size
+        else:
+            own += size
+    return own, words
 
 
 def hosts_of(project):
@@ -771,22 +790,26 @@ def check_secrets(root, project=SECRETS_PROJECT):
     """Everything wrong with dist-secrets/ for https://secrets.pill.link, as
     lines; none when it can go."""
     wrong = []
-    html, _ = read_index(root, SITES[SECRETS_PROJECT]["build"], wrong)
+    html, named = read_index(root, SITES[SECRETS_PROJECT]["build"], wrong)
     if html is None:
         return wrong
     check_tree(root, False, wrong)
     for rel in files_in(root):
         if rel not in ("_headers", STAMP) and not SECRETS_FILES.fullmatch(rel):
             wrong.append(f"{rel} is no file of the secret form's (its page, favicon.svg, fonts/ and assets/ alone)")
-    script, size = scripts_of(root)
+    script, sizes = scripts_of(root)
     for word in SECRETS_NEVER:
         if word in script:
             wrong.append(f"the secret form's scripts hold {word!r}: the app's code, or something kept on the device")
     for word in SECRETS_HOLDS:
         if word not in script:
             wrong.append(f"the secret form's scripts lack {word!r}: not the secret form")
-    if size >= SECRETS_SCRIPT_MOST:
-        wrong.append(f"the secret form's scripts are {size} bytes, not under {SECRETS_SCRIPT_MOST}: more than the form is in them")
+    own, words = secrets_weight(sizes, named)
+    if own >= SECRETS_SCRIPT_MOST:
+        wrong.append(f"the secret form's scripts are {own} bytes, not under {SECRETS_SCRIPT_MOST}: more than the form is in them")
+    for locale, size in sorted(words.items()):
+        if own + size >= SECRETS_I18N_SCRIPT_MOST:
+            wrong.append(f"the secret form's scripts with its {locale} words are {own + size} bytes, not under {SECRETS_I18N_SCRIPT_MOST}")
     if not re.search(r'<meta name="referrer" content="no-referrer"', html):
         wrong.append('index.html lacks <meta name="referrer" content="no-referrer">')
     rules = read_rules(root, "pill/client/app/secrets/public/_headers", wrong)
