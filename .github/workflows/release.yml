@@ -177,9 +177,9 @@ env:
   NODE_VERSION: "24.22.3"
   TAURI_CLI_VERSION: "2.13.0"
   # 1: the apps' native parts in Chinese too, where the system picks the words:
-  # here, macOS's permission prompts (pill/desktop/chinese). Off until
-  # `i18n_chinese` is out.
-  PILL_I18N_CHINESE: "0"
+  # here, macOS's permission prompts (pill/desktop/chinese). Every hub offers
+  # the app's languages (`i18n_chinese`, Stable).
+  PILL_I18N_CHINESE: "1"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"

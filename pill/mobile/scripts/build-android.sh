@@ -40,6 +40,8 @@
 # Every build ends with scripts/check-elf-alignment.sh on its output: each 64-bit native library must be aligned for
 # 16 KB pages (Play's requirement from Android 15), or the build fails. PILL_ANDROID_SKIP_ELF_CHECK=1 skips it.
 #
+# The native shell speaks Chinese too, as the app does; PILL_I18N_CHINESE=0 builds it in English alone.
+#
 # The signing config reads these environment variables only (optional: PILL_ANDROID_KEYSTORE_KEY_PASSWORD when the key's
 # password differs from the store's); no keystore or password is ever written to the repo. FCM stays off unless
 # android/app/google-services.json is present, which is never committed either.
@@ -90,6 +92,7 @@ if [[ "$ota_channel" == redpill ]]; then
   [[ "$flavor" == play ]] || fail "--ota-channel redpill does not go with foss, which has no in-app updates"
 fi
 export PILL_OTA_CHANNEL="$ota_channel"
+export PILL_I18N_CHINESE="${PILL_I18N_CHINESE:-1}"
 
 command -v npm >/dev/null || fail "npm not found: install Node 22.4 or newer"
 command -v node >/dev/null || fail "node not found: install Node 22.4 or newer"

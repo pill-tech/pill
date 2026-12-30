@@ -12,7 +12,8 @@
 #   PILL_IOS_TEAM_ID     Apple developer team                          (default: none, set it in Xcode)
 #   PILL_IOS_BUNDLE_ID   the app's bundle id; extensions add a suffix  (default: dev.pill.app)
 #   PILL_IOS_APP_GROUP   the App Group the app and extensions share    (default: group.dev.pill.app)
-#   PILL_I18N_CHINESE    1: the native shell in Chinese too, zh-Hans and zh-Hant (default: English alone)
+#   PILL_I18N_CHINESE    1: the native shell in Chinese too, zh-Hans and zh-Hant (default: English alone;
+#                        scripts/build-ios-ipa.sh says 1)
 #
 # Languages: `Localization/<language>.lproj/Localizable.strings` is every target's one table, and the app has its own
 # InfoPlist.strings and AppShortcuts.strings in `App/App/<language>.lproj`. XcodeGen writes the project's known regions (en,
@@ -38,8 +39,8 @@ settings:
     # The release channel in-app UI updates come from. Only `scripts/build-ios-ipa.sh --ota-channel redpill` says another,
     # on xcodebuild's command line, and puts that channel's root in the app with it (App/pill-ota-root.json).
     PILL_OTA_CHANNEL: stable
-    # iOS picks words by the phone's language alone, so Chinese is in a build only when it asks for it, until `i18n_chinese`
-    # is out (wiki architecture/i18n-chinese-localization §1). Left out unless PILL_I18N_CHINESE is 1: what is included
+    # iOS picks words by the phone's language alone, so Chinese is in a build only when it asks for it, as
+    # scripts/build-ios-ipa.sh does (wiki architecture/i18n-chinese-localization §1). Left out unless PILL_I18N_CHINESE is 1: what is included
     # wins over what is excluded, and any other value names a setting there is not.
     EXCLUDED_SOURCE_FILE_NAMES: "*/zh-Hans.lproj/* */zh-Hant.lproj/*"
     INCLUDED_SOURCE_FILE_NAMES: $(PILL_CHINESE_$(PILL_CHINESE))

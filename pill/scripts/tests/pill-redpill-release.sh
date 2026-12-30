@@ -1899,7 +1899,7 @@ holds "  ... the brand icon gate before the web app's build" sh -c "i=\$(grep -n
 holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | head -n 1 | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
 holds "  ... a script bash reads" bash -n "$tmp/recipe.sh"
 holds "  ... Windows' installer in Chinese too, and nothing else of the build" sh -c "[ \"\$(grep -c PILL_I18N_CHINESE= '$tmp/recipe.sh')\" = 1 ] && grep -qE '^  PILL_I18N_CHINESE=1 PILL_RELEASE_MODE=.* bash scripts/build-release\.sh .* windows ' '$tmp/recipe.sh'"
-holds "  ... where a stable release's is not yet" sh -c "[ \"\$(grep -cE '^ *PILL_I18N_CHINESE:' '$here/../../.github/workflows/release.yml')\" = 1 ] && grep -qxF '  PILL_I18N_CHINESE: \"0\"' '$here/../../.github/workflows/release.yml'"
+holds "  ... as a stable release's apps are" sh -c "[ \"\$(grep -cE '^ *PILL_I18N_CHINESE:' '$here/../../.github/workflows/release.yml')\" = 1 ] && grep -qxF '  PILL_I18N_CHINESE: \"1\"' '$here/../../.github/workflows/release.yml'"
 holds "  ... AG_CLIENT_SECRET_IN re-exported for pill-hub's build" grep -qF 'export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG_CLIENT_SECRET_IN"' "$tmp/recipe.sh"
 holds "  ... and unset" grep -qxF 'unset AG_CLIENT_SECRET_IN' "$tmp/recipe.sh"
 line_of() { grep -nF -- "$2" "$1" | head -n 1 | cut -d: -f1; } # file text: its first line number

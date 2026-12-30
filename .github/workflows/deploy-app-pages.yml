@@ -152,7 +152,9 @@ jobs:
           # A tag from before the secret form had a build of its own has none.
           has_form="$(node -p '"build:secrets" in require("./pill/client/app/package.json").scripts')"
           if [ "$has_form" = true ]; then
-            npm --prefix pill/client/app run build:secrets
+            # In the app's languages too: the form has no hub to ask whether it
+            # offers them, and every hub does (`i18n_chinese`, Stable).
+            VITE_PILL_SECRETS_I18N=1 npm --prefix pill/client/app run build:secrets
             cat pill/client/app/dist-secrets/pill-build.json
           fi
           echo "has_form=$has_form" >>"$GITHUB_OUTPUT"

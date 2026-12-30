@@ -8,8 +8,8 @@
 //   npx vite build -c vite.secrets.config.ts
 //
 // English alone. With `VITE_PILL_SECRETS_I18N=1` it speaks the app's languages too, by the device's own, each a chunk that
-// comes only where it is spoken. The page has no hub to ask for `feat:i18n_chinese`, so the build says it: off until the
-// app's languages are offered to everyone.
+// comes only where it is spoken. The page has no hub to ask for `feat:i18n_chinese`, so the build says it, as
+// every release's does (.github/workflows/deploy-app-pages.yml).
 
 import solid from "@solidjs/vite-plugin";
 import { readFileSync, readdirSync } from "node:fs";

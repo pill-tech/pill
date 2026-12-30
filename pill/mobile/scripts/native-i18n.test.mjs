@@ -5,12 +5,13 @@
 //   - Every word the code asks for is in the tables, every word in them is asked for, and none is left in the code.
 //   - The Chinese keeps the glossary (§6 spacing and punctuation, §7 voice, §8 each region's own words and characters), and
 //     iOS and Android say one thing one way.
-//   - A build has Chinese only when it asks for it (PILL_I18N_CHINESE=1), until `i18n_chinese` is out.
+//   - A build has Chinese only when it asks for it (PILL_I18N_CHINESE=1), and the build scripts ask for it unless told not to.
 //
 //   node --test scripts/native-i18n.test.mjs      (in pill/mobile)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -390,6 +391,17 @@ export function readYaml(text) {
   if (i < lines.length) throw new Error(`line ${lines[i].n}: ${lines[i].text}`);
   return out;
 }
+
+test("the build scripts ask for Chinese unless told not to, and say so to what they run", () => {
+  for (const script of ["build-ios-ipa.sh", "build-android.sh"]) {
+    const lines = read(`scripts/${script}`).split("\n").filter((l) => !l.startsWith("#") && l.includes("PILL_I18N_CHINESE"));
+    assert.equal(lines.length, 1, script);
+    for (const [given, want] of [[undefined, "1"], ["", "1"], ["1", "1"], ["0", "0"]]) {
+      const env = { PATH: process.env.PATH, ...(given === undefined ? {} : { PILL_I18N_CHINESE: given }) };
+      assert.equal(execFileSync("bash", ["-euc", `${lines[0]}\nbash -c 'printf %s "$PILL_I18N_CHINESE"'`], { env, encoding: "utf8" }), want, `${script}, given ${given}`);
+    }
+  }
+});
 
 test("iOS: every target carries the one table, and Chinese is in a build only when it asks for it", () => {
   const project = readYaml(read("ios/project.yml"));

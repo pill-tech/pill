@@ -1413,9 +1413,8 @@ if [ "$step" = windows ] || [ "$step" = windows-all ]; then
   mkdir -p "$out/ship/dist"
   # A release's app looks for its updates at the live site alone.
   unset PILL_DESKTOP_RELEASES_BASE PILL_DESKTOP_TEST_BUILD
-  # Its installer speaks Chinese too (build-windows-desktop.sh): the app does on
-  # Redpill (pill-proto's features.rs, i18n_chinese). Not on Stable yet:
-  # release.yml says 0.
+  # Its installer speaks Chinese too (build-windows-desktop.sh), as the app does
+  # on every hub (pill-proto's features.rs, i18n_chinese); release.yml says 1 too.
   PILL_I18N_CHINESE=1 PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist "$ver" windows "$out/windows"
   tar -czf "$out/windows.tar.gz" -C "$out/windows/dist" .
   (cd "$out" && sha256sum windows.tar.gz > windows.tar.gz.sha256)
