@@ -16,7 +16,7 @@
 //   and where it came from when the hub moved it in from the Git settings. Pill makes no SSH key: SSH clones with the
 //   key the machine already has, and says so.
 // - Remove (or "Revoke pairing" for a browser): the pairing revoked, the sign-in's secrets forgotten on its machine,
-//   then the profile. Removing the last profile disconnects the integration, and its confirm says so.
+//   then the profile. Removing the last profile disconnects the integration: its button and its confirm say so.
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -30,17 +30,18 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts, shownAs, unifiedIds, workingLevel } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
-import { saysNoMore } from "./failureCopy";
+import { NOT_SIGNED_IN, lastErrorSays, saidHere } from "./lastError";
 import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
+import { AUTO_REAUTH, StopsRows, VaultRow, againWords, endsOf, listedIn, stopsWith, testedSays, useWakes, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
+import { doneSays, takeRefused } from "./BrowserDetail";
 import { StripeLinkProfileWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
 import "../../i18n/catalogs/en/settings";
@@ -50,6 +51,8 @@ import { t } from "../../i18n/t";
 import { colon, sentences } from "../commas";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
+
+export { lastErrorSays, saidHere };
 
 /** The level control's choices: the levels the integration offers, and no other (#11966). */
 export const levelChoices = (e: Pick<Entry, "levels">): Array<{ value: Level; name: string }> => offeredLevels(e).map((l) => ({ value: l, name: LEVEL_WORD[l] }));
@@ -99,26 +102,6 @@ const hostedSignIn = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p:
  * the only reasons of such a profile ever shown. A test's output kept as its reason (a probe's stderr) never is.
  */
 export const HUB_SIGN_OUT_REASONS = ["Sign-in ended, sign in again", "Level lowered, sign in again"];
-
-/** Where the hub's reasons send the member ("— sign in again in Settings → Integrations"), at a reason's end. */
-const SENT_HERE = /(?:(?:\s*[—–:;,]|\s+-)\s*sign in again)?\s+in Settings(?:\s*→\s*|,\s*)Integrations[\s.]*$/i;
-/** A reason that says "Signed out" in other words. */
-const NOT_SIGNED_IN = /^[^.:;—–]+ is not signed in\.?$/i;
-
-/** A reason as this page says it: it is where the reason sends the member, so the way here is left off. */
-export const saidHere = (reason: string): string => reason.replace(SENT_HERE, "").trim();
-
-/**
- * "Last error" as this page says it, beside a Status that says `why`: "" where it says no more than that, unless Details
- * does (`more`).
- */
-export function lastErrorSays(error: string, why: string, more: boolean): string {
-  const text = saidHere(error);
-  if (more) return text || error;
-  const out = AUTH_STATE_WORD.expired;
-  const again = saysNoMore(text, why) || saysNoMore(sentences(out, text), why) || (why.startsWith(out) && NOT_SIGNED_IN.test(text));
-  return again ? "" : text;
-}
 
 /** The reason an expired profile's row may show: a hosted sign-in's own, or the hub's word for a program's sign-in. */
 const shownReason = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p: Pick<ProfileRow, "provider" | "auth_reason">): string => {
@@ -232,7 +215,8 @@ export function autoReauthSays(at: "integration" | "profile" | "off"): { value: 
 
 /**
  * The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. One that
- * signs in to nothing has no sign-in to remove, so none is said. Dia is "Dia", as its page is titled (`backendName`).
+ * signs in to nothing has no sign-in to remove, so none is said. Dia is "Dia", as its page is titled (`backendName`), and
+ * a profile of that same name is not said to be its own only one: what goes is said alone.
  */
 export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string): { title: string; lead: string; ok: string } {
   const stays = t("settings.profile.extensionStaysBrowserUntilRemove");
@@ -245,7 +229,7 @@ export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick
     };
   const goes = profileSignsIn(e, p, k) ? t("settings.profile.signRemoved", { here }) : "";
   const lead = (...parts: string[]) => parts.filter(Boolean).join(" ");
-  if (last) return { title: t("settingsInline.profile.disconnect", { name }), lead: lead(t("settings.profile.onlyProfile", { name: p.name }), goes), ok: t("settingsInline.agentManagedSandboxes.disconnect2") };
+  if (last) return { title: t("settingsInline.profile.disconnect", { name }), lead: goes && p.name === name ? goes : lead(t("settings.profile.onlyProfile", { name: p.name }), goes), ok: t("settingsInline.agentManagedSandboxes.disconnect2") };
   return { title: t("settings.profile.removeProfile", { name: p.name }), lead: lead(goes, t("settings.profile.otherProfilesStay", { name })), ok: t("settingsInline.settings.remove3") };
 }
 
@@ -359,7 +343,7 @@ function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
   const p = () => props.p;
   const k = () => connectionOf(rows.connections(), e().id);
   // A hosted server's sign-in is the hub's, whatever machine its connection names.
-  const here = () => (hostedByHub(e()) ? hubIn(machines()) : machineIn(machines(), profileMachine(k(), p())));
+  const here = () => (hostedByHub(e()) ? hubIn(machines()) : listedIn(machines, profileMachine(k(), p())));
   const git = () => isGitForge(e().id) || !!p().git_config;
   return (
     <LPage>
@@ -496,7 +480,7 @@ function CanDo(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRo
   /** The lowest level offered, where this profile is kept under them all: agents can run nothing on it until it is raised. */
   const raiseTo = () => raiseNeeded(props.entry, own()) ?? null;
   /** The level the choice shows: the one it works at, or its own, which is none of them, until it is raised. */
-  const level = () => (raiseTo() ? own() : held());
+  const level = () => workingLevel(props.entry, props.p);
   const signsInAgain = () => profileSignsIn(props.entry, props.p, props.k);
   /**
    * What that means and what ends it, in the terms of what the row ends with. The level it is kept at is not said: nothing
@@ -684,7 +668,7 @@ function Access(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[
         </For>
       </LRows>
       <Show when={whole().length}>
-        <p class="um-int-say um-int-after">{t(whole().length === 1 ? "settings.profile.usesEveryProfileOneToo.one" : "settings.profile.usesEveryProfileOneToo.many", { said: said(whole().map((pl) => pl.name)), name: props.entry.name })}</p>
+        <p class="um-int-say um-int-after">{t(whole().length === 1 ? "settings.profile.usesEveryProfileOneToo.one" : "settings.profile.usesEveryProfileOneToo.many", { said: said(whole().map((pl) => pl.name)), name: backendName(props.entry) })}</p>
       </Show>
     </LSection>
   );
@@ -803,15 +787,19 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     setAsking(false);
     // The last one takes the integration with it, and so what its own Disconnect was refused.
     late.done(...(wasLast ? [refusedId(entry.id)] : []));
+    // Your Browser's page, or Dia's, gone by this one: a Disconnect there that stopped part way no longer stands as it
+    // said ("Dia is still connected."). A sign-in it left behind still does, so that is said here instead.
+    const earlier = wasLast && unifiedIds(shownAs(entry.id)).length > 1 ? takeRefused() : [];
     const done = wasLast ? t("settingsInline.detail.disconnected.yes", { name }) : paired ? t("settings.profile.sPairingRevoked", { name: p.name }) : t("settings.profile.profileRemoved", { name: p.name });
     const left = leftAfter(entry, k, [p], a, here);
-    toast(left ? noteAfter(done, left.trim()) : done);
+    if (earlier.length) toast(doneSays(name, [...earlier, { names: p.name, one: true, left, of: entry.id }]));
+    else toast(left ? noteAfter(done, left.trim()) : done);
     if (still) props.go("integrations", wasLast ? [] : [entry.id]);
   };
   return (
     <>
       <LDanger
-        label={pair() ? t("settings.profile.revokePairing") : t("settings.profile.removeProfile2")}
+        label={rows.profilesLoaded() && last() ? t("settingsInline.area.disconnect", { name: backendName(props.entry) }) : pair() ? t("settings.profile.revokePairing") : t("settings.profile.removeProfile2")}
         disabled={!rows.profilesLoaded()}
         onPress={() => {
           // Opened again while it runs, it is the same press; one refused while this was closed says why once.

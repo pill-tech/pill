@@ -36,7 +36,7 @@ pub use args::{after_dashes, exit_code, flag, no_more, one_of, option, options, 
 pub use deadline::{answer_deadline, call_timeout, within_call, Deadline, ANSWER_MARGIN, TIMEOUT_VAR};
 pub use fail::{codes, finish, json_panics, Done, Fail};
 pub use http::{segment, Api, ApiError, Auth, Method, Provider};
-pub use protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, EndpointRevokeAnswer, Fields, SizeTier};
+pub use protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, EndpointRevokeAnswer, Fields, RamGb, SizeTier};
 pub use protocol::{ScreenActionAnswer, ScreenActionRequest, ScreenStartAnswer, ScreenStopAnswer, ScreenStreamAnswer, ScreenStreamRevokeAnswer, ScreenTakeoverAnswer, ScreenVncAnswer};
 pub use redact::{has_url_token, redact, redact_bytes, redact_secrets, redact_url_tokens};
 pub use util::epoch_s;

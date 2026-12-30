@@ -62,8 +62,8 @@ const byId = (id) => CAT.find((e) => e.id === id);
 const plain = { plainWords: (r, f) => r || f };
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": plain });
 // This screen's own tests count as checked (`lastTested`): none here, the record's word alone.
-const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../../shell/refusals": plain, "./api": { lastTested: (_i, r) => r ?? 0 } });
-const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "./Detail": D });
+const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../../shell/refusals": plain, "./lastError": await load("settings/integrations/lastError"), "./api": { lastTested: (_i, r) => r ?? 0 } });
+const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "./Detail": D, "./lastError": await load("settings/integrations/lastError") });
 const K = await load("asks/connect");
 
 const STATES = ["ok", "expired", "locked", "permission_revoked", "unchecked", "missing_binary", "unreachable"];
@@ -205,7 +205,7 @@ test("Last error never shows the node's raw HTTP body, docs link, ids or code (i
     assert.equal(D.lastErrorOf([prof({ auth_state: "expired", last_health_error: raw })])?.text, "Check did not pass", raw);
   }
   // Every Last error row reads it through healthError: Health, Sign-in and Inbox's sign-in part.
-  assert.match(source("settings/integrations/Detail.tsx"), /text: healthError\(p\)/);
+  assert.match(source("settings/integrations/Detail.tsx"), /lastErrorSays\(healthError\(p\), /);
   assert.match(source("settings/integrations/Profile.tsx"), /const err = \(\) => \(errorSaysMore\(props\.p\) \? healthError\(props\.p\) : ""\);/);
   assert.match(source("asks/ConnectPart.tsx"), /const err = p \? healthError\(p\) : "";/);
 });
@@ -225,7 +225,7 @@ test("Health's action: the fix where there is one, else Test connection on every
   assert.ok(health.includes('label: "Test connection"'), "Test connection");
   assert.ok(health.includes("testProfiles(props.entry, props.k, tried)"), "through api.ts");
   assert.ok(health.includes('<LRow name="Last checked"'), "Last checked row");
-  assert.ok(health.includes("lastErrorOf(props.profiles)"), "Last error row");
+  assert.ok(health.includes("lastErrorOf(props.profiles, line())"), "Last error row, beside the line under Status");
   assert.ok(!/tier\s*===\s*"remote"/.test(health), "no runtime is left out, a hosted server's included");
   const profile = code("settings/integrations/Profile.tsx");
   const signIn = profile.slice(profile.indexOf("function SignIn("), profile.indexOf("function CanDo("));

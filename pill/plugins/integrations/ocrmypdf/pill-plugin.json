@@ -82,9 +82,9 @@
       "deskew"
     ],
     "quick_examples": [
-      "ocrmypdf --deskew --rotate-pages in.pdf out.pdf",
-      "ocrmypdf -l eng+ara --sidecar out.txt in.pdf out.pdf",
-      "ocrmypdf --skip-text in.pdf out.pdf"
+      "ocrmypdf --deskew --rotate-pages /absolute/path/in.pdf /absolute/path/out.pdf",
+      "ocrmypdf -l eng+ara --sidecar /absolute/path/out.txt /absolute/path/in.pdf /absolute/path/out.pdf",
+      "ocrmypdf --skip-text /absolute/path/in.pdf /absolute/path/out.pdf"
     ],
     "safety_notes": [
       "Write to a new output file; never overwrite the original scan.",

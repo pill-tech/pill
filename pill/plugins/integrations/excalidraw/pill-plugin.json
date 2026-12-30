@@ -56,7 +56,7 @@
     "summary_line": "Excalidraw: render .excalidraw files, turn Mermaid or JSON graphs into editable diagrams, lint layouts.",
     "recommend_when": "Use to make or edit diagrams: architecture sketches, flowcharts and whiteboards; turns Mermaid or JSON graphs into editable hand-drawn diagrams, renders .excalidraw files to SVG or PNG and lints layouts. Not for 3D or CAD (Blender, FreeCAD).",
     "capability_tags": ["diagrams", "mermaid", "render", "slides", "whiteboard", "flowcharts", "sketch"],
-    "quick_examples": ["excalidraw render drawing.excalidraw --out drawing.png", "excalidraw mermaid flow.mmd --out flow.excalidraw", "excalidraw check flow.excalidraw"],
+    "quick_examples": ["excalidraw render /absolute/path/drawing.excalidraw --out /absolute/path/drawing.png", "excalidraw mermaid /absolute/path/flow.mmd --out /absolute/path/flow.excalidraw", "excalidraw check /absolute/path/flow.excalidraw"],
     "safety_notes": ["Rendering drives a local Chrome or Chromium: one must be installed on the node.", "Never pass --api-key, --api-url, --fonts-url or --browser-path: Excalidraw+ is out of scope, and fonts load only from the default hosts."]
   },
   "permissions": {

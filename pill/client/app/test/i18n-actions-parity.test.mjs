@@ -128,7 +128,7 @@ const NODE_LINES = (() => {
 /** The start of a line that always goes on with something of its own: said with it, in the test after this one. */
 const LEADS = new Set(
   ("Called|Checked|Commented on|Compared|Copied|Created|Deleted|Edited|Fetched|Listed|Moved|Opened|Pinged|Posted to|Powered off|Powered on|Purged|Read|Read wiki|Replied on board|Rolled back|Ran|Searched|" +
-    "Searched Memory for|Searched board for|Searched threads for|Searched wiki for|Shut down|Signed in to|Signed out of|Updated|Updated wiki|Verified wiki|Watched|Wrote").split("|"),
+    "Searched Memory for|Searched board for|Searched threads for|Searched wiki for|Sent|Shut down|Signed in to|Signed out of|Updated|Updated wiki|Verified wiki|Watched|Wrote").split("|"),
 );
 
 test("every whole line the node writes is said in every language, in both tenses", () => {
@@ -173,6 +173,11 @@ test("a line with something of its own in it keeps it, in the words round it", (
     ["Commented on issue on GitHub", "已在 GitHub 上评论 issue", "已在 GitHub 上留言於 issue", { category: "integration", toolId: "exec" }],
     ["Searched for ActionCategory", "已搜索“ActionCategory”", "已搜尋「ActionCategory」", { category: "search", toolId: "exec" }],
     ["Moved notes.md", "已移动 notes.md", "已移動 notes.md", { category: "edit", toolId: "files_move_on_node" }],
+    ["Sent app.zip", "已发送 app.zip", "已傳送 app.zip", { category: "edit", toolId: "files_send_to_node" }],
+    ["Sending app.zip", "正在发送 app.zip…", "正在傳送 app.zip…", { category: "edit", toolId: "files_send_to_node" }],
+    ["Sent My notes.md", "已发送 My notes.md", "已傳送 My notes.md", { category: "edit", toolId: "files_send_to_node" }],
+    ["Sent file", "已发送文件", "已傳送檔案", { category: "edit", toolId: "files_send_to_node" }],
+    ["Sending file", "正在发送文件…", "正在傳送檔案…", { category: "edit", toolId: "files_send_to_node" }],
     ["Pressed Enter", "已按下 Enter", "已按下 Enter", { category: "browser", toolId: "mcp:pill_cua:press_key" }],
     ["Used frob widgets", "已使用 frob widgets", "已使用 frob widgets", { category: "other", toolId: "frob_widgets" }],
     ["Read 4 files and ran 3 commands", "已读取 4 个文件，运行 3 条命令", "已讀取 4 個檔案，執行 3 個指令", { category: "read" }],
@@ -196,6 +201,8 @@ test("a tool whose line may be the agent's own: exact phrases, counts and one-wo
     "Used the new helper to rename every file",
     "Created folder structure for the review and copied sources",
     "Moved on",
+    "Sent the report",
+    "Sent back",
     "Searched for noisy alerts",
     "Pressed on",
     "Checked out",

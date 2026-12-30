@@ -75,7 +75,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "disk_retention_ui", stage: "Stable" },
     { id: "spotlight_exclusions_ui", stage: "Stable" },
     { id: "token_efficiency_settings_ui", stage: "Stable" },
-    { id: "multimodal_input_controls", stage: "Redpill" },
+    { id: "multimodal_input_controls", stage: "Stable" },
     { id: "provider_model_picker", stage: "Stable" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
@@ -117,7 +117,8 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "antigravity_verification", stage: "Stable" },
     { id: "views_kit_3", stage: "Redpill" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
-    { id: "vault_card_save", stage: "Redpill" },
+    { id: "vault_card_save", stage: "Stable" },
+    { id: "sandbox_provider_pinned_only", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -462,7 +463,7 @@ test("A vault's unlock per lease: the lease's credential, the Vault row and Open
   assert.match(setup, /<Show when=\{tokenVault && offered\(\) &&/);
   // Every call that may say a vault rests asks it too, and the wire's own names hold no second word for it.
   assert.match(bare("settings/integrations/Area.tsx"), /perLease = hasFeature\("vault_lease"\)/);
-  assert.match(bare("settings/integrations/ThreadSuggestCard.tsx"), /health\(x, k, [^\n]*, hasFeature\("vault_lease"\)\)/);
+  assert.match(bare("settings/integrations/ThreadSuggestCard.tsx"), /health\(x, k, [^\n]*, hasFeature\("vault_lease"\), machines\.loaded\(\)\)/);
   for (const file of ["asks/SecretLeasePart.tsx", "asks/secretLease.ts", "settings/integrations/Detail.tsx", "settings/integrations/SetupKinds.tsx"]) assert.doesNotMatch(bare(file), /\bVAULT_LEASE\b|vaultLeaseHub/, file);
 });
 

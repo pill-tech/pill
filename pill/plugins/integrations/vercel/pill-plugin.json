@@ -255,10 +255,10 @@
     "recommend_when": "Use for web apps on Vercel: list and inspect deployments, read build and runtime logs, manage env vars, domains and DNS, promote or roll back a deployment. Not for Netlify, Fly.io or Railway.",
     "capability_tags": ["deploys", "logs", "env-vars", "domains", "dns", "rollback", "projects"],
     "quick_examples": [
-      "vercel list --json",
+      "vercel list --all --json",
       "vercel inspect <deployment-url> --json",
       "vercel logs <deployment-url>",
-      "vercel env list production",
+      "vercel env list production --cwd /absolute/path/to/linked/project",
       "vercel api /v7/deployments -q state=ERROR -q limit=20 --raw",
       "vercel whoami --json"
     ],
@@ -270,7 +270,8 @@
       "vercel buy, domains buy/renew, project buy and integration add charge the account.",
       "vercel api with -X DELETE/POST/PATCH (and --dangerously-skip-permissions) calls any write endpoint directly.",
       "vercel tokens revoke and connect revoke-tokens cut off other tools' access.",
-      "Pill keeps every vercel deploy, promote and rollback run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never promote a preview to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that preview yourself, and promote only on the owner's yes."
+      "Pill keeps every vercel deploy, promote and rollback run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never promote a preview to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that preview yourself, and promote only on the owner's yes.",
+      "Project commands (list without --all, env, deploy, pull, link, promote) read the project link (.vercel/project.json) in the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends: pass --cwd /absolute/path/to/project, a folder the member linked, or use vercel list --all, vercel inspect <deployment-url> and vercel api. env pull and pull write the project's env values, secrets included, into that folder."
     ]
   },
   "permissions": {

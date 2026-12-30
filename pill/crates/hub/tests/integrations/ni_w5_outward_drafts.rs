@@ -483,6 +483,25 @@ async fn a_refusal_before_the_provider_keeps_the_yes_and_a_failure_after_cancels
     let action = h.action(&ask).await;
     assert_eq!(action.status, OutwardActionStatus::Cancelled);
     assert!(action.summary.starts_with("Not sent:") && action.summary.contains("550") && !action.summary.contains('\n'), "{}", action.summary);
+
+    // Known never to have begun: said so whatever its words, though the same
+    // ones from a machine that refused it may mean it had.
+    let why = "an earlier sign-in there could not be removed: its wipe timed out after 50s";
+    for (key, said) in [(outward::NOT_SENT_KEY, "Not sent: "), ("refused", "Not confirmed: ")] {
+        let ask = h.raise(email(json!({}))).await;
+        h.yes(&ask).await;
+        let told = outward::send_via(&h.hub.way, &h.thread, &json!({ "ask": ask, "part": "p1" }), |_, claim| async move {
+            claim.await?;
+            Ok(json!({ key: why }))
+        })
+        .await
+        .unwrap_err();
+        assert!(told.starts_with(&said.to_lowercase()) && told.contains(why), "{told}");
+        assert!(h.used(&ask).await);
+        let action = h.action(&ask).await;
+        assert_eq!(action.status, OutwardActionStatus::Cancelled);
+        assert!(action.summary.starts_with(said), "{key}: {}", action.summary);
+    }
 }
 
 /// Two sends of one yes at once: one goes, the other is refused; the

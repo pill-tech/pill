@@ -50,4 +50,10 @@ No telemetry, no update check and no self-update command. Testing is offline unl
 ## Known gaps and design notes
 
 - A policy can call Rego's `http.send`. Policies in the repository are the team's own; `--capabilities` with a file that leaves `http.send` out stops it for policies from elsewhere.
-- **A repository's own `conftest.toml` can still fetch policies.** conftest reads flag defaults from a `conftest.toml` in the working folder. With `update = ["http://127.0.0.1:8765/remote.rego"]` there, a plain `conftest test cm.yaml` fetched the file (one request logged), wrote it to `policy/remote.rego` and ran its rule (`WARN ... REMOTE_POLICY_RAN`). This could not be pinned off: `--config-file=/dev/null` and a missing path both stop conftest before it tests anything (`Unsupported Config Type ""`, `no such file or directory`), and a later `--config-file` or `-c` overrides an earlier one, which is why callers' are refused. Read an unfamiliar repository's `conftest.toml` before testing in it; the safety notes say so.
+- **A repository's own `conftest.toml` can still fetch policies.** conftest reads flag defaults from a `conftest.toml` in the working folder. With `update = ["http://127.0.0.1:8765/remote.rego"]` there, a plain `conftest test cm.yaml` fetched the file (one request logged), wrote it to `policy/remote.rego` and ran its rule (`WARN ... REMOTE_POLICY_RAN`). This could not be pinned off: `--config-file=/dev/null` and a missing path both stop conftest before it tests anything (`Unsupported Config Type ""`, `no such file or directory`), and a later `--config-file` or `-c` overrides an earlier one, which is why callers' are refused. In Pill a run starts in an empty folder, so a repository's own is not read (see Per-run working folder); the safety notes say so.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned v0.71.1: in an empty folder `conftest test x.json` fails with "stat policy: no such file or directory" (the policy folder defaults to `./policy`), and `conftest.toml` is read from the working folder alone, so a repository's own is never read. The quick examples pass `-p` by absolute path.

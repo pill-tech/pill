@@ -1014,12 +1014,19 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
   }
 });
 
-test("Usage: the last listed model's open price stays, with its field, text and focus, as another model's own price sorts above it", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+/** The page as in a browser with `moveBefore`, or (`moves` false) one without: WebKit, where a row that is moved is taken out and put back, and loses the focus. */
+const moving = async (app, moves) => {
+  assert.equal(await app.run(`typeof Element.prototype.moveBefore`), "function", "this Chrome has moveBefore");
+  if (!moves) assert.equal(await app.run(`(delete Element.prototype.moveBefore, typeof document.body.moveBefore)`), "undefined");
+};
+
+for (const moves of [true, false]) test(`Usage: the last listed model's open price stays, with its field, text and focus, as another model's own price sorts above it, ${moves ? "with" : "without"} moveBefore`, { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const { drawn, kept, focusOn, typed } = priceTyping(app);
+    await moving(app, moves);
     await tickable(app);
     // Once `__only` is set, the hub's reply as from one that knows no other models.
     await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__only = null; p.usageSettings = (c) => o(c).then((s) => (window.__only ? { ...s, models: s.models.filter((m) => window.__only.includes(m[0])) } : s)); return true; })()`);
@@ -1166,7 +1173,6 @@ test("Usage: a model with only a price that starts later, in both lists or one, 
   }
 });
 
-// WebKit has no `moveBefore`: there a row that is moved is taken out and put back, and loses the focus.
 for (const moves of [true, false]) test(`Usage: a price being typed stays, with its field, text, focus and place, as a write from the editor left before moves its model to the other list, ${moves ? "with" : "without"} moveBefore`, { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
@@ -1174,15 +1180,15 @@ for (const moves of [true, false]) test(`Usage: a price being typed stays, with 
     await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const { drawn, kept, focusOn, typed } = priceTyping(app);
     const { page, list, unpricedRow, pricedRow, setPrice, pick, press, editors, cancel, elsewhere } = crossing(app);
-    assert.equal(await app.run(`typeof Element.prototype.moveBefore`), "function", "this Chrome has moveBefore");
-    if (!moves) assert.equal(await app.run(`(delete Element.prototype.moveBefore, typeof document.body.moveBefore)`), "undefined");
+    await moving(app, moves);
     await holdPricing(app);
-    // The pricing read as from a hub with other models to price, before kimi-k3 and after it.
-    await app.run(`(() => { const p = __pill.the(), o = p.read.bind(p); p.read = (n, a) => o(n, a).then((r) => (n === 'usage.dashboard' && r?.unpricedModels ? { ...r, unpricedModels: [...r.unpricedModels, 'acme-1', 'zeta-1', 'zeta-2'].sort() } : r)); return true; })()`);
+    // The pricing read as from a hub with other models to price, before kimi-k3 and after it, and those in `__more`.
+    await app.run(`(() => { const p = __pill.the(), o = p.read.bind(p); p.read = (n, a) => o(n, a).then((r) => (n === 'usage.dashboard' && r?.unpricedModels ? { ...r, unpricedModels: [...r.unpricedModels, 'acme-1', 'zeta-1', 'zeta-2', ...(window.__more ?? [])].sort() } : r)); return true; })()`);
     await holdWrites(app);
     await tickable(app);
     // The hub's reply as from one that knows only the models in `__only`: thirteen, one more than are listed at first.
-    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); p.usageSettings = (c) => o(c).then((s) => ({ ...s, models: s.models.filter((m) => !window.__only || window.__only.includes(m[0])) })); return o().then((s) => { window.__only = [...new Set(s.models.map((m) => m[0]))].slice(0, 13); return window.__only.length; }); })()`);
+    // Every write the page sends is noted (`__sent`).
+    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__sent = []; p.usageSettings = (c) => (c && window.__sent.push(c.op), o(c)).then((s) => ({ ...s, models: s.models.filter((m) => !window.__only || window.__only.includes(m[0])) })); return o().then((s) => { window.__only = [...new Set(s.models.map((m) => m[0]))].slice(0, 13); return window.__only.length; }); })()`);
     await openPage(app, "prices");
     await app.until(`!!${unpricedRow} && ${list}?.querySelectorAll('.r5p-pick').length === 12 && window.__held.length > 0`, 20_000);
     await landHeld(app);
@@ -1221,8 +1227,36 @@ for (const moves of [true, false]) test(`Usage: a price being typed stays, with 
     await kept(unpricedRow, "4.2", "saved, the pricing read in");
     await one("unpriced", "saved, the pricing read in: one editor");
     assert.deepEqual(await place(unpricedRow), [1, 4], "saved, the pricing read in: where it was");
+    /**
+     * More models to price. With some before the row kimi-k3 was under and one right after kimi-k3, Solid would take both
+     * out where there is no `moveBefore` were it still right under that row: it goes one place on, and stays there.
+     */
+    const arrive = async (more, at, when) => {
+      await app.run(`(window.__more = ${J(more)}, true)`);
+      assert.ok((await tick(app)) > 0, "the page listens for usage ticks");
+      await app.until(`window.__held.length > 0`, 20_000);
+      await landHeld(app);
+      await app.until(`[...${page}.querySelectorAll('.uzp .u-row-n')].some((n) => n.textContent === ${J(more.at(-1))})`, 20_000);
+      await drawn();
+      await kept(unpricedRow, "4.2", when);
+      assert.deepEqual(await place(unpricedRow), at, `${when}: its place`);
+      assert.equal(await app.run(`${unpricedRow}.previousElementSibling.querySelector('.u-row-n').textContent`), "lima-1", `${when}: under lima-1`);
+    };
+    await arrive(["aaa-0", "aab-0", "lima-1"], [4, 7], "two more above, one right below");
+    await arrive(["aaa-0", "aab-0", "lima-1", "a-0"], [5, 8], "one more, above them all");
     await typed("5");
     await kept(unpricedRow, "4.25", "saved, typed on");
+    // This editor was opened before that save landed: it does not replace the price saved, which it shows by its day.
+    assert.ok(await app.run(typeIn(field("Output"), "6")));
+    const ed = `${unpricedRow}.querySelector('form.r5p-ed')`;
+    assert.equal(await app.run(`${ed}.querySelector('input[type=date]').value`), "2020-01-01");
+    assert.deepEqual(await app.run(`[...${ed}.querySelectorAll('details[open] .r5p-dd')].map((e) => e.textContent)`), ["2020-01-01"], "the price saved is shown, unasked");
+    await app.run(`(window.__sent = [], true)`);
+    await press("Save");
+    await app.until(`!!${ed}?.querySelector('.why')`);
+    await drawn();
+    assert.deepEqual((await editors()).why, ["Another price starts that day"]);
+    assert.deepEqual(await app.run(`window.__sent`), [], "refused before anything is sent");
     await cancel();
     await drawn();
     assert.ok(!(await app.run(`!!${unpricedRow}`)), "closed: no longer among the unpriced");
@@ -1288,6 +1322,150 @@ for (const moves of [true, false]) test(`Usage: a price being typed stays, with 
     await app.until(`!!${pricedRow}?.querySelector('form.r5p-ed')`);
     await closed("the only model");
     assert.ok(!(await app.run(`!!${list}`)), "no model to list");
+  } finally {
+    await app.close();
+  }
+});
+
+for (const moves of [true, false]) test(`Usage: a listed model's price being typed stays, with its field, text, focus and place, as its own price dropped or set sorts it elsewhere, ${moves ? "with" : "without"} moveBefore`, { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const { drawn, kept, focusOn, typed } = priceTyping(app);
+    const { page, list, press, cancel } = crossing(app);
+    await moving(app, moves);
+    await holdWrites(app);
+    await tickable(app);
+    await openPage(app, "prices");
+    await app.until(`${list}?.querySelectorAll('.r5p-pick').length === 12`, 20_000);
+    const names = () => app.run(`[...${list}.querySelectorAll('.r5p-pick .r5p-name .one')].map((n) => n.textContent)`);
+    const rowOf = (m) => `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-name .one').textContent === ${J(m.name)})`;
+    const own = (m) => `!!${rowOf(m)}?.querySelector('.r5p-own')`;
+    const pick = async (m) => {
+      await app.run(`(${rowOf(m)}.querySelector('.r5p-pick').click(), true)`);
+      await app.until(`!!${rowOf(m)}.querySelector('form.r5p-ed')`);
+    };
+    /** Another device's change: written, and the settings read again. */
+    const elsewhere = async (m, c) => {
+      await app.run(`__pill.the().usageSettings(${J({ model: m.id, tier: 0, from: "2020-01-01", ...c })}).then(() => true)`);
+      assert.ok((await tick(app)) > 0, "the page listens for usage ticks");
+    };
+    const price = { op: "price", usd_in: 7.25, usd_out: 9.5 };
+    /** What is typed in the model's open editor is left alone, in the row at `at`, and can be typed on; then closed. */
+    const stays = async (m, at, when) => {
+      await drawn();
+      await kept(rowOf(m), "4.2", when);
+      assert.equal((await names()).indexOf(m.name), at, `${when}: where it was`);
+      await typed("5");
+      await kept(rowOf(m), "4.25", `${when}, typed on`);
+      assert.deepEqual(await app.run(`[...${page}.querySelectorAll('.why')].map((e) => e.textContent.trim())`), [], when);
+      await cancel();
+      await drawn();
+    };
+
+    // By name, none with an own price: the ninth, and one that sorts past the twelve listed.
+    const byName = await names();
+    assert.equal(await app.run(`${list}.querySelectorAll('.r5p-own').length`), 0);
+    const [ninth, past] = await app.run(`__pill.the().usageSettings().then((s) => { const shown = ${J(byName)}; return [s.models.find((m) => m[1] === shown[8]), s.models.find((m) => !shown.includes(m[1]))].map((m) => ({ id: m[0], name: m[1] })); })`);
+
+    // Dropped by a write from the editor left before: it sorts ninth, once closed.
+    await elsewhere(ninth, price);
+    await app.until(own(ninth), 20_000);
+    assert.equal((await names())[0], ninth.name, "an own price sorts first");
+    await pick(ninth);
+    await arm(app, "drop_price");
+    await press("Reset to default");
+    await app.until(`!!window.__write`, 20_000);
+    await cancel();
+    await pick(ninth);
+    await focusOn(rowOf(ninth));
+    await typed("4.2");
+    await answer(app, "go()");
+    await app.until(`!!${rowOf(ninth)} && !${own(ninth)}`, 20_000);
+    await stays(ninth, 0, "dropped, to sort ninth");
+    assert.deepEqual(await names(), byName, "closed: by name again");
+
+    // Dropped by another device: it sorts past the twelve, and is not listed once closed.
+    await elsewhere(past, price);
+    await app.until(own(past), 20_000);
+    await pick(past);
+    await focusOn(rowOf(past));
+    await typed("4.2");
+    await elsewhere(past, { op: "drop_price" });
+    await app.until(`!!${rowOf(past)} && !${own(past)}`, 20_000);
+    await stays(past, 0, "dropped, to sort past those listed");
+    assert.deepEqual(await names(), byName, "closed: no longer among those listed");
+
+    // Set by another device: it sorts first, once closed.
+    await pick(ninth);
+    await focusOn(rowOf(ninth));
+    await typed("4.2");
+    await elsewhere(ninth, price);
+    await app.until(own(ninth), 20_000);
+    await stays(ninth, 8, "set, to sort first");
+    assert.deepEqual(await names(), [ninth.name, ...byName.filter((n) => n !== ninth.name)], "closed: first");
+    assert.ok(await app.run(own(ninth)));
+  } finally {
+    await app.close();
+  }
+});
+
+test("Usage: a listed model's open price is where it was once a search for it is cleared, with the first models listed or all", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const { drawn, focusOn, typed } = priceTyping(app);
+    const { list, cancel } = crossing(app);
+    await openPage(app, "prices");
+    await app.until(`${list}?.querySelectorAll('.r5p-pick').length === 12`, 20_000);
+    const names = () => app.run(`[...${list}.querySelectorAll('.r5p-pick .r5p-name .one')].map((n) => n.textContent)`);
+    const rowOf = (name) => `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-name .one').textContent === ${J(name)})`;
+    const search = async (words) => {
+      assert.ok(await app.run(typeIn(`${list}.querySelector('.r5p-q input')`, words)));
+      await drawn();
+    };
+    const openOn = async (name) => {
+      await app.run(`(${rowOf(name)}.querySelector('.r5p-pick').click(), true)`);
+      await focusOn(rowOf(name));
+      await typed("4.2");
+    };
+    /** Its name typed in the search a part at a time, then cleared: every row is where it was, what is typed is kept. */
+    const searched = async (name, when) => {
+      const before = await names();
+      for (const n of [1, Math.ceil(name.length / 2), name.length]) await search(name.slice(0, n));
+      const found = await names();
+      assert.ok(found.includes(name) && found.length < before.length, `${when}: found among fewer`);
+      await search("");
+      assert.deepEqual(await names(), before, `${when}: where it was`);
+      assert.deepEqual(await app.run(`[window.__field.isConnected, window.__field.value, ${rowOf(name)}.contains(window.__field)]`), [true, "4.2", true], `${when}: still open, as typed`);
+    };
+
+    const first = await names();
+    for (const i of [3, 8]) {
+      await openOn(first[i]);
+      await searched(first[i], `row ${i} of the first`);
+      await cancel();
+    }
+
+    // One that sorts past the first, opened from a search: under them once it is cleared.
+    const past = await app.run(`__pill.the().usageSettings().then((s) => s.models.find((m) => !${J(first)}.includes(m[1]))[1])`);
+    await search(past);
+    await openOn(past);
+    await search("");
+    assert.deepEqual(await names(), [...first, past], "past the first: under them");
+    await cancel();
+    await drawn();
+
+    await app.run(`(${list}.querySelector('.r5p-all').click(), true)`);
+    await app.until(`${list}.querySelectorAll('.r5p-pick').length > 12`);
+    const every = await names();
+    for (const i of [8, every.length - 2]) {
+      await openOn(every[i]);
+      await searched(every[i], `row ${i} of all`);
+      await cancel();
+    }
   } finally {
     await app.close();
   }
@@ -1484,8 +1662,7 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.run(`[...${zen}.querySelectorAll('.acx-m')].find((m) => m.querySelector('.u-row-n').textContent === 'zen-mini').querySelector('[role=switch]').click()`);
     assert.ok(await settle(() => rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]?.enabled === false));
     // Each model of an API provider's has the button that changes its capabilities in place (`provider_model_picker`), closed.
-    // What this hub does not offer there (PDFs, audio and video: `multimodal_input_controls`, on Redpill): multimodal-live.test.mjs.
-    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), false);
+    // What it offers there (PDFs, audio and video too: `multimodal_input_controls`): multimodal-live.test.mjs.
     assert.deepEqual(await app.run(`[...${zen}.querySelectorAll('.acx-m')].filter((m) => m.querySelectorAll('button[aria-label^="Capabilities of"][aria-expanded=false]').length !== 1).map((m) => m.dataset.model)`), []);
     assert.equal(await app.run(`document.querySelectorAll('.us-page .acx-edit').length`), 0);
 

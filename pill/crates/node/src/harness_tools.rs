@@ -5081,12 +5081,42 @@ fn hub_mark(dir: &Dir, name: &OsStr) -> Option<String> {
     Some(text)
 }
 
+/// The skill folders laid out whose every byte this run of the node knows,
+/// as it laid them out or checked them ([`hub_skill_intact`]): by where each
+/// is, which folder it was and the bundle it holds. Nothing is flushed to the
+/// disk as it is laid out, so a crash may leave one marked whole with other
+/// bytes in it; a crash ends the process, so one from before it is always
+/// looked at again.
+static HUB_COPIES_CHECKED: Mutex<BTreeMap<PathBuf, (CopyId, String)>> = Mutex::new(BTreeMap::new());
+
+/// The most of [`HUB_COPIES_CHECKED`]: past it all are forgotten, and each is
+/// only checked once more.
+const HUB_COPIES_CHECKED_MOST: usize = 8192;
+
+/// Whether this run of the node knows the bytes of the skill folder at `at`.
+fn hub_copy_checked(at: &Path, id: CopyId, skill: &pill_proto::ResolvedSkill) -> bool {
+    let checked = HUB_COPIES_CHECKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    checked.get(at).is_some_and(|(was, hash)| *was == id && *hash == skill.bundle_hash)
+}
+
+/// Notes that it does ([`hub_copy_checked`]).
+fn note_hub_copy_checked(at: PathBuf, id: CopyId, skill: &pill_proto::ResolvedSkill) {
+    let mut checked = HUB_COPIES_CHECKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if checked.len() >= HUB_COPIES_CHECKED_MOST && !checked.contains_key(&at) {
+        checked.clear();
+    }
+    checked.insert(at, (id, skill.bundle_hash.clone()));
+}
+
 /// Whether the skill folder `name` (in `dir`) still holds each of
 /// `skill`'s files as laid out: a file of its own, of its size, runnable or
-/// not as it should be. A file changed in size or mode, or taken away, is
-/// laid out again; one changed and the same size stays until the skill's
-/// next version.
-fn hub_skill_intact(dir: &Dir, name: &OsStr, skill: &pill_proto::ResolvedSkill) -> bool {
+/// not as it should be, and with `read` of its hash too, its bytes read back
+/// (the first time a run of the node finds it, [`hub_copy_checked`]). A file
+/// changed in size or mode, or taken away, is laid out again; one changed
+/// and the same size stays until the node starts anew or the skill's next
+/// version.
+fn hub_skill_intact(dir: &Dir, name: &OsStr, skill: &pill_proto::ResolvedSkill, read: bool) -> bool {
+    use std::io::Read;
     let Ok(held) = at::open_dir(dir, name) else { return false };
     skill.files.iter().all(|file| {
         let path = Path::new(&file.path);
@@ -5101,7 +5131,17 @@ fn hub_skill_intact(dir: &Dir, name: &OsStr, skill: &pill_proto::ResolvedSkill) 
                 Err(_) => return false,
             },
         };
-        at::stat(&inner, file_name).is_ok_and(|now| now.kind == at::Kind::File && now.len == file.size && (now.mode & 0o111 != 0) == file.executable)
+        if !at::stat(&inner, file_name).is_ok_and(|now| now.kind == at::Kind::File && now.len == file.size && (now.mode & 0o111 != 0) == file.executable) {
+            return false;
+        }
+        if !read {
+            return true;
+        }
+        // Never waiting: what runs in the folder may put a pipe in its place.
+        let mut bytes = Vec::with_capacity(usize::try_from(file.size).unwrap_or(0));
+        at::open_file(&inner, file_name, at::OpenFile::read().nonblocking()).and_then(|kept| kept.take(file.size.saturating_add(1)).read_to_end(&mut bytes)).is_ok()
+            && bytes.len() as u64 == file.size
+            && pill_proto::sha256_hex(&bytes) == file.sha256
     })
 }
 
@@ -5490,7 +5530,16 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
                 mine.remove(key);
                 continue;
             };
-            let keep = active && wanted.get(key).is_some_and(|(skill, _)| mark == hub_mark_of(skill) && hub_skill_intact(&held, name, skill));
+            let place = owned.folder_real.join(dir).join(key);
+            let keep = active
+                && wanted.get(key).is_some_and(|(skill, _)| {
+                    let checked = hub_copy_checked(&place, id, skill);
+                    let intact = mark == hub_mark_of(skill) && hub_skill_intact(&held, name, skill, !checked);
+                    if intact && !checked {
+                        note_hub_copy_checked(place.clone(), id, skill);
+                    }
+                    intact
+                });
             if keep {
                 laid.insert(key.to_owned());
                 continue;
@@ -5525,6 +5574,7 @@ pub fn put_hub_skills(layout: &HubLayout, folder: &Path, owners: &[&str], truste
             }
             match lay_out_hub_skill(&held, slug, skill, cached, layout.read_only) {
                 Ok(id) => {
+                    note_hub_copy_checked(owned.folder_real.join(dir).join(slug), id, skill);
                     mine.insert((*slug).to_owned(), id);
                     laid.insert((*slug).to_owned());
                     changed = true;
@@ -11464,6 +11514,57 @@ NOTES = "1"
         std::fs::write(dir.join("planted.json"), noted).unwrap();
         std::os::unix::fs::symlink(dir.join("planted.json"), own.join(HUB_RECORD)).unwrap();
         assert!(read_hub_record(&paths, "thr_r").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy laid out before a crash may be marked whole with other bytes of
+    /// the same size in it: the first turn of the next run of the node reads
+    /// each back once, and lays out again one that is not what the skill
+    /// names, or takes it away where the cache has nothing to do it from.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_skill_laid_out_before_a_crash_is_read_back_once() {
+        let dir = scratch("hub-skills-crash");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let folder = thread_folder(&paths, "thr_c");
+        let real = std::fs::canonicalize(&folder).unwrap();
+        let (active, known) = (PathBuf::from(".claude/skills"), shipped_dirs());
+        let (notes, kit) = (hub_skill(&dir, "notes", "v1"), hub_skill(&dir, "kit", "v1"));
+        let given = [notes.clone(), kit.clone()];
+        let turn = |given: &[(pill_proto::ResolvedSkill, Option<PathBuf>)]| put_hub_skills(&layout(given, &active, &known), &folder, &["thr_c"], false, &paths).unwrap();
+        // Another run of the node knows nothing of what this one checked.
+        let restart = || HUB_COPIES_CHECKED.lock().unwrap().retain(|at, _| !at.starts_with(&real));
+        assert!(turn(&given).changed);
+        let script = folder.join(".claude/skills/notes/scripts/run.sh");
+        let good = std::fs::read(&script).unwrap();
+        let spoil = || std::fs::write(&script, vec![0; good.len()]).unwrap();
+
+        // Known by the run that laid it out: not read back each turn.
+        spoil();
+        assert!(!turn(&given).changed);
+        // The next run finds it, and lays that one alone out again.
+        restart();
+        let kit_at = std::fs::symlink_metadata(folder.join(".claude/skills/kit")).unwrap().modified().unwrap();
+        let laid = turn(&given);
+        assert_eq!((laid.slugs, laid.changed), (vec!["kit".to_owned(), "notes".to_owned()], true));
+        assert_eq!(std::fs::read(&script).unwrap(), good);
+        assert_eq!(file_mode(&script), 0o755);
+        assert_eq!(std::fs::symlink_metadata(folder.join(".claude/skills/kit")).unwrap().modified().unwrap(), kit_at, "a sound one is left as it is");
+        // Read back once: known from then on, the sound one too.
+        std::fs::write(folder.join(".claude/skills/kit/scripts/run.sh"), vec![0; good.len()]).unwrap();
+        assert!(!turn(&given).changed);
+
+        // Sound, and not in the cache: read back and kept. Not sound: gone,
+        // never given to the turn.
+        restart();
+        let uncached = [(notes.0.clone(), None)];
+        let kept = turn(&uncached);
+        assert_eq!(kept.slugs, ["notes"]);
+        spoil();
+        restart();
+        let laid = turn(&uncached);
+        assert!(laid.changed && laid.slugs.is_empty());
+        assert!(!folder.join(".claude/skills/notes").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

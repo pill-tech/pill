@@ -1,6 +1,6 @@
 //! The hub updating itself under `pill-watchdog`, for real: two builds of
 //! `pill-hub` whose records differ by a real migration (this one at
-//! schema 21, one built with `--features next-schema` at schema 22, whose
+//! schema 22, one built with `--features next-schema` at schema 23, whose
 //! step backfills and indexes every event), the release signed and on a
 //! mirror on disk, and four nodes of different versions on the node line
 //! all through it: one of the new version, one of the version before that
@@ -10,11 +10,11 @@
 //! Shown, with the real binaries: the hub finds the release, rolls it out
 //! (the nodes skipped or current), then stages it, self-checks it, stops
 //! with 76; the watchdog snapshots the databases, swaps, the new hub
-//! migrates the record 21 → 22 and comes up; the clients' address answers
+//! migrates the record 22 → 23 and comes up; the clients' address answers
 //! the holding page in between and never goes dark; every node is back on
 //! the new hub; the rollout is done, and the watchdog keeps the new
 //! version as the one seen healthy. Then a release that dies after it
-//! migrated is put back: the old binary, the schema-21 record, the old hub
+//! migrated is put back: the old binary, the schema-22 record, the old hub
 //! up again, and the record the failed release migrated kept aside.
 //!
 //! Unix only: its releases are `/bin/sh` wrappers, stopped by a `SIGTERM`.
@@ -161,7 +161,7 @@ fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Op
         min_native_version: None,
         interrupts_threads: None,
         node_version: String::new(),
-        schema_version: 22,
+        schema_version: 23,
         notes: String::new(),
         installers: Default::default(),
         artifacts: vec![Artifact {
@@ -222,6 +222,7 @@ fn hello(kind: Kind, id: &str, key: &str) -> Value {
         arch: binary.map(|_| "x86_64".into()),
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         jobs: Vec::new(),
@@ -439,7 +440,7 @@ fn the_hub_updates_itself_with_a_real_migration_while_nodes_of_every_age_stay_on
     // Sigstore changed its keys since the hub was built.
     publish(&mirror, TO, 5, &next, None, ROTATED);
     let lane = Lane::start(&scratch, &hub, &watchdog, &mirror);
-    assert_eq!(schema(&lane.data), 21);
+    assert_eq!(schema(&lane.data), 22);
 
     // Four nodes, of every age, on the node line.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -465,7 +466,7 @@ fn the_hub_updates_itself_with_a_real_migration_while_nodes_of_every_age_stay_on
     assert!(!dark, "the clients' address went dark\n{}", lane.log());
     let last = lane.last(asked);
     assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
-    assert_eq!(schema(&lane.data), 22, "the new hub migrated the record");
+    assert_eq!(schema(&lane.data), 23, "the new hub migrated the record");
     assert!(lane.data.join(format!("backups/pre-{TO}/record.db")).exists());
     assert!(lane.data.join(format!("backups/pre-{TO}/keys.db")).exists());
     assert!(lane.install.join("pill-hub.prev").exists());
@@ -500,7 +501,7 @@ fn a_release_that_dies_after_it_migrated_is_put_back_with_the_old_record() {
     let (hub, watchdog, next) = binaries();
     let scratch = Scratch::new("upgrade-rollback");
     let mirror = scratch.dir.join("mirror");
-    // It comes up and migrates the record to 20, then dies in its probation.
+    // It comes up and migrates the record to 23, then dies in its probation.
     publish(&mirror, TO, 5, &next, Some(3), SIGSTORE);
     let lane = Lane::start(&scratch, &hub, &watchdog, &mirror);
     let mut client = lane.client();
@@ -514,11 +515,11 @@ fn a_release_that_dies_after_it_migrated_is_put_back_with_the_old_record() {
     assert_eq!(last["result"], "rolled_back", "{last}\n{}", lane.log());
     assert_eq!(last["problems"], json!([]), "{last}");
     lane.healthy(FROM, Duration::from_secs(60));
-    assert_eq!(schema(&lane.data), 21, "the record is the one from before the migration");
+    assert_eq!(schema(&lane.data), 22, "the record is the one from before the migration");
     assert!(!lane.install.join("pill-hub.prev").exists());
     // What the failed release wrote is kept, not overwritten.
     let kept = PathBuf::from(last["kept"].as_str().unwrap_or_else(|| panic!("{last}")));
-    assert_eq!(schema(&kept), 22, "the migrated record is kept in {}", kept.display());
+    assert_eq!(schema(&kept), 23, "the migrated record is kept in {}", kept.display());
     assert!(last["from"].as_str().is_some_and(|v| v.trim_start_matches('v').starts_with(FROM)) && last["to"] == TO, "{last}");
 
     // The old hub says so, and holds the rollout.

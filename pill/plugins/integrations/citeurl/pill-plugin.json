@@ -156,11 +156,11 @@
       "link-citations"
     ],
     "quick_examples": [
-      "citeurl process -a -i brief.txt",
-      "citeurl process -m -i brief.md",
+      "citeurl process -a -i /absolute/path/brief.txt",
+      "citeurl process -m -i /absolute/path/brief.md",
       "citeurl lookup \"42 U.S.C. § 1983\"",
-      "citeurl process -a -t extra-sources.yaml -i memo.txt",
-      "citeurl process -a 10 -i brief.txt"
+      "citeurl process -a -t /absolute/path/extra-sources.yaml -i /absolute/path/memo.txt",
+      "citeurl process -a 10 -i /absolute/path/brief.txt"
     ],
     "safety_notes": [
       "Give a document with -i, never as words on the command line: run process -a -i to list its authorities, then send only those bare citations to CourtListener or GovInfo, never the text itself.",

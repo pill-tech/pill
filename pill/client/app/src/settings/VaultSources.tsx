@@ -1,8 +1,8 @@
 // One password manager the vault syncs from, `#/settings/vault/sources/<id>` (VS-3; redrawn in VS-3R; wiki
 // `security/vault-password-manager-sync` 5), top to bottom in the order it is asked about: whose it is and how it
 // stands, with the one press that helps (Sync now, Resume, Update credential, Move) and the rest behind More; its figures in
-// one strip; its conflicts, only while it has any; how it syncs; what it takes; the machines it syncs on; how it
-// connects; Disconnect.
+// one strip; its conflicts, then its logins that can't be read, each only while it has any; how it syncs; what it takes; the
+// machines it syncs on; how it connects; Disconnect.
 //
 // Every change is the owner's (`vault.source_update`, `vault.source_sync`, `vault.source_delete`): the hub refuses
 // anyone else, and the refusal is said in plain words. A change is drawn at once and sent in its turn (`vaultWrites.ts`).
@@ -13,7 +13,7 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
-  massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, wayHasCredential, wayOfSource, websiteFilterWords,
+  massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
 import { useHealth, useRows } from "../sync";
@@ -30,7 +30,7 @@ import { LText, SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
-import { HubAway, noLine, lineUp, refreshVault, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf } from "./vaultParts";
+import { HubAway, noLine, lineUp, refreshVault, syncStateWords, useLineAway, useNow, useSourcesIn, useUnreadBySource, vaultEntries, vaultSourcesOf } from "./vaultParts";
 import { vaultLockOn, vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, SetRow, TokenField } from "./vaultForm";
@@ -78,9 +78,13 @@ export async function syncSource(s: VaultSource, mode: "pull" | "push" | "both" 
     }
     const out = ((a as { output?: unknown }).output ?? {}) as Record<string, unknown>;
     const err = str(out.error);
-    if (err) toast(syncErrorQuiet(err) ? { text: syncSaid(sourceErrorWords(s, err)) } : { text: syncSaid(sourceErrorWords(s, err)), tone: "fault" });
-    else toast({ text: syncedSaid(syncedWords(out, mode)) });
-    void refreshVault(true);
+    const read = refreshVault(true);
+    if (err) {
+      // How many could not be read is told by the list as this sync left it, not as it was before.
+      const unread = err === "store_failed" ? unreadBySource((await read).entries, [s]).get(s.id) : 0;
+      const text = syncSaid(sourceErrorWords(s, err, unread));
+      toast(syncErrorQuiet(err) ? { text } : { text, tone: "fault" });
+    } else toast({ text: syncedSaid(syncedWords(out, mode)) });
     return !err;
   } catch {
     toast({ text: t("settingsInline.settings.couldntReachHubTryAgain"), tone: "fault" });
@@ -586,7 +590,7 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
 }
 
 /** The states a source's head says in the fault's colour: what stops it, or waits on the owner. */
-const HEALTH_BAD: ReadonlySet<SourceHealth> = new Set<SourceHealth>(["halted", "held", "behind", "failing", "conflicts"]);
+const HEALTH_BAD: ReadonlySet<SourceHealth> = new Set<SourceHealth>(["halted", "held", "unread", "behind", "failing", "conflicts"]);
 
 /** The source `id` as the copy has it, with its row's own revision. */
 function keptSource(m: ReturnType<typeof useModel>, id: string): RowAt<VaultSource> | null {
@@ -620,6 +624,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const [delBusy, setDelBusy] = createSignal(false);
   const [delWhy, setDelWhy] = createSignal("");
   const conflicts = createMemo(() => (vaultEntries() ?? []).filter((e) => e.source_id === props.id && e.sync_state === "conflict"));
+  const unreadLogins = createMemo(() => ((s) => (s ? (vaultEntries() ?? []).filter((e) => unreadMayBeOf(e, s)) : []))(source()));
+  const lineOf = (e: VaultEntry) => (e.kind === "password" || (e.kind === "totp" && entryFacts(e).account) ? entryLine(e) : syncSaid(entryLine(e))) || undefined;
   // A sync that would let a held mass removal through is asked about first, with what goes.
   const [removing, setRemoving] = createSignal(false);
   const run = async (mode: "both" | "push", allowMass = false) => {
@@ -690,7 +696,9 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const back = () => source()!.locality === "machine_pool" && machines().some((n) => source()!.machine_pool.includes(str(n.id)) && online(n));
   const stale = () => back() && ["machine_away", "machine_went_away"].includes(source()!.status.last_error_code ?? "");
   const bad = () => HEALTH_BAD.has(health()) && !stale();
-  const words = () => syncSaid((health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!)) || sourceNeed(source()!, now())?.words || HEALTH_WORDS[health()]);
+  const unreadOf = useUnreadBySource(() => ((s) => (s ? [s] : []))(source()), away);
+  const unread = () => ((all) => (all ? all.get(props.id) : null))(unreadOf());
+  const words = () => syncSaid((health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!, undefined, unread())) || sourceNeed(source()!, now(), unread())?.words || HEALTH_WORDS[health()]);
   // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
   const place = () => (misplacedTo(source()!) ? keptWords("set", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
@@ -804,7 +812,7 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                       {(e) => (
                         <LRow
                           name={entryTitle(e)}
-                          line={(e.kind === "password" || (e.kind === "totp" && entryFacts(e).account) ? entryLine(e) : syncSaid(entryLine(e))) || undefined}
+                          line={lineOf(e)}
                           lead={<EntryMark entry={e} size={32} />}
                           end={
                             <Btn class="vt-resolve" aria-label={t("settings.vaultSources.resolve", { entryTitle: entryTitle(e) })} onClick={() => setResolving(e)}>
@@ -817,6 +825,21 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     </For>
                   </LRows>
                 </LSection>
+              </Show>
+
+              {/* What the head counts, by name: each opens its own page, which says what can be done with it. */}
+              <Show when={unreadLogins()[0]}>
+                {(first) => (
+                  <LSection find="Can't be read" name={syncStateWords(first())} class="vt-sec" data={{ "data-vault": "source-unread" }}>
+                    <LRows label={syncStateWords(first())} class="vt-rows">
+                      <For each={unreadLogins()} keyed={(e) => e.name}>
+                        {(e) => (
+                          <LRow name={entryTitle(e())} line={lineOf(e())} lead={<EntryMark entry={e()} size={32} />} onOpen={() => props.go("vault", [e().name])} detailKey={`vault:${e().name}`} data={{ "data-unread": e().name }} />
+                        )}
+                      </For>
+                    </LRows>
+                  </LSection>
+                )}
               </Show>
 
               <LSection find="Sync" name={t("settings.vaultSources.sync")} class="vt-sec" data={{ "data-vault": "source-sync" }}>

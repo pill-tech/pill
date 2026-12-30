@@ -97,10 +97,10 @@
     "recommend_when": "Use to audit CI for supply-chain risk: GitHub Actions workflows and actions for template injection, dangerous triggers, excessive permissions, unpinned uses and credential leaks. Not for application code (Opengrep) or dependency CVEs (OSV-Scanner).",
     "capability_tags": ["security", "github-actions", "ci", "supply-chain", "workflows", "static-analysis"],
     "quick_examples": [
-      "zizmor --format=json .",
-      "zizmor --format=sarif .github/workflows/release.yml",
-      "zizmor --min-severity=medium --persona=auditor .",
-      "zizmor --fix=safe .github/workflows/ci.yml"
+      "zizmor --format=json /absolute/path/to/repo",
+      "zizmor --format=sarif /absolute/path/to/repo/.github/workflows/release.yml",
+      "zizmor --min-severity=medium --persona=auditor /absolute/path/to/repo",
+      "zizmor --fix=safe /absolute/path/to/repo/.github/workflows/ci.yml"
     ],
     "safety_notes": [
       "Read-only runs are forced offline (ZIZMOR_OFFLINE): local files only, no GitHub calls and no owner/repo inputs.",

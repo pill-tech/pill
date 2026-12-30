@@ -3,6 +3,125 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.7",
+      "released_at": "2026-12-30T09:15:00Z",
+      "title": "Stricter View Approvals, Faster Remote Sync, and Custom-Theme Contrast",
+      "summary": "Holds sidebar Views to their own folder permissions and owner-approved scripts, speeds up remote Pill sync over pill.link with priority small-frame lanes and upload compression, and aligns custom-theme contrast, Command output, Terminal, and High Contrast readability. Also improves Settings scroll memory and Usage price editing, completes Chinese localization and search in Inbox History, fixes duplicate messages on retried turns and Deliverable revision drag-out, and hardens integration isolation, Vault updates, and Hub containment.",
+      "highlights": [
+        {
+          "id": "stricter-view-approvals-and-folder-isolation",
+          "title": "Stricter owner approvals for sidebar View scripts and folder reads",
+          "description": "Sidebar Views now read files under their own permissions — limited to their own project's folders plus any additional folders a Machine's owner explicitly approves, held to the same file walls as agent reads. Script approvals bind strictly to the exact script, Machine, secrets, and schedule shown to you (changing any of them requires fresh approval, offline devices cannot queue approvals for later, contained cloud-sandbox or Isolated VM threads stay confined to where they run, read-only threads cannot change Views, and View CLI or refresh calls run with standard input disabled). Views waiting on approval display one slim banner in English and Chinese that opens an action-details sheet, and any View scripts approved before this update ask for a one-time re-approval under the new safeguards."
+        },
+        {
+          "id": "faster-remote-sync-and-incremental-search-index",
+          "title": "Faster remote sync over pill.link and lighter Hub startup",
+          "description": "When connected through a pill.link relay, small commands and reads now overtake waiting file uploads in a dedicated priority lane — while keeping Terminal typing and same-subject operations strictly in order — and eligible larger commands and reads compress on upload with fewer memory copies (always leaving secrets, Terminal pastes, and View cookies uncompressed). On the Hub, the curated search index now stays up to date incrementally as you work instead of running a full rebuild on every clean startup."
+        },
+        {
+          "id": "custom-theme-contrast-output-readability-and-high-contrast",
+          "title": "Custom-theme contrast, readable Terminal and command output, and sharper High Contrast",
+          "description": "Custom Appearance themes with a dark page in Light mode or a light page in Dark mode now derive toasts, the pill.dev wordmark, modal backdrops, shadows, edges, accents, and Contrast Fix adjustments from the page's actual background tone rather than the mode name — so saving or fixing contrast never flips your page. Command output and Terminal now share a high-contrast color set across Light and Dark modes (keeping text legible on every colored fill, uniting command and output in one rounded block, aligning sheet footers, keeping one prompt per Terminal command, and giving output controls and Stop full touch targets), while Views gain a crisper Light-mode green and restored purple. High Contrast mode now draws clean hairline borders and clear focus rings across the Deliverable viewer, workbooks, Jump to latest, and recording Done controls while preserving tracked-change author and color-tool bars."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-inbox-and-settings",
+          "title": "Interface, Inbox, Settings & Deliverables",
+          "items": [
+            {
+              "id": "settings-scroll-memory-and-usage-price-editor",
+              "title": "Settings scroll memory and steadier Usage price editing",
+              "description": "Every Settings page now starts at the top, pressing Back reliably holds your previous scroll position while rows load without jumping to an earlier visit, and the active Settings sidebar section uses heavier type for clearer legibility across themes. In Settings > Usage, editing a custom model price no longer loses your typed text or focus when usage data refreshes, keeps the open row visible even if another price reorders the list, moves a price's start day without false duplicate-date errors, and prevents earlier save or cancel responses from affecting another model's open editor."
+            },
+            {
+              "id": "composer-narrow-panes-turn-outline-and-vm-badges",
+              "title": "Cleaner narrow composers, Turn Outline navigation, and Isolated VM badges",
+              "description": "Isolated VM places now display the Machine name with a compact VM badge that stays intact at every width, stepping less-critical chips out first in tight rows. In narrow windows and split panes, composer chips step out by pane width so Stop and the microphone are never covered while a turn runs, and an open model or place picker stays anchored to the composer instead of closing when its chip hides. Also keeps the voice recording bar reachable beneath folded citations with smoother mobile keyboard motion, clears held prompts when a turn finishes in one update, keeps hidden background thread panes out of keyboard footers and Desk focus, clears snoozed sidebar titles and Draft badges from wake times, adds roving Tab navigation and automatic All fallback to the Turn Outline, and prevents slow graphics hardware from delaying action confirmations."
+            },
+            {
+              "id": "deliverables-drag-out-typography-and-mermaid-diagrams",
+              "title": "Exact Deliverable revision drag-out, Notice scroll stability, companion symbols, and Mermaid themes",
+              "description": "Dragging a Deliverable card out now exports the exact revision shown on the card — its pinned revision or waiting proposal — instead of an older head or local working copy, and avoids redundant detail reloads when a pin has not changed. Keeps a Notice's footer height steady while a pinned file covers it so Back returns to the exact place on the page, adds an Instrument Sans companion font covering 38 previously missing symbols (including superscripts, fractions, plus-minus, micro, and rupee), styles the remaining nine Mermaid diagram kinds (radar charts, Kanban boards, tree views, packet diagrams, Venn diagrams, event models, Cynefin diagrams, treemaps, and XY charts) with Pill's theme colors, and refines shell block keyboard cues and card Wrap alignment."
+            },
+            {
+              "id": "inbox-chinese-history-board-search-and-phone-setup",
+              "title": "Chinese Inbox History and search, sharper Board search, and accurate Setup Guide phone detection",
+              "description": "Completes Simplified and Traditional Chinese wording and search in Inbox History — localizing Hub verdicts, pull request review and change-request statuses, senders, and access titles while leaving user-written replies untouched, and fixing duplicate labels, Chinese commas, and relative timestamps. Preserves underscores in identifiers and strips indented or list-nested code blocks cleanly in Inbox ask rows, stops the Inbox list from stealing keyboard focus from a freshly reopened ask or notice, and gives integration access requests clickable origin lines, right-to-left-safe ordering, and centered refusal messages. Board search now matches file-and-line ranges anywhere in a post without false prefix hits alongside two-character Chinese, Japanese, and Korean terms and words beside symbols. Finally, the Setup Guide's Phone step counts phones and tablets alone (recognizing iPads properly rather than counting paired Macs), and local Hubs or hubs restarting mid-load show Reconnecting or Update ready instead of leaving the browser on an offline or error page."
+            }
+          ]
+        },
+        {
+          "id": "integrations-channels-and-vault",
+          "title": "Integrations, Channels & Vault",
+          "items": [
+            {
+              "id": "resilient-hosted-signin-and-browser-setup",
+              "title": "Resilient hosted MCP sign-ins, Your Browser cleanup, and one-step permission raises",
+              "description": "Hosted MCP sign-ins no longer hang indefinitely when the Hub connection drops or stalls — each step is time-bounded, rides out brief offline gaps, holds captured callbacks until reconnected, avoids re-prompting while the Hub finishes an active sign-in, and cancels late starts cleanly. Switching browsers after a failed Your Browser attempt clears the old error note, Dia saves its label cleanly, Disconnect, Remove, and Offer controls guard against pre-load clicks, and profiles signed in without an active permission level can be raised in one step while clearly reporting any level the Hub refused."
+            },
+            {
+              "id": "integration-row-isolation-and-cli-guardrails",
+              "title": "Isolated integration errors, faster disconnect cleanups, and tighter CLI guardrails",
+              "description": "Unreadable connection, profile, policy, or grant rows are now isolated strictly to the affected integration across MCP server lists, thread access, catalogs, suggestions, Views, and routine triggers so one damaged row never disrupts your other integrations, while disconnect redactions finish immediately even when trigger cleanup waits to retry. Tightens built-in CLI safety checks across Azure (locking resource and endpoint flags to Azure hosts and hardening Read-only argument guards while restoring five safe reads), Hugging Face (blocking token and auth-revoke commands), malformed flag-value and positional parsing, and audited Python CLI integrations."
+            },
+            {
+              "id": "stripe-link-ownership-and-channel-network-clarity",
+              "title": "Protected Stripe Link payment ownership and clearer channel network diagnostics",
+              "description": "Keeps Stripe Link payment records bound to their owning thread across Hub restarts and same-project threads so another thread cannot overwrite a payment or misattribute a denied cancellation, while isolating unreadable rows during outward email and calendar draft checks. Channel plugin network diagnostics now distinguish private-address DNS responses, disallowed ports, and tunnel hostnames accurately — preventing transient private-DNS hits from stranding a channel in Needs setup, preserving rate-limit and provider outage states, and ensuring Pill-blocked addresses are never blamed on the provider during setup."
+            },
+            {
+              "id": "safer-vault-updates-and-password-manager-urls",
+              "title": "Safer Vault secret edits and KeePassXC or Bitwarden multi-URL preservation",
+              "description": "Answering an Inbox secret ask that updates a saved login, card, custom secret, or authenticator key now preserves fields the ask form did not display — including labels, extra login addresses, billing details, custom fields, and authenticator issuer and account — refuses updates over locked or unreadable entries instead of overwriting them blank, and avoids duplicating login addresses across formatting variants. Password-manager sync with KeePassXC and Bitwarden now remembers which URLs Pill owns across consecutive edits so entries with more than 32 URLs never lose extra upstream addresses, handles promoted or reformatted KeePassXC URLs cleanly, and keeps a KeePassXC entry's primary URL populated when earlier URLs are removed."
+            }
+          ]
+        },
+        {
+          "id": "threads-models-and-vms",
+          "title": "Threads, Models, Harnesses & Isolated VMs",
+          "items": [
+            {
+              "id": "no-duplicate-retried-messages-and-steady-stops",
+              "title": "No duplicate messages on retried turns, steadier Stops, and unstuck helper waits",
+              "description": "Messages whose turn failed before the harness answered no longer appear twice in the transcript or composer history when retried — staying neatly queued while distinguishing follow-up steers and preserving edits or rewinds. Closes narrow Stop, startup-cut, and wake races so pressing Stop reliably cancels queued or parked-runtime turns, unnamed wake signals never prematurely end turns that have not begun, peer answers deliver once even across Hub restarts, and parent threads automatically release stale waits once helper threads finish, stop, or have no work left."
+            },
+            {
+              "id": "pre-expiry-compaction-and-fresh-harness-models",
+              "title": "Reliable pre-expiry compaction, fresh harness model lists, and cleaner tool validation",
+              "description": "Hardens pre-expiry idle compaction across Hub restarts, temporarily away Machines, reconnecting nodes, and mid-idle setting or timeout changes. Automatically expires stale harness model lists, retracts models promptly when a subscription or key is revoked (handing kept rows cleanly to pill-router), and isolates per-mode OpenCode configurations. Also improves Antigravity tool-call compatibility for file links and peer messages and returns clearer validation errors for unrecognized job-output fields and accepted parameter aliases."
+            },
+            {
+              "id": "isolated-vm-cleanup-sandbox-pids-and-plugin-names",
+              "title": "Hardened Isolated VM teardown, safer sandbox job tracking, and sanitized plugin names",
+              "description": "Hardens Isolated VM stop cleanup, orphan-socket handling, and lost-isolation recovery so a stopped VM's workspace stays walled off even if isolation markers go missing or a disk disconnects mid-cleanup. Tracks sandbox jobs by start time, process group, and boot identity rather than process ID alone so stopping or checking a completed job can never signal or mistake an unrelated process that reused its number. Also rejects invisible or blank-only sandbox provider names across proposals, checks, and Attach a plugin, escapes hidden or bidirectional control characters in plugin messages, and names rejected keys by the attached provider."
+            }
+          ]
+        },
+        {
+          "id": "hub-security-and-containment",
+          "title": "Hub Security, Containment & File Walls",
+          "items": [
+            {
+              "id": "sandbox-and-machine-link-containment",
+              "title": "Strict sandbox and Machine link containment across Hub restarts",
+              "description": "Refuses Agent-Managed server and pool-sandbox runs for other projects' threads before touching the record, ensures a thread moved to a Machine is never pulled back onto a reconnecting sandbox link while reliably restoring sandbox-bound turns after Hub restarts, and keeps helper threads anchored strictly to either their parent's link or their own sandbox without cross-routing during restarts or teardown."
+            },
+            {
+              "id": "bounded-git-checks-and-lookalike-file-walls",
+              "title": "Faster bounded confined Git checks and lookalike or symlink file-wall hardening",
+              "description": "Speeds up and strictly bounds confined Git nested-repository scans — holding open directory handles with a 30-second deadline and 16-level nesting cap — so massive trees or symlink loops never stall Git checks. Closes invisible-character and case-folding lookalike path bypasses across thread folders, sandbox pulls, Deliverables, and secret guards, tightens dangling or looping symlink refusal precedence and bounded path walks, protects warm snapshots and cleanup folders against mount-point deletion, and stops file downloads from retrying file-level errors mid-stream while reducing relay-outage log repetition."
+            },
+            {
+              "id": "reader-scoped-refusals-and-removed-ask-walls",
+              "title": "Reader-scoped refusals, error logs, and removed-thread ask walls",
+              "description": "Scopes refusal messages, removal blockers, routine run errors, watcher statuses, check-in digests, and thread last-turn failures strictly to what the reading thread is allowed to see — replacing sealed Machine, Place, provider, or cross-project details with neutral wording for restricted readers while keeping full details for you and authorized threads — and evaluates removed-thread ask visibility before removal so sealed boundaries remain intact."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.6",
       "released_at": "2026-12-30T00:25:00Z",
       "title": "Model Input Controls, Save Cards on File, and Theme-Matched Chrome",

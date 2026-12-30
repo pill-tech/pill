@@ -23,7 +23,26 @@
 //!   (a turn's [`LAY_OUT_WITHIN`], a dropped line) goes on from there the
 //!   next time, a file shared by two skills (or two versions of one) is
 //!   fetched once, and up to [`BLOB_FETCH_AT_ONCE`] files of a bundle are
-//!   fetched at once.
+//!   fetched at once. A bundle's file and its blob are one file on the disk
+//!   where they can be (a hard link, both in this folder and read only).
+//! - **Whole, where the hub can.** A bundle lacking [`PACKED_FROM`] files or
+//!   more, and enough of it ([`packed_pays`]), is asked for in one archive
+//!   ([`NodeFrame::ReadSkillBundle`]) of a hub that says it sends them,
+//!   unpacked in memory, and nothing of it kept
+//!   unless it holds exactly the files the skill names, each of its size and
+//!   hash. A name in it is only ever compared, never written to. Refused,
+//!   unanswered or not that, the files are fetched one by one, as they are
+//!   the next time too after an archive that did not come whole: those are
+//!   kept as they come, so a slow line always gets there. One the line was
+//!   too slow for is not asked for again; one that failed any other way (cut
+//!   off with the line, refused) may be once the hub welcomes the node anew
+//!   ([`Tried`]).
+//! - **Checked once per process.** Nothing is flushed to the disk file by
+//!   file, so a crash may leave a bundle marked whole with other bytes in
+//!   it: one found on the disk has every file checked against its hash the
+//!   first time this process uses it, and is put together again if one is
+//!   not what it names. So is a copy laid out for a thread before
+//!   ([`crate::harness_tools::put_hub_skills`]).
 //! - **Laid out per turn.** Before each turn, the thread's working folder
 //!   gets exactly the skills the turn was given
 //!   ([`crate::harness_tools::put_hub_skills`]), in every folder a harness
@@ -40,11 +59,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pill_proto::wire::{HubFrame, NodeFrame};
-use pill_proto::{resolved_skill_check, sha256_hex, skill_cache_name, LocalSkillDetected, ReadSkillBlob, ResolvedSkill, SkillBlobPiece, SkillFileEntry, SKILL_BLOB_PIECE_MOST, SKILL_MD};
+use pill_proto::{resolved_skill_check, sha256_hex, skill_archive_most, skill_cache_name, LocalSkillDetected, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SKILL_BLOB_PIECE_MOST, SKILL_MD};
 use tokio::sync::oneshot;
 
 use crate::node::Node;
@@ -84,42 +104,65 @@ pub const BLOBS: &str = "blobs";
 /// What a file being written into [`BLOBS`] is named until it is whole.
 const BLOB_STAGE: &str = ".tmp-";
 /// How many files of one bundle are fetched at once (the hub reads at
-/// most four for a node at once, and holds sixteen waiting).
-pub const BLOB_FETCH_AT_ONCE: usize = 4;
+/// most four for a node at once, and holds sixteen waiting: more asked than
+/// read keeps the next ones there, not a round trip away).
+pub const BLOB_FETCH_AT_ONCE: usize = 8;
 /// How many pieces this node asks the hub for at once, every turn's
-/// fetches together: well under what the hub holds waiting for a node
+/// fetches together: under what the hub holds waiting for a node
 /// (sixteen, which its attachments' reads share), so turns fetching at
 /// once are never all told the hub is busy.
-pub const PIECES_AT_ONCE: usize = 6;
+pub const PIECES_AT_ONCE: usize = 12;
+/// How many of a bundle's files must be lacking for it to be asked for
+/// whole, in one archive: one alone is fetched by itself.
+pub const PACKED_FROM: usize = 2;
+/// How many lacking files may make the archive worth it though they are
+/// under half the skill's bytes ([`packed_pays`]).
+pub const PACKED_MANY: usize = 8;
+/// How many bytes the node already has may come again in the archive for each
+/// lacking file it spares asking for by itself, where they are many
+/// ([`PACKED_MANY`]): about what a round trip to the hub is worth.
+pub const PACKED_SPARED: u64 = 32 * 1024;
+/// How many pieces of one archive are asked for at once.
+const PACKED_PIECES_AT_ONCE: usize = 4;
 /// The most bytes [`BLOBS`] keeps: past them, the files used longest ago
 /// go first.
 pub const BLOBS_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 // ----------------------------------------------------- pieces from the hub
 
-/// Reads of the hub's skills' files waiting for their piece, by the read's id.
+/// Reads of one kind waiting for their piece, by the read's id.
+type Open<P> = Mutex<HashMap<String, oneshot::Sender<P>>>;
+
+fn open<P>(waiting: &Open<P>) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<P>>> {
+    waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Reads of the hub's skills, of a file or of a whole bundle's archive,
+/// waiting for their piece, by the read's id.
 #[derive(Default)]
 pub struct Waiting {
-    open: Mutex<HashMap<String, oneshot::Sender<SkillBlobPiece>>>,
+    blobs: Open<SkillBlobPiece>,
+    bundles: Open<SkillBundlePiece>,
 }
 
 impl Waiting {
-    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<SkillBlobPiece>>> {
-        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// A piece of a file from the hub, to the read that waits for it.
+    /// Whether one did: a piece nobody waits for (it came too late) is
+    /// dropped.
+    pub fn answered(&self, piece: SkillBlobPiece) -> bool {
+        let to = open(&self.blobs).remove(&piece.id);
+        to.is_some_and(|to| to.send(piece).is_ok())
     }
 
-    /// A piece from the hub, to the read that waits for it. Whether one did:
-    /// a piece nobody waits for (it came too late) is dropped.
-    pub fn answered(&self, piece: SkillBlobPiece) -> bool {
-        match self.open().remove(&piece.id) {
-            Some(to) => to.send(piece).is_ok(),
-            None => false,
-        }
+    /// [`Waiting::answered`], of a piece of a bundle's archive.
+    pub fn answered_bundle(&self, piece: SkillBundlePiece) -> bool {
+        let to = open(&self.bundles).remove(&piece.id);
+        to.is_some_and(|to| to.send(piece).is_ok())
     }
 
     /// How many reads wait.
     pub fn len(&self) -> usize {
-        self.open().len()
+        open(&self.blobs).len() + open(&self.bundles).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -128,28 +171,37 @@ impl Waiting {
 }
 
 /// Takes the read off the waiting list however it ends.
-struct Wait<'a> {
-    waiting: &'a Waiting,
+struct Wait<'a, P> {
+    waiting: &'a Open<P>,
     id: String,
 }
 
-impl Drop for Wait<'_> {
+impl<P> Drop for Wait<'_, P> {
     fn drop(&mut self) {
-        self.waiting.open().remove(&self.id);
+        open(self.waiting).remove(&self.id);
     }
 }
 
-/// One piece asked of the hub through the node's line, waited for at most
-/// [`PIECE_WITHIN`].
+/// One piece of a file asked of the hub through the node's line, waited for
+/// at most [`PIECE_WITHIN`].
 pub async fn ask_hub(node: &Node, req: ReadSkillBlob) -> Result<SkillBlobPiece, String> {
+    ask(node, &node.pending_skill_blobs.blobs, req.id.clone(), NodeFrame::ReadSkillBlob(req)).await
+}
+
+/// [`ask_hub`], of a piece of a bundle's archive.
+pub async fn ask_hub_bundle(node: &Node, req: ReadSkillBundle) -> Result<SkillBundlePiece, String> {
+    ask(node, &node.pending_skill_blobs.bundles, req.id.clone(), NodeFrame::ReadSkillBundle(req)).await
+}
+
+async fn ask<P>(node: &Node, waiting: &Open<P>, id: String, frame: NodeFrame) -> Result<P, String> {
     // No hub now: said at once, never waited for.
     if !node.link.connected() {
         return Err("the hub is not connected".into());
     }
     let (to, from) = oneshot::channel();
-    node.pending_skill_blobs.open().insert(req.id.clone(), to);
-    let _wait = Wait { waiting: &node.pending_skill_blobs, id: req.id.clone() };
-    node.link.send(NodeFrame::ReadSkillBlob(req));
+    open(waiting).insert(id.clone(), to);
+    let _wait = Wait { waiting, id };
+    node.link.send(frame);
     match tokio::time::timeout(PIECE_WITHIN, from).await {
         Ok(Ok(piece)) => Ok(piece),
         Ok(Err(_)) => Err("the hub did not answer: it went away".into()),
@@ -164,6 +216,10 @@ pub fn take(node: &Arc<Node>, frame: &HubFrame) -> bool {
     match frame {
         HubFrame::SkillBlobPiece(piece) => {
             node.pending_skill_blobs.answered(piece.clone());
+            true
+        }
+        HubFrame::SkillBundlePiece(piece) => {
+            node.pending_skill_blobs.answered_bundle(piece.clone());
             true
         }
         HubFrame::DetectLocalSkills(order) => {
@@ -194,11 +250,91 @@ pub struct Cache {
     /// The pieces asked of the hub at once, by every fetch of this node
     /// ([`PIECES_AT_ONCE`]).
     pieces: tokio::sync::Semaphore,
+    /// Whether the hub sends a bundle whole ([`Cache::hub_packs`]).
+    packs: AtomicBool,
+    /// The bundles whose archive was asked for and is not here: fetched file
+    /// by file, each kept as it comes, until they are.
+    unpacked: Mutex<Unpacked>,
+    /// The bundles whose every byte this process has checked, as it put
+    /// them together or as it first found them on the disk
+    /// ([`cached_checked`]): a crash ends the process, so what it may have
+    /// left is always looked at again.
+    checked: Mutex<BTreeSet<String>>,
+}
+
+/// The archives asked for whose bundles are not here ([`Cache`]).
+#[derive(Default)]
+struct Unpacked {
+    /// By the bundle's name in the cache, whether the line was too slow for
+    /// its archive ([`Tried`]).
+    asked: HashMap<String, bool>,
+    /// How many times the hub welcomed the node.
+    welcomes: u64,
+}
+
+/// One try at a bundle's archive, noted however it ends, given up with its
+/// turn too. Slow is one that was not answered in time or was given up while
+/// the line it was asked on stood throughout: asked for again on the next
+/// line, it would only take that turn's time again. One that ended any other
+/// way is forgotten at the next welcome ([`Cache::hub_packs`]).
+struct Tried<'a, U: Fn() -> bool> {
+    cache: &'a Cache,
+    name: &'a str,
+    /// Whether the hub is reached now.
+    up: &'a U,
+    /// [`Unpacked::welcomes`] as it was asked for.
+    welcomes: u64,
+    /// Whether it ran out of time, should its line have stood: true until it
+    /// is known to have ended another way.
+    late: bool,
+}
+
+impl<U: Fn() -> bool> Drop for Tried<'_, U> {
+    fn drop(&mut self) {
+        if !self.late || !(self.up)() {
+            return;
+        }
+        let mut unpacked = self.cache.unpacked();
+        if unpacked.welcomes == self.welcomes {
+            unpacked.asked.insert(self.name.to_owned(), true);
+        }
+    }
 }
 
 impl Cache {
     pub fn new(root: PathBuf) -> Cache {
-        Cache { root, locks: Mutex::default(), swept: Mutex::default(), pieces: tokio::sync::Semaphore::new(PIECES_AT_ONCE) }
+        Cache { root, locks: Mutex::default(), swept: Mutex::default(), pieces: tokio::sync::Semaphore::new(PIECES_AT_ONCE), packs: AtomicBool::new(false), unpacked: Mutex::default(), checked: Mutex::default() }
+    }
+
+    /// Notes whether the hub, as its welcome said
+    /// ([`pill_proto::wire::SKILL_BUNDLES_FEATURE`]), sends a bundle whole:
+    /// one that does not is only ever asked for its files. An archive that
+    /// was cut off with the line before this welcome, or refused, may be asked
+    /// for again; one the line was too slow for is not ([`Tried`]).
+    pub fn hub_packs(&self, packs: bool) {
+        self.packs.store(packs, Ordering::Release);
+        let mut unpacked = self.unpacked();
+        unpacked.welcomes += 1;
+        unpacked.asked.retain(|_, slow| *slow);
+    }
+
+    fn unpacked(&self) -> std::sync::MutexGuard<'_, Unpacked> {
+        self.unpacked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A try at the archive of the bundle `name`, noted from now on. None
+    /// when one was made already ([`Cache::unpacked`]).
+    fn try_packed<'a, U: Fn() -> bool>(&'a self, name: &'a str, up: &'a U) -> Option<Tried<'a, U>> {
+        let mut unpacked = self.unpacked();
+        if unpacked.asked.contains_key(name) {
+            return None;
+        }
+        unpacked.asked.insert(name.to_owned(), false);
+        Some(Tried { cache: self, name, up, welcomes: unpacked.welcomes, late: true })
+    }
+
+    fn checked(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.checked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn root(&self) -> &Path {
@@ -221,30 +357,84 @@ impl Cache {
         F: Fn(ReadSkillBlob) -> Fut,
         Fut: Future<Output = Result<SkillBlobPiece, String>>,
     {
-        self.ensure_fetched(skill, fetch).await.map(|(dir, _)| dir)
+        let never = |_: ReadSkillBundle| std::future::ready(Err(String::new()));
+        self.ensure_from(skill, fetch, never, || true, false).await.map(|(dir, _)| dir)
     }
 
-    /// [`Cache::ensure`], and whether the bundle was fetched from the hub
-    /// now (not found whole in the cache).
-    pub async fn ensure_fetched<F, Fut>(&self, skill: &ResolvedSkill, fetch: F) -> Result<(PathBuf, bool), String>
+    /// [`Cache::ensure`], from a hub that may send the bundle whole (a piece
+    /// of its archive at a time, through `packed`), and whether anything was
+    /// fetched from the hub now (not found whole in the cache). `up` says
+    /// whether the hub is reached now: an archive that did not come in time
+    /// from one that is, all along, is not asked for again ([`Tried`]).
+    pub async fn ensure_fetched<F, Fut, B, BFut, U>(&self, skill: &ResolvedSkill, fetch: F, packed: B, up: U) -> Result<(PathBuf, bool), String>
     where
         F: Fn(ReadSkillBlob) -> Fut,
         Fut: Future<Output = Result<SkillBlobPiece, String>>,
+        B: Fn(ReadSkillBundle) -> BFut,
+        BFut: Future<Output = Result<SkillBundlePiece, String>>,
+        U: Fn() -> bool,
+    {
+        self.ensure_from(skill, fetch, packed, up, self.packs.load(Ordering::Acquire)).await
+    }
+
+    async fn ensure_from<F, Fut, B, BFut, U>(&self, skill: &ResolvedSkill, fetch: F, packed: B, up: U, packs: bool) -> Result<(PathBuf, bool), String>
+    where
+        F: Fn(ReadSkillBlob) -> Fut,
+        Fut: Future<Output = Result<SkillBlobPiece, String>>,
+        B: Fn(ReadSkillBundle) -> BFut,
+        BFut: Future<Output = Result<SkillBundlePiece, String>>,
+        U: Fn() -> bool,
     {
         resolved_skill_check(skill)?;
         let name = skill_cache_name(&skill.bundle_hash).ok_or("its bundle hash is no SHA-256")?;
         let dir = self.root.join(&name);
-        let lock = self.lock_of(&name);
-        let _one = lock.lock().await;
+        let one = self.lock_of(&name).lock_owned().await;
         let (check, files) = (dir.clone(), skill.files.clone());
         let hash = skill.bundle_hash.clone();
-        if tokio::task::spawn_blocking(move || cached_whole(&check, &hash, &files)).await.unwrap_or(false) {
+        let checked = self.checked().contains(&name);
+        // The lock goes with the look: a turn given up meanwhile never has
+        // its look take away what the next one puts there.
+        let look = move || (if checked { cached_whole(&check, &hash, &files) } else { cached_checked(&check, &hash, &files) }, one);
+        let (whole, _one) = tokio::task::spawn_blocking(look).await.map_err(|err| err.to_string())?;
+        if whole {
+            self.checked().insert(name.clone());
+            self.unpacked().asked.remove(&name);
             return Ok((dir, false));
         }
+        self.checked().remove(&name);
         let blobs = self.root.join(BLOBS);
-        let fetched = tokio::time::timeout(BUNDLE_WITHIN, fetch_all(skill, &fetch, &blobs, &self.pieces)).await.map_err(|_| format!("its files did not all come within {} s", BUNDLE_WITHIN.as_secs()))??;
-        let (root, skill) = (self.root.clone(), skill.clone());
-        tokio::task::spawn_blocking(move || put_bundle(&root, &name, &skill, &blobs)).await.map_err(|err| err.to_string())??;
+        let fetching = async {
+            let missing = missing_files(skill, &blobs).await?;
+            let tried = if packs && packed_pays(&missing, &skill.files) { self.try_packed(&name, &up) } else { None };
+            if let Some(mut tried) = tried {
+                // A read that ends with no piece at all was not answered in
+                // time (or its line went, which `tried` tells apart).
+                let unanswered = AtomicBool::new(false);
+                let asked = |req| {
+                    let piece = packed(req);
+                    let unanswered = &unanswered;
+                    async move {
+                        let piece = piece.await;
+                        unanswered.fetch_or(piece.is_err(), Ordering::Relaxed);
+                        piece
+                    }
+                };
+                let came = fetch_packed(skill, &missing, &asked, &blobs, &self.pieces).await;
+                tried.late = came.is_err() && unanswered.load(Ordering::Relaxed);
+                drop(tried);
+                match came {
+                    Ok(()) => return Ok(missing.len()),
+                    Err(why) => tracing::info!(skill = %skill.slug, "a skill's bundle did not come whole, its files are fetched one by one: {why}"),
+                }
+            }
+            let count = missing.len();
+            fetch_files(skill, missing, &fetch, &blobs, &self.pieces).await.map(|()| count)
+        };
+        let fetched = tokio::time::timeout(BUNDLE_WITHIN, fetching).await.map_err(|_| format!("its files did not all come within {} s", BUNDLE_WITHIN.as_secs()))??;
+        let (root, skill, put) = (self.root.clone(), skill.clone(), name.clone());
+        tokio::task::spawn_blocking(move || put_bundle(&root, &put, &skill, &blobs)).await.map_err(|err| err.to_string())??;
+        self.checked().insert(name.clone());
+        self.unpacked().asked.remove(&name);
         Ok((dir, fetched > 0))
     }
 
@@ -269,14 +459,16 @@ impl Cache {
         let held: BTreeSet<String> = self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, lock)| Arc::strong_count(lock) > 1).map(|(name, _)| name.clone()).collect();
         sweep_cache(&self.root, CACHE_KEPT, STAGE_KEPT, CACHE_MAX_BYTES, &held);
         sweep_blobs(&self.root.join(BLOBS), CACHE_KEPT, STAGE_KEPT, BLOBS_MAX_BYTES);
+        // What is no longer there is forgotten.
+        self.checked().retain(|name| self.root.join(name).is_dir());
     }
 }
 
-/// Whether `dir` holds the bundle `hash` names whole: its mark names that
-/// hash, and each file is a file of its own of its size (the cache is the
-/// node's own, written only here: its bytes were checked as it was
-/// written, and are checked again as they are laid out). A bundle found
-/// whole is made young again.
+/// Whether `dir` holds the bundle `hash` names whole by what it looks like:
+/// its mark names that hash, and each file is a file of its own of its size
+/// (the cache is the node's own, written only here). Its bytes are not
+/// read: enough only once this process has checked them
+/// ([`cached_checked`]). A bundle found whole is made young again.
 fn cached_whole(dir: &Path, hash: &str, files: &[SkillFileEntry]) -> bool {
     let mark = dir.join(CACHE_MARK);
     if !std::fs::read_to_string(&mark).is_ok_and(|said| said.trim() == hash) {
@@ -289,39 +481,74 @@ fn cached_whole(dir: &Path, hash: &str, files: &[SkillFileEntry]) -> bool {
     whole
 }
 
-/// Every file of `skill` kept whole in `blobs` ([`BLOBS`]), by its hash:
-/// one there already (a real file of its size) is not fetched again; the
-/// others are fetched, up to [`BLOB_FETCH_AT_ONCE`] at once, each piece
-/// what was asked (its hash, its offset, at most [`SKILL_BLOB_PIECE_MOST`],
-/// the file's size), the hub asked again while busy, each file checked
-/// against its size and hash and kept as soon as it is (so a fetch cut off
-/// goes on from there). A file named twice by its hash is fetched once.
-/// How many were fetched now.
-async fn fetch_all<F, Fut>(skill: &ResolvedSkill, fetch: &F, blobs: &Path, pieces: &tokio::sync::Semaphore) -> Result<usize, String>
+/// [`cached_whole`], each file read back and checked against its hash too:
+/// a crash may have left one of its size with other bytes, and where the
+/// disk clones files nothing after this reads them
+/// ([`crate::harness_tools::put_hub_skills`]). A bundle with such a file is
+/// let go; one that could not be read is only not taken for whole. Blocking.
+fn cached_checked(dir: &Path, hash: &str, files: &[SkillFileEntry]) -> bool {
+    if !cached_whole(dir, hash, files) {
+        return false;
+    }
+    for file in files {
+        let mut how = std::fs::File::options();
+        match pill_platform::sealed_root::open_no_follow(how.read(true), &dir.join(&file.path), true).and_then(|mut kept| holds(&mut kept, file)) {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(bundle = %hash, "`{}` in the skill cache is not the file the skill names: the cached bundle is put together again", file.path);
+                let _ = std::fs::remove_dir_all(dir);
+                return false;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Whether what `kept` holds is `file`: its size and its hash. An error when
+/// it could not be read, which says nothing of what it holds.
+fn holds(kept: &mut std::fs::File, file: &SkillFileEntry) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(usize::try_from(file.size).unwrap_or(0));
+    kept.take(file.size.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(bytes.len() as u64 == file.size && sha256_hex(&bytes) == file.sha256)
+}
+
+/// Whether the `missing` files of a skill of `files` are worth its whole
+/// archive: several of them ([`PACKED_FROM`]), and either half the skill's
+/// bytes, or many ([`PACKED_MANY`]: each by itself is a read of its own)
+/// with few enough bytes beside them that the node has already
+/// ([`PACKED_SPARED`] for each). A few small files edited in a large skill
+/// are not, be they two or eight.
+fn packed_pays(missing: &[SkillFileEntry], files: &[SkillFileEntry]) -> bool {
+    let bytes = |files: &[SkillFileEntry]| files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
+    let (lacking, all) = (bytes(missing), bytes(files));
+    let spared = PACKED_SPARED.saturating_mul(missing.len() as u64);
+    missing.len() >= PACKED_FROM && (lacking.saturating_mul(2) >= all || (missing.len() >= PACKED_MANY && all.saturating_sub(lacking) <= spared))
+}
+
+/// The files of `skill` that `blobs` ([`BLOBS`]) does not keep whole, one
+/// of each hash. A file it keeps is read back and checked against its hash
+/// here, once, before the bundle is put together from it: one that is not
+/// what it names is missing.
+async fn missing_files(skill: &ResolvedSkill, blobs: &Path) -> Result<Vec<SkillFileEntry>, String> {
+    let mut seen = BTreeSet::new();
+    let unique: Vec<SkillFileEntry> = skill.files.iter().filter(|file| seen.insert(file.sha256.clone())).cloned().collect();
+    let dir = blobs.to_path_buf();
+    tokio::task::spawn_blocking(move || unique.into_iter().filter(|file| !blob_whole(&dir, file)).collect()).await.map_err(|err| err.to_string())
+}
+
+/// Fetches the `missing` files of `skill` into `blobs`, up to
+/// [`BLOB_FETCH_AT_ONCE`] at once, each piece what was asked (its hash, its
+/// offset, at most [`SKILL_BLOB_PIECE_MOST`], the file's size), the hub
+/// asked again while busy, each file checked against its size and hash and
+/// kept as soon as it is (so a fetch cut off goes on from there).
+async fn fetch_files<F, Fut>(skill: &ResolvedSkill, missing: Vec<SkillFileEntry>, fetch: &F, blobs: &Path, pieces: &tokio::sync::Semaphore) -> Result<(), String>
 where
     F: Fn(ReadSkillBlob) -> Fut,
     Fut: Future<Output = Result<SkillBlobPiece, String>>,
 {
     use futures::StreamExt;
-    let mut seen = BTreeSet::new();
-    let unique: Vec<SkillFileEntry> = skill.files.iter().filter(|file| seen.insert(file.sha256.clone())).cloned().collect();
-    let (dir, wanted) = (blobs.to_path_buf(), unique.clone());
-    // A file kept already is made young again at once: a sweep meanwhile
-    // (another turn's) never lets it go before the bundle is put together.
-    let kept: BTreeSet<String> = tokio::task::spawn_blocking(move || {
-        wanted
-            .iter()
-            .filter(|file| blob_kept(&dir, file))
-            .inspect(|file| {
-                let _ = pill_platform::sealed_root::open_no_follow(std::fs::File::options().write(true), &dir.join(&file.sha256), false).and_then(|kept| kept.set_modified(std::time::SystemTime::now()));
-            })
-            .map(|file| file.sha256.clone())
-            .collect()
-    })
-    .await
-    .map_err(|err| err.to_string())?;
-    let missing: Vec<SkillFileEntry> = unique.into_iter().filter(|file| !kept.contains(&file.sha256)).collect();
-    let count = missing.len();
     let mut fetching = futures::stream::iter(missing)
         .map(|file| async move {
             let bytes = fetch_file(skill, &file, fetch, pieces).await?;
@@ -334,7 +561,92 @@ where
     while let Some(done) = fetching.next().await {
         done?;
     }
-    Ok(count)
+    Ok(())
+}
+
+/// Fetches `skill`'s archive whole, a piece at a time, and keeps its
+/// `missing` files in `blobs`: only once all of it is what the skill names
+/// ([`unpack`]). A piece not answered is not asked for again (the files are
+/// then fetched one by one), a busy hub is.
+async fn fetch_packed<B, BFut>(skill: &ResolvedSkill, missing: &[SkillFileEntry], packed: &B, blobs: &Path, pieces: &tokio::sync::Semaphore) -> Result<(), String>
+where
+    B: Fn(ReadSkillBundle) -> BFut,
+    BFut: Future<Output = Result<SkillBundlePiece, String>>,
+{
+    use futures::{StreamExt, TryStreamExt};
+    // The piece at `offset`, and the size of the archive it says it is of.
+    let piece_at = move |offset: u64| async move {
+        let req = ReadSkillBundle { id: format!("bundle:{}:{}", skill.id, uniq()), bundle_hash: skill.bundle_hash.clone(), offset, length: SKILL_BLOB_PIECE_MOST };
+        let _one = pieces.acquire().await.map_err(|err| err.to_string())?;
+        let piece = piece_of(packed, req, false).await?;
+        if piece.error.is_none() && piece.bundle_hash != skill.bundle_hash {
+            return Err("the hub answered for another bundle".to_owned());
+        }
+        Ok(piece)
+    };
+    let first = piece_at(0).await?;
+    let size = first.size;
+    if first.error.is_none() && (size == 0 || size > skill_archive_most(&skill.files)) {
+        return Err(format!("the hub says its archive holds {size} bytes"));
+    }
+    let mut archive = packed_piece(&first, 0, size)?;
+    let offsets = (1..size.div_ceil(SKILL_BLOB_PIECE_MOST)).map(|n| n * SKILL_BLOB_PIECE_MOST);
+    let mut rest = futures::stream::iter(offsets).map(|offset| async move { packed_piece(&piece_at(offset).await?, offset, size) }).buffered(PACKED_PIECES_AT_ONCE);
+    while let Some(data) = rest.try_next().await? {
+        archive.extend_from_slice(&data);
+    }
+    let (skill, dir) = (skill.clone(), blobs.to_path_buf());
+    let mut wanted: BTreeSet<String> = missing.iter().map(|file| file.sha256.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        for (sha, bytes) in unpack(&skill, &archive)? {
+            // A file named twice by its hash is kept once.
+            if wanted.remove(&sha) {
+                put_blob(&dir, &sha, &bytes)?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+/// The files of `skill`, by their hashes, out of its archive (a gzipped tar
+/// of them by path, [`ReadSkillBundle`]): exactly those it names, each a
+/// plain file at its path, runnable as it says, of its size and hash, and
+/// no more bytes unpacked than they make. Anything else in it, or anything
+/// short, refuses all of it. Nothing is written, and no path in it is used.
+fn unpack(skill: &ResolvedSkill, archive: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use std::io::Read;
+    let broken = |err: std::io::Error| format!("its archive could not be read: {err}");
+    let mut files: Vec<&SkillFileEntry> = skill.files.iter().collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut wanted = files.into_iter();
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive).take(skill_archive_most(&skill.files)));
+    let mut out = Vec::with_capacity(skill.files.len());
+    for entry in tar.entries().map_err(broken)? {
+        let mut entry = entry.map_err(broken)?;
+        let file = wanted.next().ok_or("its archive holds more files than the skill")?;
+        let runs = entry.header().mode().map_err(broken)? & 0o111 != 0;
+        if entry.header().entry_type() != tar::EntryType::Regular || entry.path_bytes().as_ref() != file.path.as_bytes() || runs != file.executable {
+            return Err(format!("its archive does not hold `{}` as the skill names it", file.path));
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(file.size).unwrap_or(0));
+        (&mut entry).take(file.size.saturating_add(1)).read_to_end(&mut bytes).map_err(broken)?;
+        if bytes.len() as u64 != file.size || sha256_hex(&bytes) != file.sha256 {
+            return Err(format!("`{}` came from the hub as other bytes than the skill names", file.path));
+        }
+        out.push((file.sha256.clone(), bytes));
+    }
+    if let Some(file) = wanted.next() {
+        return Err(format!("its archive ends before `{}`", file.path));
+    }
+    // To its end, so that what ends it is checked too.
+    let mut rest = tar.into_inner();
+    std::io::copy(&mut rest, &mut std::io::sink()).map_err(broken)?;
+    if rest.limit() == 0 {
+        return Err("its archive holds more than the skill's files".into());
+    }
+    Ok(out)
 }
 
 /// One file of `skill`, fetched whole a piece at a time and checked against
@@ -353,7 +665,7 @@ where
         let req = ReadSkillBlob { id: format!("skill:{}:{}", skill.id, uniq()), sha256: file.sha256.clone(), offset, length: SKILL_BLOB_PIECE_MOST.min(file.size - offset) };
         let piece = {
             let _one = pieces.acquire().await.map_err(|err| err.to_string())?;
-            piece_of(fetch, req.clone()).await.map_err(|why| format!("`{}`: {why}", file.path))?
+            piece_of(fetch, req.clone(), true).await.map_err(|why| format!("`{}`: {why}", file.path))?
         };
         let data = checked_piece(&req, &piece, file.size).map_err(|why| format!("`{}`: {why}", file.path))?;
         bytes.extend_from_slice(&data);
@@ -365,14 +677,46 @@ where
 }
 
 /// Whether `blobs` keeps `file` whole by what it is: a file of its own
-/// (never a link) of its size, named by its hash. Its bytes are checked
-/// against the hash as the bundle is put together ([`put_bundle`]).
+/// (never a link) of its size, named by its hash. Its bytes are checked by
+/// [`blob_whole`].
 fn blob_kept(blobs: &Path, file: &SkillFileEntry) -> bool {
     pill_proto::sha256_hex_ok(&file.sha256) && std::fs::symlink_metadata(blobs.join(&file.sha256)).is_ok_and(|meta| meta.file_type().is_file() && meta.len() == file.size)
 }
 
+/// Whether `blobs` keeps `file` whole, its bytes read back and checked
+/// against its hash: they may have been there for weeks, through a crash.
+/// One that is not, or could not be read, is taken for missing and left
+/// where it is, never taken away: the fetch that follows moves the right one
+/// onto it whole ([`put_blob`]). Another bundle holding the same file may
+/// have done so since it was read here, and taking away what is at its name
+/// now would take away that one. One that is whole is made young again, so a
+/// sweep meanwhile (another turn's) never lets it go before the bundle is
+/// put together. Blocking.
+fn blob_whole(blobs: &Path, file: &SkillFileEntry) -> bool {
+    if !blob_kept(blobs, file) {
+        return false;
+    }
+    let at = blobs.join(&file.sha256);
+    // Its time is set through the file held open: on Unix its owner may,
+    // read only as it is; Windows wants it open to write (never read only
+    // there).
+    let mut how = std::fs::File::options();
+    how.read(true).write(cfg!(windows));
+    let whole = pill_platform::sealed_root::open_no_follow(&mut how, &at, false).and_then(|mut kept| {
+        let whole = holds(&mut kept, file)?;
+        if whole {
+            let _ = kept.set_modified(std::time::SystemTime::now());
+        }
+        Ok(whole)
+    });
+    whole.unwrap_or(false)
+}
+
 /// Keeps `bytes` (checked already) as `blobs/<sha>`: written beside it under
 /// a name of its own (`0600`, never through a link), then moved onto it.
+/// Not flushed to the disk file by file: a crash leaves at worst a file
+/// that is not what it names, found as it is read back ([`blob_whole`], and
+/// [`cached_checked`] for a bundle it is linked into).
 /// Nothing is left on an error. Blocking.
 fn put_blob(blobs: &Path, sha: &str, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -384,7 +728,6 @@ fn put_blob(blobs: &Path, sha: &str, bytes: &[u8]) -> Result<(), String> {
     let written = (|| -> std::io::Result<()> {
         let mut out = pill_platform::sealed_root::create_new_no_follow(&temp, 0o600)?;
         out.write_all(bytes)?;
-        out.sync_all()?;
         drop(out);
         std::fs::rename(&temp, blobs.join(sha))
     })();
@@ -396,27 +739,49 @@ fn put_blob(blobs: &Path, sha: &str, bytes: &[u8]) -> Result<(), String> {
 
 /// A number no other read of this process takes.
 fn uniq() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One piece, asked again while the hub says it is busy or does not
-/// answer, at most [`PIECE_TRIES`] times.
-async fn piece_of<F, Fut>(fetch: &F, req: ReadSkillBlob) -> Result<SkillBlobPiece, String>
+/// A piece the hub answered with, and whether it said to ask again.
+trait Piece {
+    fn busy(&self) -> Option<String>;
+}
+
+impl Piece for SkillBlobPiece {
+    fn busy(&self) -> Option<String> {
+        self.busy.then(|| self.error.clone().unwrap_or_else(|| "the hub is busy".into()))
+    }
+}
+
+impl Piece for SkillBundlePiece {
+    fn busy(&self) -> Option<String> {
+        self.busy.then(|| self.error.clone().unwrap_or_else(|| "the hub is busy".into()))
+    }
+}
+
+/// One piece, asked again while the hub says it is busy, or with
+/// `unanswered` does not answer, at most [`PIECE_TRIES`] times.
+async fn piece_of<R, P, F, Fut>(fetch: &F, req: R, unanswered: bool) -> Result<P, String>
 where
-    F: Fn(ReadSkillBlob) -> Fut,
-    Fut: Future<Output = Result<SkillBlobPiece, String>>,
+    R: Clone,
+    P: Piece,
+    F: Fn(R) -> Fut,
+    Fut: Future<Output = Result<P, String>>,
 {
     let mut last = String::new();
     for _ in 0..PIECE_TRIES {
         match fetch(req.clone()).await {
-            Ok(piece) if piece.busy => {
-                last = piece.error.unwrap_or_else(|| "the hub is busy".into());
-                tokio::time::sleep(BUSY_WAIT).await;
-            }
-            Ok(piece) => return Ok(piece),
-            Err(why) => last = why,
+            Ok(piece) => match piece.busy() {
+                Some(why) => {
+                    last = why;
+                    tokio::time::sleep(BUSY_WAIT).await;
+                }
+                None => return Ok(piece),
+            },
+            Err(why) if unanswered => last = why,
+            Err(why) => return Err(why),
         }
     }
     Err(last)
@@ -436,25 +801,43 @@ fn checked_piece(req: &ReadSkillBlob, piece: &SkillBlobPiece, size: u64) -> Resu
     if piece.length > SKILL_BLOB_PIECE_MOST || piece.length > req.length.max(1) || req.offset.saturating_add(piece.length) > size || (piece.length == 0 && req.offset < size) {
         return Err("the hub sent a piece of a length not asked".into());
     }
+    piece_bytes(&piece.base64, piece.length)
+}
+
+/// The bytes of `piece` of an archive of `size` bytes, asked for from
+/// `offset`: no error, of that archive and place in it, and as long as a
+/// piece there is.
+fn packed_piece(piece: &SkillBundlePiece, offset: u64, size: u64) -> Result<Vec<u8>, String> {
+    if let Some(why) = &piece.error {
+        return Err(why.clone());
+    }
+    if piece.offset != offset || piece.size != size || piece.length != SKILL_BLOB_PIECE_MOST.min(size.saturating_sub(offset)) {
+        return Err("the hub sent a piece of its archive that was not asked".into());
+    }
+    piece_bytes(&piece.base64, piece.length)
+}
+
+/// The bytes a piece carries: exactly `length` of them.
+fn piece_bytes(base64: &str, length: u64) -> Result<Vec<u8>, String> {
     // Too long to be that piece: not decoded at all.
-    if piece.base64.len() as u64 > piece.length.div_ceil(3) * 4 + 4 {
+    if base64.len() as u64 > length.div_ceil(3) * 4 + 4 {
         return Err("the hub sent more than the piece says".into());
     }
-    let data = pill_proto::sandbox_tunnel::b64_decode(&piece.base64).map_err(|_| "the hub sent a piece that is not base64".to_owned())?;
-    if data.len() as u64 != piece.length {
+    let data = pill_proto::sandbox_tunnel::b64_decode(base64).map_err(|_| "the hub sent a piece that is not base64".to_owned())?;
+    if data.len() as u64 != length {
         return Err("the hub sent a piece of another length than it says".into());
     }
     Ok(data)
 }
 
-/// Writes `skill`'s files, from what `blobs` keeps of them by hash
-/// ([`fetch_all`]), into a folder of its own beside the cache, read only
-/// and runnable as the bundle says, its mark last, then moves it into
-/// place as `name`. Each file is copied from its blob (sharing its blocks
-/// where the disk can) and its copy checked against its size and hash: a
-/// blob that is not what it names is let go, fetched again for the next
-/// turn. One already there whole (put by another node process sharing the
-/// folder) is kept. Nothing is left on an error. Blocking.
+/// Writes `skill`'s files, from what `blobs` keeps of them by hash, into a
+/// folder of its own beside the cache, read only and runnable as the bundle
+/// says, its mark last, then moves it into place as `name`. Each file is its
+/// blob where it can be ([`link_or_copy`]), whose bytes were checked moments
+/// ago, as they were fetched or read back ([`missing_files`]), and are not
+/// read again. One already there whole, its bytes checked (put by another
+/// node process sharing the folder), is kept. Nothing is left on an error.
+/// Blocking.
 fn put_bundle(root: &Path, name: &str, skill: &ResolvedSkill, blobs: &Path) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|err| format!("the cache could not be made: {err}"))?;
     // The node's alone, as its homes are.
@@ -471,30 +854,22 @@ fn put_bundle(root: &Path, name: &str, skill: &ResolvedSkill, blobs: &Path) -> R
             if let Some(up) = to.parent() {
                 std::fs::create_dir_all(up).map_err(|err| format!("`{}`: {err}", file.path))?;
             }
-            std::fs::copy(&blob, &to).map_err(|err| format!("`{}`: {err}", file.path))?;
-            let copied = std::fs::read(&to).map_err(|err| format!("`{}`: {err}", file.path))?;
-            if copied.len() as u64 != file.size || sha256_hex(&copied) != file.sha256 {
-                let _ = std::fs::remove_file(&blob);
-                return Err(format!("`{}` kept on this node is not the file the skill names: it is fetched again", file.path));
-            }
-            // Used now: the last to go from the node's files.
-            let _ = std::fs::File::options().write(true).open(&blob).and_then(|kept| kept.set_modified(std::time::SystemTime::now()));
-            let mode = if file.executable { 0o555 } else { 0o444 };
-            pill_platform::sealed_root::set_path_mode(&to, mode).map_err(|err| format!("`{}`: {err}", file.path))?;
+            link_or_copy(&blob, &to, file.executable).map_err(|err| format!("`{}`: {err}", file.path))?;
         }
         std::fs::write(stage.join(CACHE_MARK), format!("{}\n", skill.bundle_hash)).map_err(|err| format!("its mark: {err}"))?;
         let at = root.join(name);
         match std::fs::rename(&stage, &at) {
             Ok(()) => Ok(()),
             // Put there meanwhile, whole: kept. Else (a bundle left half
-            // there by a node before this one) it goes, and this one takes
-            // its place.
-            Err(_) if cached_whole(&at, &skill.bundle_hash, &skill.files) => {
+            // there, or with other bytes, by a node before this one) it goes,
+            // and this one takes its place.
+            Err(_) if cached_checked(&at, &skill.bundle_hash, &skill.files) => {
                 let _ = std::fs::remove_dir_all(&stage);
                 Ok(())
             }
             Err(_) => {
-                std::fs::remove_dir_all(&at).map_err(|err| format!("an old bundle there could not be taken away: {err}"))?;
+                // Gone already where the check just let it go.
+                std::fs::remove_dir_all(&at).or_else(|err| if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(err) }).map_err(|err| format!("an old bundle there could not be taken away: {err}"))?;
                 std::fs::rename(&stage, &at).map_err(|err| format!("it could not be moved into place: {err}"))
             }
         }
@@ -503,6 +878,21 @@ fn put_bundle(root: &Path, name: &str, skill: &ResolvedSkill, blobs: &Path) -> R
         let _ = std::fs::remove_dir_all(&stage);
     }
     written
+}
+
+/// Puts `blob` at `to`, read only, and runnable if it is. One that does not
+/// run is the blob itself, linked (never leaving the cache: what is laid
+/// out for a turn is always a copy), or a copy where the disk links none
+/// (another disk, too many links). One that runs is always a copy: a mode
+/// is the file's, under all its names, and the same bytes may run in one
+/// bundle and not in another. So is any on Windows, where a read-only file
+/// cannot be let go of.
+fn link_or_copy(blob: &Path, to: &Path, executable: bool) -> std::io::Result<()> {
+    let linked = cfg!(unix) && !executable && std::fs::hard_link(blob, to).is_ok();
+    if !linked {
+        std::fs::copy(blob, to)?;
+    }
+    pill_platform::sealed_root::set_path_mode(to, if executable { 0o555 } else { 0o444 })
 }
 
 /// The bytes of the files in a bundle's folder, links not followed, at
@@ -654,7 +1044,7 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
     let deadline = tokio::time::Instant::now() + LAY_OUT_WITHIN;
     let got: Vec<((ResolvedSkill, Option<PathBuf>), bool)> = futures::stream::iter(skills.iter().cloned())
         .map(|skill| async move {
-            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req))).await {
+            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.connected())).await {
                 Ok(Ok((dir, fetched))) => ((skill, Some(dir)), fetched),
                 Ok(Err(why)) => {
                     tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");

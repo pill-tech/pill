@@ -5342,20 +5342,23 @@ fn hcr2_a_pickup_kept_with_no_claims_known_is_fenced_by_a_claim_ended_since() {
     assert_eq!(pickup_claims_since(&PendingRecovery { at: 5, ..Default::default() }, u64::MAX), 5 - i64::MAX);
 }
 
-/// HC-R2 claim fencing (Step 4 m-5): the record's items read once for a
-/// batch of pickups work out when claims ended only for a pickup kept
-/// with none known, and then once.
+/// HC-R2 claim fencing (Step 4 m-5, #46938): a batch of pickups reads when
+/// claims ended only for a pickup kept with none known, from the earliest
+/// such pickup's time; a pickup kept with its claims is fenced by its
+/// thread's open claims alone.
 #[test]
 fn hcr2_claim_ends_are_worked_out_only_for_a_pickup_with_none_known() {
     use crate::transcripts::PendingRecovery;
     let thread = b133_thread(1);
+    let away = 120_000;
     let claims = ClaimsNow::of(vec![fix4_item(1, "closed", None)]);
     let known = PendingRecovery { claims: Some(vec![(fix4_item_id(1), 1)]), ..Default::default() };
-    assert!(claims.fences(&thread, false, &known, 120_000));
-    assert!(claims.ended_unread(), "never worked out for claims known");
+    assert!(claims.fences(&thread, false, &known, away));
+    assert_eq!(claims_scope([(&thread, &known)], away).and_then(|scope| scope.ended), None, "never read for claims known");
     let unknown = PendingRecovery { at: 1_000_000, ..Default::default() };
-    assert!(!claims.fences(&thread, false, &unknown, 120_000), "no past claim of its own");
-    assert!(!claims.ended_unread(), "worked out once asked for");
+    assert!(!claims.fences(&thread, false, &unknown, away), "no past claim of its own");
+    let scope = claims_scope([(&thread, &known), (&thread, &unknown)], away).expect("fenceable");
+    assert_eq!(scope.ended, Some((vec![thread.clone()], 1_000_000 - 120_000)), "read once asked for, from its time");
 }
 
 /// Review 2 Residual 1: a pickup kept with no claims known, verified clear
@@ -5400,8 +5403,9 @@ fn hcr2_a_verified_pickup_is_pinned_from_the_checks_own_read() {
 /// None that could be fenced (someone's unbegun message, a person's words
 /// folded in, one kept holding none): nothing read. Every one kept with
 /// its claims: only those threads' open claims, by their index, each
-/// thread once. One kept with none known (and fenceable): every item, for
-/// when claims ended.
+/// thread once. One kept with none known (and fenceable): its thread's
+/// claim ends too, from the earliest such pickup's time, never every item
+/// (#46938).
 #[test]
 fn hcr2_a_batch_of_pickups_kept_with_claims_reads_only_their_threads_claims() {
     use crate::transcripts::PendingRecovery;
@@ -5411,23 +5415,29 @@ fn hcr2_a_batch_of_pickups_kept_with_claims_reads_only_their_threads_claims() {
     let unstarted = PendingRecovery { parked: true, unstarted: true, ..Default::default() };
     let none_held = PendingRecovery { claims: Some(Vec::new()), ..Default::default() };
     let members = PendingRecovery { by: Some(Actor::Member { member: pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap() }), ..unknown.clone() };
-    assert_eq!(claims_scope(std::iter::empty()), None, "nothing to look at");
-    assert_eq!(claims_scope([(&one, &unstarted), (&two, &none_held), (&one, &members)]), None, "none could be fenced");
-    assert_eq!(claims_scope([(&one, &known), (&two, &known), (&one, &known), (&two, &unstarted)]), Some(Some(vec![one.clone(), two.clone()])), "by their index, each once");
-    assert_eq!(claims_scope([(&one, &known), (&two, &unknown)]), Some(None), "one with none known: every item");
-    assert_eq!(claims_scope([(&one, &unknown), (&two, &known)]), Some(None));
+    let away = 120_000;
+    let scope = |threads: Vec<ThreadId>, ended: Option<(Vec<ThreadId>, Millis)>| Some(ClaimsScope { threads, ended });
+    assert_eq!(claims_scope(std::iter::empty(), away), None, "nothing to look at");
+    assert_eq!(claims_scope([(&one, &unstarted), (&two, &none_held), (&one, &members)], away), None, "none could be fenced");
+    assert_eq!(claims_scope([(&one, &known), (&two, &known), (&one, &known), (&two, &unstarted)], away), scope(vec![one.clone(), two.clone()], None), "by their index, each once");
+    // One kept with none known: every fenceable thread's open claims by
+    // their index, and its own claim ends since its time, never every item.
+    assert_eq!(claims_scope([(&one, &known), (&two, &unknown)], away), scope(vec![one.clone(), two.clone()], Some((vec![two.clone()], 1_000_000 - away as Millis))), "its own claim ends alone");
+    assert_eq!(claims_scope([(&one, &unknown), (&two, &known)], away), scope(vec![one.clone(), two.clone()], Some((vec![one.clone()], 1_000_000 - away as Millis))));
+    // Several kept with none known: from the earliest one's time.
+    let earlier = PendingRecovery { at: 400_000, ..Default::default() };
+    assert_eq!(claims_scope([(&one, &unknown), (&two, &earlier), (&one, &earlier)], away), scope(vec![one.clone(), two.clone()], Some((vec![one.clone(), two.clone()], 400_000 - away as Millis))), "each thread once, from the earliest time");
 
     // Read for claimed threads alone, a pickup kept with none known is
     // never fenced on that read; one kept with its claims is, as on a
     // whole read.
     let claimed = ClaimsNow::claimed(Vec::new());
-    assert!(!claimed.whole());
-    assert!(claimed.fences(&one, false, &known, 120_000), "none of its claims open: fenced");
-    assert!(!claimed.fences(&one, false, &unknown, 120_000), "claim ends unknown on this read");
-    assert!(claimed.ended_unread(), "never worked out from a partial read");
+    assert!(!claimed.ends_read());
+    assert!(claimed.fences(&one, false, &known, away), "none of its claims open: fenced");
+    assert!(!claimed.fences(&one, false, &unknown, away), "claim ends unknown on this read");
     let held = ClaimsNow::claimed(vec![fix4_item(1, "open", Some((&one, 1)))]);
-    assert!(!held.fences(&one, false, &known, 120_000), "its claim still its own");
-    assert!(ClaimsNow::of(Vec::new()).whole());
+    assert!(!held.fences(&one, false, &known, away), "its claim still its own");
+    assert!(ClaimsNow::of(Vec::new()).ends_read());
 }
 
 // ------------------- itm_01M9SRR380281AG4G1YX9KR6W5: admission read retries

@@ -37,8 +37,9 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftAfter, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
+import { lastErrorSays } from "./lastError";
 import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
-import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow } from "./catalog";
+import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfiles, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow, accessWaits, listedMachine, workingLevel } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -78,9 +79,10 @@ export function againWords(e: Pick<Entry, "auth">): [fix: string, gone: string] 
 /**
  * A profile's word at the end of its row: its level while it is signed in, else Needs attention (in the fault colour) or
  * Disconnected, with the reason ("Signed out", "Locked") as `detail` for the row's second line. `perLease`: the hub offers a vault's
- * unlock per lease (`vault_lease`), so a vault at rest reads as any profile signed in.
+ * unlock per lease (`vault_lease`), so a vault at rest reads as any profile signed in. Its level is the one it works at
+ * (`workingLevel`), as its own page and Health's Access level say it.
  */
-export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; fault: boolean; detail?: string } {
+export function profileState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "levels">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], online?: boolean, perLease = false): { word: string; fault: boolean; detail?: string } {
   const at = profileMachine(k, p);
   const m = machines.find((x) => x.id === at);
   const wrong = (detail: string, fault = true) => ({ word: fault ? STATUS_WORD.attention : STATUS_WORD.disconnected, fault, detail });
@@ -93,7 +95,7 @@ export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow |
   if (!(perLease && isLeaseVault(e)) && profileLocked(k, p)) return wrong(AUTH_STATE_WORD.locked, false);
   const st = authStateOf(p);
   if (st !== "ok" && !(perLease && vaultAtRest(e, p))) return wrong(AUTH_STATE_WORD[st], authTone(st) === "fault");
-  return { word: levelWord(p.capability_tier), fault: false };
+  return { word: levelWord(e.levels?.length ? workingLevel({ levels: e.levels }, p) : p.capability_tier), fault: false };
 }
 
 /** Reasons that are the one profile's own: with a single profile the word says it all, its name nothing more. */
@@ -269,12 +271,17 @@ export function lastCheckedOf(integration: string, k: Pick<ConnectionRow, "last_
 
 /**
  * "Last error" on an integration's page, where a check failed: the failing profile's error, named by the profile where
- * there are several. Null where none did, or where it only says the state again (`errorSaysMore`).
+ * there are several. Null where none did, or where it only says again what the page does: the state (`errorSaysMore`), or
+ * the line under Status, `why` (`lastErrorSays`), as the profile's own page leaves it out.
  */
-export function lastErrorOf(profiles: readonly ProfileRow[]): { name: string; text: string; details: string } | null {
-  const p = failingProfile(profiles);
-  if (!p) return null;
-  return { name: profiles.length > 1 ? t("settingsInline.detail.lastError", { name: p.name }) : t("settingsInline.detail.lastError2"), text: healthError(p), details: healthErrorDetails(p) };
+export function lastErrorOf(profiles: readonly ProfileRow[], why = ""): { name: string; text: string; details: string } | null {
+  for (const p of failingProfiles(profiles)) {
+    const details = healthErrorDetails(p);
+    // Of several, the line is about the ones signed out: another's error is never said by it.
+    const text = lastErrorSays(healthError(p), profiles.length < 2 || p.auth_state === "expired" ? why : "", !!details);
+    if (text) return { name: profiles.length > 1 ? t("settingsInline.detail.lastError", { name: p.name }) : t("settingsInline.detail.lastError2"), text, details };
+  }
+  return null;
 }
 
 /** What a test of every profile said, as a toast: passed, or the profiles that did not, or the hub's one reason. */
@@ -505,12 +512,13 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
   const can = () => e().tier === "remote" || eligible(e(), machines()).some((n) => n.ok);
   return (
     <LPage>
-      <Head entry={e()} go={props.go} act={can()}>
-        <Btn kind="pri" class="um-int-connect" onClick={() => openSetup({ integration: e().id })}>
+      {/* Before the machines have come, none is said to be missing: the way in stands in its place, not to be pressed yet,
+          so nothing under it moves as they do. `um-int-connect` is one that can be pressed. */}
+      <Head entry={e()} go={props.go} act={can() || !machines.loaded()}>
+        <Btn kind="pri" class={can() ? "um-int-connect" : undefined} disabled={!can()} onClick={() => can() && openSetup({ integration: e().id })}>
           {e().auth === "none" ? t("settingsInline.deviceConnections.add", { name: e().name }) : t("settingsInline.pillRouter.connect")}
         </Btn>
       </Head>
-      {/* Before the machines have come, none is said to be missing. */}
       <Show when={machines.loaded() && !can()}>
         <p class="u-note fault um-int-stuck">
           <Ic i="i-fault" class="u-ic" />
@@ -570,8 +578,10 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
   const e = () => props.entry;
   const kept = createMemo(() => profilesOf(rows.profiles(), e().id));
   const profiles = createMemo(() => profilesNow(e(), props.k, kept(), machines()));
+  /** No profile is known of yet: with one, a line that has dropped for a moment takes nothing back. */
+  const reading = () => !profiles().length && !rows.profilesLoaded();
   const online = (p: ProfileRow) => browserOnline(e().id, p);
-  const h = createMemo(() => health(e(), props.k, profiles(), machines(), Date.now(), online, hasFeature("vault_lease")));
+  const h = createMemo(() => health(e(), props.k, profiles(), machines(), Date.now(), online, hasFeature("vault_lease"), machines.loaded()));
   const along = createMemo(() => leaning(catalog(), e(), rows.connections()));
   const wakes = useWakes(e);
 
@@ -596,8 +606,12 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         <AccessRows
           of={e().name}
           places={places()}
-          says={(pl) => (profiles().length ? accessSays(policyFor(rows.policies(), pl.place, e().id), profiles()) : toolAccessSays(policyFor(rows.policies(), pl.place, e().id), e().levels))}
-          alike={(pl) => accessKey(policyFor(rows.policies(), pl.place, e().id), profiles(), profiles().length > 0 || e().levels.length > 0)}
+          says={(pl) => {
+            const policy = policyFor(rows.policies(), pl.place, e().id);
+            if (profiles().length) return accessSays(policy, profiles());
+            return accessWaits(policy, !reading()) ? "" : toolAccessSays(policy, e().levels);
+          }}
+          alike={(pl) => accessKey(policyFor(rows.policies(), pl.place, e().id), profiles(), profiles().length > 0 || e().levels.length > 0, !reading())}
           onOpen={(pl, row) => {
             placeRow = row;
             setPlace(pl);
@@ -612,7 +626,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
               {(x) => {
                 const k = () => connectionOf(rows.connections(), x().id);
                 const ps = () => profilesOf(rows.profiles(), x().id);
-                const s = () => health(x(), k(), ps(), machines());
+                const s = () => health(x(), k(), ps(), machines(), Date.now(), undefined, false, machines.loaded());
                 return <LRow name={x().name} line={profilesSay(ps()) || undefined} value={s().fault ? s().word : undefined} fault={s().fault} onOpen={() => props.go("integrations", [x().id])} />;
               }}
             </For>
@@ -796,13 +810,14 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
   };
   /** Unchecked, with the sign-in as the section's action: Test connection stays on the Status row, for one that is fine. */
   const testToo = () => props.h.status === AUTH_STATE_WORD.unchecked && !!fix() && props.profiles.length > 0;
-  const err = () => lastErrorOf(props.profiles);
+  const line = () => healthDetailLine(props.h, props.profiles.length);
+  const err = () => lastErrorOf(props.profiles, line());
   return (
     <LSection find="Health" name={t("settingsInline.detail.health")} id="int-health" action={action()}>
       <LRows label={t("settingsInline.detail.health")}>
         <LRow
           find="Status" name={t("settingsInline.updates.status")}
-          line={healthDetailLine(props.h, props.profiles.length)}
+          line={line()}
           value={testing() ? <Spin label={t("settingsInline.deviceConnections.testing")} /> : props.h.word}
           fault={!testing() && props.h.fault}
           end={
@@ -940,7 +955,7 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
         />
         <FactRows facts={props.h.facts ?? []} />
         <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() ? undefined : checked()} />
-        <Show when={!testing() && lastErrorOf(props.profiles)}>
+        <Show when={!testing() && lastErrorOf(props.profiles, healthDetailLine(props.h, props.profiles.length))}>
           {(e) => (
             <>
               <LRow name={e().name} line={e().text} class="um-int-err" />
@@ -956,7 +971,12 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
 }
 
 /** A machine's name on its own, one that is not listed being gone only once the machines have come: "" before then. */
-export const listedName = (machines: (() => readonly Machine[]) & { loaded: () => boolean }, id: string | undefined): string => (machines.loaded() || machines().some((m) => m.id === id) ? machineName(machines(), id) : "");
+export const listedName = (machines: (() => readonly Machine[]) & { loaded: () => boolean }, id: string | undefined): string => listedMachine(machines(), id, machines.loaded());
+/** The same inside a sentence, where something has to be said: "its machine" until the machines have come. */
+export const listedIn = (machines: (() => readonly Machine[]) & { loaded: () => boolean }, id: string | undefined): string => (listedName(machines, id) ? machineIn(machines(), id) : UNHEARD_HOST());
+/** Several of them in one sentence, those only looked for yet said once, as `othersCannot` says them. */
+export const hostsIn = (machines: (() => readonly Machine[]) & { loaded: () => boolean }, ids: readonly string[]): string =>
+  said(ids.map((id) => listedIn(machines, id)).filter((n, i, all) => n !== UNHEARD_HOST() || all.indexOf(n) === i), "machines");
 
 /** The machine under a profile's name in its list: nothing where the profile is named after it, and so says it already. */
 export const machineUnder = (name: string, machine: string): string => (machine === name ? "" : machine);
@@ -1008,7 +1028,6 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
   /** The same, inside a sentence. */
   const hereIn = () => machineIn(machines(), props.k.default_node_id);
   const hosts = () => hostsOf(e(), props.k, props.profiles);
-  const names = () => hosts().map((id) => machineIn(machines(), id));
 
   // The machine's own entry: who else may use it is one switch, drawn only where every machine that keeps it can.
   const gate = () => othersGate(hosts(), (n) => entryLetsIn(e(), n, machines(), machines.loaded(), sandboxesIntegrations));
@@ -1081,9 +1100,10 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
       const gone = !m && machines.loaded();
       return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST()), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
     });
-  // The machines still listed that keep it: one that is gone is never named in "Only threads on …".
+  // The machines still listed that keep it: one that is gone is never named in "Only threads on …", nor is one only
+  // looked for yet ("It always runs on its machine"). Once they have come, an open gate has every one of them listed.
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
-  const othersLine = () => (gate().open ? othersSays(e(), on(), names()) : othersCannot(e(), blocked(), listed()));
+  const othersLine = () => (gate().open ? othersSays(e(), on(), listed()) : othersCannot(e(), blocked(), listed()));
   const Others = () => <LSwitch find="Other machines and sandboxes" name={t("settingsInline.setupSheet.otherMachinesSandboxes")} checked={on()} disabled={!gate().open && !on()} onChange={flip} />;
   // One of several under one page's Runs on (Your Browser's extension, and Dia): its row alone, named by its browsers,
   // with who may use it under the name.
@@ -1168,7 +1188,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
     if (hostedByHub(props.entry)) return hubIn(machines());
     const hosts = hostsOf(props.entry, props.k, props.profiles);
     // None named at all: its sign-in is Pill's to remove.
-    return said(hosts.map((id) => machineIn(machines(), id)), "machines") || (props.k.default_node_id ? machineIn(machines(), props.k.default_node_id) : "Pill");
+    return hostsIn(machines, hosts) || (props.k.default_node_id ? listedIn(machines, props.k.default_node_id) : "Pill");
   };
   const says = () => leaveSays(props.entry, props.k, props.profiles, host());
   const groups = () => [

@@ -1288,7 +1288,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(part)));
     }
     // One that makes a one-time secret (a pairing link, a join token, a
-    // move of the hub) is never the assistant's to answer
+    // move of the hub) or moves a wall is never the assistant's to answer
     // (`assistant_may_answer`): it is told so up front, never invited to
     // answer it, so it lets the owner know instead of trying.
     let setting = |is: fn(&Command) -> bool| ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if is(command)));
@@ -1316,6 +1316,9 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
+    // A wall's change is his alone too (`moves_wall`), but one raised to it
+    // as Hive (its helper's question) it answers as Hive.
+    let walls = ask.for_hive.is_none() && setting(moves_wall);
     // An outward draft goes out, a pre-flight's action goes ahead, a secret
     // is lent and a card is saved on file on the owner's own yes alone
     // (`answer_part`). A secret to paste and a vault item to unlock are his
@@ -1331,7 +1334,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             "\n  It is in the owner's Inbox, and was not sent to any channel. It approves a card's public link, so only the owner can answer it: it is not yours to answer (never `ask_answer`). To reach the owner on a channel, call `secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`) and write the placeholder it answers with alone on its own line in a `channel_send` to them (`to: member`): the one-use link takes its place on the way, an encrypted page where they answer it and may set the card's password. You are never given the link. Never ask for a password in chat.",
             ask.id
         ));
-    } else if mints || skills_mcp || setup || installs || members_own || alone {
+    } else if mints || skills_mcp || setup || installs || members_own || walls || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
         } else if skills_mcp {
@@ -1342,6 +1345,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             "It installs or stops software on a machine"
         } else if members_own {
             "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner or who may share public pill.link cards, or deletes a View for good"
+        } else if walls {
+            "It changes a wall between the owner's work"
         } else {
             "It is the owner's own to approve"
         };
@@ -4141,9 +4146,9 @@ fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
 /// plugin added), a sandbox provider's Linux max job size, what may interrupt
 /// him, or a View deleted for good (`pill_proto::members_own_change`); any
-/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]). Nor
-/// anything on a turn that goes back to the hub's local key alone
-/// (`direct::by_local_key`).
+/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]); or
+/// a wall's change ([`moves_wall`]). Nor anything on a turn that goes back to
+/// the hub's local key alone (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if super::direct::by_local_key(ctx)? {
         return not_allowed(super::direct::LOCAL_KEY_REFUSED);
@@ -4184,6 +4189,9 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if remote_mcp_elicit_ask(ask) {
         return not_allowed(REMOTE_MCP_ELICIT_MEMBERS_OWN);
     }
+    if setting.is_some_and(moves_wall) {
+        return not_allowed(WALL_MEMBERS_OWN);
+    }
     // Whatever else is the member's alone (`pill_proto::member_answers_alone`),
     // and work a thread would put on another machine where its approvals ask
     // everything first (`setting::exec_by_thread`).
@@ -4196,6 +4204,23 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
         return not_allowed("this change is the member's own to approve: the owner answers this himself, in the app");
     }
     Ok(())
+}
+
+/// Why the owner's assistant thread is refused a yes or no to a wall's
+/// change ([`moves_wall`]).
+const WALL_MEMBERS_OWN: &str = "a wall's change is the member's own to answer: the owner answers this himself, in the app";
+
+/// A setting that moves a wall between sealed and open work: a project put
+/// in or out of a compartment, or a compartment sealed, unsealed or renamed.
+/// Its yes may be refused in words that say a sealed compartment's name
+/// whoever reads them: the one a project would move to
+/// (`reach::project_set_compartment`), or one that has the name asked for
+/// already (`reach::compartment_update`). Those are for the member alone, so
+/// it is never the owner's assistant's to answer, whoever raised it
+/// (`#12146` P2-2). A `reach.set` is not one: what stands in its way is
+/// named to the assistant only as it sees it (`InTheWay`).
+fn moves_wall(command: &Command) -> bool {
+    matches!(command, Command::ProjectSetCompartment(_) | Command::CompartmentUpdate(_))
 }
 
 /// Why the owner's assistant is refused a yes to a spend paid with a

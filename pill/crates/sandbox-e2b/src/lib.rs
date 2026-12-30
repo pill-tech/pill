@@ -31,7 +31,7 @@ use net::Net;
 use pill_sandbox_sdk::args::{after_dashes, count_up_to, flag, no_more, one_of, option, options, ttl_s};
 use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::{answer_hiding, query, segment, Api, ApiError, Method};
-use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
+use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, RamGb, SizeTier, API};
 use pill_sandbox_sdk::util::{idempotency_key, now_s, positive};
 use pill_sandbox_sdk::{codes, epoch_s, port, shell_line, untar, Auth, Deadline, Done, Fail, Provider};
 use serde_json::{json, Map, Value};
@@ -79,10 +79,12 @@ const CREATE_WAIT_MS: u64 = CREATE_WAIT.as_millis() as u64;
 const RESUME_WAIT_MS: u64 = RESUME_WAIT.as_millis() as u64;
 /// The exit code of a command stopped for running too long (as `timeout`).
 pub const TIMED_OUT_EXIT: i32 = 124;
-/// E2B's machine sizes as pill names them, smallest first: CPUs and GiB.
-/// `default` asks nothing: the template's own size.
-pub const SIZES: &[(&str, u32, u32); 4] = &[("small", 1, 1), ("default", 2, 4), ("large", 4, 8), ("xlarge", 8, 8)];
-const SIZE_NAMES: [&str; 4] = [SIZES[0].0, SIZES[1].0, SIZES[2].0, SIZES[3].0];
+/// E2B's machine sizes as pill names them, least RAM first: CPUs and RAM.
+/// `default` asks nothing: the template's own size, here the stock `base`'s.
+/// The rest are asked for, which an account must be allowed (E2B's
+/// "resizable templates").
+pub const SIZES: &[(&str, u32, RamGb); 5] = &[("default", 2, RamGb::mib(512)), ("small", 1, RamGb::gib(1)), ("medium", 2, RamGb::gib(4)), ("large", 4, RamGb::gib(8)), ("xlarge", 8, RamGb::gib(8))];
+const SIZE_NAMES: [&str; 5] = [SIZES[0].0, SIZES[1].0, SIZES[2].0, SIZES[3].0, SIZES[4].0];
 pub const DEFAULT_SIZE: &str = "default";
 /// The most `--vcpu` and `--ram-gb` take (E2B Pro's; the template may allow less).
 pub const MOST_VCPU: u32 = 32;
@@ -324,14 +326,14 @@ pub fn size(raw: &str) -> Result<&'static str, Fail> {
     one_of("--size", raw, &SIZE_NAMES)
 }
 
-/// The CPUs and GiB a size has.
-pub fn resources(size: &str) -> Option<(u32, u32)> {
+/// The CPUs and RAM a size has.
+pub fn resources(size: &str) -> Option<(u32, RamGb)> {
     SIZES.iter().find(|(name, _, _)| *name == size).map(|(_, cpu, ram)| (*cpu, *ram))
 }
 
 /// E2B's sizes as `describe.resources` says them (v1.2). CPU-only: no `gpus`.
 pub fn describe_resources() -> DescribeResources {
-    let (default_vcpu, default_ram_gb) = resources(DEFAULT_SIZE).unwrap_or((2, 4));
+    let (default_vcpu, default_ram_gb) = resources(DEFAULT_SIZE).unwrap_or((2, RamGb::mib(512)));
     DescribeResources { sizes: SIZES.iter().map(|(n, c, r)| SizeTier::new(n, *c, *r)).collect(), default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb), ..DescribeResources::default() }
 }
 
@@ -358,7 +360,14 @@ pub struct Shape {
     /// The size it is said to start at (`image` in the answer).
     pub name: &'static str,
     pub vcpu: Option<u32>,
-    pub ram_gb: Option<u32>,
+    pub ram_gb: Option<RamGb>,
+}
+
+impl Shape {
+    /// Whether it asks E2B for a size at all, rather than the template's own.
+    pub fn sized(&self) -> bool {
+        self.vcpu.is_some() || self.ram_gb.is_some()
+    }
 }
 
 pub fn shape(image: &str, size: Option<&'static str>, vcpu: Option<u32>, ram_gb: Option<u32>) -> Shape {
@@ -368,7 +377,7 @@ pub fn shape(image: &str, size: Option<&'static str>, vcpu: Option<u32>, ram_gb:
         _ => (None, None),
     };
     let custom = vcpu.is_some() || ram_gb.is_some();
-    Shape { name: if custom { "custom" } else { named }, vcpu: vcpu.or(cpu), ram_gb: ram_gb.or(ram) }
+    Shape { name: if custom { "custom" } else { named }, vcpu: vcpu.or(cpu), ram_gb: ram_gb.map(RamGb::gib).or(ram) }
 }
 
 /// What `create` is given besides its thread.
@@ -408,7 +417,7 @@ pub fn create_body(template: &str, thread: &str, opts: &CreateOpts) -> Value {
         body["cpuCount"] = json!(cpu);
     }
     if let Some(ram) = opts.shape.ram_gb {
-        body["memoryMB"] = json!(u64::from(ram) * 1024);
+        body["memoryMB"] = json!(ram.as_mib());
     }
     body
 }
@@ -430,6 +439,42 @@ pub fn e2b_fail(err: ApiError) -> Fail {
 /// ID"): no such sandbox, as a well-formed id it does not have is (404).
 fn invalid_id(err: &ApiError) -> bool {
     err.status() == Some(400) && err.to_string().to_ascii_lowercase().contains("invalid sandbox id")
+}
+
+/// What E2B's words name when it refuses a size: the account may not resize
+/// a template, or not by so much.
+const SIZE_WORDS: &[&str] = &["resizable", "cpucount", "cpu_count", "memorymb", "memory_mb", "maxcpucount", "maxmemorymb", "max_cpu", "max_memory", "vcpu", "memory"];
+
+/// Whether E2B's own code (`error_code`) names a size as what it refused.
+fn size_code(code: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    code.starts_with("sandbox_cpu_") || code.starts_with("sandbox_memory_") || ["resizable", "cpu_count", "memory"].iter().any(|w| code.contains(w))
+}
+
+/// A refusal of the CPUs or RAM asked for (400), and of nothing else: a
+/// time to live, an id or a template it does not have are other faults.
+/// E2B's code decides where it gives one; its words are read only where it
+/// gives none, as they may quote a template whose name holds `memory`.
+fn resize_refusal(err: &ApiError) -> bool {
+    if err.status() != Some(400) {
+        return false;
+    }
+    let code = semantic(err);
+    if !code.is_empty() {
+        return size_code(code);
+    }
+    let said = err.to_string().to_ascii_lowercase();
+    !hobby_refusal(err) && !invalid_id(err) && !said.contains("not found") && SIZE_WORDS.iter().any(|w| said.contains(w))
+}
+
+/// [`e2b_fail`] for `create`: a size refused is `size_refused`, so the hub
+/// tries the next provider and looks for no sandbox here. Only where one
+/// was asked for (`sized`): never for the template as it comes.
+fn e2b_create_fail(err: ApiError, sized: bool) -> Fail {
+    if sized && resize_refusal(&err) {
+        return Fail::new(1, codes::SIZE_REFUSED, format!("{err} (custom sizes on E2B require resizable templates; use `default`, or configure a custom fixed-size template via `template` in the credential)"));
+    }
+    e2b_fail(err)
 }
 
 /// Runs one command. `stdin` is read by `exec` alone.
@@ -672,7 +717,7 @@ pub fn create(e2b: &E2b, thread: &str, opts: &CreateOpts) -> Result<Value, Fail>
         }
         got => got,
     }
-    .map_err(e2b_fail)?;
+    .map_err(|err| e2b_create_fail(err, opts.shape.sized()))?;
     let id = made.get("sandboxID").and_then(Value::as_str).ok_or_else(|| Fail::bad_answer("E2B made a sandbox and gave no id"))?.to_owned();
     match made_ready(e2b, &id, &made, &deadline) {
         Ok(()) => Ok(json!({ "id": id, "state": "running", "image": opts.shape.name })),
@@ -1099,13 +1144,14 @@ mod tests {
             d["resources"],
             json!({
                 "sizes": [
+                    { "name": "default", "vcpu": 2, "ram_gb": 0.5 },
                     { "name": "small", "vcpu": 1, "ram_gb": 1 },
-                    { "name": "default", "vcpu": 2, "ram_gb": 4 },
+                    { "name": "medium", "vcpu": 2, "ram_gb": 4 },
                     { "name": "large", "vcpu": 4, "ram_gb": 8 },
                     { "name": "xlarge", "vcpu": 8, "ram_gb": 8 }
                 ],
                 "default_vcpu": 2,
-                "default_ram_gb": 4
+                "default_ram_gb": 0.5
             })
         );
         assert!(d["resources"].get("gpus").is_none());
@@ -1124,12 +1170,16 @@ mod tests {
         // pill's default image asks nothing: the template's own size.
         assert_eq!(shape("default", None, None, None), Shape { name: "default", vcpu: None, ram_gb: None });
         assert_eq!(shape("pill-rust", None, None, None), Shape { name: "default", vcpu: None, ram_gb: None });
-        assert_eq!(shape("large", None, None, None), Shape { name: "large", vcpu: Some(4), ram_gb: Some(8) });
+        assert_eq!(shape("large", None, None, None), Shape { name: "large", vcpu: Some(4), ram_gb: Some(RamGb::gib(8)) });
+        assert_eq!(shape("default", Some("medium"), None, None), Shape { name: "medium", vcpu: Some(2), ram_gb: Some(RamGb::gib(4)) });
         // `--size` wins over `--image`, and `--vcpu`/`--ram-gb` over both.
-        assert_eq!(shape("large", Some("small"), None, None), Shape { name: "small", vcpu: Some(1), ram_gb: Some(1) });
+        assert_eq!(shape("large", Some("small"), None, None), Shape { name: "small", vcpu: Some(1), ram_gb: Some(RamGb::gib(1)) });
         assert_eq!(shape("large", Some("default"), None, None), Shape { name: "default", vcpu: None, ram_gb: None });
-        assert_eq!(shape("default", Some("large"), Some(6), None), Shape { name: "custom", vcpu: Some(6), ram_gb: Some(8) });
-        assert_eq!(shape("default", None, None, Some(16)), Shape { name: "custom", vcpu: None, ram_gb: Some(16) });
+        assert_eq!(shape("default", Some("large"), Some(6), None), Shape { name: "custom", vcpu: Some(6), ram_gb: Some(RamGb::gib(8)) });
+        assert_eq!(shape("default", None, None, Some(16)), Shape { name: "custom", vcpu: None, ram_gb: Some(RamGb::gib(16)) });
+        // The template's own RAM is never asked for beside a number of vCPUs.
+        assert_eq!(shape("default", Some("default"), Some(4), None), Shape { name: "custom", vcpu: Some(4), ram_gb: None });
+        assert!(!shape("default", Some("default"), None, None).sized() && shape("default", None, Some(1), None).sized() && shape("default", None, None, Some(1)).sized());
     }
 
     #[test]
@@ -1255,6 +1305,45 @@ mod tests {
         assert_eq!(e2b_fail(err(504, "sandbox_placement_timeout")).code, "capacity_exhausted");
         assert_eq!(e2b_fail(err(429, "x")).code, "rate_limited");
         assert_eq!(e2b_fail(err(402, "x")).code, "payment_required");
+    }
+
+    #[test]
+    fn a_size_refused_is_the_next_provider_s_to_try() {
+        let err = |status: u16, message: &str| ApiError::Status { provider: &E2B, status, code: format!("http_{status}"), message: message.into(), body: json!({ "code": status, "message": message }) };
+        for said in ["Resizable templates are not enabled for your team", "cpuCount must be at most 8", "memoryMB must be even", "max_memory exceeded", "too many vCPUs"] {
+            let fail = e2b_create_fail(err(400, said), true);
+            assert_eq!((fail.exit, fail.code.as_str()), (1, "size_refused"), "{said}");
+            assert!(fail.message.contains(said) && fail.message.contains("via `template` in the credential") && !fail.message.contains("E2B_TEMPLATE"), "{}", fail.message);
+            // No size asked for: the template's own fault, never the size's.
+            assert_eq!(e2b_create_fail(err(400, said), false).code, "http_400", "{said}");
+        }
+        for (status, said, code) in [
+            (400, "Timeout cannot be greater than 1 hours", "http_400"),
+            (400, "Invalid sandbox ID: memory", "not_found"),
+            (400, "template 'memory-heavy' not found", "http_400"),
+            (400, "bad metadata", "http_400"),
+            (500, "out of memory", "http_500"),
+            (429, "too many vcpu", "rate_limited"),
+        ] {
+            assert_eq!(e2b_create_fail(err(status, said), true).code, code, "{status} {said}");
+        }
+    }
+
+    #[test]
+    fn e2b_s_own_code_says_whether_a_size_was_refused_before_its_words_do() {
+        let err = |status: u16, code: &str, message: &str| ApiError::Status { provider: &E2B, status, code: format!("http_{status}"), message: message.into(), body: json!({ "code": status, "error_code": code, "message": message }) };
+        // A code that names a size, whatever the words are.
+        for code in ["sandbox_cpu_limit_exceeded", "sandbox_memory_limit_exceeded", "template_not_resizable", "invalid_cpu_count", "invalid_memory_mb", "SANDBOX_MEMORY_INVALID"] {
+            assert_eq!(e2b_create_fail(err(400, code, "refused"), true).code, "size_refused", "{code}");
+            assert_eq!(e2b_create_fail(err(400, code, "refused"), false).code, "http_400", "{code}: no size asked for");
+            assert_eq!(e2b_create_fail(err(500, code, "refused"), true).code, "http_500", "{code}: no refusal");
+        }
+        // Another code, whatever its words hold.
+        for (code, said) in [("template_not_found", "no template 'memory-heavy'"), ("invalid_template", "template 'memory-heavy' is invalid"), ("invalid_metadata", "bad vcpu label")] {
+            assert_eq!(e2b_create_fail(err(400, code, said), true).code, "http_400", "{code}");
+        }
+        // An empty code is none: its words are read.
+        assert_eq!(e2b_create_fail(err(400, "", "Resizable templates are not enabled for your team"), true).code, "size_refused");
     }
 
     #[test]

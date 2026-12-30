@@ -19,9 +19,11 @@ import type { GoTo } from "../areaPage";
 import { PLUGINS_NOT_HERE, hereMachine, pluginAdd, pluginCheck, readRuns, reloadCatalog, useListsPlugins, useMachines } from "./api";
 import { categoryOf, machineIn, machineName } from "./catalog";
 import { TechnicalDetails, runsOn } from "./PluginRuns";
-import { pluginShut } from "./pluginMachine";
+import { fileFault, isFileFault } from "./pluginFault";
+import { hostSoon, machinesHeard, pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
 import { parsePluginIcon } from "./iconParse";
+import { asSentence } from "./sentence";
 import type { PluginRuns } from "./types";
 import "../../i18n/catalogs/en/settings";
 import "../../i18n/catalogs/en/settingsInline";
@@ -51,15 +53,17 @@ export const checkedSays = (name: string): string => t("settings.addPlugin.passe
 /** What a refused Add says when the file changed since its check: check it again. */
 export const CHANGED_SAYS = () => t("settings.addPlugin.fileChangedAfterWasChecked");
 
-/** A refused Add, in words: the file changed since its check, or the hub's reason. */
-export const addRefused = (reason: string): string => (/changed since it was checked/i.test(reason) ? CHANGED_SAYS() : plainWords(reason, t("settingsInline.desktopIntegrationSection.notAdded")));
+/** A refused Add, in words: the file changed since its check, what is wrong in it, or the hub's reason. */
+export const addRefused = (reason: string): string => (/changed since it was checked/i.test(reason) ? CHANGED_SAYS() : fileFault(reason) || plainWords(reason, t("settingsInline.desktopIntegrationSection.notAdded")));
 
 /** What a plugin page says when the hub has no plugin commands yet: never a fault of the file or its path. */
 export const PLUGINS_NOT_HERE_SAYS = () => t("settings.addPlugin.hubCannotAddOwnPlugins");
 
-/** What a refused check says: the hub cannot add plugins; no file there; or the hub's reason, in words. */
+/** What a refused check says: the hub cannot add plugins; what is wrong in the file; no file there; or the hub's reason, in words. */
 export function checkRefused(reason: string, machine: string): string {
   if (reason === PLUGINS_NOT_HERE) return PLUGINS_NOT_HERE_SAYS();
+  // Before "no file": the file's own words may say "not found" too.
+  if (isFileFault(reason)) return fileFault(reason) || t("settings.addPlugin.fileDidNotPassCheck");
   if (missing(reason)) return t("settings.addPlugin.noFilePath", { machine });
   return plainWords(reason, t("settings.addPlugin.fileDidNotPassCheck"));
 }
@@ -143,14 +147,21 @@ function FromFile(props: { go: GoTo; notHere: () => void }): JSX.Element {
     setDone(null);
     setWhy("");
     const file = path().trim();
-    const no = pathProblem(file) || (host() ? "" : t("settings.addPlugin.connectMachineFirst"));
+    const no = pathProblem(file);
     if (no) {
       setError(no);
       return field?.focus();
     }
     setError("");
     setChecking(true);
-    const node = host();
+    // Just after the app opens no machine has been heard from yet: waited for, never said to be none.
+    const heard = () => machinesHeard(machines(), machines.loaded());
+    const node = await hostSoon(host, heard);
+    if (!node) {
+      setChecking(false);
+      setError(heard() ? t("settings.addPlugin.connectMachineFirst") : asSentence(t("settingsInline.api.stillLoading")));
+      return field?.focus();
+    }
     const a = await pluginCheck(file, node);
     setChecking(false);
     if (!a.ok && a.reason === PLUGINS_NOT_HERE) return props.notHere();

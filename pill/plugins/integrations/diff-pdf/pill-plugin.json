@@ -70,8 +70,8 @@
       "compare"
     ],
     "quick_examples": [
-      "diff-pdf a.pdf b.pdf",
-      "diff-pdf --output-diff=changes.pdf --mark-differences a.pdf b.pdf"
+      "diff-pdf /absolute/path/a.pdf /absolute/path/b.pdf",
+      "diff-pdf --output-diff=/absolute/path/changes.pdf --mark-differences /absolute/path/a.pdf /absolute/path/b.pdf"
     ],
     "safety_notes": [
       "Exit status 1 means the files differ, not an error.",

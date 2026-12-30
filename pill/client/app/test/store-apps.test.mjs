@@ -9,13 +9,14 @@ const { OFFER_DECLINED_KEY, STORE_APPS, declineOffer, isOfferDeclined, storeAppF
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 17; Pixel 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const ANDROID_FIREFOX = "Mozilla/5.0 (Android 17; Mobile; rv:155.0) Gecko/155.0 Firefox/155.0";
 const UA = {
   "an iPad": "Mozilla/5.0 (iPad; CPU OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Mobile/15E148 Safari/604.1",
   // An iPad's own default, and an iPhone asking for the desktop site.
   "a Mac, or an iPad that says it is one": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Safari/605.1.15",
   Windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
   "an Android tablet": "Mozilla/5.0 (Linux; Android 17; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-  "an Android phone, Google Play having no Pill yet": ANDROID,
+  "an Android tablet, in Firefox": "Mozilla/5.0 (Android 17; Tablet; rv:155.0) Gecko/155.0 Firefox/155.0",
 };
 const AT = { kind: "web", origin: "https://app.pill.link", ua: IPHONE, standalone: false, timeZone: "Asia/Dubai" };
 
@@ -27,12 +28,19 @@ test("an iPhone's browser at app.pill.link is offered the App Store's Pill", () 
   assert.equal(storeAppFor({ ...AT, ua: IPHONE.replace("Version/27.1", "CriOS/159.0.0.0") }), STORE_APPS.ios);
 });
 
-test("no other device is", () => {
+test("an Android phone's is offered Google Play's", () => {
+  const app = storeAppFor({ ...AT, ua: ANDROID });
+  assert.equal(app, STORE_APPS.android);
+  assert.deepEqual([app.device, app.store, app.href], ["Android", "Google Play", "https://play.google.com/store/apps/details?id=dev.pill.app"]);
+  assert.equal(storeAppFor({ ...AT, ua: ANDROID_FIREFOX }), STORE_APPS.android);
+});
+
+test("no other device is offered either, a tablet among them", () => {
   for (const [what, ua] of Object.entries(UA)) assert.equal(storeAppFor({ ...AT, ua }), null, what);
 });
 
 test("nor Pill where it is installed already, nor any other address", () => {
-  assert.equal(storeAppFor({ ...AT, standalone: true }), null, "opened from the Home Screen");
+  for (const ua of [IPHONE, ANDROID]) assert.equal(storeAppFor({ ...AT, ua, standalone: true }), null, "opened from the Home Screen");
   for (const kind of ["ios", "android", "desktop"]) assert.equal(storeAppFor({ ...AT, kind }), null, kind);
   for (const origin of ["https://pill.link", "https://secrets.pill.link", "http://app.pill.link", "https://app.pill.link:8443", "https://app.pill.link.example.com", "https://hub.tail", "http://192.168.1.20:7420", "http://127.0.0.1:7420", "capacitor://localhost", "null"])
     assert.equal(storeAppFor({ ...AT, origin }), null, origin);
@@ -54,20 +62,26 @@ test("a hub's own page and the apps are never asked about the device", () => {
 test("nor where the store has no Pill", () => {
   // Monaco and France's overseas departments have no App Store of their own: an iPhone there is taken to be on France's.
   assert.deepEqual(STORE_APPS.ios.offIn, ["Europe/Paris", "Europe/Monaco", "America/Martinique", "America/Guadeloupe", "America/Cayenne", "Indian/Reunion", "Indian/Mayotte", "Asia/Shanghai", "Asia/Urumqi"]);
-  // Each as an engine says it of a device set there: one it folds into another zone would never match.
-  for (const timeZone of STORE_APPS.ios.offIn) assert.equal(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone, timeZone);
-  for (const timeZone of STORE_APPS.ios.offIn) assert.equal(storeAppFor({ ...AT, timeZone }), null, timeZone);
-  for (const timeZone of ["Asia/Hong_Kong", "Asia/Taipei", "Europe/London", "UTC", ""]) assert.equal(storeAppFor({ ...AT, timeZone }), STORE_APPS.ios, timeZone || "none said");
+  // Google Play has Pill in France, and is not in mainland China at all.
+  assert.deepEqual(STORE_APPS.android.offIn, ["Asia/Shanghai", "Asia/Urumqi"]);
+  const elsewhere = ["Asia/Hong_Kong", "Asia/Taipei", "Europe/London", "Asia/Dubai", "UTC", ""];
+  for (const [ua, app, sold] of [[IPHONE, STORE_APPS.ios, elsewhere], [ANDROID, STORE_APPS.android, ["Europe/Paris", ...elsewhere]]]) {
+    // Each as an engine says it of a device set there: one it folds into another zone would never match.
+    for (const timeZone of app.offIn) assert.equal(new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone, timeZone);
+    for (const timeZone of app.offIn) assert.equal(storeAppFor({ ...AT, ua, timeZone }), null, `${app.store}: ${timeZone}`);
+    for (const timeZone of sold) assert.equal(storeAppFor({ ...AT, ua, timeZone }), app, `${app.store}: ${timeZone || "none said"}`);
+  }
 });
 
-test("an Android phone is offered Google Play's once its listing is up, and a tablet still is not", () => {
-  const { live } = STORE_APPS.android;
-  try {
-    STORE_APPS.android.live = true;
-    assert.equal(storeAppFor({ ...AT, ua: ANDROID }), STORE_APPS.android);
-    assert.equal(storeAppFor({ ...AT, ua: UA["an Android tablet"] }), null);
-  } finally {
-    STORE_APPS.android.live = live;
+test("a listing that is not up is not offered", () => {
+  for (const [ua, app] of [[IPHONE, STORE_APPS.ios], [ANDROID, STORE_APPS.android]]) {
+    const { live } = app;
+    try {
+      app.live = false;
+      assert.equal(storeAppFor({ ...AT, ua }), null, app.store);
+    } finally {
+      app.live = live;
+    }
   }
 });
 

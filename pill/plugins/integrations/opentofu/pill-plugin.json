@@ -87,10 +87,11 @@
     "summary_line": "OpenTofu: init, validate, plan and apply infrastructure as code (Terraform-compatible).",
     "recommend_when": "Use for infrastructure as code: init, validate, plan and apply Terraform-compatible HCL to create or change cloud resources reviewably, and read state and outputs; plan first, as apply changes real infrastructure. Not for one-off AWS or Azure commands (AWS, Azure).",
     "capability_tags": ["iac", "terraform", "infrastructure", "plan", "apply", "provisioning"],
-    "quick_examples": ["tofu -chdir=infra init", "tofu -chdir=infra plan -out=tfplan", "tofu -chdir=infra show -json tfplan"],
+    "quick_examples": ["tofu -chdir=/absolute/path/infra init", "tofu -chdir=/absolute/path/infra plan -out=tfplan", "tofu -chdir=/absolute/path/infra show -json tfplan"],
     "safety_notes": [
       "apply, destroy, import and state rm change real infrastructure or state: show the plan and confirm first.",
-      "There is no Read-only level: even a plan or a `state list` in a project's folder can run programs its files name."
+      "There is no Read-only level: even a plan or a `state list` in a project's folder can run programs its files name.",
+      "Always pass -chdir=/absolute/path/to/config: every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so without it there is no configuration to read, and init's .terraform folder, the lock file and plan files (-out) would be lost with it."
     ]
   },
   "permissions": {

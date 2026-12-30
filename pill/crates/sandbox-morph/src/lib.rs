@@ -212,7 +212,7 @@ pub fn describe_resources() -> DescribeResources {
         max_vcpu: Some(MAX_VCPU),
         max_ram_gb: Some(MAX_RAM_GB),
         default_vcpu: Some(default_vcpu),
-        default_ram_gb: Some(default_ram_gb),
+        default_ram_gb: Some(default_ram_gb.into()),
         gpus: Vec::new(),
         ..DescribeResources::default()
     }

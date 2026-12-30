@@ -7,6 +7,7 @@
 
 import type { Row as SyncRow } from "@pill/sync";
 import { defaultChannelName } from "../../settings/channelPlugins";
+import { shownCopy, shownLine, shownName } from "../../settings/shownText";
 import { CHANGE_NAME, connectedResult, firstLine, fullName, helloResult, keysOf, offered, pairedState, pickable, stepHeading, stepLabel } from "./setupWords";
 import type { AccountLine, AuthField, Checked, Entry, FoldedPlugin, Paired, PairingMode, PairingShow, SettingField, StepId } from "./setupWords";
 import { t } from "../../i18n/t";
@@ -21,40 +22,43 @@ const list = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((x) => x && ty
 const MODES: readonly PairingMode[] = ["link_or_code", "code", "qr", "first_message", "none"];
 
 function authOf(f: Row): AuthField {
-  return { name: str(f.name), kind: str(f.kind), label: str(f.label) || str(f.name), required: f.required !== false, hint: str(f.hint) || null, placeholder: str(f.placeholder) || null, pattern: str(f.pattern) || null };
+  return { name: str(f.name), kind: str(f.kind), label: shownLine(str(f.label)) || str(f.name), required: f.required !== false, hint: shownLine(str(f.hint)) || null, placeholder: shownLine(str(f.placeholder)) || null, pattern: str(f.pattern) || null };
 }
 
 function settingOf(f: Row): SettingField {
   const options = list(f.options)
-    .map((o) => ({ value: str(o.value), label: str(o.label) || str(o.value) }))
+    .map((o) => ({ value: str(o.value), label: shownLine(str(o.label)) || shownLine(str(o.value)) }))
     .filter((o) => o.value);
   return {
     name: str(f.name),
-    label: str(f.label) || str(f.name),
+    label: shownLine(str(f.label)) || str(f.name),
     kind: str(f.kind) || "text",
     required: f.required === true,
     default: f.default == null ? null : String(f.default),
     options: options.length ? options : null,
-    hint: str(f.hint) || null,
-    placeholder: str(f.placeholder) || null,
+    hint: shownLine(str(f.hint)) || null,
+    placeholder: shownLine(str(f.placeholder)) || null,
     pattern: str(f.pattern) || null,
   };
 }
 
-/** One `channels.catalog` entry, typed. A missing key and `null` read the same; an older hub's `null` pairing is `none`. */
+/**
+ * One `channels.catalog` entry, typed. A missing key and `null` read the same; an older hub's `null` pairing is `none`.
+ * The plugin's own words are written out as the hub does (`shownText`): an older one serves them as its manifest has them.
+ */
 export function entryOf(p: Row): Entry {
   const pairing = (p.pairing && typeof p.pairing === "object" ? p.pairing : null) as Row | null;
   const mode = MODES.includes(str(pairing?.mode) as PairingMode) ? (str(pairing?.mode) as PairingMode) : "none";
   return {
     id: str(p.id),
-    name: str(p.name) || t("assistant.set.aChannel"),
-    via: str(p.via) || null,
-    summary: str(p.summary) || null,
+    name: shownName(str(p.name)) || t("assistant.set.aChannel"),
+    via: shownName(str(p.via)) || null,
+    summary: shownLine(str(p.summary)) || null,
     icon_svg: str(p.icon_svg) || null,
     auth: list(p.auth).map(authOf).filter((f) => f.name),
     settings: list(p.settings).map(settingOf).filter((f) => f.name),
-    setup_steps: list(p.setup_steps).map((s) => ({ text: str(s.text), copy: str(s.copy) || null, url: str(s.url) || null })).filter((s) => s.text),
-    tips: list(p.tips).map((t) => ({ title: str(t.title), text: str(t.text), copy: str(t.copy) || null })).filter((t) => t.title || t.text),
+    setup_steps: list(p.setup_steps).map((s) => ({ text: shownLine(str(s.text)), copy: shownCopy(str(s.copy)) || null, url: str(s.url) || null })).filter((s) => s.text),
+    tips: list(p.tips).map((t) => ({ title: shownLine(str(t.title)), text: shownLine(str(t.text)), copy: shownCopy(str(t.copy)) || null })).filter((t) => t.title || t.text),
     audience: str(p.audience) || "contacts",
     line_setting: str(p.line_setting) || null,
     pairing: {
@@ -62,16 +66,16 @@ export function entryOf(p: Row): Entry {
       // Required exactly for the three modes that show something to claim.
       required: pairing ? pairing.required === true : false,
       ttl_ms: typeof pairing?.ttl_ms === "number" ? pairing.ttl_ms : null,
-      hint: str(pairing?.hint) || null,
+      hint: shownLine(str(pairing?.hint)) || null,
     },
     setting_up_channels: (Array.isArray(p.setting_up_channels) ? p.setting_up_channels : []).map(str).filter(Boolean),
     // A plugin is the hub's own unless the catalog says it is not: only one attached by hand is ever offered for removal.
     built_in: p.built_in !== false,
-    version: str(p.version),
+    version: shownName(str(p.version)),
     channels: (Array.isArray(p.channels) ? p.channels : []).map(str).filter(Boolean),
     // An older hub says nothing of them: none.
     folded_plugins: list(p.folded_plugins)
-      .map((f) => ({ id: str(f.id), name: str(f.name) || str(f.id), version: str(f.version), channels: strs(f.channels).filter(Boolean) }))
+      .map((f) => ({ id: str(f.id), name: shownName(str(f.name)) || shownName(str(f.id)), version: shownName(str(f.version)), channels: strs(f.channels).filter(Boolean) }))
       .filter((f) => f.id),
   };
 }

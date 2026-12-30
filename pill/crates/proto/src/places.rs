@@ -634,19 +634,143 @@ impl SandboxCapabilities {
     }
 }
 
+/// GiB of RAM, held in MiB so a fraction of one is exact (E2B's stock
+/// sandbox has 0.5). In JSON a whole number of GiB is an integer, as it was
+/// before fractions (`4`), and any other a decimal (`0.5`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RamGb(u32);
+
+impl RamGb {
+    pub const MIB_PER_GIB: u32 = 1024;
+    /// The most whole GiB it holds.
+    const GIB_MOST: u32 = u32::MAX / Self::MIB_PER_GIB;
+
+    /// This many GiB (the most it holds, past that).
+    pub const fn gib(g: u32) -> Self {
+        RamGb(g.saturating_mul(Self::MIB_PER_GIB))
+    }
+
+    pub const fn mib(m: u32) -> Self {
+        RamGb(m)
+    }
+
+    pub const fn as_mib(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Its GiB when they are whole; None for a fraction.
+    pub const fn whole_gib(self) -> Option<u32> {
+        if self.0.is_multiple_of(Self::MIB_PER_GIB) {
+            Some(self.0 / Self::MIB_PER_GIB)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_gib_f64(self) -> f64 {
+        f64::from(self.0) / f64::from(Self::MIB_PER_GIB)
+    }
+}
+
+/// Whole GiB.
+impl From<u32> for RamGb {
+    fn from(g: u32) -> Self {
+        RamGb::gib(g)
+    }
+}
+
+/// `4`, `0.5`, `0.25`: two decimals at most, none that says nothing.
+impl std::fmt::Display for RamGb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.whole_gib() {
+            Some(g) => write!(f, "{g}"),
+            None => {
+                let said = format!("{:.2}", self.as_gib_f64());
+                f.write_str(said.trim_end_matches('0').trim_end_matches('.'))
+            }
+        }
+    }
+}
+
+impl Serialize for RamGb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.whole_gib() {
+            Some(g) => s.serialize_u32(g),
+            None => s.serialize_f64(self.as_gib_f64()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RamGb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Gib;
+        impl serde::de::Visitor<'_> for Gib {
+            type Value = RamGb;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "GiB of RAM, 0 to {}", RamGb::GIB_MOST)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<RamGb, E> {
+                match u32::try_from(v) {
+                    Ok(g) if g <= RamGb::GIB_MOST => Ok(RamGb::gib(g)),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Unsigned(v), &self)),
+                }
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<RamGb, E> {
+                match u64::try_from(v) {
+                    Ok(v) => self.visit_u64(v),
+                    Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(v), &self)),
+                }
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<RamGb, E> {
+                // NaN is in no range. The most in it is under `u32::MAX` MiB.
+                if !(0.0..=f64::from(RamGb::GIB_MOST)).contains(&v) {
+                    return Err(E::invalid_value(serde::de::Unexpected::Float(v), &self));
+                }
+                Ok(RamGb((v * f64::from(RamGb::MIB_PER_GIB)).round() as u32))
+            }
+        }
+        d.deserialize_f64(Gib)
+    }
+}
+
+impl JsonSchema for RamGb {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("RamGb")
+    }
+    fn inline_schema() -> bool {
+        true
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "number", "minimum": 0 })
+    }
+}
+
 /// One named size a provider's sandboxes come in (v1.2 `describe.resources.sizes`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxSizeSpec {
     pub name: String,
     pub vcpu: u32,
-    pub ram_gb: u32,
+    pub ram_gb: RamGb,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_gb: Option<u32>,
 }
 
 impl SandboxSizeSpec {
-    pub fn new(name: &str, vcpu: u32, ram_gb: u32) -> SandboxSizeSpec {
-        SandboxSizeSpec { name: name.to_owned(), vcpu, ram_gb, disk_gb: None }
+    pub fn new(name: &str, vcpu: u32, ram_gb: impl Into<RamGb>) -> SandboxSizeSpec {
+        SandboxSizeSpec { name: name.to_owned(), vcpu, ram_gb: ram_gb.into(), disk_gb: None }
+    }
+
+    /// As [`SandboxSizeSpec::new`], its RAM in MiB.
+    pub fn with_mib(name: &str, vcpu: u32, ram_mib: u32) -> SandboxSizeSpec {
+        SandboxSizeSpec::new(name, vcpu, RamGb::mib(ram_mib))
     }
 }
 
@@ -661,7 +785,7 @@ pub struct SandboxResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ram_gb: Option<u32>,
+    pub default_ram_gb: Option<RamGb>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -856,6 +980,11 @@ fn sane_size(n: Option<u32>) -> Option<u32> {
     n.filter(|n| (1..=crate::sandbox_jobs::SANDBOX_SIZE_MOST).contains(n))
 }
 
+/// Whether a size's RAM is some, and no more than a job may ask for.
+fn sane_ram(ram: RamGb) -> bool {
+    !ram.is_zero() && ram <= RamGb::gib(crate::sandbox_jobs::SANDBOX_SIZE_MOST)
+}
+
 /// Whether a size's or template's name a plugin said can be passed back to
 /// it: on one line, never read as an option.
 fn sane_name(n: &str) -> bool {
@@ -865,7 +994,7 @@ fn sane_name(n: &str) -> bool {
 impl SandboxWindowsSpec {
     /// Its sizes and numbers kept only where they can be asked for.
     pub fn sanitized(mut self) -> SandboxWindowsSpec {
-        self.sizes.retain(|s| sane_name(&s.name) && sane_size(Some(s.vcpu)).is_some() && sane_size(Some(s.ram_gb)).is_some());
+        self.sizes.retain(|s| sane_name(&s.name) && sane_size(Some(s.vcpu)).is_some() && sane_ram(s.ram_gb));
         self.sizes.truncate(64);
         (self.default_vcpu, self.default_ram_gb) = (sane_size(self.default_vcpu), sane_size(self.default_ram_gb));
         self
@@ -873,9 +1002,9 @@ impl SandboxWindowsSpec {
 
     /// The CPUs and RAM one asked no size gets: its default numbers, else
     /// its smallest size's.
-    fn standard(&self) -> (Option<u32>, Option<u32>) {
+    fn standard(&self) -> (Option<u32>, Option<RamGb>) {
         let smallest = self.sizes.iter().min_by_key(|s| (s.vcpu, s.ram_gb));
-        (self.default_vcpu.or(smallest.map(|s| s.vcpu)), self.default_ram_gb.or(smallest.map(|s| s.ram_gb)))
+        (self.default_vcpu.or(smallest.map(|s| s.vcpu)), self.default_ram_gb.map(RamGb::gib).or(smallest.map(|s| s.ram_gb)))
     }
 }
 
@@ -962,7 +1091,7 @@ impl SandboxResources {
     /// [`TEMPLATES_MOST`] templates, each once, none a reserved name
     /// ([`check_sandbox_image`]).
     pub fn sanitized(mut self) -> SandboxResources {
-        self.sizes.retain(|s| sane_name(&s.name) && s.vcpu > 0 && s.ram_gb > 0);
+        self.sizes.retain(|s| sane_name(&s.name) && s.vcpu > 0 && !s.ram_gb.is_zero());
         self.sizes.truncate(64);
         self.gpus.retain(|g| sane_name(g));
         self.gpus.truncate(64);
@@ -977,9 +1106,10 @@ impl SandboxResources {
         templates.truncate(TEMPLATES_MOST);
         self.templates = templates;
         // A number of 0 is no number: never a ceiling (or a default) of nothing.
-        for n in [&mut self.default_vcpu, &mut self.default_ram_gb, &mut self.max_vcpu, &mut self.max_ram_gb] {
+        for n in [&mut self.default_vcpu, &mut self.max_vcpu, &mut self.max_ram_gb] {
             *n = n.filter(|n| *n > 0);
         }
+        self.default_ram_gb = self.default_ram_gb.filter(|n| !n.is_zero());
         self.macos = self.macos.map(SandboxMacosSpec::sanitized);
         self.windows = self.windows.map(SandboxWindowsSpec::sanitized);
         self.android = self.android.map(SandboxAndroidSpec::sanitized);
@@ -1266,10 +1396,10 @@ impl SandboxProvider {
     }
 
     /// The most GiB of RAM a heavy job may ask for, as [`Self::effective_max_vcpu`].
-    pub fn effective_max_ram_gb(&self) -> Option<u32> {
+    pub fn effective_max_ram_gb(&self) -> Option<RamGb> {
         let res = self.effective_resources();
         let sized = self.sizing.max_size.as_deref().and_then(|n| res.size(n)).map(|s| s.ram_gb);
-        match (sized, self.sizing.max_ram_gb) {
+        match (sized, self.sizing.max_ram_gb.map(RamGb::gib)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) | (None, Some(a)) => Some(a),
             (None, None) => res.standard().map(|s| s.ram_gb).or(res.default_ram_gb),
@@ -1326,7 +1456,7 @@ impl SandboxProvider {
         if named.is_some() && (asked.vcpu.is_some() || asked.ram_gb.is_some()) {
             return Err("ask for a named size or vcpu/ram_gb, not both".into());
         }
-        let (mut vcpu, mut ram) = (None, None);
+        let (mut vcpu, mut ram): (Option<u32>, Option<RamGb>) = (None, None);
         if let Some(size) = named {
             let Some(tier) = res.resolve_job_size(size) else {
                 return Err(if res.sizes.is_empty() { format!("{name} names no sizes: leave out `size`") } else { format!("{name} has no size `{size}`: one of {}", res.size_names().join(", ")) });
@@ -1349,7 +1479,7 @@ impl SandboxProvider {
             if res.max_ram_gb.is_some_and(|most| r > most) {
                 return Err(format!("{name} gives a sandbox at most {} GiB of RAM", res.max_ram_gb.unwrap_or_default()));
             }
-            (ram, shape.ram_gb) = (Some(r), Some(r));
+            (ram, shape.ram_gb) = (Some(RamGb::gib(r)), Some(r));
         }
         if by_name(&shape) && res.sizes.is_empty() {
             return Err(format!("{name} takes no `vcpu`/`ram_gb` for a sandbox"));
@@ -1360,13 +1490,13 @@ impl SandboxProvider {
         if (asked.vcpu.is_some() && most_vcpu.is_none()) || (asked.ram_gb.is_some() && most_ram.is_none()) {
             return Err(format!("{name} says no default size: set its Max vCPU and Max RAM in Settings → Places, or propose them with `sandbox_provider_update`"));
         }
-        let within = |v: Option<u32>, r: Option<u32>| v.zip(most_vcpu).is_none_or(|(v, m)| v <= m) && r.zip(most_ram).is_none_or(|(r, m)| r <= m);
+        let within = |v: Option<u32>, r: Option<RamGb>| v.zip(most_vcpu).is_none_or(|(v, m)| v <= m) && r.zip(most_ram).is_none_or(|(r, m)| r <= m);
         let past_ceiling = || format!("{name}'s max job size is {}: ask for less, raise it in Settings → Places, or propose a larger one with `sandbox_provider_update`", self.max_job_words());
         if !within(vcpu, ram) {
             return Err(past_ceiling());
         }
         if by_name(&shape) {
-            let holds = |t: &&SandboxSizeSpec| asked.vcpu.is_none_or(|v| t.vcpu >= v) && asked.ram_gb.is_none_or(|r| t.ram_gb >= r);
+            let holds = |t: &&SandboxSizeSpec| asked.vcpu.is_none_or(|v| t.vcpu >= v) && asked.ram_gb.is_none_or(|r| t.ram_gb >= RamGb::gib(r));
             let Some(tier) = res.sizes.iter().filter(holds).min_by_key(|t| (t.vcpu, t.ram_gb)) else {
                 return Err(format!("{name} has no size matching that request: one of {}", res.size_names().join(", ")));
             };
@@ -1393,19 +1523,23 @@ impl SandboxProvider {
             if let Some(cap) = self.sizing.max_vcpu.filter(|cap| base.0.is_some_and(|v| v > *cap)) {
                 shape.vcpu = Some(cap);
             }
-            if let Some(cap) = self.sizing.max_ram_gb.filter(|cap| base.1.is_some_and(|r| r > *cap)) {
+            if let Some(cap) = self.sizing.max_ram_gb.filter(|cap| base.1.is_some_and(|r| r > RamGb::gib(*cap))) {
                 shape.ram_gb = Some(cap);
             }
             // Numbers, then, never with a size (a plugin takes one or the
             // other): a size the member's Max job size made it is kept as
             // its numbers on the other axis.
+            let mut fraction = false;
             if (shape.vcpu.is_some() || shape.ram_gb.is_some()) && shape.size.take().is_some() {
                 shape.vcpu = shape.vcpu.or(base.0);
-                shape.ram_gb = shape.ram_gb.or(base.1);
+                // `create` takes whole GiB: a size's fraction of one is no
+                // number to keep, and left out it would be made past it.
+                fraction = shape.ram_gb.is_none() && base.1.is_some_and(|r| r.whole_gib().is_none());
+                shape.ram_gb = shape.ram_gb.or(base.1.and_then(RamGb::whole_gib));
             }
             // Numbers it does not take: its largest size within the
             // ceiling instead, or none is small enough.
-            if by_name(&shape) {
+            if by_name(&shape) || fraction {
                 let fits = res.sizes.iter().filter(|t| within(Some(t.vcpu), Some(t.ram_gb))).max_by_key(|t| (t.vcpu, t.ram_gb));
                 shape = JobShape { size: Some(fits.ok_or_else(past_ceiling)?.name.clone()), ..JobShape::default() };
             }
@@ -1497,12 +1631,12 @@ impl SandboxProvider {
             return Err("ask for a named size or vcpu/ram_gb, not both".into());
         }
         let one_of = || windows.sizes.iter().map(|s| format!("{} ({}c/{}G)", s.name, s.vcpu, s.ram_gb)).collect::<Vec<_>>().join(", ");
-        let named = SandboxResources { sizes: windows.sizes.clone(), default_vcpu: windows.default_vcpu, default_ram_gb: windows.default_ram_gb, ..SandboxResources::default() };
+        let named = SandboxResources { sizes: windows.sizes.clone(), default_vcpu: windows.default_vcpu, default_ram_gb: windows.default_ram_gb.map(RamGb::gib), ..SandboxResources::default() };
         let size = match (asked.size.as_deref().map(str::trim), asked.vcpu, asked.ram_gb) {
             (Some(size), _, _) => Some(named.resolve_job_size(size).ok_or_else(|| format!("{name} has no Windows size `{}`: one of {}", size.escape_debug(), one_of()))?),
             (None, None, None) => None,
             (None, vcpu, ram) => Some(
-                windows.sizes.iter().find(|s| vcpu.is_none_or(|v| v == s.vcpu) && ram.is_none_or(|r| r == s.ram_gb)).ok_or_else(|| format!("{name} has no Windows size of those numbers: one of {}", one_of()))?,
+                windows.sizes.iter().find(|s| vcpu.is_none_or(|v| v == s.vcpu) && ram.is_none_or(|r| RamGb::gib(r) == s.ram_gb)).ok_or_else(|| format!("{name} has no Windows size of those numbers: one of {}", one_of()))?,
             ),
         };
         let standard = windows.standard();
@@ -1510,8 +1644,7 @@ impl SandboxProvider {
         // A provider of Windows alone says no Linux size to hold it to: its
         // standard Windows one, until the member sets a larger.
         let (most_vcpu, most_ram) = (self.effective_max_vcpu().or(standard.0), self.effective_max_ram_gb().or(standard.1));
-        let within = |n: Option<u32>, most: Option<u32>| n.zip(most).is_none_or(|(n, most)| n <= most);
-        if !within(vcpu, most_vcpu) || !within(ram, most_ram) {
+        if vcpu.zip(most_vcpu).is_some_and(|(n, most)| n > most) || ram.zip(most_ram).is_some_and(|(n, most)| n > most) {
             return Err(format!("{name}'s max job size is {}: ask for a smaller Windows size, or raise it in Settings → Places", self.max_job_words()));
         }
         Ok(JobShape { size: size.map(|s| s.name.clone()), os: Some(SandboxOs::Windows.as_str().into()), ..JobShape::default() })
@@ -1528,9 +1661,8 @@ impl SandboxProvider {
         self.check_own_base(asked, SandboxOs::Android, android.template.as_deref())?;
         let shape = self.linux_shape(&crate::sandbox_jobs::JobSandbox { image: None, os: None, ..asked.clone() }, name)?;
         let sized = shape.size.as_deref().and_then(|size| res.size(size));
-        let (vcpu, ram) = (shape.vcpu.or(sized.map(|s| s.vcpu)), shape.ram_gb.or(sized.map(|s| s.ram_gb)));
-        let under = |n: Option<u32>, least: Option<u32>| n.zip(least).is_some_and(|(n, least)| n < least);
-        if under(vcpu, android.default_vcpu) || under(ram, android.default_ram_gb) {
+        let (vcpu, ram) = (shape.vcpu.or(sized.map(|s| s.vcpu)), shape.ram_gb.map(RamGb::gib).or(sized.map(|s| s.ram_gb)));
+        if vcpu.zip(android.default_vcpu).is_some_and(|(n, least)| n < least) || ram.zip(android.default_ram_gb).is_some_and(|(n, least)| n < RamGb::gib(least)) {
             return Err(format!("{name}'s Android sandboxes need {}c/{}G at least", android.default_vcpu.unwrap_or(1), android.default_ram_gb.unwrap_or(1)));
         }
         Ok(JobShape { os: Some(SandboxOs::Android.as_str().into()), ..shape })
@@ -1762,6 +1894,36 @@ impl OverflowPolicy {
     }
 }
 
+/// The longest a provider is kept to pinned jobs before it goes back to
+/// normal by itself, in seconds: 7 days. Longer is until turned off.
+pub const PINNED_FOR_MOST_S: u32 = 7 * 24 * 3600;
+
+/// `pinned_only`: only jobs naming it or its sandbox.
+///
+/// Which heavy jobs a sandbox provider takes; `normal`: any. The line above
+/// is all a tool list says of it, once: a line for each value, or another
+/// on the field that takes it, costs every list more.
+///
+/// Never said in what a thread is told each turn ([`heavy_jobs_rule_for`]
+/// reads the providers alone, and this is kept beside their limits): a
+/// provider set aside and given back changes no prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderJobRouting {
+    #[default]
+    Normal,
+    PinnedOnly,
+}
+
+impl ProviderJobRouting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderJobRouting::Normal => "normal",
+            ProviderJobRouting::PinnedOnly => "pinned_only",
+        }
+    }
+}
+
 /// One provider's sandbox job limits, as the member set them. What is left
 /// out is the default ([`ProviderJobLimits::max_jobs`] and the others).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1788,6 +1950,14 @@ pub struct ProviderJobLimits {
     /// Sandbox minutes a calendar month. None: no budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_minutes: Option<u32>,
+    /// Which heavy jobs it takes, as set. None: normal. Read it with the
+    /// time ([`ProviderJobLimits::effective_routing`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<ProviderJobRouting>,
+    /// When a pinned-only provider is normal again by itself. None: once
+    /// it is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_until: Option<Millis>,
 }
 
 impl ProviderJobLimits {
@@ -1821,6 +1991,35 @@ impl ProviderJobLimits {
 
     pub fn overflow_wait_s(&self) -> u32 {
         self.overflow_wait_s.unwrap_or(OVERFLOW_WAIT_DEFAULT_S).min(OVERFLOW_WAIT_MOST_S)
+    }
+
+    /// Its routing as set, its time left aside.
+    pub fn routing(&self) -> ProviderJobRouting {
+        self.routing.unwrap_or_default()
+    }
+
+    /// Its routing at `now_ms`: normal from the moment its time is up,
+    /// whether or not the record was told yet.
+    pub fn effective_routing(&self, now_ms: Millis) -> ProviderJobRouting {
+        if self.is_pinned_only(now_ms) { ProviderJobRouting::PinnedOnly } else { ProviderJobRouting::Normal }
+    }
+
+    /// Whether at `now_ms` it takes only jobs that name it or a sandbox of
+    /// it.
+    pub fn is_pinned_only(&self, now_ms: Millis) -> bool {
+        self.routing == Some(ProviderJobRouting::PinnedOnly) && self.pinned_until.is_none_or(|until| now_ms < until)
+    }
+
+    /// How long it is still pinned-only at `now_ms`. None: it is not, or
+    /// has no end.
+    pub fn pinned_remaining_ms(&self, now_ms: Millis) -> Option<Millis> {
+        self.pinned_until.filter(|_| self.is_pinned_only(now_ms)).map(|until| until.saturating_sub(now_ms))
+    }
+
+    /// When its pinned-only time ran out, for one the record still holds as
+    /// pinned-only at `now_ms`. None: it runs on, has no end, or is normal.
+    pub fn pinned_ran_out(&self, now_ms: Millis) -> Option<Millis> {
+        self.pinned_until.filter(|until| self.routing == Some(ProviderJobRouting::PinnedOnly) && now_ms >= *until)
     }
 }
 
@@ -2157,29 +2356,15 @@ impl SandboxPluginManifest {
         if self.kind != "sandbox" {
             wrong.push(format!("`kind` is `{}`: a cloud sandbox plugin says `sandbox`", self.kind));
         }
-        let dns = |id: &str| {
-            let mut parts = id.split('.');
-            id.contains('.')
-                && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-                && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        };
-        if !dns(&self.id) {
+        if !plugin_id_ok(&self.id) {
             wrong.push(format!("`id` `{}` is not reverse-DNS, such as `dev.example.sandbox`", self.id));
         }
         if self.name.trim().is_empty() {
             wrong.push("`name` is empty".into());
         }
-        // What follows the numbers (`-rc.1`, then `+build.5`) is dotted
-        // parts of plain letters, digits and `-`, none of them empty: a
-        // version is shown beside the name.
-        let semver = |v: &str| {
-            let (v, build) = v.split_once('+').map_or((v, None), |(v, build)| (v, Some(build)));
-            let (core, pre) = v.split_once('-').map_or((v, None), |(core, pre)| (core, Some(pre)));
-            let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-            let parts: Vec<&str> = core.split('.').collect();
-            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
-        };
-        if !semver(&self.version) {
+        if let Some(long) = plugin_version_long(&self.version) {
+            wrong.push(format!("`version` {long}"));
+        } else if !plugin_version_ok(&self.version) {
             wrong.push(format!("`version` `{}` is not a version such as `1.0.0`", self.version));
         }
         if self.run.command.trim().is_empty() {
@@ -2193,6 +2378,48 @@ impl SandboxPluginManifest {
         }
         wrong.iter().map(|why| escape_unseen(why)).collect()
     }
+}
+
+/// Whether `id` is one a plugin of any kind may have (`id` in its
+/// `pill-plugin.json`): reverse-DNS, such as `dev.example.chat`: two dotted
+/// parts or more, each of lower-case ASCII letters, digits and `-`, none
+/// starting with `-`, and the first with a letter. Two ids are told apart by
+/// reading them, so nothing a name may hold beside that (a joiner, a
+/// variation selector) is in one. The published schema's `pattern` for `id`
+/// is held to it by a test, as a version's is.
+pub fn plugin_id_ok(id: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    id.contains('.') && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.split('.').all(part)
+}
+
+/// The most characters a plugin's version may be: room for a build that
+/// names a whole SHA-256 beside its numbers, and still a line of an ask.
+/// The published schema's `maxLength` for `version` is the same.
+pub const PLUGIN_VERSION_MOST: usize = 128;
+
+/// What a refusal says of a version past [`PLUGIN_VERSION_MOST`], after what
+/// it calls it: its length alone, never the whole of it.
+pub fn plugin_version_long(version: &str) -> Option<String> {
+    let long = version.chars().count();
+    (long > PLUGIN_VERSION_MOST).then(|| format!("is {long} characters: at most {PLUGIN_VERSION_MOST}"))
+}
+
+/// Whether `version` is one a plugin of any kind may say (`version` in its
+/// `pill-plugin.json`): three numbers, then optionally a pre-release
+/// (`-rc.1`) and a build (`+build.5`), in that order, each of dotted parts of
+/// ASCII letters, digits and `-`, none of them empty, and at most
+/// [`PLUGIN_VERSION_MOST`] characters in all. It is shown beside the
+/// plugin's name, an ask's title included, so nothing else is in it. The one
+/// rule: the record, the hub and every manifest's check ask this, and the
+/// published schema's `pattern` and `maxLength`
+/// (docs/plugins/pill-plugin.schema.json) are held to it by a test. Wider than semver in one thing: a number may start
+/// with `0`, as in a date (`2026.01.05`), since no version is ordered here.
+pub fn plugin_version_ok(version: &str) -> bool {
+    let (rest, build) = version.split_once('+').map_or((version, None), |(rest, build)| (rest, Some(build)));
+    let (core, pre) = rest.split_once('-').map_or((rest, None), |(core, pre)| (core, Some(pre)));
+    let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    let numbers: Vec<&str> = core.split('.').collect();
+    version.len() <= PLUGIN_VERSION_MOST && numbers.len() == 3 && numbers.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
 }
 
 /// Whether `program` (a manifest's `run.command`) stays inside `folder`:
@@ -2292,6 +2519,16 @@ pub fn sandbox_provider_name_shows(c: char) -> bool {
     sandbox_provider_name_takes(c) && !(c.is_whitespace() || c == '\u{2800}' || shapes)
 }
 
+/// Whether a sandbox's id may hold `c`: a character that shows on its own
+/// ([`sandbox_provider_name_shows`]) or a plain space. No control character
+/// (a line break, a tab, NUL), no bidi or invisible mark, and no joiner or
+/// blank either: an id is told apart by reading it, and is said in a job's
+/// `sandbox:` lines. The sandbox SDK's `sandbox_id`, which the providers'
+/// plugins check theirs with, holds the same set (a test there).
+pub fn sandbox_id_takes(c: char) -> bool {
+    c == ' ' || sandbox_provider_name_shows(c)
+}
+
 /// Text a plugin wrote, as a check, a refusal or a job's line says it: each
 /// character a provider's name may not hold ([`sandbox_provider_name_takes`])
 /// written out (`\u{202e}`), a line break too, so none forges, turns round or
@@ -2307,6 +2544,18 @@ pub fn escape_unseen(text: &str) -> String {
         }
     }
     said
+}
+
+/// A plugin's own name as a check says it, without the spaces around it, as
+/// it is kept: each character a provider's name may not hold written out
+/// ([`escape_unseen`]), so none forges or hides a line. Of a name that shows
+/// nothing, every one but a plain space is, so what it holds is seen.
+pub fn shown_name(name: &str) -> String {
+    let name = name.trim();
+    if name.chars().any(sandbox_provider_name_shows) {
+        return escape_unseen(name);
+    }
+    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
 }
 
 /// As [`escape_unseen`], of words that may run over several lines (an
@@ -2325,6 +2574,14 @@ pub fn escape_unseen_line(text: &str) -> String {
     }
     line.push_str(rest);
     escape_unseen(&line)
+}
+
+/// As [`escape_unseen`], of words to copy (a command, a snippet): their
+/// lines and tabs are kept as they are, since both are meant to be pasted,
+/// and everything else is written out, so what is copied is what is seen.
+pub fn escape_unseen_copy(text: &str) -> String {
+    let line = |line: &str| line.split('\t').map(escape_unseen).collect::<Vec<_>>().join("\t");
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The most bytes a provider's fields, packed as JSON, may be.
@@ -2499,7 +2756,7 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
     let sizes = |list: &[(&str, u32, u32)]| list.iter().map(|(n, c, r)| SandboxSizeSpec::new(n, *c, *r)).collect::<Vec<_>>();
     let four = |a: (u32, u32), b: (u32, u32), c: (u32, u32), d: (u32, u32)| sizes(&[("small", a.0, a.1), ("default", b.0, b.1), ("large", c.0, c.1), ("xlarge", d.0, d.1)]);
     let gpus = |list: &[&str]| list.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>();
-    let base = |sizes: Vec<SandboxSizeSpec>, default: (u32, u32)| SandboxResources { sizes, default_vcpu: Some(default.0), default_ram_gb: Some(default.1), ..SandboxResources::default() };
+    let base = |sizes: Vec<SandboxSizeSpec>, default: (u32, u32)| SandboxResources { sizes, default_vcpu: Some(default.0), default_ram_gb: Some(default.1.into()), ..SandboxResources::default() };
     match id {
         "boat.dev" => base(four((2, 4), (4, 8), (8, 16), (16, 32)), (4, 8)),
         "instabox.sh" => SandboxResources {
@@ -2520,7 +2777,14 @@ pub fn integrated_resources(id: &str) -> SandboxResources {
             macos: Some(SandboxMacosSpec { min_lease_hours: Some(24), vcpu: None, ram_gb: None, xcode_preinstalled: true }),
             ..base(four((1, 2), (2, 4), (4, 8), (8, 16)), (1, 1))
         },
-        "e2b.dev" => base(four((1, 1), (2, 4), (4, 8), (8, 8)), (2, 4)),
+        // Its `default` is the stock template as it comes (512 MiB), so
+        // `medium` is named: never that one by its other name.
+        "e2b.dev" => SandboxResources {
+            sizes: [("default", 2, RamGb::mib(512)), ("small", 1, RamGb::gib(1)), ("medium", 2, RamGb::gib(4)), ("large", 4, RamGb::gib(8)), ("xlarge", 8, RamGb::gib(8))].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec(),
+            default_vcpu: Some(2),
+            default_ram_gb: Some(RamGb::mib(512)),
+            ..SandboxResources::default()
+        },
         "boxd.sh" => base(sizes(&[("small", 1, 4), ("default", 2, 8), ("medium", 4, 16)]), (2, 8)),
         "sprites.dev" => base(four((2, 4), (4, 8), (8, 16), (8, 32)), (4, 8)),
         "modal.com" => SandboxResources {
@@ -2758,6 +3022,72 @@ mod tests {
         for same in ["", "quota: 5 of 5, see https://example.com/a?b=c", "Café 沙箱", "\u{1F468}\u{200D}\u{1F4BB} \u{2601}\u{FE0F}", "می\u{200C}خواهم", "a\\b"] {
             assert_eq!(escape_unseen(same), same);
         }
+    }
+
+    /// A version is three numbers with, past them, dotted parts none of
+    /// which is empty: never a character an ask's title would hide or turn.
+    #[test]
+    fn a_plugins_version_is_numbers_and_dotted_parts_in_plain_ascii() {
+        for good in ["0.0.0", "10.20.30", "1.0.0-rc.1", "1.0.0+build.5", "1.0.0-rc.1+build.5", "1.0.0-0.3.7", "1.0.0--", "1.0.0+a-b", "2026.01.05"] {
+            assert!(plugin_version_ok(good), "{good:?}");
+        }
+        for bad in ["", " ", "1", "1.0", "1.0.0.0", "v1.0.0", "1..0", "1.0.x", " 1.0.0", "1.0.0 ", "1.0.0\n", "1.0.0-", "1.0.0+", "1.0.0-rc.", "1.0.0-.rc", "1.0.0-rc..1", "1.0.0+a..b", "1.0.0+a+b", "1.0.0-+b", "1.0.0-rc_1", "1.0.0-\u{202E}x", "\u{661}.0.0"] {
+            assert!(!plugin_version_ok(bad), "{bad:?}");
+        }
+        // As long as it may be, and one more, wherever it is long.
+        for start in ["1.0.", "1.0.0-", "1.0.0+", "1.0.0-rc.1+"] {
+            let most = format!("{start}{}", "7".repeat(PLUGIN_VERSION_MOST - start.len()));
+            assert!(plugin_version_ok(&most) && plugin_version_long(&most).is_none(), "{most}");
+            let over = format!("{most}7");
+            assert!(!plugin_version_ok(&over), "{over}");
+            assert_eq!(plugin_version_long(&over).as_deref(), Some("is 129 characters: at most 128"));
+        }
+        assert!(plugin_version_ok(&format!("1.0.0+{}", "a1".repeat(32))), "a whole SHA-256");
+    }
+
+    /// An id is reverse-DNS in plain ASCII: none reads as another.
+    #[test]
+    fn a_plugins_id_is_reverse_dns_in_plain_ascii() {
+        for good in ["dev.example", "dev.pill.sendblue", "me.a-b.c1", "d.0", "dev.1example.chat-", "a-.b"] {
+            assert!(plugin_id_ok(good), "{good:?}");
+        }
+        for bad in [
+            "", ".", "dev", "dev.", ".dev", "dev..chat", "dev.example.", "1dev.example", "-dev.example", "dev.-example", "Dev.example", "dev.Example", "dev.exa_mple", "dev.example/chat",
+            "dev.example chat", " dev.example", "dev.example\n", "dev.example.ch\u{200D}at", "dev.example.ch\u{200C}at", "dev.example.chat\u{FE0F}", "dev.example.chat\u{E0100}", "dev.example.ch\u{202E}at",
+            "dev.example.ch\u{E0}t", "dev.example.ch\u{430}t",
+        ] {
+            assert!(!plugin_id_ok(bad), "{bad:?}");
+        }
+    }
+
+    /// Words to copy keep their lines and tabs, and nothing else unseen.
+    #[test]
+    fn words_to_copy_keep_their_lines_and_tabs() {
+        for (text, said) in [
+            ("build:\n\tmake all\n\t\techo ok", "build:\n\tmake all\n\t\techo ok"),
+            ("a\tb\t", "a\tb\t"),
+            ("a\r\n\tb", "a\n\tb"),
+            ("\t/new\u{202E}bot\n/next\u{200B}\t", "\t/new\\u{202e}bot\n/next\\u{200b}\t"),
+            ("a\u{B}b\u{C}c\u{85}d\u{2028}e\rf\u{1B}[2K\0", "a\\u{b}b\\u{c}c\\u{85}d\\u{2028}e\\u{d}f\\u{1b}[2K\\u{0}"),
+            ("", ""),
+        ] {
+            assert_eq!(escape_unseen_copy(text), said, "{text:?}");
+            assert_eq!(escape_unseen_copy(said), said, "once");
+        }
+        // A name, and words on one line, still hold none.
+        assert!(check_plain_name("the plugin's name", "a\tb").is_err());
+        assert_eq!((escape_unseen("a\tb"), escape_unseen_line("a\tb")), ("a\\u{9}b".into(), "a b".into()));
+    }
+
+    /// An id holds what shows on its own, and a plain space.
+    #[test]
+    fn a_sandboxs_id_holds_only_what_is_seen() {
+        assert!("pill-thr_01.a:b/c@d 沙é".chars().all(sandbox_id_takes));
+        for c in ['\0', '\t', '\n', '\r', '\u{1B}', '\u{7F}', '\u{85}', '\u{A0}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{202E}', '\u{2028}', '\u{2066}', '\u{2800}', '\u{3000}', '\u{3164}', '\u{FE0F}', '\u{FEFF}', '\u{E0041}'] {
+            assert!(!sandbox_id_takes(c), "U+{:04X}", c as u32);
+        }
+        // Whatever a name refuses, an id does too.
+        assert!((char::MIN..=char::MAX).all(|c| sandbox_provider_name_takes(c) || !sandbox_id_takes(c)));
     }
 
     /// Words over several lines read on along one, nothing else of them
@@ -3155,7 +3485,7 @@ mod tests {
             let on_image = crate::sandbox_jobs::JobSandbox { image: Some("pill-rust".into()), ..job(Some("medium"), None) };
             assert_eq!(boat.check_job_request(&on_image), as_size("default"));
         }
-        for id in INTEGRATED_IDS.into_iter().filter(|id| *id != "boxd.sh") {
+        for id in INTEGRATED_IDS.into_iter().filter(|id| !["boxd.sh", "e2b.dev"].contains(id)) {
             assert_eq!(integrated(id, true).check_job_request(&job(Some("medium"), None)), as_size("default"), "{id}");
         }
         // boxd names its own `medium` (4c/16G), past its `default` (2c/8G):
@@ -3172,7 +3502,7 @@ mod tests {
     #[test]
     fn a_default_job_is_the_size_a_providers_default_numbers_are() {
         let sizes = |list: &[(&str, u32, u32)]| list.iter().map(|(n, c, r)| SandboxSizeSpec::new(n, *c, *r)).collect::<Vec<_>>();
-        let heavy = custom(SandboxResources { sizes: sizes(&[("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() });
+        let heavy = custom(SandboxResources { sizes: sizes(&[("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]), default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), ..Default::default() });
         for asked in ["default", "medium"] {
             assert_eq!(heavy.check_job_request(&job(Some(asked), None)), as_size("medium"), "{asked}");
         }
@@ -3183,6 +3513,109 @@ mod tests {
         }
         // The exact lookup, which ceilings are read by, knows no other name.
         assert!(integrated_resources("boat.dev").size("medium").is_none() && heavy.resources.size("default").is_none());
+    }
+
+    /// Whole GiB are the integers they always were; a fraction is exact.
+    #[test]
+    fn ram_is_an_integer_when_whole_and_a_decimal_when_not() {
+        for (ram, json, words) in [
+            (RamGb::gib(4), "4", "4"),
+            (RamGb::gib(0), "0", "0"),
+            (RamGb::mib(1024), "1", "1"),
+            (RamGb::mib(512), "0.5", "0.5"),
+            (RamGb::mib(256), "0.25", "0.25"),
+            (RamGb::mib(1536), "1.5", "1.5"),
+            (RamGb::mib(10_752), "10.5", "10.5"),
+        ] {
+            assert_eq!(serde_json::to_string(&ram).unwrap(), json);
+            assert_eq!(ram.to_string(), words);
+            assert_eq!(serde_json::from_str::<RamGb>(json).unwrap(), ram, "{json}");
+            // By way of a `Value` too, as the hub reads a plugin's answer.
+            assert_eq!(serde_json::from_value::<RamGb>(serde_json::to_value(ram).unwrap()).unwrap(), ram, "{json}");
+        }
+        assert_eq!(serde_json::from_str::<RamGb>("4.0").unwrap(), RamGb::gib(4));
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<RamGb>("4.0").unwrap()).unwrap(), "4");
+        // Every MiB is read back as it was written.
+        for m in (0..5000).chain([u32::MAX - 1023, u32::MAX - 1024]) {
+            let ram = RamGb::mib(m);
+            assert_eq!(serde_json::from_str::<RamGb>(&serde_json::to_string(&ram).unwrap()).unwrap(), ram, "{m}");
+        }
+        // Too little to be a MiB is none.
+        assert!(serde_json::from_str::<RamGb>("0.0001").unwrap().is_zero() && serde_json::from_str::<RamGb>("0.0").unwrap().is_zero());
+        assert_eq!((RamGb::mib(100).to_string(), RamGb::mib(1025).to_string()), ("0.1".to_owned(), "1".to_owned()));
+    }
+
+    #[test]
+    fn ram_that_is_no_amount_is_refused() {
+        assert_eq!(serde_json::from_str::<RamGb>("4194303").unwrap(), RamGb::gib(4_194_303));
+        for bad in ["-1", "-0.5", "4194304", "4194303.5", "1e300", "18446744073709551615", "\"4\"", "null", "true", "[4]"] {
+            assert!(serde_json::from_str::<RamGb>(bad).is_err(), "{bad}");
+        }
+        let floats = |v: f64| RamGb::deserialize(serde::de::value::F64Deserializer::<serde::de::value::Error>::new(v));
+        assert!(floats(f64::NAN).is_err() && floats(f64::INFINITY).is_err() && floats(f64::NEG_INFINITY).is_err());
+        assert_eq!(floats(0.5).unwrap(), RamGb::mib(512));
+    }
+
+    #[test]
+    fn ram_is_counted_in_mib() {
+        assert_eq!((RamGb::gib(1).as_mib(), RamGb::from(2).as_mib(), RamGb::gib(u32::MAX).as_mib()), (1024, 2048, u32::MAX));
+        assert_eq!((RamGb::gib(3).whole_gib(), RamGb::mib(512).whole_gib()), (Some(3), None));
+        assert!(RamGb::mib(512) < RamGb::gib(1) && RamGb::gib(1) < RamGb::mib(1025) && RamGb::default().is_zero());
+        assert_eq!(RamGb::mib(512).as_gib_f64(), 0.5);
+    }
+
+    #[test]
+    fn ram_is_a_number_in_the_schema() {
+        let schema = serde_json::to_value(schemars::schema_for!(SandboxSizeSpec)).unwrap();
+        assert_eq!(schema["properties"]["ram_gb"], serde_json::json!({ "type": "number", "minimum": 0 }));
+    }
+
+    /// E2B's stock template has 512 MiB: said so, held to so, and never
+    /// had by asking for `medium`.
+    #[test]
+    fn e2b_s_default_is_half_a_gib() {
+        let res = integrated_resources("e2b.dev");
+        assert_eq!(
+            serde_json::to_string(&res).unwrap(),
+            r#"{"sizes":[{"name":"default","vcpu":2,"ram_gb":0.5},{"name":"small","vcpu":1,"ram_gb":1},{"name":"medium","vcpu":2,"ram_gb":4},{"name":"large","vcpu":4,"ram_gb":8},{"name":"xlarge","vcpu":8,"ram_gb":8}],"default_vcpu":2,"default_ram_gb":0.5}"#
+        );
+        assert_eq!(serde_json::from_value::<SandboxResources>(serde_json::to_value(&res).unwrap()).unwrap().sanitized(), res);
+        let e2b = integrated("e2b.dev", true);
+        assert_eq!((e2b.max_job_words().as_str(), e2b.effective_max_ram_gb()), ("default · 2c/0.5G", Some(RamGb::mib(512))));
+        assert_eq!(e2b.check_job_request(&job(None, None)), Ok(JobShape::default()));
+        assert_eq!(e2b.check_job_request(&job(Some("default"), None)), as_size("default"));
+        assert_eq!(e2b.check_job_request(&numbers(Some(2), None)).unwrap().vcpu, Some(2));
+        for over in [numbers(None, Some(1)), job(Some("small"), None), job(Some("medium"), None), job(Some("large"), None)] {
+            assert!(e2b.check_job_request(&over).unwrap_err().contains("max job size is default · 2c/0.5G"), "{over:?}");
+        }
+        // Raised by the member: each size as itself, numbers as asked.
+        let large = sized("e2b.dev", "large");
+        assert_eq!(large.max_job_words(), "large · 4c/8G");
+        assert_eq!(large.check_job_request(&job(Some("medium"), None)), as_size("medium"));
+        assert_eq!(large.check_job_request(&numbers(Some(3), Some(5))), Ok(JobShape { vcpu: Some(3), ram_gb: Some(5), ..JobShape::default() }));
+    }
+
+    /// A size of a fraction of a GiB is never kept as numbers (`create`
+    /// takes whole ones): left out, the job would have the default's RAM.
+    #[test]
+    fn a_ceiling_of_half_a_gib_is_never_passed_by_a_number() {
+        let sizes = vec![SandboxSizeSpec::with_mib("nano", 1, 512), SandboxSizeSpec::with_mib("tiny", 2, 512), SandboxSizeSpec::new("default", 4, 8)];
+        let mut lab = custom(SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() });
+        lab.sizing.max_size = Some("tiny".into());
+        assert_eq!(lab.check_job_request(&job(None, None)), as_size("tiny"));
+        lab.sizing.max_vcpu = Some(1);
+        assert_eq!(lab.check_job_request(&job(None, None)), as_size("nano"), "its largest size within both");
+        lab.resources.sizes.retain(|s| s.name != "nano");
+        assert!(lab.check_job_request(&job(None, None)).unwrap_err().contains("max job size is tiny · 1c/0.5G"));
+    }
+
+    #[test]
+    fn a_plugin_s_fraction_of_a_gib_is_kept_and_a_zero_dropped() {
+        let said = serde_json::json!({ "sizes": [{ "name": "half", "vcpu": 1, "ram_gb": 0.5 }, { "name": "none", "vcpu": 1, "ram_gb": 0 }, { "name": "dust", "vcpu": 1, "ram_gb": 0.0001 }], "default_ram_gb": 0.0001 });
+        let res = serde_json::from_value::<SandboxResources>(said).unwrap().sanitized();
+        assert_eq!((res.size_names(), res.default_ram_gb), (vec!["half"], None));
+        let windows = SandboxWindowsSpec { sizes: vec![SandboxSizeSpec::with_mib("half", 1, 512), SandboxSizeSpec::new("none", 1, 0), SandboxSizeSpec::new("huge", 1, 4097)], ..Default::default() }.sanitized();
+        assert_eq!(windows.sizes, [SandboxSizeSpec::with_mib("half", 1, 512)]);
     }
 
     #[test]
@@ -3256,7 +3689,7 @@ mod tests {
         assert!(capped(None, Some(1), None).unwrap_err().contains("max job size is 1c/8G"));
         // A size its Max job size made it, then a number under that.
         assert!(capped(Some("small"), Some(1), None).unwrap_err().contains("max job size is small · 1c/4G"));
-        let mut bare = custom(SandboxResources { default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() });
+        let mut bare = custom(SandboxResources { default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), ..Default::default() });
         bare.sizing.max_vcpu = Some(2);
         assert!(bare.check_job_request(&job(None, None)).unwrap_err().contains("max job size is 2c/8G"));
     }
@@ -3485,6 +3918,32 @@ mod tests {
         assert!(lab.allows_macos());
     }
 
+    /// A provider's routing is read with the time: pinned-only until it is
+    /// turned off, or until its time is up, whether or not the record was
+    /// told. Unset, it is written nowhere.
+    #[test]
+    fn a_provider_is_pinned_only_until_its_time_is_up() {
+        let unset = ProviderJobLimits::default();
+        assert_eq!((unset.routing(), unset.effective_routing(5), unset.is_pinned_only(5), unset.pinned_remaining_ms(5), unset.pinned_ran_out(5)), (ProviderJobRouting::Normal, ProviderJobRouting::Normal, false, None, None));
+        assert_eq!(serde_json::to_string(&unset).unwrap(), "{}");
+        let kept = ProviderJobLimits { routing: Some(ProviderJobRouting::PinnedOnly), ..Default::default() };
+        assert!(!kept.is_empty() && kept.is_pinned_only(Millis::MAX));
+        assert_eq!((kept.pinned_remaining_ms(5), kept.pinned_ran_out(Millis::MAX)), (None, None), "it has no end");
+        assert_eq!(serde_json::to_string(&kept).unwrap(), r#"{"routing":"pinned_only"}"#);
+        let timed = ProviderJobLimits { pinned_until: Some(1_000), ..kept.clone() };
+        assert_eq!((timed.is_pinned_only(999), timed.pinned_remaining_ms(999), timed.pinned_ran_out(999)), (true, Some(1), None));
+        assert_eq!((timed.effective_routing(999), timed.effective_routing(1_000), timed.routing()), (ProviderJobRouting::PinnedOnly, ProviderJobRouting::Normal, ProviderJobRouting::PinnedOnly));
+        assert_eq!((timed.pinned_remaining_ms(1_000), timed.pinned_ran_out(1_000)), (None, Some(1_000)));
+        // A time kept with no routing says nothing.
+        let stray = ProviderJobLimits { pinned_until: Some(1_000), ..Default::default() };
+        assert_eq!((stray.is_pinned_only(1), stray.pinned_remaining_ms(1), stray.pinned_ran_out(2_000)), (false, None, None));
+        for (routing, word) in [(ProviderJobRouting::Normal, "normal"), (ProviderJobRouting::PinnedOnly, "pinned_only")] {
+            assert_eq!((routing.as_str(), serde_json::to_value(routing).unwrap()), (word, serde_json::json!(word)));
+        }
+        // A row from before reads as it did.
+        assert_eq!(serde_json::from_str::<ProviderJobLimits>(r#"{"max_jobs":3}"#).unwrap(), ProviderJobLimits { max_jobs: Some(JobCap::Count(3)), ..Default::default() });
+    }
+
     /// The rule says nothing of macOS, not a byte, until a heavy-job
     /// provider allows it; then the same words for the same settings.
     #[test]
@@ -3672,7 +4131,7 @@ mod tests {
     /// are left out of the wire where there are none.
     #[test]
     fn said_windows_and_android_specs_are_sanitized() {
-        let size = SandboxSizeSpec::new;
+        let size = |name: &str, vcpu: u32, ram_gb: u32| SandboxSizeSpec::new(name, vcpu, ram_gb);
         let res = SandboxResources {
             windows: Some(SandboxWindowsSpec { sizes: vec![size("ok", 4, 8), size("-rf", 4, 8), size("none", 0, 8), size("huge", 4, 99_999)], default_vcpu: Some(0), default_ram_gb: Some(8), license_surcharge: true }),
             android: Some(SandboxAndroidSpec { default_vcpu: Some(99_999), default_ram_gb: Some(8), template: Some("--rm x".into()) }),
@@ -3689,10 +4148,10 @@ mod tests {
     /// nothing; numbers past 0 are kept as said.
     #[test]
     fn a_said_number_of_zero_is_sanitized_to_none() {
-        let res = SandboxResources { default_vcpu: Some(0), default_ram_gb: Some(0), max_vcpu: Some(0), max_ram_gb: Some(0), ..Default::default() }.sanitized();
+        let res = SandboxResources { default_vcpu: Some(0), default_ram_gb: Some(RamGb::gib(0)), max_vcpu: Some(0), max_ram_gb: Some(0), ..Default::default() }.sanitized();
         assert_eq!((res.default_vcpu, res.default_ram_gb, res.max_vcpu, res.max_ram_gb), (None, None, None, None));
-        let res = SandboxResources { default_vcpu: Some(2), default_ram_gb: Some(4), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() }.sanitized();
-        assert_eq!((res.default_vcpu, res.default_ram_gb, res.max_vcpu, res.max_ram_gb), (Some(2), Some(4), Some(16), Some(32)));
+        let res = SandboxResources { default_vcpu: Some(2), default_ram_gb: Some(RamGb::gib(4)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() }.sanitized();
+        assert_eq!((res.default_vcpu, res.default_ram_gb, res.max_vcpu, res.max_ram_gb), (Some(2), Some(RamGb::gib(4)), Some(16), Some(32)));
     }
 
     /// A said macOS spec keeps only sane numbers.

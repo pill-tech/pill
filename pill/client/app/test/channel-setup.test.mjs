@@ -690,3 +690,39 @@ test("one word for a read the line failed, not the hub (sync.ts lineDown): the w
   // Bumped on the engine's raw catch-up edges, never held for a resume.
   assert.match(src("sync.ts"), /pill\.onCaughtUp\(\(\) => setCaughtUps\(\(n\) => n \+ 1\)\);/);
 });
+
+test("a catalog an older hub serves raw is said in plain text, and one written out already is as it was", () => {
+  const BAD = " Safe\u202Eti\n\tforged\u200B ";
+  const SAID = "Safe\\u{202e}ti forged\\u{200b}";
+  const raw = {
+    id: "x.raw",
+    name: "Lab\u202Eved",
+    via: "By\u200Bme",
+    version: "1\u202E0",
+    summary: BAD,
+    auth: [{ name: "key", kind: "secret", label: BAD, hint: BAD, placeholder: BAD, pattern: "\\S+" }],
+    settings: [{ name: "plan", label: BAD, hint: BAD, placeholder: BAD, default: "auto", options: [{ value: "auto", label: BAD }] }],
+    setup_steps: [{ text: BAD, copy: "/new\u202Ebot\n\t/next\ta  b\u000B", url: "https://example.com" }],
+    tips: [{ title: BAD, text: BAD, copy: "/set\u200B" }],
+    pairing: { mode: "code", required: true, ttl_ms: 1, hint: BAD },
+    folded_plugins: [{ id: "x.old", name: "Lab\u202Eved", version: "1\u202E0", channels: [] }],
+  };
+  const e = M.entryOf(raw);
+  assert.deepEqual([e.name, e.via, e.version, e.summary, e.pairing.hint], ["Lab\\u{202e}ved", "By\\u{200b}me", "1\\u{202e}0", SAID, SAID]);
+  assert.deepEqual([e.auth[0].name, e.auth[0].label, e.auth[0].hint, e.auth[0].placeholder, e.auth[0].pattern], ["key", SAID, SAID, SAID, "\\S+"]);
+  assert.deepEqual([e.settings[0].label, e.settings[0].hint, e.settings[0].placeholder, e.settings[0].default], [SAID, SAID, SAID, "auto"]);
+  assert.deepEqual(e.settings[0].options, [{ value: "auto", label: SAID }]);
+  assert.deepEqual(e.setup_steps, [{ text: SAID, copy: "/new\\u{202e}bot\n\t/next\ta  b\\u{b}", url: "https://example.com" }]);
+  assert.deepEqual(e.tips, [{ title: SAID, text: SAID, copy: "/set\\u{200b}" }]);
+  assert.deepEqual(e.folded_plugins, [{ id: "x.old", name: "Lab\\u{202e}ved", version: "1\\u{202e}0", channels: [] }]);
+  // What stands in for words left out is said so too; the value sent stays as it is.
+  const bare = M.entryOf({ id: "x.bare", settings: [{ name: "plan", options: [{ value: "a\u202Eb" }] }], folded_plugins: [{ id: "x.\u202Eold\u200B" }] });
+  assert.deepEqual(bare.settings[0].options, [{ value: "a\u202Eb", label: "a\\u{202e}b" }]);
+  assert.deepEqual([bare.folded_plugins[0].id, bare.folded_plugins[0].name], ["x.\u202Eold\u200B", "x.\\u{202e}old\\u{200b}"]);
+  // As the hub serves it, and as every one Pill ships reads: nothing changes.
+  assert.deepEqual(M.entryOf({ ...e, pairing: { ...e.pairing } }), e);
+  for (const p of CATALOG) {
+    const read = M.entryOf(p);
+    assert.deepEqual([read.summary, read.setup_steps.map((s) => s.text), read.tips.map((x) => x.text)], [p.summary ?? null, (p.setup_steps ?? []).map((s) => s.text), (p.tips ?? []).map((x) => x.text)], p.id);
+  }
+});

@@ -1176,7 +1176,12 @@ impl World {
     /// [`World::with_files`], in `harness`, on a model that takes all that
     /// one sends.
     async fn with_files_on(name: &str, harness: &str) -> World {
-        let world = World::start_with(name, harness, Some("m-files")).await;
+        World::with_files_as(name, harness, |_| {}).await
+    }
+
+    /// [`World::with_files_on`], its hub set up as `set` leaves it.
+    async fn with_files_as(name: &str, harness: &str, set: impl FnOnce(&mut crate::Config)) -> World {
+        let world = World::start_as(name, harness, Some("m-files"), set).await;
         let input = serde_json::to_string(&crate::attachments::harness_input(harness)).unwrap();
         let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
         record.busy_timeout(SOON).unwrap();
@@ -1370,6 +1375,205 @@ async fn a_turn_ended_unheard_counts_its_file_once_its_node_says_it_took_it() {
         world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
         let (count, notes) = native(&line.steer().await.message);
         assert_eq!(count == 0, took, "took {took}: {notes}");
+        world.end().await;
+    }
+}
+
+impl World {
+    /// The thread's next turn handed on `line` with a PDF of 60 pages of the
+    /// 100 its session may hold, its node saying nothing of it; the turn.
+    async fn hands_a_deck(&self, line: &mut Dialled) -> (StartTurn, pill_proto::TurnId) {
+        self.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), false).await;
+        let turn = line.turn().await;
+        assert_eq!(native(&turn.message).0, 1, "{:?}", turn.message);
+        let named = self.row().await.turn.expect("it runs, for the record");
+        assert!(turn.id.contains(named.as_str()), "the premise: its frame names it: {}", turn.id);
+        (turn, named)
+    }
+
+    /// Whether the session holds the 60 pages of [`World::hands_a_deck`], by
+    /// what a steer of 50 into the turn that runs is handed as.
+    async fn holds_the_deck(&self, line: &mut Dialled) -> bool {
+        self.shows_open(true).await;
+        self.hub.settle().await;
+        self.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+        let (count, notes) = native(&line.steer().await.message);
+        assert!(count == 1 || notes.contains("together"), "{notes}");
+        count == 0
+    }
+}
+
+fn start_of(turn: Option<&pill_proto::TurnId>) -> TurnMark {
+    TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: turn.cloned() }
+}
+
+fn end_of(turn: Option<&pill_proto::TurnId>) -> TurnMark {
+    TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: turn.cloned() }
+}
+
+/// A turn handed with a PDF of 60 pages ([`World::hands_a_deck`]), its line
+/// lost with no word of it, and a compaction handed ahead of it on the next:
+/// taken by the node, its start not said; that turn.
+async fn compacted_ahead_of_the_deck(name: &str) -> (World, Dialled, pill_proto::TurnId) {
+    let compacts: Vec<&str> = TAKES_FILES.iter().copied().chain([HUB_COMPACT_FEATURE]).collect();
+    let world = World::with_files_as(name, "claude-code", |config| config.cold_boundary_ms = 1_000).await;
+    let (mut old, go) = world.dial_into_the_window(&compacts).await;
+    world.up(&go).await;
+    world.ran(&mut old).await;
+    let (_, deck) = world.hands_a_deck(&mut old).await;
+    // Its line gone with no word of it, and the thread idle past its
+    // cache's lifetime by when its node is back: it is compacted ahead
+    // of that turn, made again.
+    let world = world.parted(false, old).await;
+    let role = world.made("role", world.owner.clone(), "role.create", json!({ "scope": { "kind": "project", "project": world.project }, "name": "Worker", "harness": "claude-code", "model": "m-files", "auto_compact_cold_over": 50_000 })).await;
+    {
+        let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        record.busy_timeout(SOON).unwrap();
+        let with = json!({ "role": role, "context": { "used": 60_000, "limit": 1_000_000 } }).to_string();
+        assert_eq!(record.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.as_str(), world.thread.as_str()]).unwrap(), 1);
+    }
+    world.clock.advance(2_000);
+    let (mut line, go) = world.dial_into_the_window(&compacts).await;
+    world.up(&go).await;
+    let compaction = line.turn().await;
+    assert!(compaction.compact.is_some(), "the premise: compacted first: {compaction:?}");
+    assert_eq!(world.row().await.turn.as_ref(), Some(&deck), "ahead of that very turn");
+    line.applied(&compaction.id).await;
+    world.hub.settle().await;
+    (world, line, deck)
+}
+
+/// The start of a compaction the hub hands ahead of a turn whose frame was
+/// sent before, and never taken, says nothing of that frame's files, whether
+/// it names no turn or that very one: the turn stopped behind it, they are
+/// not the session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compactions_start_takes_no_files_of_the_turn_it_goes_ahead_of() {
+    for names in [false, true] {
+        let (world, mut line, deck) = compacted_ahead_of_the_deck(&format!("compaction-start-{names}")).await;
+        line.piece(4, None, Some(start_of(names.then_some(&deck)))).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+
+        // The turn is stopped, its frame never sent again.
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+        line.applied(&stop.id).await;
+        line.piece(5, None, Some(end_of(names.then_some(&deck)))).await;
+        world.row_is("its turn ended", |row| row.turn.is_none()).await;
+        world.hub.settle().await;
+        world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+        let next = line.turn().await;
+        assert!(next.compact.is_none() && native(&next.message).0 == 0, "{next:?}");
+        line.begin(&next, 6).await;
+        assert!(!world.holds_the_deck(&mut line).await, "names it: {names}");
+        world.end().await;
+    }
+}
+
+/// The same compaction, its turn stopped before it began, so the hub lets go
+/// of both and hands the next turn: its start comes only then, by the name of
+/// the turn it went ahead of. The files sent for that turn are still not the
+/// session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compactions_start_come_after_the_next_turn_was_handed_takes_no_files() {
+    let (world, mut line, deck) = compacted_ahead_of_the_deck("compaction-late").await;
+    let sent = || world.hub.transcripts.view(&world.thread).unwrap().sent;
+    assert!(sent().starts_with(&format!("{deck}:{COMPACT_MESSAGE}")), "the premise: handed ahead of it: {}", sent());
+    world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+    let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+    line.applied(&stop.id).await;
+    world.row_is("its turn ended, the compaction not begun", |row| row.turn.is_none()).await;
+    world.hub.settle().await;
+    assert_eq!(sent(), "", "the premise: let go of");
+    world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+    let next = line.turn().await;
+    assert!(next.compact.is_none() && native(&next.message).0 == 0, "{next:?}");
+    let named = world.row().await.turn.expect("the next turn runs");
+    assert!(named != deck && sent().starts_with(named.as_str()), "the premise: handed last: {}", sent());
+
+    // Only now does its node say that the compaction began, and ended.
+    line.piece(4, None, Some(start_of(Some(&deck)))).await;
+    world.shows_open(true).await;
+    world.hub.settle().await;
+    line.piece(5, None, Some(end_of(Some(&deck)))).await;
+    world.shows_open(false).await;
+    world.hub.settle().await;
+    line.begin(&next, 6).await;
+    assert!(!world.holds_the_deck(&mut line).await);
+    world.end().await;
+}
+
+/// A turn given up unheard, the turn after it running: its start come late,
+/// by its name, says its node took it after all, so its files count. One that
+/// names no turn, one that cannot be read against the record, and another
+/// turn's say nothing of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_given_up_turns_late_start_counts_its_files_by_its_name_alone() {
+    use super::super::lifecycle::stands_for_test;
+    for (what, counts) in [("named", true), ("unnamed", false), ("unread", false), ("another", false)] {
+        let world = World::with_files(&format!("late-start-{what}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.ran(&mut line).await;
+        let (_, deck) = world.hands_a_deck(&mut line).await;
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+        line.applied(&stop.id).await;
+        world.row_is("its turn ended, unheard", |row| row.turn.is_none()).await;
+        world.hub.settle().await;
+        world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+        let next = line.turn().await;
+        line.begin(&next, 4).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+
+        let late = |mark: TurnMark| world.tell(Msg::Mark { thread: world.thread.clone(), seq: 5, mark });
+        match what {
+            "named" => late(start_of(Some(&deck))).await,
+            "unnamed" => late(start_of(None)).await,
+            "unread" => {
+                stands_for_test::unread(&world.thread);
+                late(start_of(Some(&deck))).await;
+            }
+            _ => late(start_of(Some(&pill_proto::IdGen::new().id(7)))).await,
+        }
+        assert_eq!(world.holds_the_deck(&mut line).await, counts, "{what}");
+        world.end().await;
+    }
+}
+
+/// A HEIC queued before its preview was made (in the background, the hub's
+/// FFmpeg still being installed) goes natively as that preview once its turn
+/// is made, where the hub keeps one for that very file by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_heics_preview_made_since_it_was_queued_goes_with_its_turn() {
+    for (what, goes) in [("made", true), ("of-other-bytes", false)] {
+        let world = World::with_files(&format!("heic-since-{what}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.running(&mut line).await;
+        let photo = kept("IMG_0454.heic", "image/heic", 2 << 20, Some((4032, 3024)));
+        world.send_file("photo", "Look", &photo, false).await;
+        world.row_is("it waits", |row| row.queued.iter().any(|message| message.attachments.iter().any(|att| att.id == photo.id && att.derivatives.is_empty()))).await;
+
+        let preview = pill_proto::Derivative { purpose: "preview".into(), mime: "image/jpeg".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_0454-preview.jpg".into(), size: 900 << 10 };
+        let mut now = pill_proto::AttachmentMeta { derivatives: vec![preview.clone()], ..photo.clone() };
+        if !goes {
+            now.sha256 = "ef".repeat(32);
+        }
+        let index = crate::attachments::Stores::under(&world.hub.config.data).uploads.join(".index");
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(index.join(format!("{}.json", photo.id)), serde_json::to_vec(&now).unwrap()).unwrap();
+
+        line.piece(2, None, Some(end_of(None))).await;
+        let message = line.turn().await.message;
+        let sent: Vec<_> = message.attachments.iter().map(|file| (file.path.as_str(), file.mime.as_str())).collect();
+        assert_eq!(sent, if goes { vec![(preview.path.as_str(), "image/jpeg")] } else { Vec::new() }, "{what}: {message:?}");
+        assert_eq!(message.staged.len(), 1, "{what}");
+        let staged = &message.staged[0];
+        assert_eq!((staged.native_is_preview, staged.preview_sha256.as_ref()), (goes, goes.then_some(&preview.sha256)), "{what}");
+        assert_eq!(staged.native_preview_max_bytes.is_none(), goes, "{what}: its node makes one only where the hub has none");
         world.end().await;
     }
 }

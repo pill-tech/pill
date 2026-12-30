@@ -515,8 +515,9 @@ test("main.tsx loads the hover lift right after the coarse-pointer sheet", () =>
 
 /** The clear-edge buttons pointer-hover.css casts no shade from: the Inbox's 32px circles (Dismiss, Tick, More, Snooze), a
  *  code block's 32px Wrap and Copy (a markdown code header; Play's command block), a Settings count's 36px presses, and
- *  an outcome head's Copy ID and More and an open task's Find (32px in a finger's 44px box, tablet-touch.css). */
-const CLEAR_EDGE = [".akno-x", ".apr", ".akd-more", ".akr .ra button", '[data-markdown="code-header"] button.u-wrap', '[data-markdown="code-header"] button.u-copy', ".cbhd .u-ib", ".us-step > .u-ib", ".mh.omh > .omc", ".mh.omh > .omb", ".mh.omh > .omb > .ib", ".tkd > .ih > .tf-open"];
+ *  an outcome head's Copy ID and More and an open task's Find (32px in a finger's 44px box, tablet-touch.css), and the
+ *  sidebar head's Search and New (36px in a finger's 44px box, sidebar-ux.css; a mouse's take the shade from a rule of their own). */
+const CLEAR_EDGE = [".akno-x", ".apr", ".akd-more", ".akr .ra button", '[data-markdown="code-header"] button.u-wrap', '[data-markdown="code-header"] button.u-copy', ".cbhd .u-ib", ".us-step > .u-ib", ".mh.omh > .omc", ".mh.omh > .omb", ".mh.omh > .omb > .ib", ".tkd > .ih > .tf-open", ".sh .ib"];
 
 /** A selector list split at its top-level commas (never one inside `:is(…)`, `:not(…)` or `[…]`). */
 const splitTop = (list) => {

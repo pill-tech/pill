@@ -17,6 +17,8 @@
 //                    one address on a subdomain (accounts.google.com), `upstream=path` with one address on another path. `own=1` a login
 //                    with a policy of its own. `offline=1` a page opened before its line is up (`__vaultLine()` opens one).
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
+//                    `unread=<n>` the hub could not read n of Work 1Password's logins, `unread=0` what else it keeps; `unread=late&n=<n>` those n
+//                    only from its next sync on.
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet; `dashlane=1` one that syncs Dashlane too, as `provider=dashlane`
@@ -85,6 +87,9 @@ const goneUp = q.get("gone") === "1";
 const pullOnly = q.get("pull") === "1";
 const upstreamToo = q.get("upstream") ?? "";
 const held = q.get("held") === "1";
+/** What a pull that could not read all of it leaves (`store_failed`): how many logins, and whether only once synced again. */
+const unreadLate = q.get("unread") === "late";
+const unreadMany = Number(unreadLate ? q.get("n") : q.get("unread")) || 0;
 // `mis=<source id>`: kept where its manager does not run, as one from before the hub refused that is: held with its code.
 const mis = q.get("mis") ?? "";
 const keptToo = q.get("kept") === "1";
@@ -112,7 +117,7 @@ const NOW = Date.now();
 const MAC = "nod_01M90GF409V5KE71TTKBFF69GW";
 const LNX = "nod_01M9LAB0STUD10L1NUX0000001";
 const SOURCES = [
-  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}) } },
+  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}), ...(q.has("unread") && !unreadLate ? { halted: false, consecutive_failures: 0, last_error_code: "store_failed", last_error_at: NOW - 40 * MIN } : {}) } },
   // Kept from before Apple Passwords was no longer offered.
   { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "pull_only", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: false } },
   { id: "vs_bw01", provider: "bitwarden", label: "Family Vaultwarden", locality: "hub", schedule: { every: "daily" }, has_credential: true, settings: { server_url: "https://vault.example.org", auth: "api_key" }, scope: { allow_domains: ["example.org"] }, status: { item_count: 41, last_pull_at: NOW - 3 * 24 * 60 * MIN, halted: true, consecutive_failures: 4, last_error_code: "bad_credential", last_error_at: NOW - 6 * 60 * MIN } },
@@ -262,6 +267,13 @@ Object.assign(globalThis, {
   __vaultAgain: () => refreshVault(true, { passive: true }).then(() => {}),
   __vaultAskAgain: () => refreshPartSecrets("ask_01LAB0000000000000000000001", "s", { force: true }).then(() => {}),
 });
+/** The logins of `unread=`, as the hub lists one whose sync it cannot read. */
+const UNREAD = new Set(SYNCED.filter((e) => e.source_id === "vs_1p01" && e.sync_state === "synced").slice(0, unreadMany).map((e) => e.name));
+const asRead = <E extends { name?: unknown }>(all: E[]): E[] => {
+  const sent = (globalThis as { __vault?: { sent?: unknown[][] } }).__vault?.sent ?? [];
+  if (!UNREAD.size || (unreadLate && !sent.some(([c]) => c === "vault.source_sync"))) return all;
+  return all.map((e) => (UNREAD.has(e.name as string) ? { ...e, sync_state: undefined, synced_at: undefined, provenance_unread: true, read_only: true } : e));
+};
 /** What is still kept, as the hub lists it after a delete. */
 const left = <E extends { name?: unknown }>(all: E[]): E[] => {
   const gone = (globalThis as { __vault?: { deleted?: unknown[] } }).__vault?.deleted ?? [];
@@ -298,13 +310,13 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
     },
     "vault.source_add": { kind: "vault_source_kept", id: "vs_new01" },
     "vault.settings_unlock": { settings_token: "vsu_lab" },
-    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : 0, pushed: 0, failed: 0 },
+    "vault.source_sync": { kind: "vault_synced", pulled: held ? 6 : 12, changed: 0, conflicts: 0, tombstoned: held ? 312 : 0, pushed: 0, failed: 0, ...(q.has("unread") ? { error: "store_failed" } : {}) },
   },
-  reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? askIn.then(() => ({ secrets: [], ...askSaid() })) : readFails ? Promise.reject(new Error("not the owner")) : { secrets: left(empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES) }) },
+  reads: { "secrets.list": (args: { ask?: string }) => (args?.ask ? askIn.then(() => ({ secrets: [], ...askSaid() })) : readFails ? Promise.reject(new Error("not the owner")) : { secrets: asRead(left(empty ? [] : noSources ? ENTRIES.filter((e) => !("source_id" in e)) : ENTRIES)) }) },
   refuse: {},
   workspace: {
     id: "workspace",
-    vault_sources: empty || noSources ? [] : need === "none" ? SOURCES.filter((s) => s.id === "vs_apw01" || s.id === "vs_pp01") : need === "one" ? SOURCES.filter((s) => s.id !== "vs_1p01" && s.id !== "vs_kpx01") : SOURCES,
+    vault_sources: empty || noSources ? [] : need === "none" ? SOURCES.filter((s) => s.id === "vs_apw01" || s.id === "vs_pp01") : need === "one" ? SOURCES.filter((s) => s.id !== "vs_1p01" && s.id !== "vs_kpx01") : need === "1p" ? SOURCES.filter((s) => s.id === "vs_1p01") : SOURCES,
     vault_policies: [
       { secret: "TRAVEL_CARD", assistant: { mode: "blanket", max_amount_minor: 50000, currency: "EUR", note: "" }, channels_may_approve: true, projects: { [PRJ_A]: { mode: "blanket", max_amount_minor: 20000, currency: "EUR" } }, allow_projects_list: !unlisted },
       { secret: "OPS_AMEX", assistant: { mode: "ask_each_time" }, channels_may_approve: false, projects: {}, allow_projects_list: !unlisted },

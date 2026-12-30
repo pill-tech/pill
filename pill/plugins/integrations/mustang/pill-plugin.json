@@ -183,15 +183,15 @@
       "compliance"
     ],
     "quick_examples": [
-      "--source invoice.pdf --no-notices (Read-only: always validates)",
-      "--source xrechnung.xml",
-      "-a validate --source invoice.pdf (Standard)",
-      "-a extract --source invoice.pdf --out invoice.xml (Standard)",
-      "-a metrics -d invoices --disable-file-logging (Standard)"
+      "--source /absolute/path/invoice.pdf --no-notices (Read-only: always validates)",
+      "--source /absolute/path/xrechnung.xml",
+      "-a validate --source /absolute/path/invoice.pdf (Standard)",
+      "-a extract --source /absolute/path/invoice.pdf --out /absolute/path/invoice.xml (Standard)",
+      "-a metrics -d /absolute/path/invoices --disable-file-logging (Standard)"
     ],
     "safety_notes": [
       "Read-only always validates: Pill pins --action=validate, so pass only --source and validation flags. --action is never yours to pass; on Standard name the action with -a (-a extract, -a ubl, -a visualize).",
-      "Always pass --source, and on Standard --out where an action writes: a missing one makes Mustang ask for it on stdin, and an answer there would name a file to write.",
+      "Name every file and folder by absolute path (--source, --out, -d), on the machine that keeps it: relative paths resolve from the run's working folder, which is a fresh, empty folder deleted when the call ends. Always pass --source, and on Standard --out where an action writes: a missing one makes Mustang ask for it on stdin, and an answer there would name a file to write.",
       "The validation report is XML on standard output: read the summary status of the whole file and of its pdf and xml parts, since a PDF/A error can leave the overall status valid.",
       "If a run says Mustang-CLI-2.27.0.jar is not installed right after it was installed, Java 11 or newer is missing from PATH: say so and stop, never reinstall in a loop.",
       "Validation runs offline: nothing about the invoice leaves the machine."

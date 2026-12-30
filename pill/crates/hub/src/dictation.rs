@@ -589,7 +589,8 @@ pub struct Dictation {
     /// How long a recording waits on it, in ms ([`FFMPEG_INSTALL_WITHIN`]).
     ffmpeg_wait_within_ms: AtomicU64,
     /// How long after a recording's install of it failed it is not fetched
-    /// again for another, in ms ([`FFMPEG_RETRY_COOLDOWN`]).
+    /// again for another, nor after a HEIC's for another HEIC, in ms
+    /// ([`FFMPEG_RETRY_COOLDOWN`]).
     ffmpeg_retry_cooldown_ms: AtomicU64,
     /// A test's builds in place of those pinned ([`Dictation::pin_ffmpeg`]).
     #[cfg(test)]
@@ -606,9 +607,51 @@ struct FfmpegInstall {
     background_tried: bool,
     /// Why the last install failed, until one is in place.
     error: Option<String>,
-    /// When the last install a recording started failed: none is fetched
-    /// again for a recording until [`FFMPEG_RETRY_COOLDOWN`] has passed.
-    failed_for_recording_at: Option<Instant>,
+    /// When the last install a recording started failed, and why: none is
+    /// fetched again for a recording until [`FFMPEG_RETRY_COOLDOWN`] has
+    /// passed, or one is in place.
+    failed_for_recording_at: Option<(Instant, String)>,
+    /// The same of the last a HEIC started, apart: neither's failure keeps
+    /// the other from its own try.
+    failed_for_heic_at: Option<(Instant, String)>,
+}
+
+impl FfmpegInstall {
+    /// Where the last failure of an install started for `cooldown` is kept.
+    fn failed_at(&mut self, cooldown: FfmpegCooldown) -> Option<&mut Option<(Instant, String)>> {
+        match cooldown {
+            FfmpegCooldown::None => None,
+            FfmpegCooldown::Recording => Some(&mut self.failed_for_recording_at),
+            FfmpegCooldown::Heic => Some(&mut self.failed_for_heic_at),
+        }
+    }
+
+    /// An install started for `cooldown` ended. In place, nothing that
+    /// failed before it is held against anyone.
+    fn ended(&mut self, installed: &Result<(), String>, cooldown: FfmpegCooldown) {
+        self.running = None;
+        self.error = installed.as_ref().err().cloned();
+        match installed {
+            Ok(()) => (self.failed_for_recording_at, self.failed_for_heic_at) = (None, None),
+            Err(why) => {
+                if let Some(failed_at) = self.failed_at(cooldown) {
+                    *failed_at = Some((Instant::now(), why.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// What an install of the hub's `ffmpeg` is started for: which failure
+/// before it holds it back ([`FFMPEG_RETRY_COOLDOWN`]), and which its own
+/// failure is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FfmpegCooldown {
+    /// The background: tried once a hub run whatever failed, and holding
+    /// back nothing after it.
+    None,
+    Recording,
+    Heic,
 }
 
 /// What came of asking for the hub's `ffmpeg`.
@@ -617,8 +660,8 @@ enum FfmpegAsk {
     Nothing,
     /// An install runs: what says once it ends.
     Waiting(tokio::sync::watch::Receiver<Option<Result<(), String>>>),
-    /// A recording's install of it failed a moment ago, for this reason:
-    /// not fetched again yet.
+    /// An install of it for the same (a recording, a HEIC) failed a moment
+    /// ago, for this reason: not fetched again yet.
     CoolingDown(String),
 }
 
@@ -1171,7 +1214,8 @@ impl Dictation {
     }
 
     /// How long a recording waits on the hub's install of `ffmpeg`, and how
-    /// long after a recording's install failed none is fetched again: for
+    /// long after a recording's (or a HEIC's) failed none is fetched again
+    /// for another: for
     /// tests ([`FFMPEG_INSTALL_WITHIN`], [`FFMPEG_RETRY_COOLDOWN`]).
     pub fn set_ffmpeg_timing(&self, wait_within: Duration, retry_cooldown: Duration) {
         self.ffmpeg_wait_within_ms.store(ms(wait_within), Ordering::Relaxed);
@@ -1180,9 +1224,10 @@ impl Dictation {
 
     /// Starts the hub's install of `ffmpeg` while `wanted` (asked under the
     /// lock, so one that just ended is not fetched again), unless one runs
-    /// (that one is waited on then). For a recording (`for_recording`), not
-    /// again within [`FFMPEG_RETRY_COOLDOWN`] of a recording's that failed.
-    fn start_ffmpeg(&self, why: &str, wanted: impl FnOnce() -> bool, for_recording: bool) -> FfmpegAsk {
+    /// (that one is waited on then). For a recording or a HEIC (`cooldown`),
+    /// not again within [`FFMPEG_RETRY_COOLDOWN`] of one for the same that
+    /// failed.
+    fn start_ffmpeg(&self, why: &str, wanted: impl FnOnce() -> bool, cooldown: FfmpegCooldown) -> FfmpegAsk {
         let Some(pin) = self.pinned_ffmpeg() else { return FfmpegAsk::Nothing };
         let Some(me) = self.me.upgrade() else { return FfmpegAsk::Nothing };
         let done = {
@@ -1193,12 +1238,10 @@ impl Dictation {
             if !wanted() {
                 return FfmpegAsk::Nothing;
             }
-            if for_recording {
-                let cooldown = Duration::from_millis(self.ffmpeg_retry_cooldown_ms.load(Ordering::Relaxed));
-                if let (Some(at), Some(why)) = (install.failed_for_recording_at, &install.error) {
-                    if at.elapsed() < cooldown {
-                        return FfmpegAsk::CoolingDown(why.clone());
-                    }
+            let lasts = Duration::from_millis(self.ffmpeg_retry_cooldown_ms.load(Ordering::Relaxed));
+            if let Some((at, why)) = install.failed_at(cooldown).and_then(|failed_at| failed_at.as_ref()) {
+                if at.elapsed() < lasts {
+                    return FfmpegAsk::CoolingDown(why.clone());
                 }
             }
             let (done, waiting) = tokio::sync::watch::channel(None);
@@ -1218,12 +1261,7 @@ impl Dictation {
                 Ok(()) => eprintln!("pill-hub: dictation: ffmpeg {} is installed", pin.version),
                 Err(why) => eprintln!("pill-hub: dictation: ffmpeg did not install: {why}"),
             }
-            {
-                let mut install = me.ffmpeg_locked();
-                install.running = None;
-                install.error = installed.as_ref().err().cloned();
-                install.failed_for_recording_at = (for_recording && installed.is_err()).then(Instant::now);
-            }
+            me.ffmpeg_locked().ended(&installed, cooldown);
             done.send_replace(Some(installed));
         });
         FfmpegAsk::Waiting(waiting)
@@ -1254,7 +1292,7 @@ impl Dictation {
             }
         }
         let why = if runners::installed_ffmpeg(&self.data).is_some() { "the hub's own is from an older pin" } else { why };
-        let _ = self.start_ffmpeg(why, || self.ffmpeg_install_due(&pin), false);
+        let _ = self.start_ffmpeg(why, || self.ffmpeg_install_due(&pin), FfmpegCooldown::None);
     }
 
     /// `ffmpeg` ready for a recording that needs it: the hub's install of
@@ -1266,7 +1304,7 @@ impl Dictation {
     /// [`NO_FFMPEG`]).
     async fn ensure_ffmpeg_ready(&self) -> Result<(), String> {
         let could_not = |why: &str| format!("{NO_FFMPEG}; the hub could not install it itself: {}", short(why));
-        let waiting = match self.start_ffmpeg("a recording needs it", || !self.local.makes_wav(), true) {
+        let waiting = match self.start_ffmpeg("a recording needs it", || !self.local.makes_wav(), FfmpegCooldown::Recording) {
             FfmpegAsk::Nothing => return Ok(()),
             FfmpegAsk::CoolingDown(why) => return Err(could_not(&why)),
             FfmpegAsk::Waiting(waiting) => waiting,
@@ -1292,7 +1330,7 @@ impl Dictation {
     /// from an older pin is taken for it. Its install started (or the one
     /// running joined) and waited on at most `within`, never past
     /// [`FFMPEG_INSTALL_WITHIN`], and going on after that; not started
-    /// within [`FFMPEG_RETRY_COOLDOWN`] of one that failed. Whether it is in
+    /// within [`FFMPEG_RETRY_COOLDOWN`] of a HEIC's that failed. Whether it is in
     /// place now: never where none is pinned.
     pub async fn ensure_pinned_ffmpeg_for_heic(&self, within: Duration) -> bool {
         let Some(pin) = self.pinned_ffmpeg() else { return false };
@@ -1300,7 +1338,7 @@ impl Dictation {
         if in_place() {
             return true;
         }
-        if let FfmpegAsk::Waiting(waiting) = self.start_ffmpeg("a HEIC picture needs it", || !in_place(), true) {
+        if let FfmpegAsk::Waiting(waiting) = self.start_ffmpeg("a HEIC picture needs it", || !in_place(), FfmpegCooldown::Heic) {
             let within = within.min(Duration::from_millis(self.ffmpeg_wait_within_ms.load(Ordering::Relaxed)));
             let _ = tokio::time::timeout(within, runner_waited(waiting)).await;
         }
@@ -5214,12 +5252,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// A HEIC the pinned `ffmpeg` cannot read is tried by it once each time:
-    /// as it is installed for it, then once a look, never again for finding
-    /// it in place.
+    /// A HEIC the pinned `ffmpeg` cannot read is tried by it as it is kept,
+    /// and once more as it is looked at, however often it is after: never
+    /// again for finding it in place.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_heic_the_pinned_ffmpeg_cannot_read_is_tried_by_it_once_a_look() {
+    async fn a_heic_the_pinned_ffmpeg_cannot_read_is_not_tried_by_it_at_every_look() {
         use crate::attachments::{keep_upload, picture_preview, with_heif_preview, Stores};
         let ffmpeg = HeicFfmpeg::new("unreadable", false).await;
         let (dictation, dir) = on_a_machine_with_ffmpeg("heic-unreadable", vec![ffmpeg.pin.clone()]);
@@ -5230,14 +5268,20 @@ pub(crate) mod tests {
         assert!(!picture_preview(root, &first.id, Some(&dictation)).await);
         // One try runs it twice: scaled as it is read, then at its full size.
         assert_eq!((ffmpeg.ran(), dictation.pinned_ffmpeg_in_place()), (2, true), "installed for it, and tried");
-        assert!(!picture_preview(root, &first.id, Some(&dictation)).await);
-        assert_eq!(ffmpeg.ran(), 4, "looked at again: once more");
+        for _ in 0..3 {
+            assert!(!picture_preview(root, &first.id, Some(&dictation)).await);
+        }
+        assert_eq!(ffmpeg.ran(), 2, "looked at again: not once more");
         let had_pinned = dictation.pinned_ffmpeg_in_place();
         let next = keep_upload(&stores, &ffmpeg.heic, Some("IMG_0455.heic"), None, 1).unwrap();
-        assert_eq!(ffmpeg.ran(), 6, "tried as it is kept");
+        assert_eq!(ffmpeg.ran(), 4, "tried as it is kept");
         assert_eq!(with_heif_preview(root, next.clone(), &dictation, had_pinned).await, next);
         assert!(crate::attachments::heif_preview_later(root, &next, &dictation, had_pinned).is_none());
-        assert_eq!((ffmpeg.ran(), ffmpeg.asked.load(Ordering::SeqCst)), (6, 1), "and not again after");
+        assert_eq!((ffmpeg.ran(), ffmpeg.asked.load(Ordering::SeqCst)), (4, 1), "and not again after");
+        for _ in 0..2 {
+            assert!(!picture_preview(root, &next.id, Some(&dictation)).await);
+        }
+        assert_eq!(ffmpeg.ran(), 6, "another file, the same bytes: tried at its own first look");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5254,6 +5298,47 @@ pub(crate) mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1, "cooling down");
         dictation.set_ffmpeg_timing(FFMPEG_INSTALL_WITHIN, Duration::ZERO);
         assert!(dictation.ensure_pinned_ffmpeg_for_heic(within).await);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An install that failed for a HEIC never keeps a recording from its own
+    /// try, nor one for a recording a HEIC; each is held back by its own
+    /// alone, saying its own reason; and one in place clears both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_install_for_a_heic_and_one_for_a_recording_cool_down_apart() {
+        let (pin, asked) = ffmpeg_served("#!/bin/sh\necho stand-in\n", true).await;
+        let (dictation, dir) = on_a_machine_with_ffmpeg("cooldowns-apart", vec![pin]);
+        let asks = |cooldown| match dictation.start_ffmpeg("a test needs it", || true, cooldown) {
+            FfmpegAsk::Nothing => panic!("one is pinned"),
+            FfmpegAsk::Waiting(waiting) => Ok(waiting),
+            FfmpegAsk::CoolingDown(why) => Err(why),
+        };
+        for (failed, other) in [(FfmpegCooldown::Heic, FfmpegCooldown::Recording), (FfmpegCooldown::Recording, FfmpegCooldown::Heic)] {
+            *dictation.ffmpeg_locked() = FfmpegInstall::default();
+            dictation.ffmpeg_locked().ended(&Err(format!("no route for {failed:?}")), failed);
+            assert_eq!(asks(failed).unwrap_err(), format!("no route for {failed:?}"));
+            // The other's failure neither ends this one's nor speaks for it.
+            dictation.ffmpeg_locked().ended(&Err("no room".into()), other);
+            assert_eq!(asks(failed).unwrap_err(), format!("no route for {failed:?}"));
+            assert_eq!(asks(other).unwrap_err(), "no room");
+            // Nor does the background's, which holds nothing back.
+            dictation.ffmpeg_locked().ended(&Err("no answer".into()), FfmpegCooldown::None);
+            assert_eq!(asks(failed).unwrap_err(), format!("no route for {failed:?}"));
+            let mut install = dictation.ffmpeg_locked();
+            install.ended(&Ok(()), other);
+            assert!(install.failed_for_heic_at.is_none() && install.failed_for_recording_at.is_none() && install.error.is_none(), "in place: all is clear");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "none was fetched for these");
+        // As it goes: the first archive served is not the one pinned, so a
+        // HEIC's install fails; a recording's is fetched at once all the same.
+        let within = Duration::from_secs(20);
+        assert!(!dictation.ensure_pinned_ffmpeg_for_heic(within).await);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(asks(FfmpegCooldown::Heic).is_err(), "cooling down");
+        let waiting = asks(FfmpegCooldown::Recording).expect("not held back by a HEIC's");
+        assert_eq!(tokio::time::timeout(within, runner_waited(waiting)).await.expect("fetched"), Ok(()));
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

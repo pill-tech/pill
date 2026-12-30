@@ -120,3 +120,9 @@ Run in a clean cloud sandbox (Ubuntu 24.04, Linux x86_64) with the same `uv tool
 - `prowler iac --scan-path <folder> --output-formats json-ocsf` on a two-file fixture (a Terraform S3 bucket with a public ACL and an SSH security group open to `0.0.0.0/0`, and a privileged Kubernetes pod running as root), with the Trivy 0.77.0 release pinned by the Trivy built-in on `PATH`: exit code 3 (findings), 179 OCSF Detection Findings (`class_uid` 2004), 30 of them `FAIL` (12 Terraform, 18 Kubernetes), among them AWS-0086 and AWS-0092 (public S3 ACL).
 - The same `iac` run under `strace -f` (every child's writes and connects): Prowler routes Trivy through its loopback proxy, so a request to `check.trivy.dev` would show as a plain-text `CONNECT`. With the manifest's environment no write names `check.trivy.dev`; a control run with the two `TRIVY_*` overrides removed does.
 - Only Linux x86_64 was installed end to end.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 5.55.0: the default output folder is `getcwd() + "/output"` (`prowler/config/config.py`), so reports written without `-o/--output-directory` are deleted with the run's folder. The quick examples and a safety note pass `-o` by absolute path.

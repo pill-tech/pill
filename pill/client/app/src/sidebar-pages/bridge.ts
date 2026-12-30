@@ -1216,6 +1216,19 @@ export class Bridge {
     return { errors: this.errors.latest(), console: this.console.latest() };
   }
 
+  /**
+   * Every `localStorage` write the rate still holds, sent now. For the app alone, as the mount ends or the app itself may
+   * be going: a View that could ask for it would write past its rate.
+   */
+  flushLs(): void {
+    if (this.lsTimer !== null) this.clock.clear(this.lsTimer);
+    this.lsTimer = null;
+    for (const [k, v] of Array.from(this.lsDirty)) {
+      this.lsDirty.delete(k);
+      this.lsSend(k, v);
+    }
+  }
+
   /** Nothing more is heard or sent: the port is closed, every feed is stopped and the ready wait ends. */
   revoke(): void {
     if (this.revoked) return;
@@ -1223,13 +1236,8 @@ export class Bridge {
     if (this.readyTimer !== null) this.clock.clear(this.readyTimer);
     this.readyTimer = null;
     for (const id of Array.from(this.feeds.keys())) this.unsubscribe(id);
-    // Writes already taken still finish (they are the member's): what the rate held is sent now. Nothing more is heard.
-    if (this.lsTimer !== null) this.clock.clear(this.lsTimer);
-    this.lsTimer = null;
-    for (const [k, v] of Array.from(this.lsDirty)) {
-      this.lsDirty.delete(k);
-      this.lsSend(k, v);
-    }
+    // Writes already taken still finish (they are the member's). Nothing more is heard.
+    this.flushLs();
     const lsStop = this.lsStop;
     this.lsStop = null;
     this.lsEarly = [];

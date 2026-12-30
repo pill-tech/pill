@@ -66,6 +66,13 @@ The query: `*[_type == {quoted:type} && _updatedAt >= {quoted:cursor}] | order(_
 - **Newest first, from the cursor.** The first poll notes the newest page and passes nothing on, whatever the size of the dataset. That one page is all there is to catch up on, as it holds at most 100 of the 256 items a poll reads, so what is published after it is told by the second poll (`take_items`, `crates/trigger-engine/src/take.rs`). More than 100 published between two polls: the oldest of them are missed.
 - **Drafts.** `--api-version` is pinned: from `v2025-02-19` on a query reads published documents unless told otherwise. Deletions leave nothing to list and are not told.
 
+## Per-run working folder (2026-12-21)
+
+Every run starts in a fresh, empty working folder of its own, removed when the run ends. Checked on the pinned `8.40.1`:
+
+- `sanity deploy` finds the project from `sanity.cli.{ts,js}` in the working folder. From an empty folder it stops with `ProjectRootNotFoundError: No project root found`, and passing the studio folder as its `[SOURCEDIR]` argument does not change that. `deploy` has no flag that names the project's root, so it does not work in Pill yet: the safety notes send it to the member's own terminal.
+- `sanity datasets export [NAME] [DESTINATION]` takes the destination file path as an argument, so the safety notes ask for an absolute one.
+
 ## Known gaps
 
 - One flow per manifest, either `oauth_pkce` or `api_key_guided`. Sanity publishes no public OAuth client for third parties, so this is `api_key_guided` with a project token.

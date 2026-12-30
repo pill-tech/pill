@@ -351,6 +351,14 @@ test("a background command's sheet: its command and its output are the same roun
   assert.match(canvas, /(?:^|\n)\.jo\{[^}]*background:var\(--ground\)\}/);
   assert.match(thread, /\.job-sheet \.jos\{[^}]*align-content:center/);
   assert.match(canvas, /\.jo>\.jos:first-child\{border-top:0\}/);
+  // A reason's column gives way before Copy drops under it: "Failed", it and a finger's Copy fit in a 320px phone's row.
+  assert.match(thread, /\.job-sheet \.jos>\.q\.one\{flex:1 1 6rem;/);
+});
+
+test("in Windows' High Contrast a kit code block and a command sheet's output have an edge, a border: a numbered block's sticky gutter covers an outline", () => {
+  const edge = (css, sel) => new RegExp(`@media \\(forced-colors: ?active\\) ?\\{\\s*${sel} ?\\{\\s*border: ?1px solid CanvasText;?\\s*\\}\\s*\\}`).test(css);
+  assert.ok(edge(sheetOf("design/unified.css"), "\\.u-code"), "the kit's block, wherever it stands");
+  assert.ok(edge(sheetOf("design/thread-unified.css"), "\\.job-sheet \\.jo"), "the sheet's output");
 });
 
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {

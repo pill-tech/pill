@@ -578,7 +578,7 @@ pub async fn pill_workspace_use_this_computer(window: WebviewWindow, app: AppHan
         }
         // One still draining since Pill connected elsewhere: gone first.
         drop(shell.hub.lock().unwrap_or_else(|e| e.into_inner()));
-        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref())));
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()), &shell.starts, &shell.quitting));
         let running = booted.map_err(|why| {
             say(&shell.data, &why);
             Why::Start

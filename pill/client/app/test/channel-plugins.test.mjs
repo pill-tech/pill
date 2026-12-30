@@ -46,6 +46,19 @@ test("oneEach: every iMessage provider pill.dev ships stays, each named by its p
   ]);
 });
 
+test("a plugin's row from before names were checked is said in plain text, folded and named as any other", () => {
+  const old = byHand("dev.someone.old", "Lab\u202Eved\nx (By\u200Bme)");
+  assert.equal(C.channelNameOf(old), "Lab\\u{202e}ved\\u{a}x");
+  assert.equal(C.viaOf(old), "By\\u{200b}me");
+  assert.equal(C.viaOf({ via: "By\u202Eme" }), "By\\u{202e}me");
+  assert.deepEqual(listed(C.oneEach([old, ...SHIPPED.slice(3)]))[0], ["dev.someone.old", "Lab\\u{202e}ved\\u{a}x"]);
+  assert.deepEqual(listed(C.oneEach([old, byHand("dev.someone.older", "Lab\u202Eved\nx (By\u200Bme)")])).length, 1, "still one a service and provider");
+  assert.equal(C.defaultChannelName(old), "Lab\\u{202e}ved\\u{a}x", "never a channel named so");
+  assert.deepEqual(C.fieldsOf([{ name: "key", label: "Key\u202E\nforged", kind: "secret" }]).map((f) => [f.name, f.label]), [["key", "Key\\u{202e} forged"]]);
+  // Any other name is as it was.
+  for (const same of ["iMessage", "Café 沙箱", "Lab \u{1F468}\u200D\u{1F4BB}", "می\u200Cخواهم"]) assert.equal(C.channelNameOf(byHand("x.y", `${same} (Sendblue)`)), same);
+});
+
 test("oneEach: a hand-installed duplicate is folded away unless a channel runs on it; a new provider stays", () => {
   const more = [...SHIPPED, byHand("dev.someone.imessage", "iMessage"), byHand("dev.someone.sendblue", "iMessage (sendblue)"), byHand("dev.someone.whatsapp", "WhatsApp"), byHand("dev.someone.bb", "iMessage (BlueBubbles)")];
   assert.deepEqual(
@@ -260,4 +273,6 @@ test("M4 (#14434): one built-in predicate for a channel's removal and the plugin
   assert.match(lines, /const byHand = attachedByHand\(entry\(\), pluginRow\(\)\);/, "a channel's removal");
   assert.match(lines, /const bundled = \(\) => shipsWithPill\(entry\(\), row\(\)\);/, "the plugin page");
   assert.doesNotMatch(lines, /!entry\(\)!\.builtIn|entry\(\)\?\.builtIn \|\|/, "no second predicate of its own");
+  assert.match(lines, /shownName\(str\(pluginRow\(\)\?\.name\)\) \|\| shownName\(pluginId\(\)\)\}/, "a plugin with no name is said by its id in plain text");
+  assert.match(lines, /shownName\(str\(row\(\)\?\.name\)\) \|\| shownName\(props\.id\)\)/, "on its own page too");
 });

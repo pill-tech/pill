@@ -20,8 +20,7 @@ import "../i18n/catalogs/en/jobs";
 /**
  * Whether a thread runs in an Isolated VM: where it runs as the hub places it (`effectiveTarget`: its own target,
  * else its role's, else its project's, else the workspace's, a thread that lives on a machine never taking a sandbox
- * it cannot run in). Its commands run only in the VM, so Play and the terminal are not offered (the hub refuses them
- * too).
+ * it cannot run in). Its commands run only in the VM, so Play is not offered (the hub refuses it too).
  */
 export function useIsolated(thread: () => string | null | undefined): () => boolean {
   const row = useRow("thread", () => thread() ?? null);

@@ -309,6 +309,8 @@ export interface Look {
   /** The surface under it, as the page draws it. */
   ground: string;
   dark: boolean;
+  /** On a dark surface, its metal mirrors the lit room and not the surface: what a small picture of it needs (art/). */
+  lit?: boolean;
 }
 
 /** Once all that was asked of the graphics chip is done: how long that took (ms). The page goes on meanwhile. */
@@ -421,7 +423,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   gl.uniform1i(u("uPrint"), 0);
   gl.uniform1f(u("uPrintRows"), ROWS);
   gl.uniform3fv(u("uGround"), lin(look.ground));
-  gl.uniform1f(u("uDark"), look.dark ? 1 : 0);
+  gl.uniform1f(u("uDark"), look.dark ? (look.lit ? 2 : 1) : 0);
   gl.uniform1f(u("uFloor"), s.floor ?? -1.75);
   gl.uniform1f(u("uShade"), s.shade ?? (look.dark ? 0.85 : 0.3));
   gl.uniform1f(u("uSweep"), s.sweep ?? 9);

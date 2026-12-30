@@ -860,8 +860,7 @@ impl Manifest {
         if let Err(why) = self.protocol() {
             wrong.push(why);
         }
-        let reverse_dns = Regex::new(r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$").unwrap();
-        if !reverse_dns.is_match(&self.id) {
+        if !pill_proto::places::plugin_id_ok(&self.id) {
             wrong.push(format!("id {:?} is not reverse-DNS, e.g. dev.example.channel", self.id));
         }
         // One rule for every plugin's id, a channel's as an integration's
@@ -872,8 +871,9 @@ impl Manifest {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        let version = Regex::new(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$").unwrap();
-        if !version.is_match(&self.version) {
+        if let Some(long) = pill_proto::places::plugin_version_long(&self.version) {
+            wrong.push(format!("version {long}"));
+        } else if !pill_proto::places::plugin_version_ok(&self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != "channel" {
@@ -1105,6 +1105,11 @@ impl Manifest {
             if file.split(['/', '\\']).any(|part| part == "..") {
                 wrong.push(format!("permissions.files {file:?} goes back up (..): name the file itself"));
             }
+            // As the record holds it when the plugin is attached: one that
+            // passes here is not refused there.
+            if let Err(why) = pill_proto::places::check_plain_name("a file it may read", file) {
+                wrong.push(format!("permissions.files {file:?}: {why}"));
+            }
         }
         wrong
     }
@@ -1145,6 +1150,20 @@ mod tests {
         assert_eq!(wrong(&manifest), 0);
         manifest.permissions.files = ["/srv/../hub/keys.db", "~/..", "..", "C:\\a\\..\\hub", "/srv/x/.."].map(String::from).to_vec();
         assert_eq!(wrong(&manifest), 5);
+    }
+
+    #[test]
+    fn a_file_asked_for_is_plain_text_as_the_record_holds_it() {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel/pill-plugin.json");
+        let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+        for bad in ["", " ", "/srv/a\nforged", "/srv/a\tb", "/srv/\u{202E}a", "/srv/a\u{200B}", "\u{200D}"] {
+            manifest.permissions.files = vec![bad.into()];
+            let wrong = manifest.check(None);
+            assert!(matches!(wrong.as_slice(), [why] if why.starts_with("permissions.files") && why.contains("a file it may read")), "{bad:?}: {wrong:?}");
+            assert!(wrong[0].chars().all(pill_proto::places::sandbox_provider_name_takes), "{wrong:?}");
+        }
+        manifest.permissions.files = vec!["~/Library/Café notes".into(), "/srv/沙箱".into()];
+        assert_eq!(manifest.check(None), Vec::<String>::new());
     }
 
     #[test]

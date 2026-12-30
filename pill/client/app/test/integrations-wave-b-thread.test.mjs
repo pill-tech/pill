@@ -124,6 +124,57 @@ test("the suggestion: read from the entry, or from the call's task and what it r
   assert.deepEqual(S.answerOf('result: {"suggestions":[]}'), { suggestions: [] });
 });
 
+test("the suggestion: one the hub could not read is never offered, nor another in its place", () => {
+  const suggestions = [{ id: "notion", connected: false }, { id: "github", connected: true }];
+  const read = (input, output) => S.readSuggestion(null, { input: { task: "x", ...input }, output: JSON.stringify(output) });
+  const card = (integrations, connected = []) => ({ integrations, connected, reason: "x", state: "open" });
+  // Every one the agent named: no card, by either of a built-in's ids, in any case.
+  for (const input of [{ integration: "sentry" }, { integrations: ["sentry"] }, { integrations: ["dev.pill.Sentry", "SENTRY"] }]) {
+    assert.equal(read(input, { suggestions, unreadable: ["sentry"] }), null, JSON.stringify(input));
+    assert.equal(read(input, { suggestions: [suggestions[1]], unreadable: ["sentry"] }), null, `${JSON.stringify(input)}: nor those connected`);
+  }
+  // Some of them: the rest, as named.
+  assert.deepEqual(read({ integrations: ["sentry", "betterstack", "github"] }, { suggestions, unreadable: ["sentry"] }), card(["betterstack", "github"], ["github"]));
+  // None named: never one that could not be read, were it listed.
+  assert.deepEqual(read({}, { suggestions, unreadable: ["notion"] }), card(["github"], ["github"]));
+  assert.equal(read({}, { suggestions, unreadable: ["notion", "github"] }), null);
+  // None unread, said or not (a hub from before says nothing): as ever.
+  for (const output of [{ suggestions }, { suggestions, unreadable: [] }]) {
+    assert.deepEqual(read({ integrations: ["sentry"] }, output), card(["sentry"]));
+    assert.deepEqual(read({}, output), card(["notion"]));
+  }
+});
+
+test("the suggestion: cut short by its harness, one the hub could not read is still never offered", () => {
+  // As the hub writes it: `unreadable` first, then rows long enough to be cut.
+  const row = (id, connected) => ({ id, connected, description: `${id} says "{[…]}" `.repeat(60) });
+  const suggestions = [row("notion", false), row("github", true), row("linear", false)];
+  const whole = (unreadable) => JSON.stringify(unreadable ? { unreadable, suggestions } : { suggestions });
+  // OpenCode keeps 4,096 bytes and an ellipsis; the others more, and say so.
+  const cuts = [(text) => `${Buffer.from(text).subarray(0, 4096).toString("utf8")}…`, (text) => `${text.slice(0, 4000)}\n… [truncated]`];
+  const card = (integrations) => ({ integrations, connected: [], reason: "x", state: "open" });
+  for (const cut of cuts) {
+    const read = (input, unreadable) => {
+      const output = cut(whole(unreadable));
+      assert.throws(() => JSON.parse(output), "the premise: no JSON");
+      assert.ok(Buffer.byteLength(whole(unreadable)) > 4096, "the premise: cut");
+      return S.readSuggestion(null, { input: { task: "x", ...input }, output });
+    };
+    for (const input of [{ integration: "sentry" }, { integrations: ["sentry"] }, { integrations: ["dev.pill.Sentry", "SENTRY"] }]) assert.equal(read(input, ["sentry"]), null, JSON.stringify(input));
+    assert.equal(read({ integrations: ["sentry", "betterstack"] }, ["betterstack", "sentry"]), null, "every one named");
+    // Some of them: the rest, as named.
+    assert.deepEqual(read({ integrations: ["sentry", "betterstack"] }, ["sentry"]), card(["betterstack"]));
+    // None unread: what the agent named is offered, as ever; with none named there is nothing to tell from.
+    assert.deepEqual(read({ integrations: ["sentry"] }, null), card(["sentry"]));
+    assert.equal(read({}, null), null);
+    assert.equal(read({}, ["sentry"]), null);
+  }
+  // Only what the answer begins with counts, never words within a row; a list itself cut tells nothing and throws nothing.
+  assert.deepEqual(S.answerOf('{"suggestions":[{"id":"a","note":"{\\"unreadable\\":[\\"sentry\\"]}"},{"id"…'), {});
+  assert.deepEqual(S.answerOf('{"unreadable":["sen…'), {});
+  assert.deepEqual(S.answerOf('result: { "unreadable": ["sentry"], "suggestions": [{…'), { unreadable: ["sentry"] });
+});
+
 test("the setup card's words: its question, its buttons, its first line", () => {
   assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }]), "Connect Sentry?");
   assert.equal(S.askOf([{ name: "Sentry", auth: "oauth_pkce" }, { name: "Better Stack", auth: "api_key_guided" }]), "Connect Sentry or Better Stack?");

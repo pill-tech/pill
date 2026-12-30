@@ -2864,6 +2864,7 @@ fn pill_template(tool: &str, args: &Value) -> Option<Said> {
         "files_write_on_node" => on_file("Writing", "Wrote", &given(args, &["path"]).unwrap_or_default()),
         "files_edit_on_node" => on_file("Editing", "Edited", &given(args, &["path"]).unwrap_or_default()),
         "files_move_on_node" => on_file("Moving", "Moved", &given(args, &["from", "path"]).unwrap_or_default()),
+        "files_send_to_node" => on_file("Sending", "Sent", &given(args, &["path"]).unwrap_or_default()),
         "files_delete_on_node" => on_file("Deleting", "Deleted", &given(args, &["path"]).unwrap_or_default()),
         "files_mkdir_on_node" => match given(args, &["path"]).map(|path| short_path(&path)).filter(|folder| !folder.is_empty()) {
             Some(folder) => said(format!("Creating folder {folder}"), format!("Created folder {folder}"), C::Edit),
@@ -3902,6 +3903,7 @@ mod tests {
             (pill("files_write_on_node", json!({})), "Writing file", "Wrote file", ActionCategory::Edit, "files_write_on_node"),
             (pill("files_edit_on_node", json!({ "path": "/srv/app/router.rs", "old_text": "a", "new_text": "b" })), "Editing router.rs", "Edited router.rs", ActionCategory::Edit, "files_edit_on_node"),
             (pill("files_move_on_node", json!({ "from": "~/a/draft.md", "to": "~/b/final.md" })), "Moving draft.md", "Moved draft.md", ActionCategory::Edit, "files_move_on_node"),
+            (pill("files_send_to_node", json!({ "node": "MacBook", "from": "dist/app.zip", "path": "~/Downloads/app.zip" })), "Sending app.zip", "Sent app.zip", ActionCategory::Edit, "files_send_to_node"),
             (pill("files_delete_on_node", json!({ "path": "~/tmp/old.log" })), "Deleting old.log", "Deleted old.log", ActionCategory::Edit, "files_delete_on_node"),
             (pill("files_mkdir_on_node", json!({ "path": "~/notes/2027" })), "Creating folder 2027", "Created folder 2027", ActionCategory::Edit, "files_mkdir_on_node"),
             (pill("files_mkdir_on_node", json!({})), "Creating a folder", "Created a folder", ActionCategory::Edit, "files_mkdir_on_node"),

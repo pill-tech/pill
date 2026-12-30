@@ -381,14 +381,16 @@ pub struct Threads {
     stopping: Mutex<HashSet<ThreadId>>,
     /// Threads whose held messages wait for the hub's next turn: they were
     /// sent into a turn that the member stopped or that was cut, or they
-    /// would have begun a turn the thread had no token for. They start no
+    /// would have begun a turn the thread had no token for, or the thread's
+    /// foreground moved to another chat ([`Moving::to`]). They start no
     /// turn of their own and go into the next turn the hub starts, or with
     /// the next message from the member or another thread when that one may
     /// begin a turn (the thread still has its token).
     for_next_turn: Mutex<HashSet<ThreadId>>,
     /// Threads whose kept messages the hub's new turn has freed, until that
-    /// turn has begun an action or ended: before its first step, giving one
-    /// could stop the turn where it stands.
+    /// turn has begun an action or ended (or at once, where it was over
+    /// already): before its first step, giving one could stop the turn where
+    /// it stands.
     kept_for_step: Mutex<HashSet<ThreadId>>,
     /// Threads whose running turn the hub asked to stop, until the turn's end
     /// is read.
@@ -808,6 +810,10 @@ impl Default for Threads {
     }
 }
 
+/// How long after a thread's follower failed with something held it is told
+/// of it again ([`ensure`]).
+const HELD_TOLD_AGAIN: Duration = Duration::from_secs(1);
+
 /// Start the task for a thread, if it has none. As it is called it only
 /// looks at whether the thread's row is here, by the row's primary key's
 /// index alone ([`crate::store::Store::thread_exists`]), and marks the
@@ -844,9 +850,15 @@ pub fn ensure(node: &Arc<Node>, thread: &ThreadId) {
         // The chat last followed, and whether what it holds is read to let
         // the thread's `live` mark go: never after a move to a chat whose
         // row could not be read (that old chat says nothing of the new one).
+        // What is held for the thread goes on with it from chat to chat. None
+        // at first: one kept from before a restart of the node is given again
+        // by the node's start, never from here.
+        let mut held = HeldOver::default();
+        // Whether it stopped, other than by settling, with something held.
+        let mut stranded = false;
         let (chat, release) = loop {
             let chat = row.chat.clone();
-            match follow(&node, row, &mut rx).await {
+            match follow(&node, row, &mut rx, &mut held).await {
                 // Its foreground moved chat (NH-3): followed there by the
                 // same task, so nothing told the thread meanwhile is lost,
                 // from where the move set its list to read the new chat's
@@ -859,12 +871,16 @@ pub fn ensure(node: &Arc<Node>, thread: &ThreadId) {
                             row = next;
                             continue;
                         }
-                        _ => break (chat, false),
+                        _ => {
+                            stranded = held.holding;
+                            break (chat, false);
+                        }
                     }
                 }
                 Ok(false) => break (chat, true),
                 Err(err) => {
                     tracing::warn!(%thread, error = %err, "a thread's task stopped");
+                    stranded = held.holding;
                     break (chat, true);
                 }
             }
@@ -880,6 +896,18 @@ pub fn ensure(node: &Arc<Node>, thread: &ThreadId) {
         let idle = if node.engine.has_process(&chat) { LiveState::Warm } else { LiveState::Asleep };
         node.link.state_idle(&thread, idle);
         remove_closed_task(&node.threads, &thread);
+        // It failed, or moved to a chat whose row could not be read, with
+        // something held: a follower started for it is told again, a moment
+        // later. Not one for a thread that is gone; and never round and round:
+        // one that fails before it reads that word, as one does whose chat
+        // still cannot be followed, holds nothing here to tell again, and one
+        // that fails after it waits this long each time.
+        if stranded {
+            tokio::time::sleep(HELD_TOLD_AGAIN).await;
+            if !node.closing.load(std::sync::atomic::Ordering::Acquire) {
+                note(&node, &thread, held_note(held.channel_bypass, false));
+            }
+        }
     });
 }
 
@@ -989,6 +1017,69 @@ fn has_token(node: &Node, thread: &ThreadId) -> bool {
             tracing::warn!(%thread, error = %format!("{err:#}"), "the thread's token could not be read");
             true
         }
+    }
+}
+
+/// Whether what is held for the thread can go into `row`'s chat: the thread's
+/// foreground runs there, as the store has it now, and the engine has that
+/// chat. If not, it stays held, for the follower of the chat it runs in to
+/// weigh against that chat's own turn.
+///
+/// - A handoff moves the thread (NH-3) before its follower is told
+///   ([`Note::Rechat`]) and leaves the old chat draining: given there, a
+///   message would go to an agent the conversation has left, and the engine
+///   never cancels one sent for the first time.
+/// - The chat it moves to is only a name until the handoff's own turn makes it
+///   in the engine ([`Threads::note_created`]). The engine takes a message for
+///   a chat it has not, and then drops it, with nothing left to run it on.
+///
+/// False too for a thread that is gone. The caller holds the thread's lock on
+/// `held`, always taken before the store's.
+fn goes_into_its_chat(node: &Node, row: &ThreadRow) -> anyhow::Result<bool> {
+    let runs_here = node.store().thread_id_of_chat(&row.chat)?.is_some_and(|thread| thread == row.thread);
+    if !runs_here {
+        tracing::debug!(thread = %row.thread, chat = %row.chat, "the thread's foreground left this chat: what is held waits for the one it runs in");
+        return Ok(false);
+    }
+    let made = node.threads.engine_has(&row.chat);
+    if !made {
+        tracing::debug!(thread = %row.thread, chat = %row.chat, "the engine has not the thread's chat yet: what is held waits for it");
+    }
+    Ok(made)
+}
+
+/// A thread whose foreground is moving to another chat (NH-3), the lock on
+/// what is held for it taken ([`moving`]): nothing held goes into either chat
+/// until it has moved ([`Moving::to`]), or this is let go.
+pub(crate) struct Moving<'a> {
+    node: &'a Arc<Node>,
+    thread: &'a ThreadId,
+    _held: HeldQueue<'a>,
+}
+
+/// Keeps what is held for the thread where it is while its foreground moves to
+/// another chat. Taken before the turn of a chat left draining is stopped: a
+/// message released between that stop and the move would run in the chat the
+/// conversation has left. Waits for a release under way, so never while
+/// anything else is awaited that a release may wait on.
+pub(crate) async fn moving<'a>(node: &'a Arc<Node>, thread: &'a ThreadId) -> Moving<'a> {
+    Moving { node, thread, _held: node.threads.held.lock(thread).await }
+}
+
+impl Moving<'_> {
+    /// Moves the thread's foreground from the chat `from` to `chat`, its list
+    /// read from `at` in that chat's journal
+    /// ([`crate::store::Store::set_thread_chat_at`]), and tells its follower.
+    /// What is held, or is found to be held from the chat it leaves, waits for
+    /// the turn that moves it ([`give_kept`]), or for the hub's next one where
+    /// that turn never starts: released before, it would begin a turn of its
+    /// own ahead of the handoff's, which has yet to tell the agent what came
+    /// before.
+    pub(crate) fn to(self, from: &str, chat: &str, at: u64, drains: bool) -> anyhow::Result<()> {
+        self.node.store().set_thread_chat_at(self.thread, chat, at)?;
+        Threads::flag(&self.node.threads.for_next_turn, self.thread, true);
+        note(self.node, self.thread, Note::Rechat { from: from.to_owned(), to: chat.to_owned(), drains });
+        Ok(())
     }
 }
 
@@ -1521,13 +1612,26 @@ fn held_note(on_channel: bool, refused_past_action: bool) -> Note {
     if on_channel && !refused_past_action { Note::ChannelBypass } else { Note::Held }
 }
 
+/// What a release past the action in progress came to
+/// ([`release_action_bypass`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bypassed {
+    /// It was tried: whether anything is still held.
+    Held(bool),
+    /// Nothing was tried, and all of it is still held: it cannot go into this
+    /// chat now ([`goes_into_its_chat`]), or that could not be read.
+    NotTried,
+}
+
 /// What the thread's task holds after a release past the action in progress
 /// ([`release_action_bypass`]): whether anything is still held, and whether
-/// to try going past the action again (never: what was refused waits behind
-/// the action, and a later message from a channel arms it anew).
-fn after_action_bypass(result: &anyhow::Result<bool>) -> (bool, bool) {
+/// to try going past the action again (never once tried: what was refused
+/// waits behind the action, and a later message from a channel arms it anew;
+/// not tried at all, it still is to be, by the follower of a new chat too).
+fn after_action_bypass(result: &anyhow::Result<Bypassed>) -> (bool, bool) {
     match result {
-        Ok(still) => (*still, false),
+        Ok(Bypassed::Held(still)) => (*still, false),
+        Ok(Bypassed::NotTried) => (true, true),
         Err(_) => (true, false),
     }
 }
@@ -2593,12 +2697,19 @@ pub async fn held_ids(node: &Arc<Node>, thread: &ThreadId) -> std::collections::
 /// goes when the turn's first action has returned, never before: a harness
 /// that runs its first command at once would otherwise have that command
 /// stopped by it. Where the turn ends with no action, it begins the next.
+/// With nothing kept (a thread that moved chat with nothing held,
+/// [`Moving::to`]), nothing waits for that step either: a message held for
+/// this turn later goes as any does. One the agent has yet to say it took
+/// past an action may still be held again ([`hold_untaken`]), and counts.
 pub async fn give_kept(node: &Arc<Node>, row: &ThreadRow) {
     let held = node.threads.held.lock(&row.thread).await;
     if !node.threads.for_next_turn(&row.thread) {
         return;
     }
     Threads::flag(&node.threads.for_next_turn, &row.thread, false);
+    if held.is_empty() && !node.threads.has_unconfirmed_past_action(&row.thread) {
+        return;
+    }
     Threads::flag(&node.threads.kept_for_step, &row.thread, true);
     tracing::info!(thread = %row.thread, "what was kept goes at the first step of the turn the hub started");
     drop(held);
@@ -2608,8 +2719,10 @@ pub async fn give_kept(node: &Arc<Node>, row: &ThreadRow) {
 /// Give what is held for the thread, in order, as far as it can go now.
 /// Returns whether anything is still held: a message of the hub's own given
 /// before ([`answered_already`]) put back to go into a turn that runs, what
-/// waits for the hub's next turn, or what is left when the turn ends or
-/// begins stopping mid-release, for the follower to settle
+/// waits for the hub's next turn, all of it where the thread's foreground
+/// left `row`'s chat or the engine has not made it yet
+/// ([`goes_into_its_chat`]), or what is left when the turn ends or begins
+/// stopping mid-release, for the follower to settle
 /// ([`settle_after_stop`], [`settle_after_turn_end`]) before it releases
 /// again.
 async fn release(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<bool> {
@@ -2623,6 +2736,11 @@ async fn release(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<bool> {
     let mut held = node.threads.held.lock(&row.thread).await;
     if held.is_empty() {
         return Ok(false);
+    }
+    // Looked at under the lock: moved to another chat, it is that chat's
+    // follower's to give, once the engine has it.
+    if !goes_into_its_chat(node, row)? {
+        return Ok(true);
     }
     let queue = std::mem::take(&mut *held);
     let (queue, given) = release_held(&NodeRelease { node, row }, queue).await;
@@ -2934,23 +3052,34 @@ async fn release_queue<R: Releaser>(release: &R, queue: &mut VecDeque<MessageRow
 /// has yet to take with its message ([`give_steer`]), so a stop before the
 /// agent took it holds it again ([`settle_after_stop`]). One that cannot be
 /// given stays held where it was, with what follows it, behind the action
-/// ([`after_action_bypass`]). Returns whether anything is still held.
-async fn release_action_bypass(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<bool> {
+/// ([`after_action_bypass`]). Nothing goes once the thread's foreground left
+/// `row`'s chat, nor before the engine has it ([`Bypassed::NotTried`]).
+async fn release_action_bypass(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Result<Bypassed> {
     // Nothing goes past a rewind ([`release`]), a member's message from a
     // channel included.
     if crate::checkpoints::rewinding(&row.thread) || crate::checkpoints::rewind_pending(&row.thread) {
-        return Ok(!node.threads.held.lock(&row.thread).await.is_empty());
+        return Ok(Bypassed::Held(!node.threads.held.lock(&row.thread).await.is_empty()));
     }
     let mut queue = node.threads.held.lock(&row.thread).await;
     if queue.is_empty() {
-        return Ok(false);
+        return Ok(Bypassed::Held(false));
     }
     let Some(last) = queue.iter().rposition(member_on_channel) else {
-        return Ok(!queue.is_empty());
+        return Ok(Bypassed::Held(!queue.is_empty()));
     };
     let going: Vec<MessageRow> = queue.iter().take(last + 1).filter(|message| !turn_only(&row.thread, message)).cloned().collect();
     if going.is_empty() {
-        return Ok(true);
+        return Ok(Bypassed::Held(true));
+    }
+    // As in [`release`]. One that could not be read was not refused past the
+    // action: it is tried again.
+    match goes_into_its_chat(node, row) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Bypassed::NotTried),
+        Err(err) => {
+            tracing::warn!(thread = %row.thread, error = %format!("{err:#}"), "whether the thread still runs in this chat could not be read: a message held with the member's message from a channel is tried again");
+            return Ok(Bypassed::NotTried);
+        }
     }
     let mut gave = false;
     for message in going {
@@ -2976,7 +3105,7 @@ async fn release_action_bypass(node: &Arc<Node>, row: &ThreadRow) -> anyhow::Res
         tracing::info!(thread = %row.thread, message = %message.id, "a held message was given past the action in progress, with the member's message from a channel");
     }
     say_held(node, &row.thread, &queue);
-    Ok(!queue.is_empty())
+    Ok(Bypassed::Held(!queue.is_empty()))
 }
 
 /// Watch the engine's own lists: which threads it holds (so one it lost in
@@ -3379,10 +3508,25 @@ impl Unmerged {
     }
 }
 
+/// What a thread's follower knows of the messages held for it, told once as
+/// each was held: handed on to the follower of the chat the thread's
+/// foreground moved to, or they would wait there unlooked at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HeldOver {
+    /// A message is held for the thread ([`Note::Held`]).
+    holding: bool,
+    /// What is held has the member's message from a channel in it, to go past
+    /// an action in progress ([`Note::ChannelBypass`]).
+    channel_bypass: bool,
+}
+
 /// One thread, for as long as it is live.
-/// Follows `row`'s chat until its thread settles. True when it stopped for
-/// the thread's foreground moving to another chat ([`Note::Rechat`]).
-async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedReceiver<Note>) -> anyhow::Result<bool> {
+/// Follows `row`'s chat until its thread settles, or its foreground moves to
+/// another chat ([`Note::Rechat`]): true then, for the caller to follow it
+/// there. `held`: what is held for the thread, as the follower of the chat
+/// before left it, and as this one does, failing included.
+async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedReceiver<Note>, held: &mut HeldOver) -> anyhow::Result<bool> {
+    let HeldOver { holding, channel_bypass } = held;
     let thread = row.thread.clone();
     let chat = row.chat.clone();
     let who = Who { node, thread: &thread, chat: &chat };
@@ -3467,15 +3611,16 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let mut asleep_since: Option<Instant> = None;
     // Since when the engine has run no turn in the thread, as last seen.
     let mut engine_idle = EngineIdle::default();
-    // A message is held for the thread. One kept from before a restart of
-    // the node is given again by the node's start, not from here.
-    let mut holding = false;
+    // `holding`: a message is held for the thread, told by a note, or to the
+    // follower of the chat its foreground left. One kept from before a restart
+    // of the node is given again by the node's start, not from here.
+    //
+    // `channel_bypass`: what is held has the member's message from a channel
+    // in it ([`Note::ChannelBypass`]): it goes even while an action is in
+    // progress ([`release_action_bypass`]).
+    //
     // When what the thread handed back was last said again ([`resay_returned`]).
     let mut returned_said = Instant::now();
-    // What is held has the member's message from a channel in it
-    // ([`Note::ChannelBypass`]): it goes even while an action is in
-    // progress ([`release_action_bypass`]).
-    let mut channel_bypass = false;
     // When to see whether the thread's token can go.
     let mut token_check: Option<Instant> = (!merge.turn_open()).then(|| Instant::now() + TOKEN_KEPT);
     let mut second = tokio::time::interval(Duration::from_secs(1));
@@ -3488,6 +3633,8 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let far = Duration::from_secs(3600);
     // Stopped for the thread's foreground moving to another chat.
     let mut rechat = false;
+    // How the last turn read here ended: cut, where it was let go unbegun.
+    let mut last_end: Option<TurnEnd> = None;
     // Steers that begin a turn, or may, whose start is not said yet; and
     // whether they are looked at again at once, a turn's end kept first.
     let mut given: Vec<TurnGiven> = Vec::new();
@@ -3572,10 +3719,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         merge.helper(&helper, state, now_ms());
                     }
                     Some(Note::NotStarted { text }) => merge.not_started(&text),
-                    Some(Note::Held) => holding = true,
+                    Some(Note::Held) => *holding = true,
                     Some(Note::ChannelBypass) => {
-                        holding = true;
-                        channel_bypass = true;
+                        *holding = true;
+                        *channel_bypass = true;
                     }
                     Some(Note::NeverBegan { message, why, turn_id, let_go, marked: said }) => {
                         // Not while the engine runs a turn, or events of one
@@ -3617,7 +3764,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             tracing::info!(%thread, %message, "a turn asked again for a message already answered: ended, nothing run again");
                         }
                     }
-                    Some(Note::TurnWaits { message, turn_id }) => merge.note_waiting_turn(&message, turn_id),
+                    Some(Note::TurnWaits { message, turn_id }) => merge.note_waiting_turn(&message, turn_id, &who),
                     Some(Note::TurnNow { message, was, now }) => {
                         if merge.turn_now(&message, was.as_ref(), now.clone()) {
                             // Its turn ended as the hub asked for it again. What
@@ -3634,10 +3781,16 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
                         }
                     }
-                    Some(Note::TurnGone { message, turn_id }) => match turn_id {
-                        Some(turn_id) => merge.turn_gone(&message, &turn_id),
-                        None => merge.unnamed_turn_gone(&message),
-                    },
+                    Some(Note::TurnGone { message, turn_id }) => {
+                        match turn_id {
+                            Some(turn_id) => merge.turn_gone(&message, &turn_id),
+                            None => merge.unnamed_turn_gone(&message),
+                        }
+                        // Let go unbegun, by a stop say: no end of it is to be
+                        // read, and what was kept for it starts nothing, as
+                        // after a turn that was cut.
+                        last_end = Some(TurnEnd::Cut);
+                    }
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
@@ -3744,7 +3897,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 // The turn is done and nothing is bringing it back: the
                 // token is kept no longer.
                 if token_check.is_some_and(|at| Instant::now() >= at) {
-                    if holding || merge.turn_open() || node.engine.turn_running(&chat) || node.store().has_turn_to_run(&thread)? {
+                    if *holding || merge.turn_open() || node.engine.turn_running(&chat) || node.store().has_turn_to_run(&thread)? {
                         token_check = Some(Instant::now() + TOKEN_KEPT);
                     } else if node.threads.clear_token_unless_giving(&thread, || node.store().clear_token(&thread))? {
                         token_check = None;
@@ -3869,9 +4022,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 engine_idle.turn_edge();
             }
             if batch.turn_ended.is_some() {
+                last_end = batch.turn_end;
                 // What a turn that is over held for the member's message
                 // from a channel is never let past a later turn's action.
-                channel_bypass = false;
+                *channel_bypass = false;
                 crate::helpers::turn_ended(node, &thread);
                 // A credit for resets of fresh sessions told their tools'
                 // note goes with the turn that held it (Wave 12A), its
@@ -3892,7 +4046,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 after_crash(node, &row, TurnEnded { end: batch.turn_end, error: batch.turn_error.as_deref(), began: batch.turn_began, stop_asked: batch.turn_stop_asked });
             }
             if matches!(batch.turn_end, Some(TurnEnd::Stopped | TurnEnd::Cut)) {
-                holding = settle_after_stop(node, &row).await;
+                *holding = settle_after_stop(node, &row).await;
             } else {
                 if batch.turn_end == Some(TurnEnd::Failed) {
                     // The engine gives its queue at once after a failed turn too.
@@ -3901,7 +4055,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 // However else it ended, what was only for it goes now,
                 // before what is held is given: never kept for a next turn.
                 if batch.turn_ended.is_some() && settle_after_turn_end(node, &row, batch.turn_end).await {
-                    holding = true;
+                    *holding = true;
                 }
             }
             if batch.turn_ended.is_some() {
@@ -3949,6 +4103,18 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         // A held message goes when the action in progress has returned. If
         // the turn has ended instead, it starts the next one.
         Threads::flag(&node.threads.busy, &thread, merge.action_in_progress());
+        // The turn that freed what was kept may be over, its end read, before
+        // it was freed ([`give_kept`]: a turn that fails at once, say). No
+        // step of it is to come, nor another end: it goes now, as at that
+        // end, or waits on where the turn was stopped or cut. Never while a
+        // turn is still to begin: the notes that say so are all read first.
+        let to_begin = !merge.state().yet_to_begin.is_empty() || !merge.state().waiting.is_empty();
+        if Threads::has(&node.threads.kept_for_step, &thread) && !rechat && notes.is_empty() && unmerged.events.is_empty() && !to_begin && !merge.turn_open() && !node.engine.turn_running(&chat) {
+            Threads::flag(&node.threads.kept_for_step, &thread, false);
+            if matches!(last_end, Some(TurnEnd::Stopped | TurnEnd::Cut)) {
+                *holding = settle_after_stop(node, &row).await;
+            }
+        }
         // One kept from a turn that a stop of the node cut starts nothing:
         // it waits for a turn the hub starts.
         let for_next = node.threads.for_next_turn(&thread);
@@ -3970,20 +4136,27 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             && (!node.engine.has_process(&chat) || engine_idle.past_grace(Instant::now()))
             && hold_untaken(node, &row).await
         {
-            holding = true;
+            *holding = true;
         }
-        if holding && !for_next && !end_unread && !node.threads.stopping(&thread) && !node.engine.steer_would_stop(&chat) {
+        // Its foreground moved chat: what this pass held is committed above;
+        // the task follows the new chat from here. Before anything held is
+        // given, which would go into the chat it left; after what the agent
+        // never took is held again, so that goes on with the rest.
+        if rechat {
+            break;
+        }
+        if *holding && !for_next && !end_unread && !node.threads.stopping(&thread) && !node.engine.steer_would_stop(&chat) {
             if !merge.action_in_progress() {
                 match release(node, &row).await {
                     Ok(still_held) => {
-                        holding = still_held;
+                        *holding = still_held;
                         if !still_held {
-                            channel_bypass = false;
+                            *channel_bypass = false;
                         }
                     }
                     Err(err) => tracing::warn!(%thread, error = %err, "a held message could not be given: trying again"),
                 }
-            } else if channel_bypass && node.engine.reads_between_steps(&row.harness) {
+            } else if *channel_bypass && node.engine.reads_between_steps(&row.harness) {
                 // The member's message from a channel is not held behind
                 // the action ([`must_hold`]): it, and the durable messages
                 // held ahead of it, go now. One the engine refuses waits
@@ -3992,16 +4165,11 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 if let Err(err) = &result {
                     tracing::warn!(%thread, error = %format!("{err:#}"), "a message held with the member's message from a channel could not go past the action: it waits for the action to return");
                 }
-                (holding, channel_bypass) = after_action_bypass(&result);
+                (*holding, *channel_bypass) = after_action_bypass(&result);
             }
         }
-        // Its foreground moved chat: what this pass held is committed above;
-        // the task follows the new chat from here.
-        if rechat {
-            break;
-        }
         let settled = settled_to_unwatch(
-            holding || node.threads.has_unconfirmed_past_action(&thread),
+            *holding || node.threads.has_unconfirmed_past_action(&thread),
             unmerged.events.is_empty(),
             merge.has_text_waiting(),
             merge.background_running(),
@@ -4252,8 +4420,9 @@ mod ephemeral {
         assert!(matches!(held_note(true, true), Note::Held), "refused there: it waits behind the action");
         assert!(matches!(held_note(false, false), Note::Held));
         assert!(matches!(held_note(false, true), Note::Held));
-        assert_eq!(after_action_bypass(&Ok(true)), (true, false), "the nudge stays held, nothing tried again");
-        assert_eq!(after_action_bypass(&Ok(false)), (false, false));
+        assert_eq!(after_action_bypass(&Ok(Bypassed::Held(true))), (true, false), "the nudge stays held, nothing tried again");
+        assert_eq!(after_action_bypass(&Ok(Bypassed::Held(false))), (false, false));
+        assert_eq!(after_action_bypass(&Ok(Bypassed::NotTried)), (true, true), "not tried in a chat the thread left: the new one's follower tries it");
         assert_eq!(after_action_bypass(&Err(anyhow::anyhow!("not taking mid-turn steers"))), (true, false), "refused: still held, never retried each pass");
     }
 
@@ -6160,6 +6329,472 @@ mod rechat_first {
         }
         assert_eq!(taken, ["drained chat-a true", "rechat chat-b>chat-c false", "chat \"sessionStarted of C\""]);
         drop(tx);
+    }
+}
+
+/// What is held for a thread whose foreground moves to another chat never goes
+/// into the chat it left, and goes into the one it runs in now: on a node and
+/// an engine of the test's own, its stand-in the thread's harness.
+#[cfg(test)]
+mod held_across_a_move {
+    use super::*;
+    use crate::node::test_node::{Place, chat_in_engine, run_up};
+
+    /// The member's durable message, sent in on a channel when `via` says so.
+    fn members(id: &str, via: Option<&str>) -> MessageRow {
+        let sender = MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
+        MessageRow { id: id.into(), sender: serde_json::to_string(&sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: via.map(str::to_owned), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
+    }
+
+    async fn hold(node: &Arc<Node>, thread: &ThreadId, message: MessageRow) {
+        node.store().add_message(thread, &message).unwrap();
+        node.threads.held.lock(thread).await.push_back(message);
+    }
+
+    async fn held(node: &Arc<Node>, thread: &ThreadId) -> Vec<String> {
+        node.threads.held.lock(thread).await.iter().map(|message| message.id.clone()).collect()
+    }
+
+    /// `row`'s chat, made in the engine, and the node knowing it is.
+    async fn made(node: &Arc<Node>, row: &ThreadRow) {
+        chat_in_engine(node, &row.chat, std::path::Path::new(&row.folder)).await;
+        node.threads.note_created(&row.chat);
+    }
+
+    /// A thread of the node's in a chat of its own, in the engine, and `row`
+    /// as it stands in the chat it is to move to: only a name yet, as a chat
+    /// beside one left draining is until the handoff's turn makes it.
+    async fn moving_on(place: &Place, node: &Arc<Node>, name: &str) -> (ThreadRow, ThreadRow) {
+        let old = place.thread(node.store(), name, None);
+        let new = ThreadRow { chat: format!("{}-new", old.chat), ..old.clone() };
+        made(node, &old).await;
+        (old, new)
+    }
+
+    /// [`moving_on`], the chat it is to move to in the engine too.
+    async fn two_chats(place: &Place, node: &Arc<Node>, name: &str) -> (ThreadRow, ThreadRow) {
+        let (old, new) = moving_on(place, node, name).await;
+        made(node, &new).await;
+        (old, new)
+    }
+
+    /// The hub's turn that moved the thread, given in the chat it runs in now,
+    /// as its start goes on once it has moved: the chat made if the engine has
+    /// it not, its message `m1` given, then what was kept for it.
+    async fn moved_turn_starts(node: &Arc<Node>, thread: &ThreadId) {
+        turn_starts(node, thread, "go on").await;
+    }
+
+    /// A turn the hub starts in `thread`, its message `m1` saying `text`.
+    async fn turn_starts(node: &Arc<Node>, thread: &ThreadId, text: &str) {
+        let order = json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "thread": thread,
+            "message": { "id": "m1", "from": { "kind": "system" }, "text": text },
+            "token": "a-token",
+            "ask_before": pill_proto::wire::AskBefore::Nothing,
+        });
+        crate::drive::start_for_test(node, serde_json::from_value(order).unwrap()).await.unwrap();
+    }
+
+    /// The ids of the messages `chat`'s transcript shows, in order.
+    async fn shown(node: &Node, chat: &str) -> Vec<String> {
+        let mut frames = node.engine.watch(engine::WATCH_TRANSCRIPT, json!({ "chatId": chat })).await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.unwrap().unwrap();
+        let entries = first["reset"].as_array().cloned().unwrap_or_default();
+        entries.iter().filter(|entry| entry["entry"]["role"] == "user" || entry["role"] == "user").filter_map(|entry| entry["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// Longer than the follower goes without a look at what is held.
+    async fn looked_at() {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+    }
+
+    /// `id`, held, goes into `new`'s chat behind the turn that moved the
+    /// thread there, once that has started, and never into `old`'s.
+    async fn goes_behind_the_moved_turn(node: &Arc<Node>, id: &str, old: &ThreadRow, new: &ThreadRow, what: &str) {
+        looked_at().await;
+        assert_eq!(held(node, &old.thread).await, [id], "{what}: held until that turn starts");
+        assert!(untouched(node, &new.chat), "{what}: nothing begun ahead of it");
+        moved_turn_starts(node, &old.thread).await;
+        until(&format!("{what}: it goes from what is held"), async || held(node, &old.thread).await.is_empty()).await;
+        until(&format!("{what}: both in the new chat, in order"), async || shown(node, &new.chat).await == ["m1", id]).await;
+        assert!(untouched(node, &old.chat), "{what}: never the chat it left");
+    }
+
+    /// Nothing ever ran in `chat`, nor was put in its engine's hands.
+    fn untouched(node: &Node, chat: &str) -> bool {
+        node.engine.journal_tail(chat) == Some(None) && !node.engine.turn_running(chat) && !node.engine.has_process(chat)
+    }
+
+    async fn runs(node: &Node, chat: &str) {
+        let mut journal = node.engine.journal(chat, 0).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), journal.next()).await.expect("a turn begins in the chat").expect("the engine is up");
+    }
+
+    async fn until(what: &str, mut so: impl AsyncFnMut() -> bool) {
+        let by = Instant::now() + Duration::from_secs(20);
+        while !so().await {
+            assert!(Instant::now() < by, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The thread's follower is up, in the chat its row names now.
+    async fn followed(node: &Arc<Node>, thread: &ThreadId) {
+        ensure(node, thread);
+        until("the thread is followed", async || node.store().live_thread_ids().unwrap().contains(thread)).await;
+    }
+
+    /// The thread moved before its follower was told: a release by the chat it
+    /// left gives nothing, and leaves what is held as it is; by the chat it
+    /// runs in, it goes. A thread that is gone is given nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_by_a_chat_the_thread_left_gives_nothing() {
+        let place = Place::new("held-stale-chat");
+        let node = place.node().await;
+        let (old, new) = two_chats(&place, &node, "moves").await;
+        hold(&node, &old.thread, members("D", Some("imessage"))).await;
+        assert!(node.store().set_thread_chat_at(&old.thread, &new.chat, 0).unwrap());
+
+        assert!(release(&node, &old).await.unwrap(), "still held");
+        let past = release_action_bypass(&node, &old).await;
+        assert_eq!(past.as_ref().ok(), Some(&Bypassed::NotTried));
+        assert_eq!(after_action_bypass(&past), (true, true), "still held, and still to go past an action");
+        assert_eq!(held(&node, &old.thread).await, ["D"]);
+        assert!(untouched(&node, &old.chat));
+
+        assert!(!release(&node, &new).await.unwrap(), "given in the chat it runs in");
+        assert!(held(&node, &old.thread).await.is_empty());
+        runs(&node, &new.chat).await;
+        assert!(untouched(&node, &old.chat), "never the chat it left");
+
+        let (gone, _) = two_chats(&place, &node, "gone").await;
+        hold(&node, &gone.thread, members("G", Some("imessage"))).await;
+        node.store().forget_thread(&gone.thread).unwrap();
+        assert!(release(&node, &gone).await.unwrap());
+        assert_eq!(release_action_bypass(&node, &gone).await.unwrap(), Bypassed::NotTried);
+        assert!(untouched(&node, &gone.chat));
+    }
+
+    /// The follower of the chat left has the message to give as its thread
+    /// moves, whether the move is in the store before it hears of the message
+    /// or only after: it lets go without giving it, and the follower of the
+    /// new chat, told nothing of it since, gives it there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_held_as_the_thread_moves_goes_into_the_new_chat() {
+        let place = Place::new("held-rechat");
+        let node = place.node().await;
+        for moved_first in [true, false] {
+            let (old, new) = two_chats(&place, &node, if moved_first { "moved" } else { "moving" }).await;
+            let thread = &old.thread;
+            followed(&node, thread).await;
+            let moves = || assert!(node.store().set_thread_chat_at(thread, &new.chat, 0).unwrap());
+            if moved_first {
+                moves();
+            } else {
+                // Nothing goes until the move is told.
+                node.threads.set_stopping(thread, true);
+            }
+            hold(&node, thread, members(&format!("D-{moved_first}"), None)).await;
+            note(&node, thread, Note::Held);
+            if !moved_first {
+                moves();
+            }
+            note(&node, thread, Note::Rechat { from: old.chat.clone(), to: new.chat.clone(), drains: true });
+            node.threads.set_stopping(thread, false);
+
+            until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+            runs(&node, &new.chat).await;
+            assert!(untouched(&node, &old.chat), "moved first: {moved_first}: never the chat it left");
+        }
+    }
+
+    /// The member's message from a channel, held as the thread moves, is still
+    /// given past the action in progress in the new chat: its follower is
+    /// handed that word on too. The stand-in's run, parked on a question,
+    /// takes no steer: refused, the message is held on behind the action, and
+    /// kept as untaken from the give on ([`give_steer`]), which tells it was
+    /// tried.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_channels_message_is_still_given_past_an_action_after_the_move() {
+        let place = Place::new("held-rechat-channel");
+        let node = place.node().await;
+        assert!(node.engine.reads_between_steps("mock"), "the premise");
+        let old = place.thread(node.store(), "texted", None);
+        let new = ThreadRow { chat: format!("{}-new", old.chat), ..old.clone() };
+        made(&node, &old).await;
+        let thread = &old.thread;
+        // A turn already runs in the chat it is to move to.
+        assert!(node.store().set_thread_chat_at(thread, &new.chat, 0).unwrap());
+        run_up(&node, &new).await;
+        node.threads.note_created(&new.chat);
+        let read = node.engine.journal_tail(&new.chat).flatten().expect("its run began");
+        assert!(node.store().set_thread_chat_at(thread, &old.chat, 0).unwrap());
+        // And the list has an action in progress, through the move too.
+        let state = MergeState { turn_open: true, actions: [("call".to_owned(), crate::entries::OpenAction { tool: "exec".into(), ..Default::default() })].into(), ..Default::default() };
+        node.store().append_following(thread, None, &[], &[], &[], &[], &serde_json::to_string(&state).unwrap()).unwrap();
+        followed(&node, thread).await;
+        hold(&node, thread, members("T", Some("imessage"))).await;
+        note(&node, thread, Note::ChannelBypass);
+        assert!(node.store().set_thread_chat_at(thread, &new.chat, read).unwrap());
+        note(&node, thread, Note::Rechat { from: old.chat.clone(), to: new.chat.clone(), drains: true });
+
+        let given_past = || node.store().steers_to_put_back(thread).unwrap().iter().any(|(message, untaken)| message.id == "T" && *untaken);
+        until("it is given past the action", async || given_past()).await;
+        assert_eq!(held(&node, thread).await, ["T"], "refused: held on");
+        assert!(untouched(&node, &old.chat), "never the chat it left");
+    }
+
+    /// A chat the engine has not made yet, only named as the thread moved
+    /// there, is given nothing: the engine would take the message and drop it.
+    /// Nor does a release go past an action there. Once it is made, it goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_into_a_chat_not_made_yet_gives_nothing() {
+        let place = Place::new("held-unmade-chat");
+        let node = place.node().await;
+        let (old, new) = moving_on(&place, &node, "moves").await;
+        hold(&node, &old.thread, members("D", Some("imessage"))).await;
+        assert!(node.store().set_thread_chat_at(&old.thread, &new.chat, 0).unwrap());
+        assert!(release(&node, &new).await.unwrap(), "still held");
+        assert_eq!(release_action_bypass(&node, &new).await.unwrap(), Bypassed::NotTried);
+        assert_eq!(held(&node, &old.thread).await, ["D"]);
+        assert!(untouched(&node, &new.chat));
+        made(&node, &new).await;
+        assert!(!release(&node, &new).await.unwrap());
+        runs(&node, &new.chat).await;
+    }
+
+    /// Whether the thread still runs in the chat cannot be read: nothing goes,
+    /// and the member's message from a channel, never tried, is still to go
+    /// past the action.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_channels_message_is_not_taken_for_refused_when_its_chat_cannot_be_read() {
+        let place = Place::new("held-unread-chat");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "texted", None);
+        made(&node, &row).await;
+        hold(&node, &row.thread, members("T", Some("imessage"))).await;
+        let rename = |from: &str, to: &str| node.store().hold_db_for_test().execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {from} RENAME TO {to};")).unwrap();
+        rename("threads", "threads_away");
+        let past = release_action_bypass(&node, &row).await;
+        assert!(release(&node, &row).await.is_err(), "the premise");
+        rename("threads_away", "threads");
+        assert_eq!(after_action_bypass(&past), (true, true), "still held, and still to go past an action");
+        assert_eq!(held(&node, &row.thread).await, ["T"]);
+        assert!(untouched(&node, &row.chat));
+    }
+
+    /// From before the turn in the chat it leaves is stopped until the thread
+    /// has moved, a release by that chat waits, and then gives nothing there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_never_slips_in_as_the_thread_moves() {
+        let place = Place::new("held-moving");
+        let node = place.node().await;
+        let (old, new) = moving_on(&place, &node, "moving").await;
+        hold(&node, &old.thread, members("D", None)).await;
+        let leaving = moving(&node, &old.thread).await;
+        let releases = tokio::spawn({
+            let (node, old) = (node.clone(), old.clone());
+            async move { release(&node, &old).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!releases.is_finished() && untouched(&node, &old.chat), "it waits for the move");
+        leaving.to(&old.chat, &new.chat, 0, true).unwrap();
+        assert!(releases.await.unwrap().unwrap(), "still held");
+        assert_eq!(held(&node, &old.thread).await, ["D"]);
+        assert!(untouched(&node, &old.chat));
+    }
+
+    /// What is held as a handoff moves the thread waits for the handoff's own
+    /// turn, whether it moves to a chat not made yet, beside one left
+    /// draining, or to one taken up again: never a turn of its own first,
+    /// which would be lost in the one and run ahead of what the handoff says
+    /// in the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_held_goes_behind_the_turn_that_moved_the_thread() {
+        let place = Place::new("held-behind-handoff");
+        let node = place.node().await;
+        let moves = async |drains: bool| {
+            let what = if drains { "a fresh chat" } else { "a slot taken up again" };
+            let (old, new) = if drains { moving_on(&place, &node, "drains").await } else { two_chats(&place, &node, "promoted").await };
+            let thread = &old.thread;
+            followed(&node, thread).await;
+            // Nothing goes until it moves.
+            node.threads.set_stopping(thread, true);
+            let id = format!("D-{drains}");
+            hold(&node, thread, members(&id, None)).await;
+            note(&node, thread, Note::Held);
+            moving(&node, thread).await.to(&old.chat, &new.chat, 0, drains).unwrap();
+            node.threads.set_stopping(thread, false);
+            goes_behind_the_moved_turn(&node, &id, &old, &new, what).await;
+        };
+        tokio::join!(moves(true), moves(false));
+    }
+
+    /// A message given past an action that the agent never took, its turn over
+    /// as the thread moves to a chat not made yet: held again, and not lost
+    /// there, it goes behind the turn that moved the thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_never_taken_past_an_action_goes_behind_the_turn_that_moved_the_thread() {
+        let place = Place::new("untaken-behind-handoff");
+        let node = place.node().await;
+        let (old, new) = moving_on(&place, &node, "untaken").await;
+        let thread = &old.thread;
+        followed(&node, thread).await;
+        let leaving = moving(&node, thread).await;
+        let message = members("T", Some("imessage"));
+        node.store().add_message(thread, &message).unwrap();
+        node.store().note_untaken(thread, "T", &message.prompt).unwrap();
+        node.threads.unconfirmed_steers.lock().unwrap().insert(thread.clone(), VecDeque::from([("T".to_owned(), Some(message))]));
+        leaving.to(&old.chat, &new.chat, 0, true).unwrap();
+        until("it is held again", async || held(&node, thread).await == ["T"]).await;
+        goes_behind_the_moved_turn(&node, "T", &old, &new, "untaken").await;
+    }
+
+    /// The turn that moved the thread frees what was kept for it to go at its
+    /// first step. With nothing kept it frees nothing, so a message held for
+    /// that turn later does not wait for a step; one the agent has yet to take
+    /// counts as kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_moved_a_thread_with_nothing_held_keeps_nothing_for_its_step() {
+        let place = Place::new("moved-nothing-held");
+        let node = place.node().await;
+        for (what, step) in [("nothing", false), ("held", true), ("untaken", true)] {
+            let row = place.thread(node.store(), what, None);
+            let thread = &row.thread;
+            match what {
+                "held" => hold(&node, thread, members("H", None)).await,
+                "untaken" => {
+                    node.threads.unconfirmed_steers.lock().unwrap().insert(thread.clone(), VecDeque::from([("U".to_owned(), Some(members("U", Some("imessage"))))]));
+                }
+                _ => {}
+            }
+            Threads::flag(&node.threads.for_next_turn, thread, true);
+            // Not followed: its task would settle both.
+            let mut told = claim_follower(&node.threads, thread, || Ok(true)).unwrap();
+            give_kept(&node, &row).await;
+            assert!(!node.threads.for_next_turn(thread), "{what}");
+            assert_eq!(Threads::has(&node.threads.kept_for_step, thread), step, "{what}");
+            assert_eq!(matches!(told.try_recv(), Ok(Note::Held)), step, "{what}");
+        }
+    }
+
+    /// The hub's turn may be over before what was kept for it is freed (it
+    /// failed at once): no step of it is to come, so it goes then, and is not
+    /// left held for a later turn's end. A turn still to begin is waited for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_already_over_goes_at_once() {
+        let place = Place::new("kept-turn-over");
+        let node = place.node().await;
+        for (id, waits) in [("over", false), ("to-begin", true)] {
+            let row = place.thread(node.store(), id, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            Threads::flag(&node.threads.for_next_turn, thread, true);
+            hold(&node, thread, members(id, None)).await;
+            if waits {
+                note(&node, thread, Note::TurnWaits { message: "m1".into(), turn_id: None });
+            }
+            give_kept(&node, &row).await;
+            if waits {
+                looked_at().await;
+                assert_eq!(held(&node, thread).await, [id], "its turn is still to begin");
+                assert!(untouched(&node, &row.chat));
+            } else {
+                until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+                runs(&node, &row.chat).await;
+            }
+        }
+    }
+
+    /// That turn stopped or cut before what was kept for it is freed: it
+    /// starts nothing, and waits for the hub's next turn, as after any stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_already_stopped_starts_nothing() {
+        let place = Place::new("kept-turn-stopped");
+        let node = place.node().await;
+        let ends = async |asked: bool| {
+            let what = if asked { "stopped" } else { "cut" };
+            let row = place.thread(node.store(), what, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            // At work for seconds: one parked on a question would complete as
+            // the stop answers it.
+            turn_starts(&node, thread, "/fanout 200").await;
+            runs(&node, &row.chat).await;
+            // Never given into the turn that runs.
+            node.threads.set_stopping(thread, true);
+            hold(&node, thread, members("S", None)).await;
+            note(&node, thread, Note::Held);
+            if asked {
+                node.threads.ask_stop(thread);
+            }
+            assert!(node.engine.stop_turn(&row.chat).await.unwrap(), "{what}: the turn runs");
+            until(&format!("{what}: its end settles"), async || node.threads.for_next_turn(thread)).await;
+            node.threads.set_stopping(thread, false);
+            give_kept(&node, &row).await;
+            until(&format!("{what}: it waits for the hub's next turn again"), async || node.threads.for_next_turn(thread)).await;
+            looked_at().await;
+            assert_eq!(held(&node, thread).await, ["S"], "{what}");
+            assert!(!Threads::has(&node.threads.kept_for_step, thread) && !node.engine.turn_running(&row.chat), "{what}: nothing begun after it");
+        };
+        tokio::join!(ends(true), ends(false));
+    }
+
+    /// That turn let go before it began, as by a stop while its harness still
+    /// starts: it has no end to read, and what was kept for it starts nothing
+    /// either, whether the hub named the turn or not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_that_never_began_starts_nothing() {
+        let place = Place::new("kept-turn-gone");
+        let node = place.node().await;
+        let gone = async |what: &str, turn_id: Option<TurnId>| {
+            let row = place.thread(node.store(), what, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            Threads::flag(&node.threads.for_next_turn, thread, true);
+            hold(&node, thread, members(what, None)).await;
+            note(&node, thread, Note::TurnWaits { message: "m1".into(), turn_id: turn_id.clone() });
+            note(&node, thread, Note::TurnGone { message: "m1".into(), turn_id });
+            give_kept(&node, &row).await;
+            until(&format!("{what}: it waits for the hub's next turn again"), async || node.threads.for_next_turn(thread)).await;
+            looked_at().await;
+            assert_eq!(held(&node, thread).await, [what]);
+            assert!(node.threads.for_next_turn(thread) && !Threads::has(&node.threads.kept_for_step, thread), "{what}: still for that turn");
+            assert!(untouched(&node, &row.chat), "{what}: nothing begun after it");
+        };
+        tokio::join!(gone("named", Some(pill_proto::IdGen::new().id(now_ms()))), gone("unnamed", None));
+    }
+
+    /// The follower of the new chat fails as it starts: what was held goes on
+    /// to the next one, once, a moment later. Where that fails too, no more
+    /// are started, and the message stays held.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_held_outlives_a_follower_that_fails() {
+        let place = Place::new("held-follower-fails");
+        let node = place.node().await;
+        let (old, new) = two_chats(&place, &node, "fails").await;
+        let thread = &old.thread;
+        followed(&node, thread).await;
+        node.threads.set_stopping(thread, true);
+        hold(&node, thread, members("D", None)).await;
+        note(&node, thread, Note::Held);
+        let rename = |from: &str, to: &str| node.store().hold_db_for_test().execute_batch(&format!("ALTER TABLE {from} RENAME TO {to};")).unwrap();
+        // What a follower reads first.
+        rename("seen", "seen_away");
+        assert!(node.store().set_thread_chat_at(thread, &new.chat, 0).unwrap());
+        note(&node, thread, Note::Rechat { from: old.chat.clone(), to: new.chat.clone(), drains: true });
+        node.threads.set_stopping(thread, false);
+        until("the new chat's follower fails", async || !node.threads.followed(thread)).await;
+        assert_eq!(held(&node, thread).await, ["D"]);
+        rename("seen_away", "seen");
+        until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+        runs(&node, &new.chat).await;
+        assert!(untouched(&node, &old.chat));
     }
 }
 

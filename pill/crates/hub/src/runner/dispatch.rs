@@ -5083,6 +5083,8 @@ impl Runner {
         }
         // Counted by this turn's frame: one made again (its line replaced
         // before its node took it) takes the place of what it counted before.
+        // Each turn made, one made again too, ages what was given up before
+        // it ([`inline::SessionInline::next_turn`]).
         let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
         if let Some(held) = self.inline_spent.get_mut(thread) {
             let kept = self.kept.get(thread);
@@ -5100,8 +5102,9 @@ impl Runner {
                 // Each attachment routed by what this turn's model
                 // takes, decided again every turn: a model switched
                 // mid-thread is judged by its own input.
-                // A clip's or recording's smaller copy the hub made in
-                // the background since it was kept is read now.
+                // A clip's or recording's smaller copy, or a HEIC's
+                // preview, the hub made in the background since it was
+                // kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
                 inline::sent(&mut self.inline_spent, thread, &frame_id, beside, spent, &staged);
@@ -6916,12 +6919,12 @@ impl Runner {
         self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await.ok().flatten()
     }
 
+    /// The node's past-session folders, by their key's range
+    /// ([`pill_record::SqliteStore::session_sources_of`]): never every
+    /// node's, read on each `NodeUp` and `NodeDown`.
     pub(super) async fn sources_on(&self, node: &NodeId) -> Vec<SessionSource> {
         let node = node.clone();
-        self.record
-            .read(move |store| Ok(store.all::<SessionSource>()?.into_iter().filter(|row| row.node == node).collect::<Vec<_>>()))
-            .await
-            .unwrap_or_default()
+        self.record.read(move |store| store.session_sources_of(&node)).await.unwrap_or_default()
     }
 
     /// A node that is back is told every folder it is to read: one it reads
@@ -7362,8 +7365,7 @@ impl Runner {
         // A refusal counts from the machine that runs the thread alone: the
         // frame goes under the same id to the next one, whose session may
         // hold them though the machine it left refuses it late.
-        let holds = self.transcripts.view(&thread).is_some_and(|view| view.held_by(node));
-        if (kind == "turn" || kind == "steer") && (applied.ok || holds) {
+        if (kind == "turn" || kind == "steer") && (applied.ok || self.transcripts.view(&thread).is_some_and(|view| view.held_by(node))) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.answered(&applied.id, applied.ok);
             }
@@ -8566,6 +8568,12 @@ impl Runner {
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
         self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        // Its start may name the turn it goes ahead of, and come once that is
+        // given up and another runs: never said to be of the files sent for
+        // that turn before.
+        if let Some((turn, held)) = row.turn.as_ref().zip(self.inline_spent.get_mut(thread)) {
+            held.compacts_ahead(turn, after_seq);
+        }
         // What an earlier one carried off with its node is over.
         self.carried_away.remove(thread);
         // A standalone one meets a member's ask only once it completes

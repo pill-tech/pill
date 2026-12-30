@@ -20,8 +20,8 @@ const ITEMS = [
   { id: "opfigma0001", title: "Figma", user: "design@northwind.example", url: "https://figma.com" },
 ];
 /** `op`, as the adapter runs it: its version, the list, and every listed item whole, one JSON document after another. */
-const OP = `#!${process.execPath}
-const ITEMS = ${J(ITEMS)};
+const op = (items) => `#!${process.execPath}
+const ITEMS = ${J(items)};
 const at = process.argv.slice(2);
 const row = (i) => ({ id: i.id, title: i.title, version: 3, vault: { id: "vlt1", name: "Team" }, category: "LOGIN", updated_at: "2026-12-20T09:00:00Z", additional_information: i.user, urls: [{ primary: true, href: i.url }] });
 const whole = (i) => ({ ...row(i), fields: [{ id: "username", type: "STRING", purpose: "USERNAME", label: "username", value: i.user }, { id: "password", type: "CONCEALED", purpose: "PASSWORD", label: "password", value: "made-up-" + i.id }] });
@@ -31,10 +31,10 @@ else if (at[0] === "item" && at[1] === "get") console.log(ITEMS.filter((i) => at
 else process.exit(1);
 `;
 
-/** The app on such a hub; `offered: false`, on one told to leave agents' writes out. */
-export async function agentVaultApp({ offered = true, password = false, ...opts } = {}) {
+/** The app on such a hub; `offered: false`, on one told to leave agents' writes out; `synced`: more items its password manager holds. */
+export async function agentVaultApp({ offered = true, password = false, synced = [], ...opts } = {}) {
   const bin = mkdtempSync(join(tmpdir(), "pill-op-"));
-  writeFileSync(join(bin, "op"), OP);
+  writeFileSync(join(bin, "op"), op([...ITEMS, ...synced]));
   chmodSync(join(bin, "op"), 0o755);
   const path = process.env.PATH;
   process.env.PATH = `${bin}${delimiter}${path ?? ""}`;
@@ -48,8 +48,8 @@ export async function agentVaultApp({ offered = true, password = false, ...opts 
 /** Keeps `value` under `name` as `thread` does, through its own tool's command. */
 export const store = (app, thread, name, kind, value, more = {}) => cmd(app.hub, "secret.store", { name, kind, value, ...more }, thread);
 
-/** Fills the vault. The names and threads it made; `names.*` are what the tests open. */
-export async function stockAgents(app) {
+/** Fills the vault. The names and threads it made; `names.*` are what the tests open. `synced`: as many more items as `agentVaultApp` was given. */
+export async function stockAgents(app, synced = 0) {
   const { hub } = app;
   const [cobalt, harbor] = app.world.projects;
   const thread = (title, project) => {
@@ -101,7 +101,7 @@ export async function stockAgents(app) {
   cmd(hub, "vault.source_add", { provider: "onepassword", label: "Team 1Password", locality: "hub", schedule: { every: "manual" }, scope: { vaults: ["Team"] }, credential: `ops_${"made0up0".repeat(6)}` });
   const source = rows(hub, "workspace")[0]?.vault_sources?.[0]?.id;
   cmd(hub, "vault.source_sync", { id: source, mode: "pull" });
-  await waitFor("two logins synced", () => rows(hub, "workspace")[0].vault_sources[0].status.item_count === 2);
+  await waitFor("its logins synced", () => rows(hub, "workspace")[0].vault_sources[0].status.item_count === ITEMS.length + synced);
 
   return { cobalt, harbor, audit, source, threads: { metrics, rotate, release, travel }, names: { long: "platform/registry", sealed: "audit/portal", login: "cobalt/grafana", code: "cobalt/grafana-2fa", key: "cobalt/sentry-token", home: "offsite/airline", card: "TRAVEL_CARD", own: "DEPLOY_KEY" } };
 }

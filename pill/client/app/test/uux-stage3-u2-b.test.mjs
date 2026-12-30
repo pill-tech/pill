@@ -522,7 +522,7 @@ test("N5: a script approval in a thread answers through N4's card, the same answ
   for (const gone of ["readingReason", "aria-disabled", "notRead", "readKey", "akv-scr", "Read the script to answer"]) assert.ok(!part.includes(gone), gone);
   assert.match(part, /\{question\(props\.part\) \|\| "Approve routine"\}/, "the heading's fallback");
   assert.match(part, /await answered\(props\.ask, pid\(\), \{ kind: verdict \}\);/);
-  assert.match(part, /<Show when=\{why\(\)\}>\s*<p class="akq-er" role="alert">/, "a refusal (G14 and all) is still said");
+  assert.match(part, /<Refused why=\{why\(\)\} \/>/, "a refusal (G14 and all) is still said");
 });
 
 test("U3-N1 note 1: Restore thread is sent whether or not anyone listens for its answer", () => {

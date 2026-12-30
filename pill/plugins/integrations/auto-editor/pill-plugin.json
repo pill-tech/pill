@@ -141,13 +141,13 @@
       "audio-editing"
     ],
     "quick_examples": [
-      "auto-editor info clip.mp4 --json",
-      "auto-editor talk.mp4 --edit audio:threshold=0.04 --margin 0.2s --no-open -o talk_cut.mp4",
-      "auto-editor talk.mp4 --no-open --export premiere -o talk_cut.xml",
-      "auto-editor episode.wav --no-open --edit audio:threshold=0.03 -o episode_tight.wav"
+      "auto-editor info /absolute/path/clip.mp4 --json",
+      "auto-editor /absolute/path/talk.mp4 --edit audio:threshold=0.04 --margin 0.2s --no-open -o /absolute/path/talk_cut.mp4",
+      "auto-editor /absolute/path/talk.mp4 --no-open --export premiere -o /absolute/path/talk_cut.xml",
+      "auto-editor /absolute/path/episode.wav --no-open --edit audio:threshold=0.03 -o /absolute/path/episode_tight.wav"
     ],
     "safety_notes": [
-      "Always pass --no-open and an explicit -o next to the input: never overwrite the original recording.",
+      "Always pass --no-open and an explicit, absolute -o next to the input: never overwrite the original recording, and never leave the cut in the run's own folder, which is deleted when the call ends.",
       "Without a license key, renders above 3200x1800 are scaled down to fit and multi-source timelines are limited: say so before exporting 4K.",
       "URL and :mic inputs are refused (they would run yt-dlp or record the microphone), as are --yt-dlp-location, --yt-dlp-extras, --open and the license-key flags. The -k rule also refuses the -exk shorthand: write --export-to-kdenlive.",
       "Listen through the joins: a threshold that is too high clips the starts of words."

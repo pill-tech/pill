@@ -18,4 +18,5 @@ mod hive_ready_summary;
 mod hive_sandbox_jobs;
 mod hive_threads;
 mod scoped_hive_workers;
+mod settled_item_backlog;
 mod tp4_hive_parity;

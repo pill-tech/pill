@@ -72,6 +72,7 @@ async fn a_turns_skills_are_fetched_once_and_laid_out_for_it_alone() {
     }
     let reads = hub.seen(|seen| seen.skill_reads.len());
     assert_eq!(reads, 5, "each file once, the big one in two pieces");
+    assert_eq!(hub.seen(|seen| seen.bundle_reads.len()), 0, "a hub that never said it sends skills whole is never asked to");
     let cached = node.data.join("skill_cache").join(pill_proto::skill_cache_name(&notes.bundle_hash).unwrap());
     assert!(cached.join("SKILL.md").is_file(), "kept by its content");
 
@@ -101,6 +102,58 @@ async fn a_turns_skills_are_fetched_once_and_laid_out_for_it_alone() {
     turn_with(&hub, &thread, "Bare", &[]).await;
     hub.turns_ended(&thread, 5, SOON).await;
     assert!(!own.join(".agents/skills/notes").exists());
+    node.stop();
+}
+
+/// The archive of `files`, as the hub packs one.
+fn packed(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let mut files = files.to_vec();
+    files.sort();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    for (path, bytes, executable) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(bytes.len() as u64);
+        header.set_mode(if executable { 0o555 } else { 0o444 });
+        tar.append_data(&mut header, path, bytes).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// From a hub that says it sends skills whole, a skill of several files is
+/// read in one archive and none of its files by itself; one of a single
+/// file, or one the hub will not send whole, a file at a time.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_that_sends_skills_whole_is_asked_for_them_so() {
+    let scratch = Scratch::new("hub-skills-whole");
+    let hub = Hub::start().await;
+    let notes_files: [(&str, &[u8], bool); 3] = [("SKILL.md", b"# Notes\n", false), ("scripts/tidy.sh", b"#!/bin/sh\necho tidy\n", true), ("refs/a.md", b"a\n", false)];
+    let notes = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F01", "notes", &notes_files);
+    let kit = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F02", "kit", &[("SKILL.md", b"# Kit\n", false)]);
+    let odd = served(&hub, "skl_01ARZ3NDEKTSV4RRFFQ69G5F03", "odd", &[("SKILL.md", b"# Odd\n", false), ("refs/b.md", b"b\n", false)]);
+    hub.sends_bundles(std::collections::HashMap::from([(notes.bundle_hash.clone(), packed(&notes_files))]));
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Write the docs", STAND_IN).await;
+    let own = std::fs::canonicalize(node.data.join("threads").join(thread.as_str())).expect("the thread's own folder");
+    turn_with(&hub, &thread, "Start", &[kit.clone(), notes.clone(), odd.clone()]).await;
+    hub.turns_ended(&thread, 1, SOON).await;
+    let at = own.join(".agents/skills");
+    assert_eq!(std::fs::read_to_string(at.join("notes/refs/a.md")).unwrap(), "a\n");
+    assert!(runnable(&at.join("notes/scripts/tidy.sh")) && !runnable(&at.join("notes/SKILL.md")));
+    assert!(at.join("kit/SKILL.md").is_file());
+    assert_eq!(std::fs::read_to_string(at.join("odd/refs/b.md")).unwrap(), "b\n", "refused whole, fetched file by file");
+    let mut whole: Vec<String> = hub.seen(|seen| seen.bundle_reads.iter().map(|read| read.bundle_hash.clone()).collect());
+    whole.sort();
+    let mut asked = vec![notes.bundle_hash.clone(), odd.bundle_hash.clone()];
+    asked.sort();
+    assert_eq!(whole, asked, "each skill of several files asked for once, whole");
+    let mut alone: Vec<String> = hub.seen(|seen| seen.skill_reads.iter().map(|read| read.sha256.clone()).collect());
+    alone.sort();
+    let mut files: Vec<String> = kit.files.iter().chain(&odd.files).map(|file| file.sha256.clone()).collect();
+    files.sort();
+    assert_eq!(alone, files, "no file of the one that came whole");
     node.stop();
 }
 

@@ -1675,7 +1675,8 @@ export function Composer(props: {
     const words = returned ? withReturned(typed) : typed;
     const held = secretLooking(words);
     const wasHeld = heldDraft(shownKey);
-    const spoken = wasHeld?.dictated ?? untrack(() => dictatedOf(shownKey));
+    // Spoken if either was: held words are joined with the store's, given another tab's meanwhile (`noteGiven`).
+    const spoken = wasHeld?.dictated || untrack(() => dictatedOf(shownKey));
     // Any paste its chips name that the draft lacks (copied in, back by an undo) is kept first, so another tab never reads
     // the words before the pastes they name. Held, its pastes go with the words: this page alone has them (`pastesIn`).
     if (!held && words.includes("[[pill:paste:")) ensurePastesInDraft(shownKey, words);
@@ -1711,12 +1712,13 @@ export function Composer(props: {
     return stored.trim() ? `${held.trimEnd()}\n\n${stored}` : held;
   };
   const givenDictated = (key: string) => !!heldDraft(key)?.dictated || dictatedOf(key);
-  /** Notes the shown draft as given back with `words`; held words joined with the store's are kept as one again. */
+  /** Notes the shown draft as given back with `words`; held words joined with the store's are held as one again. Once no
+   *  secret is asked for, they are only shown: the device is given them as the member writes on, never by coming back. */
   const noteGiven = (words: string) => {
     letGoReturned();
     lastKept = words;
     noteStored();
-    if (heldDraft(shownKey) && lastStored.trim()) untrack(() => keepTyped(words));
+    if (heldDraft(shownKey) && lastStored.trim() && untrack(() => secretLooking(words))) untrack(() => keepTyped(words));
   };
   // Whether this hub offers the `/` list and Smart Paste (`feat:composer_superpowers`), followed as each welcome says it.
   // It gates the two ways in alone: the `/` trigger and a long paste made a chip. A chip already in the words is still
@@ -3945,12 +3947,14 @@ export function Composer(props: {
                 reachingIncomplete={threadReach().incomplete}
                 where={where()}
                 opener={(open) => (openPicker = open)}
-                // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it.
-                stand={() => [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0)}
+                // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it. Nothing
+                // while the row itself is not drawn (dictation has it): the picker is drawn in there, and would be open unseen.
+                stand={() => (box?.querySelector(".comp-r")?.getClientRects().length ? [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0) : undefined)}
                 // Opened by `/model`: once it closes, the words have the focus again, the caret where it was. So they do when
                 // its chip stepped out under it, never the microphone beside it: not where that brings a keyboard up.
-                onClose={(away) => {
-                  const words = pickerBySlash || (away && !touchOnly());
+                onClose={(away, left) => {
+                  // Nor from the bar that took the row over, nor as the address or the pane changes under it.
+                  const words = !left && (pickerBySlash || (away && !touchOnly())) && !untrack(voiceOn);
                   pickerBySlash = false;
                   if (words) requestAnimationFrame(() => field?.focus(true));
                 }}

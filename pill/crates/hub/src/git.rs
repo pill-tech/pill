@@ -1319,7 +1319,12 @@ impl Forges {
     async fn ask_cli_token(ask: CliTokenAsk, asks: Arc<std::sync::Mutex<TokenAsks>>, (key, number): (TokenKey, u64), tell: tokio::sync::watch::Sender<TokenAnswer>) {
         let CliTokenAsk { files, node, order, account, node_name, cli, backoffs, attempt_most, attempt_least, shared } = ask;
         let retry = TokenRetry { backoffs: &backoffs, attempt_most, attempt_least };
-        let judge = |answer| judge_cli_answer(&account, &node_name, &cli, answer);
+        // A machine that went away and is back (it restarted under the ask) is
+        // not offline: asked again, as one that did not answer in time.
+        let judge = |answer| match answer {
+            Some(Err(why)) if why == crate::files::MACHINE_WENT_AWAY && files.node_online(&node) => judge_cli_answer(&account, &node_name, &cli, Some(Err(crate::files::MACHINE_DID_NOT_ANSWER.to_owned()))),
+            answer => judge_cli_answer(&account, &node_name, &cli, answer),
+        };
         let ask = || {
             let number = {
                 let mut asked = shared.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2211,6 +2216,7 @@ mod tests {
     /// what it is sent.
     struct Wired {
         dir: PathBuf,
+        outbox: crate::outbox::Outbox,
         keys: Arc<Keys>,
         files: Arc<Files>,
         forges: Arc<Forges>,
@@ -2235,7 +2241,7 @@ mod tests {
             outbox.put(&node, 1, line);
             let mut gh = account(GitSignIn::Cli { node: node.clone(), program: "gh".into() });
             (gh.forge, gh.host, gh.login, gh.base_url) = (Forge::Github, "github.com".into(), "octo".into(), None);
-            (Wired { dir, keys, files, forges, node, gh }, sent)
+            (Wired { outbox, dir, keys, files, forges, node, gh }, sent)
         }
 
         fn under_way(&self) -> usize {
@@ -2275,6 +2281,23 @@ mod tests {
             }
         });
         asked
+    }
+
+    /// A machine that restarts under a token ask is not offline: it is asked
+    /// again once back, and its token taken.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_ask_cut_by_its_machines_restart_is_asked_again() {
+        let (w, mut sent) = Wired::new("cli-restarted");
+        let (line, back) = w.outbox.line();
+        let restarts = async {
+            let Some(crate::outbox::Out::Frame(_)) = sent.recv().await else { panic!("asked") };
+            w.outbox.put(&w.node, 2, line);
+            w.files.node_restarted(&w.node, 2);
+            answering(w.files.clone(), w.node.clone(), back, Arc::new(std::sync::Mutex::new(Some(Duration::from_millis(10)))))
+        };
+        let (got, asked) = tokio::join!(w.forges.cli_token(&w.gh, "the laptop", TOKEN_WAIT), restarts);
+        assert_eq!(got.as_deref(), Ok("gho_overTheWire1"));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "asked once more, of the machine as it came back");
     }
 
     /// Callers asking for one account's token at once share one ask of its

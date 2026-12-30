@@ -3454,6 +3454,8 @@ mod tests {
             update(json!({"max_jobs": "unlimited"})),
             update(json!({"overflow": "after_wait", "overflow_wait_s": 30})),
             update(json!({"daily_minutes": 120, "monthly_minutes": 0})),
+            update(json!({"routing": "pinned_only", "pinned_for_s": 3600})),
+            update(json!({"routing": "normal"})),
             update(json!({})),
             cmd("plugin.attach", json!({"kind": "channel", "path": "/opt/line"})),
             cmd("plugin.attach", json!({"kind": "channel", "path": "/opt/line", "credential": " "})),

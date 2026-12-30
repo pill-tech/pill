@@ -2086,6 +2086,7 @@ export function mobileTestReads(file, fs) {
  * leaves out on purpose is in MOBILE_READS_NOT_PLANNED.
  */
 export const MOBILE_OUTSIDE_READS = Object.freeze([
+  ["appearance-contract", ["pill/client/app/src/appearance/color.ts"]],
   ["clipboard-contract", ["pill/client/app/src/platform/native.ts"]],
   ["file-save-contract", ["pill/client/app/src/files/download.ts", "pill/client/app/src/platform/native.ts"]],
   ["oauth-capture-contract", [
@@ -2110,6 +2111,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
   ["selection-menu-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/types.ts"]],
   ["share-intents-contract", [
     "pill/client/app/src/chat/InAppChat.tsx",
+    "pill/client/app/src/craft/capsules.ts",
     "pill/client/app/src/design/pill-dev-mascot-small.svg",
     "pill/client/app/src/design/sprite.svg",
     "pill/client/app/src/dictation/VoiceButton.tsx",
@@ -2117,6 +2119,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/src/platform/deepLink.ts",
     "pill/client/app/src/platform/native.ts",
     "pill/client/app/src/platform/shareHandoff.ts",
+    "pill/client/app/src/platform/shareTargetSync.ts",
     "pill/client/app/src/platform/types.ts",
     "pill/client/app/src/shell/BridgeRuntime.tsx",
     "pill/client/app/src/thread/Composer.tsx",

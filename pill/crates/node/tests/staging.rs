@@ -118,6 +118,41 @@ async fn a_turns_hub_files_are_copied_onto_the_node_and_named_by_their_copies() 
     node.stop();
 }
 
+/// A file is asked of the hub as itself, naming no digest; its preview by
+/// the digest the turn names, so the hub gives that very one of the several
+/// there may be: each piece of either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_is_asked_for_by_its_digest_and_a_file_by_none() {
+    let scratch = Scratch::new("staging-digest");
+    let hub = Hub::start().await;
+    let mut node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("ZERON_MOCK_DELAY_MS", "5")]);
+    hub.hellos(1, SOON).await;
+    let thread = hub.create("Look at my photo", STAND_IN).await;
+
+    let photo = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic, not really".to_vec();
+    // Over one piece's worth: read in two.
+    let preview: Vec<u8> = b"\xff\xd8\xff\xe0".iter().copied().chain((0..(1 << 20) + 4096).map(|n| (n % 251) as u8)).collect();
+    let mut heic = staged("IMG_0454.heic", "image/heic", &photo, 1_900_000_000_020);
+    heic.preview_mime = Some("image/jpeg".into());
+    heic.preview_sha256 = Some(sha(&preview));
+    heic.preview_size = Some(preview.len() as u64);
+    heic.preview_hub_path = Some("/var/lib/pill-hub/uploads/ab/abab/IMG_0454-preview.jpg".into());
+    hub.keep_file(&heic.id, None, &photo);
+    hub.keep_file(&heic.id, Some("preview"), &preview);
+    turn_with(&hub, &thread, "What is in this photo?", std::slice::from_ref(&heic)).await;
+    hub.turns_ended(&thread, 1, SOON).await;
+
+    let own = std::fs::canonicalize(node.data.join("threads").join(thread.as_str())).expect("the thread's own folder");
+    assert_eq!(std::fs::read(own.join(".pill/attachments").join(heic.id.as_str()).join("IMG_0454-preview.jpg")).expect("the preview's copy"), preview);
+    let reads = hub.seen(|seen| seen.attachment_reads.clone());
+    assert!(reads.iter().all(|read| read.attachment == heic.id), "{reads:?}");
+    let (previews, files): (Vec<_>, Vec<_>) = reads.iter().partition(|read| read.variant.is_some());
+    assert_eq!((previews.len(), files.len()), (2, 1), "{reads:?}");
+    assert!(previews.iter().all(|read| read.variant.as_deref() == Some("preview") && read.sha256 == heic.preview_sha256), "{previews:?}");
+    assert!(files.iter().all(|read| read.sha256.is_none()), "{files:?}");
+    node.stop();
+}
+
 /// A stop of the thread while its turn's files are copied from a hub that
 /// does not answer: the copying ends at once, the turn never begins (the
 /// hub keeps its message), and the stop is not left waiting behind it.

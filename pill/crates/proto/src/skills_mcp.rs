@@ -1268,6 +1268,55 @@ pub struct SkillBlobPiece {
     pub busy: bool,
 }
 
+/// A node asks for part of a whole skill's files, packed in one archive
+/// (`NodeFrame`), by the bundle's hash ([`skill_bundle_hash`]). The hub
+/// answers only for a skill given to a live turn on that node or sandbox,
+/// as for a [`ReadSkillBlob`]. The archive is a gzipped tar of the
+/// bundle's files alone, sorted by path, each a plain file with its
+/// runnable bit: the same files always make the same archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadSkillBundle {
+    pub id: String,
+    pub bundle_hash: String,
+    #[serde(default)]
+    pub offset: u64,
+    /// At most [`SKILL_BLOB_PIECE_MOST`].
+    #[serde(default)]
+    pub length: u64,
+}
+
+/// The answer to a [`ReadSkillBundle`] (`HubFrame`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillBundlePiece {
+    pub id: String,
+    pub bundle_hash: String,
+    #[serde(default)]
+    pub offset: u64,
+    /// The whole archive's size: at most [`skill_archive_most`].
+    #[serde(default)]
+    pub size: u64,
+    /// How many bytes the piece holds.
+    #[serde(default)]
+    pub length: u64,
+    #[serde(default)]
+    pub base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The hub is serving too many pieces now: ask again shortly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+}
+
+/// The most bytes the archive of a bundle of `files` holds, packed or
+/// unpacked: each file with its tar headers (a long path's included) and
+/// padding, what ends the archive, and an eighth more: bytes that do not
+/// pack grow by as much in deflate's fixed code (nine bits for eight), which
+/// is what a fast packer writes.
+pub fn skill_archive_most(files: &[SkillFileEntry]) -> u64 {
+    let tar = files.iter().fold(64 * 1024, |most: u64, file| most.saturating_add(file.size).saturating_add(file.path.len() as u64 + 2048));
+    tar.saturating_add(tar / 8)
+}
+
 /// The hub asks a node for the skill folders on its own disk (`HubFrame`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectLocalSkills {
@@ -1966,6 +2015,10 @@ mod tests {
         let wire = serde_json::to_value(&piece).unwrap();
         assert!(wire.get("busy").is_none() && wire.get("error").is_none(), "{wire}");
         assert_eq!(serde_json::from_value::<SkillBlobPiece>(wire).unwrap(), piece);
+        let packed = SkillBundlePiece { id: "p".into(), bundle_hash: skill_bundle_hash(&[]), offset: 0, size: 1, length: 1, base64: "eA==".into(), error: None, busy: false };
+        let wire = serde_json::to_value(&packed).unwrap();
+        assert!(wire.get("busy").is_none() && wire.get("error").is_none(), "{wire}");
+        assert_eq!(serde_json::from_value::<SkillBundlePiece>(wire).unwrap(), packed);
         let found = LocalSkillsDetected { id: "d".into(), skills: vec![LocalSkillDetected { slug: "notes".into(), path: "~/.claude/skills/notes".into(), file_count: 2, total_bytes: 40, has_skill_md: true, already_on_hub: false }], error: None };
         assert_eq!(serde_json::from_value::<LocalSkillsDetected>(serde_json::to_value(&found).unwrap()).unwrap(), found);
     }

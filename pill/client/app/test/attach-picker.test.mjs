@@ -15,7 +15,8 @@ const step = (what) => console.log(`step: ${what}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const spy = `(() => { const p = __pill.the(); if (p.__spy) return true; const o = p.send.bind(p); p.__spy = true; window.__sent = []; p.send = (n, a, x) => { window.__sent.push([n, a]); return o(n, a, x); }; return true; })()`;
 const uploads = `window.__sent.filter(([n]) => n === 'attachment.upload').map(([, a]) => a.name)`;
-const atts = (scope) => `[...document.querySelectorAll('${scope} #msg .ich[data-token-type=att]')].filter((c) => !c.hasAttribute('data-pending')).map((c) => c.textContent.trim())`;
+/** The name on each file chip whose upload is done, without the "by path" one may end with (multimodal-live.test.mjs). */
+const atts = (scope) => `[...document.querySelectorAll('${scope} #msg .ich[data-token-type=att]')].filter((c) => !c.hasAttribute('data-pending')).map((c) => c.querySelector('.icht')?.textContent.trim() ?? '')`;
 /** A file as a page makes one, in a DataTransfer, for a drop or a paste. */
 const files = (list) => `(() => { const d = new DataTransfer(); for (const [name, type, text] of ${J(list)}) d.items.add(new File([text], name, { type })); return d; })()`;
 const drop = (target, list) =>

@@ -106,7 +106,7 @@ Calls run on the machine that keeps the books. Like every connected integration,
 
 ## Paths
 
-A run's working folder is the integration's own folder, not the books, so every example names `main.beancount` by its absolute path, and the safety notes say to.
+A run's working folder is a fresh, empty folder made for that run and removed when it ends, not the books, so every example names `main.beancount` by its absolute path, and the safety notes say to.
 
 Any word holding `/proc/` is refused (`runtime.blocked_arg_substrings`). On Linux, files under `/proc` are written by running programs, such as another process's environment. Read as a book, their lines would come back in the error messages. The rule matches the text anywhere in a word, in any case, so `//proc/`, `/./proc/`, `../../proc/` and `beancount:/proc/...` are all refused. Ordinary paths, such as a `dev` or `processes` folder, are untouched.
 

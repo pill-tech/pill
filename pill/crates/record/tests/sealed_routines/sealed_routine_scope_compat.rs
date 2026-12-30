@@ -983,31 +983,32 @@ fn a_yes_refuses_a_task_whose_thread_is_across_a_wall() {
 }
 
 /// `#9874` L3: a change from a thread is weighed with every field it
-/// keeps. The member makes workspace routines over open rows (a
-/// connection, a place, an open project's outcome and Hive role); then the
-/// connection is narrowed to a sealed compartment, the place to a sealed
-/// project, and the open project is sealed. A Home thread renaming each,
+/// keeps. The member makes workspace routines over open rows (a place, an
+/// open project's outcome and Hive role) and, as only he may, over a
+/// connection kept for a sealed compartment (a reach narrowed under a
+/// routine reading it is refused since `#12146` P2-2); then the place is
+/// narrowed to a sealed project, and the open project is sealed. A Home
+/// thread renaming each,
 /// naming nothing else, is refused as invalid in words naming no sealed
 /// row, and nothing is asked; renaming one over open rows is still asked.
 #[test]
 fn a_change_keeping_a_field_behind_a_wall_is_refused() {
     let mut s = walls();
     let home = s.w.thread(None, "Errands");
-    let reader = connection(&mut s.w, None, "Morning inbox");
+    let clients = s.w.store.find::<Project>(s.client_a.as_str()).unwrap().and_then(|p| p.compartment).expect("Client A's compartment");
+    let reader = connection(&mut s.w, Some(compartment(&clients)), "Morning inbox");
     let room = place(&mut s.w, None, "Morning box");
     let steady = s.open_reader.to_string();
     let member = s.w.member();
     let routine = |w: &mut World, name: &str, fields: Value| -> RoutineId { made(&w.ok(member.clone(), Verb::Create(workspace()).send(name, &fields))) };
     let cases = [
-        ("keeping a connection narrowed to a sealed compartment", routine(&mut s.w, "Morning filing", reads(reader.as_str()))),
+        ("keeping a connection kept for a sealed compartment", routine(&mut s.w, "Morning filing", reads(reader.as_str()))),
         ("keeping a place narrowed to a sealed project", routine(&mut s.w, "Morning turn", at_place(room.as_str()))),
         ("keeping an outcome of a project since sealed", routine(&mut s.w, "Print filing", files_under(&steady, s.open_outcome.as_str()))),
         ("keeping a role of a project since sealed", routine(&mut s.w, "Print turn", turn_role(s.hive_role.as_str()))),
     ];
     let control = routine(&mut s.w, "Steady filing", reads(&steady));
 
-    let clients = s.w.store.find::<Project>(s.client_a.as_str()).unwrap().and_then(|p| p.compartment).expect("Client A's compartment");
-    narrow(&mut s.w, ReachTarget::Connection { connection: reader.clone() }, compartment(&clients));
     narrow(&mut s.w, ReachTarget::Place { place: room.clone() }, only(&s.client_a));
     seal(&mut s.w, &[&s.launch.clone()], "Launch vault");
 

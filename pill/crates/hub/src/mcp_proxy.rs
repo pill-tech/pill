@@ -5785,7 +5785,8 @@ impl McpHub {
     /// though the trigger is only stopped a moment later. What its place is
     /// given, and the level it calls at ([`McpPollRun::tier`]), are not
     /// worked out again here: the routines do, at each change of either, and
-    /// stop or start it anew (`Worker::reconcile`).
+    /// stop or start it anew (`Worker::reconcile`). Read from its
+    /// integration's own rows alone: another's that does not read is no error.
     ///
     /// [`McpPollRun::tier`]: pill_proto::integrations_exec::McpPollRun::tier
     pub(crate) async fn poll_plan(&self, run: &pill_proto::wire::IntegrationTriggerRun) -> Result<RemotePlan, String> {
@@ -5799,7 +5800,7 @@ impl McpHub {
         let (connected, row) = self
             .record
             .read(move |store| {
-                let connected = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().any(|c| c.integration_id == integration && c.enabled);
+                let connected = store.integration_connection_of(&integration)?.is_some_and(|c| c.enabled);
                 let row = match profile {
                     Some(id) => store.find::<IntegrationProfileRow>(id.as_str())?.filter(|p| p.integration_id == integration),
                     None => None,
@@ -21332,5 +21333,33 @@ mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server's trigger is polled past another integration's
+    /// connection or profile that does not read, and never past its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_servers_poll_is_planned_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("poll-plan-past", &["linear", "docker"]).await;
+        let mcp = w.hub.way.mcp().unwrap();
+        let profile = w.hub.record.read(|store| store.integration_profiles_of("linear")).await.unwrap().remove(0).id;
+        let spec = pill_proto::integrations_exec::IntegrationRunSpec { integration_id: "linear".into(), profile: "work".into(), ..Default::default() };
+        let call = pill_proto::integrations_exec::McpPollRun { tool_name: "list_issues".into(), profile: Some(profile), ..Default::default() };
+        let run: pill_proto::wire::IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
+            "run": spec, "integration_id": "linear", "profile_id": "work", "trigger_id": "issues.new", "kind": pill_proto::TriggerRunKind::McpPoll, "mcp": call,
+        }))
+        .unwrap();
+        let plans = async || mcp.poll_plan(&run).await.map(|plan| plan.integration);
+        assert_eq!(plans().await, Ok("linear".to_owned()), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            assert_eq!(w.spoiled(table, "docker", plans()).await, Ok("linear".to_owned()), "another's {table}");
+            let own = w.spoiled(table, "linear", plans()).await;
+            assert!(own.is_err(), "its own {table}: {own:?}");
+        }
+        // Turned off, it is still not called.
+        let connection = w.hub.record.read(|store| store.integration_connection_of("linear")).await.unwrap().unwrap().id;
+        w.owner("off", "integration.update", serde_json::json!({ "connection": connection, "enabled": false })).await;
+        assert!(plans().await.unwrap_err().contains("not connected now"), "switched off");
+        w.end().await;
     }
 }

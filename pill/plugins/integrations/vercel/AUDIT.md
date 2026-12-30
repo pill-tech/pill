@@ -196,3 +196,9 @@ Left to Standard on purpose:
 - `api`: any endpoint, any method.
 - `alerts` alone: the prefix would also admit `alerts mute`. `alerts inspect` is listed.
 - `domains verify`, `flags sdk-keys`, `tokens`, `blob`, `connect`: change state, or handle keys and files.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 69.1.0: `vercel list` reads the linked project (`.vercel/project.json` in the working folder) unless given `--all`, and `vercel env` reads only the linked project. The global `--cwd <DIR>` runs a command in another folder, so the quick examples use `vercel list --all` and `vercel env list ... --cwd /absolute/path/to/linked/project`.

@@ -8,10 +8,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
 
-const { unpricedOf } = await load("usage/pricing");
+const { keptAt, unpricedOf } = await load("usage/pricing");
 // Its re-pricing helpers are @pill/sync's, which nothing here calls.
 const P = await load("usage/price", { "@pill/sync": "const rateFor = () => null, valueOf = () => ({});" });
 const Z = await load("settings/zoneList");
@@ -63,6 +64,114 @@ test("a price is asked for only for the used models the hub found none for, each
   assert.deepEqual(pending.map((u) => u.key), names);
   assert.deepEqual(unpricedOf(both, names), pending, "the read landing");
   assert.deepEqual(unpricedOf(null, names), pending, "the read failing after it");
+});
+
+/**
+ * What Solid's own `reconcileArrays` (the `@solidjs/web` the app is built with, read from `node_modules`: it is not
+ * exported) does to a list in a browser with no `moveBefore`: the rows taken out in turning `a` into `b`. The list is a
+ * stand-in parent whose moves are a removal and an insertion, as the DOM's are.
+ */
+const takenOut = (() => {
+  const web = readFileSync(new URL("web.js", import.meta.resolve("@solidjs/web")), "utf8");
+  const [source] = /^function reconcileArrays\([\s\S]*?^}/m.exec(web) ?? assert.fail("no reconcileArrays in @solidjs/web");
+  const reconcile = new Function("$$SLOT", "$$INDEX", `${source}\nreturn reconcileArrays;`)(Symbol("slot"), Symbol("index"));
+  return (a, b) => {
+    const rows = [];
+    let out = [];
+    const take = (n) => {
+      if (!n.parentNode) return;
+      rows.splice(rows.indexOf(n), 1);
+      n.parentNode = null;
+      out.push(n.id);
+    };
+    const parent = {
+      isConnected: true,
+      insertBefore(n, ref) {
+        const before = ref === n ? n.nextSibling : ref;
+        take(n);
+        rows.splice(before ? rows.indexOf(before) : rows.length, 0, n);
+        n.parentNode = parent;
+      },
+      replaceChild(n, was) {
+        take(n);
+        rows[rows.indexOf(was)] = n;
+        [n.parentNode, was.parentNode] = [parent, null];
+        out.push(was.id);
+      },
+    };
+    const nodes = new Map();
+    const node = (id) => {
+      if (!nodes.has(id)) nodes.set(id, { id, parentNode: null, get nextSibling() { return rows[rows.indexOf(this) + 1] ?? null; }, remove() { take(this); } });
+      return nodes.get(id);
+    };
+    const was = a.map(node);
+    for (const n of was) parent.insertBefore(n, null);
+    out = [];
+    reconcile(parent, was, b.map(node));
+    assert.deepEqual(rows.map((n) => n.id), b, "the list drawn");
+    return out;
+  };
+})();
+
+test("the open row stays after the row it was under as others come, go and re-sort, and Solid never takes it out", () => {
+  const w = (words) => words.split(" ").filter(Boolean);
+  const kept = (last, list) => keptAt(w(list), "K", w(last), (x) => x);
+  const cases = [
+    // [what, shown before, the list now, shown now]
+    ["arrivals above", "m1 m2 m3 K", "n1 m1 m2 m3", "n1 m1 m2 m3 K"],
+    ["arrivals above, more than the rows there", "m1 K m2", "n1 n2 n3 m1 m2", "n1 n2 n3 m1 K m2"],
+    ["arrivals between and below", "m1 m2 K m3", "m1 n1 m2 m3 n2", "m1 n1 m2 K m3 n2"],
+    ["back in the list, elsewhere", "m1 K m2 m3", "m1 m2 m3 K", "m1 K m2 m3"],
+    ["removals above", "m1 m2 m3 K m4", "m1 m4", "m1 K m4"],
+    ["all above removed", "m1 m2 K m3", "m3", "K m3"],
+    ["removals below", "m1 K m2 m3", "m1", "m1 K"],
+    ["all others removed", "m1 K m2", "", "K"],
+    ["sorted down, from first to ninth", "K a b c d e f g h i", "a b c d e f g h K i", "K a b c d e f g h i"],
+    ["sorted down, past the rows listed", "K a b c d e f g h i j", "a b c d e f g h i j k l", "K a b c d e f g h i j k l"],
+    ["sorted up, from ninth to first", "a b c d e f g h K i", "K a b c d e f g h i", "a b c d e f g h K i"],
+    ["a row above sorts below", "x a b K c d", "a b c d x", "a b K c d x"],
+    ["the row right above sorts first", "a b x K c d", "x a b c d", "x a b K c d"],
+    ["the row right above sorts last", "a b x K c d", "a b c d x", "a b K c d x"],
+    ["a row below sorts first", "a b K c x d", "x a b c d", "x a b K c d"],
+    ["last of twelve, another sorts first", "a b c d e f g h i j k K", "x a b c d e f g h i j k", "x a b c d e f g h i j k K"],
+    ["another sorts first, and the last goes", "a b c K d e f", "x a b c d e", "x a b c K d e"],
+    ["not shown before: last", "a b", "a b c", "a b c K"],
+    ["not shown before, though in the list: last, once", "a b", "a K b", "a b K"],
+    // Right after the row it was under, both would be swapped out: one place on, it is not touched.
+    ["arrivals above and right below", "a K b", "x y a z b", "x y a z K b"],
+    // No place among them all is left alone: those above stay, less the one gone.
+    ["many moved at once", "d a b K c", "b a d", "d a b K"],
+  ];
+  for (const [what, last, list, now] of cases) {
+    assert.deepEqual(kept(last, list), w(now), what);
+    if (w(last).includes("K")) assert.ok(!takenOut(w(last), w(now)).includes("K"), `${what}: taken out`);
+  }
+  // The stand-in list does lose a moved row: the place it had by number, the place it sorts to.
+  assert.ok(takenOut(w("m1 m2 m3 K"), w("n1 m1 m2 K m3")).includes("K"));
+  assert.ok(takenOut(w("K a b c"), w("a b c K")).includes("K"));
+  assert.ok(takenOut(w("a K b"), w("x y a K z b")).includes("K"), "after the row it was under, and still taken out");
+
+  // Every way four models can be listed and listed next (not there, by name, or with an own price and so first), with the
+  // open row anywhere among them.
+  const names = w("a b c d");
+  const ways = names.reduce((all) => all.flatMap((way) => [0, 1, 2].map((n) => [...way, n])), [[]]);
+  const sorted = (way) => [2, 1].flatMap((n) => names.filter((_, i) => way[i] === n));
+  let others = 0;
+  for (const before of ways)
+    for (const after of ways) {
+      const [was, list] = [sorted(before), sorted(after)];
+      for (let i = 0; i <= was.length; i++) {
+        const last = [...was.slice(0, i), "K", ...was.slice(i)];
+        const now = keptAt(list, "K", last, (x) => x);
+        const when = `${last.join(" ")} to ${now.join(" ")}`;
+        assert.ok(!takenOut(last, now).includes("K"), when);
+        assert.deepEqual([...now].sort(), ["K", ...list].sort(), `${when}: each row once`);
+        const rest = now.filter((x) => x !== "K");
+        if (rest.join() !== list.join()) others++;
+        else assert.deepEqual(keptAt(list, "K", now, (x) => x), now, `${when}: read again, nothing moves`);
+      }
+    }
+  assert.equal(others, 8, "of 24,057, the only ones that leave another row out of its order");
 });
 
 test("usage with no list price is drawn by its tokens and named: Pi, a custom provider's models, a view of nothing but those", () => {

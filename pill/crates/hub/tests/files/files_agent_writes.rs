@@ -1,6 +1,7 @@
 //! An agent's writes on the owner's machines through the hub
 //! (`files_write_on_node`, `files_edit_on_node`, `files_move_on_node`,
-//! `files_delete_on_node`, `files_mkdir_on_node`): a thread of the owner's
+//! `files_delete_on_node`, `files_mkdir_on_node`; `files_send_to_node`'s own
+//! are in `file_send`): a thread of the owner's
 //! changes a file on a connected machine at once, with no ask, as it reads
 //! one; the node is told `WriteAuthority::Agent` with the threads' own
 //! folders it may reach, the lease the hub minted and never one a caller
@@ -89,6 +90,14 @@ fn call(world: &World, thread: &ThreadId, tool: &'static str, args: Value) -> to
 
 fn version(sha: char, size: u64) -> FileVersion {
     FileVersion { sha256: sha.to_string().repeat(64), size, mtime_ns: 7, exists: true }
+}
+
+/// Arguments `tool` takes, for any of them: a file sent names its source.
+fn any_write(tool: &str) -> Value {
+    match tool {
+        "files_send_to_node" => json!({ "node": "studio", "path": "/srv/a.md", "from": "/srv/b.md" }),
+        _ => json!({ "node": "studio", "path": "/srv/a.md", "from": "/srv/a.md", "to": "/srv/b.md", "content": "x", "old_text": "a", "new_text": "b" }),
+    }
 }
 
 /// Whether a frame is one of a save's or an agent write's orders.
@@ -226,7 +235,7 @@ async fn what_may_never_be_written_is_refused_before_any_machine_is_asked() {
         other => panic!("{other:?}"),
     };
     for tool in pill_hub::file_write::AGENT_WRITE_TOOLS {
-        let args = json!({ "node": "studio", "path": "/srv/a.md", "from": "/srv/a.md", "to": "/srv/b.md", "content": "x", "old_text": "a", "new_text": "b" });
+        let args = any_write(tool);
         let why = call(&world, &reader, tool, args).await.unwrap().unwrap_err();
         assert!(why.contains("only reads"), "{tool}: {why}");
     }
@@ -254,7 +263,7 @@ async fn what_may_never_be_written_is_refused_before_any_machine_is_asked() {
     let contact = a_contacts_thread(&world.hub, &world.owner).await;
     for (thread, why) in [(&in_vm, "isolated VM"), (&contact, "can't change files")] {
         for tool in pill_hub::file_write::AGENT_WRITE_TOOLS {
-            let args = json!({ "node": "studio", "path": "/srv/a.md", "from": "/srv/a.md", "to": "/srv/b.md", "content": "x", "old_text": "a", "new_text": "b" });
+            let args = any_write(tool);
             let said = call(&world, thread, tool, args).await.unwrap().unwrap_err();
             assert!(said.contains(why), "{tool}: {said}");
         }

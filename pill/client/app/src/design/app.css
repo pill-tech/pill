@@ -1428,10 +1428,10 @@ html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
 .ab-dlg .ab-btn.sec{background:var(--ab-raised)}
 /* Under a finger on a wide board (860 and over, an iPad in landscape): the rest of the board's controls at 44, as the
    tree's rows above (`.ab-li`/`.ab-more`) and the one-pane board under 860 already take. The bar stays the pane's bar
-   (45, the sidebar header's height, #35548): the Stream/Inspect pill is 44 with no padding of its own, each segment a
-   whole 44px press area whose drawn capsule sits 2px inside it (a clear border), so the pill stands on the header's
-   middle line. It keeps its labelled buttons; a mouse keeps the compact sizes. After every base rule, so equal
-   specificity wins. */
+   (45, the sidebar header's height, #35548), its own controls drawn smaller than their press ("The bar under a finger", below).
+   A large phone on its side is this wide too (915 by 412) and keeps its own 53px bar: Stream/Inspect is 44 to press there
+   from here, which the bar's own rules below outweigh off the phone. It keeps its labelled buttons; a mouse keeps the
+   compact sizes. After every base rule, so equal specificity wins. */
 @media (pointer:coarse){
   .s10m .ab-seg{padding:0}
   .s10m .ab-ib,.s10m .ab-x{width:44px;height:44px}
@@ -1516,6 +1516,37 @@ html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
   .s10m .ab-acts .ab-btn,.s10m .ab-mini,.s10m .ab-addl input{height:44px}
 
   .ab-dlg .ab-fld :is(input,select),.ab-dlg .ab-btn{height:44px}
+}
+/* The bar under a finger, on the desktop frame: every press is 44, what is drawn is 36, as the sidebar header's Search and
+   New are on the one line the two share across the divider (sidebar-ux.css; #35548). At 44 each stood half a pixel from
+   the window's top, larger than the circles beside it. A clear 4px edge keeps the fill 4.5px off the window's top and the
+   bar's foot; a pill's has no sides, and its ends round by 18 across and 22 down, so less that edge they draw 18px circles.
+   The Stream/Inspect track is 36 the same way, and the choice made 32 in it, 2px clear all round, each segment pressed over
+   the whole 44. Heavier than the fills' own `background` above, which would undo the clip. A phone's bar is 53 tall and
+   keeps its own. */
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-btn,.ab-seg){box-sizing:border-box;height:44px;border:0 solid transparent;border-block-width:4px;border-radius:18px/22px;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;margin-block:-4px;border:2px solid transparent;border-block-width:6px;border-radius:18px/22px;background-clip:padding-box}
+  /* Inspector, after Channel: its circle 8px from the pill, as the pill is from Stream/Inspect. */
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-btn+.ab-ib{margin-inline-start:-4px}
+  /* One pane: Channel is its mark alone, a circle. */
+  @container board (max-width:859px){
+    .bd .app.r27:not(.phn) .s10m .ab-bar .ab-btn{border-width:4px;border-radius:999px}
+  }
+}
+/* Windows' High Contrast draws a clear border in the control's own ink, a thick ring round each: opted out, it stays clear
+   (tablet-touch.css). A fill, there the page's own, is told by a hairline inside it (an icon's when it is open, pressed or
+   pointed at), and the choice made is the system's selection. */
+@media (forced-colors: active) {
+  @media (pointer:coarse){
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,.ab-seg){--ab-surface:ButtonFace;--ab-raised:ButtonFace;--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none;color:ButtonText}
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib:is(:active,[aria-expanded=true]),.ab-btn,.ab-seg){box-shadow:inset 0 0 0 1px ButtonBorder}
+    @media (any-hover:hover){
+      .bd .app.r27:not(.phn) .s10m .ab-bar .ab-ib:hover{box-shadow:inset 0 0 0 1px ButtonBorder}
+    }
+    .bd .app.r27:not(.phn) .s10m .ab-bar .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background-color:Highlight;color:HighlightText}
+  }
 }
 /* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the board zeroes the pane's foot padding
    and scrolls inside itself, so each scroller and its foot hold the indicator's room themselves. The wide frame only:

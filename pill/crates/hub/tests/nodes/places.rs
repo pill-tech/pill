@@ -65,6 +65,7 @@ async fn dial(address: &str, node: &NodeId, says: impl FnOnce(&mut Hello)) -> Re
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         wire: WIRE_VERSION,
@@ -1427,6 +1428,7 @@ async fn join_and_hold(address: &str, token: &str, machine: &str) -> tokio_tungs
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         wire: WIRE_VERSION,
@@ -2372,6 +2374,15 @@ esac
     assert!(!boxes.join("bx_left").exists() && boxes.join("bx_own").exists());
     let again = destroy(&mut agent, "bx_left");
     assert_eq!((again["ok"].as_bool(), refusal(&again)), (Some(false), not_here("bx_left")), "{again}");
+    // One under an id from before ids were held to what shows is let go of
+    // too, and another's is said not there in plain text.
+    let old = "bx_\u{202E}old\u{200B}";
+    left(old, json!({ "id": old, "name": format!("pill-{thread}"), "thread": thread, "kind": "job" }));
+    let said = destroy(&mut stranger, old);
+    assert_eq!((said["ok"].as_bool(), refusal(&said)), (Some(false), not_here("bx_\\u{202e}old\\u{200b}")), "{said}");
+    let said = destroy(&mut agent, old);
+    assert_eq!((said["result"]["sandbox"].as_str(), said["result"]["destroyed"].as_bool()), (Some(old), Some(true)), "{said}");
+    assert!(!boxes.join(old).exists());
 
     // Its reach narrowed to the other project since.
     left("bx_late", json!({ "id": "bx_late", "name": format!("pill-{thread}"), "thread": thread, "kind": "job" }));

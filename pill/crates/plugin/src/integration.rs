@@ -180,7 +180,7 @@ pub fn check_env_override(name: &str, value: &str) -> Result<(), String> {
     // `PAGER`, `USER`, `GIT_CONFIG*`, ...), so a manifest naming one never
     // connects: refuse it here first. The baseline is checked below.
     if env_reserved_by_node(name) && !crate::runner::TELEMETRY_BASELINE.iter().any(|(key, _)| *key == name) {
-        return Err(format!("runtime.env_overrides {name:?} is the person's own or one pill sets on every run, and may not be set"));
+        return Err(format!("runtime.env_overrides {name:?} is the person's own or one Pill sets on every run, and may not be set"));
     }
     if PINNED_ENV_OVERRIDES.contains(&(name, value)) {
         return Ok(());
@@ -225,7 +225,6 @@ macro_rules! pattern {
 }
 
 pattern!(reverse_dns, r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$");
-pattern!(semver, r"^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$");
 pattern!(env_name, r"^[A-Z_][A-Z0-9_]*$");
 pattern!(snake, r"^[a-z][a-z0-9_]*$");
 pattern!(tag, r"^[a-z][a-z0-9_-]*$");
@@ -562,7 +561,7 @@ fn extra_dir_env_ok(name: &str) -> Result<(), String> {
     // `env_reserved_by_node` holds the dangerous list, the folders the node
     // isolates (`TMPDIR`, `BAKU_RUNTIME_DIR`, `HOME`) and the baseline.
     if env_reserved_by_node(name) || ["TMP", "TEMP", "USERPROFILE"].contains(&name) {
-        return Err("it changes what runs or where its files live, or pill sets it".into());
+        return Err("it changes what runs or where its files live, or Pill sets it".into());
     }
     Ok(())
 }
@@ -964,7 +963,7 @@ pub enum TriggerKind {
 }
 
 /// Why a trigger kind of `"webhook"` is refused.
-pub const WEBHOOK_REFUSED: &str = "trigger kind \"webhook\" is refused: pill never opens inbound webhooks or tunnels; use \"stream\" (an outbound WebSocket, SSE, long-poll or local watch) or \"poll\" (cursor polling)";
+pub const WEBHOOK_REFUSED: &str = "trigger kind \"webhook\" is refused: Pill never opens inbound webhooks or tunnels; use \"stream\" (an outbound WebSocket, SSE, long-poll or local watch) or \"poll\" (cursor polling)";
 
 impl TriggerKind {
     /// Whether it asks every interval, rather than being told.
@@ -1326,7 +1325,7 @@ pub const REMOTE_MCP_SERVERS_MOST: usize = 16;
 
 /// Why a plugin of the owner's own may not name `runtime.remote_mcp_servers`
 /// ([`IntegrationManifest::check`] without `allow_built_in`).
-pub const REMOTE_MCP_SERVERS_REFUSED: &str = "runtime.remote_mcp_servers is only for packages pill ships: a bundle sends one sign-in to every server it names, and a plugin's approval does not list each host yet; name one server in runtime.remote_mcp_url";
+pub const REMOTE_MCP_SERVERS_REFUSED: &str = "runtime.remote_mcp_servers is only for packages Pill ships: a bundle sends one sign-in to every server it names, and a plugin's approval does not list each host yet; name one server in runtime.remote_mcp_url";
 
 /// One hosted MCP server of a bundle behind one sign-in
 /// (`runtime.remote_mcp_servers`).
@@ -5159,7 +5158,7 @@ fn refuse_webhook_keys(value: &Value) -> Result<(), String> {
     if found.is_empty() {
         Ok(())
     } else {
-        Err(format!("{} names a webhook: pill never opens inbound webhooks; use a stream or poll trigger", found.join(", ")))
+        Err(format!("{} names a webhook: Pill never opens inbound webhooks; use a stream or poll trigger", found.join(", ")))
     }
 }
 
@@ -5211,7 +5210,7 @@ impl PluginKindManifest {
 }
 
 pub(crate) fn built_in_refused(id: &str) -> String {
-    format!("{id} says it is built in, and only a package pill ships may")
+    format!("{id} says it is built in, and only a package Pill ships may")
 }
 
 fn done(wrong: Vec<String>) -> Result<(), Vec<String>> {
@@ -5261,7 +5260,9 @@ impl Header<'_> {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        if !semver().is_match(self.version) {
+        if let Some(long) = pill_proto::places::plugin_version_long(self.version) {
+            wrong.push(format!("version {long}"));
+        } else if !pill_proto::places::plugin_version_ok(self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != expected_kind {
@@ -5453,9 +5454,9 @@ fn check_env_name_isolated(field: &str, name: &str, isolated_ok: bool, wrong: &m
     } else if is_dangerous_env(name) {
         wrong.push(format!("{field} {name:?} changes what program runs, what it loads or where its files live, and may not be set"));
     } else if crate::runner::TELEMETRY_BASELINE.iter().any(|(key, _)| *key == name) {
-        wrong.push(format!("{field} {name:?} is a variable pill forces"));
+        wrong.push(format!("{field} {name:?} is a variable Pill forces"));
     } else if env_reserved_by_node(name) && !(isolated_ok && isolated()) {
-        wrong.push(format!("{field} {name:?} is the person's own or one pill sets on every run, and may not be set"));
+        wrong.push(format!("{field} {name:?} is the person's own or one Pill sets on every run, and may not be set"));
     }
 }
 
@@ -5836,7 +5837,7 @@ impl<'a> WayInputs<'a> {
 
 fn check_public_webhook(value: Option<bool>, wrong: &mut Vec<String>) {
     if value == Some(true) {
-        wrong.push("permissions.public_webhook is true: pill never opens inbound webhooks".into());
+        wrong.push("permissions.public_webhook is true: Pill never opens inbound webhooks".into());
     }
 }
 
@@ -6336,7 +6337,7 @@ impl IntegrationManifest {
 
     fn check_tier(&self, allow_built_in: bool, wrong: &mut Vec<String>) {
         if !allow_built_in && self.tier != IntegrationTier::Custom {
-            wrong.push(format!("tier {} is a badge only packages pill ships may wear: use \"custom\"", serde_json::to_value(self.tier).unwrap_or_default()));
+            wrong.push(format!("tier {} is a badge only packages Pill ships may wear: use \"custom\"", serde_json::to_value(self.tier).unwrap_or_default()));
         }
         let license = self.license.trim();
         if license.is_empty() {
@@ -6372,13 +6373,13 @@ impl IntegrationManifest {
                 // Homebrew formula run code too; this switch is npm's and
                 // uv's alone.)
                 if install.allow_scripts && !(allow_built_in && self.tier != IntegrationTier::Custom) {
-                    wrong.push("install.allow_scripts is only for audited built-in packages pill ships: an untrusted or custom manifest installs with scripts off".into());
+                    wrong.push("install.allow_scripts is only for audited built-in packages Pill ships: an untrusted or custom manifest installs with scripts off".into());
                 }
                 // A git source builds from a commit of the upstream's own
                 // repository: the same audited-built-in gate, said on its own
                 // so it holds even were allow_scripts ever split from it.
                 if (install.git_url.is_some() || install.git_rev.is_some()) && !(allow_built_in && self.tier != IntegrationTier::Custom) {
-                    wrong.push("install.git_url and install.git_rev are only for audited packages pill ships: a custom manifest installs from PyPI".into());
+                    wrong.push("install.git_url and install.git_rev are only for audited packages Pill ships: a custom manifest installs from PyPI".into());
                 }
                 // A release's own caps, past a machine's bomb bounds (up to
                 // RELEASE_DOWNLOAD_CEILING / RELEASE_UNPACK_CEILING): only an
@@ -7004,7 +7005,7 @@ impl IntegrationManifest {
                     wrong.push(format!("{field}.args[{i}] {name} is pinned twice"));
                 }
                 if own.iter().any(|flag| same_flag(flag, name)) {
-                    wrong.push(format!("{field}.args[{i}] {name} is the profile's own flag, which pill passes itself"));
+                    wrong.push(format!("{field}.args[{i}] {name} is the profile's own flag, which Pill passes itself"));
                 }
                 if runtime.args.iter().any(|arg| same_flag(pinned_flag_name(arg), name)) {
                     wrong.push(format!("{field}.args[{i}] {name} is in runtime.args already: pin it once, at every level or at this one"));
@@ -7015,7 +7016,7 @@ impl IntegrationManifest {
                 if !env_name().is_match(name) {
                     wrong.push(format!("{at} is not an environment variable name (A-Z, 0-9, _)"));
                 } else if crate::runner::TELEMETRY_BASELINE.iter().any(|(key, _)| *key == name.as_str()) {
-                    wrong.push(format!("{at} is a variable pill forces"));
+                    wrong.push(format!("{at} is a variable Pill forces"));
                 } else if env_reserved_by_node(name) {
                     wrong.push(format!("{at} changes what program runs, what it loads, where it connects or where its files live, and may not be set"));
                 } else if reserved.contains(name) {
@@ -7041,7 +7042,7 @@ impl IntegrationManifest {
         }
         let at = format!("{}.env_overrides", way.at());
         if self.runtime.mode == RuntimeMode::RemoteMcp {
-            wrong.push(format!("{at} is for a program pill runs: a hosted server is given no variables"));
+            wrong.push(format!("{at} is for a program Pill runs: a hosted server is given no variables"));
         }
         if way.env_overrides.len() > TIER_PINS_MOST {
             wrong.push(format!("{at} sets more than {TIER_PINS_MOST} variables"));
@@ -7053,7 +7054,7 @@ impl IntegrationManifest {
             if !env_name().is_match(name) {
                 wrong.push(format!("{here} is not an environment variable name (A-Z, 0-9, _)"));
             } else if crate::runner::TELEMETRY_BASELINE.iter().any(|(key, _)| *key == name.as_str()) {
-                wrong.push(format!("{here} is a variable pill forces"));
+                wrong.push(format!("{here} is a variable Pill forces"));
             } else if env_reserved_by_node(name) {
                 wrong.push(format!("{here} changes what program runs, what it loads, where it connects or where its files live, and may not be set"));
             } else if reserved.contains(name) {

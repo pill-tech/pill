@@ -33,6 +33,7 @@ import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { factComma } from "./commas";
+import { shownLine, shownName } from "./shownText";
 import { labelled } from "../i18n/join";
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -111,19 +112,20 @@ export function catalogOf(a: Row): Catalog {
     .filter((p) => str(p.id))
     .map((p) => ({
       id: str(p.id),
-      name: str(p.name) || t("settings.channels.plugin"),
-      via: str(p.via),
-      version: str(p.version),
+      // A plugin's own words, written out as the hub does (an older one serves them as they were kept).
+      name: shownName(str(p.name)) || t("settings.channels.plugin"),
+      via: shownName(str(p.via)),
+      version: shownName(str(p.version)),
       builtIn: p.built_in === true,
       waits: waitsOf(p.debounce),
       channels: ((p.channels as unknown[] | undefined) ?? []).map(str).filter(Boolean),
       setupUrl: str(p.setup_url),
-      setupNote: str(p.setup_note),
+      setupNote: shownLine(str(p.setup_note)),
       audience: str(p.audience),
       // Only the kinds the owner pastes are keys (8.2): a `pairing` or `webhook_secret` entry draws no row.
       auth: fieldsOf(p.auth).filter((f) => f.kind === "secret" || f.kind === "oauth"),
       settings: fieldsOf(p.settings),
-      summary: str(p.summary),
+      summary: shownLine(str(p.summary)),
     }));
   const channels = new Map(((a.channels as Row[] | undefined) ?? []).filter((c) => str(c.channel)).map((c) => [str(c.channel), { plugin: str(c.plugin), waits: waitsOf(c.debounce) }] as const));
   return { plugins, channels };
@@ -376,8 +378,8 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
   const paused = () => ((c().line ?? {}) as Row).paused === true;
   const toggle = useAct(() => t("settingsInline.form.notChanged"));
   const remove = useAct(() => t("settingsInline.places.notRemoved"));
-  const pluginName = () => (props.plugin ? str(props.plugin.name) || channelNameOf(props.plugin) : props.catalog?.name ?? "");
-  const version = () => props.catalog?.version || str(props.plugin?.version);
+  const pluginName = () => (props.plugin ? shownName(str(props.plugin.name)) || channelNameOf(props.plugin) : props.catalog?.name ?? "");
+  const version = () => props.catalog?.version || shownName(str(props.plugin?.version));
   const setup = () => setupOf(props.plugin ?? (props.catalog ? { id: props.catalog.id } : undefined), props.all);
   const state = () => (paused() ? { word: t("settings.channels.disabled") } : props.line ? { word: props.line.line.replace(/ since .*$/, ""), bad: props.line.bad } : { word: t("settings.isolatedVms.working"), ok: true });
   return (
@@ -437,11 +439,11 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
  */
 function PluginGroup(props: { plugin: Row; via: string; waits: string; bundled: boolean; channels: Row[]; onAdd: () => void; item: (c: Row) => JSX.Element; catalog: Catalog | null }): JSX.Element {
   const p = () => props.plugin;
-  const name = () => str(p().name) || t("settings.channels.plugin");
+  const name = () => shownName(str(p().name)) || t("settings.channels.plugin");
   const { why, act } = useAct(() => t("settingsInline.places.notRemoved"));
   const head = uid("chg");
   // How it waits, in the plugin's own words ("Waits 2s…"): never "waits Waits" (Delta 4).
-  const about = () => pluginAbout(str(p().version), props.via, props.waits);
+  const about = () => pluginAbout(shownName(str(p().version)), props.via, props.waits);
   const setup = () => setupOf(p(), props.catalog);
   return (
     <div class="tl k-pl chg">

@@ -281,8 +281,46 @@ export function useStand(open: () => boolean, chip: () => HTMLElement | null | u
   });
 }
 
-/** Never wider than what it stands on, so it stays in its own pane. On its chip, its own sheet's width. */
-export const standWidth = (stand: HTMLElement | undefined) => ({ "max-width": stand ? `${stand.offsetWidth}px` : undefined });
+/**
+ * Never wider than what it stands on, so it stays in its own pane, as wide as that is now: a window or a pane that narrows
+ * or widens under it takes it along. On its chip, its own sheet's width. What it stands on gone from the page, or not
+ * drawn, says no width: the last one is kept. Followed only while it is `open`; it leaves as wide as it was.
+ */
+export function useStandWidth(open: () => boolean, stand: () => HTMLElement | undefined): () => { "max-width": string | undefined } {
+  const [resized, setResized] = createSignal(0, { ownedWrite: true });
+  createEffect(() => (open() ? stand() : undefined), (el) => {
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(() => setResized((n) => n + 1));
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
+  const width = createMemo((was?: number): number | undefined => {
+    const el = stand();
+    // Read afresh as it opens: nothing followed it while it was shut.
+    if (!open()) return was;
+    resized();
+    return el ? el.offsetWidth || was : undefined;
+  });
+  return () => ({ "max-width": width() ? `${width()}px` : undefined });
+}
+
+/**
+ * Closes an open popover that was drawn and no longer is: the row it is drawn in put away under it, as dictation puts a
+ * composer's. ui-sdk asks only after what it stands on, which may be drawn still; left open, it would take the next
+ * Escape unseen and come back with its row.
+ */
+export function useUnseen(open: () => boolean, box: () => HTMLElement | null, close: () => void): void {
+  createEffect(() => (open() ? box() : null), (el) => {
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let was = false;
+    const seen = new ResizeObserver(() => {
+      if (drawn(el)) was = true;
+      else if (was) close();
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
+}
 
 /** Whether a popover that closes leaves the focus no chip to go back to: it stood on something else, and the focus did not go elsewhere. */
 export const stoodAway = (stand: () => HTMLElement | undefined, why?: { reason: string }): boolean => !!untrack(stand) && why?.reason !== "outside-press" && why?.reason !== "focus-out";
@@ -335,8 +373,10 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const chipIcon = () => props.iconOf?.(face().row?.harness ?? value().harness) ?? null;
   const boxLabel = () => (typeof props.label === "string" ? props.label : props.label ? face().label : W.title);
   let box: HTMLElement | undefined;
+  const [panel, setPanel] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   let chip: HTMLElement | undefined;
   const stand = useStand(open, () => chip, () => props.stand?.());
+  const standWidth = useStandWidth(open, stand);
   // The view the panel shows: the one it opens on (PickPanel's own `openingView`), then each the strip picks. And
   // what its dock holds (the chosen model's efforts, speeds or second harness): the box holds the dock's room only then.
   let at: string | null = null;
@@ -416,6 +456,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   );
   // K18: it closes when the address changes under it.
   onAddressChange(() => untrack(open) && shut(false));
+  useUnseen(open, panel, () => untrack(open) && shut(false));
   // Beside its chip, it is seen going back toward it (its rows go as it closes, so its picture does). The phone's sheet
   // is the library's, with its own way out.
   useLeaving(
@@ -461,11 +502,12 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         sideOffset={4}
         collisionPadding={8}
         anchor={stand()}
-        style={standWidth(stand())}
+        style={standWidth()}
         initialFocus={phone() ? "content" : ".u-mp-q"}
         aria-label={boxLabel()}
         ref={(el: HTMLElement) => {
           box = el;
+          setPanel(el);
           size();
         }}
       >

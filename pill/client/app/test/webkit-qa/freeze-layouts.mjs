@@ -112,6 +112,7 @@ const RINGED = {
   "rtl-row": { rows: 1, cols: 0, rtl: true, picks: ["B1:D1", "B1:D4", "C1", "A1:B1", "B2:D4"] },
   "rtl-rows-underlined": { rows: 2, cols: 0, rtl: true, one: [["A1:G2", "b"]], picks: ["B1:D2", "B2:D4", "C1"] },
   "rtl-rows-boxed": { rows: 2, cols: 0, rtl: true, box: ["A1:F6"], picks: ["B1:D2", "B2:D4", "C1", "A3:C5"] },
+  "no-panes": { rows: 0, cols: 0, one: [["B2:D4", "l"]], picks: ["B2:D4", "C3", "A1:C5"] },
   "rtl-no-panes": { rows: 0, cols: 0, rtl: true, one: [["B2:D4", "l"]], picks: ["B2:D4", "C3"] },
 };
 
@@ -430,7 +431,7 @@ async function readRings(page, id, o, freeze) {
   await page.evaluate((html) => void (document.querySelector(".dlv-grid-wrap").innerHTML = html), tableOf(sheet));
   const measured = await page.evaluate(freeze.measure, { frozen: panes, zoom: ZOOM * 100 });
   const given = { ...sheet, frozen: panes, measured, sizeId: SIZE, extent: { rows: ROWS, cols: COLS }, gridlines: LINES };
-  const text = o.rows || o.cols ? freeze.css(given) : "";
+  const text = freeze.css(given);
   bytes = text.length;
   let n = 0;
   for (const { sel, active } of picksOf(id, o, sheet.merges, RINGS)) {
@@ -456,7 +457,7 @@ async function readRings(page, id, o, freeze) {
         while (from < hi && !near(at(from), ACCENT, 24)) from++;
         let to = from;
         while (to < hi && near(at(to), ACCENT, 24)) to++;
-        return { from, wide: to - from, rim: [at(to), at(to + 1)].slice(0, WHOLE ? 1 : 2).some((c) => near(c, [255, 255, 255], WHOLE ? 12 : 70)) };
+        return { from, wide: to - from, rim: [at(to), at(to + 1)].slice(0, WHOLE ? 1 : 2).some((c) => near(c, [255, 255, 255], WHOLE ? 12 : 20)) };
       };
       const runs = new Map();
       for (const s of sides) {

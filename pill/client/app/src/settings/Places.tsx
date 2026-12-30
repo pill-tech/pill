@@ -3015,7 +3015,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
       const own = eachMachine(e) && all.length;
       const here = own ? all.filter((p) => profileMachine(k, p) === props.node) : all;
       if (own ? !here.length : k.default_node_id !== props.node) return [];
-      const s = integrationHealth(e, k, here, m, Date.now(), (p) => browserOnline(e.id, p), hasFeature("vault_lease"));
+      const s = integrationHealth(e, k, here, m, Date.now(), (p) => browserOnline(e.id, p), hasFeature("vault_lease"), machines.loaded());
       return [{ e, k, ps: here, state: s }];
     });
     // Dia is a browser of Your Browser: the two are one row here, as in the Added list.
@@ -3028,7 +3028,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
     }));
     const mine = plugins()
       .filter((p) => p.node === props.node)
-      .map((p) => ({ key: `plugin:${p.id}`, name: p.name, line: "", s: pluginHealth(p, m), path: ["plugins", p.id] }));
+      .map((p) => ({ key: `plugin:${p.id}`, name: p.name, line: "", s: pluginHealth(p, m, machines.loaded()), path: ["plugins", p.id] }));
     return [...folded, ...mine];
   });
   return (

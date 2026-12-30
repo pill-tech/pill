@@ -96,9 +96,9 @@
     "recommend_when": "Use to check software for known security problems: scan container images, folders, repos and IaC for CVEs, leaked secrets and misconfigurations, or produce an SBOM. Not for license compliance (License Audit).",
     "capability_tags": ["security", "vulnerabilities", "secrets", "sbom", "iac", "containers", "cve", "misconfigurations"],
     "quick_examples": [
-      "trivy fs --scanners vuln,secret --format json .",
+      "trivy fs --scanners vuln,secret --format json /absolute/path/to/repo",
       "trivy image --severity HIGH,CRITICAL --format json alpine:3.20",
-      "trivy config --format json ./infra"
+      "trivy config --format json /absolute/path/infra"
     ],
     "safety_notes": [
       "Scans are read-only, but the first run downloads the vulnerability database (hundreds of MB).",

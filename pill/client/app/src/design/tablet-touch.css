@@ -109,9 +109,11 @@
 /* ---------- the composer (Home's, a thread's, the Desk's), on a window tall enough to give it the room: Attach, Speak,
    Stop and Send are 44 squares on the words' row; Queue a 44 pill; the picker's chips under the words (Model, options
    and place; Where it runs) 44 to the finger by a clear edge above and below, so the painted pill and its start edge stay
-   where they were. A short window under a finger (a phone on its side, a Stage Manager window: 500px tall or less, the
-   phone's frame only to 600px wide) keeps the composer's 32px rows: there the head, the turns at their floor and
-   the composer already fill the pane, and 24px more cut the chips off (short-landscape-shell).
+   where they were. A short window under a finger on a tablet's screen (500px tall or less: a Stage Manager window, an
+   Android tablet's over its keyboard; a phone on its side is the phone's frame, route.ts `phone()`) keeps the composer's
+   32px rows, to leave the turns the room, not because 44 would not fit: at 44 the composer at rest is 98px, not 86,
+   whole inside the window, and the turns keep 200px, not 212, at 844×390 (166, not 178, with a long draft). Taking 44
+   there takes composer-next.css's rules on this same query with it.
    The picker's own dialog, which opens in place inside `.comp-r`, keeps its own sizes (`.pkp`).
    The words' field is the buttons' height too (10 + 24 + 10), as on a phone (inline-composer.css): one line of words
    and its caret on the buttons' centres, not 5px under them, and a longer draft's last line on them. */

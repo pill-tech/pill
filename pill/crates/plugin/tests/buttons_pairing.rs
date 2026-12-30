@@ -458,6 +458,30 @@ async fn the_conformance_test_sends_buttons_and_edits_and_deletes_where_declared
     assert!(pairing.detail.contains("with a code beside it"), "{pairing:?}");
 }
 
+/// A plugin's name is held to what the hub attaches one under, said in plain
+/// text where it fails, and the rest is checked all the same. The hub, which
+/// checks the name itself (it may attach one under another), asks for none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_conformance_test_refuses_a_name_the_hub_would() {
+    use pill_plugin::conformance::{run, Options};
+    const CHECK: &str = "its name is plain text";
+    for (at, (name, why)) in [("Chat\u{202E}ti\nforged", "Chat\\u{202e}ti\\u{a}forged: the plugin's name holds a control or invisible character"), ("\u{200D}", "\\u{200d}: the plugin's name shows nothing"), ("\u{2800}", "\\u{2800}: the plugin's name shows nothing")].into_iter().enumerate() {
+        let dir = scratch(&format!("conformance-name-{at}"));
+        let package = chat_copy(&dir, |m| m["name"] = json!(name));
+        let report = run(&package, Options::default()).await;
+        assert_eq!(report.failed(), [CHECK], "{}", report.text());
+        assert!(!report.passed());
+        let check = report.checks.iter().find(|check| check.name == CHECK).unwrap();
+        assert!(check.detail.contains(why), "{check:?}");
+        assert!(!report.text().contains(['\u{202E}', '\u{200D}', '\u{2800}']) && report.text().contains("starts and takes configure"), "{}", report.text());
+        let report = run(&package, Options { name_checked: true, ..Options::default() }).await;
+        assert!(report.passed() && !report.checks.iter().any(|check| check.name == CHECK), "{}", report.text());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let report = run(&fixture("chat"), Options::default()).await;
+    assert!(report.checks.iter().any(|check| check.name == CHECK && check.ok), "{}", report.text());
+}
+
 /// The `chat` fixture copied into `dir`, its manifest changed by `change`.
 fn chat_copy(dir: &std::path::Path, change: impl FnOnce(&mut Value)) -> std::path::PathBuf {
     let package = dir.join("package");

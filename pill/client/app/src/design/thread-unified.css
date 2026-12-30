@@ -272,10 +272,13 @@
 /* Two wells of one kind on the sheet: what ran and what it said, the same tone and the same round corners. */
 .job-sheet .u-code{background:var(--ground)}
 .job-sheet .jo{border-radius:var(--u-r-panel);overflow:hidden}
-/* The output's foot in the sheet: why it ended wraps under its state, whole, never cut mid-word or pushed past the
-   sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. */
+/* Windows' High Contrast drops their tone: the output takes the edge the kit gives the command's block (unified.css). */
+@media (forced-colors:active){.job-sheet .jo{border:1px solid CanvasText}}
+/* The output's foot in the sheet: why it ended wraps in its own column beside its state, whole, never cut mid-word or
+   pushed past the sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. The column gives
+   way down to 6rem before anything drops to a line of its own, so on a 320px phone Copy still stands beside the words. */
 .job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
-.job-sheet .jos>.q.one{flex:1 1 12rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.job-sheet .jos>.q.one{flex:1 1 6rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .job-sheet .jos>.joa{margin-inline-start:auto}
 /* The foot's words are level with the copy button's middle, whatever its size: an empty line of words stands in for its baseline. */
 .job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}

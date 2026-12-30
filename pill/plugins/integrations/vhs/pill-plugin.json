@@ -121,14 +121,14 @@
       "tape"
     ],
     "quick_examples": [
-      "vhs validate demo.tape",
+      "vhs validate /absolute/path/demo.tape",
       "vhs themes",
-      "vhs demo.tape",
-      "vhs demo.tape -o demo.mp4"
+      "vhs /absolute/path/demo.tape",
+      "vhs /absolute/path/demo.tape -o /absolute/path/demo.mp4"
     ],
     "safety_notes": [
       "Every Type line runs in a real shell on this machine as the member: read a tape before running it, and never run one from elsewhere unread.",
-      "A tape's Output and Screenshot lines write wherever they point: keep them inside the working folder.",
+      "A tape's Output and Screenshot lines, and -o, write wherever they point: give absolute paths, since every Pill run starts in a fresh, empty working folder that is deleted when the call ends and a relative Output lands there.",
       "Never publish: publish and --publish upload the GIF to a public share host, and are refused.",
       "serve (an SSH server) and record (interactive) are refused."
     ]

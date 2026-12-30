@@ -295,8 +295,9 @@ fn a_new_routine_in_a_project_sealed_before_the_yes_is_not_made() {
 }
 
 /// Case 5: Changes asked from open work, then the walls move before the yes:
-/// - a workspace routine's name change, the connection it keeps narrowed
-///   to a sealed compartment;
+/// - a workspace routine's name change, the connection it keeps kept for
+///   an open thread that is then moved into a sealed project (a reach
+///   narrowed under a routine reading it is refused since `#12146` P2-2);
 /// - a workspace routine's program change, its target thread's project
 ///   sealed;
 /// - a workspace routine's program change, the asker left straddling;
@@ -309,6 +310,9 @@ fn a_new_routine_in_a_project_sealed_before_the_yes_is_not_made() {
 fn a_change_whose_walls_moved_before_the_yes_is_not_made() {
     let mut s = walls();
     let reader = connection(&mut s.w, "Morning inbox");
+    let errands = s.w.thread(None, "Errands desk");
+    let errands_only = Reach { projects: ProjectReach::None, threads: ThreadReach::Only { threads: vec![errands.clone()] }, lines: Vec::new(), except: Vec::new() };
+    s.w.ok(s.w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Connection { connection: reader.clone() }, reach: Some(errands_only), force: true }));
     let filing = routine(&mut s.w, workspace(), "Morning filing", reads(&reader));
     let chaser = routine(&mut s.w, workspace(), "Print chaser", to_thread(&s.helper));
     let plain = routine(&mut s.w, workspace(), "Plain sweep", json!({}));
@@ -330,7 +334,7 @@ fn a_change_whose_walls_moved_before_the_yes_is_not_made() {
         ("project sealed and routine renamed, program change", ask(&mut s.w, &home, new_gate(&gated)), home.clone()),
     ];
 
-    s.w.ok(s.w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Connection { connection: reader.clone() }, reach: Some(compartment(&s.clients)), force: true }));
+    s.w.ok(s.w.member(), Command::ThreadMove(ThreadMove { thread: errands.clone(), project: Some(s.client_a.clone()) }));
     seal(&mut s.w, &[&side], "Side vault");
     seal(&mut s.w, &[&s.launch.clone()], "Launch vault");
     for (routine, name) in [(&named, "Vault tidy"), (&gated, "Vault sweep")] {
@@ -339,6 +343,7 @@ fn a_change_whose_walls_moved_before_the_yes_is_not_made() {
 
     let secrets = [
         "Morning inbox".to_owned(),
+        "Errands desk".to_owned(),
         "Clients".to_owned(),
         "Client A".to_owned(),
         "Spring launch".to_owned(),

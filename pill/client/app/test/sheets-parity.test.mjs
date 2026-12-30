@@ -973,6 +973,7 @@ describe("frozen panes under every merge and border", async () => {
   test("with nothing frozen the panes' order is not worked out: no merge is read; and it is worked out anew with the file's styles", () => {
     const unread = new Proxy([], { get: () => assert.fail("a merge read") });
     assert.equal(make({ merges: unread, frozen: { rows: 0, cols: 0 }, measured: { tops: [], lefts: [], line: 1, rule: 2, medium: 2 } }), "");
+    assert.equal(make({ merges: unread, frozen: { rows: 0, cols: 0 }, measured: { tops: [], lefts: [], line: 1 / 0.9, rule: 2, medium: 2 }, sizeId: "s1" }), '.dlv-grid[data-sizes="s1"]{--_rm:1.1131px;--_rx:1.1131}', "zoomed out at 1x, the ring's white line alone: a whole device pixel");
     // By a style's number, which an edit may give another.
     assert.match(src, /const \[book, looks\] = \[styles\(\), new Map<number, Record<string, string>>\(\)\];/);
   });

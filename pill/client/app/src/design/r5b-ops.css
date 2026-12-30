@@ -160,9 +160,16 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .sbx-parts{display:inline-flex;flex-wrap:wrap;align-items:baseline;column-gap:14px;row-gap:2px;max-width:100%;vertical-align:baseline}
 .sbx-part{white-space:normal;min-width:0;overflow-wrap:anywhere}
 .us-row-v>.sbx-parts{justify-content:flex-end;text-align:end}
+/* A provider set aside: on the phone its time left always stands under the words, never beside them on one row and below
+   on the next. */
+html[data-u-at="phone"] .us-row-v>.sbx-parts.sbx-aside{flex-direction:column;align-items:flex-end;row-gap:0}
+html[data-u-at="phone"] .sbx-aside>.sbx-part~.sbx-part{font:var(--u-t-small)}
 /* A provider's line on the Providers page: its parts, then its max job size and GPUs as chips, each a quiet label
    before its value with a gap between (no character, as the parts). */
 .sbx-line{display:inline-flex;flex-wrap:wrap;align-items:center;column-gap:14px;row-gap:4px;max-width:100%;vertical-align:baseline}
+/* Its chips together, so on the phone they always stand under its status, never beside it on one row and below on the next. */
+.sbx-chips{display:inline-flex;flex-wrap:wrap;gap:4px 14px;max-width:100%}
+html[data-u-at="phone"] .sbx-line:has(>.sbx-chips){flex-direction:column;align-items:flex-start}
 .u-chip.sbx-chip{gap:6px;color:var(--u-text);font-variant-numeric:tabular-nums}
 .sbx-chip>.sbx-chip-k{color:var(--u-text-2)}
 /* ---------- Providers in order (settings/SandboxOrder.tsx) ----------

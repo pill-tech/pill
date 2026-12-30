@@ -373,10 +373,10 @@ fn describe_answers_v1_2_without_a_key_or_the_network() {
     // v1.3: Macs (on v2 keys), a day's lease at least, Xcode and the iOS Simulator, no fixed size.
     assert_eq!(out.json["resources"]["macos"], json!({ "min_lease_hours": 24, "xcode_preinstalled": true }));
     let r = d.resources.unwrap();
-    let sizes: Vec<(&str, u32, u32)> = r.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb)).collect();
+    let sizes: Vec<(&str, u32, u32)> = r.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb.whole_gib().unwrap())).collect();
     assert_eq!(sizes, [("small", 1, 2), ("default", 2, 4), ("large", 4, 8), ("xlarge", 8, 16)]);
     // An unsized create gets Daytona's default snapshot: 1 vCPU / 1 GiB, live.
-    assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb), (Some(1), Some(1), Some(8), Some(16)));
+    assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb), (Some(1), Some(pill_sandbox_sdk::RamGb::gib(1)), Some(8), Some(16)));
     assert!(out.json["resources"].get("gpus").is_none(), "CPU-only");
     let fields: Vec<&String> = out.json["fields"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["active_count", "age", "image", "live_sandboxes", "owning_thread", "resources", "stop_action", "warm_bases"]);

@@ -76,6 +76,7 @@ fn hello(node: &NodeId, key: String, token: &str, machine: &str, os: &str) -> No
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         wire: WIRE_VERSION,

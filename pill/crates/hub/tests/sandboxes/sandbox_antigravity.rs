@@ -212,6 +212,15 @@ fn asked(adapters: &Path, harnesses: &Path) -> String {
     out
 }
 
+/// The lines of `text`, sorted: staging's installs run several at once, so
+/// what they note comes in no one order.
+#[cfg(unix)]
+fn sorted(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    lines
+}
+
 /// Every file and folder under `dir`, relative to it.
 #[cfg(unix)]
 fn everything(dir: &Path) -> Vec<String> {
@@ -253,7 +262,7 @@ fn the_warm_base_fetches_antigravity_at_best_and_holds_nothing_of_a_node() {
     let managed = dir.join("opt/pill-harnesses/managed");
     let (code, said) = staging(&dir, &tools, version, &image);
     assert_eq!(code, Some(0), "{said}");
-    assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), asked(&image, &managed));
+    assert_eq!(sorted(&std::fs::read_to_string(dir.join("asked")).unwrap()), sorted(&asked(&image, &managed)));
     // Each CLI harness's install checks its new build in a throwaway home
     // (nothing of a first run baked into the image's home); Antigravity's
     // adapter install is the harness crate's, never asked.
@@ -261,7 +270,7 @@ fn the_warm_base_fetches_antigravity_at_best_and_holds_nothing_of_a_node() {
     for harness in CLI_HARNESSES {
         isolated.push_str(&format!("{harness} 1\n"));
     }
-    assert_eq!(std::fs::read_to_string(dir.join("asked-isolated")).unwrap(), isolated);
+    assert_eq!(sorted(&std::fs::read_to_string(dir.join("asked-isolated")).unwrap()), sorted(&isolated));
     assert!(image.join("antigravity-acp/1.3.0").is_dir());
     for harness in CLI_HARNESSES {
         assert!(managed.join(harness).join("1.0.0").is_dir(), "{harness} pre-installed in the image's managed folder");
@@ -273,7 +282,7 @@ fn the_warm_base_fetches_antigravity_at_best_and_holds_nothing_of_a_node() {
     let (code, said) = staging(&dir, &tools, version, &no_image);
     assert_eq!(code, Some(0), "{said}");
     assert!(!said.contains("warning"), "{said}");
-    assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), asked(&adapters, &harnesses));
+    assert_eq!(sorted(&std::fs::read_to_string(dir.join("asked")).unwrap()), sorted(&asked(&adapters, &harnesses)));
     assert!(adapters.join("antigravity-acp/1.3.0").is_dir());
     assert!(harnesses.join("pi/1.0.0").is_dir());
 
@@ -288,7 +297,7 @@ fn the_warm_base_fetches_antigravity_at_best_and_holds_nothing_of_a_node() {
     let left = everything(&adapters);
     assert!(left.iter().all(|path| !path.contains(".tmp-")), "a half-made install is not saved in the base: {left:?}");
     // Each CLI harness is tried (one failing never stops the next), said, and cleaned.
-    assert_eq!(std::fs::read_to_string(dir.join("asked")).unwrap(), asked(&adapters, &harnesses));
+    assert_eq!(sorted(&std::fs::read_to_string(dir.join("asked")).unwrap()), sorted(&asked(&adapters, &harnesses)));
     for harness in CLI_HARNESSES {
         assert!(said.contains(&format!("warning: {harness} is not in this warm base")), "{harness}: {said}");
     }

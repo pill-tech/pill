@@ -84,7 +84,7 @@ use pill_proto::cards::{
     CARD_TEXT_MOST, CARD_TITLE_MOST,
 };
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, AskId, AttachmentId, CardId, Cause, Event, EventKind, IdGen, Member, Millis, Output, Project, ProjectId, RowKind, RowRef, Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY};
+use pill_proto::{Actor, AskId, AttachmentId, CardId, Cause, Event, EventKind, IdGen, Member, Millis, Output, Project, ProjectId, RowKind, RowRef, Thread, ThreadId, Workspace, WORKSPACE_KEY};
 use pill_record::{SqliteStore, StoreError};
 use serde_json::{json, Value};
 use sha2::Digest as _;
@@ -455,15 +455,15 @@ impl Cards {
         self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
-    /// Whether `thread` still takes a card's actions: it is there, and not
-    /// archived. The record refuses the hub's word to an archived thread
-    /// (only the member brings one back), and that is after the page was
-    /// answered, so it is asked first. One archived in the seconds an action
-    /// is gathered for still loses it, as logged.
+    /// Whether `thread` still takes a card's actions, as the record will
+    /// judge them (`hub.card_action`): it is there, its project is not
+    /// archived, and it was not settled by hand. One the hub auto-settled
+    /// takes them, and is brought back as they reach it. The record judges
+    /// after the page was answered, so it is asked first. One settled by hand
+    /// in the seconds an action is gathered for still loses it, as logged.
     pub(crate) async fn hears(&self, thread: Option<&ThreadId>) -> Result<bool, String> {
         let (Some(way), Some(thread)) = (self.way.get().and_then(std::sync::Weak::upgrade), thread.cloned()) else { return Ok(true) };
-        let row = way.record.read(move |store| store.find::<Thread>(thread.as_str())).await.map_err(|err| err.to_string())?;
-        Ok(row.is_some_and(|row| row.state != ThreadState::Archived))
+        way.record.read(move |store| store.takes_card_actions(&thread)).await.map_err(|err| err.to_string())
     }
 
     /// Hands a card's action on to its thread.
@@ -641,12 +641,21 @@ where
 }
 
 /// Tells `thread` something as the hub, by the record's own door: the way in
-/// ([`WayIn::send`]) is for those outside the hub, and refuses its name.
-/// Always queued for a turn of its own, never steered into one that runs:
-/// what a card's viewer sent never goes into a turn on the member's word.
+/// ([`WayIn::send`]) is for those outside the hub, and refuses its name. A
+/// settled thread refuses it, whoever settled it. Always queued for a turn
+/// of its own, never steered into one that runs.
 async fn tell_thread(way: &WayIn, thread: &ThreadId, text: String) -> Result<(), pill_proto::Rejected> {
     let say = pill_proto::command::ThreadText { thread: thread.clone(), text, mentions: Vec::new(), execution_target: None, draft: None };
     way.record.hub(format!("card-tell:{}", way.fresh_ulid()), pill_proto::Command::ThreadSend(say)).await.map(|_| ())
+}
+
+/// Tells `thread` what its cards' viewers sent, as [`tell_thread`] does, by
+/// the one word that brings back a thread the hub auto-settled
+/// (`hub.card_action`). Queued, never steered: what a viewer sent never goes
+/// into a turn on the member's word.
+async fn tell_card_actions(way: &WayIn, thread: &ThreadId, text: String) -> Result<(), pill_proto::Rejected> {
+    let told = pill_proto::command::CardActionTold { thread: thread.clone(), text };
+    way.record.hub(format!("card-action:{}", way.fresh_ulid()), pill_proto::Command::HubCardAction(told)).await.map(|_| ())
 }
 
 impl WayIn {
@@ -671,7 +680,7 @@ impl WayIn {
                 let me = me.clone();
                 async move {
                     let Some(way) = me.upgrade() else { return false };
-                    if let Err(why) = tell_thread(&way, &thread, text).await {
+                    if let Err(why) = tell_card_actions(&way, &thread, text).await {
                         eprintln!("pill-hub: cards: card actions did not reach {thread}: {why}");
                     }
                     true
@@ -2901,7 +2910,7 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
 ///   one with none, so an ask for adding them later would name nothing new.
 /// - They let whoever has the link do one thing: queue the card's thread a
 ///   message, rate-limited, fenced as untrusted, on nobody's word
-///   ([`actions_message`], `tell_thread`). It opens no gate of the member's.
+///   ([`actions_message`], `tell_card_actions`). It opens no gate of the member's.
 /// - Blanket approval never covers a loosening, and a contact's conversation
 ///   can raise no ask: a card from before `actions` were declared could then
 ///   not be mended there, only made anew, where nothing more is asked.

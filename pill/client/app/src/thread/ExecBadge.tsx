@@ -73,7 +73,9 @@ export function ExecBadge(props: { loc: ExecLocation; compact?: boolean }): JSX.
 
 /**
  * Where an Agent-Managed thread runs, as a pill that is never a control: the cloud mark, the integration's name, the
- * server's label and the `Agent Managed` chip. `chip`: drawn where a place picker would stand (the composer).
+ * server's label and the `Agent Managed` chip. Short of room the integration's name steps out, then the label is cut
+ * short, never the chip (exec-location.css; the label and the chip are one part, `.exl-g`, for that). `chip`: drawn
+ * where a place picker would stand (the composer).
  */
 export function AgentManagedPill(props: { at: AgentManagedAt; detail: string; compact?: boolean; chip?: boolean }): JSX.Element {
   return (
@@ -82,11 +84,9 @@ export function AgentManagedPill(props: { at: AgentManagedAt; detail: string; co
       <span class="exl-i" aria-hidden="true">
         {props.at.integrationName}
       </span>
-      <span class="exl-t" aria-hidden="true">
-        {props.at.label}
-      </span>
-      <span class="exl-b" aria-hidden="true">
-        {t("composer.place.managed")}
+      <span class="exl-g" aria-hidden="true">
+        <span class="exl-t">{props.at.label}</span>
+        <span class="exl-b">{t("composer.place.managed")}</span>
       </span>
     </span>
   );

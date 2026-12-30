@@ -599,7 +599,7 @@ test("Your Browser with two browsers: each named on every step, polled and teste
     await app.run(`(globalThis.__wbAway = [${J(studio.id)}], true)`);
     await settings(app, "your-browser", ybProfiles(app.hub)[0].slug);
     await app.until(PAGE, 15_000);
-    assert.ok(await until(() => press(app, ".us-page", /^Revoke pairing/), 10_000), "Edge's page has Revoke pairing");
+    assert.ok(await until(() => press(app, ".us-page", /^Disconnect Your Browser$/), 10_000), "the last browser's page disconnects");
     await sleep(400);
     assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Revoke|Remove|Disconnect)/), 10_000), "its confirm");
     const [gone] = await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "revoke" && s.args.profile === edgeId);

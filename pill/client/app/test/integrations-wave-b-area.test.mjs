@@ -407,7 +407,8 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   // One primary: "Check file" gives it up once the file has passed, "Write the brief" once the brief is written.
   assert.match(add, /kind=\{done\(\) \? "" : "pri"\}/);
   assert.match(add, /kind=\{written\(\) \? "" : "pri"\}/);
-  const P = await loadTsx("settings/integrations/AddPlugin", { "./api": { PLUGINS_NOT_HERE: "plugins-not-here" }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
+  const Fault = await load("settings/integrations/pluginFault");
+  const P = await loadTsx("settings/integrations/AddPlugin", { "./api": { PLUGINS_NOT_HERE: "plugins-not-here" }, "./pluginFault": Fault, "../../shell/refusals": { plainWords: (r, f) => r || f } });
   // A hub without the plugin commands is said as that, never as a fault of the file or its path (P2-11).
   assert.equal(P.checkRefused("plugins-not-here", "Mac mini"), P.PLUGINS_NOT_HERE_SAYS());
   // M1: a file changed between Check and Add is said as that, with what to do.
@@ -421,7 +422,11 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   assert.equal(P.checkRefused("No such file or directory", "Mac mini"), "No file at that path on Mac mini.");
   assert.equal(P.checkRefused("", "Mac mini"), "This file did not pass the check.");
   // A manifest's own check that says a field is missing is the file's check, never a missing file.
-  assert.equal(P.checkRefused("the plugin does not pass its checks: install is missing", "Mac mini"), "the plugin does not pass its checks: install is missing");
+  assert.equal(P.checkRefused("the plugin does not pass its checks: install is missing", "Mac mini"), "install is missing.");
+  // Nor is a value the file gives that says "not found"; and Add, which checks it again, says the same.
+  const notFound = "the plugin's file does not read: integration manifest: triggers_policy: unknown variant `not found`, expected `enabled` or `none`";
+  assert.equal(P.checkRefused(notFound, "Mac mini"), 'triggers_policy cannot be "not found". Use one of: enabled, none.');
+  assert.equal(P.addRefused(notFound), 'triggers_policy cannot be "not found". Use one of: enabled, none.');
   // No Check or Add button that can only fail: a hub whose catalog lists no plugins, or that refuses the commands by
   // name, gets the sentence in their place.
   assert.ok(add.includes("<Show when={lists() !== false && !refused()} fallback={<p class=\"us-none um-int-add-no\">{PLUGINS_NOT_HERE_SAYS()}</p>}>"));
@@ -446,6 +451,115 @@ test("Add custom plugin: one choice, one form, what it adds, one primary at a ti
   assert.ok(b.instruction.includes("no webhooks"));
   // Opened as `BuildWithAgent` opens one: Settings closes, the thread waits for Start.
   assert.match(add, /leaveSettings\(\);\s*discussBrief\(b\);/);
+});
+
+test("a plugin's file that does not pass says the field, the value and what may stand there", async () => {
+  const { fileFault, isFileFault } = await load("settings/integrations/pluginFault");
+  const reads = (why) => `the plugin's file does not read: integration manifest: ${why}`;
+  const reasons = "expected one of `stateless_local_tool`, `reference_lookup`, `write_only_action`, `no_upstream_read_api`, `sensitive_or_owner_opt_out`";
+  const options = "stateless_local_tool, reference_lookup, write_only_action, no_upstream_read_api, sensitive_or_owner_opt_out";
+  for (const [why, said] of [
+    [reads(`triggers_none_reason: unknown variant \`It is a local tool\`, ${reasons}`), `triggers_none_reason cannot be "It is a local tool". Use one of: ${options}.`],
+    // A hub from before says no field.
+    [reads(`unknown variant \`It is a local tool\`, ${reasons}`), `"It is a local tool" is not an allowed value. Use one of: ${options}.`],
+    // The value is anyone's text: its own backticks and colons, and however long.
+    [reads("triggers_policy: unknown variant `a `b`, expected: c`, expected `enabled` or `none`"), 'triggers_policy cannot be "a `b`, expected: c". Use one of: enabled, none.'],
+    [reads(`triggers_policy: unknown variant \`${"x".repeat(500)}\`, expected \`enabled\` or \`none\``), `triggers_policy cannot be "${"x".repeat(59)}…". Use one of: enabled, none.`],
+    [reads("runtime.comand: unknown field `comand`, expected one of `mode`, `command`"), "runtime.comand is not a known field."],
+    [reads("runtime: unknown field `comand`, expected one of `mode`, `command`"), "runtime.comand is not a known field."],
+    // A long path is cut from its start: the misspelt name is its end.
+    [reads(`${"deep.".repeat(20)}comand: unknown field \`comand\`, expected \`command\``), `…${`${"deep.".repeat(20)}comand`.slice(-59)} is not a known field.`],
+    [reads("auth.providers[0]: missing field `kind`"), "auth.providers[0].kind is missing."],
+    [reads("missing field `id`"), "id is missing."],
+    // A value of the wrong type: what the field takes, never a type's name in Pill's own code.
+    [reads("runtime.command: invalid type: integer `5`, expected a string"), "runtime.command must be text."],
+    [reads("triggers_policy: invalid type: integer `5`, expected string or map"), "triggers_policy must be text."],
+    [reads('runtime: invalid type: string "npx x, expected y", expected struct IntegrationRuntime'), "runtime must be an object."],
+    [reads("runtime: invalid length 0, expected struct IntegrationRuntime with 40 elements"), "runtime must be an object."],
+    [reads('auth.env: invalid type: string "x", expected a map'), "auth.env must be an object."],
+    [reads('spec: invalid type: string "one", expected u32'), "spec must be a number."],
+    [reads('built_in: invalid type: string "no", expected a boolean'), "built_in must be true or false."],
+    [reads('aliases: invalid type: string "x", expected a sequence'), "aliases must be a list."],
+    // A number that does not fit is one already; the rest have no type to name.
+    [reads("spec: invalid type: floating point `1.5`, expected u32"), "spec has a value Pill cannot read."],
+    [reads("spec: invalid value: integer `-1`, expected u32"), "spec has a value Pill cannot read."],
+    [reads("auth.oauth.scopes: data did not match any variant of untagged enum OauthScopes"), "auth.oauth.scopes has a value Pill cannot read."],
+    // A check that words its own, after its field or not.
+    [reads('triggers[0].kind: trigger kind "webhook" is refused: Pill never opens inbound webhooks'), 'triggers[0].kind: trigger kind "webhook" is refused: Pill never opens inbound webhooks.'],
+    ["the plugin's file does not read: $.webhook_url, $.a.webhook names a webhook: Pill never opens inbound webhooks", "webhook_url, a.webhook names a webhook: Pill never opens inbound webhooks."],
+    ['the plugin does not pass its checks: triggers_policy "none" needs triggers_none_reason: why it has none', 'triggers_policy "none" needs triggers_none_reason: why it has none.'],
+    // Each rule on its own line, whatever `; ` it holds; the first five, then how many more; each cut on its own.
+    ["the plugin does not pass its checks: publisher is empty\nsummary is empty; say it\nid \"x\" is not reverse-DNS, e.g. dev.example.tool", 'publisher is empty.\nsummary is empty; say it.\nid "x" is not reverse-DNS, e.g. dev.example.tool.'],
+    [`the plugin does not pass its checks: ${[1, 2, 3, 4, 5, 6, 7].map((n) => `f${n} is empty`).join("\n")}`, "f1 is empty.\nf2 is empty.\nf3 is empty.\nf4 is empty.\nf5 is empty.\n+2 more"],
+    [`the plugin does not pass its checks: ${"x".repeat(320)}\n${"y".repeat(321)}`, `${"x".repeat(320)}.\n${"y".repeat(319)}…`],
+    // Not JSON: where first, then what should stand there, in quotes; the machine's words and the hub's alike.
+    ["pill-plugin.json is not JSON: expected `,` or `}` at line 34 column 3", 'Not valid JSON at line 34, column 3: expected "," or "}".'],
+    ["the plugin's file is not JSON: expected `,` or `}` at line 34 column 3", 'Not valid JSON at line 34, column 3: expected "," or "}".'],
+    ["pill-plugin.json is not JSON: trailing comma at line 2 column 1", "Not valid JSON at line 2, column 1: trailing comma."],
+    ["pill-plugin.json is not JSON: EOF while parsing an object at line 9 column 0", "Not valid JSON at line 9, column 0: unexpected end of file."],
+    ["pill-plugin.json is not JSON: EOF while parsing a value at line 1 column 0", "This file is empty."],
+    ["the plugin's file is not JSON: EOF while parsing a value at line 1 column 0", "This file is empty."],
+    // The machine's own refusals (`plugin_check`, crates/node/src/integrations.rs), as it words them.
+    ["pill-plugin.json names no id", "id is missing."],
+    ["`` is no integration id: lowercase letters, digits, `-`, `_` or `.`, at most 64", "id is missing."],
+    ['pill-plugin.json is not an integration\'s manifest ("kind": "integration")', 'kind must be "integration".'],
+    ["`Not An Id` is no integration id: lowercase letters, digits, `-`, `_` or `.`, at most 64", 'id cannot be "Not An Id". Use lowercase letters, digits, "-", "_" or ".".'],
+    [`\`${"a".repeat(65)}\` is no integration id: lowercase letters, digits, \`-\`, \`_\` or \`.\`, at most 64`, "id is too long. Use at most 64 characters."],
+    ["dev.pill and ids starting dev.pill. are pill's own: give your plugin an id of your own", "Ids starting \"dev.pill\" are Pill's own. Use an id of your own."],
+    ["the plugin does not pass its checks: dev.pill and ids starting dev.pill. are pill's own: give your plugin an id of your own", "Ids starting \"dev.pill\" are Pill's own. Use an id of your own."],
+    ["pill-plugin.json is bigger than 256 KiB", "pill-plugin.json is bigger than 256 KiB."],
+    ["pill-plugin.json is not a JSON object", "pill-plugin.json is not a JSON object."],
+    ["pill-plugin.json is not UTF-8 text", "pill-plugin.json is not UTF-8 text."],
+    ["a plugin of your own never says it is built in", "A plugin of your own never says it is built in."],
+    ["icon icon.svg is not in the plugin's folder", "icon icon.svg is not in the plugin's folder."],
+    ['icon "../icon.svg" is not an SVG file in the plugin\'s folder', 'icon "../icon.svg" is not an SVG file in the plugin\'s folder.'],
+    ["icon is empty or not a name: leave it out, or name an SVG in the plugin's folder", "icon is empty or not a name: leave it out, or name an SVG in the plugin's folder."],
+    // The hub's (`custom_entry_as`, crates/hub/src/custom_plugins.rs).
+    ["the plugin's file is bigger than 256 KiB", "The plugin's file is bigger than 256 KiB."],
+    ["com.example.w is a built-in integration's id: give your plugin an id of its own", "com.example.w is a built-in integration's id. Use an id of your own."],
+    ["com.example.w says it is built in, and only a package Pill ships may", "com.example.w says it is built in, and only a package Pill ships may."],
+    ["install.allow_scripts is only for audited packages Pill ships: a plugin of your own installs with scripts off", "install.allow_scripts is only for audited packages Pill ships: a plugin of your own installs with scripts off."],
+    ["runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)", "runtime.tier_subcommands lists no level: say which levels it offers (runtime.capability_tiers)."],
+    ["the plugin's icon: the icon is not an SVG", "The plugin's icon: the icon is not an SVG."],
+  ]) assert.equal(fileFault(why), said, why);
+  // A type no field is named for (a hub from before) is not said at all.
+  assert.equal(fileFault(reads("invalid type: integer `5`, expected struct IntegrationRuntime")), "");
+  // Anything else is not the file's, and stays with `plainWords`; an id is never said.
+  for (const why of ["", "No such file or directory", "unknown variant `integration.plugin_check`, expected one of `x`", "com.example.w is already added", "that path leads to a file not named pill-plugin.json", "the machine read a file not named pill-plugin.json", "give the file's full path", "the file cannot be read: Permission denied (os error 13)"]) assert.deepEqual([isFileFault(why), fileFault(why)], [false, ""], why);
+  assert.equal(fileFault(reads("id: thr_01MB1BMAKRPXGG7H6NH46Q0P8G is not one")), "");
+});
+
+test("Check file waits for its machines to be heard from, and never says there is none before", async () => {
+  const { hostSoon, machinesHeard } = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => undefined;" });
+  const mac = (over) => ({ id: "nod_a", connected: false, cloud: false, ...over });
+  // As the screen reads them: a machine is one to read a file on only while it is connected.
+  let machines = [], loaded = false;
+  const host = () => machines.find((m) => m.connected && !m.cloud)?.id ?? "";
+  const heard = () => machinesHeard(machines, loaded);
+
+  // Not listed yet, then listed and not heard from (`heard: false`): neither is "no machine".
+  assert.equal(heard(), false);
+  [machines, loaded] = [[mac({ heard: false })], true];
+  assert.equal(heard(), false);
+  // Heard from while the press waits: that one, and only then.
+  setTimeout(() => (machines = [mac({ connected: true })]), 60);
+  const from = performance.now();
+  assert.equal(await hostSoon(host, heard, 5_000), "nod_a");
+  const waited = performance.now() - from;
+  assert.ok(waited >= 40 && waited < 4_000, `${waited}`);
+
+  // Known already: at once. Heard from and away: at once too, and none.
+  assert.equal(await hostSoon(host, heard, 0), "nod_a");
+  machines = [mac({})];
+  assert.equal(heard(), true);
+  const then = performance.now();
+  assert.equal(await hostSoon(host, heard, 5_000), "");
+  assert.ok(performance.now() - then < 1_000);
+  // Never heard from: the wait ends, and it is still not known that there is none.
+  machines = [mac({ heard: false })];
+  assert.deepEqual([await hostSoon(host, heard, 60), heard()], ["", false]);
+  // The form says which: no machine only once they were heard from.
+  assert.match(add, /const node = await hostSoon\(host, heard\);\s*if \(!node\) \{\s*setChecking\(false\);\s*setError\(heard\(\) \? /);
 });
 
 // ------------------------------------------------------------------ the area's addresses, names, finds and sentence (2)
@@ -813,7 +927,7 @@ test("a routine counts only while its trigger is watched: on, and in a place tha
   assert.deepEqual(used(r("on", project("prj_archived"))), []);
   assert.match(source("settings/integrations/AccessSheet.tsx"), /\.filter\(\(p\) => !p\.archived && str\(p\.state\) !== "archived" && str\(p\.id\)\)/);
   assert.match(area, /triggersUsed\(routines\(\), x\.e, places\(\)\)/);
-  assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\)\)/);
+  assert.match(area, /unlistedRow\(x, r\.profiles\(\), m, routines\(\), places\(\), here\)/);
 });
 
 test("the triggers a connection's routines use, each once, by either id", () => {

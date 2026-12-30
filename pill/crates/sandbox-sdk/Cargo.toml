@@ -33,4 +33,6 @@ webpki-roots = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
+# The hub's rule for a sandbox's id, which `args::sandbox_id` is held to.
+pill-proto = { workspace = true }
 pill-workspace-hack = { path = "../workspace-hack" }

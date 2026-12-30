@@ -132,7 +132,7 @@ test("N4: the card and its bar, as the open ask draws them", () => {
   assert.match(bar0, /disabled=\{busy\(\) \|\| dictating\(\)\}\s+onClick=\{\(e\) => void submit\(e, "yes"\)\}\s*>\s*Approve and turn on/, "on from the start: only off while sending, or while its comment is spoken (#32206)");
   assert.ok(!bar0.includes("aria-disabled") && !bar0.includes("akv-scr"), "no reading gate, no reason line");
   assert.match(view, /return refused\(\) \|\| \(pid \? str\(heldOf\(props\.id, pid\)\.why\) : ""\)/, "the bar reads the refusal as answered() kept it");
-  assert.match(bar0, /<Show when=\{scriptWhy\(\)\}>\s*<p class="akq-er" role="alert">/, "G14's refusal is still said over the buttons");
+  assert.match(bar0, /<Refused why=\{scriptWhy\(\)\} \/>/, "G14's refusal is still said over the buttons");
   for (const gone of ["readingReason", "notRead", "readKey", "setRead"]) assert.ok(!view.includes(gone), gone);
   for (const words of ["Watcher", "Check", "Script", "If the script fails", "In short", "Runs on", "Can read", "Waits", "Stops after", "Folder", "Starts", "Check first", "Does", "Limit", "Names only, never values", "No secrets", "It wakes nobody.", "It wakes a new thread with these words:", "It wakes its thread with these words:"]) assert.ok(blocks.includes(words), words);
   assert.ok(blocks.includes('from "../kit/Code"'), "built on the kit's code block (K1)");

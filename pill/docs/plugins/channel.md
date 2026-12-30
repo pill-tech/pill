@@ -189,7 +189,10 @@ my-channel/
   shows (joiners and variation selectors are fine inside a name, never the
   whole of it). A plugin whose own name breaks this is refused when it is
   attached, unless it is given another name there, held to the same rule.
-- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`. **kind**: `channel`.
+- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`, then optionally a
+  pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of
+  letters, digits and `-`, none of them empty; at most 128 characters in all.
+  **kind**: `channel`.
   Integrations, places and sandbox providers share the same file and its
   shared fields, with their own fields beside them (see the
   [related guides](#related-plugin-guides)).
@@ -828,7 +831,8 @@ pill plugin test <path> [--setting name=value]... [--secret name=value]...
 ```
 
 It runs the package against a stand-in hub and checks, each by name: the
-manifest is sound; it starts and takes `configure`; it says how it is; it
+manifest is sound; its name is plain text on one line (the rule under
+**name** above); it starts and takes `configure`; it says how it is; it
 resolves an address of each kind it uses; it sends each part it declares
 (from spec 2, its files for it to upload: a 1x1 PNG and a silent Ogg Opus
 note as bytes in `data`, and a tiny PDF by `path`, a file in its own

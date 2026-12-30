@@ -165,6 +165,7 @@ export const secretForm: Translated<typeof en> = {
   "unlock.done": "已为此请求解锁",
   "unlock.relocks": "保险库用后自动锁定",
   "unlock.not": "未解锁",
+  "unlock.notRead": "未解锁，请重试。",
   "tries.one": "还可尝试{n}次",
   "tries.many": "还可尝试{n}次",
   "action.fillCard": "填写银行卡",

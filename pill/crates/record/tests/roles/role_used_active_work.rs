@@ -710,6 +710,28 @@ fn a_message_put_back_after_a_failed_turn_keeps_no_slot() {
     assert!(s.stalled(&item));
 }
 
+/// A worker the hub's dispatch started keeps its slot once its first turn
+/// failed before its opening was handed over, for as long as it holds its
+/// claim (a role that cannot run never burns through its backlog), and
+/// gives it back as that claim is taken.
+#[test]
+fn a_dispatched_worker_that_could_not_start_keeps_its_slot_until_its_claim_is_taken() {
+    let mut s = scene(1);
+    let (item, _) = s.task("Could not start", false);
+    let (project, workhorse, hive) = (s.project.clone(), s.workhorse.clone(), s.hive.clone());
+    s.w.ok(World::agent(&hive), command("item.batch", json!({ "project": project, "action": "dispatch", "items": [item], "role": workhorse })));
+    let worker = s.claimer(&item).expect("started");
+    assert_eq!(s.used(), 1, "its first turn still to come");
+    assert_eq!(s.wants(&worker), Output::Started);
+    s.end_as(&worker, HowEnded::Failed);
+    let row = s.thread(&worker);
+    assert!(row.queued.len() == 1 && row.queued[0].id.starts_with("dispatch:"), "the premise: never handed over: {:?}", row.queued);
+    assert_eq!(s.used(), 1, "held while its failed claim lasts");
+    s.w.ok(World::agent(&hive), command("item.batch", json!({ "project": project, "action": "reclaim", "items": [item] })));
+    assert_eq!(s.claimer(&item), None, "the premise: taken back, for no one yet");
+    assert_eq!(s.used(), 0, "given back with its claim");
+}
+
 /// What a cancelled wait for a turn leaves queued rests there: it keeps no
 /// slot.
 #[test]

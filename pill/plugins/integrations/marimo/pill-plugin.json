@@ -65,8 +65,8 @@
     "summary_line": "marimo: lint, convert and export reactive Python notebooks to HTML, scripts or ipynb.",
     "recommend_when": "Use for reactive Python notebooks: lint, convert Jupyter .ipynb to marimo and back, and export notebooks to HTML pages or Python scripts for sharing. Not for reports rendered from Markdown (Quarto).",
     "capability_tags": ["notebooks", "python", "export", "convert", "lint"],
-    "quick_examples": ["marimo check notebook.py", "marimo export html notebook.py -o notebook.html", "marimo convert analysis.ipynb -o analysis.py"],
-    "safety_notes": ["Read-only checks notebooks without running or changing them (`marimo check notebook.py`), and shows cache folders. `check --fix`, `convert`, `export`, `env` and `config show` need Standard.", "Exporting runs the notebook's Python with the member's file access.", "Never pass --sandbox (installs unpinned packages with uv at run time) or --watch (never exits)."]
+    "quick_examples": ["marimo check /absolute/path/notebook.py", "marimo export html /absolute/path/notebook.py -o /absolute/path/notebook.html", "marimo convert /absolute/path/analysis.ipynb -o /absolute/path/analysis.py"],
+    "safety_notes": ["Read-only checks notebooks without running or changing them (`marimo check /absolute/path/notebook.py`), and shows cache folders. `check --fix`, `convert`, `export`, `env` and `config show` need Standard.", "Exporting runs the notebook's Python with the member's file access.", "Never pass --sandbox (installs unpinned packages with uv at run time) or --watch (never exits)."]
   },
   "permissions": {
     "network": []

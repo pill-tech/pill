@@ -161,6 +161,102 @@ export function searchRows(rows: PriceRow[], q: string): PriceRow[] {
   });
 }
 
+// ------------------------------------------------------------ the open row
+
+/**
+ * Whether Solid's `<For>` (2.0.6, `reconcileArrays`) takes the row `k` out and puts it back in turning the rows `a` into `b`
+ * where a browser has no `moveBefore`: its own steps, on keys. Not only rows that change order are taken out: one that
+ * stays is swapped for a row arriving above it when the run it is in is shorter than the arrivals. `usage.test.mjs` holds
+ * this against the one in `node_modules`.
+ */
+function takesOut(a: readonly string[], b: readonly string[], k: string): boolean {
+  let [i, j, aEnd, bEnd] = [0, 0, a.length, b.length];
+  const at = new Map(b.map((x, n) => [x, n]));
+  const live = new Set(a);
+  let stamped = false;
+  while (i < aEnd || j < bEnd) {
+    if (a[i] === b[j]) {
+      i++, j++;
+      continue;
+    }
+    while (aEnd > i && bEnd > j && a[aEnd - 1] === b[bEnd - 1]) aEnd--, bEnd--;
+    if (aEnd === i) return b.slice(j, bEnd).includes(k);
+    const row = a[i]!;
+    const next = b[j]!;
+    const last = a[aEnd - 1]!;
+    if (!live.has(row)) i++;
+    else if (j < bEnd && next === last && (row === b[bEnd - 1] || (!stamped && row === b[j + 1] && a[i + 1] === b[j + 2]))) {
+      do {
+        if (a[--aEnd] === k) return true;
+        j++;
+      } while (i < aEnd - 1 && j < bEnd && row === b[bEnd - 1] && b[j] === a[aEnd - 1]);
+    } else if (j < bEnd && row === b[bEnd - 1] && a[i + 1] !== b[bEnd - 2] && live.has(next) && live.has(last)) {
+      if (row === k) return true;
+      i++, bEnd--;
+    } else {
+      stamped = true;
+      const to = at.get(row) ?? -1;
+      if (to < 0) live.delete(row), i++;
+      else if (to <= j || to >= bEnd) i++;
+      else {
+        let run = 1;
+        while (i + run < aEnd && i + run < bEnd && a[i + run] === b[to + run]) run++;
+        // A run longer than what arrives before it stays, and they go in above it; else the first of them takes its place.
+        const stay = run > to - j;
+        const put = b.slice(j, stay ? to : j + 1);
+        if (put.includes(k) || (!stay && row === k)) return true;
+        for (const x of put) live.add(x);
+        j += put.length;
+        if (!stay) live.delete(row), i++;
+      }
+    }
+  }
+  return false;
+}
+
+/** The places in `at` (old places, -1: new) of a longest run of rows still in their old order. */
+function inOrder(at: readonly number[]): number[] {
+  const best: number[] = [];
+  const from: number[] = [];
+  let end = -1;
+  at.forEach((was, i) => {
+    best[i] = was < 0 ? 0 : 1;
+    from[i] = -1;
+    if (was < 0) return;
+    for (let j = 0; j < i; j++) if (at[j]! >= 0 && at[j]! < was && best[j]! + 1 > best[i]!) (best[i] = best[j]! + 1), (from[i] = j);
+    if (end < 0 || best[i]! > best[end]!) end = i;
+  });
+  const run: number[] = [];
+  for (let i = end; i >= 0; i = from[i]!) run.unshift(i);
+  return run;
+}
+
+/**
+ * `list` with the open `row` kept where it was in `last`, the rows shown before (at the end if it was not in them). A
+ * browser without `moveBefore` (WebKit) moves a row by taking it out and putting it back, and the focus in it is lost; so
+ * the row goes after the nearest row that was before it and has not itself moved. Where Solid would take it out even there
+ * (`takesOut`), it goes to the nearest place it would not. Many rows moved at once can leave no such place: then the rows
+ * before it stay as they were, less those gone, and the others follow it, which never takes it out.
+ */
+export function keptAt<T>(list: readonly T[], row: T, last: readonly T[], key: (x: T) => string): T[] {
+  const k = key(row);
+  const rest = list.filter((x) => key(x) !== k);
+  const old = last.map(key);
+  const was = old.indexOf(k);
+  if (was < 0) return [...rest, row];
+  const keys = rest.map(key);
+  const place = new Map(old.map((x, i) => [x, i]));
+  const at = keys.map((x) => place.get(x) ?? -1);
+  const near = inOrder(at).reduce((to, i) => (at[i]! < was ? i + 1 : to), 0);
+  const stays = (i: number) => i >= 0 && i <= keys.length && !takesOut(old, [...keys.slice(0, i), k, ...keys.slice(i)], k);
+  for (let d = 0; d <= keys.length; d++) {
+    const i = [near - d, near + d].find(stays);
+    if (i !== undefined) return [...rest.slice(0, i), row, ...rest.slice(i)];
+  }
+  const before = rest.filter((_, i) => at[i]! >= 0 && at[i]! < was).sort((x, y) => place.get(key(x))! - place.get(key(y))!);
+  return [...before, row, ...rest.filter((x) => !before.includes(x))];
+}
+
 // ------------------------------------------------------------ words
 
 const usd = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });

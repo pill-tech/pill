@@ -77,3 +77,9 @@ So the integration is offered at **Standard only** (`capability_tiers: ["standar
 - `blocked_flags`: `-Z` (unstable options, among them `shell-escape`, `shell-escape-cwd` and `search-path`), `-b` and `--bundle` (another bundle address or path on the command line), `-w` and `--web-bundle` (the older spelling of the same).
 - `capability_tiers`: `["standard"]` (above).
 - No telemetry and no self-update in Tectonic 0.17.0.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 0.17.0 in an empty folder: `tectonic -X build` fails with "could not find `Tectonic.toml` in ... or any parent directory" and takes no folder flag. Its quick example is gone, and a safety note points agents at `tectonic -X compile` on the main file by absolute path.

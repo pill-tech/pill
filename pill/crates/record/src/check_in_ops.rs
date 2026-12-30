@@ -882,7 +882,15 @@ fn worker_held_to_vm(ctx: &Ctx, item: &Item, role: Option<&RoleId>) -> R<()> {
     Ok(())
 }
 
-/// Takes one item's claim back from a thread that runs no turn now.
+/// Why a claim whose thread was just started on it is not taken, naming
+/// the `opening` that waits ([`hub::opening_comes`]): a reclaim and
+/// `item.hold` both say it.
+pub(crate) fn opening_comes_words(thread: &ThreadId, opening: &QueuedMessage) -> String {
+    format!("{thread} was just started on it and its first turn is about to run: let it run, or cancel its queued message `{}` first (`thread.queued_cancel`)", opening.id)
+}
+
+/// Takes one item's claim back from a thread that runs no turn now, nor
+/// was just started on it with its first turn still to come.
 ///
 /// For any caller but the member, a claim the project's check-in does not
 /// govern (its thread another project's work, across a sealed wall, one of
@@ -917,7 +925,11 @@ fn reclaim_one(ctx: &mut Ctx, project: &Project, caller: Option<&Thread>, item: 
             Some(work) => {
                 return Ok(refused(&id, "thread_busy", format!("{} {} now: let it finish, or stop it first", thread.id, work.words())));
             }
-            None => {}
+            None => {
+                if let Some(opening) = hub::opening_comes(ctx, &thread)? {
+                    return Ok(refused(&id, "thread_running", opening_comes_words(&thread.id, opening)));
+                }
+            }
         }
     }
     // Handed on to be started where it says: this caller's word now, held to

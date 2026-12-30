@@ -533,6 +533,21 @@ test("a page read to its foot once and opened again is at its top, and Back to i
   }
 });
 
+test("Back from an area opened from the list gives the keyboard to the page's name, never to what was last pressed on the page", opts, async () => {
+  // A choice already taken, so nothing changes; and the list's own row pressed without the keyboard, as Safari and an iPad do.
+  const taken = `document.querySelector('.us-page .u-seg > button:is([aria-checked=true], [aria-pressed=true])')`;
+  await open("skills", "Skills");
+  await open("general", "General");
+  await app.until(`!!${taken}`, 15_000);
+  await app.run(`(${taken}.focus(), ${taken}.click(), true)`);
+  await app.run(`([...document.querySelectorAll('.us-side .us-side-row')].find((b) => b.textContent.trim() === 'Notifications').click(), true)`);
+  await app.until(`document.querySelector('.us-main .u-bar-t')?.textContent.trim() === 'Notifications' && document.activeElement?.textContent.trim() === 'Notifications'`, 10_000);
+  await goBack("General");
+  await app.until(`!!${taken}`, 10_000);
+  await wait(1_300);
+  assert.deepEqual(await app.run(`[document.activeElement === ${taken}, ${on}]`), [false, "General"]);
+});
+
 test("a page being put back where it was left gives way to the wheel, and to a row the search brings into view", opts, async () => {
   const last = `${PROJECTS}.at(-1)`;
   await open("notifications", "Notifications");

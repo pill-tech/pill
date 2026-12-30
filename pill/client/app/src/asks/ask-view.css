@@ -249,7 +249,6 @@
 /* Copy places its own `Copied` (`.u-sr`) on the button (test/asks-sr-in-card.test.mjs). */
 .bd :is(.akv-prog,.rbk-prog) .u-copy{position:relative}
 .bd .akv-scx{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
-.bd .akv-scb>.akq-er{margin:0}
 
 /* ---- A deliverable in the Inbox (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): an ask's pin, Notice Focus, a notice's card ---- */
 /* The pin's block (`.akpin`): never `.akp`, the ask's project chip (`asks-focus.css`), whose inline row would put the
@@ -397,6 +396,9 @@ html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
 .akn-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 /* The one link a notice is for (`noticePrimaryLink`), its first action: its icon beside its words, and a button's words, so no underline. */
 .akn-actions>a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+/* With a mouse, a control's height: level with the reply line beside them, and with the file's Send in an Expanded file's
+   foot (deliverables.css), at every size of text and density. A finger's 44px is below; the line may stand taller there. */
+.akn-actions .btn{min-height:var(--u-tap)}
 .akn-actions .btn:disabled{opacity:var(--u-dim);cursor:default}
 /* A phone's column: the file's tray (its one Send) in the page's foot, over Dismiss and the rest, so the send is in view
    at once. Drawn by the file's surface into this box; with nothing waiting it holds nothing and takes no room. */

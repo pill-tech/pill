@@ -116,15 +116,15 @@
       "theses"
     ],
     "quick_examples": [
-      "tectonic paper.tex",
-      "tectonic --outdir build --keep-logs thesis.tex",
-      "tectonic -X compile slides.tex",
-      "tectonic -X build"
+      "tectonic /absolute/path/paper.tex",
+      "tectonic --outdir /absolute/path/build --keep-logs /absolute/path/thesis.tex",
+      "tectonic -X compile /absolute/path/slides.tex"
     ],
     "safety_notes": [
       "A document can read (\\input) and write (\\openout) any file the member can, absolute paths included, even in untrusted mode. Compile only sources the member trusts, and read a downloaded paper's .tex for \\openout before building it.",
       "Always untrusted (TECTONIC_UNTRUSTED_MODE=1): shell escape (\\write18) is off whatever the document or Tectonic.toml asks. -Z options, other bundles (-b, --bundle), watch mode and bundle create are refused; a project's Tectonic.toml can still name its own bundle on -X build.",
-      "The first build of a document downloads its packages from Tectonic's bundle hosts (relay.fullyjustified.net); later builds use the profile's cache."
+      "The first build of a document downloads its packages from Tectonic's bundle hosts (relay.fullyjustified.net); later builds use the profile's cache.",
+      "Name the main .tex file by absolute path (output lands beside it, or in an absolute --outdir). tectonic -X build looks for Tectonic.toml in the working folder and its parents, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so it does not work in Pill: compile the project's main file with tectonic -X compile instead."
     ]
   },
   "permissions": {

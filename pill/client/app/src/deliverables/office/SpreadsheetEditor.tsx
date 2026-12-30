@@ -3610,11 +3610,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const measureFreeze = () => {
     const f = untrack(frozen);
     const t = grid;
+    const z = Math.max(0.25, untrack(zoom) / 100);
     if (!t || (f.rows === 0 && f.cols === 0)) {
-      setFreezeAt({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 });
+      // Nothing to measure: a line is 1px, or the one device pixel a zoom out leaves of it.
+      setFreezeAt({ tops: [], lefts: [], line: Math.max(1, 1 / (z * (window.devicePixelRatio || 1))), rule: 2, medium: 2 });
       return;
     }
-    const z = Math.max(0.25, untrack(zoom) / 100);
     const k = boxScale(t);
     const h = (el: Element | null | undefined) => (el ? (el.getBoundingClientRect().height * k) / z : 0);
     const w = (el: Element | null | undefined) => (el ? (el.getBoundingClientRect().width * k) / z : 0);
@@ -3671,9 +3672,15 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   );
   const freezeCss = createMemo(() => {
     const [f, order] = [frozen(), paneOrder()];
-    if (!order) return "";
     const { tops, lefts, line, rule: thick, medium } = freezeAt();
     const at = `.dlv-grid[data-sizes="${sizeId}"]`;
+    // Each offset a hair over its size (sizes are whole 1/64px, and a browser cuts a length down to one): it lands on the
+    // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
+    const px = (y: number) => +(y + 0.002).toFixed(4);
+    // The ring's white line is as wide as a line is drawn, never under 1px (`--_rm`, `--_rx` its number: sheets-parity.css):
+    // on whole pixels, WebKit leaves out a shadow of a part of one (75% and 90% at 1x). With nothing frozen that is all.
+    const rim = px(Math.max(1, line));
+    if (!order) return line > 1 ? `${at}{--_rm:${rim}px;--_rx:${rim}}` : "";
     // Every line is a cell's own here: collapsed, the gridlines are the table's and stay behind as its cells stick (what
     // scrolls under showed through the 1px left there). Apart, each cell and head draws the line after it and the one
     // below it, inside its own box: they stick with it, and at any zoom are as wide as the rest of the grid's. The pitch
@@ -3683,9 +3690,6 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const { off, drawnFrom, drawnTo, firstRow, lastRow, nextRow, lastCol, nextCol, merges, styleAt, whole, tall, wide, starts, raised, titled, span, rowRank, colRank, zOf, Z, level, over } = order;
     const { rows: ROWS, cols: COLS } = extent();
     out += `${at} thead th{z-index:${Z.colHead}}${at} tbody th{z-index:${Z.rowHead}}${at} thead th.dlv-corner{z-index:${Z.corner}}`;
-    // Each offset a hair over its size (sizes are whole 1/64px, and a browser cuts a length down to one): it lands on the
-    // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
-    const px = (y: number) => +(y + 0.002).toFixed(4);
     // The next cell of the panes lies over what is drawn past this one, and would cut its fill handle: there the handle ends on
     // the cell's own line, small enough to leave a number at the cell's end its last digit (`--_fh`, `--_fs`: sheet-po2b.css).
     const held = "--_fh:var(--_ln);--_fs:6px";
@@ -3702,10 +3706,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // of a pixel off the line: a gap, or two lines where neighbours both have one). On the first row's top or the first
     // column's left they would lie under the heads: drawn inside the cell.
     out += `${at} td[style*="--cb-"]::before{inset:${-px(line)}px}`;
-    // The selection's ring too (sheets-parity.css): a part of a pixel past the line, it went under the next cell. Its white
-    // line is as wide as a line is drawn, never under 1px (`--_rm`, `--_rx` its number): on whole pixels, WebKit leaves out a
-    // shadow of a part of one (75% and 90% at 1x).
-    const rim = px(Math.max(1, line));
+    // The selection's ring too (sheets-parity.css): a part of a pixel past the line, it went under the next cell.
     out += `${at}{--_ln:${-px(line)}px;--_md:${-px(medium)}px;--_rm:${rim}px;--_rx:${rim}}`;
     // A medium one (2px) at the right or the bottom lies half in the next cell, as one at the top or the left does: two cells
     // share one 2px line, never 3px (sheets-parity.css). But where the next cell is drawn over this one and has none of its

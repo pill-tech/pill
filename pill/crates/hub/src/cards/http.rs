@@ -885,9 +885,10 @@ impl Cards {
     /// declares, past the cross-site check. What that refuses is refused before the rate is
     /// taken, so it never uses the card's up; every attempt after it
     /// counts, one that does not fit too. The schema check (one compile,
-    /// one validation) runs off the runtime. One whose thread is archived is
-    /// answered `409`, not taken and lost: the thread may be restored, so not
-    /// `410`, which is for a link that is over.
+    /// one validation) runs off the runtime. One whose thread was settled by
+    /// hand, or is in an archived project, is answered `409`, not taken and
+    /// lost: the thread may be restored, so not `410`, which is for a link
+    /// that is over. One the hub auto-settled takes it and comes back.
     async fn action(&self, card: &Card, req: &CardRequest, now: Millis) -> CardResponse {
         let Some((actions, action_schema)) = card.payload.actions() else {
             return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));

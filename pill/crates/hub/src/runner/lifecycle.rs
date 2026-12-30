@@ -1120,7 +1120,19 @@ impl Runner {
             // sent again of a turn long over, or lost to the record: never
             // let in, as a turn the node began by itself would be. Unread, a
             // reconcile finds it open.
-            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {}
+            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {
+                // Another turn's start, come after the turn made since: its
+                // node took that one's frame all the same, so the files it
+                // brought are the session's, though it was given up unheard.
+                // By its name alone: never the running turn's frame, nor,
+                // unread, anyone's; nor where it is of a compaction handed
+                // ahead of that turn ([`inline::SessionInline::compacts_ahead`]).
+                if let Some(turn) = of.as_ref().filter(|_| stands == MarkStands::Astray) {
+                    if let Some(held) = self.inline_spent.get_mut(&thread) {
+                        held.begun(Some(turn), seq);
+                    }
+                }
+            }
             // Its last turn too, but stopped by a member: it stays stopped.
             // Its end behind it (a run refused as it was let go) is that
             // turn's own, and ends nothing; one that does run is stopped.
@@ -1169,7 +1181,7 @@ impl Runner {
                 // its answer: the files it brought are the session's. Never
                 // said by a compaction's start (above), which brought none.
                 if let Some(held) = self.inline_spent.get_mut(&thread) {
-                    held.begun(of.as_ref());
+                    held.begun(of.as_ref(), seq);
                 }
                 // Begun on a server as its thread left it: let go of there,
                 // so no machine runs it now.
@@ -4852,6 +4864,25 @@ impl Runner {
             .ok()
     }
 
+    /// [`Runner::reconcile_rows`]' candidates by id alone, in the same
+    /// order, for a reconcile taken a slice at a time: each is read fresh,
+    /// by its key, as it is reached, so no row is parsed here (the record's
+    /// id-only reads through the same indexes, an open turn's thread kept
+    /// only where the record still holds it). None where the record did
+    /// not answer.
+    async fn reconcile_ids(&self) -> Option<Vec<ThreadId>> {
+        let open = self.transcripts.open_turns();
+        self.record
+            .read(move |store| {
+                let mut ids: std::collections::BTreeSet<ThreadId> = store.running_thread_ids()?.into_iter().chain(store.queued_thread_ids()?).collect();
+                let open: Vec<ThreadId> = open.into_iter().filter(|id| !ids.contains(id)).collect();
+                ids.extend(store.thread_ids_present(&open)?);
+                Ok(ids.into_iter().collect::<Vec<_>>())
+            })
+            .await
+            .ok()
+    }
+
     /// Whether a reconcile of `scope` looks at a thread its node shows as
     /// `view` ([`reconcile_look`]), against the connections its nodes have now.
     fn reconcile_look(&self, scope: &ReconcileScope, view: &ThreadView) -> Option<bool> {
@@ -5605,14 +5636,15 @@ impl Runner {
         // the threads this scope looks at as they stand now (a node's own,
         // say), as the reconcile always chose them: looked at again as each
         // is reached.
-        let rows = self.reconcile_rows().await.unwrap_or_default();
-        let ids: Vec<ThreadId> = rows
+        let ids: Vec<ThreadId> = self
+            .reconcile_ids()
+            .await
+            .unwrap_or_default()
             .into_iter()
-            .filter(|row| {
-                let view = self.transcripts.view(&row.id).unwrap_or_default();
+            .filter(|id| {
+                let view = self.transcripts.view(id).unwrap_or_default();
                 self.reconcile_look(&scope, &view).is_some()
             })
-            .map(|row| row.id)
             .collect();
         let generation = self.reconcile_under_way();
         let Some(work) = self.chunked.reconcile.as_mut() else { return };
@@ -5848,19 +5880,20 @@ impl Runner {
         // Left on the shared readers: a list of every running thread, read
         // by a sweep that no one waits on; the point look-up readers are
         // kept for keyed reads.
-        let Ok(rows) = self.record.read(|store| store.running_threads()).await else {
+        // By id alone: each is read fresh, by its key, as the sweep reaches it.
+        let Ok(ids) = self.record.read(|store| store.running_thread_ids()).await else {
             // Unread: looked at again at the next.
             self.later(self.sweep_every(), Msg::StaleSweep);
             return;
         };
         // What is kept of turns no longer running goes.
-        let running: std::collections::HashSet<ThreadId> = rows.iter().map(|row| row.id.clone()).collect();
+        let running: std::collections::HashSet<ThreadId> = ids.iter().cloned().collect();
         self.untold_seen.retain(|thread, _| running.contains(thread));
         self.untold_logged.retain(|thread, _| running.contains(thread));
         self.started_turn.retain(|thread, _| running.contains(thread));
         let generation = self.next_generation();
         self.chunked.sweeps += 1;
-        let pending = rows.into_iter().map(|row| row.id).collect();
+        let pending = ids.into_iter().collect();
         self.chunked.sweep = Some(StaleSweepWork { generation, part: SweepPart::Running, pending, step_queued: false });
         self.stale_sweep_slice(generation).await;
     }
@@ -5912,9 +5945,9 @@ impl Runner {
                 }
                 // Idle threads with a message no turn was asked for.
                 work.part = SweepPart::Idle;
-                let Ok(rows) = self.record.read(|store| store.threads_with_queued()).await else { break };
+                let Ok(ids) = self.record.read(|store| store.queued_thread_ids()).await else { break };
                 if let Some(work) = self.chunked.sweep.as_mut().filter(|work| work.generation == generation) {
-                    work.pending = rows.into_iter().map(|row| row.id).collect();
+                    work.pending = ids.into_iter().collect();
                 }
                 continue;
             }

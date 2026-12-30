@@ -329,7 +329,7 @@ test("S1: one start edge on the desktop as on the phone (Option A, #37062): head
   const w1 = css.slice(css.indexOf("Unified UX, Wave 1"));
   assert.ok(w1.length > 0, "the wave's block");
   assert.match(w1, /\.bd \.app\.r27:not\(\.phn\)>\.col\{--side-in:16px;--side-e:var\(--side-in\);--side-tray:calc\(var\(--side-in\) - 8px\);--fold-in:16px\}/, "headings and the project's name on the rows' words (E = 16), as the phone's");
-  assert.match(w1, /\.bd \.app\.r27>\.col\{--row-r:16px;--row-zone:36px;--wake-zone:calc\(6 \* var\(--u-fs-13,13px\)\);--fold-gap:4px\}/, "a corner of half a one-line row, the end zones and a fold's gap, named once");
+  assert.match(w1, /\.bd \.app\.r27>\.col\{--row-r:16px;--row-zone:36px;--wake-zone:calc\(4\.9 \* var\(--u-fs-13,13px\) \+ 14px\);--fold-gap:4px\}/, "a corner of half a one-line row, the end zones and a fold's gap, named once");
   assert.match(w1, /\.bd \.app\.r27\.phn>\.col\{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px\}\n@media \(pointer:coarse\)\{\.bd \.app\.r27>\.col\{--row-r:22px\}\}/, "the phone's and a finger's 44px row: 22");
   assert.ok(w1.includes(".bd .app.r27:not(.phn)>.col li>.row{padding-inline:var(--side-in)}"), "every row's words start, and what it ends with ends, 16px in");
   assert.match(w1, /\.col>\.pj,\s*\.bd \.app\.r27:not\(\.phn\)>\.col>section:not\(\.tfl\)>:is\(h3\.cl,\.cl-h\)\{padding-inline-start:var\(--side-in\)\}/, "a fold's head keeps no inset of its own");
@@ -392,6 +392,8 @@ test("S1 (R2): one end edge: Draft, counts and marks beside a time end 60px befo
   assert.ok(w1.includes(`${P}li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(16px + var(--row-zone))}`), "16 + 36 = 52");
   assert.ok(w1.includes(`${P}li.trw:has(>.wk)>.row{padding-inline-end:calc(var(--side-in) + var(--wake-zone))}`), "8 + 78 = 86");
   assert.ok(w1.includes(`${P}li.trw>:is(.tr-at,.wk){inset-inline-end:16px}`));
+  // A snoozed row's Draft, on a phone and off it: under the wake time, ending where it does, no track of its own.
+  assert.ok(w1.includes(".bd .app.r27>.col li.trw.trw:has(>.wk)>.row>.dft{grid-column:5;justify-self:end;margin-block-start:var(--u-ls-20,20px);margin-inline:0 calc(0px - var(--wake-zone))}"));
   assert.ok(w1.includes(`${P}li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}`));
   for (const [part, col] of [[".dft", 2], [":is(.rc,.np)", 3], [".mk", 4]]) assert.ok(w1.includes(`${P}li.trw>.row>${part}{grid-column:${col}}`), `phone: ${part} in track ${col}`);
   assert.ok(w1.includes(`${P}li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:calc(-8px - var(--row-zone))}`), "60 - (8 + 36) = 16");

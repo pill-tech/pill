@@ -720,7 +720,7 @@ test("a profile's Remove waits for the profiles, as Disconnect does: one of two 
   const page = source(`${DIR}/Profile.tsx`);
   const remove = page.slice(page.indexOf("function Remove("));
   assert.match(remove, /if \(!rows\.profilesLoaded\(\)\) return;[^]*?const wasLast = last\(\);/, "before the last is told");
-  assert.match(remove, /label=\{pair\(\) \? "Revoke pairing" : "Remove profile"\}\n\s+disabled=\{!rows\.profilesLoaded\(\)\}/);
+  assert.match(remove, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{backendName\(props\.entry\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}\n\s+disabled=\{!rows\.profilesLoaded\(\)\}/);
   assert.match(remove, /busy=\{busy\(\) \|\| !rows\.profilesLoaded\(\)\}/);
   assert.match(source(`${DIR}/Detail.tsx`), /const ok = \(\) => \(rows\.profilesLoaded\(\) \? says\(\)\.ok : "Disconnect"\);/, "and Disconnect is called that from the first");
 });
@@ -876,6 +876,44 @@ test("access across both: one level said once; at two levels, which browser has 
   assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: pol("dia", { all_profiles: true, max_capability_tier: "standard" }), profiles: two }]), "Dia, standard");
   const split = pol("dia", { all_profiles: false, profiles: [{ profile: "d1", max_capability_tier: "standard" }, { profile: "d2", max_capability_tier: "read_only" }] });
   assert.equal(C.accessAcross([{ e: YB, policy: undefined, profiles: yb.ps }, { e: DIA, policy: split, profiles: two }]), "2 profiles");
+});
+
+test("before the profiles have come: nothing is said of a place given any of them, and it folds with none given nothing", () => {
+  const some = (integration, ...ids) => ({ integration_id: integration, all_profiles: false, profiles: ids.map((profile) => ({ profile, max_capability_tier: "standard" })) });
+  const whole = (integration) => ({ integration_id: integration, all_profiles: true, max_capability_tier: "standard" });
+  const parts = (yb, dia) => [{ e: YB, policy: yb, profiles: [] }, { e: DIA, policy: dia, profiles: [] }];
+  assert.equal(C.accessAcross(parts(some("your-browser", "p1")), false), "", "never No access");
+  assert.equal(C.accessAcross(parts(whole("your-browser")), false), "", "never Other browsers");
+  assert.equal(C.accessAcross(parts(whole("your-browser"), whole("dia")), false), "Every profile, standard", "true whatever they are");
+  assert.equal(C.accessAcross(parts(), false), "No access");
+  assert.equal(C.accessAcross(parts(some("your-browser"), undefined), false), "No access", "given none of them");
+  assert.equal(C.accessAcross(parts(some("your-browser", "p1"))), "No access", "come, and gone");
+  const keys = [parts(), parts(some("your-browser", "p1")), parts(some("your-browser", "p2"))].map((x) => C.accessKeyAcross(x, false));
+  assert.equal(new Set(keys).size, 3);
+});
+
+test("before the machines have come, the Added list calls none gone: neither its state nor where it runs", () => {
+  const profiles = [prof("your-browser", "p1", "Chrome", "nod_mac"), prof("dia", "d1", "Dia", "nod_mac")];
+  const conns = [conn("your-browser", "nod_mac"), conn("dia", "nod_mac"), conn("github", "nod_mac")];
+  const read = (loaded) => A.builtInStates(CAT, conns, profiles, [], 0, false, loaded).map((x) => [x.e.id, x.state.word, C.backendsRunOn(x.members, [], loaded)]);
+  assert.deepEqual(read(false), [["your-browser", "Connected", ""], ["github", "Disconnected", ""]]);
+  assert.deepEqual(read(true), [["your-browser", "Needs attention", "A machine that is gone"], ["github", "Needs attention", "A machine that is gone"]]);
+  assert.deepEqual(A.builtInStates(CAT, conns, profiles, [], 0, false), A.builtInStates(CAT, conns, profiles, [], 0, false, true), "left out, they have come");
+  // A browser that did not answer is said all the same; its machine only once it has a name.
+  const mute = (loaded, machines = []) => C.health(YB, conns[0], [profiles[0]], machines, 0, () => false, false, loaded);
+  assert.deepEqual([mute(false).status, mute(false).facts], ["Not answering", []]);
+  assert.doesNotMatch(mute(false).why, /gone/);
+  assert.deepEqual(mute(false, [MAC]).facts, [{ name: "Machine", value: "Mac Studio" }], "one that has come is read as ever");
+  assert.equal(C.health(YB, conns[0], [profiles[0]], [{ ...MAC, connected: false }], 0, undefined, false, false).status, "Not answering", "and one that is away is away");
+});
+
+test("every screen that reads a state says whether the machines have come", () => {
+  for (const [file, calls] of [["Area.tsx", 4], ["BrowserDetail.tsx", 1], ["Detail.tsx", 2], ["PluginDetail.tsx", 1], ["ThreadSuggestCard.tsx", 1], ["../Places.tsx", 2]]) {
+    const src = source(`${DIR}/${file}`).replace(/\/\*[^]*?\*\//g, "");
+    const reads = src.split("\n").filter((l) => /\b(?:health|integrationHealth|pluginHealth|builtInStates)\((?!\))/.test(l) && !/^export function|^import/.test(l));
+    assert.ok(reads.length >= calls, `${file}: ${reads.length} reads`);
+    for (const l of reads.filter((x) => !x.includes("const h = createMemo(() => healthAcross("))) assert.match(l, /machines\.loaded\(\)|machinesLoaded|, (?:loaded|here)\)/, `${file}: ${l.trim().slice(0, 160)}`);
+  }
 });
 
 test("access to Dia on one of two Macs says which; on both, Dia once: on its page and in a project's row", () => {

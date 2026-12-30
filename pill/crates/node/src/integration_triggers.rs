@@ -1136,7 +1136,8 @@ mod tests {
     /// the messages after T (in `old`, then `new` and `later` once their
     /// `.on` marks exist), oldest first, two to a page; every `--cursor=`
     /// continuation is refused (the sync wrote since); `contacts resolve`
-    /// knows one LID's phone number. Each message line: `ID TIME CHAT`.
+    /// knows one LID's phone number. None to list is `null`, as wacli prints
+    /// it. Each message line: `ID TIME CHAT`.
     const WACLI: &str = r#"#!/bin/sh
 echo "$*" >> "$EX_STATE/args"
 case "$*" in
@@ -1157,7 +1158,9 @@ count=$(grep -c . "$EX_STATE/sel")
 more=false
 [ "$count" -gt 2 ] && more=true
 msgs=$(head -n 2 "$EX_STATE/sel" | awk '{printf "%s{\"ChatJID\":\"%s\",\"MsgID\":\"%s\",\"SenderJID\":\"%s\",\"Timestamp\":\"%s\",\"FromMe\":false,\"Text\":\"%s\"}", (NR>1?",":""), $3, $1, $3, $2, $1}')
-echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$more,\"next_cursor\":\"c1\"}}}"
+list="[$msgs]"
+[ "$count" -eq 0 ] && list=null
+echo "{\"success\":true,\"data\":{\"messages\":$list,\"page\":{\"has_more\":$more,\"next_cursor\":\"c1\"}}}"
 "#;
 
     #[tokio::test]
@@ -1920,7 +1923,7 @@ case "$*" in
     for lid in "$@"; do printf '%s{"input":"%s","jid":"1555%s@s.whatsapp.net","lid":"%s","resolved":true}' "$sep" "$lid" "${lid%@lid}" "$lid"; sep=","; done
     echo ']}'; exit 0 ;;
 esac
-[ -f "$EX_STATE/on" ] || { echo '{"success":true,"data":{"messages":[],"page":{"has_more":false}}}'; exit 0; }
+[ -f "$EX_STATE/on" ] || { echo '{"success":true,"data":{"messages":null,"page":{"has_more":false,"next_cursor":null}}}'; exit 0; }
 at=$(cat "$EX_STATE/on"); i=1; sep=""
 printf '{"success":true,"data":{"messages":['
 while [ $i -le 70 ]; do printf '%s{"ChatJID":"%s@lid","MsgID":"M%s","SenderJID":"%s@lid","Timestamp":"%s","FromMe":false,"Text":"hi"}' "$sep" $i $i $i "$at"; sep=","; i=$((i+1)); done
@@ -1976,6 +1979,39 @@ echo '],"page":{"has_more":false}}}'
         let (lines, _) = poll_once(&runner, None, &store, &k, &run, 0).await.unwrap();
         assert_eq!((lines.len(), payloads(&lines)[0]["chat_jid"].as_str()), (70, Some("1@lid")));
         assert_eq!(resolves(&state), [64], "and no more is asked of what just failed");
+        sup.stop_all().await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A quiet store lists its messages as `null`: every such read works,
+    /// passes nothing on and leaves the cursor where it was, and the next
+    /// message is still found.
+    #[tokio::test]
+    async fn a_quiet_whatsapp_store_never_fails_a_read_or_moves_its_cursor() {
+        let (data, sup) = node_with("wacli-quiet", "wacli", WACLI_MANY).await;
+        let state = data.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut run = trigger_run("wacli", &["--json", "messages", "list", "--after", "{cursor}"], TriggerRunKind::Stream);
+        run.run.integration_id = "wacli".into();
+        run.run.secret_envs = Vec::new();
+        run.integration_id = "wacli".into();
+        run.trigger_id = wacli::MESSAGES_TRIGGER.into();
+        run.cursor_field = Some("created_at".into());
+        run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+        let store = TriggerStore::open(&data).unwrap();
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+        let k = key("rtn_quiet");
+        let cursor = || store.start(&k, &state_epoch(&run), now_ms()).unwrap().cursor;
+        assert_eq!(poll_once(&runner, None, &store, &k, &run, 0).await, Ok((Vec::new(), false)), "it began");
+        let began = cursor();
+        assert!(began.is_some());
+        for _ in 0..6 {
+            assert_eq!(poll_once(&runner, None, &store, &k, &run, 0).await, Ok((Vec::new(), false)), "a quiet read");
+        }
+        assert_eq!(std::fs::read_to_string(state.join("args")).unwrap().matches("messages list").count(), 6, "each one read the store");
+        assert_eq!((cursor(), store.seen_count(&k).unwrap()), (began, 0));
+        std::fs::write(state.join("on"), wacli::utc_text(now_ms().div_euclid(1000))).unwrap();
+        assert_eq!(poll_once(&runner, None, &store, &k, &run, 0).await.unwrap().0.len(), 70, "what came after the quiet");
         sup.stop_all().await;
         let _ = std::fs::remove_dir_all(data);
     }

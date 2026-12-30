@@ -643,12 +643,16 @@ mod tests {
     /// it gets, so it never takes the room of the board and channel tools
     /// ranked after it; a list within the threshold, which the bridge
     /// registers whole, still names it, and a lazy harness's opening still
-    /// says its schema.
+    /// says its schema. On a worker's full list `project_check_in_state` and
+    /// `threads_index`, which Pi ranks ahead of them, leave no room for
+    /// `board_read`, `wiki_read`, `item_hold` or `item_renew`: those are
+    /// behind Pi's meta-tools, as the hub's own schemas say too
+    /// (`tool_budgets.rs`, `pi_eager_tools_keep_the_board_and_channels_bare`).
     #[test]
     fn pi_is_never_given_thread_create_eagerly_however_small() {
         const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
         const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
-        const WORKER: &[&str] = &["thread_send", "item_claim", "item_close", "board_post", "record_rows", "job_output", "thread_register", "threads_index", "wiki_read", "item_renew"];
+        const WORKER: &[&str] = &["thread_send", "item_claim", "item_close", "board_post", "record_rows", "job_output", "thread_register", "project_check_in_state", "threads_index"];
         for (at, in_project, wanted) in [(Core::Hive, true, HIVE), (Core::Home, false, HOME), (Core::Worker, true, WORKER)] {
             // A worker's tiered list has no `thread_create`: its full one.
             let live = if at == Core::Worker { live_full(at) } else { live_tiered(at) };
@@ -676,14 +680,16 @@ mod tests {
     /// descriptions with it: `thread_create`, and all Pi is given eagerly
     /// (`tool_budgets.rs`, `pi_eager_tools_keep_the_board_and_channels_bare`,
     /// `PI hive Tiered` and `PI home Tiered` lines, where [`LIVE_SIZES`] was
-    /// measured).
+    /// measured). A worker's full one is too (`PI worker Full`).
     #[test]
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
-        for (tier, in_project, used) in [(Core::Hive, true, 12_281), (Core::Home, false, 11_378)] {
+        for (tier, in_project, used) in [(Core::Hive, true, 12_006), (Core::Home, false, 11_361)] {
             let tools = live_tiered(tier);
-            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_130, "{tier:?}");
+            assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_206, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
         }
+        let worker = live_full(Core::Worker);
+        assert_eq!(pi_used(&worker, &pi_eager_tools(true, &worker)), 11_948);
     }
 
     #[test]
@@ -800,12 +806,15 @@ mod tests {
     /// (with `outcome_propose`, the Hive's marker), Home's, or a worker's
     /// (`thread_create` and `thread_send` in it for its own helpers, never
     /// the Hive's marker or a project's setup: `hub::tools::WORKER_TOOLS`).
+    /// Each may read the check-in's state, which Pi ranks early
+    /// (`PI_FIRST_REACHED`) and no opening of a full list says.
     fn live_full(tier: Core) -> Vec<ToolSpec> {
-        let mut tools: Vec<ToolSpec> = LIVE_SIZES.iter().map(live).collect();
+        let state = LIVE_CHECK_IN_SIZES.iter().filter(|(name, ..)| *name == "project_check_in_state");
+        let mut tools: Vec<ToolSpec> = LIVE_SIZES.iter().chain(state).map(live).collect();
         if tier == Core::Worker {
             tools.retain(|tool| !["outcome_propose", "project_create", "discussion_create"].contains(&tool.name.as_str()));
         }
-        tools
+        as_listed_to(tier, tools)
     }
 
     /// A list as the hub serves it under the tiered surface: `tool_find` and
@@ -825,7 +834,20 @@ mod tests {
             ],
         };
         let sizes = |name: &str| LIVE_TIERED_SIZES.iter().chain(LIVE_SIZES).find(|(listed, ..)| *listed == name).unwrap_or_else(|| panic!("{name}"));
-        ["tool_find", "tool_run"].iter().chain(names).map(|name| live(sizes(name))).collect()
+        as_listed_to(tier, ["tool_find", "tool_run"].iter().chain(names).map(|name| live(sizes(name))).collect())
+    }
+
+    /// `tools` with those a worker is served smaller at a worker's sizes
+    /// ([`LIVE_WORKER_SIZES`]); any other tier's as they are.
+    fn as_listed_to(tier: Core, mut tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        if tier == Core::Worker {
+            for tool in &mut tools {
+                if let Some(size) = LIVE_WORKER_SIZES.iter().find(|(listed, ..)| *listed == tool.name) {
+                    *tool = live(size);
+                }
+            }
+        }
+        tools
     }
 
     /// A tool of [`LIVE_SIZES`], with an input and a description of its
@@ -864,24 +886,23 @@ mod tests {
     /// `LAZY_SLIM_OVER`, [`said_schema`]; else the same) and its
     /// description's, escapes counted and quotes not, measured on its catalog
     /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
-    /// `LAZY-SIZE` lines, on main at `daaaaaa83`, 2026-12-25). `node_pair`,
-    /// which no tier ranks and no `LAZY-SIZE` line says, is as measured at `a0435875d`;
-    /// `item_file`, `item_hold`, `thread_register` and `threads_index` are as
-    /// Hill-Climb 5B slimmed them (2026-12-28), `thread_register` less the
-    /// `maxLength` 7D dropped. `item_file`, `thread_create` and
-    /// `threads_index` are as their tools show them
+    /// `LAZY-SIZE` lines, on main at `ee06e416`, 2026-12-30). `node_pair` and
+    /// `board_task_move`, which no tier ranks and no `LAZY-SIZE` line says,
+    /// were measured there the same day by a one-off print of the same sizes.
+    /// `item_file`, `thread_create` and `threads_index` are as their tools
+    /// show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
     /// `THREADS_INDEX_ADVERTISED`).
     const LIVE_SIZES: &[(&str, usize, usize, usize)] = &[
-        ("ask_raise", 3_870, 2_714, 167),
-        ("board_list_channels", 259, 259, 245),
-        ("board_post", 1_483, 1_483, 280),
-        ("board_read", 1_729, 1_729, 237),
+        ("ask_raise", 3_762, 2_701, 278),
+        ("board_list_channels", 101, 101, 245),
+        ("board_post", 1_365, 1_365, 280),
+        ("board_read", 1_616, 1_616, 260),
         ("board_reply", 928, 928, 262),
-        ("board_search", 323, 323, 246),
-        ("board_task_create", 1_192, 1_192, 310),
-        ("board_task_move", 399, 399, 250),
-        ("board_tasks", 393, 393, 272),
+        ("board_search", 245, 245, 252),
+        ("board_task_create", 1_114, 1_114, 310),
+        ("board_task_move", 399, 399, 219),
+        ("board_tasks", 315, 315, 272),
         ("channel_edit", 498, 498, 226),
         ("channel_react", 764, 764, 249),
         ("channel_send", 1_400, 1_400, 377),
@@ -891,38 +912,42 @@ mod tests {
         ("discussion_create", 1_192, 1_192, 313),
         ("files_read_from_node", 1_167, 1_167, 379),
         ("item_claim", 357, 357, 135),
-        ("item_close", 1_262, 1_262, 95),
-        ("item_file", 2_523, 1_249, 205),
+        ("item_close", 1_262, 1_262, 93),
+        ("item_file", 2_553, 1_279, 205),
         ("item_hold", 537, 537, 216),
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
-        ("job_output", 912, 912, 374),
-        ("job_start", 3_794, 1_436, 398),
+        ("job_output", 941, 941, 374),
+        ("job_start", 4_129, 1_496, 398),
         ("node_pair", 121, 121, 85),
-        ("outcome_propose", 174, 174, 275),
-        ("project_create", 1_712, 1_712, 279),
+        ("outcome_propose", 174, 174, 347),
+        ("project_create", 1_682, 1_682, 279),
         ("recall_ask", 2_062, 864, 381),
-        ("recall_search", 2_022, 2_022, 396),
-        ("record_rows", 1_248, 1_248, 396),
+        ("recall_search", 2_022, 2_022, 398),
+        ("record_rows", 1_263, 1_263, 397),
         ("sandboxes_list", 934, 934, 396),
         ("thread_answer_peer", 245, 245, 164),
-        ("thread_ask_peer", 464, 464, 399),
-        ("thread_create", 2_708, 1_042, 366),
+        ("thread_ask_peer", 442, 442, 399),
+        ("thread_create", 2_784, 1_085, 366),
         ("thread_register", 817, 817, 253),
-        ("thread_send", 1_149, 1_149, 377),
+        ("thread_send", 1_149, 1_149, 374),
         ("threads_index", 1_263, 1_263, 194),
-        ("wiki_check_watch_paths", 324, 324, 128),
-        ("wiki_index", 683, 683, 382),
-        ("wiki_read", 411, 411, 175),
-        ("wiki_search", 668, 668, 185),
+        ("wiki_check_watch_paths", 246, 246, 128),
+        ("wiki_index", 541, 541, 382),
+        ("wiki_read", 333, 333, 175),
+        ("wiki_search", 590, 590, 185),
     ];
+
+    /// The tools a worker is served smaller than a Hive on either surface,
+    /// measured as [`LIVE_SIZES`].
+    const LIVE_WORKER_SIZES: &[(&str, usize, usize, usize)] = &[("item_hold", 449, 449, 216)];
 
     /// The tools that differ under the tiered surface (its `$ref`s inlined),
     /// and its two meta-tools, measured as [`LIVE_SIZES`] (none of them
     /// slimmed). `tool_find`'s description, an index of the caller's other
-    /// tools, is the Hive's (Home's is 1,271 bytes).
-    const LIVE_TIERED_SIZES: &[(&str, usize, usize, usize)] = &[("tool_find", 281, 281, 1_155), ("tool_run", 204, 204, 222), ("project_create", 1_946, 1_946, 279)];
+    /// tools, is the Hive's (Home's is 1,295 bytes).
+    const LIVE_TIERED_SIZES: &[(&str, usize, usize, usize)] = &[("tool_find", 281, 281, 917), ("tool_run", 204, 204, 222), ("project_create", 1_916, 1_916, 279)];
 
     fn schemas_said(said: &str) -> usize {
         said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum()
@@ -1015,16 +1040,15 @@ mod tests {
     /// purpose. Hill-Climb 17B took the outward edits out of it,
     /// `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put `item_hold` in.
     ///
-    /// The tripwire's headroom on this fixture (the hub's own list, a little
-    /// smaller, is held by `hub/tests/tools/tool_budgets.rs`): the tiered
-    /// Hive says 19 tools in 14,935 B
-    /// of [`BUDGET`] (1,449 B left), `job_start` (slim, 1,436 B) the last
-    /// taken, so a schema there that grows by more than 1,449 B evicts
-    /// `job_start` and fails here at once. The full Hive says 22 in 16,384 B
-    /// (none left), every one it said before among them; those ranked
-    /// after `wiki_index` are not in its golden set, so any growth
-    /// evicts one of them first, and `wiki_index` is the first golden tool to
-    /// trip. Either way: re-weigh
+    /// The tripwire's headroom on this fixture (as the hub's own list, held
+    /// by `hub/tests/tools/tool_budgets.rs`): the tiered Hive says 19 tools
+    /// in 14,752 B of [`BUDGET`] (1,632 B left), `job_start` (slim, 1,496 B)
+    /// the last taken, so a schema there that grows by more than 1,632 B
+    /// evicts `job_start` and fails here at once. The full Hive says 23 in
+    /// 16,321 B (63 B left), every one it said before among them; those
+    /// ranked after `wiki_index` are not in its golden set, so growth past
+    /// 63 B evicts one of them first, and `wiki_index`, with 2,111 B left
+    /// after it, is the first golden tool to trip. Either way: re-weigh
     /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
     /// trim the schema on purpose, never just add to a set or a constant.
     const HIVE_TIERED_SAID: &[&str] = &[
@@ -1092,9 +1116,9 @@ mod tests {
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 14_935);
+        assert_eq!(schemas_said(&tiered), 14_752);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
-        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_368), "every one said before 5B, and more");
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (23, 16_321), "every one said before 5B, and more");
         for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
             assert!(pill_proto::command::HIVE_NOTE_LAZY.iter().any(|declared| declared.replace('.', "_") == name), "{name}");
@@ -1116,15 +1140,15 @@ mod tests {
     #[test]
     fn what_stays_lazy_to_a_hive_changes_no_other_opening_and_not_pis() {
         const HOME_FULL: &[&str] = &["channel_send", "channel_unsend", "consult_model", "project_create", "recall_ask", "recall_search", "record_rows", "thread_create", "thread_register", "thread_send", "threads_index"];
-        const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "job_start", "project_create", "record_rows", "thread_create", "thread_send"];
-        const WORKER_FULL: &[&str] = &["board_list_channels", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_renew", "recall_ask", "record_rows", "thread_answer_peer", "thread_create", "thread_register", "thread_send", "wiki_index", "wiki_read", "wiki_search"];
-        const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_hold", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
+        const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "ask_raise", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "project_create", "record_rows", "thread_create", "thread_send"];
+        const WORKER_FULL: &[&str] = &["board_list_channels", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_renew", "item_stuck", "recall_ask", "record_rows", "thread_answer_peer", "thread_create", "thread_register", "thread_send", "wiki_index", "wiki_read", "wiki_search"];
+        const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "ask_raise", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_hold", "item_renew", "item_stuck", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
         assert!(pill_proto::command::note_lazy(Core::Home).is_empty() && pill_proto::command::note_lazy(Core::Worker).is_empty());
         for (tier, surface, tools, names, bytes) in [
-            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 15_943),
-            (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_086),
-            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_366),
-            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_679),
+            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 16_004),
+            (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_115),
+            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_149),
+            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_243),
         ] {
             let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
             assert_eq!(names_said(&said), names, "{tier:?} {surface}");
@@ -1138,7 +1162,7 @@ mod tests {
 
     /// What a Hive's check-in is listed beside its core on the tiered surface
     /// (`hub::tools::CHECK_IN_LISTED`), measured as [`LIVE_SIZES`]
-    /// (`LAZY-SIZE check-in` lines, on main at `4e31c960c`, 2026-12-27).
+    /// (`LAZY-SIZE check-in` lines, on main at `ee06e416`, 2026-12-30).
     const LIVE_CHECK_IN_SIZES: &[(&str, usize, usize, usize)] = &[
         ("hold_release", 118, 118, 195),
         ("item_batch", 1_577, 1_577, 209),
@@ -1149,10 +1173,11 @@ mod tests {
         ("thread_member_messages", 545, 545, 383),
     ];
 
-    /// `tools` with the check-in's own listed too, by name after the
-    /// meta-tools, as the hub lists them.
+    /// `tools` with the check-in's own listed too, each once, by name after
+    /// the meta-tools, as the hub lists them.
     fn with_check_in(mut tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
-        tools.extend(LIVE_CHECK_IN_SIZES.iter().map(live));
+        let unlisted: Vec<ToolSpec> = LIVE_CHECK_IN_SIZES.iter().filter(|(name, ..)| !tools.iter().any(|tool| tool.name == *name)).map(live).collect();
+        tools.extend(unlisted);
         tools.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
         tools
     }
@@ -1165,7 +1190,7 @@ mod tests {
     /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
     /// first, whole: its ledger, its state and an outcome handed over. They
     /// take the room `job_start` is given in any other Hive's opening, which
-    /// says everything else it did. The 186 B left at these sizes hold one of
+    /// says everything else it did. The 429 B left at these sizes hold one of
     /// its unranked tools, the smallest ([`note_rank`]); the hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
     /// the schemas served now.
@@ -1184,7 +1209,7 @@ mod tests {
         let mut names = names_said(&said);
         names.sort_unstable();
         assert_eq!(names, wanted);
-        assert_eq!(schemas_said(&said), 16_198 + 118);
+        assert_eq!(schemas_said(&said), 15_955 + 118);
         assert!(schemas_said(&said) <= BUDGET);
 
         // In their order, just before `item_stuck`, after all before it.

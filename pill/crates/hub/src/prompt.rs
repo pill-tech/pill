@@ -1535,11 +1535,12 @@ pub(crate) const WORKSPACE_ROUTINE_RULE: &str = "This is a workspace routine run
 /// still 164 characters (0); that refusal names `attachment_file` for an
 /// `att_*` name to a caller that may call it.
 /// Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): a third sentence names
-/// the five write tools (`files_write_on_node` and the rest,
+/// the write tools (`files_write_on_node` and the rest,
 /// `crate::file_write`), so a thread that writes keeps it and one that only
 /// reads, held from them (`tools::READS_ONLY_HELD`), drops it whole
-/// (`fit_reachable`).
-pub(crate) const NODE_FILES_RULE: &str = "Machine files, node \"hub\" upload paths, no ask: `files_list_on_node` (depth, glob), `files_read_from_node` (lines, tail). `files_find` finds; `files_grep` searches. Change them: `files_write_on_node`, `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node`, `files_mkdir_on_node`.";
+/// (`fit_reachable`). `files_send_to_node`
+/// (itm_01MB3CDF9ET4J81MNCSFQ5TBX0) is the sixth, in 313 characters (+22).
+pub(crate) const NODE_FILES_RULE: &str = "Machine files, node \"hub\" upload paths, no ask: `files_list_on_node` (depth, glob), `files_read_from_node` (lines, tail). `files_find` finds; `files_grep` searches. Change them: `files_write_on_node`, `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node`, `files_mkdir_on_node`, `files_send_to_node`.";
 
 /// [`NODE_FILES_RULE`]'s place in what a thread in an Isolated VM is told:
 /// it reads the uploads the hub keeps and no machine.

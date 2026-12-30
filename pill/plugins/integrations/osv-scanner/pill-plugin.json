@@ -117,10 +117,10 @@
       "remediation"
     ],
     "quick_examples": [
-      "osv-scanner scan source --format json -r .",
-      "osv-scanner scan source --format json -L package-lock.json",
-      "osv-scanner scan source --licenses=MIT,Apache-2.0 -r .",
-      "osv-scanner scan image --format json --archive image.tar"
+      "osv-scanner scan source --format json -r /absolute/path/to/repo",
+      "osv-scanner scan source --format json -L /absolute/path/package-lock.json",
+      "osv-scanner scan source --licenses=MIT,Apache-2.0 -r /absolute/path/to/repo",
+      "osv-scanner scan image --format json --archive /absolute/path/image.tar"
     ],
     "safety_notes": [
       "Exit code 1 means vulnerabilities were found, not that the scan failed.",

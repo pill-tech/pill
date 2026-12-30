@@ -51,15 +51,15 @@ Strategy `npm`: Pill installs exactly `@figma/code-connect@2.2.0` with install s
 
 Audited in clean cloud sandboxes on the exact `2.2.0` install (`npm install --ignore-scripts`, Node 24.22.1, dotenv 16.6.1).
 
-- **Code Connect loads `./.env` from its working folder.** `dist/cli.js` line 39 and `dist/client/figma_client.js` line 6 call `require('dotenv').config()`. A local run's working folder is the profile's own `home` (`crates/node/src/integrations.rs`, `cwd`); a run from elsewhere gets a fresh, empty folder, so it has no `./.env`.
+- **Code Connect loads `./.env` from its working folder.** `dist/cli.js` line 39 and `dist/client/figma_client.js` line 6 call `require('dotenv').config()`. Every run, local, owner-step or proxied, starts in a fresh, empty `0700` working folder of its own at `<data>/integrations/runs/<id>`, removed when the run ends and never the profile's `home` (`crates/node/src/integrations.rs` `prepare()`), so there is no `./.env` in it to load.
 - **No argument channel.** Nothing in the install loads `dotenv/config` or `dotenv/lib/cli-options`, and `config()` takes no options, so dotenv never reads `process.argv`: a `dotenv_config_path=<file>` word changed nothing (checked). `runtime.blocked_arg_prefixes` is not needed here.
 - **What a planted `./.env` reaches.** dotenv never overrides a variable already set, so it cannot replace `FIGMA_ACCESS_TOKEN` (checked), the pinned `--api-url` or the baseline. It sets what Pill leaves unset:
   - `NODE_TLS_REJECT_UNAUTHORIZED=0`. Node reads it on each TLS connection, so it took effect (Node printed its insecure-TLS warning) and turned off certificate checks on the `api.figma.com` calls that carry `X-Figma-Token`.
   - `INIT_CWD`. `create` writes its file to `--outDir`, else `INIT_CWD`, else the working folder (`dist/connect/create_template.js` line 66, `dist/connect/create.js` line 63, `dist/connect/create_common.js` line 16), so a planted value sends that write elsewhere.
   - `FILE_URL` (only the Figma link it prints, `connect/helpers.js` line 124) and the test switches `CODE_CONNECT_MOCK_CREATE_API_RESPONSE` and `CODE_CONNECT_TEST_ALLOW_PARSERS`.
   - Not the proxy: `dist/common/fetch.js` reads `HTTPS_PROXY`/`HTTP_PROXY` (and lower case) once, when the module loads, which is before `cli.js` calls `config()`. A proxy in the real environment was used (`CONNECT api.figma.com:443`); the same proxy in `./.env` got no connection (checked).
-- **Who could plant it.** The CLI's own writes give the caller a path in the working folder (`parse --outFile <file>`, `create --outFile`/`--outDir`). `parse --outFile` writes JSON, whose lines never start with a bare `NAME=`, but a later run would still load whatever is there. So would a file left in the profile's `home` some other way.
-- **Closed: `profiles.seed_files` blanks it.** `home/.env` holds only a comment and has `overwrite: true`, so the node rewrites it before every run (`seed_profile`, all platforms). dotenv reads it once, as the run starts, so a file the run itself writes there is blanked before the next run. With `./.env` holding only that comment, the same checks set nothing (`NODE_TLS_REJECT_UNAUTHORIZED`, the proxy and the marker all unset). Tested in `crates/plugin/tests/integration_manifest.rs` (`figma_code_connect_blanks_its_dotenv_before_every_run`).
+- **Who could plant it.** The CLI's own writes give the caller a path in the working folder (`parse --outFile <file>`, `create --outFile`/`--outDir`). `parse --outFile` writes JSON, whose lines never start with a bare `NAME=`, and the run's folder is removed when it ends, so no later run starts in it. A proxied run may still write in its profile's folder, `home` included.
+- **Closed: a fresh working folder, and `profiles.seed_files` as defense in depth.** No run's working folder is one an earlier run wrote in. Should a later change ever point a run's working folder back at the profile's `home`, `home/.env` holds only a comment and has `overwrite: true`, so the node rewrites it before every run (`seed_profile`, all platforms) and a file an earlier run wrote there is blanked first. With `./.env` holding only that comment (checked when the profile's `home` was the working folder), the same checks set nothing (`NODE_TLS_REJECT_UNAUTHORIZED`, the proxy and the marker all unset). Tested in `crates/plugin/tests/integration_manifest.rs` (`figma_code_connect_blanks_its_dotenv_before_every_run`).
 - **What stays.** `--dir` points Code Connect at a repository, but dotenv reads only the working folder, so a repository's own `.env` is never loaded. A repository's `figma.config.json` is the subject of the pinned `--api-url` (see Runtime). Pill sets neither `NODE_TLS_REJECT_UNAUTHORIZED` nor `INIT_CWD`, and the seed keeps both unset.
 
 ## Project parsers and the token (2026-12-18)
@@ -95,7 +95,7 @@ Run in a sandbox on a `git archive` of the commit that carries this file:
 
 - Token validation at setup: closed by the hub's `GET /v1/me` check (see Network, sign-in and profiles). It does not prove the token's scopes.
 - `-a/--api-url` and `-t/--token` as caller flags: closed by `runtime.blocked_flags` (see Blocked flags).
-- `./.env` in the working folder: closed by the `home/.env` seed (see `./.env` and the working folder).
+- `./.env` in the working folder: closed by the fresh per-run working folder, with the `home/.env` seed as defense in depth (see `./.env` and the working folder).
 - Project parsers running with the token (`custom` `parserCommand`, `compose` gradlew, `swift run`): closed by blocking `connect migrate` and `connect unpublish` (see Project parsers and the token). What stays:
   - `parse`, `publish` and `preview` still load a project's `figma.config.json`; Code Connect itself refuses a parser there.
   - The test-only exemption (`NODE_ENV=test` with `CODE_CONNECT_TEST_ALLOW_PARSERS=1`) is read from the environment. Pill sets neither, and the `home/.env` seed keeps `./.env` from setting them.
@@ -117,3 +117,9 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--token` (global)
 
 `runtime.args` keeps `--api-url=https://api.figma.com/v1`: pinned words are never refused, so `publish --dry-run` (the `test_args`) runs.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 2.2.0: `figma connect parse`, `publish` and `create` take `-r/--dir <dir>` (the repository), `-c/--config <path>` and `-o/--outFile`/`--outDir`, so the quick examples pass `--dir` (and `--outDir` for `create`) by absolute path.

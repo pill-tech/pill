@@ -15,7 +15,7 @@ import {
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
-  HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords,
+  HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
@@ -696,6 +696,46 @@ test("a source asks for its owner only when something waits on them, and says wh
   assert.deepEqual(sourceNeeds([of({ conflict_count: 1 }), apple, of({})], T).map((n) => n.source.id), ["vs_b", "vs_a"], "those held first");
   const guarded = of({ last_error_code: "mass_tombstone_guard" }, { id: "vs_c" });
   assert.deepEqual(sourceNeeds([of({ conflict_count: 1 }), guarded], T).map((n) => n.source.id), ["vs_c", "vs_a"], "a removal held stands with them");
+});
+
+test("a source with what the hub could not read never reads Synced, and says how many logins where the list has them", () => {
+  const T = 1_800_000_000_000;
+  // As the hub writes it (`vault_sync.rs`): the pull went well but for what it could not read.
+  const of = (status: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => sourcesOf([{ id: "vs_a", provider: "bitwarden", label: "Home", locality: "hub", settings: { auth: "api_key" }, status: { last_pull_at: T - 60_000, halted: false, consecutive_failures: 0, last_error_code: "store_failed", ...status }, ...more }])[0]!;
+  const said = (s: ReturnType<typeof of>, unread?: number | null) => ((n) => n && [n.words, n.act])(sourceNeed(s, T, unread));
+  assert.equal(sourceHealth(of()), "unread");
+  assert.deepEqual(said(of()), ["Pill Vault can't be read", "review"], "none known of its logins: it may be the vault itself");
+  assert.deepEqual(said(of(), 1), ["1 login can't be read", "review"]);
+  assert.deepEqual(said(of(), 3), ["3 logins can't be read", "review"]);
+  assert.deepEqual(said(of({ consecutive_failures: 1 })), ["Pill Vault can't be read", "review"], "a pull that could not be kept says so at once");
+  // The list on its way: a line that says nothing yet, never the general words and then the count.
+  assert.deepEqual(said(of(), null), ["\u00a0", "review"]);
+  assert.deepEqual(said(of({ halted: true, last_error_code: "bad_credential" }), null), ["Sign-in refused", "credential"], "what is known without it is said");
+  assert.deepEqual(sourceNeeds([of()], T, null).map((x) => x.words), ["\u00a0"]);
+  // What stops the source comes first; a login changed on both sides is on its page all the same.
+  assert.deepEqual(said(of({ conflict_count: 2, failed_writebacks: 1 }), 1), ["1 login can't be read", "review"]);
+  assert.equal(sourceHealth(of({ conflict_count: 2 })), "unread", "its page and its need say the same");
+  assert.deepEqual(said(of({ halted: true, last_error_code: "bad_credential" }), 1), ["Sign-in refused", "credential"]);
+  assert.deepEqual(said(of({ last_error_code: "mass_tombstone_guard" }), 1), ["Mass removal held", "review"]);
+  assert.equal(said(of({}, { paused: true }), 1), null);
+  assert.equal(sourceHealth(of({}, { paused: true })), "paused");
+  // Of the hub's code alone: a login not read says nothing of a source whose last sync had none.
+  assert.equal(said(of({ last_error_code: undefined }), 1), null);
+  assert.equal(sourceErrorWords(of(), "network", 1), "Network error", "a sync's own answer is another's");
+  assert.equal(syncErrorWords("store_failed"), "Pill Vault can't be read");
+
+  // By the hub's own rule (`may_be_of`): its source's, or, that not known, any source's of its manager, or of every one.
+  const [a, b, c] = [of(), of({}, { id: "vs_b" }), of({}, { id: "vs_c", provider: "onepassword" })];
+  const known = { source_id: "vs_a", provider: "bitwarden", provenance_unread: true } as const, same = { provider: "bitwarden", provenance_unread: true } as const, none = { provenance_unread: true } as const;
+  const may = (e: Parameters<typeof unreadMayBeOf>[0]) => [a, b, c].map((s) => unreadMayBeOf(e, s));
+  assert.deepEqual(may(known), [true, false, false], "its source known: that one's alone");
+  assert.deepEqual(may(same), [true, true, false], "its manager alone known: either of that manager's, never another's");
+  assert.deepEqual(may(none), [true, true, true], "neither known: it may be any's");
+  assert.deepEqual(may({ source_id: "vs_gone", provider: "bitwarden", provenance_unread: true }), [false, false, false], "a source no longer here: no other's");
+  assert.deepEqual(may({ source_id: "vs_a", provider: "bitwarden" }), [false, false, false], "one that was read is counted for none");
+  const n = unreadBySource([known, known, same, { source_id: "vs_a", provider: "bitwarden" }], [a, b, c]);
+  assert.deepEqual([...n], [["vs_a", 3], ["vs_b", 1]], "a source with none is not in it");
+  assert.deepEqual(sourceNeeds([a, b, c], T, n).map((x) => x.words), ["3 logins can't be read", "1 login can't be read", "Pill Vault can't be read"]);
 });
 
 test("a source kept where its manager does not run says where it does, on the hub's word alone, and moves there", () => {

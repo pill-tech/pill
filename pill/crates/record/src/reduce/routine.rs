@@ -406,6 +406,46 @@ fn not_held_from_project(ctx: &Ctx, project: Option<&Project>, row: &Thread) -> 
     Ok(())
 }
 
+/// Whether reading through a connection kept for `reach` carries sealed
+/// work into `work` it does not cover (#12146 P2-2): the connection names
+/// a sealed compartment, project, line or thread, and does not cover the
+/// work. For open work this is exactly `!connection_reaches_scope`; for a
+/// sealed project's work a connection naming nothing sealed (one for
+/// everywhere) carries nothing sealed in, so a routine made over one keeps
+/// running. Weighed at every run and when a routine is turned on, whoever
+/// made it, and before a reach, a seal or a move lands
+/// (`reach::reads_across_walls`).
+pub(crate) fn reads_cross_wall(ctx: &Ctx, work: &Reaching, reach: &Reach) -> R<bool> {
+    Ok(!work.covers(reach) && super::setting::names_sealed(ctx, reach)?)
+}
+
+/// Why a routine may no longer read through its connection, in words
+/// naming no row: the run log of a workspace routine is open work.
+pub const READS_ACROSS_WALL: &str =
+    "the connection it reads through is kept for sealed work outside this routine's scope";
+
+/// Whether the connection a routine reads through (`reads`) still keeps to
+/// its scope's side of every sealed wall ([`reads_cross_wall`]); the words
+/// say why not. A routine reading nothing, or through a connection since
+/// gone, passes: the run's own checks refuse the latter.
+pub(crate) fn reads_reach_now(ctx: &Ctx, row: &Routine) -> R<Result<(), String>> {
+    let Some(reads) = &row.reads else {
+        return Ok(Ok(()));
+    };
+    let Some(connection) = ctx.get::<Connection>(reads.connection.as_str())? else {
+        return Ok(Ok(()));
+    };
+    let project = match &row.scope {
+        Scope::Project { project } => Some(project),
+        Scope::Workspace => None,
+    };
+    let work = super::reach::of_work(ctx, project)?;
+    if reads_cross_wall(ctx, &work, &connection.reach)? {
+        return Ok(Err(READS_ACROSS_WALL.to_owned()));
+    }
+    Ok(Ok(()))
+}
+
 /// Where a turning routine's runs go names rows that are there, in its
 /// scope: in a project, a discussion with its Hive, or the project's own
 /// outcome or task; outside any, a thread outside any project. With the
@@ -2178,12 +2218,20 @@ pub(crate) fn update(ctx: &mut Ctx, a: &RoutineUpdate) -> R<Output> {
 
 /// A program is never turned on (or put in test) where it may no longer
 /// run: the member changes where it runs first. One that is so already
-/// changes nothing, and is not weighed.
+/// changes nothing, and is not weighed. Nor is a routine turned on to read
+/// through a connection since kept for sealed work outside its scope
+/// (`reads_reach_now`, #12146 P2-2).
 fn turns_to(ctx: &Ctx, row: &Routine, state: RoutineState) -> R<()> {
-    if row.state != state && matches!(state, RoutineState::On | RoutineState::Test) && row.runs_scripts() {
+    if row.state == state || !matches!(state, RoutineState::On | RoutineState::Test) {
+        return Ok(());
+    }
+    if row.runs_scripts() {
         if let Err(why) = placements_serve(ctx, row)? {
             return conflict(why);
         }
+    }
+    if let Err(why) = reads_reach_now(ctx, row)? {
+        return conflict(why);
     }
     Ok(())
 }
@@ -3829,6 +3877,12 @@ pub(crate) fn run_started(ctx: &mut Ctx, a: &RunStart) -> R<Output> {
             (_, Some(pause)) if pause.keep.routines.contains(&row.id) => {}
             _ => return conflict("the project is paused, and this routine is not kept"),
         }
+    }
+    // Its connection still keeps to its scope's side of every sealed wall,
+    // as at its making (#12146 P2-2): weighed first, in words naming no
+    // row, before anything that says the connection's name.
+    if let Err(why) = reads_reach_now(ctx, &row)? {
+        return conflict(why);
     }
     if let Some(reads) = &row.reads {
         let connection: Connection = ctx.need(reads.connection.as_str())?;

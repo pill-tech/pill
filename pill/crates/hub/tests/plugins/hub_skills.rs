@@ -96,6 +96,27 @@ async fn a_turn_is_given_its_skills_and_only_its_node_reads_their_files() {
     whole.extend(bytes(&rest));
     assert_eq!(whole, big);
     assert_eq!(bytes(&piece(&mut a, 3, &tidy.sha256, 0).await), script);
+    // Or the whole skill, in one archive of exactly its files.
+    let whole = given.bundle_hash.clone();
+    let mut archive = Vec::new();
+    loop {
+        let piece = bundle_piece(&mut a, archive.len() as u32, &whole, archive.len() as u64).await;
+        assert_eq!((piece.error.as_deref(), piece.bundle_hash.as_str()), (None, whole.as_str()));
+        archive.extend(pill_proto::sandbox_tunnel::b64_decode(&piece.base64).unwrap());
+        if archive.len() as u64 >= piece.size {
+            break;
+        }
+    }
+    let mut unpacked = Vec::new();
+    for entry in tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        let path = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+        unpacked.push(pill_proto::SkillFileEntry { path, sha256: pill_proto::sha256_hex(&bytes), size: bytes.len() as u64, executable: entry.header().mode().unwrap() & 0o111 != 0 });
+    }
+    assert_eq!(pill_proto::skill_bundle_hash(&unpacked), whole);
+    assert_eq!(unpacked.len(), given.files.len());
 
     // A skill kept but never given to it, a hash no skill holds, no hash at
     // all: refused, in the same words.
@@ -104,22 +125,32 @@ async fn a_turn_is_given_its_skills_and_only_its_node_reads_their_files() {
         let refused = piece(&mut a, n, &sha, 0).await;
         assert_eq!((refused.error.as_deref(), refused.base64.as_str()), (Some(NOT_GIVEN), ""), "{sha}");
     }
+    // Nor a whole skill never given to it, though the hub keeps it.
+    let never = pill_proto::skill_bundle_hash(&[pill_proto::SkillFileEntry { path: "SKILL.md".into(), sha256: never, size: secret_md.len() as u64, executable: false }]);
+    for (n, hash) in [(1004, never), (1005, format!("sha256:{}", "0".repeat(64))), (1006, "../../etc/passwd".to_owned())] {
+        let refused = bundle_piece(&mut a, n, &hash, 0).await;
+        assert_eq!((refused.error.as_deref(), refused.base64.as_str(), refused.size), (Some(NOT_GIVEN), "", 0), "{hash}");
+    }
 
     // Another machine, which takes the hub's skills but holds no thread
     // given it: refused.
     let mut b = speaking(&hub, &b_id, &b_key, true).await;
     let refused = piece(&mut b, 7, &data.sha256, 0).await;
     assert_eq!(refused.error.as_deref(), Some(NOT_GIVEN));
+    assert_eq!(bundle_piece(&mut b, 1007, &whole, 0).await.error.as_deref(), Some(NOT_GIVEN), "nor whole, kept packed for the other as it is");
 
     // Switched off since the turn was sent: no longer served.
     client.done("skill.update", json!({ "id": notes, "on": false }));
     assert_eq!(piece(&mut a, 8, &tidy.sha256, 0).await.error.as_deref(), Some(NOT_GIVEN));
+    assert_eq!(bundle_piece(&mut a, 1008, &whole, 0).await.error.as_deref(), Some(NOT_GIVEN));
     client.done("skill.update", json!({ "id": notes, "on": true }));
     assert_eq!(piece(&mut a, 9, &tidy.sha256, 0).await.error, None, "on again: the turn's grant still holds");
+    assert_eq!(bundle_piece(&mut a, 1009, &whole, 0).await.error, None);
 
     // The thread archived: no longer served.
     client.done("thread.archive", json!({ "thread": thread }));
     assert_eq!(piece(&mut a, 10, &tidy.sha256, 0).await.error.as_deref(), Some(NOT_GIVEN));
+    assert_eq!(bundle_piece(&mut a, 1010, &whole, 0).await.error.as_deref(), Some(NOT_GIVEN));
     a.close().await;
     b.close().await;
 

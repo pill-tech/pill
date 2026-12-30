@@ -1,9 +1,11 @@
 // Unit tests: arguments, the safety guard, secret redaction and the scorecard.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parseArgs, parseScenarios } from "../lib/args.mjs";
 import { assertLoopbackHub, assertSafeDataDir } from "../lib/guard.mjs";
 import { createScorecard, markdown, skip } from "../lib/scorecard.mjs";
@@ -734,6 +736,29 @@ test("R1: the forge answers a request whose URL cannot be parsed with 400, and g
     assert.match(await raw("/git/e2e/sandbox-suite.git/info/refs?service=git-upload-pack"), /^HTTP\/1\.1 401 /);
   } finally {
     await forge?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the mock holds a sandbox's id to the hub's rule, and lets destroy alone take one kept from before it", () => {
+  // Copied out: its state is kept beside the program.
+  const dir = mkdtempSync(join(tmpdir(), "pill-mock-ids-"));
+  const mock = join(dir, "pill-sandbox-mock.mjs");
+  copyFileSync(fileURLToPath(new URL("../mock/pill-sandbox-mock.mjs", import.meta.url)), mock);
+  const call = (cmd, id) => {
+    const ran = spawnSync(process.execPath, [mock, cmd, "--", id], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: dir, PILL_SANDBOX_CREDENTIAL: "mock-key" } });
+    return { exit: ran.status, ...JSON.parse(ran.stdout) };
+  };
+  try {
+    for (const good of ["sbx_1", "a:b/c@d.e", "my box", "沙箱"]) assert.equal(call("status", good).error.code, "not_found", good);
+    for (const bad of ["a\tb", "a\u001b[2Kb", "a\u0085b", "a\u00a0b", "a\u200bb", "a\u200db", "a\u202eb", "a\u2028b", "a\u2800b", "a\u3164b", "a\ufe0fb", "a\u{e0041}b"]) {
+      const said = call("status", bad);
+      assert.deepEqual([said.exit, said.error?.code], [2, "invalid_input"], JSON.stringify(bad));
+      assert.match(said.error.message, /control or invisible character/);
+      assert.equal(call("destroy", bad).state, "destroyed", JSON.stringify(bad));
+    }
+    for (const never of ["", "-rf", "a\nb", "a\rb"]) for (const cmd of ["status", "destroy"]) assert.equal(call(cmd, never).error?.code, "invalid_input", `${cmd} ${JSON.stringify(never)}`);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -285,6 +285,7 @@
   .ofl-cp{width:100%;margin-top:22px}
   .ofl-name{margin-top:22px}
   .ofl-main>.ofl-room{height:30vh}
+  .ofl-main[data-step=welcome]>.ofl-room{min-height:min(300px,36vh)}
   .ofl-main:is([data-step=join],[data-step=harnesses],[data-step=memory],[data-step=permissions],[data-step=devices],[data-step=agent])>.ofl-room{height:20vh}
   /* in a column a full row is a full height: each as tall as it is, under the one before it */
   .ofl .big>.ofl-acts{flex-wrap:nowrap}
@@ -337,12 +338,22 @@ html[data-u-kb] .ofl .ofl-acts{position:static}
   @media (min-width:700px){.ofl .ofl-have{padding-block:12px;margin-top:2px}}
 }
 
-/* a short phone: tighter under the words, so the line is on the screen as it opens; little of it is the capsules', which
-   pass closer to each other the lower their room is */
+/* a short phone: the capsules have all that is left over the words, and are drawn to it: nothing is held for them that
+   would push the last thing to press off the screen, in the longest of the languages on the smallest one. Where the line
+   is there (on the computer Pill runs on, never on a phone) it is tighter under the words too, and the line's own 12 is
+   the page's foot; without it the last button keeps the foot it has on any phone */
 @media (max-width:699px) and (max-height:700px){
-  .ofl-main[data-step=welcome]:has(.ofl-have)>.ofl-room{min-height:38vh}
+  .ofl-main[data-step=welcome]>.ofl-room{min-height:min(172px,38vh)}
   .ofl-pane.big:has(.ofl-have) .ofl-cp{margin-top:16px}
   .ofl-pane.big:has(.ofl-have)>.ofl-acts{padding:16px 0 var(--u-safe-b,0px)}
+}
+/* the smallest: a little from between the words too, so the capsules keep it, and a heading no larger where one is wide.
+   Never for the keys: Android's make the page this short, and the words stay as they were while something is typed */
+@media (max-width:699px) and (max-height:600px){
+  html:not([data-u-kb]) .ofl-pane.big .ofl-h{font-size:clamp(40px,13vw,44px)}
+  html:not([data-u-kb]) .ofl-pane.big .ofl-lede{margin-top:10px}
+  html:not([data-u-kb]) .ofl-pane.big .ofl-cp{margin-top:12px}
+  .ofl-pane.big:has(.ofl-have)>.ofl-acts{padding-top:12px}
 }
 
 /* a short window: the words start higher, so what is under them is on it */

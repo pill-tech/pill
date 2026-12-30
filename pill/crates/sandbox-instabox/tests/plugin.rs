@@ -407,9 +407,9 @@ fn describe_answers_v1_6_without_a_key_or_the_network() {
     assert_eq!((d.api, d.name.as_str(), d.setup_url.as_deref()), (1, "instabox.sh", Some("https://dashboard.instabox.sh/api-keys")));
     assert_eq!(d.create, ["project", "ttl", "isolated", "size", "vcpu", "ram_gb", "gpu", "os"]);
     let r = d.resources.unwrap();
-    let sizes: Vec<(&str, u32, u32)> = r.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb)).collect();
+    let sizes: Vec<(&str, u32, u32)> = r.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb.whole_gib().unwrap())).collect();
     assert_eq!(sizes, [("small", 2, 4), ("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
-    assert_eq!((r.default_vcpu, r.default_ram_gb), (Some(4), Some(8)));
+    assert_eq!((r.default_vcpu, r.default_ram_gb), (Some(4), Some(pill_sandbox_sdk::RamGb::gib(8))));
     assert!(!r.gpus.is_empty());
     // v1.3: its Macs, 12c/24G with the Command Line Tools, leased a day at least.
     assert_eq!(out.json["resources"]["templates"], json!(["t3os", "agent-browser", "universal", "omarchy", "minimal", "android", "t3"]));

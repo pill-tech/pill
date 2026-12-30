@@ -1470,7 +1470,7 @@ impl SandboxExec {
         self.record
             .read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default()))
             .await
-            .map_err(|err| format!("the workspace could not be read: {err}"))
+            .map_err(unread)
     }
 
     /// Destroys the sandboxes checks left: every one (at the hub's start no
@@ -1484,9 +1484,28 @@ impl SandboxExec {
     }
 }
 
+fn unread(err: impl std::fmt::Display) -> String {
+    format!("the workspace could not be read: {err}")
+}
+
+/// The providers a check may make its sandbox on at `now`: those that take
+/// heavy jobs, but none that takes only jobs that name it (pinned-only), as
+/// a check names none. Err: every one of them is pinned-only.
+fn takes_a_check(workspace: &Workspace, now: pill_proto::Millis) -> Result<Vec<SandboxProvider>, String> {
+    let heavy = pill_proto::places::heavy_job_sandboxes(&workspace.sandbox_providers);
+    let open: Vec<SandboxProvider> = heavy.iter().filter(|p| !workspace.sandbox_jobs.of(&p.id).is_pinned_only(now)).map(|p| (*p).clone()).collect();
+    if open.is_empty() && !heavy.is_empty() {
+        return Err("every sandbox provider that takes heavy jobs is in pinned-only mode, so the page was not run in a browser".into());
+    }
+    Ok(open)
+}
+
 impl SmokeExec for SandboxExec {
     fn providers(self: Arc<Self>) -> BoxFut<Result<Vec<SandboxProvider>, String>> {
-        Box::pin(async move { Ok(pill_proto::places::heavy_job_sandboxes(&self.all_providers().await?).into_iter().cloned().collect()) })
+        Box::pin(async move {
+            let workspace = self.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(unread)?;
+            workspace.map_or_else(|| Ok(Vec::new()), |w| takes_a_check(&w, self.record.now()))
+        })
     }
 
     fn create(self: Arc<Self>, provider: SandboxProvider) -> BoxFut<Result<String, String>> {
@@ -2903,6 +2922,25 @@ mod tests {
         fn destroy(self: Arc<Self>, _provider: SandboxProvider, _sandbox: String) -> BoxFut<Result<(), String>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    /// A check never runs on a provider kept for the jobs that name it: the
+    /// next takes it, and with every one kept so the publish falls back,
+    /// saying that; again once a time is up.
+    #[test]
+    fn a_check_goes_by_a_pinned_only_provider() {
+        let provider = |n: u8, heavy: bool| json!({ "id": format!("sbx_01JD00000000000000000000{n:02}"), "name": format!("P{n}"), "kind": "custom", "plugin": "/opt/p", "added_at": 1, "use_for_heavy_jobs": heavy });
+        let of = |providers: Vec<Value>, aside: Value| -> Workspace {
+            serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1, "sandbox_providers": providers, "sandbox_jobs": { "providers": aside } })).unwrap()
+        };
+        let names = |w: &Workspace, now: i64| takes_a_check(w, now).map(|found| found.into_iter().map(|p| p.name).collect::<Vec<_>>());
+        let timed = json!({ "sbx_01JD0000000000000000000001": { "routing": "pinned_only", "pinned_until": 1_000 } });
+        let w = of(vec![provider(1, true), provider(2, true), provider(3, false)], timed.clone());
+        assert_eq!(names(&w, 999), Ok(vec!["P2".to_owned()]));
+        assert_eq!(names(&w, 1_000), Ok(vec!["P1".to_owned(), "P2".to_owned()]), "its time is up");
+        let w = of(vec![provider(1, true), provider(3, false)], timed);
+        assert_eq!(names(&w, 999), Err("every sandbox provider that takes heavy jobs is in pinned-only mode, so the page was not run in a browser".to_owned()));
+        assert_eq!(names(&of(vec![provider(3, false)], json!({})), 999), Ok(vec![]), "none takes heavy jobs: said as ever");
     }
 
     #[tokio::test]

@@ -400,8 +400,8 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           assert.ok(m.bottom - m.top > before.bottom - before.top + 20, `${tag}: the bar grew with its comment (${before.bottom - before.top} -> ${m.bottom - m.top})`);
           await keep("short-comment");
           onFoot("short, a long comment", m, { clear: 23.5 });
-          // A refusal's line (`.akq-er`), as the hub's refusal draws it at the bar's head.
-          await app.run(`(() => { const b = document.querySelector(${J(`${askPane(s.short)} > .akv-a > .akb`)}); const p = document.createElement('p'); p.className = 'akq-er'; p.dataset.test = 'foot'; p.setAttribute('role', 'alert'); p.textContent = "Couldn't send: the books are closed for December. Reopen the month and try again."; b.prepend(p); return true; })()`);
+          // A refusal's line (`.ask-err`), as the hub's refusal draws it at the bar's head.
+          await app.run(`(() => { const b = document.querySelector(${J(`${askPane(s.short)} > .akv-a > .akb`)}); const p = document.createElement('p'); p.className = 'ask-err'; p.dataset.test = 'foot'; p.setAttribute('role', 'alert'); p.textContent = "Couldn't send: the books are closed for December. Reopen the month and try again."; b.prepend(p); return true; })()`);
           await sleep(150);
           // On a notched phone the refusal's line can take the ask past the screen: then it ends in its bar, scrolled to.
           m = await atEnd(askPane(s.short), bar);

@@ -394,8 +394,9 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   assert.match(l, /when=\{vaultSyncEnabled\(\) && loaded\(\) && sourcesIn\(\) && !sources\(\)\.length\}/, "nor is one offered");
   const e = code("settings/VaultEntry.tsx");
   assert.match(e, /when=\{vaultSyncEnabled\(\) && fromManager\(entry\(\)\)\}/);
-  assert.match(e, /<Show when=\{hasGrants\(entry\(\)\) && \(!synced\(\) \|\| !!source\(\) \|\| sourcesIn\(\)\)\}>/);
-  assert.match(code("settings/VaultAccess.tsx"), /e\.kind === "card" \|\| \(e\.kind === "password" && \(vaultSyncEnabled\(\) \|\| \(agentWritesOn\(\) && !e\.source_id\)\)\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins; with neither, Access is a card's alone");
+  assert.match(e, /<Show when=\{hasGrants\(entry\(\)\) && \(!fromManager\(entry\(\)\) \|\| !!source\(\) \|\| sourcesIn\(\)\)\}>/);
+  assert.match(e, /<Show when=\{accessUnknown\(entry\(\), m\.workspace\(\)\?\.vault_policies\)\} fallback=\{<AccessSection /, "one whose access would be a guess draws no choice");
+  assert.match(code("settings/VaultAccess.tsx"), /e\.kind === "card" \|\| \(e\.kind === "password" && \(vaultSyncEnabled\(\) \|\| \(agentWritesOn\(\) && !fromManager\(e\)\)\)\) \|\| \(e\.kind === "totp" && agentMade\(e\)\);/, "a login's Access is drawn with it, or, one of the owner's or an agent's, where agents keep logins; with neither, Access is a card's alone");
   assert.match(e, /const conflict = \(\) => vaultSyncEnabled\(\) &&/);
   assert.match(code("settings/VaultSection.tsx"), /\.\.\.\(vaultSyncEnabled\(\) \? \[\{ words: "password manager/);
 });

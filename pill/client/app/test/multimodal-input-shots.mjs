@@ -31,8 +31,6 @@ const manifest = { shots: [], fails: [] };
 
 const router = await mediaRouter();
 
-// The hub is told to offer them: a Stable one does not by itself (`FeatureStage::Redpill`, crates/proto/src/features.rs).
-process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "multimodal_input_controls" });
 const app = await openApp({ width: 1440, height: 900, hover: true });
 const rows = (kind) => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", app.hub]).toString()).result.map((r) => r.row);
 const settle = async (ok, what) => {

@@ -49,3 +49,15 @@ No telemetry, no update check and no self-update command. Linting is offline: Sq
 ## Known gaps and design notes
 
 - A `.squawk.toml` in the working folder can turn rules off or on; the findings follow it, as they do in the team's own CI.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Rechecked on the pinned v2.75.0 from an empty working folder, with `squawk check --reporter gcc`:
+
+- a quoted absolute glob (`'/absolute/path/migrations/*.sql'`): squawk expands it itself, no shell needed, and lints every match;
+- an absolute folder (`/absolute/path/migrations/`) and an absolute file: both lint the same files;
+- a relative glob (`'migrations/*.sql'`): `Failed to find files for provided patterns`, exit 1.
+
+So every example names its files, globs and folders by absolute path. Since the working folder is empty, a project's own `.squawk.toml` there (see above) is not read.

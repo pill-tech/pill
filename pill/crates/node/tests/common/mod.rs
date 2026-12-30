@@ -66,6 +66,8 @@ pub struct Seen {
     pub attachment_reads: Vec<pill_proto::wire::ReadAttachment>,
     /// Every read of a file of the hub's skills, in order.
     pub skill_reads: Vec<pill_proto::ReadSkillBlob>,
+    /// Every read of a whole skill's archive, in order.
+    pub bundle_reads: Vec<pill_proto::ReadSkillBundle>,
     /// What the node said of its own skill folders, in order.
     pub local_skills: Vec<pill_proto::LocalSkillsDetected>,
     /// What jobs the hub ran printed and how they ended, in order.
@@ -382,6 +384,9 @@ struct Shared {
     reads_held: AtomicBool,
     /// The files of the hub's skills this hub serves, by their hash.
     skill_blobs: Mutex<HashMap<String, Vec<u8>>>,
+    /// The archives of whole skills it sends, by their bundle's hash; none:
+    /// a hub from before them, whose welcome names no such thing.
+    skill_bundles: Mutex<Option<HashMap<String, Vec<u8>>>>,
 }
 
 pub struct Hub {
@@ -453,6 +458,7 @@ impl Hub {
             silent_reads: AtomicBool::new(false),
             reads_held: AtomicBool::new(false),
             skill_blobs: Mutex::new(HashMap::new()),
+            skill_bundles: Mutex::new(None),
         })
     }
 
@@ -461,6 +467,12 @@ impl Hub {
         let sha = pill_proto::sha256_hex(bytes);
         self.shared.skill_blobs.lock().unwrap().insert(sha.clone(), bytes.to_vec());
         sha
+    }
+
+    /// Sends skills whole from its next welcome on, `archives` by their
+    /// bundle's hash.
+    pub fn sends_bundles(&self, archives: HashMap<String, Vec<u8>>) {
+        *self.shared.skill_bundles.lock().unwrap() = Some(archives);
     }
 
     /// Keeps a file a node may read by its id (`variant` `preview` its
@@ -1021,6 +1033,9 @@ impl Shared {
                 if self.takes_previews_made.load(Ordering::Acquire) {
                     features.push(pill_proto::wire::PREVIEWS_MADE_FEATURE.to_owned());
                 }
+                if self.skill_bundles.lock().unwrap().is_some() {
+                    features.push(pill_proto::wire::SKILL_BUNDLES_FEATURE.to_owned());
+                }
                 let (usage_epoch, usage) = if silent { (String::new(), 0) } else { seen.usage_held.clone() };
                 replies.push(HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, have, sources, retry: Vec::new(), usage, usage_epoch, restored: None }));
             }
@@ -1171,6 +1186,30 @@ impl Shared {
                 };
                 replies.push(HubFrame::SkillBlobPiece(piece));
                 seen.skill_reads.push(read);
+            }
+            NodeFrame::ReadSkillBundle(read) => {
+                // A hub from before them passes the frame over.
+                if let Some(archives) = self.skill_bundles.lock().unwrap().as_ref() {
+                    let piece = match archives.get(&read.bundle_hash) {
+                        Some(bytes) => {
+                            let start = (read.offset as usize).min(bytes.len());
+                            let end = (start + read.length.clamp(1, pill_proto::SKILL_BLOB_PIECE_MOST) as usize).min(bytes.len());
+                            pill_proto::SkillBundlePiece {
+                                id: read.id.clone(),
+                                bundle_hash: read.bundle_hash.clone(),
+                                offset: start as u64,
+                                size: bytes.len() as u64,
+                                length: (end - start) as u64,
+                                base64: pill_proto::sandbox_tunnel::b64_encode(&bytes[start..end]),
+                                error: None,
+                                busy: false,
+                            }
+                        }
+                        None => pill_proto::SkillBundlePiece { id: read.id.clone(), bundle_hash: read.bundle_hash.clone(), offset: read.offset, error: Some("no skill given to a turn on this machine holds that file".into()), ..Default::default() },
+                    };
+                    replies.push(HubFrame::SkillBundlePiece(piece));
+                }
+                seen.bundle_reads.push(read);
             }
             NodeFrame::LocalSkillsDetected(found) => seen.local_skills.push(found),
             // The hub's MCP servers: nothing a stand-in hub carries.
@@ -1459,6 +1498,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::GatewayHttpCancel(cancel) => format!("gateway {} cancelled", cancel.req_id),
         NodeFrame::ReadAttachment(read) => format!("read attachment {} at {}", read.attachment, read.offset),
         NodeFrame::ReadSkillBlob(read) => format!("read skill file {} at {}", &read.sha256[..read.sha256.len().min(12)], read.offset),
+        NodeFrame::ReadSkillBundle(read) => format!("read skill bundle {} at {}", read.bundle_hash, read.offset),
         NodeFrame::LocalSkillsDetected(found) => format!("local skills {}: {} found", found.id, found.skills.len()),
         NodeFrame::McpProxyReq(req) => format!("mcp call {} of {}", req.call_id, req.server),
         NodeFrame::McpProxyReply(reply) => format!("mcp answer {}", reply.call_id),

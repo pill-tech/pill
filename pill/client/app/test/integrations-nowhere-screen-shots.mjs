@@ -124,7 +124,7 @@ for (const [view, width, height, finger] of VIEWS) {
         const o = cmd(app.hub, "node.revoke", { node: n.id });
         if (o?.ok === false || o?.result?.ok === false) missed.push(`${tag}: revoke ${n.name}: ${J(o).slice(0, 200)}`);
       }
-      await shot(app, "sheet-whatsapp-nowhere", `/with a screen that is connected\\. None is\\./.test(${NOTE}?.textContent ?? '')`, tag);
+      await shot(app, "sheet-whatsapp-nowhere", `/needs a connected .+ with a screen\\./.test(${NOTE}?.textContent ?? '')`, tag);
       // A revoked Studio server is never started again, and the demo goes on (Review 1 P2-1): never "Stopping the demo".
       await wait(2000);
       if (/Stopping the demo/.test(app.demoLog())) (stops++, missed.push(`${tag}: the demo stopped after the machines were revoked`));

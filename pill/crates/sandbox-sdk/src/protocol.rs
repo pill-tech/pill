@@ -122,7 +122,7 @@ pub struct DescribeResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ram_gb: Option<u32>,
+    pub default_ram_gb: Option<RamGb>,
     /// GPU types `create --gpu` takes (`T4`, `A100`, ...): none on a
     /// CPU-only provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -202,17 +202,129 @@ impl DescribeResources {
     }
 }
 
+/// GiB of RAM, held in MiB so a fraction of one is exact (E2B's stock
+/// sandbox has 0.5). In JSON a whole number of GiB is an integer, as it was
+/// before fractions (`4`), and any other a decimal (`0.5`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RamGb(u32);
+
+impl RamGb {
+    pub const MIB_PER_GIB: u32 = 1024;
+    /// The most whole GiB it holds.
+    const GIB_MOST: u32 = u32::MAX / Self::MIB_PER_GIB;
+
+    /// This many GiB (the most it holds, past that).
+    pub const fn gib(g: u32) -> Self {
+        RamGb(g.saturating_mul(Self::MIB_PER_GIB))
+    }
+
+    pub const fn mib(m: u32) -> Self {
+        RamGb(m)
+    }
+
+    pub const fn as_mib(self) -> u32 {
+        self.0
+    }
+
+    pub const fn is_zero(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Its GiB when they are whole; None for a fraction.
+    pub const fn whole_gib(self) -> Option<u32> {
+        if self.0.is_multiple_of(Self::MIB_PER_GIB) {
+            Some(self.0 / Self::MIB_PER_GIB)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_gib_f64(self) -> f64 {
+        f64::from(self.0) / f64::from(Self::MIB_PER_GIB)
+    }
+}
+
+/// Whole GiB.
+impl From<u32> for RamGb {
+    fn from(g: u32) -> Self {
+        RamGb::gib(g)
+    }
+}
+
+/// `4`, `0.5`, `0.25`: two decimals at most, none that says nothing.
+impl std::fmt::Display for RamGb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.whole_gib() {
+            Some(g) => write!(f, "{g}"),
+            None => {
+                let said = format!("{:.2}", self.as_gib_f64());
+                f.write_str(said.trim_end_matches('0').trim_end_matches('.'))
+            }
+        }
+    }
+}
+
+impl Serialize for RamGb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.whole_gib() {
+            Some(g) => s.serialize_u32(g),
+            None => s.serialize_f64(self.as_gib_f64()),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RamGb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Gib;
+        impl serde::de::Visitor<'_> for Gib {
+            type Value = RamGb;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "GiB of RAM, 0 to {}", RamGb::GIB_MOST)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<RamGb, E> {
+                match u32::try_from(v) {
+                    Ok(g) if g <= RamGb::GIB_MOST => Ok(RamGb::gib(g)),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Unsigned(v), &self)),
+                }
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<RamGb, E> {
+                match u64::try_from(v) {
+                    Ok(v) => self.visit_u64(v),
+                    Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(v), &self)),
+                }
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<RamGb, E> {
+                // NaN is in no range. The most in it is under `u32::MAX` MiB.
+                if !(0.0..=f64::from(RamGb::GIB_MOST)).contains(&v) {
+                    return Err(E::invalid_value(serde::de::Unexpected::Float(v), &self));
+                }
+                Ok(RamGb((v * f64::from(RamGb::MIB_PER_GIB)).round() as u32))
+            }
+        }
+        d.deserialize_f64(Gib)
+    }
+}
+
 /// One named size: its CPUs and GiB of RAM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizeTier {
     pub name: String,
     pub vcpu: u32,
-    pub ram_gb: u32,
+    pub ram_gb: RamGb,
 }
 
 impl SizeTier {
-    pub fn new(name: &str, vcpu: u32, ram_gb: u32) -> SizeTier {
-        SizeTier { name: name.to_owned(), vcpu, ram_gb }
+    pub fn new(name: &str, vcpu: u32, ram_gb: impl Into<RamGb>) -> SizeTier {
+        SizeTier { name: name.to_owned(), vcpu, ram_gb: ram_gb.into() }
+    }
+
+    /// As [`SizeTier::new`], its RAM in MiB.
+    pub fn with_mib(name: &str, vcpu: u32, ram_mib: u32) -> SizeTier {
+        SizeTier::new(name, vcpu, RamGb::mib(ram_mib))
     }
 }
 
@@ -529,6 +641,63 @@ mod tests {
         let gpu: DescribeResources = serde_json::from_value(json!({ "max_vcpu": 8, "max_ram_gb": 32, "gpus": ["T4", "H100"] })).unwrap();
         assert_eq!((gpu.max_vcpu, gpu.gpus.len(), gpu.sizes.len()), (Some(8), 2, 0));
         assert!(gpu.macos.is_none() && !serde_json::to_string(&gpu).unwrap().contains("macos"), "v1.3's macos is left out when none");
+    }
+
+    /// Whole GiB are the integers they always were; a fraction is exact.
+    #[test]
+    fn ram_is_an_integer_when_whole_and_a_decimal_when_not() {
+        for (ram, json, words) in [
+            (RamGb::gib(4), "4", "4"),
+            (RamGb::gib(0), "0", "0"),
+            (RamGb::mib(1024), "1", "1"),
+            (RamGb::mib(512), "0.5", "0.5"),
+            (RamGb::mib(256), "0.25", "0.25"),
+            (RamGb::mib(1536), "1.5", "1.5"),
+            (RamGb::mib(10_752), "10.5", "10.5"),
+        ] {
+            assert_eq!(serde_json::to_string(&ram).unwrap(), json);
+            assert_eq!(ram.to_string(), words);
+            assert_eq!(serde_json::from_str::<RamGb>(json).unwrap(), ram, "{json}");
+            // By way of a `Value` too, as the hub reads a plugin's answer.
+            assert_eq!(serde_json::from_value::<RamGb>(serde_json::to_value(ram).unwrap()).unwrap(), ram, "{json}");
+        }
+        assert_eq!(serde_json::from_str::<RamGb>("4.0").unwrap(), RamGb::gib(4));
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<RamGb>("4.0").unwrap()).unwrap(), "4");
+        // Every MiB is read back as it was written.
+        for m in (0..5000).chain([u32::MAX - 1023, u32::MAX - 1024]) {
+            let ram = RamGb::mib(m);
+            assert_eq!(serde_json::from_str::<RamGb>(&serde_json::to_string(&ram).unwrap()).unwrap(), ram, "{m}");
+        }
+        // Too little to be a MiB is none.
+        assert!(serde_json::from_str::<RamGb>("0.0001").unwrap().is_zero() && serde_json::from_str::<RamGb>("0.0").unwrap().is_zero());
+        assert_eq!((RamGb::mib(100).to_string(), RamGb::mib(1025).to_string()), ("0.1".to_owned(), "1".to_owned()));
+    }
+
+    #[test]
+    fn ram_that_is_no_amount_is_refused() {
+        assert_eq!(serde_json::from_str::<RamGb>("4194303").unwrap(), RamGb::gib(4_194_303));
+        for bad in ["-1", "-0.5", "4194304", "4194303.5", "1e300", "18446744073709551615", "\"4\"", "null", "true", "[4]"] {
+            assert!(serde_json::from_str::<RamGb>(bad).is_err(), "{bad}");
+        }
+        let floats = |v: f64| RamGb::deserialize(serde::de::value::F64Deserializer::<serde::de::value::Error>::new(v));
+        assert!(floats(f64::NAN).is_err() && floats(f64::INFINITY).is_err() && floats(f64::NEG_INFINITY).is_err());
+        assert_eq!(floats(0.5).unwrap(), RamGb::mib(512));
+    }
+
+    #[test]
+    fn ram_is_counted_in_mib() {
+        assert_eq!((RamGb::gib(1).as_mib(), RamGb::from(2).as_mib(), RamGb::gib(u32::MAX).as_mib()), (1024, 2048, u32::MAX));
+        assert_eq!((RamGb::gib(3).whole_gib(), RamGb::mib(512).whole_gib()), (Some(3), None));
+        assert!(RamGb::mib(512) < RamGb::gib(1) && RamGb::gib(1) < RamGb::mib(1025) && RamGb::default().is_zero());
+        assert_eq!(RamGb::mib(512).as_gib_f64(), 0.5);
+    }
+
+    #[test]
+    fn a_size_may_have_a_fraction_of_a_gib() {
+        let r = DescribeResources { sizes: vec![SizeTier::with_mib("default", 2, 512), SizeTier::new("large", 4, 8)], default_vcpu: Some(2), default_ram_gb: Some(RamGb::mib(512)), ..Default::default() };
+        let said = r#"{"sizes":[{"name":"default","vcpu":2,"ram_gb":0.5},{"name":"large","vcpu":4,"ram_gb":8}],"default_vcpu":2,"default_ram_gb":0.5}"#;
+        assert_eq!(serde_json::to_string(&r).unwrap(), said);
+        assert_eq!(serde_json::from_str::<DescribeResources>(said).unwrap(), r);
     }
 
     #[test]

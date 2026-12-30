@@ -225,8 +225,8 @@
   ],
   "agent_hints": {
     "summary_line": "Netlify CLI: list sites and deploys, deploy, roll back, manage env vars.",
-    "recommend_when": "Use for sites on Netlify: deploy or roll back builds, list deploys, manage env vars, forms and Blobs. Not for Vercel, Fly.io or Railway hosting.",
-    "capability_tags": ["deploys", "sites", "env-vars", "functions", "blobs"],
+    "recommend_when": "Use for sites on Netlify: deploy or roll back builds, list deploys, manage env vars and forms. Not for Vercel, Fly.io or Railway hosting.",
+    "capability_tags": ["deploys", "sites", "env-vars", "functions"],
     "quick_examples": [
       "netlify sites:list --json",
       "netlify api listSiteDeploys --data '{\"site_id\":\"<site-id>\",\"state\":\"error\"}'",
@@ -236,9 +236,8 @@
       "netlify deploy --prod (and netlify api restoreSiteDeploy / rollbackSiteDeploy) changes the live production site: confirm with the member first.",
       "netlify sites:delete deletes a site and its deploys for good.",
       "netlify env:unset, env:set, env:import and env:clone overwrite or remove environment variables.",
-      "netlify blobs:delete deletes stored blobs for good.",
       "netlify api runs any Netlify API method, including deleteSite, deleteDeploy and other write operations.",
-      "netlify link and netlify unlink (.netlify/state.json), netlify status and netlify logs rely on a linked project folder, and do not work in Pill: every run starts in a fresh, empty working folder removed when the call ends, so no link carries over to the next call. Pass --site <id-or-name> explicitly on site commands (and --dir /absolute/path/to/build for deploy).",
+      "netlify link and netlify unlink (.netlify/state.json), netlify status, netlify logs, every blobs:* command and functions:list rely on a linked project folder (they take no --site), and do not work in Pill: every run starts in a fresh, empty working folder removed when the call ends, so no link carries over to the next call. Pass --site <id-or-name> explicitly on site commands (and --dir /absolute/path/to/build for deploy).",
       "login, logout and switch are blocked: they change the profile's own sign-in, which its owner sets up in Settings.",
       "Pill keeps every netlify deploy (pass --json) and api restoreSiteDeploy / rollbackSiteDeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Never publish a draft deploy to Production yourself: the owner presses Promote to Prod on the card, which raises a pre-flight approval (category deploy) in Inbox pinning that preview, and Pill promotes only on that yes. If no release card comes back, or it shows no Promote to Prod, raise a pre-flight approval (category deploy) in Inbox pinning that draft yourself, and publish only on the owner's yes."
     ]

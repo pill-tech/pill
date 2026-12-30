@@ -143,8 +143,8 @@
     "capability_tags": ["signing", "verification", "sigstore", "supply-chain", "attestations", "provenance", "containers"],
     "quick_examples": [
       "cosign verify --certificate-identity-regexp '^https://github.com/sigstore/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ghcr.io/sigstore/cosign/cosign:v3.1.7",
-      "cosign verify-blob --bundle file.sigstore.json --certificate-identity you@example.com --certificate-oidc-issuer https://github.com/login/oauth file",
-      "cosign verify-blob --key cosign.pub --bundle file.bundle file",
+      "cosign verify-blob --bundle /absolute/path/file.sigstore.json --certificate-identity you@example.com --certificate-oidc-issuer https://github.com/login/oauth /absolute/path/file",
+      "cosign verify-blob --key /absolute/path/cosign.pub --bundle /absolute/path/file.bundle /absolute/path/file",
       "cosign tree ghcr.io/org/app:1.0"
     ],
     "safety_notes": [

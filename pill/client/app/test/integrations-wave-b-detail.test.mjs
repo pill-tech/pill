@@ -115,7 +115,7 @@ test("Ruling 42: the switch is drawn only where every machine that keeps it hold
   // Where the gate is shut the switch is drawn off and disabled (one already on can still be turned off), with the
   // honest sentence under it, muted.
   assert.match(detail, /const Others = \(\) => <LSwitch name="Other machines and sandboxes" checked=\{on\(\)\} disabled=\{!gate\(\)\.open && !on\(\)\} onChange=\{flip\} \/>;/);
-  assert.match(detail, /const othersLine = \(\) => \(gate\(\)\.open \? othersSays\(e\(\), on\(\), names\(\)\) : othersCannot\(/);
+  assert.match(detail, /const othersLine = \(\) => \(gate\(\)\.open \? othersSays\(e\(\), on\(\), listed\(\)\) : othersCannot\(/);
   assert.match(detail, /<p class=\{gate\(\)\.open \? "um-int-say" : "um-int-say um-int-cannot"\}>\{othersLine\(\)\}<\/p>/);
   assert.equal(detail.match(/name="Other machines and sandboxes"/g).length, 1, "one switch, never a broken one elsewhere");
   // Drawn for a machine's own entry (each profile's machine) and for one a single machine runs (GitHub), alike.
@@ -181,6 +181,9 @@ test("#19691 m3: before the workspace's health has come, no machine is called no
   const plug = { id: "x", name: "X", line: "", type: "cli", state: "ok", node: "mini" };
   assert.equal(C.pluginHealth(plug, [cold]).word, "Connected");
   assert.equal(C.pluginHealth(plug, [away]).status, "Not answering");
+  // Not listed: gone once the machines have come, on its way before.
+  assert.deepEqual([C.pluginHealth(plug, []).status, C.pluginHealth(plug, [], false).word], ["Not answering", "Connected"]);
+  assert.equal(C.pluginHealth({ ...plug, state: "test" }, [], false).status, "Waiting for approval", "what else holds it is said");
   const kd = { id: "kd", integration_id: "docker", default_node_id: "mini" };
   assert.doesNotMatch(C.health(docker, kd, [prof({ integration_id: "docker" })], [cold]).why ?? "", /not connected/, "health says nothing of a machine not known yet");
 });
@@ -658,6 +661,13 @@ test("the four entries that keep a machine for each profile show it under the pr
   const studio = { id: "nod_mac", name: "Editing Mac" };
   assert.deepEqual([D.listedName(list(false), "nod_mac"), D.listedName(list(true), "nod_mac")], ["", "A machine that is gone"]);
   assert.deepEqual([D.listedName(list(false, studio), "nod_mac"), D.listedName(list(true, studio), "nod_mac")], ["Editing Mac", "Editing Mac"]);
+  // Inside a sentence something is said: "its machine", once for several, until they have come.
+  const says = (loaded, ...ms) => [D.listedIn(list(loaded, ...ms), "nod_mac"), D.hostsIn(list(loaded, ...ms), ["nod_mac", "nod_b", "nod_c"])];
+  assert.deepEqual(says(false), ["its machine", "its machine"]);
+  assert.deepEqual(says(false, studio), ["Editing Mac", "Editing Mac and its machine"]);
+  assert.deepEqual(says(true, studio, { id: "nod_b", name: "Build box" }, { id: "nod_c", name: "Home server" }), ["Editing Mac", "3 machines"]);
+  assert.equal(D.listedIn(list(true), "nod_mac"), "a machine that is gone");
+  assert.equal(D.hostsIn(list(false), []), "", "none named at all");
   assert.match(detail, /const here = \(\) => \(props\.k\.default_node_id \? listedName\(machines, props\.k\.default_node_id\) : "No machine yet"\);/);
   assert.deepEqual([D.machineUnder("Editing Mac", "Editing Mac"), D.machineUnder("Work", "Editing Mac")], ["", "Editing Mac"]);
   assert.equal(C.withReason(D.machineUnder("Editing Mac", "Editing Mac"), "Full Disk Access is off"), "Full Disk Access is off");
@@ -722,9 +732,91 @@ test("Runs on says a machine that is gone in the middle of a sentence, and nothi
     assert.equal(D.othersSays(byId(id), false, ["Mac Studio"]), "Only threads on Mac Studio can use it.", id);
   }
   assert.doesNotMatch(detail, /e\.local \|\| !/, "no local_host_only short cut");
-  // Every other machine named inside a sentence goes through machineIn.
+  // Every other machine named inside a sentence goes through machineIn, or listedIn before the machines have come.
   assert.doesNotMatch(detail, /The sign-in never leaves \$\{here\(\)\}|moved to \$\{machineName\(/);
-  assert.match(detail, /const names = \(\) => hosts\(\)\.map\(\(id\) => machineIn\(machines\(\), id\)\);/);
+});
+
+// ------------------------------------------------------------------ before the machines have come
+
+const H = "(tag, props, ...kids) => ({ tag, props: props ?? {}, kids })";
+/** Every word a drawn part says, its parts not shown left out. */
+const wordsOf = (n) => shown(n).flatMap((x) => [...x.kids.filter((k) => typeof k === "string"), ...["name", "value", "line", "lead", "title", "machine"].map((k) => x.props[k]).filter((v) => typeof v === "string"), ...(Array.isArray(x.props.facts) ? x.props.facts.map((f) => [f.v, f.help].filter(Boolean).join(" ")) : [])]).join("\n");
+/** Detail's and a plugin's page's parts drawn as Can do is, over one list of machines that has come (`loaded`) or not. */
+async function drawnOver() {
+  const at = { list: [], loaded: false, conn: undefined };
+  const machines = Object.assign(() => at.list, { loaded: () => at.loaded });
+  const yes = () => true;
+  const none = () => [];
+  const join18n = await load("i18n/join");
+  const draws = (rel, tail, more = {}) =>
+    loadTsx(
+      rel,
+      {
+        "./catalog": C,
+        "../../ui": { str },
+        "./AccessSheet": { ...A, usePlaces: () => none, placesUsing: none },
+        "../../i18n/join": join18n,
+        "solid-js": { ...named("Show", "For"), createSignal, createMemo: (f) => f },
+        "../../kit": named("Btn", "Confirm", "Facts"),
+        "../DetailParts": named("LActs", "LChoice", "LDanger", "LEmpty", "LPage", "LRow", "LRows", "LSection"),
+        "../Form": named("LChoice", "LSwitch"),
+        "./lateAnswer": LATE,
+        "./api": {
+          useMachines: () => machines,
+          useCatalog: () => () => CAT,
+          integrationRows: () => ({ loaded: yes, profilesLoaded: yes, profiles: none, policies: none, grants: none, connections: none }),
+          connectionOf: () => at.conn,
+          profilesOf: none,
+          sandboxesIntegrations: yes,
+          nodeCapabilities: () => undefined,
+          hostConnected: () => undefined,
+          hostBlocked: () => "unknown",
+        },
+        ...more,
+      },
+      { h: H, tail },
+    );
+  const DD = await draws("settings/integrations/Detail", "export { Leave as __Leave };");
+  const GD = await draws("settings/integrations/PluginDetail", "export { Page as __Page };", { "./Detail": { ...DD, useWakes: () => none }, "./pluginMachine": M, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }, { h: H }) });
+  const say = (part, props) => ((cells = []), (cell = 0), wordsOf(part(props)));
+  return { at, runsOn: (props) => say(DD.RunsOn, props), leave: (props) => say(DD.__Leave, props), plugin: (props) => say(GD.__Page, props) };
+}
+
+test("before the machines have come, Runs on, a plugin's page and the Disconnect confirms never say its machine is gone; once they have, they do", async () => {
+  const d = await drawnOver();
+  const GONE = /that is gone|machine that keeps it is gone/i;
+  const along = { along: [], wakes: [], go: () => {} };
+  for (const id of ["github", "docker", "dia", "aws"]) {
+    const props = { entry: shipped(id), k: { id: "k", integration_id: id, default_node_id: "nod_x" }, profiles: [prof({ integration_id: id, node_id: "nod_x" })], ...along };
+    Object.assign(d.at, { list: [], loaded: false });
+    assert.match(d.runsOn(props), /use it through Pill\. It always runs on its machine\./, `${id}: its gate is open, or this proves nothing`);
+    assert.doesNotMatch(d.runsOn(props), GONE, `${id}: Runs on`);
+    assert.doesNotMatch(d.leave(props), GONE, `${id}: Disconnect`);
+    assert.match(d.leave(props), / from its machine\./, id);
+    d.at.loaded = true;
+    assert.match(d.runsOn(props), GONE, `${id}: once they have come`);
+    assert.match(d.leave(props), / from a machine that is gone\./, id);
+    d.at.list = [mac("nod_x", "Mac Studio")];
+    assert.match(d.runsOn(props), /It always runs on Mac Studio\./, id);
+    assert.match(d.leave(props), / from Mac Studio\./, id);
+  }
+  const runs = { mode: "stdio_mcp", command: "shop-mcp", args: [], env_overrides: {}, proxy_allowed: true, local_host_only: false, network_hosts: [], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+  for (const [state, conn] of [["ok", { id: "k", integration_id: "me.sam.shop", default_node_id: "nod_x" }], ["test", undefined]]) {
+    const page = () => d.plugin({ p: { id: "me.sam.shop", name: "Shop", line: "Orders from the shop", type: "mcp", state, node: "nod_x", runs, levels: [] }, go: () => {} });
+    Object.assign(d.at, { list: [], loaded: false, conn });
+    assert.match(page(), /its machine/, `${state}: something is said of it`);
+    assert.doesNotMatch(page(), GONE, state);
+    d.at.loaded = true;
+    assert.match(page(), /^A machine that is gone$/m, `${state}: its Machine row`);
+    d.at.list = [mac("nod_x", "Mac Studio")];
+    assert.match(page(), /^Mac Studio$/m, state);
+    assert.doesNotMatch(page(), GONE, state);
+  }
+  // Your Browser's own Disconnect, and a profile's, name a machine the same way.
+  const both = source("settings/integrations/BrowserDetail.tsx");
+  assert.match(both, /return hostsIn\(machines, hosts\(\)\) \|\| \(at \? listedIn\(machines, at\) : ""\);/);
+  assert.match(both, /const at = one \? listedIn\(machines, profileMachine\(s\.k, s\.ps\[0\]!\)\) : host\(\);/);
+  for (const [name, src] of [["BrowserDetail", both], ["Profile", profile]]) assert.doesNotMatch(src, /\bmachineIn\b/, `${name}: never gone before they have come`);
 });
 
 test("a move asks first, and names what happens to the sign-in", () => {
@@ -798,9 +890,9 @@ test("Disconnect says a sign-in goes only where there is one, and where it is ke
   assert.equal(C.hubIn([mac("m", "Mac Studio"), { ...mac("h", "Home server"), hub: true }]), "Home server");
   assert.equal(C.hubIn([mac("m", "Mac Studio")]), "this hub");
   assert.match(detail, /if \(hostedByHub\(props\.entry\)\) return hubIn\(machines\(\)\);\s*const hosts = hostsOf\(/);
-  assert.match(profile, /const here = \(\) => \(hostedByHub\(e\(\)\) \? hubIn\(machines\(\)\) : machineIn\(/);
+  assert.match(profile, /const here = \(\) => \(hostedByHub\(e\(\)\) \? hubIn\(machines\(\)\) : listedIn\(machines, /);
   // What is left behind is said through the one rule for both, of the profiles as they were before the call.
-  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*toast\(left \? noteAfter\(done, left\.trim\(\)\) : done\);/);
+  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*(?:if \(earlier\.length\) toast\(doneSays\(name, \[\.\.\.earlier, [^\n]+\n\s*else )?toast\(left \? noteAfter\(done, left\.trim\(\)\) : done\);/);
 });
 
 test("Disconnect is last, and its confirm lists what stops", () => {
@@ -825,7 +917,7 @@ test("what runs, the tier, and the other browser named under the line", () => {
   assert.match(detail, /name="Extension"/);
   assert.equal(D.storesSay(byId("your-browser")), "the Chrome Web Store or Edge Add-ons");
   assert.match(detail, /\{e\(\)\.auth === "none" \? `Add \$\{e\(\)\.name\}` : "Connect"\}/);
-  assert.match(detail, /\{e\(\)\.name\} needs \{needs\(e\(\)\)\} that is connected\. None is\./);
+  assert.match(detail, /\{e\(\)\.name\} needs a connected \{needs\(e\(\)\)\}\./);
   assert.match(detail, /<LEmpty text="Nothing at this address" \/>/);
   // Slack signs in to its own hosted server now (OAuth, no browser session): only Uber leans on the browser.
   assert.deepEqual(D.leaning(CAT, byId("agent-browser"), [{ id: "1", integration_id: "slack" }, { id: "2", integration_id: "uber" }]).map((e) => e.id), ["uber"]);
@@ -842,7 +934,7 @@ test("not connected: no machine is said to be missing until the machines have co
       "../../ui": { str },
       "./AccessSheet": A,
       "./api": { useMachines: () => Object.assign(() => list, { loaded: () => loaded }), integrationRows: () => ({ profiles: () => [] }) },
-      "../../kit": { Btn: (p) => p.children },
+      "../../kit": { Btn: (p) => (p.disabled ? ["waiting", p.class ?? ""] : [p.class ?? ""]).concat(p.children) },
       "solid-js": { Show: (p) => (p.when ? p.children : p.fallback), For: () => null },
     },
     // Only this page's own parts are drawn: a component of another module is stood in for, and draws what is inside it.
@@ -850,12 +942,14 @@ test("not connected: no machine is said to be missing until the machines have co
   );
   const says = (id) => {
     const out = O.Offer({ entry: byId(id), go: () => {} }).flat(9).filter((x) => typeof x === "string");
-    return { connect: out.includes("Connect"), missing: out.some((x) => /that is connected\. None is\.$/.test(x)), add: out.includes("Add a machine") };
+    return { connect: out.includes("Connect"), waits: out.includes("waiting"), ready: out.includes("um-int-connect"), missing: / needs a connected machine\./.test(out.join("")), add: out.includes("Add a machine") };
   };
-  const waits = { connect: false, missing: false, add: false };
-  const none = { connect: false, missing: true, add: true };
-  const offered = { connect: true, missing: false, add: false };
+  // Drawn from the start, so nothing under it moves as it can be pressed; the release matrix knows a Connect by its class.
+  const waits = { connect: true, waits: true, ready: false, missing: false, add: false };
+  const none = { connect: false, waits: false, ready: false, missing: true, add: true };
+  const offered = { connect: true, waits: false, ready: true, missing: false, add: false };
   assert.deepEqual(says("github"), waits, "the machines are still loading");
+  assert.deepEqual(says("notion"), offered, "a hosted server needs none");
   loaded = true;
   assert.deepEqual(says("github"), none, "they have come, and there is none");
   list = [mac("n1", "Mac Studio", false)];
@@ -1026,6 +1120,10 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.deepEqual(P.removeSays(gh, undefined, { name: "Work" }, false, "Mac Studio"), { title: "Remove the Work profile?", lead: "Its sign-in is removed from Mac Studio. Other GitHub profiles stay.", ok: "Remove" });
   assert.equal(P.removeSays(yb, undefined, { name: "Chrome" }, false, "Sam's MacBook Pro").title, "Revoke Chrome's pairing?");
   assert.equal(P.removeSays(yb, undefined, { name: "Chrome" }, true, "Sam's MacBook Pro").lead.startsWith("Chrome is its only browser. "), true);
+  // Named as its integration is titled (Dia), it is not said to be its own only one; signing in to nothing, that is all there is to say.
+  assert.deepEqual(P.removeSays(shipped("dia"), undefined, { name: "Dia" }, true, "Mac Studio"), { title: "Disconnect Dia?", lead: "Its sign-in is removed from Mac Studio.", ok: "Disconnect" });
+  assert.equal(P.removeSays(shipped("dia"), undefined, { name: "Work" }, true, "Mac Studio").lead, "Work is its only profile. Its sign-in is removed from Mac Studio.");
+  assert.equal(P.removeSays(byId("docker"), undefined, { name: "Docker" }, true, "Studio").lead, "Docker is its only profile.");
   // One that signs in to nothing: no sign-in is said to go, hosted or on a machine.
   const lead = (id, p, last, here, k) => P.removeSays(byId(id), k, p, last, here).lead;
   assert.deepEqual(P.removeSays(byId("coingecko"), undefined, { name: "Personal" }, true, "this hub"), { title: "Disconnect CoinGecko?", lead: "Personal is its only profile.", ok: "Disconnect" });
@@ -1038,7 +1136,7 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.equal(lead("wp-cli", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
   // Revoked by the browser_id the row's fields keep, then its secrets forgotten, then its row (P1-2, P1-4).
   assert.match(profile, /const paired = pair\(\);[^]*?await removeProfile\(entry\.id, p, \{ pair: paired, node \}\)/, "read before the call");
-  assert.match(profile, /label=\{pair\(\) \? "Revoke pairing" : "Remove profile"\}/);
+  assert.match(profile, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{backendName\(props\.entry\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}/, "the last one by what its confirm asks");
 });
 
 // ------------------------------------------------------------------ a place's access, a routine, a plugin
@@ -1446,7 +1544,7 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.equal(plugin.match(/<TechnicalDetails /g).length, 2, "the page's and Approve's confirm's");
   assert.doesNotMatch(plugin, /<TechnicalDetails[^>]* open|<code>|name="(File|Program|Manifest)"/);
   assert.match(plugin, /<Show when=\{p\(\)\.id\} keyed>\s*<TechnicalDetails [^\n]*others=\{othersAt\(\)\} shut=\{shut\(\)\}[^\n]*\/>\s*<\/Show>\s*<LDanger/, "the page's last but Remove, each plugin's its own");
-  assert.match(plugin, /<Confirm open=\{approving\(\)\}[^\n]*>\s*\{\/\*[^*]*\*\/\}\s*<div class="um-int-approve-cf">\s*<Facts label=\{p\(\)\.name\} facts=\{approveFacts\(p\(\), here\(\), shut\(\)\)\} \/>\s*<Refused why=\{why\(\)\} \/>\s*<TechnicalDetails runs=\{p\(\)\.runs\} machine=\{here\(\)\} others="on" shut=\{shut\(\)\}/);
+  assert.match(plugin, /<Confirm open=\{approving\(\)\}[^\n]*>\s*\{\/\*[^*]*\*\/\}\s*<div class="um-int-approve-cf">\s*<Facts label=\{p\(\)\.name\} facts=\{approveFacts\(p\(\), hereAt\(\), shut\(\)\)\} \/>\s*<Refused why=\{why\(\)\} \/>\s*<TechnicalDetails runs=\{p\(\)\.runs\} machine=\{hereAt\(\)\} others="on" shut=\{shut\(\)\}/);
   // R1-M2: why Approve was refused stands over the details and is brought into sight, once: never under a long open list.
   assert.doesNotMatch(plugin.match(/<Confirm open=\{approving\(\)\}[^\n]*/)[0], /why=/);
   assert.match(plugin, /if \(why\) requestAnimationFrame\(\(\) => el\?\.scrollIntoView\(\{ block: "nearest" \}\)\);/);
@@ -1842,9 +1940,33 @@ test("routine.create's shape: RoutineGate { script, mode }, settings that end, n
   assert.equal(API.triggerRuntime(), false);
   assert.deepEqual(await API.routineFromTrigger({ integration: "g", trigger: "t", name: "n", text: "x" }), { ok: false, reason: API.TRIGGERS_NOT_LIVE });
   // A hub without the plugin commands refuses their names: that is PLUGINS_NOT_HERE, never the file's fault.
-  assert.equal(API.unknownCommand("unknown variant `integration.plugin_check`, expected one of `x`"), true);
-  assert.equal(API.unknownCommand("No such file or directory"), false);
+  const check = "integration.plugin_check";
+  assert.equal(API.unknownCommand("unknown variant `integration.plugin_check`, expected one of `x`", check), true);
+  assert.equal(API.unknownCommand("`integration.plugin_check`: unknown variant `integration.plugin_check`, expected one of `x`", check), true);
+  assert.equal(API.unknownCommand("`integration.plugin_check`: unknown command", check), true);
+  assert.equal(API.unknownCommand("No such file or directory", check), false);
+  // serde's "unknown variant" of a value in the file is the file's fault (itm_01MB1CZJPS6NNGC792QQAQ36F2), whatever the
+  // value says, and however the hub leads in to it.
+  for (const why of [
+    "the plugin's file does not read: integration manifest: unknown variant `It is a local tool`, expected one of `stateless_local_tool`, `reference_lookup`",
+    "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `integration.plugin_check`, expected one of `stateless_local_tool`",
+    "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `unknown command`, expected one of `stateless_local_tool`",
+    "unknown variant `later`, expected one of `enabled`, `none`",
+  ]) assert.equal(API.unknownCommand(why, check), false, why);
   assert.deepEqual(await API.pluginCheck("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: API.PLUGINS_NOT_HERE });
+});
+
+test("a plugin file's bad value reaches the screen as the hub said it, from Check and from Add; never as a hub to update", async () => {
+  const why = "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `It is a local tool`, expected one of `stateless_local_tool`, `reference_lookup`";
+  const API = await load("settings/integrations/api", {
+    "solid-js": "const createSignal = (v) => { let x = v; return [() => x, (n) => (x = n)]; }; const createEffect = () => {};",
+    "@pill/sync": "const keptOffDevice = () => true;",
+    ...FEATURES_STUB,
+    "../../sync": `const read = async () => ({}); const send = () => ({ answer: Promise.resolve({ ok: false, reason: ${JSON.stringify(why)} }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });`,
+    "../shared": "const shared = (f) => f;",
+  });
+  assert.deepEqual(await API.pluginCheck("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: why });
+  assert.deepEqual(await API.pluginAdd("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: why });
 });
 
 test("a hub's own plugins: listed even when there are none, each with its kind and levels; a check says its kind as plugin_kind", async () => {

@@ -113,10 +113,10 @@
     "recommend_when": "Use to find leaked API keys, tokens or passwords in a folder, a repo's git history, piped text or a container image, or to redact them from logs; Standard can also verify whether a found credential is live. For CVEs and misconfigurations use Trivy.",
     "capability_tags": ["security", "secrets", "credentials", "api-keys", "git-history", "redaction"],
     "quick_examples": [
-      "betterleaks fs --no-banner -o report.json .",
-      "betterleaks git --no-banner -o history.json .",
-      "betterleaks container --no-banner -o image.json alpine:3.20",
-      "betterleaks redact < app.log"
+      "betterleaks fs --no-banner -o /absolute/path/report.json /absolute/path/to/repo",
+      "betterleaks git --no-banner -o /absolute/path/history.json /absolute/path/to/repo",
+      "betterleaks container --no-banner -o /absolute/path/image.json alpine:3.20",
+      "betterleaks redact (the text to redact goes in as stdin)"
     ],
     "safety_notes": [
       "Exit code 1 means leaks were found, not that the scan failed; read the report's findings.",

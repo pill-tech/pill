@@ -262,7 +262,7 @@
       "pill-dropbox-sign templates",
       "pill-dropbox-sign send-template --template <TEMPLATE_ID> --signer \"Client:jo@example.com:Jo Doe\" --title \"NDA\" --dry-run",
       "pill-dropbox-sign send --file-url https://example.com/nda.pdf --signer \"jo@example.com:Jo Doe\" --title \"NDA\" --test-mode",
-      "pill-dropbox-sign download <REQUEST_ID> --out signed.pdf"
+      "pill-dropbox-sign download <REQUEST_ID> --out /absolute/path/signed.pdf"
     ],
     "safety_notes": [
       "Never run send, send-template, remind, cancel or update-signer without the member's explicit approval in this conversation. Show the documents or template, every recipient, the signing order and the message first.",

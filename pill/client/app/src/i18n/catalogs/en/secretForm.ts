@@ -164,6 +164,7 @@ export const secretForm = english("secretForm", {
   "unlock.done": "Unlocked for this request",
   "unlock.relocks": "Vault auto-locks after use",
   "unlock.not": "Not unlocked",
+  "unlock.notRead": "Not unlocked. Try again",
   "tries.one": "{n} try left",
   "tries.many": "{n} tries left",
   "action.fillCard": "Fill card",

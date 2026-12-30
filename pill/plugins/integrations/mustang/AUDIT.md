@@ -121,6 +121,10 @@ Earlier runs of the same JAR: `--action validate --source xr.ubl.xml` (UBL valid
 fired, 0 failed); a 14-byte file (`Fatal Error 5: File too small`, `<summary status="invalid"/>`, exit 255);
 `validateExpectValid -d dir` (`Overall test result: valid`, nothing written).
 
+## Per-run working folder
+
+Every run starts in a fresh, empty working folder of its own, removed when the run ends. Mustang resolves `--source`, `--out` and `-d` against it like any Java program, so a relative input names nothing there and a relative output, or the log file it writes there unless `--disable-file-logging` is given, is deleted with the folder. Every quick example names its files and folders by absolute path, and the safety notes say to.
+
 ## Known gaps
 
 - Mustang checks rules, not the business truth of an invoice: a valid file can still carry a wrong amount.

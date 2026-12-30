@@ -16,19 +16,21 @@ const DEVICE = { fontScale: 100, readingScale: null, codeScale: null, density: "
 const VSCODE = J({ name: "Harbor Night", type: "dark", colors: { "editor.background": "#10202B", "editor.foreground": "#D5E3EA", descriptionForeground: "#3E5563", "editorWidget.background": "#182C39", "gitDecoration.addedResourceForeground": "#4C8F5B", "gitDecoration.deletedResourceForeground": "#E0707C" }, tokenColors: [{ scope: "keyword", settings: { foreground: "#E59BD0" } }, { scope: "string", settings: { foreground: "#9AD6A0" } }, { scope: "constant.numeric", settings: { foreground: "#F0B37E" } }, { scope: "entity.name.function", settings: { foreground: "#7FC4F5" } }] });
 const missed = [];
 const FRAMES = { desk: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
-/** The builder alone, on its longest row, where its column is narrow in a wide window: `APPEARANCE_SHOTS=builder`. */
-const BUILDER = [[1100, 900, false], [1194, 834, true], [1280, 800, false], [834, 1194, true], [390, 844, true]];
+/** The builder alone, at its top and on its longest row, a phone and an iPad with their status bar's inset:
+ *  `APPEARANCE_SHOTS=builder`. */
+const BUILDER = [[1440, 900, false], [1100, 900, false], [1194, 834, true, 24], [1280, 800, false], [834, 1194, true, 24], [390, 844, true, 59]];
 
 /** A color typed into the builder's field. */
 const typed = (token, v) => `(() => { const i = document.querySelector('.ap-color[data-token="${token}"] .ap-hex'); i.value = ${J(v)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`;
 const FINGER = [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value }));
 if (only.includes("builder"))
-  for (const [width, height, touch] of BUILDER) {
+  for (const [width, height, touch, top = 0] of BUILDER) {
     const app = await openApp({ width, height, hover: !touch });
     try {
       if (touch) {
         await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
         await app.send("Emulation.setEmulatedMedia", { features: FINGER });
+        await app.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, topMax: top, left: 0, leftMax: 0, right: 0, rightMax: 0, bottom: 20, bottomMax: 20 } });
       }
       await app.until("typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true", 30_000);
       for (const theme of ["dark", "light"]) {

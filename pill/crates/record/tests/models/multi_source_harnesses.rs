@@ -213,6 +213,46 @@ fn a_handoff_keeps_or_changes_the_source_and_drops_it_with_another_model() {
     assert_eq!(w.store.find::<Thread>(id.as_str()).unwrap().unwrap().source, None, "another model: the first source that serves it");
 }
 
+/// `thread.handed_off` says the source a thread leaves beside the one it
+/// goes to, for a source alone, a model with its source, and a model alone.
+/// A thread that had chosen none says none in `from`, as the details written
+/// before it was said do.
+#[test]
+fn a_handoff_says_the_source_it_leaves() {
+    let mut w = World::new();
+    opencode_everywhere(&mut w);
+    let applied = thread_on(&mut w, "claude-sonnet-4-6", "opencode", None).unwrap();
+    let id: ThreadId = made(&applied);
+    let mut handed = |with: serde_json::Value| {
+        let mut with = with;
+        with["thread"] = serde_json::json!(id);
+        let moved = w.ok(w.member(), Command::ThreadHandoff(serde_json::from_value(with).unwrap()));
+        let said = events_of(&moved.events, EventKind::ThreadHandedOff);
+        assert_eq!(said.len(), 1, "{:?}", moved.events);
+        said[0].detail.clone()
+    };
+
+    // None chosen before: `from` has no `source` at all.
+    let first = handed(serde_json::json!({ "source": "api:Router" }));
+    assert!(first["from"].get("source").is_none(), "{first}");
+    assert_eq!(first["to"]["source"], "api:Router");
+
+    // The source alone.
+    let alone = handed(serde_json::json!({ "source": "pill_router" }));
+    assert_eq!((alone["from"]["source"].as_str(), alone["to"]["source"].as_str()), (Some("api:Router"), Some("pill_router")));
+    assert_eq!((alone["from"]["model"].as_str(), alone["to"]["model"].as_str()), (Some("claude-sonnet-4-6"), Some("claude-sonnet-4-6")));
+
+    // A model with its source.
+    let both = handed(serde_json::json!({ "model": "kimi-k3", "source": "api:Moon" }));
+    assert_eq!((both["from"]["source"].as_str(), both["to"]["source"].as_str()), (Some("pill_router"), Some("api:Moon")));
+    assert_eq!((both["from"]["model"].as_str(), both["to"]["model"].as_str()), (Some("claude-sonnet-4-6"), Some("kimi-k3")));
+
+    // A model alone: the source it had is left behind, and said.
+    let model = handed(serde_json::json!({ "model": "glm-5.3" }));
+    assert_eq!(model["from"]["source"], "api:Moon");
+    assert!(model["to"]["source"].is_null(), "{model}");
+}
+
 /// A source picked for a thread on the default model applies: the model and
 /// harness it runs on are its own from there. One refused chooses nothing.
 #[test]
@@ -697,16 +737,20 @@ fn a_thread_moved_off_pi_leaves_pis_source_behind() {
         let applied = thread_on(&mut w, "claude-sonnet-4-6", "pi", Some("pill_router")).unwrap();
         let id: ThreadId = made(&applied);
         assert_eq!(thread(&w, &applied).source.as_deref(), Some("pill_router"));
-        if queued {
+        let moved = if queued {
             let to = ExecutionTarget { harness: Some("antigravity".into()), model: Some("gemini-4-neon".into()), effort: Some("high".into()), speed: None };
             w.ok(w.member(), Command::ThreadSend(ThreadText { thread: id.clone(), text: "Go on there".into(), mentions: Vec::new(), execution_target: Some(to), draft: None }));
             assert_eq!(thread(&w, &applied).source.as_deref(), Some("pill_router"), "queued: nothing moved yet");
-            w.hub(Command::HubTurnWanted(TurnWanted { thread: id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+            w.hub(Command::HubTurnWanted(TurnWanted { thread: id.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap()
         } else {
-            w.ok(w.member(), Command::ThreadHandoff(ThreadHandoff { thread: id.clone(), model: Some("gemini-4-neon".into()), harness: Some("antigravity".into()), place: None, effort: Some("high".into()), speed: None, source: None }));
-        }
+            w.ok(w.member(), Command::ThreadHandoff(ThreadHandoff { thread: id.clone(), model: Some("gemini-4-neon".into()), harness: Some("antigravity".into()), place: None, effort: Some("high".into()), speed: None, source: None }))
+        };
         let now = thread(&w, &applied);
         assert_eq!((now.harness.as_deref(), now.model.as_deref(), now.effort.as_deref()), (Some("antigravity"), Some("gemini-4-neon"), Some("high")), "{queued}");
         assert_eq!(now.source, None, "queued: {queued}");
+        let said = events_of(&moved.events, EventKind::ThreadHandedOff);
+        assert_eq!(said.len(), 1, "queued: {queued}");
+        assert_eq!(said[0].detail["from"]["source"], "pill_router", "queued: {queued}");
+        assert!(said[0].detail["to"]["source"].is_null(), "queued: {queued}");
     }
 }

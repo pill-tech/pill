@@ -16,7 +16,7 @@ import { Btn } from "../kit/Button";
 import { Facts, type Fact } from "../kit/Row";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
-import { focusAdrift } from "../shell/focusBack";
+import { focusAdrift, openedByKey } from "../shell/focusBack";
 import { status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { approvalFacts, approvalLine, approveShown, askedFirst, needApproval, plainName, sheetOf, standsOf, whereRuns, type ApprovalSheet, type Given, type ShownAction } from "./approvals";
@@ -127,13 +127,22 @@ export function ApprovalBar(props: ApprovalBarProps): JSX.Element {
   const focusOn = (name: string, how?: FocusOptions) => [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find((e) => e.dataset.action === name)?.focus(how);
 
   const [busy, setBusy] = createSignal(false);
+  // What the last Approve pressed was for, and whether a key pressed it, read at the press: the hub answers later, and
+  // another key or press may come first, or somebody else's approval. Once it has answered, only what it said yes to; and
+  // nothing once the sheet is closed.
+  let pressed: readonly string[] = [];
+  let byKey = false;
   /** Approves each in turn, as it is shown; one published anew since is shown as it is now, for another look. */
   const approve = async (these: readonly ShownAction[]) => {
     if (untrack(busy) || !these.length) return;
     setBusy(true);
+    pressed = these.map((x) => x.a.name);
+    byKey = openedByKey();
     const page = untrack(() => props.view.id);
     const named = untrack(() => sheet()?.say) ?? plainName;
     const { yes, anew, why } = await approveShown(these, { stands: (x) => untrack(() => stands(x)), say: named, approve: (a) => approveAction(page, a) });
+    // Never set to `yes`: the sheet may have closed meanwhile.
+    pressed = pressed.filter((name) => yes.includes(name));
     if (yes.length) props.onApproved(yes);
     toast(why || t("views.about.approved"));
     if (anew.length) {
@@ -146,14 +155,23 @@ export function ApprovalBar(props: ApprovalBarProps): JSX.Element {
 
   // Nothing it showed waits any more: it is done. One of several approved: the button pressed is gone, and the focus
   // stays where it was, on that action's own name. By the next frame the sheet may have taken it on its own box already
-  // (`focusAdrift`), where Safari leaves it at every press too: so nothing is scrolled to what is approved.
+  // (`focusAdrift`), where Safari leaves it at every press too: so nothing is scrolled to what is approved, but for a key,
+  // whose focus must be seen (the sheet's own button approves what may be scrolled away).
   createEffect(
     () => (props.open ? still().map((x) => x.a.name) : null),
     (now, was) => {
-      if (!now) return;
+      if (!now) {
+        pressed = [];
+        byKey = false;
+        return;
+      }
       if (!now.length) return props.onOpen(false);
-      const done = was?.find((name) => !now.includes(name));
-      if (done !== undefined) requestAnimationFrame(() => focusAdrift(body) && focusOn(done, { preventScroll: true }));
+      // A yes is to a script on a machine, so one can approve two: the one pressed is the one read from.
+      const gone = was?.filter((name) => !now.includes(name)) ?? [];
+      const done = gone.find((name) => pressed.includes(name)) ?? gone[0];
+      if (done === undefined) return;
+      const scrolls = byKey && pressed.includes(done);
+      requestAnimationFrame(() => focusAdrift(body) && focusOn(done, { preventScroll: !scrolls }));
     },
   );
 

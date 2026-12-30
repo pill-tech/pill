@@ -51,7 +51,7 @@ import { openNewProject } from "../project/newProjectState";
 import { Confirm } from "./Overlay";
 import { reveal, revealing } from "./reveal";
 import { keepAsking, overlayOpen } from "./nameFocus";
-import { beforeFlow, closeTo, discussBrief, go, hashOf, phone, place, replacePlace, settingsAt } from "../route";
+import { beforeFlow, closeTo, discussBrief, go, hashOf, phone, place, pressedSinceStep, replacePlace, settingsAt } from "../route";
 import { shownScreen } from "../shell/shownPlace";
 import { sayAbove, type Above, type Crumb } from "../shell/breadcrumbs";
 import { Crumbs } from "../kit/Crumbs";
@@ -1368,9 +1368,12 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
 
 // Back lands where the member left (7.12, as the retired window and the Assistant do): the control pressed on a page
 // to go into a page inside it is kept, by that page's path, and takes the keyboard again when Back returns there. Kept
-// by what names it (its item key, else its accessible name), since the page draws its rows again.
-const openers = new Map<string, { key: string | null; name: string }>();
+// by what names it (its item key, else its accessible name), since the page draws its rows again. `to`: the page it led
+// to, for one that is not inside the page it was pressed on (a source's page opens a login's, beside it in the vault).
+const openers = new Map<string, { key: string | null; name: string; to?: string }>();
 let shownPath: string | null = null;
+/** The opener the member's last press was on; null once they press anything else (the sidebar, a menu, a key). */
+let pressedLast: object | null = null;
 let pressing = false;
 /** While Settings' pane is being put back where a page was left (`SettingsPlace`): puts it there again, `row` in sight. */
 let putBackWith: ((row: HTMLElement) => void) | null = null;
@@ -1382,12 +1385,17 @@ const keyOf = (el: Element) => {
 function keepOpeners() {
   if (pressing || typeof document === "undefined") return;
   pressing = true;
+  // A button pressed by key clicks after its key is down, so its click still says it.
+  document.addEventListener("keydown", () => (pressedLast = null), true);
   document.addEventListener(
     "click",
     (e) => {
+      pressedLast = null;
       const el = (e.target as Element | null)?.closest?.("button, a[href], [role=button]");
       if (!el || shownPath === null || !el.closest(".us-page") || el.closest(".u-bar")) return;
-      openers.set(shownPath, { key: keyOf(el), name: nameOf(el) });
+      const opener = { key: keyOf(el), name: nameOf(el) };
+      openers.set(shownPath, opener);
+      pressedLast = opener;
     },
     true,
   );
@@ -1480,8 +1488,13 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
           createEffect(
             pagePath,
             (path) => {
-              // Back one or more steps up (a page inside this one was shown): the control that opened it, again.
-              const up = shownPath !== null && shownPath.startsWith(`${path}/`);
+              // Back one or more steps up (a page inside this one was shown), or a step back through the history from the page
+              // the control led to: the control that opened it, again.
+              const from = shownPath;
+              const stepped = !pressedSinceStep();
+              const up = from !== null && (from.startsWith(`${path}/`) || (stepped && openers.get(path)?.to === from));
+              const led = from !== null && from !== path && !stepped ? openers.get(from) : undefined;
+              if (led && led === pressedLast) led.to = path;
               shownPath = path;
               onFrame(() => {
                 const on = document.activeElement;

@@ -10,6 +10,7 @@ mod common;
 mod sealed_routine_check_oracles;
 mod sealed_routine_kept_names;
 mod sealed_routine_pr_link_reach;
+mod sealed_routine_reads_reach;
 mod sealed_routine_scope_compat;
 mod sealed_routine_setting_answered;
 mod sealed_rule_commands_guard;

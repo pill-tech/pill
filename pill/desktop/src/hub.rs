@@ -19,7 +19,9 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::device_token::{Token, TokenStore, LOCAL};
@@ -80,8 +82,106 @@ pub struct Running {
     /// when it could not be read, and then nothing that needs this
     /// machine's node is offered (Ruling 44).
     pub at_start: Option<HubSelf>,
-    /// None for a hub adopted from another copy of the app, which stops it.
+    /// The start it came of, which holds the process this app started; None
+    /// for a hub adopted from another copy of the app, which stops it.
+    start: Option<Arc<Start>>,
+}
+
+/// Why a start gave up: Pill quits, or puts the version before back.
+const TOLD_TO_STOP: &str = "the hub was told to stop while it started";
+
+/// One start of the hub, and the process it started, from its spawn until it
+/// is stopped: so a quit stops a hub that is not up yet as it does one that
+/// is, whoever comes to it first.
+#[derive(Default)]
+struct Start {
+    state: Mutex<StartState>,
+    made: Condvar,
+}
+
+#[derive(Default)]
+struct StartState {
+    /// Told to stop: it starts nothing any more.
+    stopped: bool,
+    /// `pill-hub init` runs.
+    making: bool,
     child: Option<Child>,
+}
+
+impl Start {
+    fn state(&self) -> MutexGuard<'_, StartState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Held from here to the spawn: a stop comes before it, and nothing is
+    /// started, or after, and finds what was.
+    fn go_on(&self, quitting: &AtomicBool) -> Result<MutexGuard<'_, StartState>, String> {
+        let state = self.state();
+        if state.stopped || quitting.load(Ordering::SeqCst) {
+            return Err(TOLD_TO_STOP.to_owned());
+        }
+        Ok(state)
+    }
+
+    /// Makes the hub (`init`). A stop meanwhile waits for it.
+    fn make<T>(&self, quitting: &AtomicBool, init: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        self.go_on(quitting)?.making = true;
+        let made = init();
+        self.state().making = false;
+        self.made.notify_all();
+        made
+    }
+
+    fn spawn(&self, quitting: &AtomicBool, command: &mut Command) -> Result<(), String> {
+        let mut state = self.go_on(quitting)?;
+        state.child = Some(command.spawn().map_err(|e| format!("{}: {e}", command.get_program().display()))?);
+        Ok(())
+    }
+
+    /// How the process it started ended, if it did by itself.
+    fn ended(&self) -> Option<ExitStatus> {
+        self.state().child.as_mut()?.try_wait().ok().flatten()
+    }
+
+    fn alive(&self) -> bool {
+        self.state().child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    /// Stops what it started and waits while that drains; one that asks
+    /// meanwhile waits too, and then finds nothing left to stop. An `init` is
+    /// waited for, never cut: a hub made half way can be neither started nor
+    /// made again.
+    fn stop(&self) {
+        let mut state = self.state();
+        state.stopped = true;
+        let (mut state, _) = self.made.wait_timeout_while(state, DRAIN_FOR, |state| state.making).unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = state.child.take() {
+            stop_child(&mut child);
+        }
+    }
+}
+
+/// The app's starts of the hub, one after another: the last one, for a quit
+/// to stop while the hub is not up yet ([`boot`]).
+#[derive(Default)]
+pub struct Starts(Mutex<Arc<Start>>);
+
+impl Starts {
+    fn last(&self) -> MutexGuard<'_, Arc<Start>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn begin(&self) -> Arc<Start> {
+        let start = Arc::<Start>::default();
+        *self.last() = start.clone();
+        start
+    }
+
+    /// Stops the last start, and the hub it started; the next one is not told.
+    pub fn stop(&self) {
+        let last = self.last().clone();
+        last.stop();
+    }
 }
 
 /// What the hub on a port says of itself, for the host proof (Ruling 44):
@@ -362,8 +462,10 @@ pub(crate) fn write_secret(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Makes the hub on first launch, starts it, waits for it, pairs this
-/// machine once. `data` is the app's data folder.
-pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
+/// machine once. `data` is the app's data folder. Gives up, with what it
+/// started stopped, once `quitting` is set or `starts` is told to stop.
+pub fn boot(data: &Path, programs: &Programs, starts: &Starts, quitting: &AtomicBool) -> Result<Running, String> {
+    let start = starts.begin();
     if !programs.hub.is_file() {
         return Err(format!("{} is missing", programs.hub.display()));
     }
@@ -379,33 +481,35 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
     let env = hub_env(data, port, programs);
     let hub_data = data.join("hub");
     if adopted.is_none() && !hub_data.join("owner").is_file() {
-        run_once(&programs.hub, &["init", "--workspace", "Pill", "--owner", &owner_name()], &env, data)?;
+        start.make(quitting, || run_once(&programs.hub, &["init", "--workspace", "Pill", "--owner", &owner_name()], &env, data))?;
     }
-    let mut child = match adopted {
-        Some(_) => None,
-        None => {
-            let (program, args) = supervised(programs, std::process::id());
-            let log = log_file(data)?;
-            let mut command = own_program(&program, &env);
-            // A hidden console of its own, in a process group of its own:
-            // the watchdog passes Ctrl+Break on to the hub in it, and is
-            // sent one itself to stop ([`stop_child`]).
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW | crate::win_os::CREATE_NEW_PROCESS_GROUP);
-            let child = command
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().map_err(|e| e.to_string())?)
-                .stderr(log)
-                .spawn()
-                .map_err(|e| format!("{}: {e}", program.display()))?;
-            Some(child)
+    if adopted.is_none() {
+        let (program, args) = supervised(programs, std::process::id());
+        let log = log_file(data)?;
+        let mut command = own_program(&program, &env);
+        // A hidden console of its own, in a process group of its own:
+        // the watchdog passes Ctrl+Break on to the hub in it, and is
+        // sent one itself to stop ([`stop_child`]).
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW | crate::win_os::CREATE_NEW_PROCESS_GROUP);
+        command.args(&args).stdin(Stdio::null()).stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+        start.spawn(quitting, &mut command)?;
+    }
+    // Told to stop: what it started has been stopped once this answers.
+    let given_up = || {
+        let told = start.go_on(quitting).err();
+        if told.is_some() {
+            start.stop();
         }
+        told
     };
     let mut moved = Instant::now();
     let mut seen: Option<Progress> = None;
     loop {
-        if let Some(Ok(Some(status))) = child.as_mut().map(Child::try_wait) {
+        if let Some(why) = given_up() {
+            return Err(why);
+        }
+        if let Some(status) = start.ended() {
             return Err(format!("the hub stopped ({status})"));
         }
         match health(port) {
@@ -419,13 +523,14 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
             Health::Silent => {}
         }
         if moved.elapsed() > START_FOR {
-            if let Some(child) = child.as_mut() {
-                stop_child(child);
-            }
+            start.stop();
             let said = seen.map(|p| format!(" (last said: {})", p.phase)).unwrap_or_default();
             return Err(format!("the hub did not come up on port {port} in {} s{said}", START_FOR.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+    if let Some(why) = given_up() {
+        return Err(why);
     }
     // Without it the hub stays up, for every other device it lets in, and
     // the window opens at the app's sign-in page.
@@ -447,7 +552,10 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         Some(said) if !said.local_node => say(data, &format!("the hub on port {port} runs no node of this machine; no page is offered this machine's host proof until Pill is opened again")),
         Some(_) => {}
     }
-    Ok(Running { port, token, at_start, child })
+    if let Some(why) = given_up() {
+        return Err(why);
+    }
+    Ok(Running { port, token, at_start, start: adopted.is_none().then_some(start) })
 }
 
 /// This computer's device token: the one kept (`device_token`), or a new
@@ -502,6 +610,10 @@ fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs
 }
 
 fn stop_child(child: &mut Child) {
+    // Ended by itself, and so waited for: its id may be another's by now.
+    if let Ok(Some(_)) = child.try_wait() {
+        return;
+    }
     #[cfg(any(unix, windows))]
     {
         // Not asked (on Windows, a console that could not be joined): no
@@ -523,9 +635,9 @@ fn stop_child(child: &mut Child) {
 impl Running {
     /// SIGTERM, then a wait while the hub drains; killed only past it. An
     /// adopted hub is left to the app that started it.
-    pub fn stop(mut self) {
-        if let Some(child) = self.child.as_mut() {
-            stop_child(child);
+    pub fn stop(self) {
+        if let Some(start) = &self.start {
+            start.stop();
         }
     }
 
@@ -536,10 +648,7 @@ impl Running {
     /// not start. It says nothing of which program answers the port now:
     /// what needs that asks the port itself (`hub_self`).
     pub fn alive(&mut self) -> bool {
-        match self.child.as_mut() {
-            Some(child) => matches!(child.try_wait(), Ok(None)),
-            None => true,
-        }
+        self.start.as_ref().is_none_or(|start| start.alive())
     }
 }
 
@@ -1146,14 +1255,84 @@ mod tests {
     #[test]
     fn an_adopted_hub_is_left_running() {
         let mut theirs = Command::new("sleep").arg("30").spawn().unwrap();
-        Running { port: 1, token: None, at_start: None, child: None }.stop();
+        Running { port: 1, token: None, at_start: None, start: None }.stop();
         assert!(matches!(theirs.try_wait(), Ok(None)), "still running");
         theirs.kill().unwrap();
         theirs.wait().unwrap();
         let ours = Command::new("sleep").arg("30").spawn().unwrap();
         let pid = ours.id() as i32;
-        Running { port: 1, token: None, at_start: None, child: Some(ours) }.stop();
-        assert!(!alive(pid));
+        let start = Arc::new(Start::default());
+        start.state().child = Some(ours);
+        let mut running = Running { port: 1, token: None, at_start: None, start: Some(start.clone()) };
+        assert!(running.alive());
+        running.stop();
+        assert!(!alive(pid) && !start.alive());
+    }
+
+    /// Pill quits, or puts the version before back, while the hub starts: the
+    /// stop answers only once the hub has drained, and the start gives up.
+    #[cfg(unix)]
+    #[test]
+    fn a_hub_still_starting_is_stopped_with_the_app() {
+        for quits in [true, false] {
+            let (dir, programs) = crate::test_programs::slow_hub(&format!("stop-starting-{quits}"), "0");
+            let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+                let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
+                assert!(alive(pid));
+                let began = Instant::now();
+                quitting.store(quits, Ordering::SeqCst);
+                starts.stop();
+                assert!(!alive(pid) && dir.join("drained").exists(), "asked, and waited for");
+                assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
+                assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+            });
+            // Another stop finds nothing, and a later start is not told of this one.
+            starts.stop();
+            assert!(starts.begin().go_on(&AtomicBool::new(false)).is_ok());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The start sees the quit by itself too.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_stops_its_hub_once_pill_quits() {
+        let (dir, programs) = crate::test_programs::slow_hub("quit-starting", "0");
+        let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
+            quitting.store(true, Ordering::SeqCst);
+            assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
+            assert!(!alive(pid) && dir.join("drained").exists());
+        });
+        // And one that begins after the quit starts nothing.
+        for left in ["run", "making", "made", "drained"] {
+            let _ = std::fs::remove_file(dir.join(left));
+        }
+        assert_eq!(boot(&dir.join("data"), &programs, &starts, &quitting).err().as_deref(), Some(TOLD_TO_STOP));
+        assert!(!dir.join("making").exists() && !dir.join("run").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A hub being made is made whole before the app goes, and not started.
+    #[cfg(unix)]
+    #[test]
+    fn a_quit_while_the_hub_is_made_waits_for_that_and_starts_none() {
+        let (dir, programs) = crate::test_programs::slow_hub("quit-making", "0.5");
+        let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            crate::test_programs::wait_for(&dir.join("making"));
+            quitting.store(true, Ordering::SeqCst);
+            starts.stop();
+            assert!(dir.join("made").exists(), "never cut half way");
+            assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
+        });
+        assert!(!dir.join("run").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `PILL_HUB_DEMO_SEATS` turns off what asks for a paired device: the
@@ -1183,7 +1362,7 @@ mod tests {
     fn the_hub_is_started_with_nothing_of_the_appimage() {
         if let Some(mount) = crate::test_programs::in_mount() {
             let programs = Programs::in_dir(&mount.join("usr/bin")).with_resources(Some(&mount.join("usr/lib/Pill")));
-            let why = boot(&mount.with_file_name("data"), &programs).err().unwrap();
+            let why = boot(&mount.with_file_name("data"), &programs, &Starts::default(), &AtomicBool::new(false)).err().unwrap();
             assert!(why.contains("the hub stopped"), "{why}");
             return;
         }

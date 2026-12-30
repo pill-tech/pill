@@ -259,8 +259,7 @@ fn uses_a_kept_secret(store: &SqliteStore, command: &Command) -> Result<bool, St
         Command::IntegrationProfileRemove(a) => store.find::<IntegrationProfileRow>(a.profile.as_str())?.is_some_and(|row| of_a_forge(&row)),
         Command::IntegrationDisconnect(a) => match store.find::<IntegrationConnectionRow>(a.connection.as_str())? {
             Some(connection) => {
-                git_forge_of(&connection.integration_id).is_some()
-                    || store.all::<IntegrationProfileRow>()?.iter().any(|row| row.integration_id == connection.integration_id && of_a_forge(row))
+                git_forge_of(&connection.integration_id).is_some() || store.integration_profiles_of(&connection.integration_id)?.iter().any(of_a_forge)
             }
             None => false,
         },
@@ -2239,5 +2238,24 @@ mod tests {
         assert!(dashboard_of(&json!({ "range": { "custom": { "from": 1, "to": 2 } }, "filter": {}, "tz": "Asia/Dubai" }), 3).unwrap().is_some());
         drop(usage);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether disconnecting an integration uses a kept secret is told by its
+    /// own profiles alone: past another's that does not read, and never past
+    /// its own, but for a forge's, told by its id.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_disconnect_is_weighed_past_another_integrations_profile_that_does_not_read() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("disconnect-past", &["docker", "github"]).await;
+        let weighs = async |integration: &'static str| {
+            let connection = w.hub.record.read(move |store| store.integration_connection_of(integration)).await.unwrap().unwrap().id;
+            let command = read("integration.disconnect", json!({ "connection": connection }));
+            w.hub.record.read(move |store| uses_a_kept_secret(store, &command)).await.map_err(|_| ())
+        };
+        assert_eq!((weighs("docker").await, weighs("github").await), (Ok(false), Ok(true)), "the premise");
+        assert_eq!(w.spoiled(Unread::PROFILES, "github", weighs("docker")).await, Ok(false), "another's");
+        assert_eq!(w.spoiled(Unread::PROFILES, "docker", weighs("docker")).await, Err(()), "its own");
+        assert_eq!(w.spoiled(Unread::PROFILES, "github", weighs("github")).await, Ok(true), "a forge's own");
+        w.end().await;
     }
 }

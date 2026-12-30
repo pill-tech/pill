@@ -179,6 +179,7 @@
       "docker run with --privileged, --pid host, --network host, -v /:/host or the Docker socket mounted gives the container control of the host.",
       "docker run -p / --publish binds ports on all interfaces by default (0.0.0.0): publish to 127.0.0.1 unless exposure is intended.",
       "docker push and docker login send images or credentials to a registry; check the target first.",
+      "Build contexts, compose files and bind mounts resolve from the working folder otherwise, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends: pass docker build /absolute/path/to/context (with -f /absolute/path/to/Dockerfile if it lives elsewhere), docker compose -f /absolute/path/to/compose.yml (compose then resolves relative paths from that file's folder), and absolute host paths to -v.",
       "Any single-dash word holding a capital H (docker -H) is refused anywhere in a call, including inside a container command: use long forms there (curl --header, grep --with-filename)."
     ]
   },

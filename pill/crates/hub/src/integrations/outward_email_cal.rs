@@ -761,6 +761,12 @@ fn one_line(text: &str, most: usize) -> String {
 /// all the same, so it is never said not to have.
 const UNCONFIRMED: &str = "unconfirmed: ";
 
+/// The key a dispatch answers under, with why, once the yes is spent and the
+/// run is known never to have begun ([`super::exec_claiming`]): its machine
+/// refused it as it restarted or stopped, or it was never sent there. Never
+/// weighed as a refusal's words are, and never said to be unconfirmed.
+pub const NOT_SENT_KEY: &str = "not_sent";
+
 /// How a cancelled outward action's summary starts: Inbox's card reads
 /// which it was from it (`client/app/src/asks/outwardDraft.ts`).
 const NOT_SENT: &str = "Not sent";
@@ -1296,6 +1302,8 @@ where
         return ran.and_then(|_| Err("the send did not reach the provider".to_owned())).map_err(|why| format!("{why} (nothing was sent; the member's yes is still good)"));
     }
     let outcome = match &ran {
+        // Known never to have begun, whatever its words.
+        Ok(answer) if answer.get(NOT_SENT_KEY).is_some() => Err(one_line(answer[NOT_SENT_KEY].as_str().unwrap_or("it never reached the machine"), 240)),
         // The machine refused the run: said not sent, unless its words say
         // the program had started (it ran out of time, or its end was lost).
         Ok(answer) if answer.get("refused").is_some() => {
@@ -1342,15 +1350,15 @@ where
     }
 }
 
-/// Whether `named` names the profile `id` of `integration`.
+/// Whether `named` names the profile `id` of `integration`: that row alone is
+/// read, and one that does not read is named by nothing.
 async fn profile_names(way: &WayIn, integration: &str, id: &str, named: &str) -> bool {
     let (integration, id, named) = (integration.to_owned(), id.to_owned(), named.to_owned());
     way.record
         .read(move |store| {
             Ok(store
-                .all::<pill_proto::IntegrationProfileRow>()?
-                .into_iter()
-                .any(|p| p.integration_id == integration && p.id.as_str() == id && (p.id.as_str() == named || p.slug.eq_ignore_ascii_case(&named) || p.name.eq_ignore_ascii_case(&named))))
+                .find::<pill_proto::IntegrationProfileRow>(&id)?
+                .is_some_and(|p| p.integration_id == integration && (p.id.as_str() == named || p.slug.eq_ignore_ascii_case(&named) || p.name.eq_ignore_ascii_case(&named))))
         })
         .await
         .unwrap_or(false)
@@ -1514,9 +1522,10 @@ fn mcp_refusal(integration: &str, why: &str) -> String {
 }
 
 /// The address the session's profile signs in as, where the record says one.
+/// Read from `integration`'s profiles alone.
 async fn account_of(way: &WayIn, integration: &str, profile_matches: &(dyn Fn(&str) -> bool + Sync)) -> Option<String> {
     let of = integration.to_owned();
-    let rows = way.record.read(move |store| Ok(store.all::<pill_proto::IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == of).collect::<Vec<_>>())).await.ok()?;
+    let rows = way.record.read(move |store| store.integration_profiles_of(&of)).await.ok()?;
     let row = rows.into_iter().find(|p| profile_matches(p.id.as_str()))?;
     [row.fields.get("email").cloned(), Some(row.account_label)].into_iter().flatten().map(|said| said.trim().to_owned()).find(|said| is_address(said))
 }
@@ -3064,5 +3073,29 @@ mod tests {
         assert!(mcp_outcome(&d, Some(&json!({ "error": { "code": -1, "message": "nope" } }))).is_err());
         assert!(mcp_outcome(&d, None).is_err());
         assert_eq!(mcp_outcome(&d, Some(&json!({ "result": { "content": [] } }))).unwrap().recipients, vec!["alex@supplier.example".to_owned(), "robin@print.example".to_owned()]);
+    }
+
+    /// Which profile a draft names, and the address it sends from, are read
+    /// past another integration's profile that does not read; with its own
+    /// that does not, it is named by nothing and has none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_drafts_profile_and_address_are_read_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("outward-past", &[MICROSOFT_365, "docker"]).await;
+        let record = &w.hub.record;
+        let id = record.read(|store| store.integration_profiles_of(MICROSOFT_365)).await.unwrap().remove(0).id;
+        let found = pill_proto::IntegrationProfileChecked { account_label: Some("ops@pill.dev".into()), ..pill_proto::IntegrationProfileChecked::found(id.clone(), pill_proto::ProfileAuthState::Ok, None) };
+        record.hub("its-address", pill_proto::Command::HubIntegrationProfileChecked(found)).await.unwrap();
+        let reads = async || {
+            let named = profile_names(&w.hub.way, MICROSOFT_365, id.as_str(), "WORK").await;
+            (named, account_of(&w.hub.way, MICROSOFT_365, &|profile: &str| profile == id.as_str()).await)
+        };
+        let whole = (true, Some("ops@pill.dev".to_owned()));
+        assert_eq!(reads().await, whole, "the premise");
+        assert!(!profile_names(&w.hub.way, MICROSOFT_365, id.as_str(), "home").await, "another name");
+        assert!(!profile_names(&w.hub.way, "docker", id.as_str(), "work").await, "another integration's");
+        assert_eq!(w.spoiled(Unread::PROFILES, "docker", reads()).await, whole, "another's");
+        assert_eq!(w.spoiled(Unread::PROFILES, MICROSOFT_365, reads()).await, (false, None), "its own");
+        w.end().await;
     }
 }

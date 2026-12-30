@@ -21,7 +21,8 @@ import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
 import { useTargets } from "../settings/useTargets";
 import type { TargetScope } from "../settings/useTargets";
-import { ModelPicker, standWidth, staysUp, stoodAway, useStand } from "../kit/ModelPicker";
+import { onAddressChange } from "../kit/frame";
+import { ModelPicker, staysUp, stoodAway, useStand, useStandWidth, useUnseen } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
@@ -129,6 +130,23 @@ function useHold(open: () => boolean, id: string): void {
 }
 
 /**
+ * Brings the place chosen into sight in a list with more than it has room for: about its middle, a whole row or a group's
+ * name at its top. Only the list scrolls: never the panel, whose name stays in sight, nor the page (as `scrollIntoView`
+ * would).
+ */
+function showChosen(list: HTMLElement): void {
+  const row = list.querySelector<HTMLElement>(":is([data-selected],[aria-selected=true])");
+  if (!row) return;
+  // Its rows start under the band its top fades in.
+  const lead = parseFloat(getComputedStyle(list).paddingTop) || 0;
+  const topOf = (e: HTMLElement) => e.offsetTop - list.offsetTop - lead;
+  const top = topOf(row), room = list.clientHeight - lead;
+  const middle = top - (room - row.offsetHeight) / 2;
+  const starts = [...list.querySelectorAll<HTMLElement>("[role=option],.pkgl")].map(topOf);
+  list.scrollTop = top + row.offsetHeight <= room ? 0 : Math.min(top, ...starts.filter((y) => y >= middle));
+}
+
+/**
  * `reaching`: the work the choice is for. Only places, and models of accounts
  * (a harness's sign-in or an API provider), whose reach covers it are offered
  * (a model no account lists is left in: a harness's own sign-in serves it).
@@ -141,7 +159,9 @@ function useHold(open: () => boolean, id: string): void {
  * `side`: where the popovers open: `top` from a composer's chip (one that places work, `where`), else `bottom`.
  * `onClose`: told whenever the open model picker (or the place or lock popover) closes (Escape, a press outside, a pick that ends it, its Close), but
  *   not when the picker is unmounted while open (an unmount says no close), as when the work turns place-only
- *   (`modelless`) under an open picker. `away`: the focus has no chip to go back to (`stoodAway`).
+ *   (`modelless`) under an open picker. `away`: the focus has no chip to go back to (`stoodAway`). `left`: the place or
+ *   lock popover closed because what it was open over went (the address changed, its thread out of sight, its chip gone):
+ *   nobody closed it, so the focus is not to be moved for it.
  * `only`: the models it may offer at all (Dictation's cleanup: only models an account serves).
  * `harnesses`: the harnesses it may offer them under (a system job's: only those that run it bare, `runsBare`).
  * `stand`: what an open picker stands on while its chip is not drawn (`useStand`): a composer's own box.
@@ -151,7 +171,7 @@ function useHold(open: () => boolean, id: string): void {
  * `revert`: counts the picks refused: each puts an open model picker back on `value` (`ModelPicker`).
  * `heading`: where a pick on its way to the hub takes it: a pick back to `value` is then a change, and that pick again none.
  */
-export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean) => void; opener?: (open: () => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
+export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean, left?: boolean) => void; opener?: (open: () => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -328,11 +348,46 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   const whereWord = () => t(byTarget() ? "composer.place.where" : "composer.place.place");
   // Where it runs: its own chip, beside the model's (or alone, with no model to pick), and only when there is a choice.
   const [popOpen, setPopOpen] = createSignal(false);
+  const [lockOpen, setLockOpen] = createSignal(false);
+  // Closed by what is under it, not by a person: said as such, once, and only if one was open.
+  const shutPlaces = () => {
+    if (!untrack(popOpen) && !untrack(lockOpen)) return;
+    setPopOpen(false);
+    setLockOpen(false);
+    props.onClose?.(false, true);
+  };
   // On a phone the place popover is a sheet over the page: the page behind holds still under it too.
   useHold(() => popOpen() && phone(), hold);
   // The chip that says where it runs, locked or not: one at a time.
   const placeEl = () => document.querySelector<HTMLElement>(`[data-pkline="${hold}"]`);
   const popStand = useStand(popOpen, placeEl, () => props.stand?.());
+  const popWidth = useStandWidth(popOpen, popStand);
+  const [popBox, setPopBox] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  useUnseen(popOpen, popBox, () => (setPopOpen(false), props.onClose?.(stoodAway(popStand))));
+  // It opens with the place chosen in sight. Until a person does anything in it, each size its placement gives the list
+  // (the room over the composer) shows it again, and so do the targets as they come; from then on the scroll is theirs.
+  let reveal: (() => void) | undefined;
+  createEffect(
+    () => (popOpen() ? popBox() : null),
+    (el) => {
+      if (!el || typeof ResizeObserver === "undefined") return;
+      let touched = false;
+      const touch = () => void (touched = true);
+      reveal = () => {
+        const list = touched ? null : el.querySelector<HTMLElement>(".pkl");
+        if (list) showChosen(list);
+      };
+      const seen = new ResizeObserver(() => reveal?.());
+      seen.observe(el);
+      const does = ["wheel", "pointerdown", "keydown"];
+      for (const type of does) el.addEventListener(type, touch, { passive: true });
+      return () => {
+        reveal = undefined;
+        seen.disconnect();
+        for (const type of does) el.removeEventListener(type, touch);
+      };
+    },
+  );
   // The place chip shown: where there is a choice, beside the model's (or alone). A chip that goes while its popover
   // is open takes the open state (and the page hold) with it, and does not open again by itself should it come back.
   // A thread bound to an Agent-Managed server stays there: never a choice of where, its server said in a pill instead.
@@ -355,7 +410,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   const placeShown = () => (props.modelless || !props.placeless) && !managed() && !lock() && showPlaceChoice();
   const lockShown = () => (props.modelless || !props.placeless) && !!lock();
   createEffect(placeShown, (shown) => {
-    if (!shown) setPopOpen(false);
+    if (!shown && untrack(popOpen)) shutPlaces();
   });
   // Its place (where it last ran) is said only by a hub that offers no targets, never while the answer is on its way
   // (#64000 m3: a thread opened again read "This Mac" for a moment, then "Any place").
@@ -487,22 +542,27 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
       };
     },
   );
-  const [lockOpen, setLockOpen] = createSignal(false);
-  // Its thread out of sight: closed, so a phone's sheet never holds the page still under the thread in its place.
-  onPark(parked, () => {
-    setPopOpen(false);
-    setLockOpen(false);
-  });
+  // Its thread out of sight: closed, so a phone's sheet never holds the page still under the thread in its place. So it
+  // is as the address changes under it, as the model picker is: a sheet whose chip has stepped out has none to go with.
+  onPark(parked, () => shutPlaces());
+  onAddressChange(shutPlaces);
   // The lock gone (the thread moved, or its row came), its popover goes with it and never opens again by itself.
   createEffect(
     () => !!lock(),
     (locked) => {
-      if (!locked) setLockOpen(false);
+      if (!locked && untrack(lockOpen)) shutPlaces();
     },
+  );
+  createEffect(
+    () => (popOpen() ? [listed(), byTarget(), pickable().length] : null),
+    (open) => void (open && reveal?.()),
   );
   // On a phone the lock's popover is a sheet over the page, as the place chip's is: the page behind holds still.
   const lockHold = `${hold}l`;
   const lockStand = useStand(lockOpen, placeEl, () => props.stand?.());
+  const lockWidth = useStandWidth(lockOpen, lockStand);
+  const [lockBox, setLockBox] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
+  useUnseen(lockOpen, lockBox, () => (setLockOpen(false), props.onClose?.(stoodAway(lockStand))));
   useHold(() => lockOpen() && phone(), lockHold);
   const whyLocked = (kind: string) => t(kind === "vm" ? "composer.place.vmStays" : "composer.place.byContact");
   // Read through `l`, never once: its words follow the rows as they come (the machine's name once its row is in).
@@ -519,7 +579,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           <VmBadge />
         </Show>
       </PopoverTrigger>
-      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={lockStand()} style={standWidth(lockStand())} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
+      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={lockStand()} style={lockWidth()} ref={setLockBox} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
         <div class="pkr">
           <div class="pkpl">
             <p class="pkh">{t("composer.place.where")}</p>
@@ -555,7 +615,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           <Show when={placeChain()}>{(c) => <FailoverBadge count={c().count} />}</Show>
           <Ic i="i-down" class="u-ic" />
         </PopoverTrigger>
-        <PopoverContent class={phone() ? "pkp upop pksh plp" : "pkp upop plp"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={popStand()} style={standWidth(popStand())} aria-label={whereWord()} data-pkhold={hold}>
+        <PopoverContent class={phone() ? "pkp upop pksh plp" : "pkp upop plp"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={popStand()} style={popWidth()} ref={setPopBox} aria-label={whereWord()} data-pkhold={hold}>
           <div class="pkr">
             <div class="pkpl">
               <p class="pkh">{whereWord()}</p>

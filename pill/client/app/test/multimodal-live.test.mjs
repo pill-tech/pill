@@ -1,7 +1,6 @@
 // The model capability controls and the composer's "by path" chips (`multimodal_input_controls`, src/features.ts) on
-// the real hub, in Chrome. The same walk on hubs that do not offer them, a Stable one (the part is
-// `FeatureStage::Redpill`) and a Redpill one told to leave them out, and on hubs that do, a Redpill one told nothing and
-// a Stable one told to by name: an account's models and their tags, what a model's editor offers (an API provider's
+// the real hub, in Chrome. The same walk on a Stable hub and a Redpill one told nothing, which offer them, and on each
+// told to leave them out: an account's models and their tags, what a model's editor offers (an API provider's
 // models have the editor itself by `provider_model_picker`, on each of these hubs; a subscription's have it by this part
 // alone), the capabilities of a model being added (a provider being added asks for none), pill-router's models, and files
 // pasted for Claude Code. Then a model's capabilities changed in place and kept. Then one page, open all the while, as
@@ -183,10 +182,10 @@ const SHOWN = {
 };
 
 for (const [name, env, want] of [
-  ["a Stable hub shows none of it", {}, HIDDEN],
+  ["a Stable hub shows each", {}, SHOWN],
+  ["a Stable hub told to leave it out shows none of it", { PILL_HUB_FEATURES: `-${FEATURE}` }, HIDDEN],
   ["a Redpill hub shows each", { PILL_HUB_REDPILL: "1" }, SHOWN],
   ["a Redpill hub told to leave it out shows none of it", { PILL_HUB_REDPILL: "1", PILL_HUB_FEATURES: `-${FEATURE}` }, HIDDEN],
-  ["a Stable hub told to by name shows each", ON, SHOWN],
 ]) {
   test(name, live, (t) => onHub(t, env, {}, async (app, thread) => assert.deepEqual(await walk(app, thread), want)));
 }

@@ -12,7 +12,9 @@
 //! compartments never strands work silently. Owed work and routines that
 //! wait on the resource, a project's repositories through a Git account, a
 //! project's places for threads, and threads running at a place are never
-//! left out: the change is refused, naming them. Threads only bound to the
+//! left out: the change is refused, naming them; so is one that would leave
+//! a routine newly reading through a connection kept for sealed work
+//! outside its scope (`reads_across_walls`). Threads only bound to the
 //! resource (an account, a place they last ran at or are pinned to, a
 //! choice among integrations) refuse a `reach.set` too, unless it is forced;
 //! sealing and moving a project unbind them. Each unbound thread gets an
@@ -1147,6 +1149,12 @@ pub(crate) fn reach_set(ctx: &mut Ctx, a: &ReachSet) -> R<Output> {
     // follows the machine's reach. Named as it may be told before the change,
     // which may itself leave out the thread told.
     let follows = following_vm(ctx, &a.target)?;
+    // Only a connection's reach, or a line's (a connection kept for a line
+    // follows its channel's), moves what a routine reads through.
+    let reading = match &a.target {
+        ReachTarget::Connection { .. } | ReachTarget::Channel { .. } => Some(reads_across_walls(ctx)?),
+        _ => None,
+    };
     let reach = asked.tidy();
     let row = if own {
         // One set equal to what it would have anyway is still its own from
@@ -1191,6 +1199,15 @@ pub(crate) fn reach_set(ctx: &mut Ctx, a: &ReachSet) -> R<Output> {
                 return conflict(format!("{told} is used by {}, which that reach leaves out: move or clear them first", uses.join(", ")));
             }
             kept.extend(thread_targets_left_out(ctx, vm, reach, before_bound.as_ref(), a.force, told)?);
+        }
+    }
+    if let Some(reading) = &reading {
+        let left = newly_across(ctx, reading)?;
+        if !left.is_empty() {
+            return conflict(format!(
+                "That reach of {name} would leave {} reading through a connection kept for sealed work outside theirs: change or clear them first",
+                left.join(", ")
+            ));
         }
     }
     // A reach alone moves no work across a wall: a thread at no place is
@@ -1258,7 +1275,21 @@ pub(crate) fn compartment_update(ctx: &mut Ctx, a: &CompartmentUpdate) -> R<Outp
             reason: "it is that already".into(),
         });
     }
+    // Only sealing may leave a routine newly reading across a wall:
+    // unsealing names less as sealed, and a rename moves no wall.
+    let sealing = row.sealed && !before.sealed;
+    let reading = if sealing { Some(reads_across_walls(ctx)?) } else { None };
     ctx.put(&mut row)?;
+    if let Some(reading) = &reading {
+        let left = newly_across(ctx, reading)?;
+        if !left.is_empty() {
+            return conflict(format!(
+                "Sealing {} would leave {} reading through a connection kept for sealed work outside theirs: change or clear them first",
+                row.name,
+                left.join(", ")
+            ));
+        }
+    }
     if row.sealed && !before.sealed {
         let what = format!("Sealing {}", row.name);
         let why = format!("{} was sealed", row.name);
@@ -1393,6 +1424,7 @@ pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) 
             reason: "it is there already".into(),
         });
     }
+    let reading = reads_across_walls(ctx)?;
     row.compartment = a.compartment.clone();
     ctx.put(&mut row)?;
     // Memory's curated documents of it are behind the same wall at once.
@@ -1402,6 +1434,13 @@ pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) 
         None => "no compartment".to_owned(),
     };
     let what = format!("Moving {} to {words}", row.name);
+    let left = newly_across(ctx, &reading)?;
+    if !left.is_empty() {
+        return conflict(format!(
+            "{what} would leave {} reading through a connection kept for sealed work outside theirs: change or clear them first",
+            left.join(", ")
+        ));
+    }
     settle_project(ctx, &row, &what, &format!("its project moved to {words}"))?;
     // An open ask raised to a Hive thread that no longer sees it (its
     // project, or the asker's, moved behind a sealed wall) is the member's
@@ -1415,6 +1454,51 @@ pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) 
         json!({ "compartment": a.compartment }),
     );
     Ok(Output::Done)
+}
+
+/// The routines reading through a connection kept for sealed work their
+/// own scope's work is not covered by (`routine::reads_cross_wall`), as
+/// the record stands now (#12146 P2-2). A proposal is left out. Weighed
+/// before and after a connection's or a line's reach is set, a compartment
+/// sealed, or a project moved: a change
+/// that would leave a routine newly reading across a wall is refused,
+/// naming it ([`newly_across`]), as one leaving out what waits on a
+/// resource is. One already across a wall before (the member's own,
+/// made so) holds back no other change; its runs are refused all the same
+/// (`routine::run_started`).
+fn reads_across_walls(ctx: &Ctx) -> R<BTreeSet<RoutineId>> {
+    let mut across = BTreeSet::new();
+    for routine in ctx.list::<Routine>("1", &[])? {
+        // A proposal is weighed against the walls as they are when it is
+        // answered (`routine::proposal_answered`), never held to them now.
+        if routine.state == RoutineState::Proposed {
+            continue;
+        }
+        let Some(reads) = &routine.reads else { continue };
+        let Some(connection) = ctx.get::<Connection>(reads.connection.as_str())? else {
+            continue;
+        };
+        let project = match &routine.scope {
+            Scope::Project { project } => Some(project),
+            Scope::Workspace => None,
+        };
+        if super::routine::reads_cross_wall(ctx, &of_work(ctx, project)?, &connection.reach)? {
+            across.insert(routine.id);
+        }
+    }
+    Ok(across)
+}
+
+/// The routines reading across a wall now that were not (`before`), in
+/// words: each by name to whoever is told of it ([`InTheWay`]).
+fn newly_across(ctx: &Ctx, before: &BTreeSet<RoutineId>) -> R<Vec<String>> {
+    let mut left = InTheWay::new(ctx)?;
+    for id in reads_across_walls(ctx)?.difference(before) {
+        if let Some(routine) = ctx.get::<Routine>(id.as_str())? {
+            left.routine(ctx, &routine)?;
+        }
+    }
+    Ok(left.words_of("routines"))
 }
 
 /// What a project's work waits on, or reaches its repositories through,
@@ -1839,6 +1923,39 @@ mod tests {
                 let (seen, whole) = refusals(&["Office"]);
                 assert!(seen == whole && seen.to_string().contains("Office"), "{at}: {seen:?}, and {whole:?}");
             }
+        }
+    }
+
+    /// A narrower reach refused for the routine it would leave reading across
+    /// a wall (#12146 P2-2): another sealed project's is said to a thread
+    /// only as one it is not told of, whether the command is its own or the
+    /// member's on its turn; the member, answered directly, is told which.
+    #[test]
+    fn a_reading_routine_left_across_a_wall_is_named_only_to_whoever_sees_it() {
+        let mut fleet = Fleet::new();
+        let (a, b) = (fleet.project("Client A"), fleet.project("Client B"));
+        let only = |projects: Vec<ProjectId>| Reach { projects: ProjectReach::Only { projects }, ..Reach::nowhere() };
+        let reader = json!({ "name": "Shared inbox", "runs_on": { "on": "kind", "kind": "any" }, "reader": "print(1)", "declares": { "reads": [{ "what": "inbox" }] }, "reach": only(vec![a.clone(), b.clone()]) });
+        let connection = fleet.made("connection.make", reader);
+        let routine = fleet.made(
+            "routine.create",
+            json!({ "scope": { "kind": "project", "project": b }, "name": "Client B sweep", "reads": { "connection": connection, "what": "inbox" }, "when": { "kind": "manual" }, "does": { "kind": "file" } }),
+        );
+        let set = ReachSet { inherit: false, target: ReachTarget::Connection { connection: connection.parse().unwrap() }, reach: Some(only(vec![a])), force: true };
+        let (client_a, member) = (fleet.asker("Client A"), fleet.member.clone());
+        let thread = client_a.thread().unwrap().clone();
+        for (actor, in_turn, told) in [(client_a, None, false), (member.clone(), Some(thread), false), (member, None, true)] {
+            fleet
+                .store
+                .in_test_ctx(actor.clone(), |ctx| {
+                    ctx.in_turn = in_turn.clone();
+                    let why = refused(reach_set(ctx, &set)).unwrap_or_else(|| panic!("{actor:?}, {in_turn:?}: narrowed")).to_string();
+                    assert_eq!(why.contains("Client B sweep") && why.contains(&routine), told, "{actor:?}, {in_turn:?}: {why}");
+                    assert_eq!(why.contains("Client B") || why.contains("rtn_"), told, "{actor:?}, {in_turn:?}: {why}");
+                    assert_eq!(why.contains("routines this thread is not told of"), !told, "{actor:?}, {in_turn:?}: {why}");
+                    Ok(())
+                })
+                .unwrap();
         }
     }
 

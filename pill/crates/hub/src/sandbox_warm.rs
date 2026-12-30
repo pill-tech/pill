@@ -16,10 +16,20 @@
 //!   there, off the threads' way, once per provider while the hub runs
 //!   (again later where they could not be listed). Never one being saved,
 //!   nor a base some other hub of this kind made under its own name.
+//! - **The one before serves meanwhile.** While the base of a new release
+//!   is made (or waits out a failure), threads boot from the last one this
+//!   hub made that is still ready there: its harnesses are in it, and the
+//!   sandboxes' `pill-node` is put in before the first turn, as into any
+//!   sandbox of another release. Never one of a newer release than the one
+//!   followed, nor one that gave sandboxes that do not run (as this hub
+//!   knows since it started: a hub started again learns it anew, by at most
+//!   [`BOOT_FAILURES_MOST`] boots); retired once the new one is ready.
 //! - **Made lazily, once.** The first thread that would boot from it finds
-//!   it missing and asks for it; the base is made off the thread's way, one
-//!   at a time per provider, and that thread, and any that come meanwhile,
-//!   boot cold. Never a thread held for it, never two made at once.
+//!   it missing (or [`Warm::ensure_in_background`], before any does) and
+//!   asks for it; the base is made off the thread's way, one at a time per
+//!   provider, and that thread, and any that come meanwhile, boot from the
+//!   one before it, else cold. Never a thread held for it, never two made
+//!   at once.
 //! - **Made clean.** In an isolated staging sandbox (closed where the
 //!   provider names its mode), with nothing of anyone's: no secret, no
 //!   repository, no thread. The staging command readies it, it is saved,
@@ -150,12 +160,18 @@ pub fn base_name_for_pins(version: &str, staging: &str, pins: &str) -> String {
     out
 }
 
+/// `name` without the digest of its staging ([`base_name_for_pins`]): None
+/// where it ends in none.
+fn unstaged(name: &str) -> Option<&str> {
+    let (release, digest) = name.rsplit_once("-s")?;
+    (digest.len() == 8 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(release)
+}
+
 /// Whether `name` is a base as hubs named them before staging was in the
 /// name ([`base_name`] alone): a hub of this kind never boots one again.
 fn legacy_base(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(BASE_PREFIX) else { return false };
-    let staged = rest.rsplit_once("-s").is_some_and(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-    !rest.is_empty() && !staged && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !rest.is_empty() && unstaged(name).is_none() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// The release a base named as hubs named them before staging was in the
@@ -171,6 +187,19 @@ fn legacy_release(name: &str) -> Option<pill_release::Version> {
         text.push_str(&pre.join("."));
     }
     pill_release::Version::parse(&text).ok()
+}
+
+/// Whether the base `name` ([`base_name_for`]) may stand in for the one of
+/// `version` while that is made: of the same release (staged otherwise) or
+/// an older one. Never a newer one's, whose `pill-node` is never
+/// downgraded, nor one whose release cannot be read, or named without its
+/// staging's digest.
+fn may_stand_in(name: &str, version: &str) -> bool {
+    let ours = pill_release::Version::parse(&crate::sandbox_bin::release_of(version));
+    match (unstaged(name).and_then(legacy_release), ours) {
+        (Some(theirs), Ok(ours)) => theirs <= ours,
+        _ => false,
+    }
 }
 
 /// Whether the base `name` named as hubs named them before is of a release
@@ -259,6 +288,35 @@ if mkdir -p "$m" 2>/dev/null && [ -w "$m" ]; then h="$m"; else h="${PILL_NODE_DA
     };
 }
 
+/// Lets go of what a harness's install that failed, or was cut off, left
+/// half-made (`sweep <harness>`), others' installs running beside it: in the
+/// harnesses' folder, never what a process still there is at (its number as
+/// `pill-node` names them: before the UUID, or at a link's end); in the
+/// adapters', Antigravity's alone. What cannot be removed is left, and the
+/// rest let go all the same.
+macro_rules! staging_sweep {
+    () => {
+        r#"sweep() {
+  if [ "$1" = antigravity ]; then rm -rf "$a"/.tmp-* "$a"/*/.link-* || true; fi
+  for f in "$h"/.tmp-* "$h"/*/.tmp-* "$h"/*/.link-* "$h"/bin/.tmp-* "$h"/bin/.verify-*; do
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
+    by="${f##*/}"
+    case "$by" in
+      .link-*-*) by="${by##*-}" ;;
+      *-????????????????????????????????*) by="${by%-????????????????????????????????*}"; by="${by##*-}" ;;
+      *) by="" ;;
+    esac
+    case "$by" in
+      ''|*[!0-9]*) ;;
+      *) if kill -0 "$by" 2>/dev/null; then continue; fi ;;
+    esac
+    rm -rf "$f" || true
+  done
+}
+"#
+    };
+}
+
 /// Staging's end: its server enabled where the sandbox runs systemd.
 macro_rules! staging_unit {
     () => {
@@ -296,13 +354,14 @@ exit 0
 /// base starts its server once its secret is put in. Every shipped CLI
 /// harness (Claude Code, Codex, Codex Security, OpenCode, Pi, Muse) is
 /// installed at its pinned, digest-checked build (`pill-node
-/// install-harness <h>`, at most 90 s each, within a budget of 780 s for
-/// all of staging's installs, so that the base is saved within the 900 s
-/// its staging command may take: one with under 30 s left is skipped, and
-/// said) into the image's managed
+/// install-harness <h>`, [`STAGING_CONCURRENCY`] at once, at most 90 s
+/// each, within a budget of 780 s for all of staging's installs, so that the
+/// base is saved within the 900 s its staging command may take: one with
+/// under 30 s left is skipped, and said) into the image's managed
 /// harnesses folder (`/opt/pill-harnesses/managed`, made where it may be;
 /// else the node's own), which the server links in at its start; one that
-/// fails is said, what it left half-made removed, and the rest go on.
+/// fails is said with its exit, in one piece, what it left half-made
+/// removed, and the rest go on.
 /// Antigravity's adapter
 /// is installed where that server's harnesses find it (`pill-node
 /// install-harness`): into the image's own adapters folder
@@ -318,34 +377,53 @@ exit 0
 /// The whole of it in one script, as the base is named for
 /// ([`base_name_for`]). The hub runs it in steps, none of them longer than
 /// a provider lets one command run: [`STAGING_READY`], then
-/// [`STAGING_INSTALL`] for each of [`STAGED_HARNESSES`]. A change to what a
-/// step alone does changes no name: change this with it.
+/// [`STAGING_INSTALL`] for each of [`STAGED_HARNESSES`], those that failed
+/// once more ([`Warm::stage_harnesses`]). A change to what a step alone
+/// does changes no name: change this with it.
 pub const STAGING: &str = concat!(
     staging_head!(),
+    staging_sweep!(),
     r#"start="$(date +%s 2>/dev/null || echo 0)"
 budget="${PILL_WARM_STAGING_BUDGET_S:-780}"
-t=""
-if command -v timeout >/dev/null 2>&1; then t="timeout 360"; fi
-if ! said="$($t "$node" install-harness antigravity --dir "$a" 2>&1)"; then
-  rm -rf "$a"/.tmp-* "$a"/*/.link-* 2>/dev/null || true
-  echo "warning: Antigravity is not in this warm base (a sandbox installs it before its first Antigravity turn): $said" >&2
-fi
-for x in claude-code codex codex-security opencode pi muse; do
+stage() {
   now="$(date +%s 2>/dev/null || echo 0)"
   r=$((budget - (now - start)))
-  if [ "$r" -lt 30 ]; then
-    echo "warning: $x is not in this warm base (staging ran out of time; a sandbox installs it before its first $x turn)" >&2
-    continue
+  if [ "$1" != antigravity ] && [ "$r" -lt 30 ]; then
+    echo "warning: $1 is not in this warm base (staging ran out of time; a sandbox installs it before its first $1 turn)" >&2
+    return 1
   fi
-  c=90
-  if [ "$r" -lt 90 ]; then c="$r"; fi
+  if [ "$1" = antigravity ]; then
+    name=Antigravity; to="$a"; c=360
+  else
+    name="$1"; to="$h"; c=90; export PILL_INSTALL_VERIFY_ISOLATED_HOME=1
+    if [ "$r" -lt "$c" ]; then c="$r"; fi
+  fi
   u=""
   if command -v timeout >/dev/null 2>&1; then u="timeout $c"; fi
-  if ! said="$(PILL_INSTALL_VERIFY_ISOLATED_HOME=1 $u "$node" install-harness "$x" --dir "$h" 2>&1)"; then
-    rm -rf "$h"/.tmp-* "$h"/*/.tmp-* "$h"/*/.link-* "$h"/bin/.tmp-* "$h"/bin/.verify-* 2>/dev/null || true
-    echo "warning: $x is not in this warm base (a sandbox installs it before its first $x turn): $said" >&2
+  e=0
+  said="$($u "$node" install-harness "$1" --dir "$to" 2>&1)" || e=$?
+  if [ "$e" -ne 0 ]; then
+    sweep "$1" 2>/dev/null || true
+    echo "warning: $name is not in this warm base (its install exited $e; a sandbox installs it before its first $name turn): $said" >&2
   fi
+  return "$e"
+}
+running=""
+missing=""
+reap() {
+  first="${running%% *}"
+  running="${running#* }"
+  wait "${first%%:*}" || missing="$missing ${first#*:}"
+}
+n=0
+for x in antigravity claude-code codex codex-security opencode pi muse; do
+  if [ "$n" -ge 3 ]; then reap; n=$((n - 1)); fi
+  stage "$x" &
+  running="$running$!:$x "
+  n=$((n + 1))
 done
+while [ -n "$running" ]; do reap; done
+if [ -n "$missing" ]; then echo "warning: this warm base is made without$missing" >&2; fi
 "#,
     staging_unit!()
 );
@@ -364,18 +442,21 @@ said="$($u "$node" install-harness "$3" --dir "$to" 2>&1)" || { c=$?; echo "$sai
 "#
 );
 
-/// Lets go of what a harness's step that failed, or was cut off, left
-/// half-made.
-const STAGING_CLEAN: &str = concat!(
-    staging_head!(),
-    r#"rm -rf "$a"/.tmp-* "$a"/*/.link-* "$h"/.tmp-* "$h"/*/.tmp-* "$h"/*/.link-* "$h"/bin/.tmp-* "$h"/bin/.verify-*
-"#
-);
+/// Lets go of what the step of the harness `$3`, that failed or was cut
+/// off, left half-made, and nothing the steps beside it are at.
+const STAGING_CLEAN: &str = concat!(staging_head!(), staging_sweep!(), "sweep \"$3\"\n");
 
 /// How often a staging sandbox is asked whether it runs yet.
 const STATUS_EVERY: Duration = Duration::from_millis(500);
 
-/// The harnesses staging installs, in order.
+/// How many harnesses staging installs at once: each is a download, an npm
+/// install and a first run, in a sandbox of the provider's usual size.
+const STAGING_CONCURRENCY: usize = 3;
+
+/// At how many providers [`Warm::ensure_in_background`] makes bases at once.
+const BACKGROUND_PROVIDERS: usize = 2;
+
+/// The harnesses staging installs, in the order they are begun.
 const STAGED_HARNESSES: [&str; 7] = ["antigravity", "claude-code", "codex", "codex-security", "opencode", "pi", "muse"];
 
 /// The harnesses most turns run on: a base with neither is not saved
@@ -444,6 +525,14 @@ struct State {
     /// release's ([`Warm::follow`]).
     targets: HashMap<SandboxProviderId, Target>,
     ready: HashMap<SandboxProviderId, String>,
+    /// The base threads boot from while the one followed is not ready: an
+    /// older one, still at the provider ([`may_stand_in`]). None once the
+    /// one followed is ready.
+    fallback: HashMap<SandboxProviderId, String>,
+    /// Bases that gave sandboxes that do not run, whether they were followed
+    /// or stood in: never a fallback until made anew, or one booted since.
+    /// Known only while the hub runs, unlike [`Made`].
+    spurned: HashSet<(SandboxProviderId, String)>,
     /// The base being made for each provider.
     making: HashMap<SandboxProviderId, String>,
     cooling: HashMap<SandboxProviderId, Cooling>,
@@ -459,6 +548,26 @@ struct State {
     /// hub's first sweep of leftovers ([`Warm::reap_leftovers`]) never
     /// destroys one under its make.
     staging_in_use: HashSet<(String, String)>,
+}
+
+impl State {
+    /// `base`, the one `provider` follows, is ready: booted from now, and
+    /// none stands in for it.
+    fn now_ready(&mut self, provider: &SandboxProviderId, base: String) {
+        self.ready.insert(provider.clone(), base);
+        self.fallback.remove(provider);
+    }
+
+    /// `base` stands in for `provider`'s no more, if it did: whether it did.
+    fn spurn(&mut self, provider: &SandboxProviderId, base: &str) -> bool {
+        if self.fallback.get(provider).map(String::as_str) != Some(base) {
+            return false;
+        }
+        self.fallback.remove(provider);
+        self.boot_failures.remove(provider);
+        self.spurned.insert((provider.clone(), base.to_owned()));
+        true
+    }
 }
 
 /// A staging sandbox a base is being made in, spared by
@@ -494,13 +603,16 @@ pub struct Warm {
     ledger: Option<Ledger>,
     /// The bases this hub made ([`Made`]).
     made: Option<Made>,
+    /// The turns of [`Warm::ensure_in_background`]'s providers
+    /// ([`BACKGROUND_PROVIDERS`]), each held until its base is made or not.
+    background: Arc<tokio::sync::Semaphore>,
 }
 
 impl Warm {
     pub fn new(config: WarmConfig) -> Arc<Warm> {
         let ledger = config.ledger.clone().map(Ledger::new);
         let made = config.made.clone().map(|path| Made { path, lock: Mutex::default() });
-        Arc::new(Warm { config, state: Mutex::default(), ledger, made })
+        Arc::new(Warm { config, state: Mutex::default(), ledger, made, background: Arc::new(tokio::sync::Semaphore::new(BACKGROUND_PROVIDERS)) })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -524,9 +636,11 @@ impl Warm {
     /// `provider`'s sandboxes are given `release` now
     /// ([`crate::sandbox_bin::effective_sandbox_release`]): its base is
     /// that release's (`base_name_for`), and what was known of the
-    /// one before (ready, quiet, cooling, retired) is let go, so the old
-    /// base is never booted again and is retired once the new one is
-    /// ready. A base still being made for the old release is never taken
+    /// one before (quiet, cooling, retired) is let go. The old base, if it
+    /// was ready, stands in until the new one is ([`Warm::ready_base`]),
+    /// and is retired then; where the new release is the older, or that base
+    /// gave sandboxes that do not run, it does not.
+    /// A base still being made for the old release is never taken
     /// as ready, nor its failure held against the new one. The same
     /// release: nothing changes.
     pub fn follow(&self, provider: &SandboxProviderId, release: &str) {
@@ -541,7 +655,16 @@ impl Warm {
             let base = base_name_for(&release, self.config.staging.as_deref().unwrap_or(STAGING));
             state.targets.insert(provider.clone(), Target { version: release, base });
         }
-        state.ready.remove(provider);
+        let now = self.target_in(&state, provider);
+        let had = state.ready.remove(provider).or_else(|| state.fallback.remove(provider));
+        match had {
+            // Back to the one that stood in: as ready as it was.
+            Some(had) if had == now.base => state.now_ready(provider, had),
+            Some(had) if may_stand_in(&had, &now.version) && !state.spurned.contains(&(provider.clone(), had.clone())) => {
+                state.fallback.insert(provider.clone(), had);
+            }
+            _ => {}
+        }
         state.quiet.remove(provider);
         state.cooling.remove(provider);
         state.boot_failures.remove(provider);
@@ -568,13 +691,76 @@ impl Warm {
     /// The warm base a thread's sandbox at `provider` boots from now, if
     /// one is ready. One missing (or failed) is made off the caller's way,
     /// once at a time per provider and not while it waits out a failure;
-    /// meanwhile, and while one is saving, threads boot cold (None). Of
-    /// the release `provider` follows now ([`Warm::follow`]).
+    /// meanwhile, and while one is saving, threads boot from the one before
+    /// it, where there is one still, else cold (None). Of the release
+    /// `provider` follows now ([`Warm::follow`]).
     pub async fn ready_base(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider) -> Option<String> {
-        let sandboxes = &places.sandboxes;
-        if !self.eligible(sandboxes, provider).await {
+        if !self.eligible(&places.sandboxes, provider).await {
             return None;
         }
+        self.base_now(places, provider, None).await
+    }
+
+    /// [`Warm::ready_base`], of a provider known to be eligible; `turn` is
+    /// held until a base made for it is made, or not.
+    async fn base_now(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> Option<String> {
+        match self.followed_base(places, provider, turn).await {
+            Some(base) => Some(base),
+            None => self.boots_from(&provider.id),
+        }
+    }
+
+    /// What `provider`'s threads boot from at this moment: the base followed,
+    /// where it was made ready since it was looked for, else the one that
+    /// stands in.
+    fn boots_from(&self, provider: &SandboxProviderId) -> Option<String> {
+        let state = self.state();
+        state.ready.get(provider).or_else(|| state.fallback.get(provider)).cloned()
+    }
+
+    /// Makes `provider`'s base off the caller's way, if it is missing,
+    /// before any thread asks for it: as the hub starts, or its sandboxes
+    /// are given another release (followed here first). Asked again, or
+    /// beside a thread asking, it is made once; not while it waits out a
+    /// failure, nor at a provider that keeps no warm bases. At
+    /// [`BACKGROUND_PROVIDERS`] at once, the others after: a thread asking
+    /// meanwhile never waits for their turn.
+    pub fn ensure_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: SandboxProvider) {
+        if !self.config.enabled || !provider.fields.warm_bases {
+            return;
+        }
+        let (me, places) = (self.clone(), places.clone());
+        tokio::spawn(async move {
+            me.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&places, &provider.id));
+            let Ok(turn) = me.background.clone().acquire_owned().await else { return };
+            if me.eligible(&places.sandboxes, &provider).await {
+                me.base_now(&places, &provider, Some(turn)).await;
+            }
+        });
+    }
+
+    /// What stands in for `target`'s base, not ready among `bases`: the one
+    /// that did, while it is there still, else the last this hub made that
+    /// is (a hub started again on a new release knows them from its disk).
+    fn find_fallback(&self, provider: &SandboxProviderId, target: &Target, bases: &[crate::sandboxes::WarmBase]) {
+        let made = self.made.as_ref().map(|m| m.of(provider.as_str())).unwrap_or_default();
+        let mut state = self.state();
+        // Followed another release while it listed, or its base made ready.
+        if self.target_in(&state, provider) != *target || state.ready.contains_key(provider) {
+            return;
+        }
+        let had = state.fallback.remove(provider);
+        let stands_in = |name: &&String| {
+            **name != target.base && may_stand_in(name, &target.version) && !state.spurned.contains(&(provider.clone(), (*name).clone())) && bases.iter().any(|b| b.name == **name && b.ready())
+        };
+        if let Some(name) = had.iter().chain(made.iter().rev()).find(stands_in).cloned() {
+            state.fallback.insert(provider.clone(), name);
+        }
+    }
+
+    /// [`Warm::base_now`], the one followed alone.
+    async fn followed_base(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider, turn: Option<tokio::sync::OwnedSemaphorePermit>) -> Option<String> {
+        let sandboxes = &places.sandboxes;
         let target = {
             let state = self.state();
             if let Some(name) = state.ready.get(&provider.id).cloned() {
@@ -615,7 +801,7 @@ impl Warm {
                     if self.target_in(&state, &provider.id) != target {
                         return None;
                     }
-                    state.ready.insert(provider.id.clone(), base.name.clone());
+                    state.now_ready(&provider.id, base.name.clone());
                 }
                 self.retire_older(places, provider);
                 Some(base.name.clone())
@@ -623,11 +809,13 @@ impl Warm {
             // Being saved (by this hub before it restarted, or another):
             // never made twice, and not asked again for a while.
             Some(base) if base.saving() => {
+                self.find_fallback(&provider.id, &target, &bases);
                 self.quiet_for(&provider.id);
                 None
             }
             _ => {
-                self.make(places, provider, target);
+                self.find_fallback(&provider.id, &target, &bases);
+                self.make(places, provider, target, turn);
                 None
             }
         }
@@ -673,9 +861,13 @@ impl Warm {
         // older release than the one followed.
         let older = |b: &&crate::sandboxes::WarmBase| ours.contains(&b.name) || (legacy_base(&b.name) && legacy_older(&b.name, &target.version));
         for base in bases.iter().filter(|b| b.name != current && !b.saving()).filter(older) {
-            // Followed another release meanwhile: its base is never retired.
-            if self.target(&provider.id).base == base.name {
-                continue;
+            // Followed another release meanwhile: its base is never retired,
+            // nor the one that stands in for it.
+            {
+                let state = self.state();
+                if self.target_in(&state, &provider.id).base == base.name || state.fallback.get(&provider.id) == Some(&base.name) {
+                    continue;
+                }
             }
             match sandboxes.warm_delete(provider, &base.name, false).await {
                 Ok(()) => {
@@ -703,34 +895,46 @@ impl Warm {
     }
 
     /// The base turned out not to boot (gone, or refused): forgotten, so
-    /// the next thread looks again.
+    /// the next thread looks again. The one that stands in, where the one
+    /// followed is not ready.
     pub fn forget(&self, provider: &SandboxProviderId) {
         let mut state = self.state();
-        state.ready.remove(provider);
+        if state.ready.remove(provider).is_none() {
+            state.fallback.remove(provider);
+        }
         state.boot_failures.remove(provider);
     }
 
     /// The base `base` gave a sandbox that would not run: forgotten, and
     /// not made again until it has waited out the failure. One the
-    /// provider no longer follows ([`Warm::follow`]) changes nothing.
+    /// provider no longer follows ([`Warm::follow`]) changes nothing but
+    /// that it stands in no more.
     pub fn broke(&self, provider: &SandboxProviderId, base: &str) {
         let mut state = self.state();
         if self.target_in(&state, provider).base != base {
+            state.spurn(provider, base);
             return;
         }
-        self.put_aside(&mut state, provider);
+        self.put_aside(&mut state, provider, base);
     }
 
-    fn put_aside(&self, state: &mut State, provider: &SandboxProviderId) {
+    /// `base`, the one `provider` follows, is not booted from until it has
+    /// waited out its failure, nor stands in for the next one's.
+    fn put_aside(&self, state: &mut State, provider: &SandboxProviderId, base: &str) {
+        state.spurned.insert((provider.clone(), base.to_owned()));
         state.ready.remove(provider);
         state.boot_failures.remove(provider);
         self.failed_in(state, provider);
     }
 
     /// The base `base` gave a sandbox that was reached: its run of ones
-    /// that did not run is over.
+    /// that did not run is over. One booted from again after it was put
+    /// aside may stand in again too.
     pub fn note_boot_ok(&self, provider: &SandboxProviderId, base: &str) {
         let mut state = self.state();
+        if state.ready.get(provider).map(String::as_str) == Some(base) {
+            state.spurned.remove(&(provider.clone(), base.to_owned()));
+        }
         if state.boot_failures.get(provider).is_some_and(|(of, _)| of == base) {
             state.boot_failures.remove(provider);
         }
@@ -739,11 +943,12 @@ impl Warm {
     /// The base `base` gave a sandbox that did not run, or was not reached.
     /// One such may be the provider's own glitch: the base is kept. The
     /// second in a row ([`BOOT_FAILURES_MOST`]) puts it aside, as
-    /// [`Warm::broke`] does. Whether it was. One the provider no longer
-    /// follows changes nothing.
+    /// [`Warm::broke`] does. Whether it was. One the provider neither
+    /// follows nor boots from meanwhile changes nothing.
     pub fn note_boot_failed(&self, provider: &SandboxProviderId, base: &str) -> bool {
         let mut state = self.state();
-        if self.target_in(&state, provider).base != base {
+        let followed = self.target_in(&state, provider).base == base;
+        if !followed && state.fallback.get(provider).map(String::as_str) != Some(base) {
             return false;
         }
         let failures = match state.boot_failures.get(provider) {
@@ -754,7 +959,11 @@ impl Warm {
             state.boot_failures.insert(provider.clone(), (base.to_owned(), failures));
             return false;
         }
-        self.put_aside(&mut state, provider);
+        if followed {
+            self.put_aside(&mut state, provider, base);
+        } else {
+            state.spurn(provider, base);
+        }
         true
     }
 
@@ -780,27 +989,41 @@ impl Warm {
         short
     }
 
-    /// Makes the provider's base of `target` off the caller's way, unless
-    /// that one is being made already. How it ended counts only while the
-    /// provider still follows `target`: checked under the same lock
-    /// [`Warm::follow`] takes, so a base of a release left behind is never
-    /// taken as ready, and its failure never cools the one followed now.
-    fn make(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider, target: Target) {
-        {
-            let mut state = self.state();
-            if state.making.get(&provider.id) == Some(&target.base) {
-                return;
-            }
-            state.making.insert(provider.id.clone(), target.base.clone());
+    /// Whether to make `provider`'s base of `target` now, noted as being made
+    /// if so: only while it is the one followed, and neither being made,
+    /// ready, nor waiting out a failure. Asked under the lock as the make
+    /// begins, whatever was so before its caller listed the provider's bases:
+    /// a caller that listed for a release left behind since never takes the
+    /// place of the make of the one followed now.
+    fn begin_make(&self, provider: &SandboxProviderId, target: &Target) -> bool {
+        let mut state = self.state();
+        let cooling = state.cooling.get(provider).is_some_and(|c| Instant::now() < c.until);
+        if self.target_in(&state, provider) != *target || state.making.get(provider) == Some(&target.base) || state.ready.contains_key(provider) || cooling {
+            return false;
+        }
+        state.making.insert(provider.clone(), target.base.clone());
+        true
+    }
+
+    /// Makes the provider's base of `target` off the caller's way, if it is
+    /// to be ([`Warm::begin_make`]), `turn` held until it ended. How it
+    /// ended counts only while the provider still follows `target`: checked
+    /// under the same lock [`Warm::follow`] takes, so a base of a release
+    /// left behind is never taken as ready, and its failure never cools the
+    /// one followed now.
+    fn make(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider, target: Target, turn: Option<tokio::sync::OwnedSemaphorePermit>) {
+        if !self.begin_make(&provider.id, &target) {
+            return;
         }
         let (me, places, provider) = (self.clone(), places.clone(), provider.clone());
         tokio::spawn(async move {
+            let _turn = turn;
             let made = me.make_in(&places.sandboxes, Some(&places), &provider, &target).await;
             match me.settle_made(&provider.id, &target, made) {
                 MakeEnd::Ready => me.retire_older(&places, &provider),
                 // Said each time it fails, which is at most once a wait.
-                MakeEnd::Failed(wait, why) => eprintln!("pill-hub: {}'s warm base could not be made, so its sandboxes boot cold; tried again in {} s: {why}", provider.name, wait.as_secs()),
-                MakeEnd::LeftBehind(made) => eprintln!("pill-hub: {}'s warm base {} was made for release {}, which its sandboxes no longer follow: never booted ({})", provider.name, target.base, target.version, if made { "made" } else { "not made" }),
+                MakeEnd::Failed(wait, why) => eprintln!("pill-hub: {}'s warm base could not be made, so its sandboxes boot from the one before it, or cold; tried again in {} s: {why}", provider.name, wait.as_secs()),
+                MakeEnd::LeftBehind(made) => eprintln!("pill-hub: {}'s warm base {} was made for release {}, which its sandboxes no longer follow: not taken as ready ({})", provider.name, target.base, target.version, if made { "made" } else { "not made" }),
             }
         });
     }
@@ -815,6 +1038,10 @@ impl Warm {
         if state.making.get(provider) == Some(&target.base) {
             state.making.remove(provider);
         }
+        // Made anew: whatever one of its name did before says nothing of it.
+        if let Ok(name) = &made {
+            state.spurned.remove(&(provider.clone(), name.clone()));
+        }
         if self.target_in(&state, provider) != *target {
             return MakeEnd::LeftBehind(made.is_ok());
         }
@@ -822,7 +1049,7 @@ impl Warm {
             Ok(name) => {
                 state.cooling.remove(provider);
                 state.boot_failures.remove(provider);
-                state.ready.insert(provider.clone(), name);
+                state.now_ready(provider, name);
                 MakeEnd::Ready
             }
             Err(why) if crate::sandbox_bin::is_push_limiter_wait(&why) => MakeEnd::Failed(self.waits_its_turn_in(&mut state, provider), why),
@@ -1002,36 +1229,54 @@ impl Warm {
     }
 
     /// Installs the shipped harnesses in a staging sandbox, one command
-    /// each, `each` at most and within `budget` for them all. One that
-    /// fails, or whose command never ends, is said, what it left half-made
-    /// let go, and the rest go on; a sandbox from the base installs it
-    /// before its first turn that needs it. An error where so few were
-    /// installed that the base is not to be saved ([`hollow`]).
+    /// each, [`STAGING_CONCURRENCY`] at once, `each` at most and within
+    /// `budget` for them all. One that fails, or whose command never ends,
+    /// is said, what it left half-made let go, and the rest go on. Those that
+    /// failed are then tried once more, one at a time, in what is left of
+    /// `budget`: beside the others, one may only have been too slow. Not where
+    /// none at all was installed: that is the provider's network, not their
+    /// number. A sandbox from the base installs one still missing before its
+    /// first turn that needs it. An error where so few were installed that
+    /// the base is not to be saved ([`hollow`]).
     async fn stage_harnesses(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str, target: &Target, each: Duration, budget: Duration) -> Result<(), String> {
-        let port = self.config.port.to_string();
+        use futures_util::stream::{self, StreamExt};
         let until = tokio::time::Instant::now() + budget;
-        let mut missing = Vec::new();
-        for harness in STAGED_HARNESSES {
-            let left = until.saturating_duration_since(tokio::time::Instant::now());
-            let skipped = |why: &str| eprintln!("pill-hub: {}'s warm base {} is made without {harness} (a sandbox installs it before its first turn that needs it): {why}", provider.name, target.base);
-            if left < INSTALL_LEAST {
-                skipped("staging ran out of time");
-                missing.push(harness);
-                continue;
+        // Each begun only as one before it ends, its time left taken then.
+        let installs = STAGED_HARNESSES.map(|harness| self.stage_harness(sandboxes, provider, staging, target, harness, each, until));
+        let mut installed: HashSet<&str> = stream::iter(installs).buffer_unordered(STAGING_CONCURRENCY).filter_map(std::future::ready).collect().await;
+        if !installed.is_empty() {
+            for harness in STAGED_HARNESSES {
+                if !installed.contains(harness) && until.saturating_duration_since(tokio::time::Instant::now()) >= INSTALL_LEAST {
+                    eprintln!("pill-hub: {}'s warm base {}: {harness} is tried once more, on its own", provider.name, target.base);
+                    installed.extend(self.stage_harness(sandboxes, provider, staging, target, harness, each, until).await);
+                }
             }
-            let within = each.min(left);
-            let most = within.saturating_sub(INSTALL_SPARE).as_secs().max(1).to_string();
-            let run = |script: &'static str| ["sh", "-c", script, "pill", port.as_str(), target.version.as_str(), harness, most.as_str()];
-            let why = match sandboxes.exec_in(provider, staging, &run(STAGING_INSTALL), None, within).await {
-                Ok((Some(0), _, _)) => continue,
-                Ok((code, out, err)) => crate::sandbox_bin::exec_failed(code, &out, &err),
-                Err(why) => why,
-            };
-            skipped(&why);
-            missing.push(harness);
-            let _ = sandboxes.exec_in(provider, staging, &run(STAGING_CLEAN), None, INSTALL_LEAST).await;
         }
+        let missing: Vec<&str> = STAGED_HARNESSES.into_iter().filter(|harness| !installed.contains(harness)).collect();
         hollow(&missing).map_or(Ok(()), Err)
+    }
+
+    /// [`Warm::stage_harnesses`], of `harness`: it, once installed; None
+    /// where it was not, which is said.
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_harness(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str, target: &Target, harness: &'static str, each: Duration, until: tokio::time::Instant) -> Option<&'static str> {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        let skipped = |why: &str| eprintln!("pill-hub: {}'s warm base {} has no {harness} yet (left out, a sandbox installs it before its first turn that needs it): {why}", provider.name, target.base);
+        if left < INSTALL_LEAST {
+            skipped("staging ran out of time");
+            return None;
+        }
+        let within = each.min(left);
+        let (port, most) = (self.config.port.to_string(), within.saturating_sub(INSTALL_SPARE).as_secs().max(1).to_string());
+        let run = |script: &'static str| ["sh", "-c", script, "pill", port.as_str(), target.version.as_str(), harness, most.as_str()];
+        let why = match sandboxes.exec_in(provider, staging, &run(STAGING_INSTALL), None, within).await {
+            Ok((Some(0), _, _)) => return Some(harness),
+            Ok((code, out, err)) => crate::sandbox_bin::exec_failed(code, &out, &err),
+            Err(why) => why,
+        };
+        skipped(&why);
+        let _ = sandboxes.exec_in(provider, staging, &run(STAGING_CLEAN), None, INSTALL_LEAST).await;
+        None
     }
 }
 
@@ -1163,7 +1408,8 @@ mod tests {
         let new = warm.target(&a);
         assert_eq!(new, Target { version: "0.2.0".into(), base: base_name_for("0.2.0", STAGING) });
         assert_eq!(warm.target(&b), old, "another provider's own");
-        assert!(!warm.state().ready.contains_key(&a), "the old base never booted again");
+        assert!(!warm.state().ready.contains_key(&a), "the old base is not the new one's");
+        assert_eq!(warm.state().fallback.get(&a), Some(&old.base), "it stands in until the new one is ready");
         assert!(!warm.retired_at(&a), "retired again once the new one is ready");
 
         // The old make fails after: nothing cools.
@@ -1173,9 +1419,9 @@ mod tests {
         // Or it is made after: never ready.
         assert_eq!(warm.settle_made(&a, &old, Ok(old.base.clone())), MakeEnd::LeftBehind(true));
         assert!(!warm.state().ready.contains_key(&a));
-        // An old base that broke changes nothing either.
+        // An old base that broke cools nothing either: it stands in no more.
         warm.broke(&a, &old.base);
-        assert!(!warm.cooling(&a));
+        assert!(!warm.cooling(&a) && !warm.state().fallback.contains_key(&a));
 
         // The new one's make counts.
         assert!(matches!(warm.settle_made(&a, &new, Err("no room".into())), MakeEnd::Failed(wait, _) if wait == Duration::from_secs(60)));
@@ -1249,11 +1495,442 @@ mod tests {
         assert!(!warm.note_boot_failed(&a, &base), "counted anew");
     }
 
+    /// The base before stands in until the new one is ready, through its
+    /// failures: put aside on its own at its second failed boot in a row, or
+    /// forgotten where it is gone, never cooling the new one. The first of
+    /// two releases moved past stands in for the last; one of a newer
+    /// release than the one followed never does; followed again, it is
+    /// ready as it was.
+    #[test]
+    fn the_base_before_stands_in_until_the_new_one_is_ready() {
+        let warm = Warm::new(follow_config());
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let old = warm.target(&a).base;
+        let fallback = || warm.state().fallback.get(&a).cloned();
+        let ready = || warm.state().ready.get(&a).cloned();
+        let begin = || {
+            *warm.state() = State::default();
+            warm.state().ready.insert(a.clone(), old.clone());
+            warm.follow(&a, "0.2.0");
+            assert_eq!((ready(), fallback()), (None, Some(old.clone())));
+            warm.target(&a)
+        };
+
+        let new = begin();
+        assert!(matches!(warm.settle_made(&a, &new, Err("no room".into())), MakeEnd::Failed(..)));
+        assert_eq!(fallback(), Some(old.clone()), "kept while the new one waits out its failure");
+        assert_eq!(warm.settle_made(&a, &new, Ok(new.base.clone())), MakeEnd::Ready);
+        assert_eq!((ready(), fallback()), (Some(new.base.clone()), None), "retired with the others now");
+
+        // Its boots counted as any base's.
+        begin();
+        assert!(!warm.note_boot_failed(&a, &old));
+        warm.note_boot_ok(&a, &old);
+        assert!(!warm.note_boot_failed(&a, &old), "counted anew");
+        assert_eq!(fallback(), Some(old.clone()));
+        assert!(warm.note_boot_failed(&a, &old), "the second in a row");
+        assert!(fallback().is_none() && !warm.cooling(&a), "the new one's make goes on");
+        assert!(!warm.note_boot_failed(&a, &old), "one no longer booted from");
+
+        // Gone from the provider.
+        begin();
+        warm.forget(&a);
+        assert_eq!(fallback(), None);
+
+        // Moved past twice before a base was made.
+        begin();
+        warm.follow(&a, "0.3.0");
+        assert_eq!(fallback(), Some(old.clone()));
+        // Back to its release: ready as it was.
+        warm.follow(&a, "0.1.0");
+        assert_eq!((ready(), fallback()), (Some(old.clone()), None));
+
+        // Back from a newer release: its base's `pill-node` would never be
+        // downgraded.
+        let new = begin();
+        assert_eq!(warm.settle_made(&a, &new, Ok(new.base.clone())), MakeEnd::Ready);
+        warm.follow(&a, "0.1.0");
+        assert_eq!((ready(), fallback()), (None, None));
+
+        for (theirs, ours, may) in [("1.0.4-redpill.6", "1.0.4-redpill.7", true), ("1.0.4-redpill.9", "1.0.4-redpill.10", true), ("1.0.4-redpill.7", "1.0.4-redpill.7", true), ("1.0.4-redpill.8", "1.0.4-redpill.7", false), ("1.0.4", "1.0.4-redpill.7", false)] {
+            assert_eq!(may_stand_in(&base_name_for(theirs, "echo"), ours), may, "{theirs} for {ours}");
+        }
+        assert!(!may_stand_in("someone-elses-base", "1.0.0"));
+        // A pre-release that reads as a staging's digest would, and is none.
+        for name in [base_name("1.0.0-stage.1"), base_name("1.0.0"), format!("{}-s1234567g", base_name("1.0.0"))] {
+            assert!(!may_stand_in(&name, "1.0.0"), "{name}");
+        }
+    }
+
+    /// The base followed that gave sandboxes that do not run never stands in
+    /// for the next release's, however it was found out, though the provider
+    /// lists it still and it is the last this hub made; nor where it was
+    /// booted from again after its wait. Made anew, or booted since, it does.
+    #[test]
+    fn a_base_that_broke_while_followed_never_stands_in_for_the_next() {
+        let dir = std::env::temp_dir().join(format!("pill-warm-broke-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let warm = Warm::new(WarmConfig { made: Some(dir.join("made.json")), ..follow_config() });
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let old = warm.target(&a);
+        let older = base_name_for("0.0.1", STAGING);
+        for made in [&older, &old.base] {
+            warm.made.as_ref().unwrap().add(a.as_str(), made);
+        }
+        let bases: Vec<_> = [&older, &old.base].map(|name| crate::sandboxes::WarmBase { name: name.clone(), id: None, gb: None, saved_at: None, state: Some("ready".into()) }).into();
+        let broke = || warm.broke(&a, &old.base);
+        let twice = || assert!(!warm.note_boot_failed(&a, &old.base) && warm.note_boot_failed(&a, &old.base));
+        let listed_again = || {
+            twice();
+            warm.state().now_ready(&a, old.base.clone());
+        };
+        let made_anew = || {
+            twice();
+            assert_eq!(warm.settle_made(&a, &old, Ok(old.base.clone())), MakeEnd::Ready);
+        };
+        let booted_since = || {
+            listed_again();
+            warm.note_boot_ok(&a, &old.base);
+        };
+        let cases: [(&str, &dyn Fn(), &String); 5] = [("broke", &broke, &older), ("two boots", &twice, &older), ("listed again", &listed_again, &older), ("made anew", &made_anew, &old.base), ("booted since", &booted_since, &old.base)];
+        for (how, then, stands_in) in cases {
+            *warm.state() = State::default();
+            warm.state().now_ready(&a, old.base.clone());
+            then();
+            warm.follow(&a, "0.2.0");
+            warm.find_fallback(&a, &warm.target(&a), &bases);
+            assert_eq!(warm.state().fallback.get(&a), Some(stands_in), "{how}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A provider's plugin in `dir` that keeps warm bases: each a file under
+    /// `bases`, each sandbox made noted in `made`. With `list-gate` there,
+    /// its first listing is held (`listing` there meanwhile) and answers what
+    /// it saw before, once that is gone.
+    #[cfg(unix)]
+    fn keeps_bases(dir: &std::path::Path) -> PathBuf {
+        std::fs::create_dir_all(dir.join("bases")).unwrap();
+        let program = dir.join("pill-sandbox-keeps-bases");
+        crate::sandbox_git::tests::exec_ready_script(
+            &program,
+            r#"#!/bin/sh
+here="$(dirname "$0")"
+c="$1"; shift
+case "$c" in
+describe) echo '{"api":1,"name":"Mock","create":["project","ttl","from","inbound","isolated"],"fields":{"warm_bases":true}}' ;;
+create) echo x >> "$here/made"; echo '{"id":"sb-1","state":"running"}' ;;
+status) echo '{"id":"sb-1","state":"running"}' ;;
+exec) shift 2; exec "$@" ;;
+destroy) echo '{"id":"sb-1","state":"destroyed"}' ;;
+warm) sub="$1"; shift
+  name=""; prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+  case "$sub" in
+  list) items=""; for b in "$here"/bases/*; do [ -e "$b" ] || continue; items="$items${items:+,}{\"name\":\"${b##*/}\",\"state\":\"ready\"}"; done
+    if [ -e "$here/list-gate" ] && mkdir "$here/listing" 2>/dev/null; then while [ -e "$here/list-gate" ]; do sleep 0.05; done; fi
+    echo "{\"bases\":[$items],\"next\":null}" ;;
+  save) : > "$here/bases/$name"; echo "{\"name\":\"$name\",\"state\":\"ready\"}" ;;
+  delete) rm -f "$here/bases/$name"; echo "{\"name\":\"$name\",\"deleted\":true}" ;;
+  esac ;;
+esac
+"#,
+        );
+        program
+    }
+
+    /// A hub's places, its record in `dir`, and what is to be held as long.
+    #[cfg(unix)]
+    fn places_at(dir: &std::path::Path) -> (Arc<crate::places::Places>, impl Sized) {
+        let data = dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = data.join("record.db");
+        crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&data.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = crate::record::Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let keys = Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        (crate::places::Places::new(Arc::new(crate::config::Config::at(&data)), record, keys), (transcripts, rx))
+    }
+
+    /// Waits for `so`, 20 s at most.
+    #[cfg(unix)]
+    async fn until(what: &str, so: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !so() {
+            assert!(Instant::now() < end, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// What stands in is only what the provider lists as ready. A hub
+    /// started again on a new release, nothing of the last in its memory,
+    /// takes the last base it noted as made; never one that broke, one being
+    /// saved, one of a newer release, nor one another made.
+    #[test]
+    fn a_hub_started_again_finds_the_base_before_among_those_it_made() {
+        let dir = std::env::temp_dir().join(format!("pill-warm-made-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = WarmConfig { version: "0.3.0".into(), base_name: base_name_for("0.3.0", STAGING), made: Some(dir.join("made.json")), ..follow_config() };
+        let warm = Warm::new(config);
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let target = warm.target(&a);
+        let [first, second, newer, foreign] = ["0.1.0", "0.2.0", "0.4.0", "0.2.5"].map(|v| base_name_for(v, STAGING));
+        for made in [&first, &second, &newer] {
+            warm.made.as_ref().unwrap().add(a.as_str(), made);
+        }
+        let listed = |bases: &[(&String, &str)]| bases.iter().map(|(name, state)| crate::sandboxes::WarmBase { name: (*name).clone(), id: None, gb: None, saved_at: None, state: Some((*state).to_owned()) }).collect::<Vec<_>>();
+        let found = |bases: &[(&String, &str)]| {
+            warm.find_fallback(&a, &target, &listed(bases));
+            warm.state().fallback.get(&a).cloned()
+        };
+        assert_eq!(found(&[(&first, "ready"), (&second, "ready"), (&newer, "ready"), (&foreign, "ready")]), Some(second.clone()), "the last made of an older release");
+        assert_eq!(found(&[(&first, "ready"), (&second, "saving")]), Some(first.clone()), "gone, or not ready: the one before");
+        assert_eq!(found(&[(&newer, "ready"), (&foreign, "ready")]), None);
+        assert_eq!(found(&[(&first, "ready"), (&second, "ready")]), Some(second.clone()));
+        warm.broke(&a, &second);
+        assert_eq!(found(&[(&first, "ready"), (&second, "ready")]), Some(first), "never the one that broke again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hub started again on a new release, through a provider's plugin: its
+    /// base is made before any thread asks, once however often it is asked
+    /// for; threads boot from the last release's base meanwhile, which is
+    /// retired once the new one is ready. Off, or at a provider that keeps
+    /// no warm bases, nothing is made.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_releases_base_is_made_in_the_background_while_the_last_ones_serves() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-background");
+        let program = keeps_bases(&dir);
+        let (places, _held) = places_at(&dir);
+        let mut provider = mock_provider(&program);
+        provider.fields.warm_bases = true;
+
+        let gate = dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let staging = format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display());
+        let version = crate::sandbox_bin::hub_release();
+        let config = WarmConfig { base_name: base_name_for(&version, &staging), staging: Some(staging.clone()), version, miss_quiet: Duration::ZERO, made: Some(dir.join("made.json")), ..follow_config() };
+        let made = || std::fs::read_to_string(dir.join("made")).unwrap_or_default().lines().count();
+
+        let off = Warm::new(WarmConfig { enabled: false, ..config.clone() });
+        off.ensure_in_background(&places, provider.clone());
+        let warm = Warm::new(config);
+        warm.ensure_in_background(&places, mock_provider(&program));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(made() == 0 && !warm.making_now(&provider.id) && !off.making_now(&provider.id));
+
+        let last = base_name_for("0.0.1", &staging);
+        std::fs::write(dir.join("bases").join(&last), "").unwrap();
+        warm.made.as_ref().unwrap().add(provider.id.as_str(), &last);
+        for _ in 0..5 {
+            warm.ensure_in_background(&places, provider.clone());
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        while made() == 0 {
+            assert!(Instant::now() < until, "never made");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for _ in 0..5 {
+            assert_eq!(warm.ready_base(&places, &provider).await.as_ref(), Some(&last), "the last release's meanwhile");
+        }
+        std::fs::remove_file(&gate).unwrap();
+        while warm.ready_base(&places, &provider).await.as_deref() != Some(warm.base()) || dir.join("bases").join(&last).exists() {
+            assert!(Instant::now() < until, "never ready, or the last one never retired");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(made(), 1, "made once");
+        assert!(warm.state().fallback.is_empty() && dir.join("bases").join(warm.base()).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The release followed moves on while a thread's look at the bases of the
+    /// one before is still out: that look, once answered, begins no make, so
+    /// the new release's is made once and stays the one noted as being made.
+    /// Nor does a look begin another make of a base made ready meanwhile: the
+    /// thread boots from it, not from the one that stood in.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_answered_after_the_release_moved_on_begins_no_make() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-raced");
+        let (places, _held) = places_at(&dir);
+        let gate = dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let staging = format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display());
+        let config = WarmConfig { base_name: base_name_for("0.1.0", &staging), staging: Some(staging.clone()), miss_quiet: Duration::ZERO, ..follow_config() };
+        // A look at the bases of the provider in `at`, held once it saw them.
+        let look = |at: &str, config: WarmConfig| {
+            let here = dir.join(at);
+            let mut provider = mock_provider(&keeps_bases(&here));
+            provider.fields.warm_bases = true;
+            provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{at}")).unwrap();
+            std::fs::write(here.join("list-gate"), "").unwrap();
+            let warm = Warm::new(config);
+            let asked = tokio::spawn({
+                let (warm, places, provider) = (warm.clone(), places.clone(), provider.clone());
+                async move { warm.ready_base(&places, &provider).await }
+            });
+            (here, provider, warm, asked)
+        };
+        let made = |here: &std::path::Path| std::fs::read_to_string(here.join("made")).unwrap_or_default().lines().count();
+
+        let (here, provider, warm, asked) = look("11", config.clone());
+        until("the first look", || here.join("listing").exists()).await;
+        warm.follow(&provider.id, "0.2.0");
+        let new = warm.target(&provider.id).base;
+        let making = || warm.state().making.get(&provider.id).cloned();
+        assert_eq!(warm.ready_base(&places, &provider).await, None);
+        assert_eq!(making().as_ref(), Some(&new));
+        std::fs::remove_file(here.join("list-gate")).unwrap();
+        assert_eq!(asked.await.unwrap(), None);
+        assert_eq!(making().as_ref(), Some(&new), "never the one left behind in its place");
+        assert_eq!(warm.ready_base(&places, &provider).await, None);
+        std::fs::remove_file(&gate).unwrap();
+        until("the new one ready", || warm.state().ready.get(&provider.id) == Some(&new)).await;
+        assert_eq!(made(&here), 1, "made once, and nothing else");
+
+        let made_at = dir.join("made.json");
+        let (here, provider, warm, asked) = look("12", WarmConfig { made: Some(made_at), ..config });
+        let last = base_name_for("0.0.1", &staging);
+        until("the second look", || here.join("listing").exists()).await;
+        warm.made.as_ref().unwrap().add(provider.id.as_str(), &last);
+        warm.state().fallback.insert(provider.id.clone(), last);
+        let target = warm.target(&provider.id);
+        assert_eq!(warm.settle_made(&provider.id, &target, Ok(target.base.clone())), MakeEnd::Ready);
+        std::fs::remove_file(here.join("list-gate")).unwrap();
+        assert_eq!(asked.await.unwrap(), Some(target.base), "the one just made ready");
+        assert!(!warm.making_now(&provider.id) && warm.state().fallback.is_empty());
+        assert_eq!(made(&here), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bases asked for in the background are made at no more than
+    /// [`BACKGROUND_PROVIDERS`] providers at once, the others' after; a
+    /// thread asking at one still waiting is not held up by it, and each is
+    /// made once.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bases_are_made_in_the_background_at_a_few_providers_at_once() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-few");
+        let (places, _held) = places_at(&dir);
+        let gate = dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let staging = format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display());
+        let version = crate::sandbox_bin::hub_release();
+        let warm = Warm::new(WarmConfig { base_name: base_name_for(&version, &staging), staging: Some(staging), version, miss_quiet: Duration::ZERO, ..follow_config() });
+        let providers: Vec<SandboxProvider> = (21..25)
+            .map(|n| {
+                let mut provider = mock_provider(&keeps_bases(&dir.join(n.to_string())));
+                provider.fields.warm_bases = true;
+                provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n}")).unwrap();
+                provider
+            })
+            .collect();
+        for provider in &providers {
+            warm.ensure_in_background(&places, provider.clone());
+        }
+        let making = || warm.state().making.len();
+        until("as many as may be", || making() == BACKGROUND_PROVIDERS).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(making(), BACKGROUND_PROVIDERS, "no more at once");
+        let waiting = providers.iter().find(|p| !warm.making_now(&p.id)).unwrap();
+        assert_eq!(warm.ready_base(&places, waiting).await, None);
+        assert!(warm.making_now(&waiting.id), "a thread's never waits its turn");
+        std::fs::remove_file(&gate).unwrap();
+        until("every one ready", || warm.state().ready.len() == providers.len()).await;
+        until("every turn back", || warm.background.available_permits() == BACKGROUND_PROVIDERS).await;
+        for n in 21..25 {
+            assert_eq!(std::fs::read_to_string(dir.join(n.to_string()).join("made")).unwrap().lines().count(), 1, "{n}: made once");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Harnesses whose install failed beside the others are tried once more,
+    /// each on its own, and the base is worth saving with them; one that fails
+    /// again is not tried a third time. Where none was installed at all, none
+    /// is tried again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_install_that_failed_beside_the_others_is_tried_once_more_on_its_own() {
+        use crate::sandbox_git::tests::{exec_ready_script, mock_provider, scratch};
+        let dir = scratch("staging-again");
+        let sandboxes = Sandboxes::new(Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()));
+        let program = dir.join("pill-sandbox-again");
+        // Both core harnesses are cut off the first time, `pi` every time,
+        // and all of them where `offline` is there.
+        exec_ready_script(
+            &program,
+            r#"#!/bin/sh
+here="$(dirname "$0")"
+case "$6" in *install-harness*) ;; *) exit 0 ;; esac
+mkdir -p "$here/running"
+: > "$here/running/${10}"
+sleep 0.2
+echo "${10} $(ls "$here/running" | wc -l | tr -d ' ')" >> "$here/tried"
+rm -f "$here/running/${10}"
+[ ! -e "$here/offline" ] || exit 124
+case "${10}" in
+claude-code|codex) if mkdir "$here/once-${10}" 2>/dev/null; then exit 124; fi ;;
+pi) exit 7 ;;
+esac
+"#,
+        );
+        let provider = mock_provider(&program);
+        let warm = Warm::new(follow_config());
+        let target = warm.target(&provider.id);
+        let tried = || std::fs::read_to_string(dir.join("tried")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, INSTALL_WITHIN, INSTALLS_BUDGET).await.expect("both core harnesses there after all");
+        assert_eq!(tried()[STAGED_HARNESSES.len()..], ["claude-code 1", "codex 1", "pi 1"], "{:?}", tried());
+
+        std::fs::remove_file(dir.join("tried")).unwrap();
+        std::fs::write(dir.join("offline"), "").unwrap();
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, INSTALL_WITHIN, INSTALLS_BUDGET).await.unwrap_err();
+        assert_eq!(tried().len(), STAGED_HARNESSES.len(), "{:?}", tried());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Staging's installs run beside one another, never more than
+    /// [`STAGING_CONCURRENCY`] at once, and every one of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staging_installs_no_more_at_once_than_it_may() {
+        use crate::sandbox_git::tests::{exec_ready_script, mock_provider, scratch};
+        let dir = scratch("staging-at-once");
+        let sandboxes = Sandboxes::new(Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap()));
+        let program = dir.join("pill-sandbox-at-once");
+        // Each install notes how many run beside it, itself among them.
+        exec_ready_script(
+            &program,
+            r#"#!/bin/sh
+here="$(dirname "$0")"
+mkdir -p "$here/running"
+: > "$here/running/${10}"
+sleep 0.3
+ls "$here/running" | wc -l >> "$here/beside"
+sleep 0.3
+rm -f "$here/running/${10}"
+"#,
+        );
+        let provider = mock_provider(&program);
+        let warm = Warm::new(follow_config());
+        warm.stage_harnesses(&sandboxes, &provider, "sb-1", &warm.target(&provider.id), INSTALL_WITHIN, INSTALLS_BUDGET).await.unwrap();
+        let beside: Vec<usize> = std::fs::read_to_string(dir.join("beside")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
+        assert_eq!(beside.len(), STAGED_HARNESSES.len());
+        assert!(beside.iter().all(|n| *n <= STAGING_CONCURRENCY) && beside.iter().any(|n| *n > 1), "{beside:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The hub's own staging runs in steps, none given longer than a
     /// provider lets one command run: its `pill-node` and its server's unit
-    /// first, then each harness alone. One that fails, is ended for taking
-    /// too long, or whose command never answers is cleaned up after, and
-    /// the rest installed; the base is saved all the same.
+    /// first, then each harness by a command of its own, and only then the
+    /// save. One that fails, is ended for taking too long, or whose command
+    /// never answers is cleaned up after, and the rest installed; the base
+    /// is saved all the same.
     #[cfg(unix)]
     #[tokio::test]
     async fn staging_runs_in_steps_and_one_slow_harness_never_costs_the_base() {
@@ -1286,14 +1963,23 @@ esac
         assert_eq!(warm.ready_and_save(&sandboxes, None, &provider, "sb-1", &target).await.as_deref(), Ok("a-base"));
         let steps = || std::fs::read_to_string(dir.join("steps")).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
         let install = |x: &str| format!("install {x} 105 90");
-        let want = ["ready - 60 -".to_owned(), install("antigravity"), install("claude-code"), install("codex"), "clean codex 30 90".into(), install("codex-security"), install("opencode"), install("pi"), install("muse"), "saved".into()];
-        assert_eq!(steps(), want);
+        let ran = steps();
+        assert_eq!((ran.first().map(String::as_str), ran.last().map(String::as_str)), (Some("ready - 60 -"), Some("saved")), "{ran:?}");
+        // The one that failed once more, and cleaned up after each time.
+        let mut want: Vec<String> = STAGED_HARNESSES.map(install).into();
+        want.extend([install("codex"), "clean codex 30 90".into(), "clean codex 30 90".into()]);
+        want.sort();
+        let mut between = ran[1..ran.len() - 1].to_vec();
+        between.sort();
+        assert_eq!(between, want);
+        let at = |step: &str| ran.iter().position(|s| s == step).unwrap();
+        assert!(at(&install("codex")) < at("clean codex 30 90"), "{ran:?}");
 
         // A command that never answers: the rest go on after it.
         std::fs::remove_file(dir.join("steps")).unwrap();
         std::fs::write(dir.join("hangs"), "").unwrap();
         warm.stage_harnesses(&sandboxes, &provider, "sb-1", &target, Duration::from_secs(2), INSTALLS_BUDGET).await.expect("two of seven missing, Claude Code there: still worth saving");
-        assert_eq!(steps().iter().filter(|s| s.starts_with("install")).count(), STAGED_HARNESSES.len());
+        assert_eq!(steps().iter().filter(|s| s.starts_with("install")).count(), STAGED_HARNESSES.len() + 2, "the two that failed once more");
         assert!(steps().contains(&"clean opencode 30 1".to_owned()), "{:?}", steps());
         // Out of time: none begun, and nothing worth saving.
         std::fs::remove_file(dir.join("steps")).unwrap();
@@ -1382,7 +2068,7 @@ esac
 case "$1" in --version) echo 'pill-node 0.1.0'; exit 0 ;; esac
 mkdir -p "$4/$2/1.0.0"
 echo "$2 ${{PILL_INSTALL_VERIFY_ISOLATED_HOME:-unset}}" >> "$HOME/asked"
-if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1" "$4/bin/.verify-pi"; echo 'no network' >&2; exit 7; fi
+if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1.0.0-99999999" "$4/bin/.verify-99999999-0123456789abcdef0123456789abcdef-pi"; echo 'no network' >&2; exit 7; fi
 "##,
                 dir.join("tools/sh").display()
             ),
@@ -1412,14 +2098,103 @@ if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1" "$4/bin/.verify-pi"
         assert!(asked.starts_with("antigravity unset
 claude-code 1
 ") && asked.lines().skip(1).all(|l| l.ends_with(" 1")), "{asked}");
-        // The same ones, in the same order, as the script the base is named for.
-        assert!(STAGING.contains("install-harness antigravity ") && STAGING.contains(&format!("for x in {}; do", STAGED_HARNESSES[1..].join(" "))));
+        // The same ones, begun in the same order, as many at once, as in the
+        // script the base is named for.
+        assert!(STAGING.contains(&format!("for x in {}; do", STAGED_HARNESSES.join(" "))) && STAGING.contains(&format!("[ \"$n\" -ge {STAGING_CONCURRENCY} ]")));
+        // What an install still running beside it is at (here, this test's
+        // own process), as `pill-node` names each: kept.
+        let (me, uuid) = (std::process::id(), "0123456789abcdef0123456789abcdef");
+        let others = [format!("managed/.tmp-codex-security-1.0.0-beta-2-{me}-{uuid}"), format!("managed/.tmp-verify-home-{me}-{uuid}"), format!("managed/node/.tmp-node-22.0.0-{me}-{uuid}"), format!("managed/codex/.link-1.0.0-{me}"), format!("managed/bin/.tmp-claude-{me}-{uuid}"), format!("managed/bin/.verify-{me}-{uuid}-codex-security"), "adapters/.tmp-1".to_owned()];
+        for other in &others {
+            std::fs::create_dir_all(dir.join(other)).unwrap();
+        }
         assert_eq!(run(STAGING_CLEAN, "pi"), (Some(0), String::new()));
-        for gone in [".tmp-pi", "pi/.link-1", "bin/.verify-pi"] {
+        for gone in [".tmp-pi", "pi/.link-1.0.0-99999999", "bin/.verify-99999999-0123456789abcdef0123456789abcdef-pi"] {
             assert!(!dir.join("managed").join(gone).exists(), "{gone}");
         }
+        for other in &others {
+            assert!(dir.join(other).exists(), "{other}: another's");
+        }
+        assert_eq!(run(STAGING_CLEAN, "antigravity"), (Some(0), String::new()));
+        assert!(!dir.join("adapters/.tmp-1").exists());
         assert!(dir.join("managed/codex/1.0.0").is_dir() && dir.join("adapters/antigravity/1.0.0").is_dir());
+
+        // One that cannot be removed never keeps the rest.
+        let rm = dir.join("tools/rm");
+        let real = std::fs::read_link(&rm).unwrap();
+        std::fs::remove_file(&rm).unwrap();
+        exec_ready_script(&rm, &format!("#!{}\nfor f in \"$@\"; do case \"$f\" in *stuck*) echo 'not permitted' >&2; exit 1 ;; esac; done\nexec {} \"$@\"\n", dir.join("tools/sh").display(), real.display()));
+        for (harness, stuck) in [("pi", "managed/.tmp-a-stuck"), ("antigravity", "adapters/.tmp-a-stuck")] {
+            for left in [stuck, "managed/.tmp-b"] {
+                std::fs::create_dir_all(dir.join(left)).unwrap();
+            }
+            assert_eq!(run(STAGING_CLEAN, harness).0, Some(0), "{harness}");
+            assert!(dir.join(stuck).exists() && !dir.join("managed/.tmp-b").exists(), "{harness}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The whole script, in every POSIX `sh` here: its installs run beside
+    /// one another, no more than it may; each that fails is said once, with
+    /// its own exit and words, and named at the end; the rest are in place,
+    /// and the script still ends well.
+    #[cfg(unix)]
+    #[test]
+    fn the_whole_script_installs_at_once_and_says_each_that_failed() {
+        use crate::sandbox_git::tests::exec_ready_script;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let shells: [(&str, &[&str]); 3] = [("sh", &[]), ("dash", &[]), ("bash", &["--posix"])];
+        for (shell, args) in shells {
+            let Some(program) = std::env::split_paths(&path).map(|d| d.join(shell)).find(|p| p.is_file()) else { continue };
+            assert!(std::process::Command::new(&program).args(args).args(["-n", "-c", STAGING]).status().unwrap().success(), "{shell}");
+            let dir = std::env::temp_dir().join(format!("pill-staging-whole-{shell}-{}-{}", std::process::id(), crate::now_ms()));
+            let _ = std::fs::remove_dir_all(&dir);
+            crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat", "rm", "date", "sleep", "ls", "wc"]);
+            let node = dir.join("home/bin/pill-node");
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(dir.join("running")).unwrap();
+            exec_ready_script(
+                &node,
+                &format!(
+                    r#"#!{}
+case "$1" in --version) echo 'pill-node 0.1.0'; exit 0 ;; esac
+: > "$HOME/running/$2"
+sleep 0.2
+ls "$HOME/running" | wc -l >> "$HOME/beside"
+sleep 0.2
+rm -f "$HOME/running/$2"
+case "$2" in codex) mkdir -p "$4/.tmp-codex"; echo 'no network'; exit 7 ;; muse) echo 'no build' >&2; exit 9 ;; esac
+mkdir -p "$4/$2/1.0.0"
+"#,
+                    dir.join("tools/sh").display()
+                ),
+            );
+            let out = std::process::Command::new(&program)
+                .args(args)
+                .args(["-c", STAGING, "pill", "41932", "0.1.0"])
+                .env_clear()
+                .env("PATH", dir.join("tools"))
+                .env("HOME", &dir)
+                .env("PILL_SANDBOX_HOME", dir.join("home"))
+                .env("PILL_SYSTEM_ADAPTERS_DIR", dir.join("adapters"))
+                .env("PILL_SYSTEM_HARNESSES_DIR", dir.join("managed"))
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.code(), Some(0), "{shell}: {said}");
+            assert!(said.contains("codex is not in this warm base (its install exited 7;") && said.contains("codex turn): no network"), "{shell}: {said}");
+            assert!(said.contains("muse is not in this warm base (its install exited 9;") && said.contains("muse turn): no build"), "{shell}: {said}");
+            assert!(said.ends_with("warning: this warm base is made without codex muse\n") && said.lines().count() == 3, "{shell}: {said}");
+            for harness in STAGED_HARNESSES {
+                let to = if harness == "antigravity" { "adapters" } else { "managed" };
+                assert_eq!(dir.join(to).join(harness).join("1.0.0").is_dir(), !["codex", "muse"].contains(&harness), "{shell}: {harness}");
+            }
+            assert!(!dir.join("managed/.tmp-codex").exists(), "{shell}: nothing half-made left");
+            let beside: Vec<usize> = std::fs::read_to_string(dir.join("beside")).unwrap().lines().map(|n| n.trim().parse().unwrap()).collect();
+            assert_eq!(beside.len(), STAGED_HARNESSES.len(), "{shell}");
+            assert!(beside.iter().all(|n| *n <= STAGING_CONCURRENCY) && beside.iter().any(|n| *n > 1), "{shell}: {beside:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Staging that fails says the plugin's own error (JSON on stdout,

@@ -664,12 +664,20 @@ html[data-u-at="phone"] .ap-page .us-row.us-segrow > .us-row-e > .u-seg {
 .ap-build-pv {
   min-width: 0;
 }
-/* The page is long and its Save is in its bar: the bar stays, and the preview stands under it. */
+/* The page is long and its Save is in its bar: the bar stays, and the preview stands under it. `--_ap-bar` is the bar's
+   height, as Builder.tsx `followPage` measures it (a phone's grows with its words); these are the first paint's.
+   `--_ap-top` is the column's own room over the preview (`.u-col`). */
 .us-page:has(> .u-body > .u-col > .ap-build) {
   --_ap-bar: 56px;
+  --_ap-top: 20px;
 }
 html[data-u-at="phone"] .us-page:has(> .u-body > .u-col > .ap-build) {
   --_ap-bar: calc(var(--u-bar) + var(--u-safe-t));
+  --_ap-top: 8px;
+}
+/* The frame starts its pane under the notch, and its bar keeps no second share (sidebar-ux.css): nor does this. */
+html[data-u-at="phone"] .app.r27.phn .us-page:has(> .u-body > .u-col > .ap-build) {
+  --_ap-bar: var(--u-bar);
 }
 .us-page:has(> .u-body > .u-col > .ap-build) > .u-bar {
   position: sticky;
@@ -689,7 +697,7 @@ html[data-u-at="phone"] .u-chip.ap-draft {
 .ap-build-c :is(button, input, select) {
   scroll-margin-block: calc(var(--_ap-bar) + 300px) 24px;
 }
-/* The card's column first in reading order and last on screen. `data-ap-wide` (Builder.tsx `followWidth`) is the width of
+/* The card's column first in reading order and last on screen. `data-ap-wide` (Builder.tsx `followPage`) is the width of
    the page's own column, as every switch below and the bar's tools take it: never the window's, of which the sidebar has
    its part. */
 .us-page[data-ap-wide] .ap-build {
@@ -708,11 +716,12 @@ html[data-u-at="phone"] .u-chip.ap-draft {
 html[data-u-at="desk"] .us-page[data-ap-wide] > .u-bar::after {
   display: block;
 }
-/* As Appearance's own where it is narrow: four whole rows, and no height of its own. */
+/* As Appearance's own where it is narrow: four whole rows, and no height of its own. It starts on the bar's foot, where it
+   is pinned, so it never moves over the Name under it; what fades below it (12) ends where the Name's card starts. */
 .us-page:not([data-ap-wide]) {
   .ap-build-pv {
-    padding-block: 12px;
-    margin-block: -12px 8px;
+    padding-block: var(--_ap-top) 12px;
+    margin-block: calc(-1 * var(--_ap-top)) 12px;
   }
   .ap-build-pv .ap-pv {
     --_pv-rows: 4;

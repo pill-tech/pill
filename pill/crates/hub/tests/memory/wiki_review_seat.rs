@@ -169,7 +169,7 @@ async fn a_wiki_review_is_held_to_maintaining_the_wiki_itself_on_every_surface()
             assert!(!theirs.contains(WIKI_REVIEW_FILES_REFUSED), "{surface}: the Hive's {tool}: {theirs}");
             // A name near a write's is never answered with one, as the
             // Hive's own discussion is.
-            let near = tool.trim_end_matches("_on_node");
+            let near = tool.trim_end_matches("_on_node").trim_end_matches("_to_node");
             let said = call(&w.hub, &review, &format!("near-write-{k}"), near, on_node.clone()).await.unwrap_err();
             assert!(said.contains("is not one of") && !AGENT_WRITE_TOOLS.iter().any(|write| said.contains(write)), "{surface}: {near}: {said}");
             let theirs = call(&w.hub, &talk, &format!("hive-near-write-{k}"), near, on_node.clone()).await.unwrap_err();

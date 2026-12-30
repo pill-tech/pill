@@ -1637,7 +1637,7 @@ pub async fn validate_plugin(path: &str, given: Option<&str>) -> (pill_proto::pl
     if !v.checks.iter().all(|c| c.ok || c.name == "name") {
         return finish(v, None);
     }
-    let probed = tokio::time::timeout(ATTACH_PROBE_WITHIN, pill_plugin::conformance::run(&dir, pill_plugin::conformance::Options::default())).await;
+    let probed = tokio::time::timeout(ATTACH_PROBE_WITHIN, pill_plugin::conformance::run(&dir, pill_plugin::conformance::Options { name_checked: true, ..Default::default() })).await;
     match probed {
         Ok(report) if report.checks.is_empty() => check(&mut v, "probe", false, "the conformance probe found nothing to check".into()),
         Ok(report) => {
@@ -1660,6 +1660,48 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
     }
 }
 
+/// A manifest with each of the words a setup screen shows (never a name, a
+/// value or a pattern it is read by) put on one line, with what would not
+/// be seen written out ([`pill_proto::places::escape_unseen_line`]): a
+/// plugin's own words never turn round, hide or forge a line of the screen
+/// they are on. Words to copy keep their lines and tabs, the rest written out
+/// so ([`pill_proto::places::escape_unseen_copy`]): what is copied is what is
+/// seen.
+fn plain_manifest(mut m: pill_plugin::manifest::Manifest) -> pill_plugin::manifest::Manifest {
+    use pill_proto::places::{escape_unseen_copy, escape_unseen_line};
+    let line = |text: &mut String| *text = escape_unseen_line(text);
+    let maybe = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_line(&t));
+    let copied = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_copy(&t));
+    maybe(&mut m.setup_note);
+    maybe(&mut m.summary);
+    for step in &mut m.setup_steps {
+        line(&mut step.text);
+        copied(&mut step.copy);
+    }
+    for tip in &mut m.tips {
+        line(&mut tip.title);
+        line(&mut tip.text);
+        copied(&mut tip.copy);
+    }
+    if let Some(pairing) = &mut m.pairing {
+        maybe(&mut pairing.hint);
+    }
+    for field in &mut m.auth {
+        line(&mut field.label);
+        maybe(&mut field.hint);
+        maybe(&mut field.placeholder);
+    }
+    for setting in &mut m.settings {
+        line(&mut setting.label);
+        maybe(&mut setting.hint);
+        maybe(&mut setting.placeholder);
+        for option in &mut setting.options {
+            line(&mut option.label);
+        }
+    }
+    m
+}
+
 /// The channel plugins a channel can be added with: one entry a provider
 /// of a channel, by its canonical name and the provider it goes through
 /// (`iMessage` by Sendblue, by Linq and by Photon are three entries, each
@@ -1673,9 +1715,10 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
 /// hand folded into it (newest first, then by id), with the channels of
 /// `channels` that run on it, so a member can find and remove one the
 /// picker never offers. Only the channels passed in are named: a caller
-/// passes the ones the reader may see. A plugin's name is served as
-/// [`crate::sandboxes::shown_name`] says it: one attached before names were
-/// checked may hold anything.
+/// passes the ones the reader may see. A plugin's name and version are
+/// served as [`crate::sandboxes::shown_name`] says them: one attached before
+/// they were checked may hold anything. So may the words of its manifest,
+/// which no check reads for it: [`plain_manifest`].
 pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
     use crate::sandboxes::shown_name;
     // Each entry: its canonical name, its provider, whether pill.dev ships
@@ -1728,7 +1771,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
         .map(|Entry { name, via, plugin, folded, .. }| {
             let package = Package::open(std::path::Path::new(&plugin.package)).ok();
             let icon = package.as_ref().and_then(|p| icon_svg(&p.dir, &p.manifest.icon));
-            let manifest = package.map(|p| p.manifest);
+            let manifest = package.map(|p| plain_manifest(p.manifest));
             let runs_on = |c: &Channel| c.plugin.as_deref().is_some_and(|id| folded.iter().any(|p| p.id == id));
             let using: Vec<&str> = channels.iter().filter(|&c| runs_on(c)).map(|c| c.name.as_str()).collect();
             let setting_up: Vec<&str> = channels.iter().filter(|&c| c.setting_up && runs_on(c)).map(|c| c.name.as_str()).collect();
@@ -1741,7 +1784,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
                 .filter(|p| p.source != PluginSource::BuiltIn)
                 .map(|p| {
                     let on: Vec<&str> = channels.iter().filter(|c| c.plugin.as_deref() == Some(p.id.as_str())).map(|c| c.name.as_str()).collect();
-                    json!({ "id": p.id, "name": shown_name(&p.name), "version": p.version, "channels": on })
+                    json!({ "id": p.id, "name": shown_name(&p.name), "version": shown_name(&p.version), "channels": on })
                 })
                 .collect();
             let line_setting = manifest.as_ref().and_then(|m| m.capabilities.line_setting.clone());
@@ -1761,7 +1804,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
                 "name": shown_name(&name),
                 "via": via.as_deref().map(shown_name),
                 "plugin_name": shown_name(&plugin.name),
-                "version": plugin.version,
+                "version": shown_name(&plugin.version),
                 "built_in": plugin.source == PluginSource::BuiltIn,
                 // Where a member signs up with the provider and finds its
                 // keys, from the installed package's manifest.
@@ -1804,7 +1847,9 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
 /// picker: each once by its id (the first folder wins), by name. Whether a
 /// channel plugin is installed, and whether a cloud sandbox uses a sandbox
 /// plugin, by its id or its folder. No manifest here is checked yet, so its
-/// `setup_note` is put on one line with what would not be seen written out.
+/// name and version are said as [`crate::sandboxes::shown_name`] says them,
+/// and its `setup_note` is put on one line with what would not be seen
+/// written out.
 pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAttachKind>, plugins: &[Plugin], providers: &[pill_proto::places::SandboxProvider]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1831,8 +1876,8 @@ pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAtt
             let resources = if of_kind == "sandbox" { manifest_resources(&manifest) } else { None };
             found.push(json!({
                 "id": id,
-                "name": if name.is_empty() { id.clone() } else { name },
-                "version": version,
+                "name": crate::sandboxes::shown_name(if name.is_empty() { &id } else { &name }),
+                "version": crate::sandboxes::shown_name(&version),
                 "kind": of_kind,
                 "path": path,
                 "built_in": manifest.get("built_in").and_then(Value::as_bool).unwrap_or(false),
@@ -3225,6 +3270,48 @@ mod tests {
         assert_eq!((&good["name"], &good["via"], &good["plugin_name"]), (&json!("Chat \u{1F468}\u{200D}\u{1F4BB}"), &json!("می\u{200C}خواهم"), &json!("Chat \u{1F468}\u{200D}\u{1F4BB} (می\u{200C}خواهم)")));
     }
 
+    /// The words of an attached package's manifest are served in plain text,
+    /// each on one line, and what is read by the hub or the app (a name, a
+    /// value, a pattern) as it is; ordinary words are untouched, as every
+    /// one of what pill.dev ships is.
+    #[test]
+    fn the_catalog_says_a_manifests_words_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("pill-catalog-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/linq");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped.join(pill_plugin::manifest::FILE)).unwrap()).unwrap();
+        const BAD: &str = " Safe\u{202E}ti\n\tforged\u{200B} ";
+        const SAID: &str = "Safe\\u{202e}ti forged\\u{200b}";
+        const FINE: &str = "Café 沙箱, می\u{200C}خواهم \u{2601}\u{FE0F}  `code`";
+        manifest["setup_note"] = json!(BAD);
+        manifest["summary"] = json!(BAD);
+        manifest["setup_steps"] = json!([{ "text": BAD, "copy": "/new\u{202E}bot\n\t/next\ta" }, { "text": FINE }]);
+        manifest["tips"] = json!([{ "title": BAD, "text": BAD, "copy": "/set\u{200B}" }, { "title": FINE, "text": FINE, "copy": FINE }]);
+        manifest["pairing"] = json!({ "mode": "none", "hint": BAD });
+        manifest["auth"] = json!([{ "name": "api_token", "kind": "secret", "label": BAD, "hint": BAD, "placeholder": BAD, "pattern": "\\S+" }]);
+        manifest["settings"] = json!([{ "name": "plan", "label": BAD, "hint": BAD, "placeholder": BAD, "default": "auto", "options": [{ "value": "auto", "label": BAD }] }]);
+        std::fs::write(dir.join(pill_plugin::manifest::FILE), manifest.to_string()).unwrap();
+        let mut old = plugin("dev.example.words", "Words", false, 2, &dir.display().to_string());
+        old.version = "1\u{202E}0\n".into();
+        let listed = catalog(&[old], &[]);
+        let e = &listed[0];
+        assert_eq!((&e["setup_note"], &e["summary"], &e["pairing"]["hint"], &e["version"]), (&json!(SAID), &json!(SAID), &json!(SAID), &json!("1\\u{202e}0")));
+        assert_eq!(e["setup_steps"], json!([{ "text": SAID, "copy": "/new\\u{202e}bot\n\t/next\ta" }, { "text": FINE }]));
+        assert_eq!(e["tips"], json!([{ "title": SAID, "text": SAID, "copy": "/set\\u{200b}" }, { "title": FINE, "text": FINE, "copy": FINE }]));
+        let auth = &e["auth"][0];
+        assert_eq!((&auth["name"], &auth["label"], &auth["hint"], &auth["placeholder"], &auth["pattern"]), (&json!("api_token"), &json!(SAID), &json!(SAID), &json!(SAID), &json!("\\S+")));
+        let setting = &e["settings"][0];
+        assert_eq!((&setting["name"], &setting["label"], &setting["hint"], &setting["placeholder"], &setting["default"]), (&json!("plan"), &json!(SAID), &json!(SAID), &json!(SAID), &json!("auto")));
+        assert_eq!(setting["options"], json!([{ "value": "auto", "label": SAID }]));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["sendblue", "linq", "photon", "telegram", "whatsapp"] {
+            let dir = shipped.with_file_name(name);
+            let m = Package::open(&dir).unwrap_or_else(|why| panic!("{name}: {why}")).manifest;
+            assert_eq!(plain_manifest(m.clone()), m, "{name}");
+        }
+    }
+
     #[test]
     fn the_catalog_folds_an_unused_duplicate_and_says_how_a_plugin_holds_a_burst() {
         let sendblue = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue").display().to_string();
@@ -3609,9 +3696,10 @@ mod available_tests {
         {
             let dir = root.join(at.to_string());
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(pill_plugin::manifest::FILE), serde_json::json!({ "id": "dev.example.note", "name": "Note", "kind": "channel", "setup_note": note }).to_string()).unwrap();
+            std::fs::write(dir.join(pill_plugin::manifest::FILE), serde_json::json!({ "id": "dev.example.note", "name": "No\u{202E}te", "version": "1.0.0\u{200B}", "kind": "channel", "setup_note": note }).to_string()).unwrap();
             let listed = available(std::slice::from_ref(&root), None, &[], &[]);
             assert_eq!(listed[0]["setup_note"], said, "{note:?}");
+            assert_eq!((&listed[0]["name"], &listed[0]["version"]), (&serde_json::json!("No\\u{202e}te"), &serde_json::json!("1.0.0\\u{200b}")));
             std::fs::remove_dir_all(&dir).unwrap();
         }
         let _ = std::fs::remove_dir_all(&root);

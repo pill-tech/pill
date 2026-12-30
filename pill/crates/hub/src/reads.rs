@@ -8818,10 +8818,10 @@ fn drop_lists(answer: &mut Value, pointer: &str, prefix: &str, more: &mut serde_
 
 /// Whether a sandbox provider's row (`placement::ProviderQueue`) says
 /// nothing a check-in acts on: nothing waits for it, and it is neither
-/// cooling, skipped nor over its budget.
+/// cooling, skipped, over its budget nor pinned-only.
 fn quiet_provider(provider: &Value) -> bool {
     let waits = ["queued", "pinned_queued", "spool_waiting"].iter().any(|key| provider[*key].as_u64().is_some_and(|n| n > 0));
-    let troubled = ["over_budget", "skipped_after_failures"].iter().any(|key| provider[*key] == true);
+    let troubled = ["over_budget", "skipped_after_failures", "pinned_only"].iter().any(|key| provider[*key] == true);
     !waits && !troubled && provider["cooling_s"].is_null()
 }
 
@@ -18670,6 +18670,8 @@ mod check_in_state_cap {
             spool_waiting: 0,
             thread_vms: 4,
             threads_sleeping: 9,
+            pinned_only: false,
+            pinned_remaining_s: None,
         }
     }
 
@@ -18738,6 +18740,7 @@ mod check_in_state_cap {
         assert!(!quiet(|p| p.over_budget = true));
         assert!(!quiet(|p| p.skipped_after_failures = true));
         assert!(!quiet(|p| p.cooling_s = Some(0)));
+        assert!(!quiet(|p| p.pinned_only = true));
     }
 
     /// Quiet sandbox providers go before anything else is given up: with

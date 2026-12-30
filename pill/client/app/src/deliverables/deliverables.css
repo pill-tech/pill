@@ -936,9 +936,10 @@ input:placeholder-shown~.dlv-clear{display:none}
 /* Send updates to thread is the notice's footer buttons' own pill (`.btn.pri`, board9a.css): the same height, padding,
    radius, type and press as Dismiss, Start new thread and Comment beside it wherever the tray is drawn (the notice's
    column, Expanded, the phone's), a finger's 44px under one, and 44px in a phone-sized window with a mouse as the
-   footer's buttons are there. Its hover dims as theirs does, never washed to the quiet buttons' hover; its press is
-   theirs, a 1px drop at once (never the tools' eased scale). */
-.dlv-tray-foot .dlv-btn.is-primary{height:32px;min-height:32px;padding:0 12px;border-radius:var(--u-r-pill,999px);background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);white-space:nowrap;flex:none}
+   footer's buttons are there. With a mouse that is the kit's 32px, or a control's height (`--u-tap`) where larger text or
+   Comfortable makes it more (Compact's is less: 28px). Its hover dims as theirs does, never washed to the quiet buttons'
+   hover; its press is theirs, a 1px drop at once (never the tools' eased scale). */
+.dlv-tray-foot .dlv-btn.is-primary{height:32px;min-height:var(--u-tap);padding:0 12px;border-radius:var(--u-r-pill,999px);background-color:var(--u-button);color:var(--u-on-button);font:var(--u-t-ui);white-space:nowrap;flex:none}
 @media (hover:hover){.dlv-tray-foot .dlv-btn.is-primary:hover:not(:disabled){background-color:var(--u-button);opacity:.84}}
 .dlv-tray-foot .dlv-btn.is-primary.is-primary:active:not(:disabled){transform:translateY(1px);transition:none}
 @media (pointer:coarse){.dlv-tray-foot .dlv-btn.is-primary{height:auto;min-height:44px;padding:0 12px}}

@@ -1986,6 +1986,95 @@ function checkAgentGuidance(m, err) {
   const tags = Array.isArray(hints.capability_tags) ? hints.capability_tags : [];
   if (tags.length < 2) err(`agent_hints.capability_tags has ${tags.length}: a built-in gives at least 2`);
   checkExcludeTerms(hints.exclude_terms, err);
+  if (m.runtime?.mode === 'cli' && !m.runtime.run_folder) {
+    for (const example of hints.quick_examples ?? []) {
+      for (const word of relativeExamplePaths(example, NOT_PATHS[m.id])) err(`agent_hints.quick_examples names the relative path ${JSON.stringify(word)} (${JSON.stringify(example)}): with no runtime.run_folder every run starts in a fresh, empty working folder removed when it ends, so an example names files and folders by absolute path (/absolute/path/...)`);
+    }
+  }
+}
+
+// A CLI's quick examples name files and folders by absolute path: with no
+// `runtime.run_folder`, every run (local, owner-step or proxied) starts in a
+// fresh, empty `runs/<id>` working folder removed when it ends
+// (`crates/node/src/integrations.rs` `prepare()`), so a relative input names
+// nothing, a scan of `.` finds nothing, and a relative output is deleted with
+// the folder. One with a `run_folder` starts in the thread's own folder on the
+// thread's own machine, where a relative path is the right one, and is not
+// held to this. A word is a
+// relative path when it is `.`, `..` or starts `./`, `../` or `.name/`; has a
+// file extension of EXAMPLE_PATH_EXTENSIONS (a bare glob such as `*.jpg`
+// included); starts `~` (nothing expands it: it is a folder named `~`); ends
+// in `/`; or is the folder or file base a path flag (EXAMPLE_OUTPUT_FLAGS:
+// outputs, -chdir, --root and the like) takes. A trailing `:` or `,` (prose
+// after the path) is not part of it, and an apostrophe inside a word
+// (`member's`) is a letter, not a quote. Absolute paths, `<placeholders>`,
+// `$VARS`, URLs, `integration_*` hub tools, output formats and sort orders
+// after a path flag (`-o none`, `--dir desc`), domain names (a host after
+// DOMAIN_FLAGS or `domain(s)`, or one of three or more labels such as
+// `get.helm.sh`) and the words a manifest lists in NOT_PATHS (an API path
+// such as `secret/`) are not.
+const EXAMPLE_PATH_EXTENSIONS = new Set(('json jsonl ndjson yaml yml toml md markdown txt csv tsv xml html htm pdf doc docx xls xlsx ppt pptx odt epub ipynb py qmd rmd typ tex bib lean rego sql sh tape otio ' +
+  'mp3 mp4 m4a wav flac mov mkv webm avi png jpg jpeg gif webp svg tif tiff heic step stp stl glb gltf 3mf obj dxf scad kicad_pcb kicad_sch kicad_pro zip tar gz tgz ' +
+  'fa fasta fq fastq bam sam cram vcf bed sarif spdx journal ledger beancount excalidraw mmd tf tfplan yar yara bin gguf ics db sqlite log ts js mjs tsx jsx rs go sol mdx srt vtt ocio exr usd usda usdz pub bundle exe dll apk ipa dmg whl jar iso img parquet duckdb wasm so dylib').split(' '));
+const EXAMPLE_OUTPUT_FLAGS = new Set(['-o', '-of', '--out', '--output', '--out-dir', '--outdir', '--output-dir', '--output-path', '--output-file', '--outfile', '--filename', '--dest', '--dst-path', '--output-diff', '--sidecar', '-chdir', '--chdir', '--cwd', '--dir', '--root', '--workdir', '--config']);
+const DOMAIN_FLAGS = new Set(['--domain', '--domains', '--host', '--hostname', '--site', '--zone', '--alias']);
+const DOMAIN_WORDS = new Set(['domain', 'domains', 'dns', 'zone', 'zones', 'alias', 'aliases']);
+const NOT_A_PATH_AFTER_FLAG = /^(json|jsonl|yaml|yml|wide|table|text|tsv|csv|ndjson|sarif|html|xml|name|tree|raw|none|md|markdown|plain|pretty|junit|github|asc|desc|-)$/i;
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/;
+const NOT_PATHS = {
+  'dev.pill.huggingface': ['.'],
+  'dev.pill.openbao': ['secret/'],
+};
+function exampleWords(example) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  const chars = [...example];
+  chars.forEach((ch, i) => {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else word += ch;
+    } else if (ch === "'" && word && /[\p{L}\p{N}]$/u.test(word) && /\p{L}/u.test(chars[i + 1] ?? '')) {
+      word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      word ??= '';
+    } else if (/\s/.test(ch)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else word = (word ?? '') + ch;
+  });
+  if (word !== null) words.push(word);
+  return words;
+}
+function relativeExamplePaths(example, notPaths = []) {
+  if (/^integration_/.test(example)) return [];
+  const found = [];
+  const words = exampleWords(example);
+  const relative = (value, afterOutputFlag, afterDomainWord) => {
+    if (!value || /^[/<$]/.test(value) || value.includes('://') || /\s/.test(value) || notPaths.includes(value)) return false;
+    if (value === '~' || value.startsWith('~/')) return true;
+    if (value === '.' || value === '..' || /^\.{1,2}\//.test(value) || /^\.\w[\w.-]*\//.test(value)) return true;
+    if (/^[\w.-]+(\/[\w.-]*)*\/$/.test(value)) return true;
+    if (DOMAIN.test(value) && (afterDomainWord || value.split('.').length >= 3)) return false;
+    const file = value.match(/^[\w{*][\w.{}*-]*(?:\/[\w*.{}-]+)*\.([A-Za-z][\w]*)$/);
+    if (file && EXAMPLE_PATH_EXTENSIONS.has(file[1].toLowerCase())) return true;
+    return afterOutputFlag && /^[\w][\w.-]*(\/[\w.-]+)*$/.test(value) && !NOT_A_PATH_AFTER_FLAG.test(value);
+  };
+  words.forEach((word, i) => {
+    const prev = i > 0 ? words[i - 1] : '';
+    const eq = word.match(/^(-{1,2}[\w-]+)=(.*)$/);
+    const values = eq
+      ? [[eq[2], EXAMPLE_OUTPUT_FLAGS.has(eq[1]), DOMAIN_FLAGS.has(eq[1])]]
+      : [[word, EXAMPLE_OUTPUT_FLAGS.has(prev), DOMAIN_FLAGS.has(prev) || DOMAIN_WORDS.has(prev) || (i > 1 && DOMAIN_WORDS.has(words[i - 2]) && /^[a-z]+$/.test(prev))]];
+    for (const [value, afterOutputFlag, afterDomainWord] of values) {
+      for (const raw of value.split(';')) {
+        const part = raw.replace(/[:,]+$/, '');
+        if (!part.startsWith('-') && relative(part, afterOutputFlag, afterDomainWord)) found.push(part);
+      }
+    }
+  });
+  return found;
 }
 
 // agent_hints.exclude_terms, optional: the words or phrases that keep a task
@@ -5647,6 +5736,43 @@ async function selfTest() {
     ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: `One.${sep}Two.` }).some((w) => w.includes('one line')), `a recommend_when with a ${name} is refused`);
   }
   ok(guided({ summary_line: 'x', capability_tags: ['a'], recommend_when: 'Trim video.' }).some((w) => w.includes('at least 2')), 'one capability tag is refused');
+  // A CLI's quick examples name files by absolute path, unless its runs start
+  // in the thread's own folder (`runtime.run_folder`).
+  const pathsSaid = (examples, id = 'dev.pill.x', runtime = { mode: 'cli' }) => {
+    const out = [];
+    checkAgentGuidance({ id, built_in: true, runtime, agent_hints: { capability_tags: ['a', 'b'], recommend_when: 'Convert video.', quick_examples: examples } }, (why) => out.push(why));
+    return out;
+  };
+  for (const relative of ['pandoc notes.md -o /absolute/path/notes.docx', 'pandoc /absolute/path/notes.md -o notes.docx', 'trivy fs --format json .', 'opa test ./policies', 'zizmor .github/workflows/ci.yml', 'kicad-cli pcb export gerbers -o fab/ /absolute/path/board.kicad_pcb',
+    'jupyter-nbconvert --to script --output-dir out /absolute/path/a.ipynb', 'lighthouse https://example.com --output-path=./report.json', 'tofu -chdir=infra init', 'cq-cli --outfile /absolute/path/a.stl;b.glb', 'helm template r ../chart', 'forge build --root project']) {
+    ok(pathsSaid([relative]).some((w) => w.includes('relative path')), `a relative path in a CLI's quick example is refused: ${relative}`);
+  }
+  for (const fine of ['pandoc /absolute/path/notes.md -o /absolute/path/notes.docx', 'aws ec2 describe-instances --region eu-west-1 --output json', 'kubectl get pods -A -o wide', 'hcloud server list -o json', "actionlint -format '{{json .}}' /absolute/path/to/repo/.github/workflows/ci.yml",
+    'gh pr list --repo OWNER/REPO --json number,title', 'datasets download genome accession GCF_000005845.2 --filename /absolute/path/ecoli.zip', 'cosign tree ghcr.io/org/app:1.0', 'samtools view -c -q 30 /absolute/path/a.bam chr1:100000-200000',
+    "duckdb -csv -c \"DESCRIBE SELECT * FROM '/absolute/path/sales.csv'\"", 'vercel api /v7/deployments -q state=ERROR', 'integration_appdrop_publish with path build/App.ipa', 'tesseract /absolute/path/r.png stdout', 'hf download <repo_id> <file>', 'ical add "Team sync" -c Work -o json']) {
+    ok(pathsSaid([fine]).length === 0, `an absolute, non-path or placeholder word passes: ${fine}`);
+  }
+  // Hardened (home paths, bare globs, trailing prose, apostrophes, formats,
+  // sort orders and domains).
+  for (const [relative, word] of [['magick mogrify -path /absolute/path/thumbs ~/photos/a.jpg', '~/photos/a.jpg'], ['bw export --output ~/vault.json', '~/vault.json'], ['tar -C ~ -xf /absolute/path/a.tar', '~'],
+    ['magick mogrify -thumbnail 256x256 *.jpg', '*.jpg'], ["magick mogrify -thumbnail 256x256 '*.jpg'", '*.jpg'], ['squawk src/**/*.sql', 'src/**/*.sql'],
+    ['comfyui run --workflow wan_video_api.json: submit without --wait', 'wan_video_api.json'], ['pandoc a.md, b.md -o /absolute/path/out.docx', 'a.md'],
+    ["the member's notes.md -o /absolute/path/out.docx", 'notes.md'], ['install.sh --domain example.sh', 'install.sh'], ['bash setup.py', 'setup.py'], ['sh scripts/deploy.sh', 'scripts/deploy.sh'], ['-o out', 'out']]) {
+    const said = pathsSaid([relative]);
+    ok(said.some((w) => w.includes(`relative path ${JSON.stringify(word)}`)), `a relative path in a CLI's quick example is refused: ${relative} (${word})`);
+  }
+  for (const fine of ["comfyui download <prompt_id> --out-dir /absolute/path/renders: save a finished job's images", "rg 'TODO' /absolute/path/to/repo: the member's open notes", "pandoc /absolute/path/a.md -o /absolute/path/b.docx: it's quick",
+    '/absolute/path/a.md, /absolute/path/b.md', "magick mogrify -path /absolute/path/thumbs '/absolute/path/photos/*.jpg'", 'trivy image -o none alpine:3.20', 'tool report -o md', 'gh issue list --dir desc', 'tool ls --dir asc', 'tool ls --output=none',
+    'hostinger domains add example.sh', 'hostinger domains check example.so', 'netlify sites:create --domain example.md', 'tool --host=api.example.rs', 'tool dns records example.py', 'curl get.helm.sh', 'fetch docs.example.rs/x', 'open www.example.so']) {
+    const said = pathsSaid([fine]);
+    ok(said.length === 0, `an absolute, non-path or placeholder word passes: ${fine}${said.length ? ` (${said.join('; ')})` : ''}`);
+  }
+  ok(exampleWords("the member's 'a b'").join('|') === "the|member's|a b", "an apostrophe inside a word is a letter; a quote at a word's start opens a string");
+  ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'remote_mcp' }).length === 0, 'an MCP integration\'s examples (tool calls, not a command line) are not held to it');
+  for (const run_folder of ['thread', 'thread_or_profile']) {
+    ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'cli', run_folder }).length === 0, `a CLI started in the thread's own folder (run_folder ${run_folder}) may name a file relative to it`);
+  }
+  ok(pathsSaid(['bao kv list secret/'], 'dev.pill.openbao').length === 0 && pathsSaid(['bao kv list secret/']).length > 0, 'a word NOT_PATHS lists for that integration alone passes');
   ok(guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: '\ufeffTrim video.' }).some((w) => w.includes('starts or ends')), 'a recommend_when starting with a byte order mark is refused');
   const excluded = (exclude_terms) => guided({ summary_line: 'x', capability_tags: ['a', 'b'], recommend_when: 'Trim video.', exclude_terms });
   ok(excluded(['video', 'mp4', 'short film', '3d-print']).length === 0, 'exclude_terms of words and phrases pass');

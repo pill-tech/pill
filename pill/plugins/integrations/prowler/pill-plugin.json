@@ -853,16 +853,16 @@
       "iac"
     ],
     "quick_examples": [
-      "prowler aws --profile audit --compliance cis_4.0_aws --output-formats json-ocsf -o ./prowler-out --no-banner",
+      "prowler aws --profile audit --compliance cis_4.0_aws --output-formats json-ocsf -o /absolute/path/prowler-out --no-banner",
       "prowler aws --list-compliance",
-      "prowler kubernetes --context prod --severity critical high --output-formats json-ocsf --no-banner",
-      "prowler iac --scan-path ./infra --output-formats json-ocsf -o ./prowler-out --no-banner"
+      "prowler kubernetes --context prod --severity critical high --output-formats json-ocsf -o /absolute/path/prowler-out --no-banner",
+      "prowler iac --scan-path /absolute/path/infra --output-formats json-ocsf -o /absolute/path/prowler-out --no-banner"
     ],
     "safety_notes": [
       "Scans read cloud APIs with the machine's own credentials: use a read-only audit role (AWS SecurityAudit + ViewOnlyAccess, Azure Reader, GCP Viewer).",
       "A full scan can take a long time: narrow it with --service, --check, --compliance or --region and give it a long timeout.",
       "Read-only callers cannot send findings anywhere (Security Hub, S3, Slack, Prowler Cloud, Shodan), validate found secrets or load a mutelist (-w; an AWS Lambda ARN mutelist invokes the function); --fixer (changes resources) and --kubeconfig-file (a kubeconfig can run commands) are admin only.",
-      "Exit code 3 means checks failed (findings), not that the run broke.",
+      "Exit code 3 means checks failed (findings), not that the run broke. Always pass an absolute -o: without it, reports go to an output folder in the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends.",
       "The iac and image providers need Trivy on the same machine: the Trivy integration installed there, or trivy on its PATH. The dashboard and custom check folders are blocked."
     ]
   },

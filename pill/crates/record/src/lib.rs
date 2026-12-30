@@ -89,6 +89,7 @@ pub use reduce::setting::{names_by_parts as ask_names_by_parts, sandbox_sizing_m
 pub use reduce::check_ins::{CheckInRetention, CHECK_INS_KEPT_FOR, CHECK_INS_KEPT_MOST, CHECK_INS_SWEPT_MOST, CHECK_IN_IDLE_GRACE};
 pub use reduce::channel::{steers_waiting_channel_messages, WORKSPACE_ROUTINE_CHANNEL_REFUSED};
 pub use reduce::run::{joined_since, peer_answer_text, senders_words, stop_keeps, utc_second, FAILED, FOLDED, MOVED_OFF_SANDBOX, STOP_KEPT, TURN_PLACEMENT_REFUSED};
+pub use reduce::routine::READS_ACROSS_WALL;
 pub use reduce::item::covered_by_parent;
 pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
@@ -100,7 +101,7 @@ pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_P
 pub use said::{NoTranscripts, Said, Transcripts};
 pub use schema::{verify as verify_schema, SchemaError};
 pub use hub::{is_assistant_main_thread, machine_out_of_reach, HubTickTiming, OutOfReach, PeerAnswerWaits, PlacementGate, PreparedCheckIn, SandboxWaiter, SettleTiming, NO_PLACE_CONFINED, NO_PLACE_UNPLACED, NO_PLACE_SEALED, POOL_SEALED, SANDBOX_STRADDLES};
-pub use store::{attachments_named_in, channel_delivered_command, channel_send_failed_command, ApplyTiming, AttachmentsNamed, Checkpoint, Checkpointed, CrossProjectPulse, OpenThread, ProjectPulseDelta, ProjectPulseDeltaRead, QueuedHelper, RecordStore, RegisteredWork, RowKey, SidebarPagePublishTarget, SqliteStore, StoreError, TickTiming, DEFAULT_AUTO_SETTLE_SWEEP_MS, DEFAULT_BOARD_SWEEP_MS, DEFAULT_CHECK_IN_SWEEP_MS, READER_CACHE_KIB, READER_MMAP_BYTES, WAL_SIZE_LIMIT, WRITER_CACHE_KIB};
+pub use store::{attachments_named_in, channel_delivered_command, channel_send_failed_command, ApplyTiming, AttachmentsNamed, Checkpoint, Checkpointed, CrossProjectPulse, OpenThread, PickupClaims, ProjectPulseDelta, ProjectPulseDeltaRead, QueuedHelper, RecordStore, RegisteredWork, RowKey, SidebarPagePublishTarget, SqliteStore, StoreError, TickTiming, DEFAULT_AUTO_SETTLE_SWEEP_MS, DEFAULT_BOARD_SWEEP_MS, DEFAULT_CHECK_IN_SWEEP_MS, READER_CACHE_KIB, READER_MMAP_BYTES, WAL_SIZE_LIMIT, WRITER_CACHE_KIB};
 pub use writer::{GroupCommit, Groups, LogKeeper, LogKeeping, LogKept, LogPass, Pending, Writer};
 
 /// How far back a thread's line is followed for [`workspace_lineage`].

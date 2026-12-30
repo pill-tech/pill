@@ -1586,11 +1586,7 @@ function ScriptPart(props: { ask: string; part: Row; routine: Row; programs: Pro
         {(_key) => <ScriptCard routine={props.routine} programs={props.programs} places={places()} id={id} />}
       </Show>
       <div class="akb akv-scb" role="group" aria-label={t("asks.yourAnswer")}>
-        <Show when={why()}>
-          <p class="akq-er" role="alert">
-            {why()}
-          </p>
-        </Show>
+        <Refused why={why()} />
         {/* A comment goes with the answer (`answered` sends it as the answer's note), as on any other part. */}
         <NoteField ask={props.ask} part={props.part} />
         <div class="acts akb-acts">

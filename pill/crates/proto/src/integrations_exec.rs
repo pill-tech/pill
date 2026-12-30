@@ -4329,7 +4329,40 @@ pub const RAN_NOT_TEXT: &str = "this integration redacts its output and cannot w
 /// does may be done, so it is never said not to be. Told by the node's
 /// words, an older node's too: a test there holds them to these.
 pub fn refused_after_start(why: &str) -> bool {
-    [" timed out after ", "could not be waited for", "`stdin` could not be written", RAN_UNSCRUBBED, RAN_NOT_TEXT].iter().any(|said| why.contains(said))
+    !refused_for_restart(why) && [" timed out after ", "could not be waited for", "`stdin` could not be written", RAN_UNSCRUBBED, RAN_NOT_TEXT].iter().any(|said| why.contains(said))
+}
+
+/// Why a node about to restart onto an update refused an order: nothing of
+/// it ran. Said with the version after `": "` ([`restarting_reason`]).
+pub const RESTARTING_REFUSED: &str = "The machine is restarting for an update, so this never ran; retry once it is back";
+
+/// Why a node that is stopping refused an order: nothing of it ran. Said
+/// with why the node stops after `": "` ([`stopping_reason`]).
+pub const STOPPING_REFUSED: &str = "The machine is stopping, so this never ran; retry once it is back";
+
+/// [`RESTARTING_REFUSED`], with the version it restarts on.
+pub fn restarting_reason(version: &str) -> String {
+    with_detail(RESTARTING_REFUSED, version)
+}
+
+/// [`STOPPING_REFUSED`], with why the node stops.
+pub fn stopping_reason(why: &str) -> String {
+    with_detail(STOPPING_REFUSED, why)
+}
+
+fn with_detail(said: &str, detail: &str) -> String {
+    match detail.trim() {
+        "" => said.to_owned(),
+        detail => format!("{said}: {detail}"),
+    }
+}
+
+/// Whether a node's refusal ([`IntegrationResult::Refused`]) is only for its
+/// own stop or restart ([`restarting_reason`], [`stopping_reason`]): the
+/// order never ran, nothing is held against it, and it may be sent again
+/// once the node is back.
+pub fn refused_for_restart(why: &str) -> bool {
+    [RESTARTING_REFUSED, STOPPING_REFUSED].iter().any(|said| why.strip_prefix(said).is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")))
 }
 
 /// What one run gave back, its secrets scrubbed on the node.
@@ -6459,8 +6492,9 @@ pub const LAUNCHERS: &[&str] = &[
     "npx", "pnpx", "bunx", "uvx", "pipx", "xargs", "nohup", "timeout", "nice", "ionice", "sudo", "doas", "su", "runuser", "script", "open", "launchctl", "setsid", "stdbuf", "chroot", "nsenter", "unshare", "exec",
     "command", "start", "cscript", "wscript", "mshta", "rundll32", "osascript", "busybox", "toybox", "coreutils", "env", "watch", "flock", "strace", "ltrace", "gdb", "lldb", "time", "caffeinate", "systemd-run",
     // TypeScript runners: a pinned `./main.ts` still compiles under the
-    // working folder's `tsconfig.json` (`paths`, `ts-node.require`), and the
-    // working folder is the profile's. A TypeScript package ships its built
+    // working folder's `tsconfig.json` (`paths`, `ts-node.require`) and its
+    // parents' (a run's own `runs/<id>` sits under the node's data folder; a
+    // `run_folder` is the thread's own). A TypeScript package ships its built
     // JavaScript and runs as `node ./dist/main.js`.
     "tsx", "ts-node", "ts-node-esm", "ts-node-script", "ts-node-cwd", "ts-node-transpile-only", "ts-script", "esno", "esmo", "babel-node", "ts-node-dev", "tsnd", "vite-node",
     // Runners that keep parsing their own options (`-e`, `--file`, `-eval`,
@@ -15966,6 +16000,24 @@ mod tests {
         }
         for before in ["stripe could not start: no such file", "not signed in", "`stdin` is 600000 bytes: at most 512 KiB", "stripe runs at a terminal here: its output cannot be written to `output_file`", ""] {
             assert!(!refused_after_start(before), "{before}");
+        }
+    }
+
+    /// A refusal for the node's own stop or restart is known by its words,
+    /// and never read as one made once the program had started, whatever the
+    /// node says it stops for.
+    #[test]
+    fn a_refusal_for_a_restart_is_known_and_never_after_a_start() {
+        for refused in [restarting_reason("0.2.0"), restarting_reason(""), stopping_reason("the node is restarting on version 0.2.0"), stopping_reason(" "), stopping_reason("its stop timed out after 5s")] {
+            assert!(refused_for_restart(&refused), "{refused}");
+            assert!(!refused_after_start(&refused), "{refused}");
+        }
+        assert_eq!(restarting_reason("0.2.0"), format!("{RESTARTING_REFUSED}: 0.2.0"));
+        assert_eq!(stopping_reason(" "), STOPPING_REFUSED);
+        let quoted = format!("stripe said: {STOPPING_REFUSED}");
+        let run_on = format!("{STOPPING_REFUSED}, it says");
+        for other in ["", "not signed in", "stripe timed out after 20s", quoted.as_str(), run_on.as_str()] {
+            assert!(!refused_for_restart(other), "{other}");
         }
     }
 

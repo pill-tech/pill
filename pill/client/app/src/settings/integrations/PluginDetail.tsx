@@ -20,12 +20,12 @@ import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailP
 import { LSwitch } from "../Form";
 import type { GoTo } from "../areaPage";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
-import { CAN, accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
+import { CAN, accessKey, accessSays, categoryOf, levelWord, machineIn, pluginHealth, policyFor, statusHint } from "./catalog";
 import type { ConnectionRow, Health, Level, PluginRow, PluginRuns } from "./types";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
+import { StopsRows, UNHEARD_HOST, listedIn, listedName, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { whySays } from "./lateAnswer";
 import { HOSTED_OTHERS, TechnicalDetails, otherMachinesFact, otherMachinesSays, outsideSandbox, runsOn } from "./PluginRuns";
@@ -176,9 +176,12 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
   const rows = integrationRows();
   const places = usePlaces();
   const p = () => props.p;
-  const h = () => pluginHealth(p(), machines());
-  const here = () => machineName(machines(), p().node);
-  const hereIn = () => machineIn(machines(), p().node);
+  const h = () => pluginHealth(p(), machines(), machines.loaded());
+  // Gone only once the machines have come: until then its row says nothing, and a sentence "its machine".
+  const here = () => listedName(machines, p().node);
+  const hereIn = () => listedIn(machines, p().node);
+  /** For the facts, which say it both ways (a value, "Waiting to hear from …"). */
+  const hereAt = () => here() || UNHEARD_HOST();
   const profiles = () => profilesOf(rows.profiles(), p().id);
   // Approved and connected: access can be given. Approved with its connection gone (disconnected by hand), Approve
   // connects it again; a plugin that no longer passes its checks is only removed.
@@ -234,7 +237,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
   const othersAt = () => pluginOthersAt(p(), rows.loaded(), conn());
   const shut = () => (p().node ? pluginShut(p(), p().node!, machines(), machines.loaded()) : "unknown");
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
-  const othersLine = () => (gate().open ? othersSays(PLUGIN_AUTH, proxyOn(), [hereIn()]) : othersCannot(PLUGIN_AUTH, blocked(), listed()));
+  const othersLine = () => (gate().open ? othersSays(PLUGIN_AUTH, proxyOn(), listed()) : othersCannot(PLUGIN_AUTH, blocked(), listed()));
   const [asking, setAsking] = createSignal(false);
   const [askBusy, setAskBusy] = createSignal(false);
   const [askWhy, setAskWhy] = createSignal("");
@@ -339,7 +342,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       {/* What only a few ever open, after all that is set here: opening it moves nothing but Remove. Each plugin's own,
           so going straight to another's page finds it shut. */}
       <Show when={p().id} keyed>
-        <TechnicalDetails runs={p().runs} machine={here()} others={othersAt()} shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
+        <TechnicalDetails runs={p().runs} machine={hereAt()} others={othersAt()} shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
       </Show>
       <LDanger
         label={t("settingsInline.form.remove", { name: p().name })}
@@ -351,9 +354,9 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       <Confirm open={approving()} title={approveSays(p().name).title} lead={approveSays(p().name).lead} ok={t("settingsInline.devices.approve")} busy={busy()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
         {/* What decides it in plain words, then all of what the hub keeps and the member approves, folded. */}
         <div class="um-int-approve-cf">
-          <Facts label={p().name} facts={approveFacts(p(), here(), shut())} />
+          <Facts label={p().name} facts={approveFacts(p(), hereAt(), shut())} />
           <Refused why={why()} />
-          <TechnicalDetails runs={p().runs} machine={here()} others="on" shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
+          <TechnicalDetails runs={p().runs} machine={hereAt()} others="on" shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
         </div>
       </Confirm>
       <Confirm open={asking()} title={pluginOthersAsk(p().name, hereIn(), p().runs).title} lead={pluginOthersAsk(p().name, hereIn(), p().runs).lead} ok={t("settingsInline.places.allow3")} busy={askBusy()} why={askWhy()} onOk={() => void allow()} onCancel={() => setAsking(false)} />

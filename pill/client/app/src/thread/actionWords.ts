@@ -111,6 +111,7 @@ const PATTERNS: readonly Pattern[] = [
   p(`Wrote ${ONE}`, "wrote", "file"),
   p(`Edited ${ONE}`, "edited", "file"),
   p(`Moved ${ONE}`, "moved", "file"),
+  p(`Sent ${ONE}`, "sent", "file"),
   p(`Deleted ${ONE}`, "deleted", "file"),
   p(`Watched ${ONE}`, "watched", "file"),
   p(`Fetched ${ONE}`, "fetched", "site"),
@@ -143,13 +144,13 @@ const PATTERNS: readonly Pattern[] = [
 ];
 
 /** Tools whose line is one file's alone, which may have a space in its name. */
-const FILE_TOOLS = /^(?:read_file|write_file|edit_file|apply_patch|NotebookEdit|files_(?:read_from|write_on|edit_on|move_on|delete_on)_node)$/;
-const FILE_LINE = /^(Read|Wrote|Edited|Moved|Deleted) (.+)$/;
+const FILE_TOOLS = /^(?:read_file|write_file|edit_file|apply_patch|NotebookEdit|files_(?:read_from|write_on|edit_on|move_on|send_to|delete_on)_node)$/;
+const FILE_LINE = /^(Read|Wrote|Edited|Moved|Sent|Deleted) (.+)$/;
 
 /** The tools whose line may be what the model said the call is for (the node's `readable_intent`), not the node's own. */
 const FREE = /^(?:exec|Monitor|schedule|manage_task|integration_exec)$/;
 /** The engine's own kinds of call, beside the hub's tools and another server's (`mcp:github:search_code`). */
-const KNOWN = /^(?:read_file|write_file|edit_file|apply_patch|search|glob|web_fetch|web_search|todo|mcp(?::|__).+|files_\w+_on_node)$/;
+const KNOWN = /^(?:read_file|write_file|edit_file|apply_patch|search|glob|web_fetch|web_search|todo|mcp(?::|__).+|files_(?:\w+_on|send_to)_node)$/;
 
 /** Whether the node wrote a tool's every line. Not of a tool nobody knows, nor of a line that names none. */
 const nodeWrote = (toolId: string | undefined): boolean => {

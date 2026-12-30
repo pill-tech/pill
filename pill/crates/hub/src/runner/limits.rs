@@ -783,66 +783,90 @@ pub(super) fn newest_check_ins_among<'a, E>(rows: impl IntoIterator<Item = &'a T
     Ok(newest_check_ins(&found))
 }
 
+/// What a batch of pickups ([`Runner::claims_for`]) reads of the record
+/// ([`claims_scope`]): the open claims of each thread that could be fenced,
+/// by their index, and, where one was kept with no claims known, when the
+/// claims of those threads that ended since the earliest such pickup's
+/// [`pickup_claims_since`] ended (`ended`, by the index on an item's newest
+/// ended claim): never every item (#46938).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ClaimsScope {
+    pub(super) threads: Vec<ThreadId>,
+    pub(super) ended: Option<(Vec<ThreadId>, Millis)>,
+}
+
 /// How a batch of pickups (`batch`) is checked against the record's items
 /// ([`Runner::claims_for`]): `None` where none could be fenced (nothing is
-/// read); `Some(None)` where one kept with no claims known needs when each
-/// thread's last claim ended, which every item says (all of them read);
-/// else `Some(Some(threads))`: each kept with its claims, so only those
-/// threads' open claims, by their index, say it (Review 2 Minor 3).
-pub(super) fn claims_scope<'a>(batch: impl IntoIterator<Item = (&'a ThreadId, &'a crate::transcripts::PendingRecovery)>) -> Option<Option<Vec<ThreadId>>> {
+/// read); else each fenceable pickup's thread, once, whose open claims, by
+/// their index, say it (Review 2 Minor 3); and, where one was kept with no
+/// claims known, its thread among those whose claim ends are read, from
+/// the earliest such pickup's [`pickup_claims_since`] (`away_ms` before it
+/// was kept) on: a later pickup's fence reads the same of them, since a
+/// thread's newest end at or after its own time is at or after that one.
+pub(super) fn claims_scope<'a>(batch: impl IntoIterator<Item = (&'a ThreadId, &'a crate::transcripts::PendingRecovery)>, away_ms: u64) -> Option<ClaimsScope> {
     let mut threads: Vec<ThreadId> = Vec::new();
+    let mut ended: Option<(Vec<ThreadId>, Millis)> = None;
     for (thread, pending) in batch.into_iter().filter(|(_, pending)| pickup_fenceable(pending)) {
-        if pending.claims.is_none() {
-            return Some(None);
-        }
         if !threads.contains(thread) {
             threads.push(thread.clone());
         }
+        if pending.claims.is_none() {
+            let since = pickup_claims_since(pending, away_ms);
+            let (of, from) = ended.get_or_insert_with(|| (Vec::new(), since));
+            if !of.contains(thread) {
+                of.push(thread.clone());
+            }
+            *from = (*from).min(since);
+        }
     }
-    (!threads.is_empty()).then_some(Some(threads))
+    (!threads.is_empty()).then_some(ClaimsScope { threads, ended })
 }
 
-/// The record's items, read once for a batch of pickups, and when each
-/// thread's last claim ended ([`crate::limit_watch::claims_ended_at`]),
-/// worked out only once a pickup kept with no claims known asks for it.
-/// `whole`: every item was read; otherwise only the open items claimed by
-/// the batch's threads ([`claims_scope`]), which says nothing of a pickup
-/// kept with no claims known: never fenced on that.
+/// The record's claims, read once for a batch of pickups ([`claims_scope`]):
+/// the open items claimed by the batch's threads (`items`), and when each
+/// of its threads kept with no claims known had its newest claim end, of
+/// those that ended since the batch's earliest such pickup's time
+/// (`ended`). Without `ended` (only pickups kept with their claims were
+/// read for), a pickup kept with no claims known is never fenced on it.
 pub(super) struct ClaimsNow {
     pub(super) items: Vec<Item>,
-    whole: bool,
-    ended: std::cell::OnceCell<HashMap<ThreadId, Millis>>,
+    ended: Option<HashMap<ThreadId, Millis>>,
 }
 
 impl ClaimsNow {
+    /// Every item, as one read of them all says it: when claims ended worked
+    /// out from all of them.
+    #[cfg(test)]
     pub(super) fn of(items: Vec<Item>) -> Self {
-        Self { items, whole: true, ended: std::cell::OnceCell::new() }
+        let ended = crate::limit_watch::claims_ended_at(&items);
+        Self { items, ended: Some(ended) }
     }
 
     /// Only the open items claimed by a batch's threads ([`claims_scope`]).
+    #[cfg(test)]
     pub(super) fn claimed(items: Vec<Item>) -> Self {
-        Self { items, whole: false, ended: std::cell::OnceCell::new() }
+        Self { items, ended: None }
     }
 
-    /// Whether every item was read.
-    #[cfg(test)]
-    pub(super) fn whole(&self) -> bool {
-        self.whole
+    /// The open items claimed by a batch's threads, and when its threads'
+    /// newest claims ended since its time ([`claims_scope`]).
+    pub(super) fn read(items: Vec<Item>, ended: Option<HashMap<ThreadId, Millis>>) -> Self {
+        Self { items, ended }
     }
 
-    /// Whether when claims ended is still to be worked out.
+    /// Whether when claims ended was read.
     #[cfg(test)]
-    pub(super) fn ended_unread(&self) -> bool {
-        self.ended.get().is_none()
+    pub(super) fn ends_read(&self) -> bool {
+        self.ended.is_some()
     }
 
     /// Whether `pending` of `thread` is fenced ([`pickup_fenced`]).
     pub(super) fn fences(&self, thread: &ThreadId, person: bool, pending: &crate::transcripts::PendingRecovery, away_ms: u64) -> bool {
         // Read for claimed threads alone: when claims ended is unknown.
-        if !self.whole && pending.claims.is_none() {
+        if self.ended.is_none() && pending.claims.is_none() {
             return false;
         }
-        let ended = pending.claims.is_none().then(|| self.ended.get_or_init(|| crate::limit_watch::claims_ended_at(&self.items)));
+        let ended = pending.claims.is_none().then_some(self.ended.as_ref()).flatten();
         pickup_fenced(thread, person, pending, &self.items, ended, away_ms)
     }
 }
@@ -2134,32 +2158,28 @@ impl Runner {
         }
     }
 
-    /// The record's items read once for a batch of pickups
-    /// ([`ClaimsNow`]): none where the record does not answer (nothing is
-    /// fenced on a guess).
-    pub(super) async fn claims_now(&self) -> Option<ClaimsNow> {
-        self.record.read(|store| store.all::<Item>()).await.ok().map(ClaimsNow::of)
+    /// The record's claims for `scope` read once, in one snapshot
+    /// ([`pill_record::SqliteStore::pickup_claims`]): its threads' open
+    /// claims by their index, and when its threads' claims ended since its
+    /// time by the index on an item's newest ended claim, never every item
+    /// (#46938). None where the record does not answer (nothing is fenced
+    /// on a guess).
+    pub(super) async fn claims_now(&self, scope: ClaimsScope) -> Option<ClaimsNow> {
+        let read = self.record.read(move |store| {
+            let ended = scope.ended.as_ref().map(|(of, since)| (of.as_slice(), *since));
+            store.pickup_claims(&scope.threads, ended)
+        });
+        read.await.ok().map(|(items, ended)| ClaimsNow::read(items, ended))
     }
 
     /// What a batch of pickups (`batch`) is checked by ([`ClaimsNow`]),
     /// read as narrowly as it can be ([`claims_scope`]): nothing where none
-    /// could be fenced; by each thread's index where every one was kept
-    /// with its claims; every item only where one kept with none known
-    /// needs when claims ended. None where the record does not answer.
+    /// could be fenced; else by each thread's index, and when claims ended
+    /// only where one kept with none known needs it. None where the record
+    /// does not answer.
     pub(super) async fn claims_for<'a>(&self, batch: impl IntoIterator<Item = (&'a ThreadId, &'a crate::transcripts::PendingRecovery)>) -> Option<ClaimsNow> {
-        match claims_scope(batch)? {
-            None => self.claims_now().await,
-            Some(threads) => {
-                let read = self.record.read(move |store| {
-                    let mut items = Vec::new();
-                    for thread in &threads {
-                        items.extend(store.open_items_claimed_by(thread)?);
-                    }
-                    Ok::<_, StoreError>(items)
-                });
-                read.await.ok().map(ClaimsNow::claimed)
-            }
-        }
+        let scope = claims_scope(batch, self.config.node_away_ms)?;
+        self.claims_now(scope).await
     }
 
     /// Whether `row`'s pickup kept to take up (`pending`) is fenced by its
@@ -2199,7 +2219,10 @@ impl Runner {
                 .await
                 .ok();
         }
-        let claims = self.claims_now().await?;
+        // Kept with none known: its own open claims, and when its claims
+        // ended since its time, never every item (#46938).
+        let scope = claims_scope([(&row.id, pending)], self.config.node_away_ms)?;
+        let claims = self.claims_now(scope).await?;
         let fenced = self.pickup_fenced_by(row, pending, Some(&claims));
         Some(PickupCheck::of(fenced, crate::limit_watch::open_claims(&claims.items, &row.id)))
     }

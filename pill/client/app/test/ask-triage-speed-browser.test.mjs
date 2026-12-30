@@ -345,10 +345,30 @@ test("a pre-flight approval, a secret saved and an access request each go on to 
     step("refused: it opens again where the screen went, with why");
     await app.run(`(() => { const p = __pill.the(), send = p.send.bind(p); window.__sendAgain = () => (p.send = send); p.send = (n, a, ...r) => (n === 'integration.resolve_access_request' ? { id: 'x', answer: new Promise((ok) => setTimeout(() => ok({ ok: false, reason: 'the profile asked for is gone' }), 400)) } : send(n, a, ...r)); return true; })()`);
     await takes(app, refused);
+    // A Deny has no Undo: it takes a press a moment later.
+    const settled = `__pillFocus.pressSettled(${J(`ask:${refused}`)}, performance.now())`;
+    await L.key(app, "3");
+    await app.until(`/Deny/.test((${PRIMARY}).textContent) && ${settled}`, 5_000);
     await L.clickAt(app, PRIMARY);
     await app.until(`${SHOWN} === ${J(flight)}`, 3_000);
     await app.until(`${SHOWN} === ${J(refused)} && !!${view(refused)}.querySelector('.ask-err')`, 10_000);
     assert.equal(L.stateOf(app, refused) ?? "open", "open");
+    await app.until(`document.activeElement === ${PRIMARY}`, 5_000);
+    assert.match(await app.run(`(${PRIMARY}).textContent`), /Deny/, "the answer given is still picked: the key that denied, pressed again, never grants");
+    const says = `[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].map((i) => i.textContent).join('|')`;
+    assert.doesNotMatch(await app.run(says), /profile asked for is gone|denied/i, "its bar says why, and no toast says it again");
+
+    step("opened from elsewhere, refused after the member left it: a toast says why");
+    await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
+    await app.until(`!!document.querySelector('.th #th-title')`, 20_000);
+    await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(refused)} } }), true)`);
+    await app.until(`${SHOWN} === ${J(refused)} && !!(${PRIMARY}) && ${settled}`, 10_000);
+    await L.clickAt(app, PRIMARY);
+    await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
+    await app.until(`/profile asked for is gone/.test(${says})`, 10_000);
+    await L.openFromList(app, project, refused);
+    await L.key(app, "1");
+    await app.until(`/Grant/.test((${PRIMARY}).textContent)`, 3_000);
     await app.run(`(window.__sendAgain(), true)`);
     await takes(app, refused);
     await L.clickAt(app, PRIMARY);

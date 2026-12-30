@@ -365,8 +365,8 @@ test("a raise with no sign-in names Every profile and Access as the page has the
 
 test("Last error is not Status over again, whatever stands between Status's two parts", async () => {
   const { saysNoMore } = await load("settings/integrations/failureCopy.ts");
-  const page = source("settings/integrations/Profile.tsx");
-  const cut = page.slice(page.indexOf("const SENT_HERE = "), page.indexOf("/** The reason an expired profile's row may show"));
+  const page = source("settings/integrations/lastError.ts");
+  const cut = page.slice(page.indexOf("const SENT_HERE = "));
   const { lastErrorSays } = new Function("AUTH_STATE_WORD", "saysNoMore", "sentences", `${ts.transpile(cut.replaceAll("export ", ""), { target: ts.ScriptTarget.ES2022 })}; return { lastErrorSays };`)(C.AUTH_STATE_WORD, saysNoMore, sentences);
   const said = () => {
     const out = C.AUTH_STATE_WORD.expired;

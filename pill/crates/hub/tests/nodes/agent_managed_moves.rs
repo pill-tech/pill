@@ -174,6 +174,7 @@ async fn joins(address: &str, node: &NodeId) {
         arch: None,
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         wire: WIRE_VERSION,
         min_version: None,
         max_version: None,

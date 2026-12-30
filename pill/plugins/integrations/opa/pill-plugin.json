@@ -92,10 +92,10 @@
       "authorization"
     ],
     "quick_examples": [
-      "opa eval -d policy.rego -i input.json 'data.authz.allow' --format json",
-      "opa test ./policies -v",
-      "opa check ./policies",
-      "opa fmt -d ./policies"
+      "opa eval -d /absolute/path/policy.rego -i /absolute/path/input.json 'data.authz.allow' --format json",
+      "opa test /absolute/path/policies -v",
+      "opa check /absolute/path/policies",
+      "opa fmt -d /absolute/path/policies"
     ],
     "safety_notes": [
       "`opa run` starts a server or REPL and is blocked; use `opa eval`.",

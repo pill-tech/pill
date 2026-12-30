@@ -1165,7 +1165,7 @@ test("a Mac renamed after iMessage and Chrome were set up on it: every page and 
     assert.match(says, /Editing Mac\s+iMessage on Editing Mac/, "iMessage's Access");
     assert.doesNotMatch(says, /Studio server/);
     await settings(app, "imessage", "mac-1");
-    assert.ok(await until(async () => (await titleOf(app)) === "Editing Mac" && /Remove profile/.test(await page()), 15_000), `its own page: ${await titleOf(app)}`);
+    assert.ok(await until(async () => (await titleOf(app)) === "Editing Mac" && /Disconnect iMessage/.test(await page()), 15_000), `its own page: ${await titleOf(app)}`);
     assert.doesNotMatch(await page(), /Studio server/);
     step("a label and a name the member gave");
     cmd(app.hub, "integration.profile_update", { profile: im, account_label: "Client work", name: "Work" });

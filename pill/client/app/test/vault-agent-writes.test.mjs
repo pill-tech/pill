@@ -328,6 +328,12 @@ test("what agents keep: listed, told apart, granted, scoped and put back", { tim
       const synced = cmdRead(app, "secrets.list").secrets.find((s) => s.source_id).name;
       await openVault(app, synced);
       await app.until(`${chosen("assistant")} === 'Always allow'`, 20_000);
+      // Its source's page is no page inside its own, yet Back from it lands on what opened it.
+      const opener = `.vt-stat-b[data-detail-key=${J(`vault:src:${source}`)}]`;
+      await app.run(`(document.querySelector(${J(opener)}).click(), true)`);
+      await app.until("!!document.querySelector('.vt-sync-b')", 20_000);
+      await app.run("(history.back(), true)");
+      await app.until(`document.activeElement?.matches(${J(opener)})`, 10_000);
       await app.restartHub(undefined, { PILL_HUB_FEATURES: "agent_vault_writes,-vault_sync_ui" });
       await app.send("Page.reload");
       await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col, .main')", 30_000);

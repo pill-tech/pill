@@ -9,7 +9,7 @@ use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
 use pill_record::{
-    migrate_to, user_version, verify_schema, MigrateError, Migration, RecordStore,
+    migrate_to, migrate_with, user_version, verify_schema, MigrateError, Migration, RecordStore,
     Retention, SqliteStore, StoreError, CURRENT_SCHEMA_VERSION, MIGRATIONS,
 };
 use rusqlite::Connection;
@@ -268,7 +268,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
         .unwrap()
 }
 
-/// A record made new at version 21, one written at version 1 (before the
+/// A record made new at version 22, one written at version 1 (before the
 /// wiki), one at version 2 (before the Assistant), one at version 3
 /// (before the wiki's pictures), one at version 4 (before Memory's curated
 /// tier), one at version 5 (before outward actions), one at version 6
@@ -280,8 +280,9 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 /// retention provenance), one at version 15 (before shared assistant
 /// notes), one at version 18 (before the composer's snippets and drafts),
 /// one at version 19 (before a job's thread and state stood beside its
-/// body) and one at version 20 (before a View's approvals said what they
-/// were given for), each brought up, end in one shape. The new one is made
+/// body), one at version 20 (before a View's approvals said what they
+/// were given for) and one at version 21 (before a sandbox's RAM could be
+/// a fraction of a GiB), each brought up, end in one shape. The new one is made
 /// whole by `schema::create` and runs
 /// no step; each old one runs the steps it lacks. Each keeps every row it
 /// had and takes new rows after, and the curated tier is filled from the
@@ -290,7 +291,7 @@ fn has_any(conn: &Connection, like: &str) -> bool {
 fn a_record_made_new_and_one_brought_up_have_one_shape() {
     let dir = folder("parity");
 
-    // New at this build's version (21; 22 under `next-schema`).
+    // New at this build's version (22; 23 under `next-schema`).
     let fresh_path = dir.join("fresh.db");
     drop(SqliteStore::open(&fresh_path).unwrap());
     let fresh = raw(&fresh_path);
@@ -307,10 +308,11 @@ fn a_record_made_new_and_one_brought_up_have_one_shape() {
     // decision ledger, at version 13, before retention provenance, at
     // version 15, before shared assistant notes, at version 18, before the
     // composer's snippets and drafts, at version 19, before a job's thread
-    // and state stood beside its body, and at version 20, before a View's
-    // approvals said what they were given for: each with a row.
+    // and state stood beside its body, at version 20, before a View's
+    // approvals said what they were given for, and at version 21, before a
+    // sandbox's RAM could be a fraction of a GiB: each with a row.
     let mut olds = Vec::new();
-    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 19, 20] {
+    for at in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 19, 20, 21] {
         let path = dir.join(format!("v{at}.db"));
         let mut old = raw(&path);
         assert_eq!(migrate_to(&mut old, at, MIGRATIONS).unwrap(), at);
@@ -896,7 +898,7 @@ fn a_schema_6_record_with_nodes_own_skills_and_mcp_servers_opens_at_7_and_after(
 }
 
 /// A record of schema 13, full of a project and its board, is brought to
-/// schema 21 in place (or one step ahead): every row kept, retention
+/// schema 22 in place (or one step ahead): every row kept, retention
 /// provenance made empty, and a message then tagged, found by its
 /// provenance and purged as a new record's is.
 #[test]
@@ -939,7 +941,7 @@ fn a_schema_13_record_takes_retention_provenance_once_brought_up() {
 }
 
 /// A record of schema 12, full of a project, its Discussion and curated
-/// rows, is brought to schema 21 in place (or one step ahead): every row
+/// rows, is brought to schema 22 in place (or one step ahead): every row
 /// kept, the decision ledger made empty, and a decision then recorded,
 /// superseded and indexed by Memory's curated tier as a new record's is.
 #[test]
@@ -1225,7 +1227,7 @@ fn a_record_from_before_gains_the_lat_c2_indexes_over_its_rows() {
 }
 
 /// A record of schema 18, full of a project and its thread, is brought to
-/// schema 21 in place (or one step ahead): every row kept, the composer's
+/// schema 22 in place (or one step ahead): every row kept, the composer's
 /// tables made empty, and a snippet and a draft then kept as a new
 /// record's are. A partial index that lost its `WHERE`, or the slugs' index
 /// its place, is drift: refused on open, never left to let two through.
@@ -1267,6 +1269,55 @@ fn a_schema_18_record_takes_snippets_and_drafts_once_brought_up() {
         verify_schema(&conn).unwrap();
     }
     drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --------------------------------------- a sandbox's fraction of a GiB
+
+/// A record of schema 21 is brought to 22, which changes no table, and then
+/// keeps what E2B's plugin says of its sizes: a default of half a GiB. The
+/// schema 21 build reads `ram_gb` as a whole number alone, so it could read
+/// no workspace that holds one: it refuses the record by its version, to
+/// migrate or to make, and leaves every byte of it as it was.
+#[test]
+fn a_record_with_a_fraction_of_a_gib_is_refused_untouched_by_the_schema_21_build() {
+    let dir = folder("fractional-ram");
+    let path = dir.join("record.db");
+    let mut old = raw(&path);
+    assert_eq!(migrate_to(&mut old, 21, MIGRATIONS).unwrap(), 21);
+    let tables = shape(&old);
+    assert_eq!(migrate_to(&mut old, 22, MIGRATIONS).unwrap(), 22);
+    assert_eq!(shape(&old), tables, "the step changes no table");
+    drop(old);
+
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let add = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "e2b.dev".into(), name: None, credential: Some("sandbox:e2b.dev".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true };
+    w.ok(w.member(), Command::SandboxProviderAdd(add));
+    let provider = |w: &World| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].clone();
+    let e2b = provider(&w);
+    let resources = SandboxResources { sizes: vec![SandboxSizeSpec::with_mib("default", 2, 512), SandboxSizeSpec::new("small", 1, 1)], default_vcpu: Some(2), default_ram_gb: Some(RamGb::mib(512)), ..Default::default() };
+    w.hub(Command::HubSandboxDescribed(SandboxDescribed { provider: e2b.id, fields: e2b.fields, capabilities: Default::default(), resources: resources.clone() })).unwrap();
+    assert_eq!(provider(&w).resources, resources, "read back as it was said");
+    drop(w);
+
+    // Back at 22 under `next-schema`, whose own step is one past it.
+    let conn = raw(&path);
+    conn.pragma_update(None, "user_version", 22).unwrap();
+    let body: String = conn.query_row("SELECT body FROM r_workspace", [], |row| row.get(0)).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let kept = &body["sandbox_providers"][0]["resources"];
+    assert_eq!((&kept["default_ram_gb"], &kept["sizes"][0]["ram_gb"], &kept["sizes"][1]["ram_gb"]), (&serde_json::json!(0.5), &serde_json::json!(0.5), &serde_json::json!(1)));
+    assert!(serde_json::from_value::<u32>(kept["default_ram_gb"].clone()).is_err(), "no whole number, as the schema 21 build reads it");
+    drop(conn);
+
+    let bytes = std::fs::read(&path).unwrap();
+    let mut before = raw(&path);
+    for err in [migrate_to(&mut before, 21, &MIGRATIONS[..21]).unwrap_err(), migrate_with(&mut before, 21, None, &MIGRATIONS[..21]).unwrap_err()] {
+        assert!(matches!(err, MigrateError::Newer { found: 22, supported: 21 }), "{err}");
+    }
+    assert_eq!(user_version(&before).unwrap(), 22);
+    drop(before);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is not changed by a refusal");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

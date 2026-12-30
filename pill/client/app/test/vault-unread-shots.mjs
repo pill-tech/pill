@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // A synced login the hub cannot read the sync of (`provenance_unread`, SEC-7A), on the real app and a real hub: logins its own
 // 1Password adapter synced (vault-agent-world.mjs), then their provenance made unreadable in the demo's own `keys.db`, as
-// the hub's tests do (`vault_sync/tests.rs`). In the table, on its own page with its source known and not, and as it is
-// deleted, at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), Dark (ink) and Light
+// the hub's tests do (`vault_sync/tests.rs`). In the table, on its own page with its source known and not, as it is
+// deleted, what its source says of them once synced (the strip, the Sources tab, its page and its list of them, Sync now), and
+// the composer's `/vault` picker, which leaves both out, and with nothing else kept says so, at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), Dark (ink) and Light
 // (paper). What each page says and offers is checked against what the hub takes; any that is wrong fails the run.
 //
 //   CHROME=… node test/vault-unread-shots.mjs --out /tmp/vault-unread [--tag before-] [--no-check]
@@ -12,8 +13,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { HOVER_FLAGS } from "./browser.mjs";
-import { J, cmd, openVault, sleep } from "./vault-password-world.mjs";
-import { agentVaultApp, stockAgents } from "./vault-agent-world.mjs";
+import { J, cmd, goTo, openVault, rows, sleep, vaultAt } from "./vault-password-world.mjs";
+import { FEATURES, agentVaultApp, stockAgents } from "./vault-agent-world.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -28,7 +29,13 @@ const FRAMES = [
 const FINGER = ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"];
 mkdirSync(OUT, { recursive: true });
 
-/** Makes both logins' provenance unreadable, one's source with it; their names. */
+/** What else its password manager holds, read well: named after the two that are not (`unread` takes the first by name). */
+const MORE = [
+  { id: "opstatus0001", title: "Statuspage", user: "status@northwind.example", url: "https://manage.statuspage.io" },
+  { id: "optypefm0001", title: "Typeform", user: "forms@northwind.example", url: "https://typeform.com" },
+  { id: "opzendsk0001", title: "Zendesk", user: "support@northwind.example", url: "https://northwind.zendesk.com" },
+];
+/** Makes two logins' provenance unreadable, one's source with it; their names. */
 function unread({ hub }) {
   const db = new DatabaseSync(join(hub, "keys.db"));
   try {
@@ -46,11 +53,16 @@ const failed = [];
 let taken = 0;
 for (const finger of [false, true]) {
   const frames = FRAMES.filter((f) => f.finger === finger);
-  const app = await agentVaultApp({ width: frames[0].width, height: frames[0].height, webgl: true, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await agentVaultApp({ width: frames[0].width, height: frames[0].height, webgl: true, threads: 1, synced: MORE, features: `${FEATURES},composer_superpowers`, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen();
-    await stockAgents(app);
+    const { source } = await stockAgents(app, MORE.length);
     const { known, lost } = unread(app);
+    // The hub's own word for it, by a real pull: it went well, but for what it could not read.
+    cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
+    const told = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
+    if (told.last_error_code !== "store_failed" || told.halted || told.consecutive_failures) failed.push(`the hub's status after the pull: ${J(told)}`);
+    if (told.item_count !== MORE.length) failed.push(`the hub counts ${told.item_count} read, not ${MORE.length}`);
     // What the hub itself does with an edit of either, so no Edit is what its page should say.
     for (const name of [known, lost]) {
       let took = true;
@@ -78,12 +90,44 @@ for (const finger of [false, true]) {
       await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
       if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: mode === "paper" ? "light" : "dark" }] });
+      // The words the last picker was opened with are not this one's.
+      await app.run(`(localStorage.removeItem(${J(`pill:draft:${app.world.threads[0]}`)}), true)`);
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
       await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
 
       await openVault(app);
       await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
+      // The one whose source is known is that source's; the other may be, by its manager, so it is counted too.
+      const SAYS = "2 logins can't be read";
+      await is("the strip says how many", `document.querySelector('[data-vault=attention] .vt-strip-s.fault')?.textContent === ${J(SAYS)}`);
+      await snap("strip");
+      await app.run(`(document.querySelector('.vt-tab[data-tab="sources"]').click(), true)`);
+      await app.until(`!!document.querySelector('[data-source=${J(source)}]')`, 10_000);
+      await is("the Sources tab says how many, never Synced", `((t) => t.includes(${J(SAYS)}) && !t.includes("Synced"))(document.querySelector('[data-source=${J(source)}]').textContent)`);
+      await is("the Sources tab: its words are not cut", `[...document.querySelectorAll('[data-source=${J(source)}] *')].every((e) => !e.textContent.includes(${J(SAYS)}) || e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).display === "inline")`);
+      await snap("sources");
+      await app.run(`(document.querySelector('.vt-tab[data-tab="all"]').click(), true)`);
+      await goTo(app, vaultAt("sources", source));
+      await app.until("!!document.querySelector('.vt-sync-b')", 20_000);
+      await is("its page says how many", `document.querySelector('.vt-health.fault')?.textContent === ${J(SAYS)}`);
+      await is("its page lists both", `JSON.stringify([...document.querySelectorAll('[data-vault=source-unread] [data-unread]')].map((x) => x.dataset.unread).sort()) === ${J(J([known, lost].sort()))}`);
+      await snap("source-page");
+      // One of them opened, and back: the keyboard is on its row again.
+      await app.run(`(document.querySelector('[data-unread=${J(lost)}] button').click(), true)`);
+      await app.until(`document.querySelector('.vt-area .vt-nm')?.textContent === ${J(lost)}`, 20_000).catch(() => failed.push(`${at}: its row does not open ${lost}`));
+      await app.run("(history.back(), true)");
+      await app.until("!!document.querySelector('[data-vault=source-unread]')", 20_000);
+      await app.until(`document.activeElement?.dataset.detailKey === ${J(`vault:${lost}`)}`, 3_000).catch(() => failed.push(`${at}: Back does not return to its row`));
+      await app.run("(document.activeElement?.blur(), true)");
+      await app.run("(document.querySelector('.vt-sync-b').click(), true)");
+      await app.until(`[...document.querySelectorAll('.u-toast, [class*=toast]')].some((x) => x.textContent.includes(${J(SAYS)}))`, 20_000).catch(() => failed.push(`${at}: Sync now does not say how many`));
+      await snap("source-synced");
+      // Gone before the next picture.
+      await app.until("!document.querySelector('.u-toast')", 15_000).catch(() => {});
+      await openVault(app);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
       for (const name of [known, lost]) await is(`${name}'s row says its status`, `document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st.fault')?.textContent === "Can't be read"`);
+      for (const name of [known, lost]) await is(`${name}'s row says nothing of who may use it`, `!document.querySelector('.vt-r[data-secret=${J(name)}] :is(.vt-c-alw, .vt-r-a)')?.textContent.trim()`);
       await app.run(`(document.querySelector('.vt-r[data-secret=${J(lost)}]').scrollIntoView({ block: "center" }), true)`);
       await snap("table");
       for (const [as, name] of [["source-known", known], ["source-unknown", lost]]) {
@@ -93,6 +137,7 @@ for (const finger of [false, true]) {
         await is(`${as}: its sync is not known`, `document.querySelector('[data-vault=provenance] .fault')?.textContent === "Can't be read"`);
         await is(`${as}: never Synced`, `!document.querySelector('.vt-detail').innerText.includes("Synced")`);
         await is(`${as}: the name agents ask for breaks at a slash alone`, `(() => { const c = document.querySelector('.vt-area .vt-nm'), one = parseFloat(getComputedStyle(c).lineHeight); return c.children.length > 1 && [...c.children].every((p) => p.offsetHeight < one * 1.5); })()`);
+        await is(`${as}: Access ${as === "source-known" ? "as set" : "Unknown"}`, as === "source-known" ? `!!document.querySelector('[data-vault=access] [data-grant=assistant]') && !document.querySelector('[data-vault=access-unknown]')` : `document.querySelector('[data-vault=access-unknown]')?.textContent === "AccessUnknown" && !document.querySelector('[data-vault=access]') && !document.querySelector('.vt-detail').innerText.includes("Ask each time")`);
         await is(`${as}: no Edit`, "!document.querySelector('.vt-edit-b')");
         await is(`${as}: its name whole in the table`, `(() => { const n = document.querySelector('.vt-r[data-secret=${J(name)}] .vt-name-n'); return !n?.clientWidth || n.scrollWidth <= n.clientWidth + 1; })()`);
         await snap(as);
@@ -123,6 +168,34 @@ for (const finger of [false, true]) {
       await app.until("!!document.querySelector('.u-confirm')", 5_000);
       await is("bulk delete: says which may come back", `document.querySelector('.u-confirm').textContent.includes("may add back those that can't be read")`);
       await snap("bulk-delete");
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.until("!document.querySelector('.u-confirm')", 5_000);
+      // The composer's picker: every other entry the hub lists the owner, neither of these.
+      await goTo(app, { project: app.world.projects[0], screen: { kind: "thread", id: app.world.threads[0] } });
+      await app.until("!!document.querySelector('.th .comp #msg')", 30_000);
+      await sleep(500);
+      await app.run("(document.querySelector('#msg').focus(), true)");
+      await app.send("Input.insertText", { text: "/vault" });
+      await app.until("!!document.querySelector('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden])')", 8_000);
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await app.until("document.querySelectorAll('.vpk .vpk-r[data-secret]').length > 1", 10_000);
+      await app.send("Input.insertText", { text: "northwind" });
+      await sleep(300);
+      await is("picker: others are offered", "document.querySelectorAll('.vpk .vpk-r[data-secret]').length > 1");
+      await is("picker: neither is", `![...document.querySelectorAll('.vpk .vpk-r[data-secret]')].some((r) => ${J([known, lost])}.includes(r.dataset.secret))`);
+      await snap("picker");
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.until("!document.querySelector('.vpk')", 5_000);
+      // The same with only those two kept, as the page is told it: not an empty vault.
+      await app.run(`(() => { const p = __pill.the(), read = p.read.bind(p); p.read = async (n, ...a) => { const out = await read(n, ...a); return n === "secrets.list" ? { ...out, secrets: out.secrets.filter((e) => ${J([known, lost])}.includes(e.name)) } : out; }; return true; })()`);
+      await app.run("(document.querySelector('#msg').focus(), true)");
+      await app.send("Input.insertText", { text: " /vault" });
+      await app.until("!!document.querySelector('[data-slot=trigger-menu-content][data-open].slp [role=option]:not([hidden])')", 8_000);
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await app.until("document.querySelector('.vpk-x')?.textContent.trim() === 'Vault unavailable'", 10_000).catch(async () => failed.push(`${at}: the picker with none to offer says ${await app.run("document.querySelector('.vpk')?.textContent")}`));
+      await snap("picker-none");
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.until("!document.querySelector('.vpk')", 5_000);
     }
     // The way out it offers is one the hub takes.
     cmd(app.hub, "secret.delete", { name: lost });

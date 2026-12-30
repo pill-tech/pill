@@ -411,7 +411,7 @@ test("what is kept of one hub's asks goes with it, and never piles up", async ()
   // The three that are kept past their screens.
   const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
   assert.match(src("asks/AskPin.tsx"), /^const compareNext = hubMap<string>\(\);$/m);
-  assert.match(src("settings/integrations/AccessRequestCard.tsx"), /^const refusals = hubMap<string>\(\);$/m);
+  assert.match(src("settings/integrations/AccessRequestCard.tsx"), /^const refusals = hubMap<\{ why: string; gave: AccessDecision \}>\(\);$/m);
   assert.match(src("settings/integrations/api.ts"), /^const keptRequests = hubMap<AccessRequestRow>\(\);$/m);
 });
 

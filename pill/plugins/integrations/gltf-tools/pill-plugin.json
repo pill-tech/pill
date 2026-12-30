@@ -59,11 +59,11 @@
     "recommend_when": "Use for glTF or GLB files: validate against the Khronos spec, report meshes, vertices, textures, draw calls and GPU memory against a budget, and compress, resize or prune them for web and AR. Not for modeling or scene lighting (Blender) or CAD parts.",
     "capability_tags": ["gltf", "glb", "validation", "compression", "textures", "meshes", "budget"],
     "quick_examples": [
-      "gltf-transform inspect model.glb --format md",
-      "gltf-transform validate model.glb",
-      "gltf-transform optimize model.glb model-web.glb --compress meshopt --texture-compress webp",
-      "gltf-transform resize model.glb model-1k.glb --width 1024 --height 1024",
-      "gltf-transform prune model.glb model-pruned.glb"
+      "gltf-transform inspect /absolute/path/model.glb --format md",
+      "gltf-transform validate /absolute/path/model.glb",
+      "gltf-transform optimize /absolute/path/model.glb /absolute/path/model-web.glb --compress meshopt --texture-compress webp",
+      "gltf-transform resize /absolute/path/model.glb /absolute/path/model-1k.glb --width 1024 --height 1024",
+      "gltf-transform prune /absolute/path/model.glb /absolute/path/model-pruned.glb"
     ],
     "safety_notes": [
       "Every command but inspect and validate writes the output path it is given and replaces a file already there: write to a new file unless the member asked to replace theirs.",

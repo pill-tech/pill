@@ -785,3 +785,43 @@ async fn a_reader_held_on_a_wait_is_held_once_for_its_slot() {
     let after = until(&mut h.member, "routine", &routine, "no longer held", |row| row["held"].is_null());
     assert!(after["running"].is_null(), "{after}");
 }
+
+/// `#12146` P2-2 (Review 1, P2-1): a workspace routine reading through a
+/// connection kept for a sealed compartment, a connection also not fit to
+/// read through (still in its test), asked to run now: the wall is
+/// weighed first, so its start is refused once and held back in words
+/// naming no row, never "<the connection> is not ready to read through"
+/// into a run log that is open work's. Nothing is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_reading_across_a_wall_is_refused_naming_no_connection_even_when_unfit() {
+    let (mut h, mut node) = Reading::start("reader-across-wall").await;
+    // A good reader first, so the hub's passes look at readers at all.
+    h.good_reader(&mut node, "Sample inbox", None).await;
+    let vaults = h.member.created("compartment.create", json!({ "name": "Vaults", "sealed": true }));
+    let vault_work = h.member.created("project.create", json!({ "name": "Vault work" }));
+    h.member.done("project.set_compartment", json!({ "project": vault_work, "compartment": vaults }));
+    let untried = h.member.created(
+        "connection.make",
+        json!({ "name": "Vault inbox", "reader": READER, "runs_on": { "on": "kind", "kind": "any" }, "declares": { "reads": [{ "what": "inbox" }] }, "reach": { "projects": { "kind": "compartments", "compartments": [vaults] }, "threads": { "kind": "none" } } }),
+    );
+    let across = h.routine(json!({ "kind": "workspace" }), "Morning filing", &untried, json!({ "ends": { "kind": "never" } }));
+    h.member.done("routine.run_now", json!({ "routine": across }));
+    let missed = wait("the asked run said missed", QUICK, || {
+        let runs = h.runs(&across);
+        (!runs.is_empty()).then_some(runs)
+    });
+    no_run(&mut node, &untried, Duration::from_millis(1_500)).await;
+    let runs = h.runs(&across);
+    assert_eq!(runs.len(), 1, "refused once: {runs:?}");
+    assert_eq!(missed[0]["result"], "missed", "{missed:?}");
+    let error = missed[0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("kept for sealed work"), "{missed:?}");
+    for secret in ["Vault inbox", untried.as_str(), "Vaults", vaults.as_str(), "Vault work", vault_work.as_str()] {
+        assert!(!error.contains(secret), "the run log says `{secret}` back: {error}");
+    }
+    // Asked again, and passes go on: held back, said once for the streak.
+    h.member.done("routine.run_now", json!({ "routine": across }));
+    h.clock.advance(HOUR);
+    no_run(&mut node, &untried, Duration::from_millis(1_500)).await;
+    assert_eq!(h.runs(&across).len(), 1, "{:?}", h.runs(&across));
+}

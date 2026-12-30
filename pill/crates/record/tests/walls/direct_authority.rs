@@ -2097,6 +2097,7 @@ fn a_custom_sandbox_plugin_and_a_sandbox_providers_key_are_asked_even_on_his_dir
         ("overflow", serde_json::json!({ "overflow": "when_full" })),
         ("overflow wait", serde_json::json!({ "overflow": "after_wait", "overflow_wait_s": 30 })),
         ("minutes", serde_json::json!({ "daily_minutes": 120, "monthly_minutes": 3000 })),
+        ("routing", serde_json::json!({ "routing": "pinned_only", "pinned_for_s": 3600 })),
     ] {
         let off = provider_update(&boat.id, safe);
         assert!(!hard_floor_always_asked(&off) && !members_own_change(&off) && !member_answers_alone(&off), "{what}");

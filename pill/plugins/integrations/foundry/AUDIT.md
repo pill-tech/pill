@@ -94,3 +94,9 @@ OSV queries on 2026-12-18 for `https://github.com/foundry-rs/foundry` at `v1.11.
 
   Read-only means no key, signer or broadcast flag, not that unknown code never runs or never signs: before testing a repository you do not trust, check `forge config --json` for `"ffi": true` and look at its `.env` and test code.
 - `cast`, `anvil` and `chisel` from the same archive are not exposed: a call cannot name them, and only `forge script --session` at `admin` starts `cast` itself (see [Provenance](#provenance)). Reading chain state with `cast` or running a local `anvil` node would be separate integrations, each with its own allowlist.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 1.11.0: `forge build`, `test`, `coverage`, `inspect` and `lint` all take `--root <PATH>`, so every quick example passes the project's root by absolute path.

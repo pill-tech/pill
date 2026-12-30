@@ -2970,13 +2970,15 @@ pub const WORKER_TOOLS: &[&str] = &[
     "files_recent",
     // And changed there (`crate::file_write`): written, edited, moved,
     // deleted and made, anywhere the machine's user may but never a key, a
-    // login or Pill's own state, what is replaced or deleted kept first;
-    // held from a thread that only reads (`READS_ONLY_HELD`).
+    // login or Pill's own state, what is replaced or deleted kept first; and
+    // a file of its own or one the hub keeps sent there, never through its
+    // context; held from a thread that only reads (`READS_ONLY_HELD`).
     crate::file_write::WRITE_TOOL,
     crate::file_write::EDIT_TOOL,
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     "places_list",
     "places_targets",
     "sandboxes_list",
@@ -3344,6 +3346,7 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     // Nor promotes a working asset, nor starts, tells or cancels a metered
     // render (NI-W7): it reads them (`media_render_status`).
     "deliverable_promote",
@@ -3382,6 +3385,7 @@ pub const VM_HELD: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     // Saved into a thread's folder on its machine (`crate::file_save`).
     crate::file_save::ATTACHMENT_SAVE,
     crate::file_save::FILES_SAVE_FROM_NODE,
@@ -3475,8 +3479,8 @@ pub fn held_to_vm(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
 }
 
 /// Why a thread that only reads is refused `files_write_on_node`,
-/// `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node` or
-/// `files_mkdir_on_node`.
+/// `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node`,
+/// `files_mkdir_on_node` or `files_send_to_node`.
 pub const FILES_WRITE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list, read, find and search files on the owner's machines, never write, edit, move, delete or make them; flag a change it needs to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `thread_rewind`.
@@ -3795,8 +3799,8 @@ pub const WIKI_REVIEW_DELEGATION_REFUSED: &str =
 /// browsed, found and searched as at once as its own disk's, wherever it
 /// is held them ([`allowed`] still decides).
 /// A file there written whole or edited is listed too
-/// (`files_write_on_node`, `files_edit_on_node`); moved, deleted and made
-/// ones are found with [`TOOL_FIND`].
+/// (`files_write_on_node`, `files_edit_on_node`); moved, deleted, made and
+/// sent ones are found with [`TOOL_FIND`].
 pub const SANDBOX_FILES_LISTED: &[&str] = &["files_read_from_node", "files_list_on_node", "files_find", "files_grep", crate::file_write::WRITE_TOOL, crate::file_write::EDIT_TOOL];
 
 /// The reads of [`SANDBOX_FILES_LISTED`], all a Hive Review of the wiki in a
@@ -3863,6 +3867,7 @@ pub const WIKI_REVIEW_UNREACHED: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
 ];
 
 /// Why a wiki review is refused a write of the owner's files, however it
@@ -6254,7 +6259,7 @@ fn asks_to_wait(args: &Value) -> bool {
 /// `integration_exec` (its `timeout_s`), a blocking `consult_model` or
 /// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
 /// started or finished, a file carried to or from the thread's folder
-/// ([`SAVES_TO_FOLDER`], [`reads_from_folder`]), and a `board_read` or
+/// ([`carries_file`], [`reads_from_folder`]), and a `board_read` or
 /// `board_task_claim` (one naming no task) that asks to `wait`.
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
@@ -6262,7 +6267,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     match tool {
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        _ if carries_file(tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -6519,6 +6524,13 @@ pub fn read_deadline_for(tool_wait_ms: Option<u64>) -> std::time::Duration {
 /// there a chunk at a time ([`crate::file_save`]).
 const SAVES_TO_FOLDER: [&str; 4] = [crate::file_save::ATTACHMENT_SAVE, crate::file_save::FILES_SAVE_FROM_NODE, crate::file_save::WIKI_ASSET_SAVE, crate::deliverables::SAVE];
 
+/// Whether `tool` carries a whole file of up to 64 MiB, whatever its
+/// arguments: into the thread's folder ([`SAVES_TO_FOLDER`]), or to a
+/// machine (`files_send_to_node`).
+fn carries_file(tool: &str) -> bool {
+    SAVES_TO_FOLDER.contains(&tool) || tool == crate::file_write::SEND_TOOL
+}
+
 /// How many lines of the call log tests read back.
 const CALL_LOG_KEPT: usize = 64;
 
@@ -6556,8 +6568,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // An approved email or invite sent on the machine that keeps its
         // integration, as `integration_exec` runs there.
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        // A file carried into the thread's folder may take minutes.
-        _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        // A file carried into the thread's folder, or to a machine, may
+        // take minutes.
+        _ if carries_file(tool) => true,
         // A sign-in the hub runs waits on its vendor as it starts (where to
         // sign in read, a client registered) and as its poll ends it (its
         // trade).
@@ -6581,7 +6594,7 @@ pub enum Held {
     /// A call that waits by design ([`long_poll`]).
     Waits,
     /// A call let in as a long one for the file it carries to or from the
-    /// thread's folder ([`reads_from_folder`], [`SAVES_TO_FOLDER`]): its time
+    /// thread's folder ([`reads_from_folder`], [`carries_file`]): its time
     /// is work, not waiting.
     CarriesFile,
 }
@@ -6590,7 +6603,7 @@ impl Held {
     pub fn of(tool: &str, arguments: &Value) -> Held {
         if !long_poll(tool, arguments) {
             Held::Short
-        } else if SAVES_TO_FOLDER.contains(&tool) || reads_from_folder(tool, arguments) {
+        } else if carries_file(tool) || reads_from_folder(tool, arguments) {
             Held::CarriesFile
         } else {
             Held::Waits
@@ -7003,10 +7016,11 @@ fn larger_jobs_note(provider: &pill_proto::SandboxProvider) -> Option<String> {
         ways.push(format!("`max_size` ({}; the largest is {}c/{}G)", names.join(", "), largest.vcpu, largest.ram_gb));
     }
     // A number with no ceiling now is refused until one is set.
-    for (most, now, field, unit) in [(res.max_vcpu, vcpu, "max_vcpu", ""), (res.max_ram_gb, ram, "max_ram_gb", " GiB")] {
-        if let Some(most) = most.filter(|most| now.is_none_or(|now| *most > now)) {
-            ways.push(format!("`{field}` (up to {most}{unit})"));
-        }
+    if let Some(most) = res.max_vcpu.filter(|most| vcpu.is_none_or(|now| *most > now)) {
+        ways.push(format!("`max_vcpu` (up to {most})"));
+    }
+    if let Some(most) = res.max_ram_gb.filter(|most| ram.is_none_or(|now| pill_proto::places::RamGb::gib(*most) > now)) {
+        ways.push(format!("`max_ram_gb` (up to {most} GiB)"));
     }
     if ways.is_empty() {
         return None;
@@ -11193,7 +11207,7 @@ pub(crate) mod tests {
             assert!(allowed(tool, &caller), "{tool}");
         }
         assert!(CONTACT_RUN_TOOLS.is_empty(), "no other run tool is a contact's");
-        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
+        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "files_send_to_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
             assert!(!allowed(never, &caller), "{never} is never a contact's");
         }
         let mut others = vec![ContactCaller::default(), ContactCaller::from(trusted.caps), ContactCaller { caps: pill_proto::Capabilities { run_tools: false, ..trusted.caps }, ..trusted }];
@@ -11718,6 +11732,9 @@ pub(crate) mod tests {
         // Numbers too (modal.com).
         let note = larger_jobs_note(&provider("modal.com", json!({}))).expect("modal.com has larger sizes");
         assert!(note.contains("`max_size` (`large`, `xlarge`, `max`; the largest is 16c/32G) or `max_vcpu` (up to 16) or `max_ram_gb` (up to 32 GiB)"), "{note}");
+        // A default of a fraction of a GiB (E2B), said as it is.
+        let note = larger_jobs_note(&provider("e2b.dev", json!({}))).expect("e2b.dev has larger sizes");
+        assert!(note.contains("at most default · 2c/0.5G now") && note.contains("`max_size` (`small`, `medium`, `large`, `xlarge`; the largest is 8c/8G)"), "{note}");
         // Numbers alone, with no default said: they are set first.
         let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "max_vcpu": 32 } }))).expect("a ceiling to set");
         assert!(note.contains("at most default now") && note.contains("propose `max_vcpu` (up to 32) with") && !note.contains("max_size") && !note.contains("max_ram_gb"), "{note}");
@@ -11846,7 +11863,7 @@ pub(crate) mod tests {
         };
         let line = |tool: &str, args: &Value, times: &CallTimes, stalled| slow_call_line(tool, &thread, "c1", Held::of(tool, args), times, 10, 1, SLOW_CALL_MS, stalled);
         let uploads = folder_reads().into_iter().filter_map(|(tool, args, reads)| reads.then_some((tool, args)));
-        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.map(|tool| (tool, json!({})))) {
+        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.into_iter().chain([crate::file_write::SEND_TOOL]).map(|tool| (tool, json!({})))) {
             assert_eq!(Held::of(tool, &args), Held::CarriesFile, "{tool} {args}");
             assert!(long_poll(tool, &args), "{tool} {args}: let in with the long polls");
             let slow = line(tool, &args, &times, None).expect("a slow transfer");
@@ -12535,12 +12552,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): the five writes of
-    /// the owner's files are the hub's own tools, every tier's from the
+    /// Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): the writes of the
+    /// owner's files are the hub's own tools, every tier's from the
     /// worker up (never a contact's), none core; held from a thread that
     /// only reads, which is told why in their own words; a thread in a
     /// cloud sandbox is listed the write and the edit outright, and finds
-    /// the move, the delete and the folder with `tool_find`. Each is under
+    /// the move, the delete, the folder and the send with `tool_find`. Each is under
     /// 2 KB as sent, says it changes things, and has a label.
     #[test]
     fn the_owners_files_are_written_by_every_tier_but_a_reader_and_a_contact() {
@@ -12571,6 +12588,30 @@ pub(crate) mod tests {
             let (listed, _) = split(specs.clone(), &caller);
             assert!(listed.is_empty(), "none core: {:?}", listed.iter().map(|tool| &tool.name).collect::<Vec<_>>());
         }
+    }
+
+    /// `files_send_to_node`: a long call that carries a file, held from a
+    /// thread in an Isolated VM and a wiki review as every write is; in no
+    /// core list nor a sandbox's, and found with `tool_find` in the `files`
+    /// family by what it does, as `files_write_on_node` says of it.
+    #[test]
+    fn a_file_sent_to_a_machine_is_a_long_call_found_by_what_it_does() {
+        use crate::file_write::{SEND_TOOL, WRITE_TOOL};
+        assert!(VM_HELD.contains(&SEND_TOOL) && WIKI_REVIEW_UNREACHED.contains(&SEND_TOOL) && !SANDBOX_FILES_LISTED.contains(&SEND_TOOL));
+        for args in [json!({}), json!({ "node": "studio", "path": "/srv/a.bin", "from": "a.bin" })] {
+            assert!(waits_long(SEND_TOOL, &args) && long_poll(SEND_TOOL, &args));
+            assert_eq!(Held::of(SEND_TOOL, &args), Held::CarriesFile);
+        }
+        assert!(!long_poll(WRITE_TOOL, &json!({})), "a write inline stays short");
+        let (listed_now, unlisted) = split(held_to(all_registered(), &WORKER), &WORKER);
+        assert!(!listed_now.iter().any(|tool| tool.name == SEND_TOOL));
+        for (query, family) in [("send a file to a machine", None), ("send file", Some("files")), (SEND_TOOL, None)] {
+            let answer = find(&unlisted, &listed_now, query, family);
+            let names: Vec<&str> = answer["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
+            assert!(names.contains(&SEND_TOOL), "`{query}` finds {names:?}");
+        }
+        let specs = crate::file_write::agent_write_specs();
+        assert!(specs.iter().any(|tool| tool.name == WRITE_TOOL && tool.description.contains("`files_send_to_node`")));
     }
 
     /// WB-4A: a Hive Review of the wiki is listed its own core under the
@@ -12680,7 +12721,7 @@ pub(crate) mod tests {
         let lost: HashSet<&str> = theirs.iter().map(|tool| tool.name.as_str()).filter(|name| !review.iter().any(|tool| tool.name == *name)).collect();
         assert_eq!(lost, WIKI_REVIEW_HELD.iter().copied().chain(AGENT_WRITE_TOOLS).collect());
         for write in AGENT_WRITE_TOOLS {
-            let asked = write.trim_end_matches("_on_node");
+            let asked = write.trim_end_matches("_on_node").trim_end_matches("_to_node");
             let said = not_one_of(asked, &theirs, &hive);
             assert!(said.contains(&format!("`{write}`")), "the premise: any other Hive thread is told it: {said}");
             let said = not_one_of(asked, &review, &hive);
@@ -18113,7 +18154,7 @@ pub(crate) mod tests {
         for why in writes(&thread).await {
             assert_ne!(why, FILES_WRITE_SEAT_UNREAD, "the premise: its row reads");
         }
-        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; 5], "no such thread");
+        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; crate::file_write::AGENT_WRITE_TOOLS.len()], "no such thread");
         {
             let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
             raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -18121,7 +18162,7 @@ pub(crate) mod tests {
         }
         let id = thread.clone();
         assert!(hub.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.is_err(), "the premise: its row no longer reads");
-        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; 5], "its row unread");
+        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; crate::file_write::AGENT_WRITE_TOOLS.len()], "its row unread");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

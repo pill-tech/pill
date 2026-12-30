@@ -2556,13 +2556,14 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
             // its recording's copy, to a model that hears, also where the
             // clip itself is past what is left of the bytes. One with a
             // picture is said to be, never given as its sound alone.
-            AttachmentRoute::Descriptor { reason } => match (input.audio.as_ref(), sound_of_pictureless(att)) {
-                (Some(audio), Some(copy)) if media_takes(audio, &copy.mime, copy.size) => match copy.size <= room {
-                    true => AttachmentRoute::Native { path: copy.path.clone(), mime: copy.mime.clone() },
-                    false => no(TOGETHER),
-                },
-                _ => AttachmentRoute::Descriptor { reason },
-            },
+            AttachmentRoute::Descriptor { reason } => {
+                let copy = |room: u64| input.audio.as_ref().and_then(|audio| sound_of_pictureless(att, audio, room));
+                match copy(room) {
+                    Some(copy) => AttachmentRoute::Native { path: copy.path.clone(), mime: copy.mime.clone() },
+                    None if copy(u64::MAX).is_some() => no(TOGETHER),
+                    None => AttachmentRoute::Descriptor { reason },
+                }
+            }
             native => native,
         },
         AttachmentClass::Text | AttachmentClass::Archive | AttachmentClass::Model3d | AttachmentClass::Binary => {
@@ -2571,14 +2572,18 @@ pub fn route_attachment_within(att: &AttachmentMeta, input: &ModelInput, spent: 
     }
 }
 
-/// The recording's copy of a clip that has no picture: the hub makes an
-/// audio copy of a clip only where it found no picture in it
+/// The recording's copy of a clip that has no picture, the first of them a
+/// model that hears `audio` takes within `room`: the hub makes an audio copy
+/// of a clip only where it found no picture in it
 /// (`pill_files::ingest::make_media_preview`), so having one says so. Never
-/// where a copy with a picture is there too: that clip is one to watch, and
-/// its sound alone would leave out a picture nobody is told of.
-fn sound_of_pictureless(att: &AttachmentMeta) -> Option<&Derivative> {
-    let copy_of = |kind: &str| att.derivatives.iter().find(|d| d.purpose == "preview" && d.mime.starts_with(kind));
-    if copy_of("video/").is_some() { None } else { copy_of("audio/") }
+/// where any copy with a picture is there too: that clip is one to watch,
+/// and its sound alone would leave out a picture nobody is told of.
+fn sound_of_pictureless<'a>(att: &'a AttachmentMeta, audio: &MediaIn, room: u64) -> Option<&'a Derivative> {
+    let copies = |kind: &'static str| att.derivatives.iter().filter(move |d| d.purpose == "preview" && d.mime.starts_with(kind));
+    if copies("video/").next().is_some() {
+        return None;
+    }
+    copies("audio/").find(|d| media_takes(audio, &d.mime, d.size) && d.size <= room)
 }
 
 /// Why a file the model would take alone goes as a descriptor: past what
@@ -4074,6 +4079,45 @@ mod tests {
         let only_hears = ModelInput { video: None, ..input };
         assert!(matches!(route(&clip, &only_hears, 0), AttachmentRoute::Descriptor { .. }));
         assert!(goes_as(route(&note, &only_hears, 0), "/p/copy-20"));
+    }
+
+    /// Of several copies of a clip's sound, the first the model takes within
+    /// what is left goes, whatever comes before it; one it takes that is past
+    /// what is left is said so; and none goes where any copy has a picture,
+    /// wherever that is among them.
+    #[test]
+    fn every_copy_of_a_pictureless_clips_sound_is_looked_at() {
+        let input = ModelInput { audio: Some(MediaIn { mimes: vec!["audio/mpeg".into()], max_bytes: 50 }), max_inline_total: Some(100), ..Default::default() };
+        let copy = |mime: &str, size: u64| Derivative { purpose: "preview".into(), mime: mime.into(), sha256: "cd".into(), path: format!("/p/{mime}-{size}"), size };
+        let route = |copies: &[Derivative], held: u64| {
+            let mut note = meta(AttachmentClass::Video, "video/webm", 80, None);
+            note.derivatives = copies.to_vec();
+            route_attachment_within(&note, &input, &InlineSpent { bytes: held, ..InlineSpent::default() })
+        };
+        let goes_as = |route: AttachmentRoute, at: &str| matches!(route, AttachmentRoute::Native { path, mime } if path == at && mime == "audio/mpeg");
+        let said = |route: AttachmentRoute| match route {
+            AttachmentRoute::Descriptor { reason } => reason,
+            native => panic!("{native:?}"),
+        };
+        let (wav, large, fits, small) = (copy("audio/wav", 10), copy("audio/mpeg", 60), copy("audio/mpeg", 40), copy("audio/mpeg", 20));
+
+        // One of a type it does not take, one too large for it: passed over.
+        assert!(goes_as(route(&[wav.clone(), fits.clone()], 0), "/p/audio/mpeg-40"));
+        assert!(goes_as(route(&[large.clone(), fits.clone()], 0), "/p/audio/mpeg-40"));
+        // The first within what is left, not the first it takes.
+        assert!(goes_as(route(&[fits.clone(), small.clone()], 60), "/p/audio/mpeg-40"));
+        assert!(goes_as(route(&[fits.clone(), small.clone()], 61), "/p/audio/mpeg-20"));
+        // Taken alone, past what is left: said so, whatever is before it.
+        assert_eq!(said(route(&[wav.clone(), large.clone(), fits.clone()], 61)), TOGETHER);
+        // None it would take alone: its own reason.
+        assert_ne!(said(route(&[wav.clone(), large.clone()], 61)), TOGETHER);
+        // A copy with a picture, first, last or between.
+        for at in 0..=2 {
+            let mut copies = vec![fits.clone(), small.clone()];
+            copies.insert(at, copy("video/mp4", 200));
+            let why = said(route(&copies, 0));
+            assert_ne!(why, TOGETHER, "its picture is what the model does not take");
+        }
     }
 
     #[test]

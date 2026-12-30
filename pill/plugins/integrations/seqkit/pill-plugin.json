@@ -143,10 +143,10 @@
       "bioinformatics"
     ],
     "quick_examples": [
-      "seqkit stats -a -T reads.fq.gz",
-      "seqkit seq -m 1000 contigs.fa -o long.fa",
-      "seqkit grep -r -p '^chr[0-9]+$' genome.fa -o chroms.fa",
-      "seqkit fx2tab -n -g -l genome.fa"
+      "seqkit stats -a -T /absolute/path/reads.fq.gz",
+      "seqkit seq -m 1000 /absolute/path/contigs.fa -o /absolute/path/long.fa",
+      "seqkit grep -r -p '^chr[0-9]+$' /absolute/path/genome.fa -o /absolute/path/chroms.fa",
+      "seqkit fx2tab -n -g -l /absolute/path/genome.fa"
     ],
     "safety_notes": [
       "Write results to a new file with -o; `split`, `split2` and `faidx` write files beside the input: confirm the output folder first.",

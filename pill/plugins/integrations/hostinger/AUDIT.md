@@ -87,6 +87,16 @@ Hostinger API tokens are not scoped: `capability_tiers` is `["standard"]`. VPS p
 
 No GitHub security advisories on `hostinger/api-cli`; OSV has no record for `github.com/hostinger/api-cli` (2026-12-16).
 
+## Per-run working folder
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own, removed when the run ends. Checked on the pinned `9.14.3` (`hostinger up --help`, `hostinger link --help`):
+
+- `hostinger up [path]` deploys "a directory (default: the current one)", so with no path it would deploy the run's empty folder.
+- The link is written "in .hostinger/site.json, written in the current directory", so a `link` or an earlier `up` never carries over to the next run, and `up` with no `--domain` finds no website to deploy to.
+- Without a terminal nothing is asked: `--domain` names an existing website, `--create` a new one, and `--yes` is required to replace a website that already has content. `--dry-run` shows what would be deployed where, as JSON, without creating, uploading or building anything.
+
+So the safety notes tell agents to pass the folder by absolute path, on the machine that keeps it, with `--domain`, and to run `--dry-run` first. The `--yes` guidance from the agent-managed node hint is unchanged.
+
 ## Re-audit
 
 Bump `install.version` and all four sums by hand; re-read `cmd/root.go`, `utils/config.go`, `api/request.go` (base URL), `api/oauth.go` and `api/agent.go`, and the command list for new commands that write the config or open a listener. Keep `--config` pinned to a path under a non-directory (`/dev/null/none`), never `/dev/null` itself or any real file: `updateConfig` reads, makes a temporary file beside it and renames it over the target, so a config writer that slipped past the blocks would replace a device or file as the node user (or root). Check `config set` against the pinned binary fails with `not a directory` and leaves `/dev/null` a character device.

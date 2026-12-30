@@ -881,6 +881,26 @@ fn plugins() -> Option<bool> {
     std::env::var("PILL_STAND_IN_PLUGINS").ok().filter(|v| !v.is_empty()).map(|v| v != "unconfined")
 }
 
+/// Why a real machine refuses a plugin file for what it says, before the hub
+/// reads it: in its own words (`plugin_check`, crates/node/src/integrations.rs),
+/// so a screen here meets the sentence it meets there. Its icon is not looked at.
+fn plugin_text_wrong(text: &str) -> Option<String> {
+    use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, PLUGIN_FILE};
+    let manifest: Value = match serde_json::from_str(text) {
+        Ok(manifest) => manifest,
+        Err(err) => return Some(format!("{PLUGIN_FILE} is not JSON: {err}")),
+    };
+    let Some(fields) = manifest.as_object() else { return Some(format!("{PLUGIN_FILE} is not a JSON object")) };
+    if fields.get("kind").and_then(Value::as_str) != Some("integration") {
+        return Some(format!("{PLUGIN_FILE} is not an integration's manifest (\"kind\": \"integration\")"));
+    }
+    let Some(id) = fields.get("id").and_then(Value::as_str) else { return Some(format!("{PLUGIN_FILE} names no id")) };
+    match pill_proto::integration_id_check(id) {
+        Ok(id) => is_reserved_built_in_id(&id).then(reserved_id_refused),
+        Err(why) => Some(why),
+    }
+}
+
 /// A plugin file read as a real machine reads it: as it is on this one, by
 /// its real path. Nothing else of an integration's is done here.
 fn plugin_answer(op: &pill_proto::integrations_exec::IntegrationOp) -> pill_proto::integrations_exec::IntegrationResult {
@@ -888,6 +908,7 @@ fn plugin_answer(op: &pill_proto::integrations_exec::IntegrationOp) -> pill_prot
     let IntegrationOp::PluginCheck { file } = op else { return IntegrationResult::Refused { reason: "the stand-in only reads plugin files".into() } };
     let read = std::fs::canonicalize(file).and_then(|path| std::fs::read_to_string(&path).map(|text| (path, text)));
     match read {
+        Ok((_, manifest_json)) if plugin_text_wrong(&manifest_json).is_some() => IntegrationResult::Refused { reason: plugin_text_wrong(&manifest_json).unwrap_or_default() },
         Ok((path, manifest_json)) => IntegrationResult::PluginChecked { manifest_json, canonical_file: path.to_string_lossy().into_owned(), icon_svg: None },
         Err(why) => IntegrationResult::Refused { reason: format!("no file at {file}: {why}") },
     }
@@ -1281,6 +1302,7 @@ async fn main() {
         arch: if legacy { None } else { Some(std::env::consts::ARCH.into()) },
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
     });

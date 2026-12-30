@@ -3944,12 +3944,12 @@ fn deliverable_promote_lists_a_working_asset_and_is_idempotent() {
     assert!(w.send(routine, promote(&stem, None)).is_err());
 }
 
-/// The schema stays where main has it (21 since a View's approvals say what
-/// they were given for): roles live in the body alone.
+/// The schema stays where main has it (22 since a sandbox's RAM may be a
+/// fraction of a GiB): roles live in the body alone.
 #[cfg(not(feature = "next-schema"))]
 #[test]
 fn deliverable_roles_need_no_schema_change() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 21);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 22);
 }
 
 // ------------------------------------------------------- autosave squashing

@@ -29,6 +29,7 @@ import {
   dropAt,
   hasTiers,
   hasWindows,
+  keptAt,
   newTier,
   newWindow,
   parseDecimal,
@@ -64,12 +65,6 @@ const FIRST = 12;
 
 /** The list an open price editor is in: "Unpriced models" or "Model prices". A model can be in both at once. */
 type OpenSlot = "unpriced" | "listed";
-
-/**
- * `list` with the open row it no longer has back at `was`, where it was last shown (-1: at the end). Left in place it is
- * never moved: a browser without `moveBefore` (WebKit) takes a moved row out and puts it back, and its focus is lost.
- */
-const keptAt = <T,>(list: T[], row: T, was: number): T[] => (was < 0 ? [...list, row] : [...list.slice(0, was), row, ...list.slice(was)]);
 
 /** What `usage_settings` answers, with the built-in plans it also carries. */
 type Got = Settings & { planCatalog?: CatalogPlan[] };
@@ -588,12 +583,15 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   /**
    * The unpriced models, and the one open among them until it is closed: one asked for from the ledger may not be in the
    * list yet, and a save still out when its editor was left takes the model off the list under the one opened since. It
-   * stays where it was (`last`: what was shown before).
+   * stays where it was (`last`: what was shown before), whatever comes or goes around it.
    */
   const shownUnpriced = createMemo<Unpriced[]>((last = []) => {
     const list = unpriced();
     const m = openIn() === "unpriced" ? open() : "";
-    return m && !list.some((u) => u.name === m) ? keptAt(list, { key: m, name: m }, last.findIndex((u) => u.name === m)) : list;
+    if (!m) return list;
+    const row = list.find((u) => u.name === m);
+    if (row && !last.some((u) => u.name === m)) return list;
+    return keptAt(list, row ?? { key: m, name: m }, last, (u) => u.name);
   });
 
   const [q, setQ] = createSignal("");
@@ -601,19 +599,29 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const found = createMemo(() => searchRows(rows(), q()));
   /**
    * The first rows, and the open one wherever it sorts: a price set on another model never takes its editor away. Nor
-   * does its own last price dropped by a write from an editor left since: its row stays where it was (`last`: what was
-   * listed before), with no price, until closed.
+   * does its own price set or dropped by another device, or by a write from an editor left since: it sorts elsewhere, or
+   * nowhere where that was its last price, but its row stays where it was (`last`: what was listed before) until closed.
+   * Only in the same `view`: what another search listed says nothing of where it was, so there it is where it sorts.
    */
-  const listed = createMemo<PriceRow[]>((last = []) => {
+  const listing = createMemo<{ rows: PriceRow[]; view: string; open: string }>((last = { rows: [], view: "", open: "" }) => {
     const short = !q().trim() && !all();
     const head = short ? found().slice(0, FIRST) : found();
     const m = openIn() === "listed" ? open() : "";
-    if (!m || head.some((r) => r.id === m)) return head;
-    const row = rows().find((r) => r.id === m);
-    if (row) return short ? [...head, row] : head;
-    const gone: PriceRow = { id: m, name: openName() || m, provider: "", rates: null, rules: { contextTiers: [], peakWindows: [] }, own: null, owns: [] };
-    return searchRows([gone], q()).length ? keptAt(head, gone, last.findIndex((r) => r.id === m)) : head;
+    const view = `${all() ? 1 : 0}:${q().trim()}`;
+    const same = last.view === view && last.open === m;
+    const kept = (row: PriceRow) => keptAt(head, row, last.rows, (r) => r.id);
+    const drawn = (): PriceRow[] => {
+      if (!m) return head;
+      const inHead = head.find((r) => r.id === m);
+      if (inHead) return same && last.rows.some((r) => r.id === m) ? kept(inHead) : head;
+      const row = rows().find((r) => r.id === m);
+      if (row) return short ? (same ? kept(row) : [...head, row]) : head;
+      const gone: PriceRow = { id: m, name: openName() || m, provider: "", rates: null, rules: { contextTiers: [], peakWindows: [] }, own: null, owns: [] };
+      return searchRows([gone], q()).length ? kept(gone) : head;
+    };
+    return { rows: drawn(), view, open: m };
   });
+  const listed = () => listing().rows;
   /** Whether a model found is not listed: the open row whose price is gone is listed, but is none of those found. */
   const more = () => found().some((r) => !listed().some((l) => l.id === r.id));
 

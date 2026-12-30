@@ -2491,7 +2491,7 @@ fn tools_with_no_vendor_to_hold_them_only_read_at_read_only() {
             "helm" => &["helm list -A -o json"],
             "alibaba-cloud" => &["aliyun sts GetCallerIdentity", "aliyun ecs DescribeInstances --region cn-hangzhou", "aliyun ecs DescribeRegions", "aliyun oss ls oss://my-bucket/ --region cn-hangzhou", "aliyun rds DescribeDBInstances --RegionId cn-hangzhou"],
             "resend" => &["resend emails list --json", "resend domains list --json"],
-            "marimo" => &["marimo check notebook.py"],
+            "marimo" => &["marimo check /absolute/path/notebook.py"],
             "wp-cli" => &["wp post list --post_type=page --format=json --path=/srv/site", "wp plugin list --update=available --format=json --path=/srv/site", "wp core version --path=/srv/site"],
             _ => &["notesmd-cli list-vaults --json", "notesmd-cli search-content \"meeting\" --no-interactive --format json", "notesmd-cli print \"Projects/Plan\""],
         };

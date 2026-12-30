@@ -30,6 +30,7 @@ import { Badge, ChannelRow, Sel, say } from "./parts";
 import { addChannel, setupOf, useCatalog } from "../settings/Channels";
 import type { Catalog, CatalogPlugin } from "../settings/Channels";
 import { AttachPlugin, Said } from "../settings/AttachPlugin";
+import { shownName } from "../settings/shownText";
 import { OutLink, siteName } from "../settings/DetailParts";
 import { ReachSection } from "../settings/Reach";
 import { newChannelPlugin } from "../settings/briefs";
@@ -167,7 +168,7 @@ export function LinesList(): JSX.Element {
     const id = pluginIdOf(c, catalog?.());
     const listed = catalog?.()?.plugins.find((p) => p.id === id);
     const row = plugins().find((p) => str(p.id) === id);
-    return listed?.via || (row ? viaOf(row) : "") || listed?.name || str(row?.name);
+    return listed?.via || (row ? viaOf(row) : "") || listed?.name || shownName(str(row?.name));
   };
   return (
     <>
@@ -823,7 +824,7 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
         <Show when={pluginId()}>
           <LRow name={t("assistant.plugin")}>
             <button type="button" class="u-btn quiet lnlink" onClick={() => ctx.pick("lines", LINES_SEL.plugin(pluginId()))}>
-              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(pluginRow()?.name) || pluginId()}</span>
+              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(pluginRow()?.name)) || shownName(pluginId())}</span>
               <Ic i="i-chev" class="u-ic" />
             </button>
           </LRow>
@@ -1051,12 +1052,12 @@ function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> 
   const plugins = useRows("plugin", () => ({ kind: "plugin" }));
   const entry = () => props.catalog()?.plugins.find((p) => p.id === props.id);
   const row = () => plugins().find((p) => str(p.id) === props.id);
-  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(row()?.name) || props.id);
+  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(row()?.name)) || shownName(props.id));
   const channels = createMemo(() => ctx.d.channels().filter((c) => pluginIdOf(c, props.catalog()) === props.id));
   const bundled = () => shipsWithPill(entry(), row());
   const setup = () => setupOf(row() ?? { id: props.id }, props.catalog());
   const via = () => entry()?.via || (row() ? viaOf(row()!) : "");
-  const version = () => entry()?.version || str(row()?.version);
+  const version = () => entry()?.version || shownName(str(row()?.version));
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");

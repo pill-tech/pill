@@ -234,7 +234,7 @@ pub fn resources(size: &str) -> Option<(u32, u32)> {
 /// boxd's sizes as `describe.resources` says them (v1.2). CPU-only.
 pub fn describe_resources() -> DescribeResources {
     let (default_vcpu, default_ram_gb) = resources(DEFAULT_SIZE).unwrap_or((2, 8));
-    DescribeResources { sizes: SIZES.iter().map(|(n, c, r)| SizeTier::new(n, *c, *r)).collect(), default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb), ..DescribeResources::default() }
+    DescribeResources { sizes: SIZES.iter().map(|(n, c, r)| SizeTier::new(n, *c, *r)).collect(), default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb.into()), ..DescribeResources::default() }
 }
 
 /// The handshake: no network, no key needed.

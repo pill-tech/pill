@@ -161,14 +161,14 @@
       "offline"
     ],
     "quick_examples": [
-      "whisper-cli -m models/ggml-base.en.bin -f talk.wav -osrt -of talk",
-      "whisper-cli -m models/ggml-base.en.bin -f talk.wav -ml 1 -sow -oj -of talk_words",
-      "whisper-cli -m models/ggml-small.bin -f interview.wav -l auto -ovtt -of interview"
+      "whisper-cli -m /absolute/path/models/ggml-base.en.bin -f /absolute/path/talk.wav -osrt -of /absolute/path/talk",
+      "whisper-cli -m /absolute/path/models/ggml-base.en.bin -f /absolute/path/talk.wav -ml 1 -sow -oj -of /absolute/path/talk_words",
+      "whisper-cli -m /absolute/path/models/ggml-small.bin -f /absolute/path/interview.wav -l auto -ovtt -of /absolute/path/interview"
     ],
     "safety_notes": [
       "Feed it 16 kHz mono WAV: convert other audio or video with FFmpeg (-ar 16000 -ac 1 -c:a pcm_s16le) first.",
       "Read-only prints the timed transcript to stdout; writing SRT, VTT, TXT, LRC, CSV or JSON files (-o*, -of) or a token score file (-ls) needs Standard. -owts is refused (it writes a shell script).",
-      "Models are files the caller names with -m; fetch one from the ggerganov/whisper.cpp model repository (the Hugging Face integration) and check its SHA-256 first.",
+      "Models are files the caller names by absolute path with -m, and -of takes an absolute output base (every Pill run starts in a fresh, empty working folder that is deleted when the call ends); fetch one from the ggerganov/whisper.cpp model repository (the Hugging Face integration) and check its SHA-256 first.",
       "Transcripts are drafts: names, numbers and overlapping speech need a human check before captions ship."
     ],
     "exclude_terms": [

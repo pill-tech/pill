@@ -317,18 +317,18 @@
     ],
     "quick_examples": [
       "system-stats: check the server is up and see its GPU memory",
-      "run --workflow txt2img_api.json --wait: queue an API-format workflow and wait for it",
+      "run --workflow /absolute/path/txt2img_api.json --wait: queue an API-format workflow and wait for it",
       "run --prompt \"a red fox at dusk\" --set checkpoint=sd_xl_base_1.0.safetensors --wait: text to image with the built-in default workflow",
-      "download <prompt_id> --out-dir renders/: save a finished job's images or videos",
+      "download <prompt_id> --out-dir /absolute/path/renders: save a finished job's images or videos",
       "templates ls --type video: browse the official workflow templates (add --refresh to re-fetch the gallery now, in the call, rather than in the background)",
       "templates get -w type=video -w model=wan: filter the gallery with -w key=value (the long form --where is refused)",
-      "run --workflow wan_video_api.json: for a long video run, submit without --wait, then jobs wait <prompt_id> --timeout 100 until it reports completed, so no single call outlives the 120 s call timeout",
+      "run --workflow /absolute/path/wan_video_api.json: for a long video run, submit without --wait, then jobs wait <prompt_id> --timeout 100 until it reports completed, so no single call outlives the 120 s call timeout",
       "nodes search upscale: find node classes installed on the server"
     ],
     "safety_notes": [
       "Workflows run on the member's ComfyUI server and use its GPU. run --allow-spend lets partner nodes spend the member's Comfy credits: pass it only when the member asked for that model.",
       "upload sends local files to the ComfyUI server's input folder; workflow delete and save --replace change the server's saved workflows; free unloads its models.",
-      "Always pass download --out-dir: without it, outputs go to a comfy.yaml project's outputs folder above the working folder. download fetches the URLs saved in the job's record.",
+      "Always pass an absolute download --out-dir: without it, outputs go to a project's outputs folder found from the working folder, else the outputs folder of comfy-cli's default_project_dir setting (shared with the member's own comfy-cli on macOS and Windows), else ./outputs, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends. download fetches the URLs saved in the job's record.",
       "Templates come from the Comfy-Org/workflow_templates main branch on GitHub, and may need custom nodes or models the server does not have. Check them with templates check first.",
       "Pill never installs, launches, stops or updates ComfyUI or its custom nodes, and never signs in to Comfy Cloud: those commands are blocked."
     ]

@@ -4100,6 +4100,11 @@ impl WayIn {
         // tools or install. Told again, the shape it may have been taken in
         // first is kept, should the record refuse this one as reused.
         let mut told_again_as = self.hydrate_harness_add(&envelope.id, &mut envelope.command).await?;
+        // An OpenCode config its runs through the gateway could not start
+        // on: refused now, not at the next run. On the heap (`future_sizes`).
+        if matches!(&envelope.command, Command::HarnessSet(_) | Command::HarnessAdd(_)) {
+            built_on_heap(|| self.refuse_unread_opencode_config(&envelope.id, &envelope.command)).await?;
+        }
         // A Codex config saved with nothing said of its remote feature
         // gates: switched off from this save on, not the hub's next start.
         // Told again, as above. On the heap (`future_sizes`).
@@ -10096,6 +10101,24 @@ impl WayIn {
         Ok(again.then_some(Command::HarnessAdd(other)))
     }
 
+    /// A `harness.set` or `harness.add` that would leave OpenCode a config its
+    /// runs through the gateway cannot start on, refused
+    /// ([`crate::settings::opencode_config_refused`]). One told again under an
+    /// id the record took already is the record's to answer.
+    async fn refuse_unread_opencode_config(&self, id: &str, command: &Command) -> Result<(), Rejected> {
+        let name = match command {
+            Command::HarnessSet(set) => &set.harness,
+            Command::HarnessAdd(add) => &add.name,
+            _ => return Ok(()),
+        };
+        let (name, id) = (name.clone(), id.to_owned());
+        let (row, again) = self.record.read(move |store| Ok((store.find::<pill_proto::Harness>(&name)?, store.recorded(&id)?))).await.map_err(failed)?;
+        match crate::settings::opencode_config_refused(command, row.as_ref()) {
+            Some(why) if !again => Err(Rejected::invalid(why)),
+            _ => Ok(()),
+        }
+    }
+
     /// `harness.set` of Codex's config or its account's, its remote feature
     /// gates switched off where the one saved says nothing of them
     /// ([`crate::settings::switch_codex_gates_off`]); one that cannot be
@@ -13332,6 +13355,8 @@ mod tests {
                 overflow_wait_s: None,
                 daily_minutes: None,
                 monthly_minutes: None,
+                routing: None,
+                pinned_for_s: None,
                 max_size: None,
                 max_vcpu: None,
                 max_ram_gb: None,
@@ -13380,6 +13405,8 @@ mod tests {
             serde_json::json!({ "max_vcpu": 16 }),
             serde_json::json!({ "max_ram_gb": 0 }),
             serde_json::json!({ "max_size": "large", "use_for_heavy_jobs": true }),
+            serde_json::json!({ "routing": "pinned_only", "pinned_for_s": 3600 }),
+            serde_json::json!({ "routing": "normal" }),
         ] {
             assert!(super::sizing_by_member_only(&thread, &of(asked.clone())).is_ok(), "{asked}");
         }

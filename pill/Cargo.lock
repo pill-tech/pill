@@ -2905,6 +2905,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "pill-proto",
  "pill-workspace-hack",
  "rustls",
  "rustls-native-certs",

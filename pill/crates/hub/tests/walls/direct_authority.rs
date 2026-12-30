@@ -493,6 +493,7 @@ async fn a_custom_sandbox_plugin_and_a_providers_key_are_asked_at_the_door_even_
         ("overflow", json!({ "overflow": "when_full" })),
         ("overflow wait", json!({ "overflow": "after_wait", "overflow_wait_s": 30 })),
         ("minutes", json!({ "daily_minutes": 120, "monthly_minutes": 3000 })),
+        ("routing", json!({ "routing": "pinned_only", "pinned_for_s": 3600 })),
     ] {
         let mut args = args;
         args["provider"] = json!(boat);

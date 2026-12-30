@@ -6,6 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { openApp } from "./browser.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 import { APPROVAL_VIEWS, seedApprovals, viewHtml } from "./views-seed.mjs";
@@ -135,6 +137,176 @@ test("what a View asks to approve", { skip: !live && "needs CHROME and target/re
       await close();
     });
 
+  // Two that are the reader's, over more that wait for somebody else than the sheet shows at once.
+  // Each has a script of its own, as a yes is to a script on a machine; `twins` share one, so a yes to either is to both.
+  const long = (words, twins) => {
+    const node = (name) => rows(app.hub, "node").find((n) => n.name === name && !n.revoked).id;
+    const action = (name, target_node) => ({ name, interpreter: "sh", script: `echo ${twins ? "" : `${name} `}${words}\n`, target_node });
+    const actions = [...["import-orders", "import-refunds"].map((n) => action(n, node("Studio server"))), ...Array.from({ length: 10 }, (_, i) => action(`sync-visits-${i + 1}`, node("Field laptop")))];
+    cmd(app.hub, "workspace.set_asks_first", { asks_first: "commands" });
+    cmd(app.hub, "sidebar_page.upsert", { project, slug: "imports", title: "Imports", icon: "activity", html: viewHtml("Imports", [["Orders", "1,284"]]), actions });
+    cmd(app.hub, "workspace.set_asks_first", { asks_first: "nothing" });
+  };
+  /** The middle of `sel`, once nothing (a toast) is over it. */
+  const middle = (sel) =>
+    app.until(`(() => { const e = document.querySelector(${J(sel)}); const r = e.getBoundingClientRect(); const at = { x: r.left + r.width / 2, y: r.top + r.height / 2 }; return e.contains(document.elementFromPoint(at.x, at.y)) && at; })()`, 15_000);
+  // Real input, as the app tells a key from a press by the events themselves.
+  const by = {
+    key: async (sel) => {
+      await app.run(`(document.querySelector(${J(sel)}).focus({ preventScroll: true }), true)`);
+      const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text: "\r" });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    },
+    mouse: async (sel) => {
+      const at = await middle(sel);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+    },
+    touch: async (sel) => {
+      const at = await middle(sel);
+      await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+      await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
+  };
+  /** Where the focus is, whether it can be seen, and how far down the sheet is scrolled. */
+  const SEEN = `(() => {
+    const body = document.querySelector(".vw-approval .u-sheet-b");
+    const [e, b] = [document.activeElement, body.getBoundingClientRect()];
+    const r = e.getBoundingClientRect();
+    return { on: e.dataset.action ?? null, seen: r.top >= b.top - 1 && r.bottom <= b.bottom + 1, top: Math.round(body.scrollTop) };
+  })()`;
+  /** Presses `sel` in the open sheet, then at once sends the other kind of event and runs `also`, as the hub is still to answer. */
+  const pressBy = async (how, sel, also = "") => {
+    const after = how === "key" ? `new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" })` : `new KeyboardEvent("keydown", { key: "Shift", bubbles: true })`;
+    await app.run(`(window.addEventListener("click", () => document.querySelector(".vw-approval h2").dispatchEvent(${after}), { once: true }), true)`);
+    if (also) await app.run(`(window.addEventListener("click", () => { ${also} }, { once: true }), true)`);
+    await by[how](sel);
+  };
+  /** Where the focus is left once `n` say Approved. */
+  const settled = async (n) => {
+    await app.until(`document.querySelectorAll(".vw-approval .vw-ask-s").length === ${n}`, 10_000);
+    await app.until(`document.activeElement?.matches(".vw-approval [data-action]") === true`, 3_000);
+    // Two frames on, so nothing scrolled after it is missed.
+    await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+    return app.run(SEEN);
+  };
+  const approveBy = async (how, sel, n, also) => {
+    await pressBy(how, sel, also);
+    return settled(n);
+  };
+  /** Import refunds approved from somewhere else, the focus here on nothing but the sheet's own box, as a press on its blank space leaves it. */
+  const elsewhere = async () => {
+    await app.run(`(document.querySelector(".vw-approval").focus({ preventScroll: true }), true)`);
+    const v = rows(app.hub, "sidebar_page").find((x) => x.project === project && x.slug === "imports");
+    const a = v.actions.find((x) => x.name === "import-refunds");
+    cmd(app.hub, "sidebar_page.action_approve", { page: v.id, action: a.name, expected_closure_sha256: a.closure_sha256, expected_schedule_ms: a.schedule_ms ?? null });
+  };
+  /** Makes Studio server another member's in the record alone, so the page still offers Approve and the hub refuses it. Returns how to undo it. */
+  const refusing = () => {
+    const studio = rows(app.hub, "node").find((n) => n.name === "Studio server" && !n.revoked);
+    const pairedBy = (member) => {
+      const db = new DatabaseSync(join(app.hub, "record.db"));
+      try {
+        db.exec("PRAGMA busy_timeout = 10000");
+        assert.equal(Number(db.prepare("UPDATE r_node SET body = json_set(body, '$.paired_by', ?) WHERE id = ?").run(member, studio.id).changes), 1);
+      } finally {
+        db.close();
+      }
+    };
+    pairedBy("mem_01JD0000000000000000000009");
+    return () => pairedBy(studio.paired_by);
+  };
+
+  for (const d of DEVICES)
+    await t.test(`${d.name}: the focus is on what was pressed, scrolled to for a key alone, and on nothing refused or closed since`, async () => {
+      await stand(d);
+      const finger = d.touch ? "touch" : "mouse";
+      const [FOOT, SECOND] = [".vw-approval .u-sheet-f .u-btn", '[aria-label="Approve Import refunds"]'];
+      const open = async (how, words, twins = false) => {
+        long(`${d.name} ${words}`, twins);
+        await view("imports");
+        await opened(how);
+      };
+      const opened = async (how) => {
+        await app.until(`document.querySelector(".vw-approve b")?.textContent === "12 actions need approval"`, 10_000);
+        await by[how](".vw-approve .u-btn");
+        await app.until(`!!document.querySelector(".vw-approval .u-facts") && document.querySelector(".vw-approval").getAnimations().length === 0`, 10_000);
+        assert.deepEqual((await app.run(SHEET)).foot, ["Approve 2"]);
+      };
+      const toEnd = async () => {
+        const end = await app.run(`(() => { const b = document.querySelector(".vw-approval .u-sheet-b"); b.scrollTop = b.scrollHeight; const last = [...b.querySelectorAll("[data-action]")][1].getBoundingClientRect(); return { top: Math.round(b.scrollTop), away: last.bottom < b.getBoundingClientRect().top }; })()`);
+        assert.ok(end.away, `both of the reader's are scrolled away: ${J(end)}`);
+        return end.top;
+      };
+      const mine = ["import-orders", "import-refunds"];
+
+      // Opened by a press, then worked by a key: the key that approves is what counts.
+      await open(finger, "one");
+      await toEnd();
+      const keyed = await approveBy("key", FOOT, 2);
+      assert.ok(mine.includes(keyed.on) && keyed.seen, `the focus can be seen: ${J(keyed)}`);
+      assert.deepEqual((await app.run(SHEET)).foot, ["Done"]);
+      await close();
+
+      // Opened by a key, then pressed.
+      await open("key", "two");
+      const end = await toEnd();
+      const pressed = await approveBy(finger, FOOT, 2);
+      assert.ok(mine.includes(pressed.on), J(pressed));
+      assert.deepEqual([pressed.seen, pressed.top], [false, end], "the sheet stays where it was scrolled");
+      await close();
+
+      // Its own Approve, by a key: its name is on the button's line, in sight already.
+      await open("key", "three");
+      const toSecond = () => app.run(`(() => { const b = document.querySelector(${J(SECOND)}); b.scrollIntoView({ block: "start" }); return Math.round(b.closest(".u-sheet-b").scrollTop); })()`);
+      const was = await toSecond();
+      assert.ok(was > 0, "scrolled a little");
+      assert.deepEqual(await approveBy("key", SECOND, 1), { on: "import-refunds", seen: true, top: was }, "nothing moves");
+      await close();
+
+      // The same where that yes is to the one above too, scrolled away: the focus is on the one pressed.
+      await open("key", "four", true);
+      const there = await toSecond();
+      assert.deepEqual(await approveBy("key", SECOND, 2), { on: "import-refunds", seen: true, top: there }, "the one pressed, not the first");
+      await close();
+
+      // So for a press, whose focus scrolls nothing: here the reader has scrolled on before the hub answers.
+      await open(finger, "five", true);
+      await toSecond();
+      const on = await approveBy(finger, SECOND, 2, `const b = document.querySelector(".vw-approval .u-sheet-b"); b.scrollTop = b.scrollHeight;`);
+      assert.deepEqual(on, { on: "import-refunds", seen: false, top: await toEnd() }, "the one pressed, and the sheet stays where it was scrolled");
+      await close();
+
+      // Refused to a key, then approved from somewhere else: that press has no say in it any more.
+      await open("key", "six", true);
+      await toSecond();
+      const restore = refusing();
+      try {
+        await pressBy("key", SECOND);
+        await app.until(`!document.querySelector(".vw-approval [aria-busy]")`, 10_000);
+      } finally {
+        restore();
+      }
+      assert.equal(await app.run(`document.querySelectorAll(".vw-approval .vw-ask-s").length`), 0, "refused");
+      const far = await toEnd();
+      await elsewhere();
+      assert.deepEqual(await settled(2), { on: "import-orders", seen: false, top: far }, "the first of the two, and nothing scrolls");
+      await close();
+
+      // Approved by a key, the sheet closed before the hub answers. Published anew, then approved from somewhere else.
+      await open("key", "seven");
+      await toSecond();
+      await pressBy("key", SECOND, `document.querySelector(".vw-approval .u-sheet-x").click();`);
+      await app.until(`!document.querySelector(".vw-approval .u-facts") && document.querySelector(".vw-approve b")?.textContent === "11 actions need approval"`, 10_000);
+      // Without leaving the View, whose bar would then be a new one.
+      long(`${d.name} eight`, true);
+      await opened("key");
+      const last = await toEnd();
+      await elsewhere();
+      assert.deepEqual(await settled(2), { on: "import-orders", seen: false, top: last }, "the first of the two, and nothing scrolls");
+      await close();
+    });
+
   await t.test("Refresh pressed on what is not approved opens what it needs", async () => {
     await view("growth");
     assert.equal(await app.run(`document.querySelector(".vw-approve").dataset.asked ?? null`), null, "nothing was tried yet");
@@ -249,7 +421,11 @@ test("what a View asks to approve", { skip: !live && "needs CHROME and target/re
         button.focus();
         button.click();
         const on = () => document.activeElement?.dataset?.action ?? null;
-        for (const end = performance.now() + 3000; on() === null && performance.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+        const until = async (is, ms) => {
+          for (const end = performance.now() + ms; !is() && performance.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+        };
+        await until(() => box.querySelector(".vw-ask-s"), 10_000);
+        await until(() => on() !== null, 3_000);
         return { boxed, on: on(), box: document.activeElement === box };
       } finally {
         window.requestAnimationFrame = frame;

@@ -1189,7 +1189,7 @@ test("the frame's parts, title and words", () => {
   assert.equal(S.titleOf({ name: "Your Browser", kind: "extension_pair", more: true }), "Pair another browser");
   for (const w of ["Runs on", "Sign-in kept on", "Can do", "Profile name", "Set access", "Done", "Add a machine", "Your own threads can use it. Projects cannot until you give them access.", "Only threads on that machine can use it."])
     assert.ok(SHEET.includes(w), w);
-  assert.ok(SHEET.includes('needs ${needs(e)} with a screen that is connected. None is.'));
+  assert.ok(SHEET.includes('needs a connected ${needs(e)} with a screen.'));
 });
 
 test("a new profile's name, and what stops it", () => {
@@ -1849,9 +1849,9 @@ test("#38746 N4: no machine left to keep it (nowhere) mid-sheet is said as its n
   assert.match(fx, /if \(now === was\) return;\s*if \(now\) \{[^}]*\}\s*handOn\(\);/);
   assert.equal((SHEET.match(/let goneWas = 0;/g) ?? []).length, 1, "one effect, so nowhere and stranded never both say");
   // The note and what is said are one sentence, in one place; stranded's adds why first.
-  assert.match(SHEET, /const nowhereSays = \(\) => \(screen\(\) \? `\$\{e\.name\} needs \$\{needs\(e\)\} with a screen that is connected\. None is\.` : `\$\{e\.name\} needs \$\{needs\(e\)\} that is connected\. None is\.`\);/);
+  assert.match(SHEET, /const nowhereSays = \(\) => \(screen\(\) \? `\$\{e\.name\} needs a connected \$\{needs\(e\)\} with a screen\.` : `\$\{e\.name\} needs a connected \$\{needs\(e\)\}\.`\);/);
   assert.match(SHEET, /<Show when=\{nowhere\(\)\}>\s*<Note fault>\{nowhereSays\(\)\}<\/Note>/);
-  assert.equal((SHEET.match(/that is connected\. None is\./g) ?? []).length, 2, "both in nowhereSays");
+  assert.equal((SHEET.match(/ needs a connected /g) ?? []).length, 2, "both in nowhereSays");
   assert.ok(SHEET.indexOf("const nowhereSays = ") < SHEET.indexOf("const goneSays = "), "declared before goneSays reads it");
   // handOn never takes a focus still in the sheet, nor moves it during a wait: safe on every change of the key.
   const h = SHEET.slice(SHEET.indexOf("const handOn = () =>"), SHEET.indexOf("let switchWas = false;"));
@@ -2127,7 +2127,7 @@ function frameRig({ machines: start = [MAC], entry = "github", request: asks = {
   // Read from the way the sheet has chosen (its own `kind()`), never the entry's: an entry with several ways in may
   // need a screen for one and not another (Review 1 m3).
   Object.defineProperty(r, "nowhereSays", {
-    get: () => `${e.name} needs ${C.needs(e)}${S.SCREEN_KINDS.has(r.sheet.kind()) ? " with a screen" : ""} that is connected. None is.`,
+    get: () => `${e.name} needs a connected ${C.needs(e)}${S.SCREEN_KINDS.has(r.sheet.kind()) ? " with a screen" : ""}.`,
   });
   /** Effects run, then each animation frame they asked for (said, focus), then what those set. */
   r.settle = async () => {
@@ -2182,7 +2182,7 @@ test("#40777 M2: the last machine going offline mid-sheet says nowhere's note in
     await r.offline(true);
     assert.equal(r.sheet.nowhere(), true);
     assert.equal(r.sheet.said(), r.nowhereSays, "the live region says the note's own sentence");
-    assert.match(r.sheet.said(), /^GitHub needs .+ that is connected\. None is\.$/);
+    assert.match(r.sheet.said(), /^GitHub needs a connected machine\.$/);
     assert.equal(r.focused, "sheet", "the field is hidden under the note: the focus is moved off it, to the sheet (nowhere's foot has no primary)");
     assert.notEqual(r.page.activeElement, r.page.field, "never left on a hidden field (#40777 P2-1)");
     // Back: nothing more is said, and the focus, left on the sheet's own box, goes on to the primary the fields bring.
@@ -2308,7 +2308,7 @@ test("#40777 Note B: a kind that needs a screen says so where the only connected
     async (r) => {
       assert.equal(r.sheet.kind(), "local_permission", "Apple Notes asks for macOS's permission at the machine: a screen kind");
       assert.equal(r.sheet.nowhere(), true, "a connected Mac with no screen cannot keep it");
-      assert.equal(r.sheet.said(), "Apple Notes needs a Mac with a screen that is connected. None is.");
+      assert.equal(r.sheet.said(), "Apple Notes needs a connected Mac with a screen.");
       assert.equal(r.sheet.said(), r.nowhereSays);
       // A screen comes: the fields are back, and nothing new is said.
       await r.setMachines([MAC]);
@@ -2321,7 +2321,7 @@ test("#40777 Note B: a kind that needs a screen says so where the only connected
   await onFrame(async (r) => {
     assert.ok(!S.SCREEN_KINDS.has(r.sheet.kind()), "GitHub's way in needs no screen");
     await r.offline(true);
-    assert.equal(r.sheet.said(), `GitHub needs ${C.needs(byId("github"))} that is connected. None is.`);
+    assert.equal(r.sheet.said(), "GitHub needs a connected machine.");
   });
 });
 

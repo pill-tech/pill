@@ -129,6 +129,7 @@
     "safety_notes": [
       "purchase, recreate, stop, restore and subscription changes are billable or destructive: confirm with the member first.",
       "hostinger up overwrites a website's files: confirm the domain first.",
+      "hostinger up [path] deploys the working folder when no path is given, and its link (.hostinger/site.json, from link or an earlier up) is kept in the working folder too; every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so the default is an empty folder and no link ever carries over. Always pass the folder to deploy by absolute path (on the machine that keeps it) and --domain <domain>, and run it with --dry-run first.",
       "preview (a public tunnel to a local or LAN web server) is blocked: never expose a local service.",
       "auth login (a local OAuth callback), config set|unset, completion install, --config and link|unlink --global are blocked; --config is pinned to /dev/null/none, so the node user's ~/.hostinger.yaml is never read and no config is ever written."
     ],

@@ -157,10 +157,10 @@
       "interchange"
     ],
     "quick_examples": [
-      "otiotool -i show.otio --stats --list-clips --list-markers",
-      "otiotool -i show.otio --verify-ranges --list-media",
-      "otiotool -i show.otio --video-only --flatten video --trim 00:00:10:00 00:01:00:00 -o trimmed.otio",
-      "otiotool -i show.otio --redact -o shareable.otio"
+      "otiotool -i /absolute/path/show.otio --stats --list-clips --list-markers",
+      "otiotool -i /absolute/path/show.otio --verify-ranges --list-media",
+      "otiotool -i /absolute/path/show.otio --video-only --flatten video --trim 00:00:10:00 00:01:00:00 -o /absolute/path/trimmed.otio",
+      "otiotool -i /absolute/path/show.otio --redact -o /absolute/path/shareable.otio"
     ],
     "safety_notes": [
       "Only OpenTimelineIO's own formats (.otio, .otioz, .otiod) are read or written: EDL, Final Cut 7 XML and AAF need adapter plugins this install does not carry.",

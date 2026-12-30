@@ -13,7 +13,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { capGrant, capText, entryTitle, loginPolicyFor, majorText, ownerProject, policyCleared, policyKept } from "@pill/sync";
+import { capGrant, capText, entryTitle, fromManager, loginPolicyFor, majorText, ownerProject, policyCleared, policyKept } from "@pill/sync";
 // From its own module, as the secret form's names: a project's page loads this one. Each is said as it is drawn (`ACCESS`).
 import { ACCESS_WORDS } from "@pill/sync/vault";
 import type { PolicyGrant, PolicyMode, Row, VaultEntry, VaultPolicy, VaultSource } from "@pill/sync";
@@ -65,7 +65,12 @@ export function policyStanding(ws: Workspace | null | undefined, name: string, s
 
 /** Whether who may use an entry is said and changed here: a card's, a login's, an agent's one-time code's; nothing of a synced one with sync off. */
 export const hasGrants = (e: VaultEntry): boolean =>
-  e.kind === "card" || (e.kind === "password" && (vaultSyncEnabled() || (agentWritesOn() && !e.source_id))) || (e.kind === "totp" && agentMade(e));
+  e.kind === "card" || (e.kind === "password" && (vaultSyncEnabled() || (agentWritesOn() && !fromManager(e)))) || (e.kind === "totp" && agentMade(e));
+/**
+ * Whether what an entry's Access would say is a guess: its sync could not be read, nor which source it follows, and it has no
+ * policy of its own. "Ask each time" may be wrong, and a first policy written over it would take a grant its source gives.
+ */
+export const accessUnknown = (e: VaultEntry, policies: unknown): boolean => e.provenance_unread === true && !e.source_id && !policyKept(policies, e.name);
 /** The one project an entry is kept for, where the hub says it (a sealed project's): no other work reaches it, whatever its policy says. */
 const keptFor = (e: VaultEntry): string | null => (e.kind === "card" || !agentWritesOn() ? null : ownerProject(e.owner));
 
@@ -85,7 +90,8 @@ export interface Allowed {
 }
 const NOBODY: Allowed = { has: false, assistant: false, who: "", brief: "", cap: "", hidden: false };
 export function allowedOf(e: VaultEntry, policies: unknown, sources: readonly VaultSource[]): Allowed {
-  if (!hasGrants(e)) return NOBODY;
+  // One whose sync could not be read is given to no one till it is, whatever is set for it.
+  if (!hasGrants(e) || e.provenance_unread) return NOBODY;
   const policy = loginPolicyFor(policies, e.name, e.kind === "card" ? null : sources.find((s) => s.id === e.source_id)?.default_policy);
   const only = keptFor(e);
   const free = (g: PolicyGrant | undefined) => g?.mode === "blanket";

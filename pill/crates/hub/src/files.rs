@@ -272,10 +272,17 @@ const WINNERS_MOST: usize = 256;
 const LOOKED_CACHE_CAP: usize = 256;
 const LOOKED_CACHE_TTL: Duration = Duration::from_secs(15);
 
-/// An order waiting for its answer ([`Files::ask_within`]): the connection
-/// it is bound to, if any ([`Files::ask_on_connection`]), and where its
-/// answer goes.
-type Waiter = (Option<u64>, oneshot::Sender<NodeFrame>);
+/// An order waiting for its answer ([`Files::ask_within`]).
+struct Waiter {
+    /// The connection it went on: the node's process that took it is the one
+    /// on the other end ([`Files::node_restarted`]).
+    sent_on: u64,
+    /// Whether it is let go as that connection ends
+    /// ([`Files::ask_on_connection`]), or waits on through a reconnect.
+    bound: bool,
+    /// Where its answer goes.
+    to: oneshot::Sender<NodeFrame>,
+}
 
 pub struct Files {
     outbox: Outbox,
@@ -292,7 +299,8 @@ pub struct Files {
     /// id: only the node an order went to can answer it. One bound to the
     /// connection it went on ([`Files::ask_on_connection`]) is let go once
     /// that ends ([`Files::connection_ended`]); any other waits on through
-    /// a reconnect, its node holding its answer for the newer connection.
+    /// a reconnect, its node holding its answer for the newer connection,
+    /// until the node is back as another process ([`Files::node_restarted`]).
     waiting: Mutex<HashMap<(NodeId, String), Waiter>>,
     /// Each profile being wiped off a node now, by the node, its integration
     /// and its slug ([`Files::wipe_turn`]): it ends as its turn is dropped.
@@ -585,8 +593,12 @@ pub struct Files {
     /// Searches waiting for their matches (`files.grep`), by the node asked
     /// and the order's id: each [`pill_proto::wire::SearchFound`] it sends
     /// goes on to the one waiting, until the last.
-    searching: Mutex<HashMap<(NodeId, String), tokio::sync::mpsc::UnboundedSender<pill_proto::wire::SearchFound>>>,
+    searching: Mutex<HashMap<(NodeId, String), SearchWaiting>>,
 }
+
+/// A search waiting for its matches: the connection its order was sent on,
+/// and where what the node finds goes.
+type SearchWaiting = (u64, tokio::sync::mpsc::UnboundedSender<pill_proto::wire::SearchFound>);
 
 /// What a node said of harness updates at its welcome
 /// ([`Files::note_features`]).
@@ -1587,13 +1599,14 @@ impl Files {
     /// disk many times over at once.
     fn start_search(&self, node: &NodeId) -> Result<(tokio::sync::mpsc::UnboundedReceiver<pill_proto::wire::SearchFound>, Searching<'_>), String> {
         let (to, found) = tokio::sync::mpsc::unbounded_channel();
+        let conn = self.outbox.connection(node).ok_or(MACHINE_WENT_AWAY)?;
         let mut waiting = self.searching.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if waiting.keys().filter(|(at, _)| at == node).count() >= SEARCHES_PER_NODE_MOST {
             return Err(format!("{} is already running {SEARCHES_PER_NODE_MOST} searches: try again in a moment", self.name_of(node)));
         }
         let key = (node.clone(), self.order_id("grep"));
-        waiting.insert(key.clone(), to);
-        Ok((found, Searching { files: self, key, ended: std::sync::atomic::AtomicBool::new(false) }))
+        waiting.insert(key.clone(), (conn, to));
+        Ok((found, Searching { files: self, key, conn, ended: std::sync::atomic::AtomicBool::new(false) }))
     }
 
     /// Matches a node found for a search the hub asked of it
@@ -1603,7 +1616,7 @@ impl Files {
         let key = (node.clone(), found.id.clone());
         let mut waiting = self.searching.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let ended = found.end.is_some();
-        if let Some(to) = waiting.get(&key) {
+        if let Some((_, to)) = waiting.get(&key) {
             if to.send(found).is_err() || ended {
                 waiting.remove(&key);
             }
@@ -1956,12 +1969,28 @@ impl Files {
     /// holds across a reconnect) waits on, as do those bound to a newer
     /// connection of it.
     pub fn connection_ended(&self, node: &NodeId, conn: u64) {
+        self.give_up_waiters(node, |waiter| waiter.bound && waiter.sent_on == conn);
+    }
+
+    /// `node` is back on `conn` as another process than the one before it (it
+    /// was updated, crashed or was started again): what was sent on an earlier
+    /// connection went to a process that is gone, its answer with it. Whoever
+    /// waits for one hears its machine went away at once
+    /// ([`MACHINE_WENT_AWAY`]): it may have been done, or not. What went on
+    /// `conn`, or on a newer one, waits on.
+    pub fn node_restarted(&self, node: &NodeId, conn: u64) {
+        self.give_up_waiters(node, |waiter| waiter.sent_on < conn);
+        self.searching.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(at, _), (sent_on, _)| at != node || *sent_on >= conn);
+    }
+
+    /// Lets go of `node`'s waiters that are `gone`, unanswered.
+    fn give_up_waiters(&self, node: &NodeId, gone: impl Fn(&Waiter) -> bool) {
         let gone: Vec<Waiter> = {
             let mut waiting = self.waiting();
-            let keys: Vec<(NodeId, String)> = waiting.iter().filter(|((at, _), (on, _))| at == node && *on == Some(conn)).map(|(key, _)| key.clone()).collect();
+            let keys: Vec<(NodeId, String)> = waiting.iter().filter(|((at, _), waiter)| at == node && gone(waiter)).map(|(key, _)| key.clone()).collect();
             keys.into_iter().filter_map(|key| waiting.remove(&key)).collect()
         };
-        // Dropped unanswered, off the lock.
+        // Dropped off the lock.
         drop(gone);
     }
 
@@ -2010,8 +2039,8 @@ impl Files {
             NodeFrame::GitCheckpointBranchesResult(listed) => listed.id.clone(),
             _ => return,
         };
-        if let Some((_, to)) = self.waiting().remove(&(node.clone(), id)) {
-            let _ = to.send(frame);
+        if let Some(waiter) = self.waiting().remove(&(node.clone(), id)) {
+            let _ = waiter.to.send(frame);
         }
     }
 
@@ -2842,8 +2871,8 @@ impl Files {
         match once {
             Some(held) => {
                 if !held.as_ref().is_some_and(|grant| grant.node == node && grant.path == path) {
-                    self.confirm_host_file_access(record, actor, HostOp::Save, &node, &[&path]).await?;
-                    *held = Some(HostGrant { node: node.clone(), path: path.clone() });
+                    let asked = self.confirm_host_file(record, actor, HostOp::Save, &node, &[&path], "").await?;
+                    *held = Some(HostGrant { node: node.clone(), path: path.clone(), asked });
                 }
             }
             None => self.confirm_host_file_access(record, actor, if matches!(order, Order::List { .. }) { HostOp::List } else { HostOp::Read }, &node, &[&path]).await?,
@@ -3402,7 +3431,7 @@ impl Files {
         };
         let (mut found_rx, waiting) = self.start_search(&node)?;
         let order = pill_proto::wire::SearchFiles { id: waiting.key.1.clone(), ..order };
-        if !self.outbox.send(&node, &HubFrame::SearchFiles(order)) {
+        if !self.outbox.send_on(&node, waiting.conn, &HubFrame::SearchFiles(order)) {
             return Err(MACHINE_WENT_AWAY.into());
         }
         let mut matches: Vec<pill_proto::wire::FileMatch> = Vec::new();
@@ -3420,7 +3449,11 @@ impl Files {
                         break;
                     }
                 }
-                Ok(None) => return Err(MACHINE_WENT_AWAY.into()),
+                // Let go as its machine restarted: no search there to stop.
+                Ok(None) => {
+                    waiting.ended();
+                    return Err(MACHINE_WENT_AWAY.into());
+                }
                 // Stopped on the machine as the wait is let go (`Searching`).
                 Err(_) => {
                     timed_out = true;
@@ -4169,7 +4202,8 @@ impl Files {
     /// As [`Files::ask`], waiting at most `wait`. Its wait is dropped
     /// however it ends, a wait given up on before the answer included (one
     /// of several asked at once, once another answered). It waits on
-    /// through a reconnect of its node.
+    /// through a reconnect of its node, never through its restart
+    /// ([`Files::node_restarted`]).
     pub(crate) async fn ask_within(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration) -> Result<NodeFrame, String> {
         self.ask_waiting(node, id, &order, wait, false, None).await.map_err(|ended| ended.said().into())
     }
@@ -4186,20 +4220,20 @@ impl Files {
     /// [`Files::ask_within`], bound to its connection or not. `past`: queued
     /// only while no wipe has begun since the order was let go on it.
     async fn ask_waiting(&self, node: &NodeId, id: String, order: &HubFrame, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<NodeFrame, AskEnded> {
-        // Bound: the connection it goes on; should that end before it is
-        // answered, it hears so at once ([`Files::connection_ended`]).
-        let conn = if on_connection { Some(self.outbox.connection(node).ok_or(AskEnded::NotSent)?) } else { None };
-        // Bound, looked at again once it waits: one that ended between is
-        // never missed.
+        // The connection it goes on, and no other: should that end before it is
+        // answered, one bound to it hears so at once
+        // ([`Files::connection_ended`]), any other should its node be back as
+        // another process ([`Files::node_restarted`]).
+        let conn = self.outbox.connection(node).ok_or(AskEnded::NotSent)?;
+        // Queued once it waits: an end between the two is never missed.
         let send = || {
             // Written out first: a large one holds up no wipe.
             let text = serde_json::to_string(order).map_err(|_| AskEnded::NotSent)?;
             // Held until it is queued: no wipe's turn is taken between.
             let _wiping = past.map(|past| self.still_past(past).ok_or(AskEnded::HeldBack)).transpose()?;
-            let sent = !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send_text(node, text);
-            sent.then_some(()).ok_or(AskEnded::NotSent)
+            self.outbox.send_text_on(node, conn, text).then_some(()).ok_or(AskEnded::NotSent)
         };
-        self.ask_sent(node, id, wait, conn, send).await
+        self.ask_sent(node, id, wait, (conn, on_connection), send).await
     }
 
     /// Sends a fill on the machine's present connection, and only where the
@@ -4209,17 +4243,18 @@ impl Files {
     async fn ask_fill(&self, node: &NodeId, id: String, order: HubFrame, takes: impl FnOnce(Speaks) -> Result<(), NotSent>) -> Result<NodeFrame, FillUnanswered> {
         let (conn, speaks) = self.outbox.link(node).ok_or(FillUnanswered::NotSent(NotSent::Away))?;
         takes(speaks).map_err(FillUnanswered::NotSent)?;
-        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
+        self.ask_sent(node, id, ANSWER, (conn, false), || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
             AskEnded::NotSent | AskEnded::HeldBack => FillUnanswered::NotSent(NotSent::Away),
             AskEnded::WentAway => FillUnanswered::NoAnswer(MACHINE_WENT_AWAY),
             AskEnded::NoAnswer => FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER),
         })
     }
 
-    /// Waits for the answer to what `send` queues for `node` under `id`, on
-    /// connection `conn` alone where one is given. `send` is called once,
-    /// with the answer already waited for, and says why it queued nothing.
-    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
+    /// Waits for the answer to what `send` queues for `node` under `id` on
+    /// connection `sent_on`, let go as that ends where it is `bound` to it.
+    /// `send` is called once, with the answer already waited for, and says why
+    /// it queued nothing.
+    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, (sent_on, bound): (u64, bool), send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
         /// Takes the order off the waiting list when the ask ends.
         struct Waiting<'a> {
             files: &'a Files,
@@ -4232,7 +4267,7 @@ impl Files {
         }
         let (to, answer) = oneshot::channel();
         let key = (node.clone(), id);
-        self.waiting().insert(key.clone(), (conn, to));
+        self.waiting().insert(key.clone(), Waiter { sent_on, bound, to });
         let _waiting = Waiting { files: self, key };
         send()?;
         match tokio::time::timeout(wait, answer).await {
@@ -5345,12 +5380,18 @@ impl Files {
             }
             return Err(IntegrationCallError::Other(why).into());
         }
+        use pill_proto::integrations_exec::{refused_for_restart, IntegrationAnswer, IntegrationResult};
         let id = self.order_id("integration");
         let order = HubFrame::Integration(pill_proto::integrations_exec::IntegrationOrder { id: id.clone(), op });
         match (self.ask_waiting(node, id, &order, wait, on_connection, past).await, order) {
+            // Refused only for the machine's own stop or restart: it never
+            // ran, and nothing about the call is why.
+            (Ok(NodeFrame::IntegrationAnswer(IntegrationAnswer { result: IntegrationResult::Refused { reason }, .. })), _) if refused_for_restart(&reason) => Err(IntegrationCallError::NotSent { why: reason, transport: true }.into()),
             (Ok(NodeFrame::IntegrationAnswer(answer)), _) => Ok(answer.result),
             (Ok(_), _) => Err(IntegrationCallError::Other("the machine answered something else".into()).into()),
             (Err(AskEnded::HeldBack), HubFrame::Integration(order)) => Err(Unanswered::HeldBack(Box::new(order.op))),
+            // Never queued: its connection ended first.
+            (Err(ended @ AskEnded::NotSent), _) => Err(IntegrationCallError::NotSent { why: ended.said().into(), transport: true }.into()),
             (Err(ended), _) => Err(IntegrationCallError::Transport(ended.said().into()).into()),
         }
     }
@@ -5803,6 +5844,15 @@ fn said_path(path: &str) -> String {
 pub(crate) struct HostGrant {
     node: NodeId,
     path: String,
+    /// Whether he was asked, and so waited for: not where his approvals ask
+    /// nothing of it.
+    asked: bool,
+}
+
+impl HostGrant {
+    pub(crate) fn asked(&self) -> bool {
+        self.asked
+    }
 }
 
 /// What a thread does with another machine's files, as the member is asked
@@ -6331,6 +6381,8 @@ pub(crate) fn needs_update(machine: &str, what: &str) -> String {
 struct Searching<'a> {
     files: &'a Files,
     key: (NodeId, String),
+    /// The connection it goes on, and no other ([`Files::node_restarted`]).
+    conn: u64,
     ended: std::sync::atomic::AtomicBool,
 }
 
@@ -6636,6 +6688,12 @@ pub(crate) struct AgentPieces {
 }
 
 impl AgentPieces {
+    /// Where it is read: the machine (or cloud sandbox's link), and its path
+    /// there as every piece is asked of it.
+    pub(crate) fn at(&self) -> (&NodeId, &str) {
+        (&self.node, &self.path)
+    }
+
     /// One piece, and the file's size as its machine said it.
     async fn read(&self, offset: u64, length: u64) -> Result<(Vec<u8>, u64), String> {
         let allowed = {
@@ -7433,9 +7491,12 @@ pub(crate) enum IntegrationCallError {
     /// Its machine was away, went away or did not answer: nothing the call
     /// itself did, and it may run once the machine is back.
     Transport(String),
-    /// The hub never sent it: what it was planned for is gone, or what a
-    /// removed profile left there could not be wiped first. `transport`: for
-    /// that wipe's machine was away, went away or did not answer.
+    /// It never ran. The hub never sent it: what it was planned for is gone,
+    /// or what a removed profile left there could not be wiped first
+    /// (`transport`: for that wipe's machine was away, went away or did not
+    /// answer), or its machine's connection ended as it was queued
+    /// (`transport`). Or its machine, stopping or restarting, refused it before
+    /// anything of it ran (`transport`).
     NotSent { why: String, transport: bool },
     /// Anything else: a machine from before, a refusal, an unexpected
     /// answer.
@@ -7456,8 +7517,8 @@ impl IntegrationCallError {
         matches!(self, Self::Transport(_) | Self::NotSent { transport: true, .. })
     }
 
-    /// Whether the hub is known never to have sent it: it did not run, and may
-    /// be tried again.
+    /// Whether it is known never to have run (never sent, or refused by a
+    /// machine that was stopping): it may be tried again.
     pub(crate) fn not_sent(&self) -> bool {
         matches!(self, Self::NotSent { .. })
     }
@@ -7723,8 +7784,8 @@ mod tests {
         let answered = async {
             let Some(crate::outbox::Out::Frame(text)) = sent.recv().await else { panic!("sent") };
             let HubFrame::VaultCardFill(order) = serde_json::from_str(&text).unwrap() else { panic!("a fill") };
-            let (_, to) = files.waiting().remove(&(node.clone(), order.id.clone())).expect("waited for");
-            to.send(NodeFrame::VaultCardFilled(VaultCardFilled { id: order.id.clone(), ok: true, error: None })).unwrap();
+            let waiter = files.waiting().remove(&(node.clone(), order.id.clone())).expect("waited for");
+            waiter.to.send(NodeFrame::VaultCardFilled(VaultCardFilled { id: order.id.clone(), ok: true, error: None })).unwrap();
         };
         let (filled, ()) = tokio::join!(card(None), answered);
         assert!(filled.unwrap().ok);
@@ -11247,6 +11308,28 @@ mod agent_reads_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A search its machine's restart cut hears so at once, and nothing is
+    /// sent to stop it there: the process that ran it is gone.
+    #[tokio::test]
+    async fn a_search_cut_by_a_restart_is_not_stopped_on_the_machine() {
+        let (mut w, dir) = three("search-restart");
+        let studio = w.ids[0].clone();
+        w.files.note_features(&studio, &[FILES_AGENT_READS_FEATURE.to_owned()], false);
+        let record = crate::record::Record::stopped();
+        let files = w.files.clone();
+        let asked = files.agent_read(&record, None, &pill_proto::Actor::Hub, "files.grep", serde_json::json!({ "node": "studio", "path": "/srv", "query": "x" }));
+        let sent = &mut w.sent[0];
+        let restarts = async {
+            let HubFrame::SearchFiles(_) = next_order(sent).await else { panic!("not a search") };
+            files.node_restarted(&studio, 2);
+        };
+        let (got, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asked, restarts) }).await.expect("heard at once");
+        assert_eq!(got.unwrap_err(), super::MACHINE_WENT_AWAY);
+        assert!(files.searching.lock().unwrap().is_empty(), "nothing left waiting");
+        assert!(w.sent[0].try_recv().is_err(), "nothing more went to the machine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A place named reads on the node it names, else the paired machine
     /// named like it; one away is said to be away, never read on another
     /// machine connected (RF-1 M9).
@@ -11660,5 +11743,170 @@ mod download_pieces_tests {
         let why = within(pieces.piece(5, 5)).await.unwrap_err();
         assert_eq!(why, super::thread_dir_missing(&path), "refused as a file not there");
         assert!(w.sent[0].try_recv().is_err(), "the machine was never asked for it");
+    }
+}
+
+/// What waits on a machine that comes back as another process
+/// ([`Files::node_restarted`]), and what one that restarts refuses.
+#[cfg(test)]
+mod node_restarted_tests {
+    use super::{Files, IntegrationCallError, MACHINE_WENT_AWAY};
+    use crate::keys::{Kek, Keys};
+    use crate::outbox::{Out, Outbox};
+    use pill_proto::integrations_exec::{restarting_reason, stopping_reason, IntegrationAnswer, IntegrationOp, IntegrationResult, INTEGRATION_EXEC_FEATURE};
+    use pill_proto::wire::{FilePiece, HubFrame, NodeFrame, ReadFile};
+    use pill_proto::NodeId;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::mpsc::Receiver;
+
+    struct Rig {
+        files: Arc<Files>,
+        outbox: Outbox,
+        node: NodeId,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Rig {
+        fn new(name: &str) -> Rig {
+            Rig::with(name, Outbox::default())
+        }
+
+        fn with(name: &str, outbox: Outbox) -> Rig {
+            let dir = std::env::temp_dir().join(format!("pill-files-restarted-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
+            let files = Files::new(outbox.clone(), Arc::new(keys));
+            let node: NodeId = pill_proto::IdGen::new().id(1);
+            files.note_agent_managed(&node, None);
+            Rig { files, outbox, node, dir }
+        }
+
+        fn dials(&self, conn: u64) -> Receiver<Out> {
+            let (line, sent) = self.outbox.line();
+            self.outbox.put(&self.node, conn, line);
+            sent
+        }
+
+        /// Asks for a file under `id`, bound to its connection or not, until
+        /// it went out on `sent`.
+        async fn asks(&self, id: &'static str, bound: bool, sent: &mut Receiver<Out>) -> tokio::task::JoinHandle<Result<NodeFrame, String>> {
+            let (files, node) = (self.files.clone(), self.node.clone());
+            let asked = tokio::spawn(async move {
+                let order = HubFrame::ReadFile(ReadFile { id: id.into(), path: "/a".into(), ..ReadFile::default() });
+                if bound { files.ask_on_connection(&node, id.into(), order).await } else { files.ask_within(&node, id.into(), order, Duration::from_secs(60)).await }
+            });
+            let HubFrame::ReadFile(read) = next(sent).await else { panic!("a read") };
+            assert_eq!(read.id, id);
+            asked
+        }
+
+        fn answers(&self, id: &str) {
+            self.files.answered(&self.node, NodeFrame::FilePiece(FilePiece { id: id.into(), path: "/a".into(), ..FilePiece::default() }));
+        }
+    }
+
+    async fn next(sent: &mut Receiver<Out>) -> HubFrame {
+        let out = tokio::time::timeout(Duration::from_secs(5), sent.recv()).await.expect("sent").expect("its line stands");
+        let Out::Frame(text) = out else { panic!("a frame") };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn ended(asked: tokio::task::JoinHandle<Result<NodeFrame, String>>) -> Result<NodeFrame, String> {
+        tokio::time::timeout(Duration::from_secs(2), asked).await.expect("heard at once, not after its wait").unwrap()
+    }
+
+    /// Whoever waits on an order sent to the process before hears at once
+    /// that its machine went away; what went on the connection it came back
+    /// on, or on a newer one, or to another machine, waits on.
+    #[tokio::test]
+    async fn what_was_asked_of_the_process_before_is_let_go_at_once() {
+        let rig = Rig::new("let-go");
+        let mut first = rig.dials(1);
+        let before = rig.asks("before", false, &mut first).await;
+        let bound = rig.asks("bound", true, &mut first).await;
+        let (mut searched, _search) = rig.files.start_search(&rig.node).unwrap();
+        // Its line ends: only what is bound to it is let go.
+        rig.files.connection_ended(&rig.node, 1);
+        assert_eq!(ended(bound).await.err().as_deref(), Some(MACHINE_WENT_AWAY));
+        let mut second = rig.dials(2);
+        let after = rig.asks("after", false, &mut second).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!before.is_finished(), "it waits on through a reconnect");
+        assert!(matches!(searched.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)), "and so does a search");
+
+        rig.files.node_restarted(&pill_proto::IdGen::new().id(9), 2);
+        assert!(!before.is_finished(), "another machine's restart is its own");
+        rig.files.node_restarted(&rig.node, 2);
+        assert_eq!(ended(before).await.err().as_deref(), Some(MACHINE_WENT_AWAY));
+        assert!(tokio::time::timeout(Duration::from_secs(2), searched.recv()).await.expect("let go at once").is_none());
+        // Said late, once a newer connection is asked: that one waits on.
+        let mut third = rig.dials(3);
+        let newest = rig.asks("newest", false, &mut third).await;
+        rig.files.node_restarted(&rig.node, 2);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!after.is_finished() && !newest.is_finished());
+        for (id, asked) in [("after", after), ("newest", newest)] {
+            rig.answers(id);
+            assert!(matches!(ended(asked).await, Ok(NodeFrame::FilePiece(_))), "{id}");
+        }
+        assert!(rig.files.waiting().is_empty());
+    }
+
+    /// An integration's call whose machine's connection ends as it is queued
+    /// was never sent: said as one that never ran, for want of its machine.
+    #[tokio::test]
+    async fn an_integrations_call_that_was_never_queued_never_ran() {
+        let rig = Rig::with("unqueued", Outbox::with_bound(1));
+        rig.files.note_features(&rig.node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        let _sent = rig.dials(1);
+        // Its queue is full: the next frame has the connection cut, unsent.
+        assert!(rig.outbox.send(&rig.node, &HubFrame::ReadFile(ReadFile::default())));
+        let err = rig.files.integration_checked(&rig.node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await.unwrap_err();
+        assert_eq!(err, IntegrationCallError::NotSent { why: MACHINE_WENT_AWAY.into(), transport: true });
+        assert!(rig.files.waiting().is_empty());
+    }
+
+    /// An integration's call cut by its machine's restart hears so at once,
+    /// as one that may have run; one that machine refused as it stopped or
+    /// restarted never ran, for want of its machine alone.
+    #[tokio::test]
+    async fn an_integrations_call_is_told_apart_cut_by_a_restart_or_refused_before_it() {
+        let rig = Rig::new("integration");
+        rig.files.note_features(&rig.node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        let call = || {
+            let (files, node) = (rig.files.clone(), rig.node.clone());
+            tokio::spawn(async move { files.integration_checked(&node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await })
+        };
+        type Called = Result<IntegrationResult, IntegrationCallError>;
+        async fn soon(asked: tokio::task::JoinHandle<Called>) -> Called {
+            tokio::time::timeout(Duration::from_secs(2), asked).await.expect("heard at once").unwrap()
+        }
+        let mut first = rig.dials(1);
+        let cut = call();
+        let HubFrame::Integration(_) = next(&mut first).await else { panic!("an integration's order") };
+        let mut second = rig.dials(2);
+        rig.files.node_restarted(&rig.node, 2);
+        assert_eq!(soon(cut).await, Err(IntegrationCallError::Transport(MACHINE_WENT_AWAY.into())), "it may have run");
+        for (reason, never_ran) in [(restarting_reason("0.2.0"), true), (stopping_reason("told by a signal"), true), ("not signed in".to_owned(), false)] {
+            let refused = call();
+            let HubFrame::Integration(order) = next(&mut second).await else { panic!("an integration's order") };
+            rig.files.answered(&rig.node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason: reason.clone() } }));
+            let got = soon(refused).await;
+            if never_ran {
+                let err = got.unwrap_err();
+                assert!(err.not_sent() && err.is_transport(), "{err:?}");
+                assert_eq!(err.into_message(), reason);
+            } else {
+                assert!(matches!(got, Ok(IntegrationResult::Refused { .. })), "{got:?}");
+            }
+        }
     }
 }

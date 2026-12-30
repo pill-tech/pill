@@ -35,6 +35,7 @@ import { AssistantModelPicker } from "../settings/Settings";
 import { useSettings } from "../settings/state";
 import { addChannel } from "../settings/Channels";
 import { linesTarget } from "../settings/channelPlugins";
+import { shownName } from "../settings/shownText";
 import { useRows } from "../sync";
 import { PalStage } from "../board/pillPal/Stage";
 import { AssistantAvatar } from "./AssistantAvatar";
@@ -134,7 +135,7 @@ export function Assistant(): JSX.Element {
     if (tab() !== "lines") return "";
     const it = linesTarget(screen().sel);
     if (it.kind === "channel") return lineLabelAmong(it.name, channelNames());
-    if (it.kind === "plugin") return str(plugins().find((p) => str(p.id) === it.id)?.name) || t("assistant.plugin");
+    if (it.kind === "plugin") return shownName(str(plugins().find((p) => str(p.id) === it.id)?.name)) || t("assistant.plugin");
     if (it.kind === "attach") return t("assistant.attachPlugin");
     if (it.kind === "create") return t("assistant.createPlugin");
     if (it.kind === "routine") return str(d.routines().find((r) => str(r.id) === it.id)?.name);

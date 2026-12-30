@@ -1784,16 +1784,18 @@ fn dirty_paths_said(lines: &[&str]) -> Vec<String> {
 }
 
 /// A sandbox's id as a plugin is given it (after `--`): never one it could
-/// take for an option, nor one that breaks a line.
+/// take for an option, nor one that breaks a line, turns it round or hides
+/// some of it ([`crate::places::sandbox_id_takes`]). The one rule: a job's
+/// ask, the hub and what a plugin answers are held to it.
 pub fn sandbox_id_ok(id: &str) -> Result<&str, String> {
     if id.is_empty() {
         return Err("name the sandbox: `sandbox`".into());
     }
+    if !id.chars().all(crate::places::sandbox_id_takes) {
+        return Err("a sandbox's id holds no line break, control or invisible character".into());
+    }
     if id.starts_with('-') {
         return Err(format!("`{id}` is not a sandbox's id: it starts with `-`"));
-    }
-    if id.contains(['\0', '\n', '\r']) {
-        return Err("a sandbox's id holds no line break or NUL".into());
     }
     Ok(id)
 }
@@ -2046,7 +2048,7 @@ fn named(providers: &[&SandboxProvider]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::places::{SandboxAndroidSpec, SandboxFields, SandboxKind, SandboxResources, SandboxSizeSpec, SandboxWindowsSpec};
+    use crate::places::{RamGb, SandboxAndroidSpec, SandboxFields, SandboxKind, SandboxResources, SandboxSizeSpec, SandboxWindowsSpec};
 
     /// P0-B: a sandbox job reuses a fresh green receipt by default; `force`,
     /// `reuse_verified: false`, a kept or named sandbox, no folder sent, or
@@ -2255,7 +2257,7 @@ mod tests {
     fn a_windows_or_android_job_goes_only_where_it_may() {
         let os = |os: &str| JobSandbox { os: Some(os.into()), ..JobSandbox::default() };
         let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        let linux = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(8), ..Default::default() };
+        let linux = SandboxResources { sizes: vec![SandboxSizeSpec::new("default", 4, 8)], default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), ..Default::default() };
         let mut plain = provider(A, "Linux", true);
         plain.resources = linux.clone();
         let mut both = provider(B, "Both", true);
@@ -2434,7 +2436,7 @@ mod tests {
     fn a_sized_job_may_overflow_to_a_provider_that_names_its_sizes_otherwise() {
         let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
         let mut own = provider(A, "Custom Heavy", true);
-        own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(8), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+        own.resources = SandboxResources { sizes, default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
         own.sizing.max_size = Some("xlarge".into());
         let standard = SandboxProvider { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), ..provider(B, "boat.dev", true) };
         let mut boat = standard.clone();

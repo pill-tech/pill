@@ -11,8 +11,43 @@
 use crate::fail::Fail;
 use std::io::{IsTerminal, Read};
 
+/// Whether a sandbox id may hold `c`: a plain space, or a character that
+/// shows on its own. No control character or line separator, no blank, and
+/// nothing that turns text round, joins it or hides it (bidi marks,
+/// zero-width characters, variation selectors, fillers, tags). The same set
+/// as the hub's (`pill_proto::places::sandbox_id_takes`), written out here so
+/// a provider's plugin needs none of the hub's types; a test holds the two
+/// together, character by character.
+fn id_takes(c: char) -> bool {
+    let unseen = c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        );
+    c == ' ' || !unseen
+}
+
 /// A sandbox id as the spec allows one: given, not starting with `-` (it
-/// would read as an option), and holding no line break or NUL.
+/// would read as an option), and holding no line break, control or invisible
+/// character.
 pub fn sandbox_id(id: &str) -> Result<&str, Fail> {
     if id.is_empty() {
         return Err(Fail::usage("name the sandbox after `--`"));
@@ -20,18 +55,32 @@ pub fn sandbox_id(id: &str) -> Result<&str, Fail> {
     if id.starts_with('-') {
         return Err(Fail::usage("a sandbox's id does not start with `-`"));
     }
-    if id.contains(['\0', '\n', '\r']) {
-        return Err(Fail::usage("a sandbox's id holds no line break or NUL"));
+    if !id.chars().all(id_takes) {
+        return Err(Fail::usage("a sandbox's id holds no line break, control or invisible character"));
+    }
+    Ok(id)
+}
+
+/// A sandbox id as `destroy` takes one: [`sandbox_id`]'s, or one kept from
+/// before an id was held to what shows (a tab in it, a bidi mark), as the hub
+/// still asks for it to be destroyed. Never one that starts with `-` or holds
+/// a line break or NUL.
+fn sandbox_id_let_go(id: &str) -> Result<&str, Fail> {
+    if id.is_empty() || id.starts_with('-') || id.contains(['\0', '\n', '\r']) {
+        return sandbox_id(id);
     }
     Ok(id)
 }
 
 /// The id after `--`: what came before it, the id, and what follows it.
+/// `what` is the command: `destroy` alone takes an id kept from before
+/// (`sandbox_id_let_go`).
 pub fn after_dashes<'a>(args: &'a [String], what: &str) -> Result<(&'a [String], &'a str, &'a [String]), Fail> {
     let at = args.iter().position(|a| a == "--").ok_or_else(|| Fail::usage(format!("`{what}` takes the sandbox's id after `--`")))?;
     let (before, after) = (&args[..at], &args[at + 1..]);
     let id = after.first().ok_or_else(|| Fail::usage(format!("`{what}` takes the sandbox's id after `--`")))?;
-    Ok((before, sandbox_id(id)?, &after[1..]))
+    let id = if what == "destroy" { sandbox_id_let_go(id)? } else { sandbox_id(id)? };
+    Ok((before, id, &after[1..]))
 }
 
 /// `--name value` options, each one of `known` and given once.
@@ -169,6 +218,35 @@ mod tests {
         assert_eq!((before.len(), id, rest), (2, "sbx_1", &v(&["more"])[..]));
         for bad in [v(&["sbx_1"]), v(&["--"]), v(&["--", "-rf"]), v(&["--", "a\nb"]), v(&["--", "a\rb"]), v(&["--", "a\0b"]), v(&["--", ""])] {
             assert_eq!(after_dashes(&bad, "status").unwrap_err().code, "bad_args", "{bad:?}");
+        }
+    }
+
+    /// An id is seen whole, and the hub's rule takes and refuses the same
+    /// characters: an id a provider's plugin hands on is one the hub keeps.
+    #[test]
+    fn an_id_holds_what_the_hub_lets_one_hold() {
+        for good in ["sbx_1", "pill-thr-01j-0a1b", "a:b/c@d.e", "my box", "沙箱"] {
+            assert_eq!(sandbox_id(good).unwrap(), good);
+        }
+        for bad in ["a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "a\u{200D}b", "a\u{2028}b", "a\u{A0}b"] {
+            assert_eq!(sandbox_id(bad).unwrap_err().message, "a sandbox's id holds no line break, control or invisible character", "{bad:?}");
+        }
+        let apart: Vec<char> = (char::MIN..=char::MAX).filter(|c| id_takes(*c) != pill_proto::places::sandbox_id_takes(*c)).collect();
+        assert!(apart.is_empty(), "{apart:?}");
+    }
+
+    /// One kept from before the rule is still destroyed, and nothing else.
+    #[test]
+    fn destroy_alone_takes_an_id_kept_from_before() {
+        for kept in ["a\tb", "a\u{202E}b", "a\u{200B}b"] {
+            let args = v(&["--", kept]);
+            assert_eq!(after_dashes(&args, "destroy").unwrap().1, kept);
+            for other in ["status", "exec", "stop", "kill", "resume", "sync", "endpoint", "warm save"] {
+                assert_eq!(after_dashes(&args, other).unwrap_err().code, "bad_args", "{other}: {kept:?}");
+            }
+        }
+        for bad in ["", "-rf", "-\t", "a\nb", "a\rb", "a\0b"] {
+            assert_eq!(after_dashes(&v(&["--", bad]), "destroy").unwrap_err().code, "bad_args", "{bad:?}");
         }
     }
 

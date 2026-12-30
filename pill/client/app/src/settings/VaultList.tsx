@@ -40,7 +40,7 @@ import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { EntryMark, ManagerGlyph, ManagerMark } from "./vaultMarks";
 import { CopyBtn, FromMark, VaultItem, sourceLabel } from "./vaultItem";
-import { AuthorChip, HubAway, noLine, agentMade, agentWritesOn, lineUp, makerOf, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { AuthorChip, HubAway, noLine, agentMade, agentWritesOn, lineUp, makerOf, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, useUnreadBySource, vaultEntries, vaultFault, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultLockOn, vaultSend, vaultShut } from "./vaultLock";
 import { CredentialSheet, MoveSheet, useOwnerMachines, whereWords } from "./VaultSources";
 import { AddSheet } from "./VaultAdd";
@@ -123,7 +123,8 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   const sourcesIn = useSourcesIn();
   const now = useNow();
   const sources = createMemo(() => vaultSourcesOf(m.workspace()));
-  const needs = createMemo(() => sourceNeeds(sources(), now()));
+  const unreadOf = useUnreadBySource(sources, away);
+  const needs = createMemo(() => sourceNeeds(sources(), now(), unreadOf()));
   const [adding, setAdding] = createSignal<SecretKind | null>(null);
   const [wizard, setWizard] = createSignal(false);
   const [resolving, setResolving] = createSignal<VaultEntry | null>(null);
@@ -206,10 +207,10 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
     };
     for (const x of found()) {
       if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, t("settings.vaultList.agent", { from: x.from }), x) : put((vaultSyncEnabled() && (x.e.source_id || (fromManager(x.e) && `unread:${x.e.provider ?? ""}`))) || "pill", x.from, x);
-      else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : put("ask", syncSaid(ACCESS_WORDS.ask_each_time), x);
+      else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : vaultSyncEnabled() && x.e.provenance_unread ? put("unread", syncStateWords(x.e), x) : put("ask", syncSaid(ACCESS_WORDS.ask_each_time), x);
       else entryInTab(x.e, "passwords") ? put("passwords", t("settings.vaultList.passwords"), x) : entryInTab(x.e, "cards") ? put("cards", t("settings.vaultList.cards"), x) : put("keys", t("settingsInline.vaultList.keys"), x);
     }
-    const order = by === "kind" ? ["passwords", "keys", "cards"] : ["always", "ask", "hidden"];
+    const order = by === "kind" ? ["passwords", "keys", "cards"] : ["always", "ask", "hidden", "unread"];
     return [...at.values()].sort((a, b) => (by === "source" ? (a.id === "pill" ? -1 : b.id === "pill" ? 1 : compareWords(a.name, b.name)) : order.indexOf(a.id) - order.indexOf(b.id)));
   });
   const [folded, setFolded] = createSignal<ReadonlySet<string>>(new Set());

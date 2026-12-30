@@ -1555,7 +1555,8 @@ pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) 
             changed.push("use_for_heavy_jobs");
         }
     }
-    let limits_changed = provider_job_limits(&mut row.sandbox_jobs, &a.provider, a)?;
+    let heavy = row.sandbox_providers[at].use_for_heavy_jobs;
+    let limits_changed = provider_job_limits(&mut row.sandbox_jobs, &a.provider, a, heavy, ctx.now)?;
     changed.extend(limits_changed);
     changed.extend(provider_sizing(&mut row.sandbox_providers[at], a)?);
     changed.extend(provider_default_image(&mut row.sandbox_providers[at], a)?);
@@ -1583,7 +1584,8 @@ fn set_cap(kept: &mut Option<pill_proto::places::JobCap>, to: Option<pill_proto:
 /// A provider's job limits changed as `a` asks: each one named, in range,
 /// or the default again (a budget of 0 is none). The names of those that
 /// changed; a provider whose limits are all defaults again is dropped.
-fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId, a: &SandboxProviderUpdate) -> R<Vec<&'static str>> {
+/// `heavy`: whether it takes heavy jobs once `a` is made; `now`: when it is.
+fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId, a: &SandboxProviderUpdate, heavy: bool, now: Millis) -> R<Vec<&'static str>> {
     use pill_proto::places::{JobCap, MINUTE_BUDGET_MOST, OVERFLOW_WAIT_MOST_S, SANDBOX_JOBS_MOST};
     for (cap, name, of) in [(a.max_sandboxes, "max_sandboxes", "sandboxes"), (a.max_threads, "max_threads", "threads"), (a.max_jobs, "max_jobs", "jobs")] {
         if cap.and_then(JobCap::count).is_some_and(|n| n > SANDBOX_JOBS_MOST) {
@@ -1628,12 +1630,88 @@ fn provider_job_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId,
             changed.push("overflow");
         }
     }
+    changed.extend(provider_routing(&mut limits, a, heavy, now)?);
+    keep_limits(all, provider, limits);
+    Ok(changed)
+}
+
+/// A provider's limits kept; none where all are defaults.
+fn keep_limits(all: &mut SandboxJobLimits, provider: &SandboxProviderId, limits: ProviderJobLimits) {
     if limits.is_empty() {
         all.providers.remove(provider);
     } else {
         all.providers.insert(provider.clone(), limits);
     }
+}
+
+/// What `a` asks of a provider's routing that no provider could be given,
+/// whatever it is now: refused as it is asked, and as it is made.
+pub(crate) fn routing_asked(a: &SandboxProviderUpdate) -> R<()> {
+    use pill_proto::places::{ProviderJobRouting, PINNED_FOR_MOST_S};
+    if a.pinned_for_s.is_some_and(|s| s > PINNED_FOR_MOST_S) {
+        return invalid(format!("a provider is pinned-only for at most {PINNED_FOR_MOST_S} seconds (`pinned_for_s`); 0 is until it is turned off"));
+    }
+    if a.routing == Some(ProviderJobRouting::Normal) && a.pinned_for_s.is_some_and(|s| s > 0) {
+        return invalid("`pinned_for_s` is how long `routing: \"pinned_only\"` lasts: leave it out with `normal`");
+    }
+    Ok(())
+}
+
+/// A provider's routing changed as `a` asks, at `now`. One that takes no
+/// heavy jobs has none; normal is never kept. The names of those that
+/// changed.
+fn provider_routing(limits: &mut ProviderJobLimits, a: &SandboxProviderUpdate, heavy: bool, now: Millis) -> R<Vec<&'static str>> {
+    use pill_proto::places::ProviderJobRouting::{Normal, PinnedOnly};
+    routing_asked(a)?;
+    let was = (limits.routing, limits.pinned_until);
+    let pinned = limits.is_pinned_only(now);
+    // Counted from when it is made, never from when it was asked.
+    let until = |s: u32| (s > 0).then(|| now.saturating_add(Millis::from(s) * 1000));
+    if !heavy && (a.routing == Some(PinnedOnly) || a.pinned_for_s.is_some_and(|s| s > 0)) {
+        return invalid("only a provider that takes heavy jobs is pinned-only (`use_for_heavy_jobs`)");
+    }
+    if a.routing.is_none() && a.pinned_for_s.is_some() && !pinned {
+        return invalid("`pinned_for_s` is how long a pinned-only provider stays so: send `routing: \"pinned_only\"` with it");
+    }
+    (limits.routing, limits.pinned_until) = match (a.routing, a.pinned_for_s) {
+        _ if !heavy => (None, None),
+        (Some(Normal), _) => (None, None),
+        (Some(PinnedOnly), Some(s)) => (Some(PinnedOnly), until(s)),
+        // Asked again with no time: the time it has left, never one over.
+        (Some(PinnedOnly), None) => (Some(PinnedOnly), limits.pinned_until.filter(|_| pinned)),
+        (None, Some(s)) => (limits.routing, until(s)),
+        (None, None) => was,
+    };
+    let mut changed = Vec::new();
+    if limits.routing != was.0 {
+        changed.push("routing");
+    }
+    if limits.pinned_until != was.1 {
+        changed.push("pinned_until");
+    }
     Ok(changed)
+}
+
+/// A pinned-only provider's time is up: normal again. Nothing changes where
+/// it was given more time (or none) since the hub looked.
+pub(crate) fn sandbox_routing_expire(ctx: &mut Ctx, a: &SandboxRoutingExpire) -> R<Output> {
+    let mut row = workspace(ctx)?;
+    let Some(provider) = row.sandbox_providers.iter().find(|p| p.id == a.provider).cloned() else {
+        return skipped("no such sandbox provider");
+    };
+    let mut limits = row.sandbox_jobs.of(&a.provider);
+    if limits.pinned_ran_out(ctx.now).is_none() {
+        return skipped("not expired");
+    }
+    (limits.routing, limits.pinned_until) = (None, None);
+    keep_limits(&mut row.sandbox_jobs, &a.provider, limits);
+    ctx.put(&mut row)?;
+    ctx.emit(
+        EventKind::SandboxProviderUpdated,
+        ctx::row_ref(&row),
+        json!({ "provider": provider.id, "name": provider.name, "changed": ["routing", "pinned_until"], "use_for_heavy_jobs": provider.use_for_heavy_jobs, "jobs": row.sandbox_jobs.providers.get(&provider.id) }),
+    );
+    Ok(Output::Done)
 }
 
 /// `p`'s sizing with the Linux ceilings `a` asks for (its max size, vCPUs
@@ -1704,6 +1782,8 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         overflow_wait_s,
         daily_minutes,
         monthly_minutes,
+        routing,
+        pinned_for_s,
         max_size: _,
         max_vcpu: _,
         max_ram_gb: _,
@@ -1724,6 +1804,8 @@ pub(crate) fn linux_sizing_is_so(ctx: &Ctx, mine: &Reaching, a: &SandboxProvider
         || overflow_wait_s.is_some()
         || daily_minutes.is_some()
         || monthly_minutes.is_some()
+        || routing.is_some()
+        || pinned_for_s.is_some()
         || allow_gpu.is_some()
         || max_gpu.is_some()
         || allow_macos.is_some()

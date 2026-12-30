@@ -73,7 +73,7 @@ export function AccessRows(props: {
       class={p.under ? "um-int-acc-u" : undefined}
       line={accessInRow(p.x.says).line}
       value={accessInRow(p.x.says).value}
-      label={t("settingsInline.accessRows.in", { of: props.of, name: p.x.pl.name, says: p.x.says })}
+      label={p.x.says ? t("settingsInline.accessRows.in", { of: props.of, name: p.x.pl.name, says: p.x.says }) : undefined}
       data={{ "data-acc-place": p.x.pl.key }}
       onOpen={() => {
         const key = p.x.pl.key;

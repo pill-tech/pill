@@ -1,6 +1,6 @@
 // Pictures of the sign-in page and its pairing screens (home/SignIn.tsx) in the real app, Dark and Light: the phone app
 // (the iOS shell stood in: Capacitor's global and a `PillNative`), a browser at https://app.pill.link (`app-origin.mjs`),
-// where an iPhone is offered the app first, and a browser on a page with no hub behind it or one the hub serves unpaired, its camera over it to scan a code (`home/WebQrScanner.tsx`, a drawn camera: scan-camera.mjs).
+// where a phone is offered the app first, and a browser on a page with no hub behind it or one the hub serves unpaired, its camera over it to scan a code (`home/WebQrScanner.tsx`, a drawn camera: scan-camera.mjs).
 // On a phone upright and sideways, a tablet and a desktop. Each picture is measured too
 // (notes.json): layout-lint's audit, anything past the window's sides, a target too small for a finger or
 // too near the legal links, a frame drawn at rest, and where the words, the capsule and the buttons stand, which stay put from one pairing state
@@ -30,6 +30,7 @@ mkdirSync(out, { recursive: true });
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 const IPAD = "Mozilla/5.0 (iPad; CPU OS 27_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 const ANDROID = "Mozilla/5.0 (Linux; Android 17; Pixel 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const ANDROID_TABLET = "Mozilla/5.0 (Linux; Android 17; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.1 Safari/605.1.15";
 /** `safe`: an iPhone's own insets, upright and sideways. */
@@ -40,6 +41,8 @@ const DEVICES = {
   // An iPhone held sideways in Safari, its bars up: with a notch, and the smallest there is.
   safari: { width: 852, height: 340, touch: true, ua: IPHONE, safe: { top: 0, right: 59, bottom: 21, left: 59 } },
   "safari-small": { width: 667, height: 325, touch: true, ua: IPHONE, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
+  // An Android phone in Chrome, its bars up.
+  chrome: { width: 390, height: 664, touch: true, ua: ANDROID, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
   tablet: { width: 834, height: 1194, touch: true, ua: IPAD, safe: { top: 24, right: 0, bottom: 20, left: 0 } },
   desktop: { width: 1440, height: 900, touch: false, ua: MAC, safe: { top: 0, right: 0, bottom: 0, left: 0 } },
 };
@@ -94,7 +97,10 @@ const scans = (then) => async (a) => (await a.run(press("Scan QR code"))) && (aw
 const LIVE = `!!document.querySelector('.scn-v[data-live] .scn-f')`;
 const CODES = camera({ pair: `https://pill.link/pair/abcdefghijklmnopqrstuvwxyz234567#k=${KEY}${KEY}&t=pd_demo`, other: "https://example.com/menu", near: `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo` });
 
-const OFFER = `!!document.querySelector('.gate a[href^="https://apps.apple.com/"]')`;
+const offers = (store) => `!!document.querySelector('.gate a[href^="${store}"]')`;
+const APP_STORE = offers("https://apps.apple.com/");
+const GOOGLE_PLAY = offers("https://play.google.com/");
+const NO_OFFER = `${start} && !(${APP_STORE}) && !(${GOOGLE_PLAY})`;
 const PILL_LINK = (() => { const { q, hash } = relayLink("https://pill.link"); return { q: `${q}&still=1`, hash }; })();
 /** On without the app, and what comes then. */
 const goOn = (then) => async (a) => (await a.run(press("Continue in browser")), a.until(then, 15_000));
@@ -139,13 +145,15 @@ const STATES = [
   { name: "pairing-waiting-windows", ua: WINDOWS, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone", "desktop"] },
   { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'No answer'`, on: ALL },
   { name: "pairing-relay", app: true, ...relayLink("https://relay.harbour-studio.example"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: [...ALL, "small"] },
-  { name: "web-offer-link", site: true, fits: true, ...PILL_LINK, ready: OFFER, on: ["phone", "small", "landscape", ...SAFARI] },
-  { name: "web-offer-start", site: true, fits: true, ready: OFFER, on: ["phone", "small", "landscape", ...SAFARI] },
-  { name: "web-offer-link-continued", site: true, ...PILL_LINK, ready: OFFER, on: ["phone", "landscape"], make: goOn(pairing("asking")) },
-  { name: "web-offer-start-continued", site: true, fits: true, ready: OFFER, on: ["phone", "small", ...SAFARI], make: goOn(start) },
-  // No phone with Pill in its store: the sign-in page at once.
-  { name: "web-offer-none", site: true, ready: `${start} && !(${OFFER})`, on: ["tablet", "desktop"] },
-  { name: "web-offer-none", site: true, ua: ANDROID, ready: `${start} && !(${OFFER})`, on: ["phone"] },
+  { name: "web-offer-link", site: true, fits: true, ...PILL_LINK, ready: APP_STORE, on: ["phone", "small", "landscape", ...SAFARI] },
+  { name: "web-offer-start", site: true, fits: true, ready: APP_STORE, on: ["phone", "small", "landscape", ...SAFARI] },
+  { name: "web-offer-link-continued", site: true, ...PILL_LINK, ready: APP_STORE, on: ["phone", "landscape"], make: goOn(pairing("asking")) },
+  { name: "web-offer-start-continued", site: true, fits: true, ready: APP_STORE, on: ["phone", "small", ...SAFARI], make: goOn(start) },
+  { name: "web-offer-android-link", site: true, fits: true, ua: ANDROID, ...PILL_LINK, ready: GOOGLE_PLAY, on: ["phone", "small", "landscape", "chrome"] },
+  { name: "web-offer-android-start", site: true, fits: true, ua: ANDROID, ready: GOOGLE_PLAY, on: ["phone", "small", "landscape", "chrome"] },
+  // Not a phone: the sign-in page at once.
+  { name: "web-offer-none", site: true, ready: NO_OFFER, on: ["tablet", "desktop"] },
+  { name: "web-offer-none-android", site: true, ua: ANDROID_TABLET, ready: NO_OFFER, on: ["tablet"] },
   { name: "pairing-relay-long", app: true, ...relayLink("https://pairing-relay.eu-central-1.internal.harbour-studio-infrastructure.example:8443"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: ["phone"] },
 ];
 
@@ -221,11 +229,11 @@ for (const [at, d] of Object.entries(DEVICES)) {
     try {
       if (shell === "site") {
         await atAppOrigin(app);
-        // Where the App Store has Pill, wherever this runs.
+        // Where both stores have Pill, wherever this runs.
         await app.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Dubai" });
       }
       await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${shell === "app" ? IOS : ""}${PAGE}${STANDINS}${CODES}${shell === "site" ? LINES : ""}` });
-      await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: at === "phone" });
+      await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: at === "phone" || at === "chrome" });
       await app.send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
       if (d.touch) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] });
       const insets = Object.fromEntries(Object.entries(d.safe).flatMap(([k, v]) => [[k, v], [`${k}Max`, v]]));

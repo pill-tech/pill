@@ -97,13 +97,13 @@ const CAT = C.buildCatalog(BUNDLED_MANIFESTS);
 const byId = (id) => CAT.find((e) => e.id === id);
 
 /** What the hub's rows hold, set by each test. */
-const world = { connections: [], profiles: [], grants: [], machines: [], loaded: true, features: [] };
+const world = { connections: [], profiles: [], grants: [], machines: [], loaded: true, profilesLoaded: true, policies: [], places: [], features: [] };
 const machines = Object.assign(() => world.machines, { loaded: () => world.loaded });
 const API = {
   useCatalog: () => () => CAT,
   useMachines: () => machines,
   useRules: () => ({ rows: () => [], loaded: () => true }),
-  integrationRows: () => ({ connections: () => world.connections, profiles: () => world.profiles, policies: () => [], grants: () => world.grants, loaded: () => true, profilesLoaded: () => true }),
+  integrationRows: () => ({ connections: () => world.connections, profiles: () => world.profiles, policies: () => world.policies, grants: () => world.grants, loaded: () => true, profilesLoaded: () => world.profilesLoaded }),
   connectionOf: (rows, id) => rows.find((k) => k.integration_id === id),
   profilesOf: (rows, id) => rows.filter((p) => p.integration_id === id),
   profileBySlug: (rows, id, slug) => rows.find((p) => p.integration_id === id && p.slug === slug),
@@ -118,18 +118,21 @@ const API = {
 };
 const parts = await loadTsx(`${DIR}/parts`, { "./catalog": C, "../DetailParts": LEDGER });
 const S = await loadTsx(`${DIR}/SetupGuide`, { "./catalog": C });
-const ACCESS = { usePlaces: () => () => [], who: (p) => p.account_label ?? "" };
+const ACCESS = { usePlaces: () => () => world.places, toolAccessSays: () => "No access", who: (p) => p.account_label ?? "" };
 const GIT = { "../Git": { gitRows: () => ({ accounts: () => [] }) }, "../../sync": { useRows: () => () => [] }, "../../features": { hasFeature: (id) => world.features.includes(id) } };
+const WORDS = await load(`${DIR}/lastError`);
+/** Each place's row of Access, as what it says. */
+const ROWS = { AccessRows: (p) => p.places.map((pl) => h("row", { name: pl.name }, p.says(pl))) };
 // Your Browser's page is one of its own (BrowserDetail.tsx), which takes its parts from Detail: read when it is drawn.
 let BD;
-const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, "./BrowserDetail": { BrowserDetail: (p) => BD.BrowserDetail(p) }, ...GIT });
-BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, ...GIT });
-const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, ...GIT });
+const D = await loadTsx(`${DIR}/Detail`, { "./catalog": C, "./api": API, "./parts": { ...parts, IntegrationIcon: stub }, "./SetupGuide": S, "./AccessSheet": ACCESS, "./AccessRows": ROWS, "./lastError": WORDS, "./BrowserDetail": { BrowserDetail: (p) => BD.BrowserDetail(p) }, ...GIT });
+BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, "./AccessRows": ROWS, ...GIT });
+const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C, "./api": API, "./parts": parts, "./Detail": D, "./AccessSheet": ACCESS, "./lastError": WORDS, ...GIT });
 
 const mac = (o = {}) => ({ id: "n1", name: "Studio", os: "macOS", connected: true, hub: false, sandboxes: true, screen: true, ...o });
 const conn = (integration, o = {}) => ({ id: "ico_1", integration_id: integration, default_node_id: "n1", ...o });
 const prof = (integration, o = {}) => ({ id: "ipr_1", integration_id: integration, name: "Work", slug: "work", capability_tier: "standard", auth_state: "ok", ...o });
-const set = (o) => Object.assign(world, { connections: [], profiles: [], grants: [], machines: [mac()], loaded: true, features: [] }, o);
+const set = (o) => Object.assign(world, { connections: [], profiles: [], grants: [], machines: [mac()], loaded: true, profilesLoaded: true, policies: [], places: [], features: [] }, o);
 const detailOf = (id) => visit(h(D.IntegrationDetail, { id, go: () => {} }));
 const profileOf = (id, slug = "work") => visit(h(P.ProfilePage, { id, profile: slug, go: () => {} }));
 const section = (nodes, name) => all(nodes, (n) => n.tag === "section" && n.props.name === name)[0];
@@ -670,6 +673,70 @@ test("Health names what a state is about, as a row, where there are several prof
 });
 
 // ------------------------------------------------------------------ access level, and what ends by itself
+
+test("Last error on the integration's page: never its Status again, nor the way to the page it is on; what says more stays", () => {
+  const HERE = "sign in again in Settings \u2192 Integrations";
+  const last = (id, ...profiles) => {
+    set({ connections: [conn(id)], profiles: profiles.map((o, i) => prof(id, { id: `ipr_${i}`, name: ["Work", "Home"][i], ...o })) });
+    const s = section(detailOf(id), "Health");
+    assert.equal(status(s)[1], "Signed out");
+    return byTag(s.kids, "row").filter((r) => r.props.name.startsWith("Last error")).map((r) => [r.props.name, r.props.line]);
+  };
+  const out = (last_health_error) => ({ auth_state: "expired", last_health_error });
+  assert.deepEqual(last("rippling", out(`Rippling is not signed in \u2014 ${HERE}`)), [], "Signed out, said once");
+  assert.deepEqual(last("rippling", out(`Linear moved to hosted sign-in \u2014 ${HERE}`)), [["Last error", "Linear moved to hosted sign-in"]], "sent nowhere: it is here");
+  assert.deepEqual(last("github", out("The server refused the sign-in")), [["Last error", "The server refused the sign-in"]]);
+  // More in Details: its row stays, with them under it.
+  assert.deepEqual(last("github", out("You are not logged into any GitHub hosts. To log in, run: gh auth login")).map(([n]) => n)[0], "Last error");
+  // Of two, one that says nothing new gives way to one that does; another's error is not the signed-out one's Status.
+  assert.deepEqual(last("rippling", out(`Rippling is not signed in \u2014 ${HERE}`), { auth_state: "unreachable", last_health_error: "Connection timed out" }), [["Last error: Home", "Connection timed out"]]);
+  assert.deepEqual(D.lastErrorOf([prof("rippling", { auth_state: "expired" }), prof("rippling", { id: "ipr_2", name: "Home", last_health_error: "Rippling is not signed in" })], "Signed out")?.name, "Last error: Home");
+});
+
+test("a level kept above what is offered now is the highest offered, on the integration's page as on the profile's; one under them all stays its own", () => {
+  const two = byId("linear");
+  assert.deepEqual(two.levels, ["read_only", "standard"], "Admin is not offered");
+  const says = (e, capability_tier) => [D.profileState(e, conn(e.id), prof(e.id, { capability_tier }), [mac()]).word, C.accessLevelSays(e, [{ capability_tier }])];
+  assert.deepEqual(says(two, "admin"), ["Standard", "Standard"], "an old Admin");
+  assert.deepEqual(says(two, "read_only"), ["Read-only", "Read-only"]);
+  assert.deepEqual(says(two, undefined), ["Standard", "Standard"], "kept without one: the hub's own default");
+  const high = byId("opentofu");
+  assert.deepEqual(high.levels, ["standard", "admin"], "Read-only is not offered");
+  assert.deepEqual(says(high, "read_only"), ["Read-only", "Read-only"], "never raised unasked");
+  assert.deepEqual(says(high, "admin"), ["Admin", "Admin"]);
+  assert.equal(D.profileState({ auth: "none", tier: "open" }, conn("x"), prof("x", { capability_tier: "admin" }), [mac()]).word, "Admin", "what it offers not known: as it is kept");
+  set({ connections: [conn("linear")], profiles: [prof("linear", { capability_tier: "admin" })] });
+  const page = detailOf("linear");
+  assert.deepEqual([fact(section(page, "Profiles"), "Work"), fact(section(page, "Health"), "Access level")], ["Standard", "Standard"]);
+});
+
+test("before the machines have come none is said to be gone: Health stays well, and Pair browser is there to press", () => {
+  const at = (id, o) => {
+    set({ connections: [conn(id)], machines: [], ...o });
+    const s = section(detailOf(id), "Health");
+    return [...status(s), s.props.action];
+  };
+  const github = { profiles: [prof("github")] };
+  assert.deepEqual(at("github", { ...github, loaded: false }), ["Connected", undefined, "Test connection"]);
+  assert.deepEqual(at("github", github), ["Needs attention", "Not answering", "Test connection"], "come, and it is not among them");
+  assert.deepEqual(at("your-browser", { loaded: false }), ["Disconnected", "Not paired", "Pair browser"]);
+  assert.deepEqual(at("your-browser", {}), ["Needs attention", "Not answering", undefined]);
+});
+
+test("before the profiles have come, a place given some of them is never said to have none", () => {
+  const places = [{ key: "atlas", name: "Atlas", place: { kind: "project", project: "atlas" } }, { key: "home", name: "Personal & Home", place: { kind: "home" } }];
+  const given = (integration, profile) => ({ integration_id: integration, place: places[0].place, all_profiles: false, profiles: [{ profile, max_capability_tier: "standard" }] });
+  const says = (id, o) => {
+    set({ places, connections: [conn(id)], ...o });
+    return facts(section(detailOf(id), "Access"));
+  };
+  for (const [id, name] of [["github", "Work"], ["your-browser", "Chrome"]]) {
+    const policies = [given(id, "ipr_1")];
+    assert.deepEqual(says(id, { policies, profilesLoaded: false }), [["Atlas", ""], ["Personal & Home", "No access"]], `${id}: on their way`);
+    assert.deepEqual(says(id, { policies, profiles: [prof(id, { name })] }), [["Atlas", `${name}, standard`], ["Personal & Home", "No access"]], `${id}: come`);
+    assert.deepEqual(says(id, { policies })[0], ["Atlas", "No access"], `${id}: come, and the one it was given is gone`);
+  }
+});
 
 test("Access level: each level the profiles hold, lowest first; nothing where none is offered", () => {
   const gh = byId("github");

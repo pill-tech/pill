@@ -243,10 +243,10 @@
       "html-report"
     ],
     "quick_examples": [
-      "jupyter-nbconvert --to html analysis.ipynb",
-      "jupyter-nbconvert --to script --output-dir out analysis.ipynb",
-      "jupyter-nbconvert --clear-output --to notebook --output clean.ipynb analysis.ipynb",
-      "jupyter-nbconvert --to notebook --execute --allow-errors --output ran.ipynb analysis.ipynb"
+      "jupyter-nbconvert --to html /absolute/path/analysis.ipynb",
+      "jupyter-nbconvert --to script --output-dir /absolute/path/out /absolute/path/analysis.ipynb",
+      "jupyter-nbconvert --clear-output --to notebook --output /absolute/path/clean.ipynb /absolute/path/analysis.ipynb",
+      "jupyter-nbconvert --to notebook --execute --allow-errors --output /absolute/path/ran.ipynb /absolute/path/analysis.ipynb"
     ],
     "safety_notes": [
       "Every run can run code: nbconvert puts the working folder first on Python's path, imports exporters and highlighters by name (from --to, or from the notebook's own metadata), and renders Jinja templates unsandboxed (--template, --template-file, or a template folder in the working folder). Convert only notebooks and folders the member trusts.",

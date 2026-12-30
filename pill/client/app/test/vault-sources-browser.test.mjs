@@ -29,7 +29,7 @@
 // - an item is called not found only by a read that was one; one replaced keeps its name, its label, a code its issuer;
 // - an ask lets go of an item picked and no longer offered, and says the vault is locked as the hub says it;
 // - a login whose sync the hub could not read says so, offers no Edit, and Delete only where no source of it is known;
-//   deleted with others, the question says which of them may come back;
+//   deleted with others, the question says which of them may come back; its source counts it and lists it, by one rule;
 // - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
@@ -601,6 +601,79 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
   assert.ok(!(await has(FACTS)), "sync off: nothing of a source");
 });
 
+test("Access of a login whose sync the hub could not read: Unknown with no source and no policy of its own, never a guess", async () => {
+  /** `names` as the hub lists them with their provenance unread; `known`, with the source it still told. */
+  const unread = (names, known) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"], names = ${J(names)}; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => { if (!names.includes(e.name)) return e; const { sync_state, synced_at, source_id, ...rest } = e; return { ...rest, provenance_unread: true, read_only: true, ...(${J(!!known)} ? { source_id } : {}) }; }) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  /** The Assistant always allowed `secret`, by a policy of its own. */
+  const allow = (secret) => run(`void globalThis.__vaultSet({ workspace: { ...globalThis.__vault.workspace, vault_policies: [...globalThis.__vault.workspace.vault_policies, { secret: ${J(secret)}, assistant: { mode: "blanket" }, channels_may_approve: false, projects: {}, allow_projects_list: true }] } })`);
+  const UNKNOWN = '.vt-facts[data-vault="access-unknown"]';
+  const LOGIN = "apw/stripe-0";
+  for (const width of [1440, 390]) {
+    // Its source gives the Assistant its use: said while that is known, and never put in doubt by a source still told.
+    await open({ path: LOGIN }, width);
+    assert.ok(await until(`document.querySelector('${GRANT}')?.textContent.trim() === "Always allow"`), `${width}: the premise, its source's own grant`);
+    await unread([LOGIN], true);
+    assert.ok(await until(`document.querySelector('[data-vault="provenance"] .fault')`), `${width}: marked`);
+    assert.equal(await words(GRANT), "Always allow", `${width}: its source known, what is set stands`);
+    assert.ok(!(await has(UNKNOWN)), `${width}: its source known`);
+    // Its source not told: that grant is not known, so none is drawn, and none can be written over it.
+    await open({ path: LOGIN }, width);
+    await unread([LOGIN], false);
+    assert.ok(await until(`!!document.querySelector('${UNKNOWN}')`), `${width}: said`);
+    assert.equal(await run(`[...document.querySelectorAll('${UNKNOWN} :is(dt, dd)')].map((x) => x.textContent.trim()).join("|")`), "Access|Unknown", `${width}`);
+    assert.ok(!(await has(ACCESS)), `${width}: no choice drawn`);
+    assert.ok(!(await words(".vt-detail")).includes("Ask each time"), `${width}: never "Ask each time"`);
+    // On the edges the facts over it stand on, a step below them.
+    const edges = await run(`(() => { const at = (s) => [...document.querySelectorAll(s)].map((e) => Math.round(e.getBoundingClientRect().left)); const last = [...document.querySelectorAll('[data-vault="provenance"] > div')].at(-1).getBoundingClientRect(), it = document.querySelector('${UNKNOWN} > div').getBoundingClientRect(); return { dt: new Set(at(".vt-facts > div > dt")).size, dd: new Set(at(".vt-facts .vt-fact-v")).size, gap: Math.round(it.top - last.bottom) }; })()`);
+    assert.deepEqual(edges, { dt: 1, dd: 1, gap: 0 }, `${width}: one list`);
+    // A policy of its own is known whatever its source: drawn, and there to be changed.
+    await allow(LOGIN);
+    assert.ok(await until(`document.querySelector('${GRANT}')?.textContent.trim() === "Always allow"`), `${width}: its own policy is drawn`);
+    assert.ok(!(await has(UNKNOWN)), `${width}: and nothing is Unknown`);
+  }
+  // Before the workspace is in, whose policies say whether it has its own: nothing of Access yet, not Unknown either.
+  await open({ path: "GITHUB_LOGIN" });
+  await world({ wait: true });
+  await unread(["GITHUB_LOGIN"], false);
+  assert.ok(await until(`!!document.querySelector('[data-vault="provenance"] .fault')`), "the premise: its page, marked");
+  assert.ok(!(await has(UNKNOWN)) && !(await has(ACCESS)), "nothing said before it is known");
+  await world({ wait: false });
+  assert.ok(await until(`!!document.querySelector('${UNKNOWN}')`), "then Unknown");
+  // Sync off, where agents keep secrets: no Access of a synced login, neither Unknown nor a choice; the owner's own keeps its.
+  await open({ gate: "off", path: "GITHUB_LOGIN" });
+  await world({ features: ["feat:agent_vault_writes"] });
+  assert.ok(await until(`!!document.querySelector('${ACCESS}')`), "the premise: the owner's own");
+  await unread(["GITHUB_LOGIN"], false);
+  assert.ok(await gone(ACCESS), "sync off: no choice drawn");
+  assert.ok(!(await has(UNKNOWN)), "sync off: nor Unknown");
+  // In the table: no one may use it, whatever is set, so its cell is empty as a key's is, and the grant over several passes it by.
+  await open(OWN);
+  const cell = `.vt-r[data-secret="GITHUB_LOGIN"] .vt-c-alw`;
+  assert.equal(await words(cell), "Ask each time", "the premise");
+  await allow("GITHUB_LOGIN");
+  assert.ok(await until(`document.querySelector(${J(cell)}).textContent.includes("Assistant")`), "always allowed, while it can be read");
+  await unread(["GITHUB_LOGIN"], false);
+  assert.ok(await until(`document.querySelector(${J(cell)})?.textContent.trim() === ""`), `its cell: ${await words(cell)}`);
+  await pickRows("GITHUB_LOGIN");
+  assert.ok(!(await has(".vt-bulk-g")), "alone, no grant is offered");
+  await pickRows("TRAVEL_CARD");
+  assert.ok(await pressWords(".vt-bulk", "Ask each time"));
+  assert.ok(await gone(".vt-bulk"));
+  assert.deepEqual((await sent("secret.set_policy")).map((p) => p.secret), ["TRAVEL_CARD"], "and with another, that one's alone is changed");
+  // Grouped by access, under its own words; on a phone, never "Always" beside them.
+  await open(OWN, 390);
+  await allow("GITHUB_LOGIN");
+  assert.ok(await until(`document.querySelector('.vt-r[data-secret="GITHUB_LOGIN"] .vt-r-a')?.textContent === "Always"`), "the premise, on a phone");
+  await unread(["GITHUB_LOGIN"], false);
+  assert.ok(await gone(`.vt-r[data-secret="GITHUB_LOGIN"] .vt-r-a`), "on a phone");
+  await click(".vt-view");
+  await until(`document.querySelector(".u-menu-i")`);
+  await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Group by access").click()`);
+  assert.ok(await until(`[...document.querySelectorAll(".vt-g-n")].at(-1)?.textContent.trim() === "Can't be read"`), `its group, the last: ${await run(`JSON.stringify([...document.querySelectorAll(".vt-g-n")].map((g) => g.textContent))`)}`);
+  await world({ features: ["feat:agent_vault_writes"] });
+  assert.ok(await until(`document.querySelector(".vt-g-n") && ![...document.querySelectorAll(".vt-g-n")].some((g) => g.textContent.trim() === "Can't be read")`), "sync off: no such group, as no row says it");
+});
+
 test("several deleted at once: those whose sync could not be read may come back, and the question says which", async () => {
   /** `names` as the hub lists them with their provenance unread, their source and their manager not told. */
   const unread = (...names) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"], names = ${J(names)}; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (names.includes(e.name) ? { ...e, provenance_unread: true, read_only: true } : e)) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
@@ -928,6 +1001,95 @@ test("P1-2: a mass removal held is said, and no sync goes out before the owner h
   await click(".vt-sync-b");
   await until(`globalThis.__vault.sent.some(([c]) => c === "vault.source_sync")`);
   assert.deepEqual(await sent("vault.source_sync"), [{ id: "vs_1p01", mode: "both" }]);
+});
+
+test("a source with logins the hub could not read never says Synced: its page, the Sources tab, the strip and Sync now say how many", async () => {
+  const HEAD = ".vt-health.fault", CELL = '[data-source="vs_1p01"] .vt-c-st.fault', STRIP = '[data-vault="attention"]';
+  // As the hub leaves it: pulled well, not halted, no failure, its code alone. With none it lists as not read, it may be the vault.
+  for (const [n, says] of [["1", "1 login can't be read"], ["3", "3 logins can't be read"], ["0", "Pill Vault can't be read"]]) {
+    await open({ tab: "sources", unread: n });
+    assert.ok(await until(`document.querySelector(${J(CELL)})?.textContent === ${J(says)}`), `${n}: the Sources tab: ${await words('[data-source="vs_1p01"]')}`);
+    await open({ tab: "sources", unread: n }, 390);
+    assert.ok(await until(`document.querySelector('[data-source="vs_1p01"]')?.textContent.includes(${J(says)})`), `${n}: on a phone: ${await words('[data-source="vs_1p01"]')}`);
+    assert.deepEqual(await run(`[...document.querySelectorAll('[data-source="vs_1p01"] :is(.us-row-n, .us-row-v)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent)`), [], `${n}: on a phone neither its name nor its words are cut`);
+    await open({ need: "1p", unread: n });
+    assert.ok(await until(`document.querySelector(${J(`${STRIP} .vt-strip-s.fault`)})?.textContent === ${J(says)}`), `${n}: the strip: ${await words(STRIP)}`);
+    assert.equal(await words(`${STRIP} .vt-strip-b`), "Review");
+    await open({ src: "vs_1p01", unread: n });
+    assert.ok(await until(`document.querySelector(${J(HEAD)})?.textContent === ${J(says)}`), `${n}: its page: ${await words(".vt-health")}`);
+    assert.ok(await has('[data-vault="source-conflicts"]'), "a login changed on both sides is still there to settle");
+    await click(".vt-sync-b");
+    assert.ok(await toastSays(says), `${n}: Sync now`);
+    assert.ok(!(await toastSaysNow("Sync error")), `${n}: never the general words`);
+  }
+  // Before the list is in nothing is said, neither the general words nor Synced; then how many. The line down, the general ones.
+  for (const [query, at] of [[{ need: "1p" }, `${STRIP} .vt-strip-s.fault`], [{ tab: "sources" }, CELL], [{ src: "vs_1p01" }, HEAD]]) {
+    await open({ ...query, unread: "3", offline: "1" });
+    assert.equal(await run(`document.querySelector(${J(at)})?.textContent`), "\u00a0", `${at}: nothing said yet`);
+    const high = await run(`document.querySelector(${J(at)}).getBoundingClientRect().height`);
+    await run("void globalThis.__vaultLine()");
+    assert.ok(await until(`document.querySelector(${J(at)})?.textContent === "3 logins can't be read"`), `${at}: ${await words(at)}`);
+    assert.equal(await run(`document.querySelector(${J(at)}).getBoundingClientRect().height`), high, `${at}: its line does not move`);
+    await open({ ...query, unread: "3", offline: "1", line: "offline" });
+    assert.ok(await until(`document.querySelector(${J(at)})?.textContent === "Pill Vault can't be read"`), `${at}, no line: ${await words(at)}`);
+  }
+  // Once the general words are said they stand till the list is in: never blank between the line coming back and that.
+  for (const [query, at] of [[{ need: "1p" }, `${STRIP} .vt-strip-s.fault`], [{ tab: "sources" }, CELL], [{ src: "vs_1p01" }, HEAD]]) {
+    await open({ ...query, unread: "3", offline: "1", line: "offline" });
+    assert.ok(await until(`document.querySelector(${J(at)})?.textContent === "Pill Vault can't be read"`), `${at}: the premise`);
+    await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => new Promise((ok) => setTimeout(() => ok(was(a)), 400)); const said = (globalThis.__said = []); const look = () => { const x = document.querySelector(${J(at)})?.textContent ?? "gone"; if (said.at(-1) !== x) said.push(x); requestAnimationFrame(look); }; look(); return true; })()`);
+    await world({ line: "open" });
+    await run("void globalThis.__vaultLine()");
+    assert.ok(await until(`document.querySelector(${J(at)})?.textContent === "3 logins can't be read"`), `${at}: ${await words(at)}`);
+    assert.deepEqual(await run("globalThis.__said"), ["Pill Vault can't be read", "3 logins can't be read"], `${at}: nothing between`);
+  }
+  // The list refused: the general words too.
+  await open({ need: "1p", unread: "3", fault: "1" });
+  assert.ok(await until(`document.querySelector(${J(`${STRIP} .vt-strip-s.fault`)})?.textContent === "Pill Vault can't be read"`), `refused: ${await words(STRIP)}`);
+  // Found by the very sync asked for: counted as that sync leaves the list, not as it was before.
+  await open({ src: "vs_1p01", unread: "late", n: "2", delay: "60" });
+  assert.ok(!(await words(".vt-health")).includes("read"), "the premise: nothing known yet");
+  await click(".vt-sync-b");
+  assert.ok(await toastSays("2 logins can't be read"), "the toast counts what this sync found");
+});
+
+test("a source's page lists the logins it counts as not read, one of no known source with them, and each opens its own page", async () => {
+  const LIST = 'section[data-vault="source-unread"]';
+  const names = () => run(`[...document.querySelectorAll('${LIST} [data-unread]')].map((x) => x.dataset.unread)`);
+  /** The lab's `names` told with no source, and with their manager's name alone. */
+  const lose = (names) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"], names = ${J(names)}; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => { if (!names.includes(e.name)) return e; const { source_id, sync_state, synced_at, ...rest } = e; return { ...rest, provenance_unread: true, read_only: true }; }) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  await open({ src: "vs_1p01" });
+  assert.ok(!(await has(LIST)), "none: no such section");
+  for (const width of [1440, 390]) {
+    await open({ src: "vs_1p01", kept: "1", unread: "2" }, width);
+    assert.ok(await until(`document.querySelectorAll('${LIST} [data-unread]').length === 2`), `${width}: ${J(await names())}`);
+    const [first] = await names();
+    // Another manager's, its source not known, is never this one's; this one's is, and both places count it.
+    await lose(["kpx/print-server", "1p/github"]);
+    assert.ok(await until(`document.querySelector(".vt-health.fault")?.textContent === "3 logins can't be read"`), `${width}: the head counts it: ${await words(".vt-health")}`);
+    const listed = await names();
+    assert.equal(listed.length, 3, `${width}: as many as the head says`);
+    assert.ok(listed.includes("1p/github") && listed.every((x) => x.startsWith("1p/")), `${width}: ${J(listed)}`);
+    assert.equal(await words(`${LIST} h2, ${LIST} h3`), "Can't be read", `${width}: its title`);
+    const row = await run(`(() => { const li = document.querySelector('${LIST} [data-unread="1p/github"]'); return { mark: !!li.querySelector(".us-row-l svg, .us-row-l img, .us-row-l > *"), name: li.querySelector(".us-row-n").textContent.trim(), line: li.textContent.includes("ops-admin@example.com"), key: li.querySelector("button").dataset.detailKey, cut: [...li.querySelectorAll(".us-row-n")].some((e) => e.scrollWidth > e.clientWidth + 1) }; })()`);
+    assert.deepEqual(row, { mark: true, name: "GitHub", line: true, key: "vault:1p/github", cut: false }, `${width}`);
+    // Where Conflicts stands, or right after it, and before Sync.
+    const order = await run(`[...document.querySelectorAll(".vt-col section[data-vault]")].map((s) => s.dataset.vault)`);
+    assert.equal(order.indexOf("source-sync"), order.indexOf("source-unread") + 1, `${width}: ${J(order)}`);
+    // The vault read again (as opening a login does) keeps the keyboard on its row, what the row says new with it.
+    const ROW = `document.querySelector('${LIST} [data-unread="1p/github"] button')`;
+    await run(`(globalThis.__row = ${ROW}, globalThis.__row.focus(), true)`);
+    await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (e.name === "1p/github" ? { ...e, meta: { ...e.meta, username: "new-admin@example.com" } } : { ...e })) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+    assert.ok(await until(`${ROW}?.textContent.includes("new-admin@example.com")`), `${width}: read again: ${await words(LIST)}`);
+    assert.equal(await run(`document.activeElement === globalThis.__row && globalThis.__row.isConnected`), true, `${width}: its row keeps the keyboard`);
+    await run(`document.querySelector('${LIST} [data-unread=${J(first)}] button').click()`);
+    assert.deepEqual((await wentTo()).at(-1), ["vault", [first]], `${width}: it opens its page`);
+  }
+  // Beside a login changed on both sides: conflicts first, with their Resolve.
+  await open({ src: "vs_1p01", unread: "1" });
+  assert.ok(await until(`!!document.querySelector('${LIST}')`));
+  const order = await run(`[...document.querySelectorAll(".vt-col section[data-vault]")].map((s) => s.dataset.vault)`);
+  assert.deepEqual(order.slice(0, 3), ["source-conflicts", "source-unread", "source-sync"]);
 });
 
 test("a source kept where its manager does not run says where it does, and one press moves it there", async () => {

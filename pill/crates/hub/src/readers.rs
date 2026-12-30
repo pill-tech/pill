@@ -332,6 +332,10 @@ struct Read {
     /// Routines with a run that ended `ok`: one that files nothing on its
     /// first run holds until it has one, however many failed before.
     has_ok_run: HashSet<RoutineId>,
+    /// Routines reading through a connection kept for sealed work outside
+    /// their scope (#12146 P2-2), weighed by the record's own check: never
+    /// started, and refused before anything names the connection.
+    across: HashSet<RoutineId>,
 }
 
 impl Readers {
@@ -433,12 +437,16 @@ impl Readers {
                 let mut files_to = HashMap::new();
                 let mut task_open = HashSet::new();
                 let mut has_ok_run = HashSet::new();
+                let mut across = HashSet::new();
                 for routine in &routines {
                     // Only one that may start now is looked at further: on
                     // or in test, or asked to run now; with no run going.
                     let live = matches!(routine.state, RoutineState::On | RoutineState::Test) || wanted.contains(&routine.id);
                     if !live || routine.running.is_some() {
                         continue;
+                    }
+                    if store.routine_reads_cross_wall(routine, now)? {
+                        across.insert(routine.id.clone());
                     }
                     // As Hive decides, outside any project: to the thread it
                     // was proposed in, else, for the owner's assistant's own
@@ -480,6 +488,7 @@ impl Readers {
                     files_to,
                     task_open,
                     has_ok_run,
+                    across,
                 }))
             })
             .await;
@@ -572,6 +581,14 @@ impl Readers {
                 let Some(row) = read.connections.iter().find(|row| row.id == reads.connection) else {
                     break 'ready Err(("the connection it reads through is not a reader".to_owned(), false));
                 };
+                // A connection since kept for sealed work outside its scope
+                // (#12146 P2-2): weighed first, as the record weighs it at
+                // the run's start, in words naming no row. Every refusal
+                // below says the connection's name, into a run log that may
+                // be open work's (a workspace routine's).
+                if read.across.contains(&routine.id) {
+                    break 'ready Err((pill_record::READS_ACROSS_WALL.to_owned(), true));
+                }
                 // The record refuses a run through a reader not fit to read
                 // through; asked here first, so no pass asks it in vain.
                 let fit = match row.state {

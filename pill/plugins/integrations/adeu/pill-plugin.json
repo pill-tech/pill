@@ -151,13 +151,13 @@
       "contracts"
     ],
     "quick_examples": [
-      "adeu extract contract.docx --page all",
-      "adeu diff draft1.docx draft2.docx --json",
-      "adeu apply contract.docx edits.json -o contract-redline.docx --author \"Jane Doe\"",
-      "adeu sanitize contract-redline.docx --keep-markup --author \"Counsel\" -o to-send.docx"
+      "adeu extract /absolute/path/contract.docx --page all",
+      "adeu diff /absolute/path/draft1.docx /absolute/path/draft2.docx --json",
+      "adeu apply /absolute/path/contract.docx /absolute/path/edits.json -o /absolute/path/contract-redline.docx --author \"Jane Doe\"",
+      "adeu sanitize /absolute/path/contract-redline.docx --keep-markup --author \"Counsel\" -o /absolute/path/to-send.docx"
     ],
     "safety_notes": [
-      "Always write to a new file with -o (Standard access); never overwrite the member's original. Read-only access may only extract, diff and print help, with no -o.",
+      "Always write to a new file with -o (Standard access), by absolute path (every Pill run starts in a fresh, empty working folder that is deleted when the call ends); never overwrite the member's original. Read-only access may only extract, diff and print help, with no -o.",
       "edits.json is a JSON list such as [{\"type\": \"modify\", \"target_text\": \"thirty (30) days\", \"new_text\": \"forty-five (45) days\", \"comment\": \"Counter-proposal\"}]; check each edit report before handing the file back.",
       "Pass --author with the member's name or firm: otherwise changes are signed with the computer's user name, or \"Adeu AI\".",
       "Before a file leaves the member's hands, run sanitize and read its report: it refuses while tracked changes are unresolved unless --keep-markup or --accept-all is given. accept-all also deletes every comment, so confirm first.",

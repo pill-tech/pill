@@ -616,6 +616,42 @@ test("the scroll walk passes over a kit sheet's host (its scroll is the swipe th
   }
 });
 
+// Settings > General [390x844]: "Show settled outcomes", its 24px switch taking 44px by its ::before, rested with that
+// area 1px past the scroller's foot, inside wholeIn's rounding, so its lower probe fell on the foot itself and hit the
+// page beyond: said as 40x24. Which switch was said moved with the scroll; every one of them takes its 44.
+test("a tap area resting 1px past a scroller's edge is cut at that step, never said by what lies beyond; a short one is still said", BROWSER, async () => {
+  const p = await page(390, 844);
+  const TAP = "position:relative;display:block;padding:0;border:0;background:#fff;color:#000";
+  const style = "<style>.t::before{content:'';position:absolute;inset:-10px -2px}</style>";
+  const button = (name, css) => `<button type="button" class="${/^short/.test(name) ? "s" : "t"}" aria-label="${name}" style="${TAP};${css}"></button>`;
+  /** One target in a 200px square scroller, its box at `x`, `y` in a 400px square: what a finger's read says of it there. */
+  const read = async (name, x, y, css) => {
+    await p.measure(`${style}<div style="position:absolute;left:0;top:0;width:200px;height:200px;overflow:auto;scrollbar-width:none"><div style="position:relative;width:400px;height:400px"><div style="position:absolute;left:${x}px;top:${y}px">${button(name, css)}</div></div></div>`);
+    const { issues, taps } = await p.run(FLOORS_EXPR(true));
+    return { said: issues.filter((i) => i.rule === "touch-target").map((i) => i.detail), measured: taps.measured.length, cut: taps.cut.length };
+  };
+  const SWITCH = "width:40px;height:24px";
+  const whole = { said: [], measured: 1, cut: 0 };
+  const cut = { said: [], measured: 0, cut: 1 };
+  try {
+    // Its area ends at the box's bottom + 10: at the foot, then 1px past it (the lower probe on the foot), then 2px.
+    assert.deepEqual(await read("foot whole", 60, 166, SWITCH), whole);
+    assert.deepEqual(await read("foot 1px past", 60, 167, SWITCH), cut);
+    assert.deepEqual(await read("foot 2px past", 60, 168, SWITCH), cut);
+    // Its area ends at the box's right + 2, the same at the scroller's end edge.
+    assert.deepEqual(await read("end whole", 158, 60, SWITCH), whole);
+    assert.deepEqual(await read("end 1px past", 159, 60, SWITCH), cut);
+    // A box of the floor's own size is not probed: 1px over the foot by rounding, it is measured and passes as before.
+    assert.deepEqual(await read("full size", 60, 157, "width:44px;height:44px"), whole);
+    // And one that is too small, all of it in sight, is said, at the foot as in the middle.
+    const small = ['button.s ("short") is 40x24px (needs 44x44)'];
+    assert.deepEqual(await read("short", 60, 60, SWITCH), { said: small, measured: 1, cut: 0 });
+    assert.deepEqual(await read("short", 60, 166, SWITCH), { said: small, measured: 1, cut: 0 });
+  } finally {
+    await p.close();
+  }
+});
+
 // Inbox + update + offline [834x1112 finger paper]: scrolling the Inbox until its header left the screen made
 // SyncChromeHost's scroll handler mount the offline bar fixed to the foot on its next frame, fading in over .2s, and the
 // walk read it 60ms after the scroll, mid-fade: its words at 2.37:1 and its Try again at 3.22:1 on Paper. Every step
@@ -973,6 +1009,29 @@ test("the scraped AUDIT_EXPR and FLOORS_EXPR still run in a page and hold a plai
     const f = await p.run(floors(true));
     assert.deepEqual(f.issues, []);
     assert.ok(Array.isArray(f.taps.measured) && Array.isArray(f.taps.cut));
+  } finally {
+    await p.close();
+  }
+});
+
+test("card-head-alignment: a card's icon and chevron beside its title's first line, however many it has, on a phone and wider; each fault said", BROWSER, async () => {
+  const p = await page(390, 844);
+  /** A card's head whose title is two lines of 20px, its icon and chevron `icon` and `chev` px down from the title's top. */
+  const card = (icon, chev, more = "") => {
+    const at = (x, y, w, h) => `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;${more}`;
+    return `<main class="main"><details open class="um-int-card"><summary class="ue-card-h" style="display:block;position:relative;height:60px"><svg class="ue-card-i" style="${at(0, icon, 16, 16)}"></svg><span class="ue-card-t" style="position:absolute;left:24px;top:6px;width:200px;height:40px;line-height:20px">Let Atlas use a name on two lines</span><svg class="ue-chev" style="${at(240, chev, 14, 14)}"></svg></summary></details></main>`;
+  };
+  const faults = async (html, frame = "phone") => {
+    await p.run(`(document.documentElement.dataset.uAt = ${JSON.stringify(frame)}, document.body.innerHTML = ${JSON.stringify(html)}, true)`);
+    return (await p.run(AUDIT_EXPR)).filter((f) => f.rule === "card-head-alignment").map((f) => f.detail.replace(/^.*: its /, ""));
+  };
+  try {
+    assert.deepEqual(await faults(card(8, 9)), [], "both on the first line");
+    assert.deepEqual(await faults(card(18, 19)), ["icon stands 10px off its title's first line", "chevron stands 10px off its title's first line"], "level with the middle of two lines");
+    assert.deepEqual(await faults(card(-14, 9)), ["icon stands -22px off its title's first line"], "on a line of its own over it");
+    assert.deepEqual(await faults(card(8, 9).replace("left:240px", "left:100px")), ["chevron is not beside its title"], "drawn over it");
+    assert.deepEqual(await faults(card(8, 9), "desk"), [], "wider, the same");
+    assert.deepEqual(await faults(card(18, 19), "desk"), ["icon stands 10px off its title's first line", "chevron stands 10px off its title's first line"]);
   } finally {
     await p.close();
   }

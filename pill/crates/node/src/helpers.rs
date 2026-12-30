@@ -337,6 +337,8 @@ async fn admit(node: &Arc<Node>, waiting: &Waiting, grant: &HelperGrant) -> anyh
         // without them.
         keep_helpers_line(node.store(), &row.thread, parent)?;
         node.store().add_thread(&row)?;
+        // (What is above it is still asked as it runs: [`crate::node::Shared::before_run`].)
+        node.shared.vm.made(row.thread.as_str());
         // A reader's helper only reads too.
         if node.store().reads_only(parent)? {
             node.store().set_reads_only(&row.thread, true)?;
@@ -791,6 +793,24 @@ mod tests {
             assert!(node.helpers.waiting().is_empty());
             node.shared.vm.let_out(parent.thread.as_str()).unwrap();
         }
+        node.engine.shutdown().await;
+    }
+
+    /// A helper let start while the disk the VMs are kept on is away runs, for it was made
+    /// just now, and never kept in: its leave says so to the VMs.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_helper_made_while_the_vms_disk_is_away_runs() {
+        let place = crate::node::test_node::Place::new("made-away");
+        std::os::unix::fs::symlink(place.work().join("no-disk"), place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        node.shared.vm.let_out(asker.thread.as_str()).unwrap();
+        let answer = put(&node, &asker.chat, "chat-new");
+        let [frame] = node.helpers.waiting().try_into().expect("one question");
+        granted(&node, HelperGrant { reads_only: Some(false), ..grant(&frame.thread) }).await.unwrap();
+        answer.await.unwrap().expect("it starts");
+        assert!(!node.shared.vm.is_kept_in(frame.thread.as_str()));
         node.engine.shutdown().await;
     }
 

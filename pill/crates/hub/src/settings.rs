@@ -2146,6 +2146,75 @@ fn opencode_config(have: &BTreeMap<String, String>) -> Option<(&String, &String)
     have.iter().find(|(key, _)| key.strip_prefix("file.").is_some_and(|file| file.trim() == path))
 }
 
+/// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
+/// row now, is refused: it would leave the runs through the gateway a settings
+/// file ([`opencode_config`]) that is not one JSON object, on which the node
+/// starts none of them. Said as it is saved, not when a run fails.
+///
+/// None: any other command, a save that leaves that file as it was (one already
+/// wrong keeps nobody from changing the rest), one that takes it out, and
+/// whatever its account's own file holds, which the node leaves to OpenCode.
+pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harness>) -> Option<String> {
+    use pill_proto::Command;
+    let (name, given) = match command {
+        Command::HarnessSet(set) => (&set.harness, &set.settings),
+        Command::HarnessAdd(add) => (&add.name, &add.settings),
+        _ => return None,
+    };
+    if pill_proto::api::harness_id(name) != "opencode" {
+        return None;
+    }
+    let had = row.map(|row| row.settings.clone()).unwrap_or_default();
+    let mut have = had.clone();
+    have.extend(given.clone());
+    // An empty value takes a setting out of a row, and is kept in an add.
+    if matches!(command, Command::HarnessSet(_)) {
+        have.retain(|_, value| !value.is_empty());
+    }
+    let now = opencode_config(&have)?;
+    if opencode_config(&had) == Some(now) {
+        return None;
+    }
+    let (key, body) = now;
+    let why = json_object_unread(body)?;
+    Some(format!(
+        "OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas",
+        key.strip_prefix("file.").unwrap_or(key).trim()
+    ))
+}
+
+/// Why `body`, a settings file as a harness's row holds it, is no JSON object
+/// once a node has filled it in, in words that quote none of it (it may hold a
+/// key). None: it is one.
+fn json_object_unread(body: &str) -> Option<String> {
+    let filled = match body.strip_prefix(pill_proto::wire::VERBATIM) {
+        Some(as_it_is) => as_it_is.to_owned(),
+        None => with_places_blank(body),
+    };
+    match serde_json::from_str::<serde_json::Value>(&filled) {
+        Ok(serde_json::Value::Object(_)) => None,
+        Ok(_) => Some("is not a JSON object".to_owned()),
+        Err(err) => Some(format!("is not JSON ({err})")),
+    }
+}
+
+/// `body` with each place a node fills in (`{address}`, `{mcp_servers}`,
+/// `{models.…}`; the node's `Fill`) as `{}`: JSON wherever what goes there may
+/// be, in a string or as a value of its own.
+fn with_places_blank(body: &str) -> String {
+    const PLACES: [&str; 12] = ["address", "mcp_servers", "skills", "home", "data", "token", "model", "model_format", "model_provider", "api_models", "tools_at", "tools_key"];
+    let mut parts = body.split('{');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push('{');
+        out.push_str(match part.split_once('}') {
+            Some((name, _)) if PLACES.contains(&name) || name.starts_with("models.") => &part[name.len()..],
+            _ => part,
+        });
+    }
+    out
+}
+
 /// `have`, an OpenCode config, with the providers its runs may use
 /// (`enabled_providers`) as `shipped` names them: the gateway's alone,
 /// whatever it said. OpenCode keeps its sign-ins in one store for both its
@@ -4221,6 +4290,71 @@ mod upgrade_tests {
             let mut off = unset.clone();
             off.insert("model_in_run".into(), "false".into());
             check(&off);
+        }
+    }
+
+    /// A save that would leave OpenCode's runs through the gateway a settings
+    /// file that is no JSON object is refused, wherever its home names it and
+    /// whichever of the two changed; anything else is saved as before.
+    #[test]
+    fn a_save_of_an_opencode_config_the_gateway_cannot_run_on_is_refused() {
+        use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
+        const OWN: &str = "file.{home}/mine/settings.json";
+        let now = shipped(include_str!("../../../harnesses/opencode.json"));
+        let row = |settings: &BTreeMap<String, String>| -> Harness {
+            serde_json::from_value(serde_json::json!({ "name": "opencode", "state": "added", "version": "latest", "settings": settings, "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let set = |harness: &str, settings: &[(&str, &str)]| Command::HarnessSet(HarnessSet {
+            harness: harness.into(),
+            settings: settings.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+        });
+        let home = |named: &str| {
+            let mut home: serde_json::Value = serde_json::from_str(&now["home"]).unwrap();
+            home["env"]["OPENCODE_CONFIG"] = named.into();
+            home.to_string()
+        };
+        let mine = home("{home}/mine/settings.json");
+        let have = row(&now);
+
+        let wrong = ["// sk-mine\n{}", "{\"a\": 1, /* sk-mine */ \"b\": 2}", "{\"a\": [1,],}", "{\"sk-mine\": ", "[]", "\"sk-mine\"", "null", " \n", "{verbatim}// sk-mine\n{}", "{verbatim}{\"mcp\": {mcp_servers}}"];
+        for body in wrong {
+            let refused = opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
+            assert!(refused.contains("`{home}/xdg/config/opencode/opencode.json`") && refused.contains("Pill's gateway") && !refused.contains("sk-mine"), "{refused}");
+            assert!(opencode_config_refused(&set("OpenCode", &[(OPENCODE_CONFIG, body)]), Some(&have)).is_some(), "however it is named");
+            // Where its home names another file: that one, saved with the
+            // name, before it or after it.
+            assert!(opencode_config_refused(&set("opencode", &[("home", &mine), (OWN, body)]), Some(&have)).unwrap().contains("`{home}/mine/settings.json`"));
+            assert_eq!(opencode_config_refused(&set("opencode", &[(OWN, body)]), Some(&have)), None, "a file its runs do not read");
+            let mut settings = now.clone();
+            settings.insert(OWN.into(), body.into());
+            assert!(opencode_config_refused(&set("opencode", &[("home", &mine)]), Some(&row(&settings))).is_some(), "{body}");
+            settings.insert("home".into(), mine.clone());
+            assert_eq!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&row(&settings))), None, "nor does it read the shipped one now");
+            // One already so keeps nothing else from being saved, or itself
+            // from being taken out or put right.
+            for saved in [&[("code_mode", "false")] as &[(&str, &str)], &[(OWN, body)], &[(OWN, "")], &[(OWN, "{}")], &[("home", now["home"].as_str())]] {
+                assert_eq!(opencode_config_refused(&set("opencode", saved), Some(&row(&settings))), None, "{saved:?}");
+            }
+            // Its account's own file, and any other harness's.
+            let account = serde_json::json!({ "files": [{ "path": "{home}/xdg/config/opencode/opencode.json", "body": body }] }).to_string();
+            assert_eq!(opencode_config_refused(&set("opencode", &[("account", &account)]), Some(&have)), None);
+            assert_eq!(opencode_config_refused(&set("codex", &[(OPENCODE_CONFIG, body)]), Some(&have)), None);
+            // An add, with no row or over an available one.
+            let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
+            let given = BTreeMap::from([(OPENCODE_CONFIG.to_owned(), body.to_owned())]);
+            assert!(opencode_config_refused(&add(given.clone()), None).is_some() && opencode_config_refused(&add(given), Some(&have)).is_some(), "{body}");
+            assert_eq!(opencode_config_refused(&add(now.clone()), None), None);
+            assert_eq!(opencode_config_refused(&add(BTreeMap::new()), None), None);
+        }
+        for body in [
+            now[OPENCODE_CONFIG].as_str(),
+            "{}",
+            "",
+            "{\"theme\": \"// not a comment, {address}\"}\n",
+            "{\"mcp\": {mcp_servers}, \"skills\": {skills}, \"n\": {models.count}, \"x\": {\"y\": \"{env:HOME}\"}}",
+            "{verbatim}{\"theme\": \"dark\"}",
+        ] {
+            assert_eq!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)), None, "{body}");
         }
     }
 

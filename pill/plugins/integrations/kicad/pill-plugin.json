@@ -72,17 +72,17 @@
     "recommend_when": "Use for KiCad electronics projects: run DRC on a .kicad_pcb and ERC on a .kicad_sch as JSON, and export Gerbers, drill files, BOMs, netlists, pick-and-place, STEP models and board renders for fabrication. Not for mechanical CAD parts (FreeCAD, CadQuery).",
     "capability_tags": ["pcb", "electronics", "drc", "erc", "gerber", "bom", "fabrication"],
     "quick_examples": [
-      "kicad-cli pcb drc --format json --severity-all --exit-code-violations -o drc.json board.kicad_pcb",
-      "kicad-cli sch erc --format json -o erc.json board.kicad_sch",
-      "kicad-cli pcb export gerbers -o fab/ board.kicad_pcb",
-      "kicad-cli pcb export drill -o fab/ board.kicad_pcb",
-      "kicad-cli sch export bom -o bom.csv board.kicad_sch",
-      "kicad-cli pcb export step -o board.step board.kicad_pcb",
-      "kicad-cli pcb render --side top -o top.png board.kicad_pcb"
+      "kicad-cli pcb drc --format json --severity-all --exit-code-violations -o /absolute/path/drc.json /absolute/path/board.kicad_pcb",
+      "kicad-cli sch erc --format json -o /absolute/path/erc.json /absolute/path/board.kicad_sch",
+      "kicad-cli pcb export gerbers -o /absolute/path/fab/ /absolute/path/board.kicad_pcb",
+      "kicad-cli pcb export drill -o /absolute/path/fab/ /absolute/path/board.kicad_pcb",
+      "kicad-cli sch export bom -o /absolute/path/bom.csv /absolute/path/board.kicad_sch",
+      "kicad-cli pcb export step -o /absolute/path/board.step /absolute/path/board.kicad_pcb",
+      "kicad-cli pcb render --side top -o /absolute/path/top.png /absolute/path/board.kicad_pcb"
     ],
     "safety_notes": [
       "Design files are only read: pcb drc --save-board and jobset run are blocked, and upgrade (which rewrites a design in place) needs Standard and the member's say-so.",
-      "Exports write where -o points and replace files already there: write into a new folder such as fab/.",
+      "Exports write where -o points and replace files already there: write into a new folder by absolute path, such as /absolute/path/fab/ (every Pill run starts in a fresh, empty working folder that is deleted when the call ends).",
       "It runs with its own settings folder, not the member's KiCad preferences: libraries the board or schematic does not embed may be missing from exports."
     ]
   },

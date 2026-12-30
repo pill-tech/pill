@@ -1239,6 +1239,131 @@ fn a_message_to_a_thread_archived_by_hand_or_in_an_archived_project_is_refused()
     assert!(r.settled(&t));
 }
 
+fn card_action(thread: &ThreadId, text: &str) -> Command {
+    Command::HubCardAction(CardActionTold { thread: thread.clone(), text: text.into() })
+}
+
+fn hubs_message(thread: &ThreadId) -> Command {
+    Command::ThreadSend(ThreadText { thread: thread.clone(), text: "A word of the hub's".into(), mentions: Vec::new(), execution_target: None, draft: None })
+}
+
+fn takes_card_actions(r: &Rec, thread: &ThreadId) -> bool {
+    r.w.store.takes_card_actions(thread).unwrap()
+}
+
+/// A card's action brings back a thread the hub auto-settled, with the
+/// helpers settled with it, and waits in it as the hub's message; no other
+/// word of the hub's does, and nobody but the hub sends one.
+#[test]
+fn a_cards_action_brings_back_an_auto_settled_thread_and_no_other_word_of_the_hubs_does() {
+    let mut r = Rec::on("card-action", HOUR);
+    let t = r.home("Runs a poll");
+    let helper = r.home("Its idle helper");
+    r.set_json(&helper, "$.parent", json!({ "thread": t, "as": "helper" }));
+    assert!(takes_card_actions(&r, &t), "live");
+    r.tick_at(START + 2 * HOUR);
+    assert!(r.settled(&t) && r.settled(&helper));
+
+    let refused = r.w.hub(hubs_message(&t)).unwrap_err();
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused}");
+    let member = r.w.member();
+    let refused = r.w.refused(member, card_action(&t, "A vote"));
+    assert!(matches!(refused, Rejected::HubOnly { .. }), "{refused}");
+    // One that is refused after all brings nothing back.
+    assert!(r.w.hub(card_action(&t, " ")).is_err(), "it says nothing");
+    assert!(r.settled(&t) && r.settled(&helper) && queued_texts(&r, &t).is_empty());
+
+    let late = r.w.now + MINUTE;
+    r.w.now = late;
+    assert!(takes_card_actions(&r, &t));
+    let applied = r.w.hub(card_action(&t, "A vote")).unwrap();
+    assert!(matches!(applied.output, Output::MessageQueued { .. }), "{:?}", applied.output);
+    let row = r.row(&t);
+    assert_eq!((row.state, row.settle_after_at), (ThreadState::Asleep, Some(late)), "back, with a fresh window");
+    assert_eq!(row.queued.iter().map(|m| (m.text.as_str(), &m.by, m.directed_by.is_some())).collect::<Vec<_>>(), [("A vote", &Actor::Hub, false)]);
+    assert_eq!(unarchived_for(&applied.events, &t)[0].detail["reason"], "brought back for a card's action");
+    assert_eq!(unarchived_for(&applied.events, &helper)[0].detail["reason"], "brought back with its parent");
+    r.tick_at(late + SWEEP);
+    assert!(!r.settled(&t), "not settled again at once");
+
+    // To a live thread it is a message like any other.
+    let applied = r.w.hub(card_action(&t, "Another vote")).unwrap();
+    assert!(unarchived_for(&applied.events, &t).is_empty());
+    assert_eq!(queued_texts(&r, &t), ["A vote", "Another vote"]);
+}
+
+/// A helper settled with its parent takes a card's action with the whole
+/// chain back; under a parent settled by hand since, it takes none.
+#[test]
+fn a_cards_action_for_a_helper_comes_back_with_its_parent_or_not_at_all() {
+    for by_hand in [false, true] {
+        let mut r = Rec::on(&format!("card-action-helper-{by_hand}"), HOUR);
+        let parent = r.home("Parent");
+        let helper = r.home("Helper");
+        r.set_json(&helper, "$.parent", json!({ "thread": parent, "as": "helper" }));
+        r.tick_at(START + 2 * HOUR);
+        assert!(r.settled(&parent) && r.settled(&helper));
+        if by_hand {
+            r.set_state(&parent, "asleep");
+            let member = r.w.member();
+            r.w.ok(member, Command::ThreadArchive(OnThread { thread: parent.clone() }));
+        }
+        assert_eq!(takes_card_actions(&r, &helper), !by_hand);
+        assert_eq!(r.w.hub(card_action(&helper, "A vote")).is_ok(), !by_hand);
+        assert_eq!((r.settled(&parent), r.settled(&helper)), (by_hand, by_hand));
+    }
+}
+
+/// A card's action never brings back a thread settled by hand (one thread,
+/// or all the idle ones at once), nor reaches one in an archived project,
+/// settled or not; and `takes_card_actions` says so before.
+#[test]
+fn a_cards_action_is_refused_by_a_thread_settled_by_hand_or_in_an_archived_project() {
+    fn refuses(r: &mut Rec, t: &ThreadId, what: &str) {
+        let before = r.row(t).state;
+        assert!(!takes_card_actions(r, t), "{what}");
+        let refused = r.w.hub(card_action(t, "A vote")).unwrap_err();
+        assert!(matches!(refused, Rejected::Conflict { .. }), "{what}: {refused}");
+        assert_eq!(r.row(t).state, before, "{what}: left as it was");
+        assert!(queued_texts(r, t).is_empty(), "{what}");
+    }
+
+    let mut r = Rec::on("card-action-by-hand", HOUR);
+    let t = r.home("Settled by hand");
+    let member = r.w.member();
+    r.w.ok(member.clone(), Command::ThreadArchive(OnThread { thread: t.clone() }));
+    refuses(&mut r, &t, "by hand");
+    // Settled by the hub once and by hand since: the last settle counts.
+    r.w.ok(member.clone(), Command::ThreadUnarchive(OnThread { thread: t.clone() }));
+    r.tick_at(r.w.now + HOUR);
+    assert!(r.settled(&t) && takes_card_actions(&r, &t), "auto-settled");
+    r.w.ok(member.clone(), Command::ThreadUnarchive(OnThread { thread: t.clone() }));
+    r.w.ok(member.clone(), Command::ThreadArchive(OnThread { thread: t.clone() }));
+    refuses(&mut r, &t, "by hand after the hub");
+
+    let mut r = Rec::new("card-action-settle-idle");
+    let t = r.home("Settled with the idle ones");
+    let member = r.w.member();
+    r.w.ok(member, Command::ThreadsSettleIdle(ThreadsSettleIdle { project: None, exclude: Vec::new() }));
+    assert!(r.settled(&t));
+    refuses(&mut r, &t, "Settle idle threads");
+
+    for auto_settled in [false, true] {
+        let mut r = Rec::on(&format!("card-action-archived-project-{auto_settled}"), HOUR);
+        let t = r.home("In an old project");
+        if auto_settled {
+            r.tick_at(START + 2 * HOUR);
+        }
+        assert_eq!(r.settled(&t), auto_settled);
+        let project = r.w.project("Old launch");
+        r.set_json(&t, "$.project", json!(project));
+        archive_project(&r, &project);
+        refuses(&mut r, &t, "in an archived project");
+    }
+    let nobody = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
+    assert!(!takes_card_actions(&r, &nobody), "no such thread");
+}
+
 fn a2a_state(r: &Rec, id: &str) -> A2aState {
     r.w.store.find::<A2aMessage>(id).unwrap().unwrap().state
 }

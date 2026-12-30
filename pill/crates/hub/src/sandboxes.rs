@@ -21,7 +21,9 @@
 //! - Anything it printed of a secret it was given is redacted, from stdout,
 //!   stderr and the error it answered; an answer that held one is dropped.
 //! - A sandbox's id is never taken for an option: it comes after `--`, and
-//!   one that starts with `-` or holds a line break or NUL is refused.
+//!   one that starts with `-` or holds a line break, a control character or
+//!   one that does not show is refused ([`sandbox_id`]). `destroy` alone
+//!   still takes one kept from before that rule (`sandbox_id_let_go`).
 //!
 //! What the record keeps of a provider is only what it reports; its
 //! sandboxes are read from it when they are looked at, paged here, and
@@ -460,17 +462,20 @@ pub fn program_of(provider: &SandboxProvider) -> Result<PathBuf, String> {
     }
 }
 
-/// A sandbox's id as a plugin is given it: never one it could take for an
-/// option, nor one that breaks a line.
+/// A sandbox's id as a plugin is given it, and as one answers with it
+/// ([`pill_proto::sandbox_jobs::sandbox_id_ok`]).
 pub fn sandbox_id(id: &str) -> Result<&str, String> {
-    if id.is_empty() {
-        return Err("name the sandbox: `sandbox`".into());
-    }
-    if id.contains(['\0', '\n', '\r']) {
-        return Err("a sandbox's id holds no line break or NUL".into());
-    }
-    if id.starts_with('-') {
-        return Err(format!("`{}` is not a sandbox's id: it starts with `-`", pill_proto::places::escape_unseen(id)));
+    pill_proto::sandbox_jobs::sandbox_id_ok(id)
+}
+
+/// A sandbox's id as `destroy` is given it: [`sandbox_id`]'s, or one kept
+/// from before an id was held to what shows, which might hold a tab, say, or
+/// a bidi mark. Refused, that sandbox would be left running and its destroy
+/// tried again for ever. Never one that could be taken for an option or that
+/// breaks a line, as before.
+pub(crate) fn sandbox_id_let_go(id: &str) -> Result<&str, String> {
+    if id.is_empty() || id.starts_with('-') || id.contains(['\0', '\n', '\r']) {
+        return sandbox_id(id);
     }
     Ok(id)
 }
@@ -613,17 +618,9 @@ pub(crate) fn own_name_check(says: &str, what: &str, name: &str, given: Option<&
     Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
 }
 
-/// A plugin's own name as a check says it, without the spaces around it, as
-/// it is kept: each character a provider's name may not hold written out
-/// ([`pill_proto::places::escape_unseen`]), so none forges or hides a line.
-/// Of a name that shows nothing, every one but a plain space is, so what it
-/// holds is seen.
+/// A plugin's own name as a check says it ([`pill_proto::places::shown_name`]).
 pub(crate) fn shown_name(name: &str) -> String {
-    let name = name.trim();
-    if name.chars().any(pill_proto::places::sandbox_provider_name_shows) {
-        return pill_proto::places::escape_unseen(name);
-    }
-    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
+    pill_proto::places::shown_name(name)
 }
 
 /// Every check's words with what a plugin wrote in them written out
@@ -987,9 +984,17 @@ fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
 }
 
 /// The base a `create`'s answer says its sandbox started from (`image`,
-/// optional): a name on one line, or none.
+/// optional): a name on one line, or none. One that holds a control
+/// character or shows nothing is no name; what else would not be seen in it
+/// (a bidi or invisible mark) is written out, so it is told apart from the
+/// base asked for and said as what it is. Its length is as it is said.
 fn image_said(out: &Value) -> Option<String> {
-    out["image"].as_str().map(str::trim).filter(|i| !i.is_empty() && i.len() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST && !i.chars().any(char::is_control)).map(str::to_owned)
+    let said = out["image"].as_str()?.trim();
+    if said.chars().any(char::is_control) || !said.chars().any(pill_proto::places::sandbox_provider_name_shows) {
+        return None;
+    }
+    let said = pill_proto::places::escape_unseen(said);
+    (said.chars().count() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST).then_some(said)
 }
 
 impl PluginError {
@@ -1849,7 +1854,7 @@ impl Sandboxes {
     /// many ([`destroy_leftovers`]), or a thread's sandbox let go
     /// (`sandbox_links`), never kept waiting on a `status` that may hang.
     pub(crate) async fn destroy_gone_ok_fast(&self, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let (program, env) = self.env(provider).await?;
         let called = call(&program, &["destroy", "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
@@ -1862,7 +1867,7 @@ impl Sandboxes {
 
     /// Destroys a sandbox (idempotent, as the spec says).
     pub async fn destroy(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let done = self.run(provider, &["destroy", "--", sandbox]).await.map(|_| ());
         self.forget_lists(provider);
         done
@@ -8583,7 +8588,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             // paused) is woken first where its provider wakes one, once.
             Ok("stopped") if !made && run.resumes && !woken => {
                 woken = true;
-                printed(JobStream::Stderr, format!("sandbox: {id} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n"));
+                printed(JobStream::Stderr, format!("sandbox: {} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n", told_plain(id, hidden)));
                 let within = RESUME_WITHIN;
                 let resumed = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(within), within, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
@@ -8755,7 +8760,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     };
     match upload {
         Some(u) if u.stale > 0 => printed(JobStream::Stderr, format!("sandbox: pruning {} stale file(s) from previous upload\n", u.stale)),
-        Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", redact(id, hidden))),
+        Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", told_plain(id, hidden))),
         _ => {}
     }
     // Started: the sandbox has the folder (it unpacks it itself) and the job
@@ -8940,7 +8945,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                     let mut note = |since: tokio::time::Instant| {
                         if !noted_not_ready {
                             let apart = if err_nl { "" } else { "\n" };
-                            printed(JobStream::Stderr, format!("{apart}sandbox: waiting for {id} to be ready again\n"));
+                            printed(JobStream::Stderr, format!("{apart}sandbox: waiting for {} to be ready again\n", told_plain(id, hidden)));
                             noted_not_ready = true;
                             err_nl = true;
                         }
@@ -9021,7 +9026,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                     let since = *not_ready_since.get_or_insert(failing_since);
                     if !noted_unresponsive {
                         let apart = if err_nl { "" } else { "\n" };
-                        printed(JobStream::Stderr, format!("{apart}sandbox: {id} is busy/unresponsive; waiting for look to answer\n"));
+                        printed(JobStream::Stderr, format!("{apart}sandbox: {} is busy/unresponsive; waiting for look to answer\n", told_plain(id, hidden)));
                         noted_unresponsive = true;
                         err_nl = true;
                     }
@@ -9214,7 +9219,7 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
             }
             Err(why) => {
                 ledger.doom(&leased.provider, &leased.sandbox);
-                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, leased.sandbox);
+                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
             }
         }
     }
@@ -10146,12 +10151,83 @@ mod tests {
     #[test]
     fn a_sandbox_id_is_never_taken_for_an_option() {
         assert_eq!(sandbox_id("sb-1"), Ok("sb-1"));
-        for bad in ["", "-rf", "--kill", "a\nb", "a\rb", "a\0b"] {
+        for bad in ["", "-rf", "--kill", "a\nb", "a\rb", "a\0b", "a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "a\u{200D}b", "a\u{2028}b", "a\u{A0}b"] {
             assert!(sandbox_id(bad).is_err(), "{bad:?}");
         }
+        for good in ["pill-thr-01j-0a1b", "sbx_1.a:b/c@d", "my box", "沙箱"] {
+            assert_eq!(sandbox_id(good), Ok(good));
+        }
         // Why is one line of plain text, whatever it holds.
-        assert_eq!(sandbox_id("-x\nsandbox: on evil\u{202E}").unwrap_err(), "a sandbox's id holds no line break or NUL");
-        assert_eq!(sandbox_id("-x\u{202E}\ty").unwrap_err(), "`-x\\u{202e}\\u{9}y` is not a sandbox's id: it starts with `-`");
+        for unseen in ["-x\nsandbox: on evil\u{202E}", "-x\u{202E}\ty"] {
+            assert_eq!(sandbox_id(unseen).unwrap_err(), "a sandbox's id holds no line break, control or invisible character");
+        }
+        assert_eq!(sandbox_id("-x").unwrap_err(), "`-x` is not a sandbox's id: it starts with `-`");
+        // `destroy` takes one kept from before too, never an option nor a line.
+        for kept in ["sb-1", "a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "\u{200D}", "a\u{A0}b"] {
+            assert_eq!(sandbox_id_let_go(kept), Ok(kept));
+        }
+        for bad in ["", "-rf", "-\t", "a\nb", "a\rb", "a\0b", "\u{202E}\n"] {
+            assert_eq!(sandbox_id_let_go(bad).unwrap_err(), sandbox_id(bad).unwrap_err(), "{bad:?}");
+        }
+    }
+
+    /// A sandbox kept from before ids were held to what shows is destroyed
+    /// by the id it has, each way there is, and a sweep lets go of it: never
+    /// left running with its destroy tried again for ever. Nothing else is
+    /// asked of its plugin under such an id.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_kept_under_an_old_id_is_still_destroyed() {
+        const PLUGIN: &str = r#"#!/bin/sh
+here=$(dirname "$0"); c="$1"; shift
+echo "$c" >> "$here/calls"
+case "$c" in
+destroy) shift; printf '%s\n' "$1" >> "$here/destroyed"; echo '{"state":"destroyed"}' ;;
+*) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+        let (dir, plugin) = script("pill-sandbox-old-ids", PLUGIN);
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let provider = mock_provider(&plugin);
+        let ids = ["sb-\ttab", "sb-\u{202E}turned", "sb-hid\u{200B}den", "sb-\u{202E}left"];
+        for id in ids {
+            assert!(sandboxes.status(&provider, id).await.is_err(), "{id:?}");
+        }
+        assert_eq!(sandboxes.destroy_gone_ok(&provider, ids[0]).await, Ok(true));
+        assert_eq!(sandboxes.destroy_gone_ok_fast(&provider, ids[1]).await, Ok(true));
+        assert_eq!(sandboxes.destroy(&provider, ids[2]).await, Ok(()));
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        ledger.add(Leased { provider: provider.id.to_string(), sandbox: ids[3].into(), job: "job_1".into(), doomed: true, kept: false });
+        let swept = destroy_leftovers(&sandboxes, std::slice::from_ref(&provider), &ledger, true).await;
+        assert_eq!(swept.iter().map(|l| l.sandbox.as_str()).collect::<Vec<_>>(), [ids[3]]);
+        assert!(ledger.all().is_empty(), "never tried again");
+        assert_eq!(lines(&dir.0.join("destroyed")), ids);
+        assert!(lines(&dir.0.join("calls")).iter().all(|c| c == "destroy"), "nothing else reached it");
+    }
+
+    /// The base a plugin says it started from is a name on one line, what
+    /// would not be seen in it written out: never read as the base asked.
+    #[test]
+    fn the_base_a_plugin_says_is_a_name_that_is_seen_whole() {
+        let said = |image: &str| image_said(&json!({ "image": image }));
+        for same in ["pill-rust", "ghcr.io/x/y@sha256:9f", "沙箱"] {
+            assert_eq!(said(same).as_deref(), Some(same));
+        }
+        assert_eq!(said(" pill-rust\n").as_deref(), Some("pill-rust"));
+        let forged = said("pill-rust\u{202E}\u{200B}").unwrap();
+        assert_eq!(forged, "pill-rust\\u{202e}\\u{200b}");
+        assert!(!pill_proto::places::started_from("pill-rust", &forged));
+        // One that shows nothing is none, never said as a blank.
+        for none in ["", " \n", "a\nsandbox: on evil", "a\u{1B}[2K", "a\tb", "\u{200D}", "\u{2800}", "\u{FE0F}\u{200C}", "\u{202E}"] {
+            assert_eq!(said(none), None, "{none:?}");
+        }
+        // As long as it is said, in characters: what is written out counts whole.
+        let most = pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST;
+        for (longest, over) in [("x".repeat(most), "x".repeat(most + 1)), ("沙".repeat(most), "沙".repeat(most + 1)), ("x".repeat(most - 8) + "\u{202E}", "x".repeat(most - 7) + "\u{202E}")] {
+            assert_eq!(said(&longest).map(|s| s.chars().count()), Some(most), "{longest:?}");
+            assert_eq!(said(&over), None, "{over:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -12269,6 +12345,58 @@ esac
         assert!(woke.contains("/tmp") && woke.contains("~/.cache"), "the wake line names what may reset: {woke}");
     }
 
+    /// A sandbox kept from before ids were held to what is seen may have any
+    /// id: each `sandbox:` line that names it writes out what is not, and the
+    /// plugin is given the id as it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_that_names_a_sandbox_never_turns_or_hides_its_id() {
+        const ID: &str = "sb-\u{202E}ke\u{200B}pt";
+        const SAID: &str = "sb-\\u{202e}ke\\u{200b}pt";
+        assert!(sandbox_id(ID).is_err(), "none is taken now");
+        let until = || tokio::time::Instant::now() + Duration::from_secs(60);
+        // Woken, then sent a folder it has no manifest of.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes").join(ID)).unwrap();
+        std::fs::write(dir.0.join("stopped"), "").unwrap();
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        let mut run = kept_job(&plugin, "echo ran", Some(tgz(&dir.0.join("a.tgz"), &["keep.txt"])));
+        run.resumes = true;
+        let seen = Seen::default();
+        let into = seen.clone();
+        let end = run_in(&run, ID.into(), false, until(), &move |stream, text| into.0.lock().unwrap().push((stream, text)), no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Done, "{end:?}: {}", seen.all());
+        assert_eq!(lines(&dir.0.join("resumed")), [ID]);
+        let err = seen.text(Stderr);
+        for line in [format!("sandbox: {SAID} is stopped; waking it"), format!("no prior upload manifest for {SAID}; ")] {
+            assert!(err.contains(&line), "{line}: {err}");
+        }
+        assert!(!err.contains(['\u{202E}', '\u{200B}']), "{err:?}");
+        // Not ready for a while, and too busy to answer.
+        for (says, status, line) in [(UPDATING_REFUSAL, "starting", format!("sandbox: waiting for {SAID} to be ready again\n")), (PAUSED_LOOK, "stopped", format!("sandbox: {SAID} is busy/unresponsive; waiting for look to answer\n"))] {
+            let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+            std::fs::create_dir_all(dir.0.join("boxes").join(ID)).unwrap();
+            let mut run = kept_job(&plugin, "echo before; sleep 2; echo after", None);
+            run.look_every = Duration::from_millis(10);
+            let seen = Seen::default();
+            let into = seen.clone();
+            let printed = move |stream: pill_proto::wire::JobStream, text: String| into.0.lock().unwrap().push((stream, text));
+            let (here, watched, wanted) = (dir.0.clone(), seen.clone(), line.clone());
+            let held = async move {
+                until_true(|| watched.text(Stdout).contains("before")).await;
+                std::fs::write(here.join("status-says"), status).unwrap();
+                std::fs::write(here.join("not-ready"), says).unwrap();
+                until_true(|| watched.text(Stderr).contains(&wanted)).await;
+                std::fs::remove_file(here.join("not-ready")).unwrap();
+                std::fs::remove_file(here.join("status-says")).unwrap();
+            };
+            let (end, ()) = tokio::join!(run_in(&run, ID.into(), false, until(), &printed, no_stop(), None), held);
+            assert_eq!(end.state, JobState::Done, "{line}: {:?} {}", end.reason, seen.all());
+            let err = seen.text(Stderr);
+            assert!(err.contains(&line) && !err.contains(['\u{202E}', '\u{200B}']), "{err:?}");
+        }
+    }
+
     /// The time to live a job's sandbox is made with is the one a sandbox
     /// it reuses has its auto-stop moved to: `ttl_s` as asked, else its
     /// timeout, a margin and a pull's time.
@@ -13708,8 +13836,9 @@ esac
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_bad_id_a_plugin_made_never_forges_a_line_of_why_its_job_failed() {
         for (id, why) in [
-            ("-x\nsandbox: on evil\u{202E}", "a sandbox's id holds no line break or NUL"),
-            ("-x\u{202E}\ty", "`-x\\u{202e}\\u{9}y` is not a sandbox's id: it starts with `-`"),
+            ("-x\nsandbox: on evil\u{202E}", "a sandbox's id holds no line break, control or invisible character"),
+            ("sb\u{202E}\ty", "a sandbox's id holds no line break, control or invisible character"),
+            ("-x", "`-x` is not a sandbox's id: it starts with `-`"),
         ] {
             let made = json!({ "id": id, "state": "starting" });
             let (_dir, plugin) = script("pill-sandbox-ids", &format!("#!/bin/sh\ncat <<'EOF'\n{made}\nEOF\n"));

@@ -417,7 +417,7 @@
       "glab ci run, glab ci retry and glab schedule run start pipelines that can deploy to production.",
       "glab token create/rotate prints a new access token; treat the output as a secret.",
       "From another machine or a sandbox, glab runs read-only commands alone (mr, issue, ci, repo, release, label, milestone reads): glab api and every write run only from a thread on the machine that keeps GitLab.",
-      "Force pushes happen through git, not glab: glab mr checkout and glab repo clone only set up the local clone."
+      "Force pushes happen through git, not glab: glab mr checkout and glab repo clone only set up the local clone. Every run starts in a fresh, empty working folder deleted when the call ends: always pass -R GROUP/PROJECT, give glab repo clone an absolute target folder (glab repo clone GROUP/PROJECT /absolute/path), and expect glab mr checkout, which needs a local clone as its working folder, not to work here."
     ]
   },
   "permissions": {

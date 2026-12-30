@@ -57,7 +57,9 @@ const send = () => ({ answer: answer instanceof Error ? Promise.reject(answer) :
 const INTEGRATED_THREADS = new Set(["boat.dev", "instabox.sh", "daytona.io", "e2b.dev", "sprites.dev", "modal.com", "blaxel.ai"]);
 const sandboxRunsThreads = (p) => (!p ? false : str(p.kind) === "integrated" ? INTEGRATED_THREADS.has(str(p.plugin)) : p.capabilities?.endpoint === true);
 const { RUNS_FAIL } = await load("settings/placesWords");
-const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap }, "../kit/say": await load("kit/say"), "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
+/** What the hub says it offers, as a test sets it. */
+const offers = new Set();
+const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap }, "../kit/say": await load("kit/say"), "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../features": { hasFeature: (id) => offers.has(id) }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
 const S = source("settings/Sandboxes.tsx");
 
 test("Settings 14: a provider's row says what runs there now, and ends in its rank among several", () => {
@@ -395,7 +397,7 @@ test("#6762 Minor 5: overflow is said and set only behind a provider that takes 
   assert.equal(sb.behindHeavy([{ ...own, use_for_heavy_jobs: true }, home], 1), true);
   assert.equal(sb.behindHeavy([home], 0), false);
   // The page reads it for both the jobs line and the Overflow field, never the bare place.
-  assert.match(S, /jobsLine\(jobs\(\)!, behind\(\) && p\(\)\.use_for_heavy_jobs === true\)/);
+  assert.match(S, /jobsLine\(jobs\(\)!, behind\(\) && p\(\)\.use_for_heavy_jobs === true, aside\(\)\)/);
   assert.match(S, /<Show when=\{behind\(\)\}>\s*<LChoice\s*name="Overflow"/);
   assert.doesNotMatch(S, /const ranked = \(\) => at\(\) > 0/);
 });
@@ -589,6 +591,74 @@ test("P1-6: a write from a row answers in the ledger's words, and a refused one 
   assert.doesNotMatch(S, /isUnlimited\(limits\(\)\.max_jobs \?\? jobs\(\)\?\.max\)/);
   assert.match(S, /<Show when=\{!isUnlimited\(j\(\)\.max\)\}>\s*<HeldCount\s+name="Max at once"/);
   assert.match(S, /<Show when=\{!isUnlimited\(limits\(\)\.max_jobs\)\}>\s*<HeldCount name="Max jobs at once"/);
+});
+
+test("a pinned-only provider is said so, with the time it has left, until that is up", () => {
+  const NOW = 1_800_000_000_000;
+  const MIN = 60_000;
+  const kept = { routing: "pinned_only" };
+  const timed = { routing: "pinned_only", pinned_until: NOW + 28 * MIN };
+  for (const l of [{}, { routing: "normal" }, { max_jobs: 3 }, { pinned_until: NOW + MIN }, { routing: "pinned_only", pinned_until: NOW }]) {
+    assert.deepEqual([sb.pinnedOnly(l, NOW), sb.pinnedLeft(l, NOW)], [false, ""], JSON.stringify(l));
+  }
+  assert.deepEqual([sb.pinnedOnly(kept, NOW), sb.pinnedLeft(kept, NOW)], [true, ""]);
+  assert.deepEqual([sb.pinnedOnly(timed, NOW), sb.pinnedLeft(timed, NOW)], [true, "28 m"]);
+  // To the next whole minute: never "0 m" while it lasts, and over the moment it is.
+  assert.equal(sb.pinnedLeft(timed, NOW + 27 * MIN + 1), "1 m");
+  assert.equal(sb.pinnedLeft(timed, NOW + 28 * MIN - 1), "1 m");
+  assert.equal(sb.pinnedOnly(timed, NOW + 28 * MIN), false);
+  assert.equal(sb.pinnedLeft({ ...timed, pinned_until: NOW + 95 * MIN }, NOW), "1 h 35 m");
+  // Its row ends in it, in place of its rank.
+  assert.deepEqual([sb.asideParts(""), sb.asideParts("28 m")], [["Pinned only"], ["Pinned only", "28 m left"]]);
+  // Its jobs line says it in place of its overflow, which it does not take: the time left is Auto-reset's alone.
+  const j = { running: 1, max: 8, queued: 0, overflow: "when_full" };
+  assert.equal(sb.jobsLine(j, true), "1 of 8, overflow when full");
+  for (const behind of [true, false]) assert.equal(sb.jobsLine(j, behind, true), "1 of 8, pinned only");
+});
+
+test("a pinned-only provider's row ends in that, not in a rank it takes no failover by; trouble and a row held still say theirs", () => {
+  const ends = /value=\{order\.lifted\(\) \? rankWords\(order\.at\(id, i\(\)\)\) : row\(\)\.end \|\| \(aside\.on\(\) \? <Parts class="sbx-aside" parts=\{asideParts\(aside\.left\(\)\)\} \/> : undefined\)\}/g;
+  assert.equal((S.match(ends) ?? []).length, 2, "both lists of providers");
+  assert.equal((S.match(/aside\.on\(\) \? null : \{ at: order\.at\(id, i\(\)\), of: list\(\)\.length \}/g) ?? []).length, 2);
+  // With no rank a row ends in nothing of its own, but in its trouble all the same.
+  assert.equal(sb.providerRow({ id: "a" }, { running: 0 }, null).end, "");
+  assert.equal(sb.providerRow({ id: "a" }, { running: 0, cooling_s: 5 }, null).end, "Cooling down");
+  // On the phone its time left stands under the words, and every chip under the status, on every row alike.
+  const css = source("design/r5b-ops.css");
+  assert.match(css, /html\[data-u-at="phone"\] \.us-row-v>\.sbx-parts\.sbx-aside\{flex-direction:column;align-items:flex-end;row-gap:0\}/);
+  assert.match(css, /html\[data-u-at="phone"\] \.sbx-line:has\(>\.sbx-chips\)\{flex-direction:column;align-items:flex-start\}/);
+  assert.match(S, /<Show when=\{props\.chips\.length\}>\s*<span class="sbx-chips">/);
+});
+
+test("Auto-reset offers each length of time from now, and first the time one set already ends at", () => {
+  const lengths = [["0", "Never"], ["900", "15 minutes"], ["1800", "30 minutes"], ["3600", "1 hour"], ["7200", "2 hours"], ["14400", "4 hours"], ["86400", "24 hours"]];
+  assert.deepEqual(sb.autoResetChoices("").map((o) => [o.value, o.name]), lengths);
+  assert.deepEqual(sb.autoResetChoices("14:32").map((o) => [o.value, o.name]), [["at", "At 14:32"], ...lengths]);
+  // Made again only as they change, never each second (an open menu would lose its place); the time it ends at sends nothing.
+  assert.match(S, /const resetOptions = createMemo\(\(\) => autoResetChoices\(resets\(\)\)\);/);
+  assert.match(S, /const resets = createMemo\(/);
+  assert.match(S, /options=\{resetOptions\(\)\}/);
+  assert.match(S, /onChange=\{\(v\) => v === "at" \|\| update\(\{ routing: "pinned_only", pinned_for_s: Number\(v\) \}, "Not saved"\)\}/);
+});
+
+test("routing is drawn, sent and found only where the hub says it has it", () => {
+  assert.match(S, /const routes = \(\) => hasFeature\("sandbox_provider_pinned_only"\);/);
+  // Everything drawn of it reads a provider's limits through the one gate, and only of one that takes heavy jobs.
+  assert.match(S, /const limits = \(p: Row\): Row => \(routes\(\) && p\.use_for_heavy_jobs === true \? limitsOf\(m\.workspace\(\), str\(p\.id\)\) : \{\}\);/);
+  assert.equal((S.match(/const pinned = usePinned\(list\);/g) ?? []).length, 3, "both lists of providers, and a provider's page");
+  assert.equal((S.match(/pinned(Only|Left)\(/g) ?? []).length, 3, "read there alone");
+  assert.match(S, /<Show when=\{routes\(\) && p\(\)\.use_for_heavy_jobs === true\}>\s*<LChoice\s+name="Heavy-job routing"/);
+  // With nowhere else for the rest to go it starts with an hour: with no end, those waiting would fail at once.
+  assert.match(S, /const PINNED_ALONE_S = 3600;/);
+  assert.match(S, /onChange=\{\(v\) => update\(v === "pinned_only" && !elsewhere\(\) \? \{ routing: v, pinned_for_s: PINNED_ALONE_S \} : \{ routing: v \}, "Not saved"\)\}/);
+  assert.match(S, /<Show when=\{aside\(\)\}>\s*<LChoice\s+name="Auto-reset"/);
+  assert.ok(!sb.sandboxesIndex().some((f) => /pinned only/.test(f.words)), "not found on a hub that says nothing of it");
+  offers.add("sandbox_provider_pinned_only");
+  try {
+    assert.match(sb.sandboxesIndex().find((f) => f.path.join("/") === "sandboxes").words, / pinned only routing reserve$/);
+  } finally {
+    offers.clear();
+  }
 });
 
 test("Unlimited job caps: said as unlimited in a provider's line, and never a cap note past what a number can be", () => {

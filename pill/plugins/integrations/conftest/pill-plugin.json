@@ -91,10 +91,10 @@
     "summary_line": "Conftest: test Kubernetes, Terraform, Dockerfile and other config files against OPA policies.",
     "recommend_when": "Use to test config files (Kubernetes YAML, Terraform plans, Dockerfiles, CI files) against a repo's policy folder, or run its policy unit tests. Not for evaluating one ad-hoc query or building bundles (Open Policy Agent).",
     "capability_tags": ["policy", "config-tests", "iac", "compliance"],
-    "quick_examples": ["conftest test deploy.yaml", "conftest test -p policy/ -o json k8s/", "conftest verify -p policy/", "conftest parse Dockerfile"],
+    "quick_examples": ["conftest test -p /absolute/path/policy /absolute/path/deploy.yaml", "conftest test -p /absolute/path/policy -o json /absolute/path/k8s/", "conftest verify -p /absolute/path/policy", "conftest parse /absolute/path/Dockerfile"],
     "safety_notes": [
       "pull, push, plugin and test --update fetch or publish policies over the network: blocked, and so is -c/--config-file (another config file).",
-      "A conftest.toml in the working folder can still name update URLs that test fetches and runs: read an unfamiliar repository's conftest.toml first.",
+      "Always pass -p /absolute/path/to/policy and absolute file paths: conftest looks for its policy folder and conftest.toml in the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so with no -p it finds no policies, and a repository's own conftest.toml is not read.",
       "fmt and doc write files: Standard only.",
       "A policy may call http.send; review policies from outside the repo before testing with them."
     ]

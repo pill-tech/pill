@@ -1614,7 +1614,7 @@ pub(crate) fn checked_at(store: &SqliteStore, row: &IntegrationProfileRow) -> Re
 /// not see it ([`crate::reads::thread_sees_integration_profile`]), so the
 /// two read alike.
 pub(crate) fn remote_test_row(store: &SqliteStore, integration: &str, named: &str, by: Option<&pill_proto::ThreadId>) -> Result<Option<IntegrationProfileRow>, StoreError> {
-    let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == integration && (p.id.as_str() == named || p.slug == named)) else { return Ok(None) };
+    let Some(row) = store.integration_profiles_of(integration)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
     if let Some(thread) = by {
         if !crate::reads::thread_sees_integration_profile(store, thread, &row)? {
             return Ok(None);
@@ -3494,5 +3494,20 @@ mod tests {
         assert_eq!((asked(), row.auth_state, row.health_consecutive_failures), (2, ProfileAuthState::Ok, 0));
         busy.hub.stop().await;
         let _ = std::fs::remove_dir_all(&busy.dir);
+    }
+
+    /// The profile a hosted server's test names is found past another
+    /// integration's that does not read, the member's and a thread's alike;
+    /// one of its own that does not is an error, never none there.
+    #[test]
+    fn a_hosted_servers_test_finds_its_profile_past_another_integrations() {
+        use super::super::tests::Unread;
+        let w = Unread::new("remote-test-past", &["linear", "docker"]);
+        let found = |named: &str| [None, Some(&w.row.id)].map(|by| remote_test_row(&w.store, "linear", named, by).map(|row| row.map(|row| row.slug)));
+        let said = |found: [Result<Option<String>, StoreError>; 2]| found.map(Result::unwrap);
+        let work = || [Some("work".to_owned()), Some("work".to_owned())];
+        assert_eq!((said(found("work")), said(found("gone"))), (work(), [None, None]), "the premise");
+        w.spoiled(Unread::PROFILES, "docker", || assert_eq!((said(found("work")), said(found("gone"))), (work(), [None, None]), "another's"));
+        w.spoiled(Unread::PROFILES, "linear", || assert!(found("work").iter().chain(&found("gone")).all(Result::is_err), "its own"));
     }
 }

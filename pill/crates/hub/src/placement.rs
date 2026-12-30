@@ -46,6 +46,13 @@
 //!   for it or its own first provider opens up. A follow-up takes no slot,
 //!   so it never costs its project a turn at one: follow-ups take turns
 //!   among those of their own sandbox alone.
+//! - **Pinned only.** A provider set aside (`routing: pinned_only`, until
+//!   turned off or for a while) takes the jobs that name it or a sandbox of
+//!   it, and no other, those waiting already when it was set aside too. The
+//!   others go by it as if it were not there: neither full nor failed, so
+//!   the next one is their first, but never past its minute budget. With
+//!   nowhere else to go they wait for its time to be up, or, where it has
+//!   none, are told.
 //! - **Overflow.** A provider behind a full one takes the job by its own
 //!   policy: `when_full` at once, `after_wait` once the job has waited its
 //!   `overflow_wait_s`, `never` not at all. A provider out of capacity (it
@@ -74,7 +81,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use pill_proto::places::{JobCap, OverflowPolicy, ProviderJobLimits, SandboxJobLimits};
+use pill_proto::places::{JobCap, OverflowPolicy, ProviderJobLimits, ProviderJobRouting, SandboxJobLimits};
 use pill_proto::sandbox_jobs::PlacementReason;
 use pill_proto::{Millis, SandboxProviderId, ThreadId, Workspace};
 use serde::{Deserialize, Serialize};
@@ -106,6 +113,47 @@ pub struct Pace {
     /// How many jobs run at once in one sandbox kept already
     /// ([`Ask::existing_sandbox`]), at least 1.
     pub followup_at_once: usize,
+}
+
+/// The longest the run loop sleeps toward the end of a provider's
+/// pinned-only time: that is a time of the system's clock, which a machine
+/// asleep, or set by hand, moves without the timers knowing.
+const PINNED_LOOK_MOST: Duration = Duration::from_secs(60);
+
+/// How long the record is given to take a provider's pinned-only time being
+/// up before it is told again.
+const PINNED_TOLD_AGAIN: Duration = Duration::from_secs(60);
+
+/// A provider's pinned-only time is up, for the record to be told
+/// ([`Scheduler::on_routing_expired`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutingExpired {
+    pub provider: SandboxProviderId,
+    /// When it was to end.
+    pub until: Millis,
+    /// How many times it was told before.
+    pub again: u32,
+}
+
+/// A length of time as a waiting job's line and a digest say it, rounded up
+/// to whole seconds, then minutes: `45s`, `28m`, `1h 5m`, `2d 3h`.
+fn left_words(ms: Millis) -> String {
+    let secs = secs_left(ms);
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let mins = secs.div_ceil(60);
+    let two = |a: u64, one: &str, b: u64, other: &str| if b == 0 { format!("{a}{one}") } else { format!("{a}{one} {b}{other}") };
+    match mins {
+        0..60 => format!("{mins}m"),
+        60..1440 => two(mins / 60, "h", mins % 60, "m"),
+        _ => two(mins / 1440, "d", mins % 1440 / 60, "h"),
+    }
+}
+
+/// Milliseconds as whole seconds, rounded up.
+fn secs_left(ms: Millis) -> u64 {
+    u64::try_from(ms).unwrap_or(0).div_ceil(1000)
 }
 
 impl Default for Pace {
@@ -422,13 +470,20 @@ pub struct ProviderQueue {
     /// Threads' own sandboxes asleep there.
     #[serde(default)]
     pub threads_sleeping: usize,
+    /// It takes only jobs that name it, or a sandbox of it.
+    #[serde(default)]
+    pub pinned_only: bool,
+    /// For how long still, in seconds; None: until it is turned off.
+    #[serde(default)]
+    pub pinned_remaining_s: Option<u64>,
 }
 
 impl ProviderQueue {
     /// Nothing a check-in acts on: nothing waits for it, and it is neither
-    /// cooling, skipped nor over its budget, however much runs there.
+    /// cooling, skipped, over its budget nor set aside, however much runs
+    /// there.
     pub fn quiet(&self) -> bool {
-        self.queued == 0 && self.pinned_queued == 0 && self.spool_waiting == 0 && self.cooling_s.is_none() && !self.skipped_after_failures && !self.over_budget
+        self.queued == 0 && self.pinned_queued == 0 && self.spool_waiting == 0 && self.cooling_s.is_none() && !self.skipped_after_failures && !self.over_budget && !self.pinned_only
     }
 }
 
@@ -524,6 +579,12 @@ impl QueueDigest {
                 }
                 if p.over_budget {
                     said.push_str(" over its minute budget");
+                }
+                if p.pinned_only {
+                    said.push_str(" pinned-only");
+                    if let Some(secs) = p.pinned_remaining_s {
+                        said.push_str(&format!(" ({} left)", left_words(Millis::try_from(secs).unwrap_or(Millis::MAX).saturating_mul(1000))));
+                    }
                 }
                 // Its trouble said with its jobs; its threads' sandboxes after.
                 said.push_str(&thread_vms_said(p.thread_vms, p.threads_sleeping));
@@ -770,8 +831,14 @@ const PERSONS_PAST_JOBS_MOST: u32 = 4;
 
 type OnRoom = Box<dyn Fn() + Send + Sync>;
 
+type OnRoutingExpired = Box<dyn Fn(RoutingExpired) + Send + Sync>;
+
 #[derive(Default)]
 struct State {
+    /// The hub's clock as this lock was last taken ([`Scheduler::state`]):
+    /// what a provider's pinned-only time is held against, one moment for
+    /// all that is done under it.
+    wall: Millis,
     /// Which threads' sandboxes are awake (being made, running or waking),
     /// and where.
     threads: HashMap<ThreadId, SandboxProviderId>,
@@ -804,6 +871,15 @@ struct State {
     configured: bool,
     /// The workspace's revision last taken up: an older one is not.
     workspace_rev: u64,
+    /// The revision a provider's routing was last taken up at by itself
+    /// ([`Scheduler::take_routing`]): no workspace from before it is.
+    routing_rev: u64,
+    /// The routing told so before any workspace was taken up: kept over an
+    /// older one's, should the first taken up be older.
+    routing_told: HashMap<SandboxProviderId, (Option<ProviderJobRouting>, Option<Millis>)>,
+    /// The pinned-only times that are up and the record was told of: when
+    /// each was to end, when it was told, and how many times.
+    expired_told: HashMap<SandboxProviderId, (Millis, Instant, u32)>,
     at_once: usize,
     /// The workspace set its own `at_once`.
     at_once_set: bool,
@@ -864,6 +940,10 @@ pub struct Scheduler {
     /// Told whenever a waiting thread's sandbox may have room: a job let its
     /// provider go, a thread's sandbox went to sleep, or the limits changed.
     on_room: OnceLock<OnRoom>,
+    /// Told once a provider's pinned-only time is up.
+    on_routing_expired: OnceLock<OnRoutingExpired>,
+    /// What [`State::wall`] is read from.
+    clock: Arc<dyn crate::clock::Clock>,
     me: Weak<Scheduler>,
 }
 
@@ -888,18 +968,27 @@ impl Scheduler {
     /// heavy-job providers' `max_jobs` together (at least 16; unlimited
     /// while one of them is).
     pub fn new_with_override(hub_at_once_override: Option<usize>, pace: Pace, used_file: Option<PathBuf>) -> (Arc<Scheduler>, mpsc::UnboundedReceiver<Notice>) {
+        Self::new_with_clock(hub_at_once_override, pace, used_file, Arc::new(crate::clock::SystemClock))
+    }
+
+    /// A scheduler as [`Scheduler::new_with_override`], holding a
+    /// provider's pinned-only time against `clock`: the record's own, which
+    /// that time was counted from.
+    pub fn new_with_clock(hub_at_once_override: Option<usize>, pace: Pace, used_file: Option<PathBuf>, clock: Arc<dyn crate::clock::Clock>) -> (Arc<Scheduler>, mpsc::UnboundedReceiver<Notice>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let used: Used = used_file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let most = pill_proto::places::SANDBOX_JOBS_MOST as usize;
         let hub_at_once_override = hub_at_once_override.map(|n| n.clamp(1, most));
         let default_at_once = hub_at_once_override.unwrap_or(pill_proto::places::WORKSPACE_JOBS_DEFAULT as usize).clamp(1, most);
         let state = State { at_once: default_at_once, default_at_once, timezone: "UTC".into(), used, sandboxes_at_once: usize::MAX, threads_at_once: usize::MAX, ..State::default() };
-        let scheduler = Arc::new_cyclic(|me| Scheduler { state: Mutex::new(state), wake: Notify::new(), changes: watch::Sender::new(0), pace, hub_at_once_override, notices: tx, used_file, saving: Mutex::new(0), on_room: OnceLock::new(), me: me.clone() });
+        let scheduler = Arc::new_cyclic(|me| Scheduler { state: Mutex::new(state), wake: Notify::new(), changes: watch::Sender::new(0), pace, hub_at_once_override, notices: tx, used_file, saving: Mutex::new(0), on_room: OnceLock::new(), on_routing_expired: OnceLock::new(), clock, me: me.clone() });
         (scheduler, rx)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.wall = self.clock.now();
+        st
     }
 
     pub fn pace(&self) -> &Pace {
@@ -1011,6 +1100,41 @@ impl Scheduler {
         !more.is_empty()
     }
 
+    /// The providers that take only jobs that name them now.
+    pub fn pinned_only(&self) -> HashSet<SandboxProviderId> {
+        let st = self.state();
+        st.providers.iter().filter(|(_, k)| k.limits.is_pinned_only(st.wall)).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Whether the job waiting as `ticket` has only pinned-only providers
+    /// left, none of which it names: it waits for one's time to be up,
+    /// however long that is, and for nothing else.
+    pub fn waits_out_pinned_only(&self, ticket: u64) -> bool {
+        let now = Instant::now();
+        let st = self.state();
+        st.queue.iter().find(|e| e.ticket == ticket).is_some_and(|e| Self::waits_out(&st, &e.ask, now).is_some())
+    }
+
+    /// The same of a job not in line yet, in the words
+    /// [`Scheduler::waiting_on`] has for it: "A is in pinned-only mode
+    /// (resumes in 28m)". None: it waits for something else, or for nothing.
+    pub fn pinned_only_wait(&self, ask: &Ask) -> Option<String> {
+        let st = self.state();
+        Self::waits_out(&st, ask, Instant::now())
+    }
+
+    /// What `ask` waits out, in words, where that is a pinned-only time.
+    fn waits_out(st: &State, ask: &Ask, now: Instant) -> Option<String> {
+        let known = Self::first_waiting(st, ask, now).filter(|id| Self::set_aside(st, ask, id)).and_then(|id| st.providers.get(&id))?;
+        let ends = known.limits.pinned_remaining_ms(st.wall).map(|ms| format!(" (resumes in {})", left_words(ms))).unwrap_or_default();
+        Some(format!("{} is in pinned-only mode{ends}", known.name))
+    }
+
+    /// Whether `ask` goes by `id` as pinned-only now: one it does not name.
+    fn set_aside(st: &State, ask: &Ask, id: &SandboxProviderId) -> bool {
+        !ask.pinned && st.providers.get(id).is_some_and(|k| k.limits.is_pinned_only(st.wall))
+    }
+
     /// How many heavy-job providers the scheduler knows now.
     pub fn provider_count(&self) -> usize {
         self.state().providers.values().filter(|k| k.heavy).count()
@@ -1022,7 +1146,8 @@ impl Scheduler {
     /// pinned job looks past breakers; neither for a job run in a kept
     /// sandbox), one it passed over as full cooling down, or when it may
     /// ask again. A wait for overflow never is (a dry run takes it as not
-    /// yet over). None when nothing is due.
+    /// yet over); or, unless it is pinned, one's pinned-only time being up.
+    /// None when nothing is due.
     pub fn next_wake_for(&self, ask: &Ask) -> Option<Instant> {
         let now = Instant::now();
         let st = self.state();
@@ -1040,6 +1165,9 @@ impl Scheduler {
             if let Some(Out::Full(until) | Out::Paused(until)) = ask.out.get(id) {
                 sooner(*until);
             }
+            if !ask.pinned {
+                st.providers.get(id).and_then(|k| k.limits.pinned_remaining_ms(st.wall)).map(|ms| now + millis(ms)).into_iter().for_each(&mut sooner);
+            }
         }
         at
     }
@@ -1053,9 +1181,87 @@ impl Scheduler {
             if self.take_up(&w.sandbox_providers.iter().map(|p| (p.id.clone(), p.name.clone(), p.use_for_heavy_jobs)).collect::<Vec<_>>(), &w.sandbox_jobs, &w.timezone, w.rev.0) {
                 self.changed();
                 self.room();
+                // The run loop, asleep with nothing waiting, keeps time for
+                // what this may have set (a pinned-only time) from now on.
+                self.wake.notify_one();
             }
         }
         self.pump(Instant::now());
+    }
+
+    /// A provider's routing as the record just set it, in the change of
+    /// revision `rev`: taken up as that is told, before whoever made it is
+    /// answered, so no job is placed by the routing from before once they
+    /// are. The rest of that change is read by the run loop, woken now: it
+    /// places what may start and tells whoever watches. Only written, as it
+    /// is called on the record's writer.
+    pub fn take_routing(&self, provider: &SandboxProviderId, limits: &ProviderJobLimits, rev: u64) {
+        {
+            let mut st = self.state();
+            if rev > st.workspace_rev.max(st.routing_rev) {
+                st.routing_rev = rev;
+                if !st.configured {
+                    st.routing_told.insert(provider.clone(), (limits.routing, limits.pinned_until));
+                }
+                if let Some(known) = st.providers.get_mut(provider) {
+                    (known.limits.routing, known.limits.pinned_until) = (limits.routing, limits.pinned_until);
+                }
+            }
+        }
+        self.wake.notify_one();
+    }
+
+    /// Tells `listen` once a provider's pinned-only time is up, for the
+    /// record to say so: jobs go to it by then whatever the record says
+    /// still. Again every so often while the record holds it. Set once; it
+    /// is told with no lock held, and never blocks.
+    pub fn on_routing_expired(&self, listen: impl Fn(RoutingExpired) + Send + Sync + 'static) {
+        let _ = self.on_routing_expired.set(Box::new(listen));
+    }
+
+    /// The pinned-only times that are up and not told of (lately): jobs may
+    /// go there again, whoever watches looks again, and the record is told.
+    fn expire_routing(&self) {
+        let now = Instant::now();
+        let expired: Vec<RoutingExpired> = {
+            let mut guard = self.state();
+            let st = &mut *guard;
+            let over: HashMap<SandboxProviderId, Millis> = st.providers.iter().filter_map(|(id, k)| Some((id.clone(), k.limits.pinned_ran_out(st.wall)?))).collect();
+            st.expired_told.retain(|id, (until, ..)| over.get(id).is_some_and(|now_until| *now_until == *until));
+            let mut expired = Vec::new();
+            for (provider, until) in over {
+                let again = match st.expired_told.get(&provider) {
+                    Some((_, at, _)) if now < *at + PINNED_TOLD_AGAIN => continue,
+                    Some((.., n)) => *n,
+                    None => 0,
+                };
+                st.expired_told.insert(provider.clone(), (until, now, again + 1));
+                expired.push(RoutingExpired { provider, until, again });
+            }
+            expired
+        };
+        if expired.is_empty() {
+            return;
+        }
+        self.pump(now);
+        self.changed();
+        if let Some(listen) = self.on_routing_expired.get() {
+            expired.into_iter().for_each(listen);
+        }
+    }
+
+    /// When a provider's pinned-only time is to be looked at next: as it is
+    /// up ([`PINNED_LOOK_MOST`] at most), at once for one up and not told
+    /// of, and once it is to be told again.
+    fn routing_due(st: &State, now: Instant) -> Option<Instant> {
+        st.providers
+            .iter()
+            .filter_map(|(id, k)| match (k.limits.pinned_remaining_ms(st.wall), k.limits.pinned_ran_out(st.wall)) {
+                (Some(left), _) => Some(now + millis(left).min(PINNED_LOOK_MOST)),
+                (None, Some(until)) => Some(st.expired_told.get(id).filter(|(told, ..)| *told == until).map_or(now, |(_, at, _)| *at + PINNED_TOLD_AGAIN)),
+                (None, None) => None,
+            })
+            .min()
     }
 
     /// Tells `listen` whenever a waiting thread's sandbox may have room. Set
@@ -1419,11 +1625,13 @@ impl Scheduler {
     }
 
     /// Whether a workspace newer than the one taken up last (or the first)
-    /// was taken up.
+    /// was taken up. The first may be older than a routing told since
+    /// ([`Scheduler::take_routing`]): it is taken up all the same, as jobs
+    /// need its providers, but for that routing.
     fn take_up(&self, providers: &[(SandboxProviderId, String, bool)], limits: &SandboxJobLimits, timezone: &str, rev: u64) -> bool {
         {
             let mut st = self.state();
-            if st.configured && rev < st.workspace_rev {
+            if st.configured && rev < st.workspace_rev.max(st.routing_rev) {
                 return false;
             }
             let newer = !st.configured || rev > st.workspace_rev;
@@ -1432,6 +1640,14 @@ impl Scheduler {
             st.workspace_rev = rev;
             st.order = providers.iter().map(|(id, ..)| id.clone()).collect();
             st.providers = providers.iter().map(|(id, name, heavy)| (id.clone(), Known { name: name.clone(), limits: limits.of(id), heavy: *heavy })).collect();
+            let told = std::mem::take(&mut st.routing_told);
+            if rev < st.routing_rev {
+                for (id, (routing, until)) in told {
+                    if let Some(known) = st.providers.get_mut(&id) {
+                        (known.limits.routing, known.limits.pinned_until) = (routing, until);
+                    }
+                }
+            }
             st.heavy_cap = st.providers.values().filter(|k| k.heavy).fold(0usize, |sum, k| sum.saturating_add(k.limits.max_jobs().as_usize()));
             st.default_at_once = match self.hub_at_once_override {
                 // Held to its bounds when the scheduler was made.
@@ -1958,7 +2174,9 @@ impl Scheduler {
     /// it is given, and the first and the last (their places in its order)
     /// that may take it but for their caps. One that turned it away for
     /// capacity is passed over while it cools down, and after too when it is
-    /// before `ask_again_from` in its order.
+    /// before `ask_again_from` in its order. One that is pinned-only, and
+    /// not named, is gone by as if it were not there, whatever became of it:
+    /// but never onto one whose minutes are spent, as with failover.
     fn scan(st: &State, ask: &Ask, now: Instant, extra: &HashMap<SandboxProviderId, usize>, waited_counts: bool, ask_again_from: usize) -> (Pick, Option<(usize, usize)>) {
         // Why each provider ahead was passed over: full by its cap, out of
         // capacity (or cooling down), or failed. `held` notes one that may
@@ -1967,12 +2185,27 @@ impl Scheduler {
         let (mut full, mut failed, mut held) = (false, false, false);
         let mut at_cap: Option<(usize, usize)> = None;
         let mut spent: Vec<String> = Vec::new();
+        // Whether any was gone by as pinned-only; those that may take the
+        // job once they no longer are (never one that failed it), by name;
+        // and whether one's time is to be up by itself.
+        let mut gone_by = false;
+        let (mut aside, mut aside_ends): (Vec<&str>, bool) = (Vec::new(), false);
         for (n, id) in ask.candidates.iter().enumerate() {
             let Some(known) = st.providers.get(id) else {
                 failed = true;
                 continue;
             };
             match ask.out.get(id) {
+                // Neither full nor failed, whatever it told this job before:
+                // the next one is its first.
+                out if Self::set_aside(st, ask, id) => {
+                    gone_by = true;
+                    if !out.is_some_and(Out::is_failed) {
+                        aside.push(&known.name);
+                        aside_ends |= known.limits.pinned_until.is_some();
+                    }
+                    continue;
+                }
                 Some(Out::Failed) => {
                     failed = true;
                     continue;
@@ -2034,8 +2267,9 @@ impl Scheduler {
                     }
                 }
                 // A spent budget holds failover back too: a broken first
-                // provider never runs up a paid one past its minutes.
-                PlacementReason::Failover if Self::spent(st, id, known) => {
+                // provider never runs up a paid one past its minutes. Nor
+                // does one set aside, though the next is a job's first.
+                _ if (failed || gone_by) && Self::spent(st, id, known) => {
                     spent.push(Self::spent_words(st, id, known));
                     continue;
                 }
@@ -2048,9 +2282,20 @@ impl Scheduler {
             return (Pick::Now(id.clone(), reason), at_cap);
         }
         // Every provider ahead failed for good and every one left has spent
-        // its minutes: it would wait for a new day or month, so it is told.
-        if !spent.is_empty() && !(at_cap.is_some() || full || held) {
-            return (Pick::Never(format!("the providers ahead failed and {}", spent.join(" and "))), at_cap);
+        // its minutes, or is pinned-only until somebody turns that off: it
+        // would wait for a new day or month, or for ever, so it is told.
+        if !(at_cap.is_some() || full || held || aside_ends) {
+            let mut whys = Vec::new();
+            if !spent.is_empty() {
+                let ahead = if failed || aside.is_empty() { "the providers ahead failed and " } else { "" };
+                whys.push(format!("{ahead}{}", spent.join(" and ")));
+            }
+            if !aside.is_empty() {
+                whys.push(pinned_only_refused(&aside));
+            }
+            if !whys.is_empty() {
+                return (Pick::Never(whys.join("; ")), at_cap);
+            }
         }
         (Pick::Wait, at_cap)
     }
@@ -2061,11 +2306,17 @@ impl Scheduler {
     /// providers over. Never one that failed it, nor one closed to it (its
     /// overflow policy or the job's own, spent minutes). One whose breaker
     /// is open, or taken as paused, may take the job later: it is reached,
-    /// and so are those behind it, by failover.
+    /// and so are those behind it, by failover. One that is pinned-only, and
+    /// not named, is not; those behind it are, unless their minutes are
+    /// spent.
     fn reach(st: &State, ask: &Ask, now: Instant) -> Vec<SandboxProviderId> {
-        let (mut busy, mut failed) = (false, false);
+        let (mut busy, mut failed, mut gone_by) = (false, false, false);
         let mut reached = Vec::new();
         for id in &ask.candidates {
+            if Self::set_aside(st, ask, id) {
+                gone_by = true;
+                continue;
+            }
             let out = ask.out.get(id);
             let Some(known) = st.providers.get(id).filter(|_| !out.is_some_and(Out::is_failed)) else {
                 failed = true;
@@ -2075,7 +2326,7 @@ impl Scheduler {
                 return vec![id.clone()];
             }
             let closed = busy && (!ask.overflow || known.limits.overflow() == OverflowPolicy::Never);
-            if closed || ((busy || failed) && Self::spent(st, id, known)) {
+            if closed || ((busy || failed || gone_by) && Self::spent(st, id, known)) {
                 continue;
             }
             reached.push(id.clone());
@@ -2089,19 +2340,23 @@ impl Scheduler {
     }
 
     /// Whether a job turned away by a provider has another it may go to as
-    /// it asks now, room or not: the first such, skipping any it passed
-    /// over (one out of capacity too, though its cooldown is over: it is
-    /// asked again only by the job's own backoff), failing, cooling down,
-    /// spent, or closed to its overflow. Err: none, and why each one it did
-    /// not pass over before was skipped (it waits for those that turned it
-    /// away, or fails saying so).
+    /// it asks now, and which: the first with room that would be given it
+    /// now, as [`Self::scan`] has it, else the first at its cap, which it
+    /// waits in line for. Skips any it passed over (one out of capacity
+    /// too, though its cooldown is over: it is asked again only by the
+    /// job's own backoff), failing, cooling down, spent, or closed to its
+    /// overflow; one that takes overflow only after a wait is not named
+    /// over one at its cap until the job waited that long. Err: none, room
+    /// or not, and why each one it did not pass over before was skipped (it
+    /// waits for those that turned it away, or fails saying so).
     pub fn elsewhere(&self, ask: &Ask) -> Result<SandboxProviderId, Vec<String>> {
         if ask.pinned {
             return Err(Vec::new());
         }
         let now = Instant::now();
         let st = self.state();
-        let (mut busy, mut failed) = (false, false);
+        let (mut busy, mut failed, mut gone_by) = (false, false, false);
+        let mut first_at_cap: Option<SandboxProviderId> = None;
         let mut skipped: Vec<String> = Vec::new();
         for id in &ask.candidates {
             let Some(known) = st.providers.get(id) else {
@@ -2112,6 +2367,17 @@ impl Scheduler {
                 continue;
             };
             match ask.out.get(id) {
+                out if Self::set_aside(&st, ask, id) => {
+                    gone_by = true;
+                    if !out.is_some_and(Out::is_failed) {
+                        skipped.push(format!("{} is in pinned-only mode", known.name));
+                    }
+                    continue;
+                }
+                Some(Out::Failed) => {
+                    failed = true;
+                    continue;
+                }
                 Some(Out::Full(_)) => {
                     busy = true;
                     continue;
@@ -2145,13 +2411,25 @@ impl Scheduler {
                     skipped.push(Self::spent_words(&st, id, known));
                     continue;
                 }
-            } else if failed && Self::spent(&st, id, known) {
+                // Past one merely busy, only once the job waited. Nothing to
+                // say of it: the one at its cap is named.
+                let waited = now.saturating_duration_since(ask.since);
+                if first_at_cap.is_some() && known.limits.overflow() == OverflowPolicy::AfterWait && waited < Duration::from_secs(u64::from(known.limits.overflow_wait_s())) {
+                    continue;
+                }
+            } else if (failed || gone_by) && Self::spent(&st, id, known) {
                 skipped.push(Self::spent_words(&st, id, known));
+                continue;
+            }
+            // Healthy but at its cap: any after it takes the job as overflow.
+            if !Self::has_room(&st, id, known, 0) {
+                first_at_cap.get_or_insert_with(|| id.clone());
+                busy = true;
                 continue;
             }
             return Ok(id.clone());
         }
-        Err(skipped)
+        first_at_cap.ok_or(skipped)
     }
 
     /// Whether `ask` may wait in line for a provider it did not pass over,
@@ -2160,7 +2438,8 @@ impl Scheduler {
     /// [`Scheduler::choose`] has it. Never one removed, nor one behind
     /// another whose minutes are spent; never for a pinned job. For an ask
     /// that passed none over as full: those are asked again by its own
-    /// backoff.
+    /// backoff. One that is pinned-only is waited for where its time is to
+    /// be up, and never where it has no end.
     pub fn in_line(&self, ask: &Ask) -> bool {
         if ask.pinned {
             return false;
@@ -2169,6 +2448,10 @@ impl Scheduler {
         let st = self.state();
         let mut passed = false;
         ask.candidates.iter().any(|id| {
+            if Self::set_aside(&st, ask, id) && !ask.out.get(id).is_some_and(Out::is_failed) {
+                passed = true;
+                return st.providers.get(id).is_some_and(|known| known.limits.pinned_until.is_some());
+            }
             let waits = st.providers.get(id).is_some_and(|known| !is_excluded(ask.out.get(id), now) && !(passed && Self::spent(&st, id, known)));
             passed = true;
             waits
@@ -2287,7 +2570,11 @@ impl Scheduler {
 
     /// The provider a waiting job waits on: past any that turned it away for
     /// capacity, cools down or is skipped after failures, the one that may
-    /// take it but for its cap; else the first it may still run on.
+    /// take it but for its cap; else the first it may still run on. Past one
+    /// that is pinned-only, and not named: never one behind it whose minutes
+    /// are spent, and where those left turned the job away or are taken as
+    /// paused for now, the first of them. The pinned-only one only where
+    /// there is no other: of several, the one whose time is up first.
     fn first_waiting(st: &State, ask: &Ask, now: Instant) -> Option<SandboxProviderId> {
         if !ask.pinned {
             let on = match Self::scan(st, ask, now, &HashMap::new(), true, usize::MAX) {
@@ -2298,7 +2585,23 @@ impl Scheduler {
                 return on;
             }
         }
-        ask.candidates.iter().find(|id| !is_excluded(ask.out.get(*id), now) && st.providers.contains_key(*id)).cloned()
+        let mut gone_by = false;
+        for id in &ask.candidates {
+            if Self::set_aside(st, ask, id) {
+                gone_by = true;
+                continue;
+            }
+            let Some(known) = st.providers.get(id) else { continue };
+            if !is_excluded(ask.out.get(id), now) && !(gone_by && Self::spent(st, id, known)) {
+                return Some(id.clone());
+            }
+        }
+        if !gone_by {
+            return None;
+        }
+        let until = |id: &SandboxProviderId| st.providers.get(id).and_then(|k| k.limits.pinned_until).unwrap_or(Millis::MAX);
+        let aside = || ask.candidates.iter().filter(|id| Self::set_aside(st, ask, id) && !ask.out.get(*id).is_some_and(Out::is_failed)).min_by_key(|id| until(id)).cloned();
+        Self::reach(st, ask, now).into_iter().next().or_else(aside)
     }
 
     /// Which provider each waiting job waits on (in the queue's order), and
@@ -2369,7 +2672,7 @@ impl Scheduler {
     /// its provider's ([`Self::first_waiting`]); for a job pinned to its
     /// provider, that and `; ` [`PINNED_WAITS`]; for one run in a kept
     /// sandbox, that sandbox's own jobs at once, never a cap it does not
-    /// wait for.
+    /// wait for; for one with only pinned-only providers left, that.
     pub fn waiting_on(&self, ticket: u64) -> String {
         let st = self.state();
         let all = || match cap_of(st.at_once) {
@@ -2383,6 +2686,10 @@ impl Scheduler {
             let full = Self::first_waiting(&st, &entry.ask, now).is_some_and(|id| Self::followup_running_on(&st, &id, sandbox) >= most);
             return if full { format!("sandbox `{sandbox}` runs {most} follow-up job{} at once", if most == 1 { "" } else { "s" }) } else { format!("sandbox `{sandbox}` takes it in turn") };
         }
+        // Whatever the caps: none of them would let it start.
+        if let Some(words) = entry.and_then(|e| Self::waits_out(&st, &e.ask, now)) {
+            return words;
+        }
         if Self::cap_held_all(&st) >= st.at_once {
             return all();
         }
@@ -2391,8 +2698,10 @@ impl Scheduler {
         }
         let Some(entry) = entry else { return all() };
         let first = Self::first_waiting(&st, &entry.ask, now);
+        let turned_away = first.as_ref().and_then(|id| entry.ask.out.get(id)).filter(|out| is_excluded(Some(*out), now));
         let said = match first.as_ref().and_then(|id| st.providers.get(id).map(|k| (id, k))) {
-            Some((id, known)) if is_cooling(&st, id, entry.ask.capacity_key.as_deref(), now) => format!("{} is out of capacity", known.name),
+            Some((_, known)) if turned_away.is_some_and(Out::is_paused) => format!("{} is paused by its operator", known.name),
+            Some((id, known)) if turned_away.is_some() || is_cooling(&st, id, entry.ask.capacity_key.as_deref(), now) => format!("{} is out of capacity", known.name),
             Some((id, known)) if Self::cap_running_on(&st, id) < known.limits.max_jobs().as_usize() && !Self::has_room(&st, id, known, 0) => format!("{} runs {} sandboxes at once", known.name, known.limits.max_sandboxes().words()),
             Some((_, known)) => match known.limits.max_jobs() {
                 JobCap::Count(n) => format!("{} runs {n} jobs at once", known.name),
@@ -2458,6 +2767,10 @@ impl Scheduler {
                     "over_budget": Self::spent(&st, id, known),
                     "cooling_s": st.cooling.get(id).map(|until| until.saturating_duration_since(now).as_secs()).filter(|s| *s > 0),
                     "skipped_after_failures": st.open_until.get(id).is_some_and(|until| *until > now),
+                    // As it is now, its time up or not told of yet.
+                    "routing": known.limits.effective_routing(st.wall).as_str(),
+                    "pinned_until": known.limits.pinned_until.filter(|_| known.limits.is_pinned_only(st.wall)),
+                    "pinned_remaining_s": known.limits.pinned_remaining_ms(st.wall).map(secs_left),
                 })
             })
             .collect();
@@ -2511,6 +2824,8 @@ impl Scheduler {
                     // The hub's thread sandboxes fill these in (`Jobs::sandbox_queue_digest`).
                     thread_vms: 0,
                     threads_sleeping: 0,
+                    pinned_only: known.limits.is_pinned_only(st.wall),
+                    pinned_remaining_s: known.limits.pinned_remaining_ms(st.wall).map(secs_left),
                 }
             })
             .collect();
@@ -2534,11 +2849,13 @@ impl Scheduler {
     /// When the run loop should look again: None while nothing waits or
     /// runs; else at the next tick, or sooner when something waiting may
     /// start sooner (a job's wait for overflow ends, a cooldown or a breaker
-    /// ends, a job may ask again).
+    /// ends, a job may ask again). A provider's pinned-only time is looked
+    /// at as it is up either way: the record is to be told.
     fn next_look(&self, now: Instant) -> Option<Instant> {
         let st = self.state();
+        let routing = Self::routing_due(&st, now);
         if st.queue.is_empty() && st.held.is_empty() {
-            return None;
+            return routing;
         }
         let mut at = now + self.pace.tick;
         let mut sooner = |when: Instant| {
@@ -2562,14 +2879,15 @@ impl Scheduler {
                 }
             }
         }
-        Some(at)
+        Some(routing.map_or(at, |due| due.min(at)))
     }
 
     /// Keeps the scheduler going: reads the workspace first (its limits and
     /// time zone before any minute is counted), then while anything waits or
     /// runs reads it again every tick (so a change applies without a
     /// restart), counts minutes and starts what may start, waking sooner for
-    /// what is due sooner; idle, it waits to be woken (a job asks).
+    /// what is due sooner; idle, it waits to be woken (a job asks, the
+    /// limits change) or for a provider's pinned-only time to be up.
     pub async fn run<F, Fut>(self: Arc<Self>, read: F)
     where
         F: Fn() -> Fut,
@@ -2579,6 +2897,7 @@ impl Scheduler {
         loop {
             let workspace = read().await;
             self.configure(workspace.as_ref());
+            self.expire_routing();
             let now = Instant::now();
             let notices = {
                 let mut st = self.state();
@@ -2602,6 +2921,18 @@ impl Scheduler {
     }
 }
 
+/// Milliseconds of the hub's clock as a length of time.
+fn millis(ms: Millis) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+/// Why a job that names none of the providers it may run on never starts:
+/// `names` take only those that do, until somebody turns that off.
+fn pinned_only_refused(names: &[&str]) -> String {
+    let (are, take, them) = if names.len() == 1 { ("is", "takes", "it") } else { ("are", "take", "one") };
+    format!("{} {are} in pinned-only mode and {take} only jobs that name {them}: set Heavy-job routing back to Normal in Settings, Places, Cloud sandboxes (or `sandbox_provider_update` with `routing: \"normal\"`), or, for work {them} is kept for, name {them} (`sandbox: {{ provider }}`)", names.join(" and "))
+}
+
 /// When `id`'s cooldown for jobs of `shape` alone ends, if one was set
 /// (over or not). None for the default shape.
 fn shape_cooling_until<'a>(st: &'a State, id: &SandboxProviderId, shape: Option<&str>) -> Option<&'a Instant> {
@@ -2617,17 +2948,16 @@ fn is_cooling(st: &State, id: &SandboxProviderId, shape: Option<&str>, now: Inst
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::places::{OverflowPolicy, ProviderJobLimits};
 
     fn id(n: u8) -> SandboxProviderId {
         SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n:02}")).unwrap()
     }
 
-    /// A workspace with providers `A`, `B` (and `C`), each with its limits.
+    /// A workspace with providers `A`, `B` (`C` and `D`), each with its limits.
     fn workspace(at_once: Option<u32>, limits: &[ProviderJobLimits]) -> Workspace {
         let mut w: Workspace = serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1 })).unwrap();
         for (n, l) in limits.iter().enumerate() {
-            let name = ["A", "B", "C"][n];
+            let name = ["A", "B", "C", "D"][n];
             let p: pill_proto::SandboxProvider = serde_json::from_value(json!({ "id": id(n as u8 + 1), "name": name, "kind": "custom", "plugin": format!("/opt/p{n}"), "added_at": 1, "use_for_heavy_jobs": true })).unwrap();
             w.sandbox_providers.push(p);
             if !l.is_empty() {
@@ -4245,6 +4575,45 @@ mod tests {
         assert_eq!(s.elsewhere(&turned), Err(Vec::new()));
     }
 
+    /// One at its cap is named only when none after it, with room, would be
+    /// given the job now: past it, those are overflow, held to their policy,
+    /// the wait it asks for and the job's own flag.
+    #[tokio::test]
+    async fn elsewhere_names_one_with_room_over_one_at_its_cap() {
+        use OverflowPolicy::{AfterWait, Never, WhenFull};
+        let after = |wait_s: u32| ProviderJobLimits { overflow_wait_s: Some(wait_s), ..limits(8, AfterWait) };
+        // Each with `at_cap`'s one slot taken by another job.
+        let held = |at_cap: u8, all: &[ProviderJobLimits]| {
+            let (s, _) = scheduler_paced(&workspace(None, all), steady());
+            let slot = s.ask(pinned("x", at_cap)).try_take().unwrap();
+            (s, slot)
+        };
+        let full_b = |a: Ask| Ask { out: HashMap::from([(id(2), Out::Full(Instant::now() + Duration::from_secs(60)))]), ..a };
+        let failed_a = |a: Ask| Ask { out: HashMap::from([(id(1), Out::Failed)]), ..a };
+
+        // A at its cap, B turned it away: C has room.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), limits(8, WhenFull)]);
+        let asks = full_b(ask("a", &[1, 2, 3]));
+        assert_eq!(s.elsewhere(&asks), Ok(id(3)));
+        assert_eq!(on(&s.ask(asks).try_take().unwrap()), ('C', PlacementReason::Overflow), "where it then goes");
+
+        // C takes overflow past a busy one only once the job waited.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), after(60)]);
+        assert_eq!(s.elsewhere(&full_b(ask("a", &[1, 2, 3]))), Ok(id(1)));
+        assert_eq!(s.elsewhere(&full_b(waited(ask("a", &[1, 2, 3]), 61))), Ok(id(3)));
+
+        // Not C yet, but D behind it.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), after(60), limits(8, WhenFull)]);
+        assert_eq!(s.elsewhere(&full_b(ask("a", &[1, 2, 3, 4]))), Ok(id(4)));
+
+        // A failed it, B is at its cap: past B it is overflow, no failover.
+        let (s, _slot) = held(2, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, Never)]);
+        assert_eq!(s.elsewhere(&failed_a(ask("a", &[1, 2, 3]))), Ok(id(2)));
+        let (s, _slot) = held(2, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, WhenFull)]);
+        assert_eq!(s.elsewhere(&failed_a(ask("a", &[1, 2, 3]))), Ok(id(3)));
+        assert_eq!(s.elsewhere(&failed_a(Ask { overflow: false, ..ask("a", &[1, 2, 3]) })), Ok(id(2)));
+    }
+
     /// A group whose job was given a provider that then turned it away keeps
     /// its place: it goes ahead of one asking after it, where a job that ran
     /// would have put it behind.
@@ -4450,6 +4819,48 @@ mod tests {
         let mut gone = s.ask(Ask { out: HashMap::from([(id(1), Out::Failed)]), ..ask("b", &[1, 2]) });
         assert_eq!(gone.refused().as_deref(), Some("the providers ahead failed and B used its daily sandbox job minutes"));
         assert_eq!(on(&s.ask(pinned("c", 2)).try_take().unwrap()), ('B', PlacementReason::Pinned), "pinned still runs");
+    }
+
+    /// Nor does a provider set aside run up a spent one behind it, though
+    /// that one is a job's first now: the job goes past it to the next, or
+    /// waits the time out, or, where that has no end, is told both.
+    #[tokio::test]
+    async fn a_provider_set_aside_never_runs_up_a_spent_budget() {
+        let world = |until: Option<Millis>| {
+            let spent = ProviderJobLimits { daily_minutes: Some(10), ..limits(8, OverflowPolicy::WhenFull) };
+            let (s, clock, rx) = clocked(&workspace(None, &[aside(limits(8, OverflowPolicy::WhenFull), until), spent, limits(8, OverflowPolicy::Never)]), steady());
+            s.count_minutes(&id(2), 11.0);
+            (s, clock, rx)
+        };
+        let failed = |on: u8, of: &[u8]| Ask { out: HashMap::from([(id(on), Out::Failed)]), ..ask("p", of) };
+        let both = "B used its daily sandbox job minutes; A is in pinned-only mode and takes only jobs that name it: ";
+
+        // For a while: it waits for A, and holds no turn to pack meanwhile.
+        let (s, clock, _rx) = world(Some(T0 + 60_000));
+        assert_eq!(on(&s.ask(ask("p", &[1, 2, 3])).try_take().expect("C takes it")), ('C', PlacementReason::Primary), "past a spent B, and never as overflow, which C takes none of");
+        let mut waiting = s.ask(ask("p", &[1, 2]));
+        assert!(waiting.try_take().is_none() && waiting.refused().is_none(), "B has room, and its minutes are spent");
+        assert_eq!(s.waiting_on(waiting.ticket()), "A is in pinned-only mode (resumes in 1m)");
+        assert_eq!(s.pinned_only_wait(&ask("p", &[1, 2])).as_deref(), Some("A is in pinned-only mode (resumes in 1m)"));
+        assert!(s.waits_out_pinned_only(waiting.ticket()) && s.in_line(&ask("p", &[1, 2])));
+        assert_eq!(s.probe_and_may_take(&ask("p", &[1, 2]), &HashMap::new(), &FollowupsOnTheirWay::new()), (Probe::Wait, vec![]));
+        assert_eq!(s.elsewhere(&ask("p", &[1, 2])), Err(vec!["A is in pinned-only mode".into(), "B used its daily sandbox job minutes".into()]));
+        assert_eq!(on(&s.ask(pinned("p", 2)).try_take().expect("B takes it")), ('B', PlacementReason::Pinned), "pinned still runs");
+        assert_eq!(on(&s.ask(ask("p", &[2, 1])).try_take().expect("B takes it")), ('B', PlacementReason::Primary), "its own first, none set aside ahead");
+        clock.set(T0 + 60_000);
+        s.configure(None);
+        assert_eq!(on(&waiting.try_take().expect("A takes it")), ('A', PlacementReason::Primary));
+
+        // For good: told both, and that A failed it where it did.
+        let (s, _, _rx) = world(None);
+        let why = s.ask(ask("p", &[1, 2])).refused().expect("it is told");
+        assert!(why.starts_with(both), "{why}");
+        assert!(!s.in_line(&ask("p", &[1, 2])));
+        assert_eq!(s.ask(failed(1, &[1, 2])).refused().as_deref(), Some("the providers ahead failed and B used its daily sandbox job minutes"));
+        // A timed one that failed the job is never waited for.
+        let (s, _, _rx) = world(Some(T0 + 60_000));
+        assert_eq!(s.ask(failed(1, &[1, 2])).refused().as_deref(), Some("the providers ahead failed and B used its daily sandbox job minutes"));
+        assert!(!s.in_line(&failed(1, &[1, 2])));
     }
 
     /// A provider a job passed over as lately paused by its operator: the
@@ -5171,7 +5582,7 @@ mod tests {
         assert_eq!(waiting.line(), "Sandbox queue: total 1/4 (2 queued, longest wait 7s) · spool 2 packing, 5 queued, longest 12s");
         // A provider's jobs pinned to it waiting for room are said in its
         // own segment, only while some are.
-        let provider = |spool_waiting: usize| ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting, thread_vms: 0, threads_sleeping: 0 };
+        let provider = |spool_waiting: usize| ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None };
         let quiet_a = QueueDigest { providers: vec![provider(0)], ..quiet.clone() };
         assert_eq!(quiet_a.line(), "Sandbox queue: total 1/4 (2 queued, longest wait 7s) — A 1/1 (0 queued)");
         let held_a = QueueDigest { providers: vec![provider(3)], ..quiet.clone() };
@@ -5189,7 +5600,7 @@ mod tests {
     /// of each it names, is as the whole line says it.
     #[test]
     fn the_tight_line_names_only_providers_that_are_not_quiet() {
-        let provider = |n: u8, name: &str| ProviderQueue { id: id(n), name: name.into(), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9 };
+        let provider = |n: u8, name: &str| ProviderQueue { id: id(n), name: name.into(), running: 3, max: 12, queued: 0, longest_wait_s: 0, cooling_s: None, skipped_after_failures: false, over_budget: false, pinned_queued: 0, spool_waiting: 0, thread_vms: 4, threads_sleeping: 9, pinned_only: false, pinned_remaining_s: None };
         let queue = |providers: Vec<ProviderQueue>| QueueDigest { running: 9, max: 50, thread_vms: 12, threads_sleeping: 27, providers, ..QueueDigest::default() };
         let quiet = queue(vec![provider(1, "A"), provider(2, "B"), provider(3, "C")]);
         assert_eq!(quiet.tight_line(), "Sandbox queue: total 9/50 (0 queued, longest wait 0s) · thread VMs 12 live, 27 asleep — 3 quiet");
@@ -5297,7 +5708,7 @@ mod tests {
         assert_eq!((status["pinned_queued"].as_u64(), status["providers"][0]["pinned_queued"].as_u64()), (Some(1), Some(1)), "{status}");
         // Said right after its queued, before its longest wait and spool.
         let quiet = QueueDigest { running: 1, max: 4, queued: 2, longest_wait_s: 7, ..Default::default() };
-        let a = ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 2, longest_wait_s: 9, cooling_s: Some(5), skipped_after_failures: false, over_budget: false, pinned_queued: 1, spool_waiting: 3, thread_vms: 0, threads_sleeping: 0 };
+        let a = ProviderQueue { id: id(1), name: "A".into(), running: 1, max: 1, queued: 2, longest_wait_s: 9, cooling_s: Some(5), skipped_after_failures: false, over_budget: false, pinned_queued: 1, spool_waiting: 3, thread_vms: 0, threads_sleeping: 0, pinned_only: false, pinned_remaining_s: None };
         let line = QueueDigest { providers: vec![a.clone()], ..quiet.clone() }.line();
         assert_eq!(line, "Sandbox queue: total 1/4 (2 queued, longest wait 7s) — A 1/1 (2 queued, 1 pinned, longest wait 9s, 3 spool-queued) out of capacity for 5s");
         let none = QueueDigest { providers: vec![ProviderQueue { pinned_queued: 0, ..a }], ..quiet }.line();
@@ -5399,6 +5810,8 @@ mod tests {
             spool_waiting: 0,
             thread_vms: 0,
             threads_sleeping: 0,
+            pinned_only: false,
+            pinned_remaining_s: None,
         };
         let quiet = QueueDigest { running: 3, max: 64, providers: vec![provider(1, "Home Sandbox", 0, 60), provider(2, "boat.dev", 3, 64)], ..QueueDigest::default() };
         assert_eq!(quiet.clone().with_thread_vms([]).line(), "Sandbox queue: total 3/64 (0 queued, longest wait 0s) — Home Sandbox 0/60 (0 queued), boat.dev 3/64 (0 queued)");
@@ -5419,5 +5832,318 @@ mod tests {
         let json = serde_json::to_value(&full).unwrap();
         assert_eq!((json["thread_vms"].as_u64(), json["threads_sleeping"].as_u64()), (Some(61), Some(82)));
         assert_eq!((json["providers"][0]["running"].as_u64(), json["providers"][0]["max"].as_u64(), json["providers"][0]["thread_vms"].as_u64()), (Some(0), Some(60), Some(60)));
+    }
+
+    /// A provider that takes only jobs that name it, until `until` or until
+    /// turned off.
+    fn aside(l: ProviderJobLimits, until: Option<Millis>) -> ProviderJobLimits {
+        ProviderJobLimits { routing: Some(ProviderJobRouting::PinnedOnly), pinned_until: until, ..l }
+    }
+
+    /// When [`clocked`]'s clock starts.
+    const T0: Millis = 1_800_000_000_000;
+
+    /// As [`scheduler_paced`], its clock moved by the test alone.
+    fn clocked(w: &Workspace, pace: Pace) -> (Arc<Scheduler>, Arc<crate::clock::ManualClock>, mpsc::UnboundedReceiver<Notice>) {
+        let clock = Arc::new(crate::clock::ManualClock::at(T0));
+        let (s, rx) = Scheduler::new_with_clock(Some(16), pace, None, clock.clone());
+        s.configure(Some(w));
+        (s, clock, rx)
+    }
+
+    /// `w` as the record has it after one more change.
+    fn next(w: &Workspace, change: impl FnOnce(&mut Workspace)) -> Workspace {
+        let mut w = w.clone();
+        w.rev.0 += 1;
+        change(&mut w);
+        w
+    }
+
+    /// Goes by A as if it were not there: B, which takes no overflow, is an
+    /// unpinned job's first, by whatever made it look past A. A job that
+    /// names A, or a sandbox of it, runs there.
+    #[tokio::test]
+    async fn a_pinned_only_provider_is_gone_by_as_if_it_were_not_there() {
+        for until in [None, Some(T0 + 60_000)] {
+            let w = workspace(None, &[aside(limits(2, OverflowPolicy::WhenFull), until), limits(1, OverflowPolicy::Never), limits(1, OverflowPolicy::WhenFull)]);
+            let (s, _, _rx) = clocked(&w, steady());
+            let first = s.ask(ask("p", &[1, 2, 3])).try_take().expect("B takes it");
+            assert_eq!(on(&first), ('B', PlacementReason::Primary), "neither past a full provider nor a failed one");
+            let second = s.ask(ask("p", &[1, 2, 3])).try_take().expect("C takes it");
+            assert_eq!(on(&second), ('C', PlacementReason::Overflow), "past B, which is full");
+            let mut third = s.ask(ask("p", &[1, 2, 3]));
+            assert!(third.try_take().is_none(), "never A, which has room");
+            assert_eq!(s.waiting_on(third.ticket()), "B runs 1 jobs at once");
+            // Turned away by A, failed by it (or not ready at all), or by
+            // its breaker, before it was set aside: B is its first all the
+            // same, never failover.
+            drop((first, second, third));
+            for (out, reason) in [(Out::Full(Instant::now() + Duration::from_secs(60)), PlacementReason::Primary), (Out::Paused(Instant::now() + Duration::from_secs(60)), PlacementReason::Primary), (Out::Failed, PlacementReason::Primary)] {
+                let mut a = ask("p", &[1, 2]);
+                a.out.insert(id(1), out);
+                assert_eq!(on(&s.ask(a).try_take().expect("B takes it")), ('B', reason), "{out:?}");
+            }
+            (0..3).for_each(|_| s.failed(&id(1)));
+            s.capacity_exhausted(&id(1));
+            assert_eq!(on(&s.ask(ask("p", &[1, 2])).try_take().expect("B takes it")), ('B', PlacementReason::Primary));
+        }
+    }
+
+    /// Where a job turned away goes next is never one set aside, though it
+    /// has room: it is the first after it with room, else one at its cap.
+    #[tokio::test]
+    async fn elsewhere_goes_by_a_pinned_only_provider_to_one_with_room() {
+        use OverflowPolicy::{AfterWait, WhenFull};
+        let full = |n: u8, a: Ask| Ask { out: HashMap::from([(id(n), Out::Full(Instant::now() + Duration::from_secs(60)))]), ..a };
+        let open = || limits(8, WhenFull);
+
+        // A set aside, B at its cap, C turned it away: D has room.
+        let (s, _, _rx) = clocked(&workspace(None, &[aside(open(), None), limits(1, WhenFull), open(), open()]), steady());
+        let _slot = s.ask(pinned("x", 2)).try_take().unwrap();
+        assert_eq!(s.elsewhere(&full(3, ask("a", &[1, 2, 3, 4]))), Ok(id(4)));
+        // With no D it waits in line for B, never named as going to A.
+        assert_eq!(s.elsewhere(&full(3, ask("a", &[1, 2, 3]))), Ok(id(2)));
+        // With neither, there is nowhere to go, and A is why.
+        assert_eq!(s.elsewhere(&full(3, ask("a", &[1, 3]))), Err(vec!["A is in pinned-only mode".into()]));
+
+        // A at its cap, B set aside: C takes overflow only after a wait.
+        let after = ProviderJobLimits { overflow_wait_s: Some(60), ..limits(8, AfterWait) };
+        let (s, _, _rx) = clocked(&workspace(None, &[limits(1, WhenFull), aside(open(), None), after]), steady());
+        let _slot = s.ask(pinned("x", 1)).try_take().unwrap();
+        assert_eq!(s.elsewhere(&ask("a", &[1, 2, 3])), Ok(id(1)));
+        assert_eq!(s.elsewhere(&waited(ask("a", &[1, 2, 3]), 61)), Ok(id(3)));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_names_a_pinned_only_provider_or_its_sandbox_runs_there() {
+        let w = workspace(None, &[aside(limits(1, OverflowPolicy::WhenFull), None), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, _, _rx) = clocked(&w, steady());
+        let mine = s.ask(pinned("p", 1)).try_take().expect("A takes it");
+        assert_eq!(on(&mine), ('A', PlacementReason::Pinned));
+        assert_eq!(on(&s.ask(followup("p", 1, "sb")).try_take().expect("its sandbox takes it")), ('A', PlacementReason::Pinned));
+        // The next waits for A's own room, as ever, and says so.
+        let mut next = s.ask(pinned("p", 1));
+        assert!(next.try_take().is_none());
+        assert_eq!(s.waiting_on(next.ticket()), format!("A runs 1 jobs at once; {PINNED_WAITS}"));
+        assert!(!s.waits_out_pinned_only(next.ticket()));
+        drop(mine);
+        assert_eq!(on(&next.try_take().expect("A takes it")), ('A', PlacementReason::Pinned));
+    }
+
+    /// A set aside while jobs wait for it: its next free slot goes to none
+    /// of them, from the moment the record told it, before any workspace is
+    /// read again.
+    #[tokio::test]
+    async fn jobs_waiting_already_never_race_onto_a_provider_set_aside() {
+        let w = workspace(None, &[limits(1, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::Never)]);
+        let (s, _, _rx) = clocked(&w, steady());
+        let holder = s.ask(ask("p", &[1, 2])).try_take().unwrap();
+        let on_b = s.ask(pinned("p", 2)).try_take().unwrap();
+        let mut waiting = s.ask(ask("p", &[1, 2]));
+        assert_eq!(s.waiting_on(waiting.ticket()), "A runs 1 jobs at once");
+        let set = next(&w, |w| { w.sandbox_jobs.providers.insert(id(1), aside(limits(1, OverflowPolicy::WhenFull), None)); });
+        s.take_routing(&id(1), &set.sandbox_jobs.of(&id(1)), set.rev.0);
+        drop(holder);
+        assert!(waiting.try_take().is_none(), "A has room, and is set aside");
+        // A workspace read before that change undoes nothing.
+        s.configure(Some(&w));
+        assert!(waiting.try_take().is_none(), "an older read never gives it back");
+        let mut mine = s.ask(pinned("p", 1));
+        assert_eq!(on(&mine.try_take().expect("A takes the job that names it")), ('A', PlacementReason::Pinned));
+        s.configure(Some(&set));
+        assert!(waiting.try_take().is_none());
+        drop(on_b);
+        assert_eq!(on(&waiting.try_take().expect("B is its first now")), ('B', PlacementReason::Primary));
+    }
+
+    /// Told of a routing before any workspace was read: the first taken up,
+    /// read before that change, gives its providers and never undoes it.
+    #[tokio::test]
+    async fn an_older_first_read_never_undoes_a_routing_told_before_it() {
+        let mut w = workspace(None, &[limits(1, OverflowPolicy::WhenFull), aside(limits(1, OverflowPolicy::Never), None)]);
+        w.rev.0 = 9;
+        let set = next(&w, |w| { w.sandbox_jobs.providers.insert(id(1), aside(limits(1, OverflowPolicy::WhenFull), None)); });
+        let clock = Arc::new(crate::clock::ManualClock::at(T0));
+        let (s, _rx) = Scheduler::new_with_clock(Some(16), steady(), None, clock);
+        s.take_routing(&id(1), &set.sandbox_jobs.of(&id(1)), set.rev.0);
+        s.configure(Some(&w));
+        assert_eq!(s.pinned_only(), HashSet::from([id(1), id(2)]), "A as it was told, B as it was read");
+        assert_eq!(on(&s.ask(pinned("p", 1)).try_take().expect("A is known")), ('A', PlacementReason::Pinned));
+        assert!(s.ask(ask("p", &[1, 2])).refused().is_some());
+        // Read again since: as the record has it.
+        s.configure(Some(&w));
+        assert_eq!(s.pinned_only().len(), 2, "the older one is let be from now on");
+        s.configure(Some(&next(&set, |w| { w.sandbox_jobs.providers.clear(); })));
+        assert!(s.pinned_only().is_empty());
+        // The first read being the newer, nothing told is kept over it.
+        let (s, _rx) = Scheduler::new_with_clock(Some(16), steady(), None, Arc::new(crate::clock::ManualClock::at(T0)));
+        s.take_routing(&id(1), &set.sandbox_jobs.of(&id(1)), set.rev.0);
+        s.configure(Some(&next(&set, |w| { w.sandbox_jobs.providers.clear(); })));
+        assert!(s.pinned_only().is_empty());
+    }
+
+    /// A job turned away for now by a provider that takes any job waits for
+    /// that one, and says so, never for one set aside however soon its time
+    /// is up; for the one set aside once none other is left.
+    #[tokio::test]
+    async fn a_job_waits_for_the_provider_that_turned_it_away_before_one_set_aside() {
+        for until in [None, Some(T0 + 4 * 3_600_000)] {
+            let w = workspace(None, &[limits(1, OverflowPolicy::WhenFull), aside(limits(1, OverflowPolicy::WhenFull), until)]);
+            let (s, _, _rx) = clocked(&w, steady());
+            let later = Instant::now() + Duration::from_secs(60);
+            for (out, said) in [(Out::Paused(later), "A is paused by its operator"), (Out::Full(later), "A is out of capacity")] {
+                let turned = Ask { out: HashMap::from([(id(1), out)]), ..ask("p", &[1, 2]) };
+                let mut waiting = s.ask(turned.clone());
+                assert!(waiting.try_take().is_none() && waiting.refused().is_none(), "{out:?}");
+                assert_eq!(s.waiting_on(waiting.ticket()), said);
+                assert!(!s.waits_out_pinned_only(waiting.ticket()) && s.pinned_only_wait(&turned).is_none());
+                let status = s.status();
+                assert_eq!((status["providers"][0]["queued"].as_u64(), status["providers"][1]["queued"].as_u64()), (Some(1), Some(0)), "{status}");
+            }
+        }
+        let w = workspace(None, &[limits(1, OverflowPolicy::WhenFull), aside(limits(1, OverflowPolicy::WhenFull), Some(T0 + 60_000))]);
+        let (s, _, _rx) = clocked(&w, steady());
+        let waiting = s.ask(Ask { out: HashMap::from([(id(1), Out::Failed)]), ..ask("p", &[1, 2]) });
+        assert_eq!(s.waiting_on(waiting.ticket()), "B is in pinned-only mode (resumes in 1m)");
+    }
+
+    /// With every provider it may run on set aside until somebody turns
+    /// that off, a job is told, waiting already or not, and what to do; with
+    /// the others failed or spent, that too. While one is only busy, it
+    /// waits.
+    #[tokio::test]
+    async fn a_job_with_only_providers_set_aside_for_good_is_told() {
+        let open = workspace(None, &[limits(1, OverflowPolicy::WhenFull), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, _, _rx) = clocked(&open, steady());
+        let _held = [s.ask(pinned("p", 1)).try_take().unwrap(), s.ask(pinned("p", 2)).try_take().unwrap()];
+        let mut waiting = s.ask(ask("p", &[1, 2]));
+        let one = next(&open, |w| { w.sandbox_jobs.providers.insert(id(1), aside(limits(1, OverflowPolicy::WhenFull), None)); });
+        s.configure(Some(&one));
+        assert_eq!((waiting.refused(), s.waiting_on(waiting.ticket()).as_str()), (None, "B runs 1 jobs at once"));
+        let both = next(&one, |w| { w.sandbox_jobs.providers.insert(id(2), aside(limits(1, OverflowPolicy::WhenFull), None)); });
+        s.configure(Some(&both));
+        let why = waiting.refused().expect("it is told");
+        assert!(why.starts_with("A and B are in pinned-only mode and take only jobs that name one: set Heavy-job routing back to Normal in Settings, Places, Cloud sandboxes"), "{why}");
+        assert!(why.contains("(or `sandbox_provider_update` with `routing: \"normal\"`)"), "{why}");
+        assert_eq!(s.probe(&ask("p", &[1, 2])), Probe::Never(why), "before its folder is packed too");
+        let alone = s.ask(ask("p", &[1])).refused().unwrap();
+        assert!(alone.starts_with("A is in pinned-only mode and takes only jobs that name it: "), "{alone}");
+        assert!(!s.in_line(&ask("p", &[1, 2])), "nothing to wait in line for");
+        assert_eq!(s.elsewhere(&ask("p", &[1, 2])), Err(vec!["A is in pinned-only mode".into(), "B is in pinned-only mode".into()]));
+        // B failed it, and A is set aside.
+        let mut failed = ask("p", &[2, 1]);
+        failed.out.insert(id(2), Out::Failed);
+        s.configure(Some(&next(&both, |w| { w.sandbox_jobs.providers.remove(&id(2)); })));
+        assert!(s.ask(failed).refused().unwrap().starts_with("A is in pinned-only mode"));
+    }
+
+    /// Set aside for a while: a job with nowhere else to go waits, saying
+    /// for whom and how long, and starts as that is up, which the run loop
+    /// wakes for by itself; the record is told once.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_waits_out_a_pinned_only_time_and_starts_as_it_is_up() {
+        let w = workspace(None, &[aside(limits(1, OverflowPolicy::WhenFull), Some(T0 + 28 * 60_000)), aside(limits(1, OverflowPolicy::WhenFull), None)]);
+        let (s, clock, _rx) = clocked(&w, Pace { tick: Duration::from_secs(3_600), ..steady() });
+        let (tell, mut told) = mpsc::unbounded_channel();
+        s.on_routing_expired(move |one| drop(tell.send(one)));
+        let mut waiting = s.ask(ask("p", &[2, 1]));
+        assert_eq!((waiting.refused(), s.waiting_on(waiting.ticket()).as_str()), (None, "A is in pinned-only mode (resumes in 28m)"));
+        assert!(s.waits_out_pinned_only(waiting.ticket()) && s.in_line(&ask("p", &[2, 1])));
+        assert_eq!(s.next_wake_for(&ask("p", &[2, 1])), Some(Instant::now() + Duration::from_secs(28 * 60)));
+        assert_eq!(s.next_wake_for(&pinned("p", 1)), None, "nothing to one that names it");
+        clock.set(T0 + 28 * 60_000 - 1_500);
+        assert_eq!(s.waiting_on(waiting.ticket()), "A is in pinned-only mode (resumes in 2s)");
+        assert_eq!(s.next_look(Instant::now()), Some(Instant::now() + Duration::from_millis(1_500)));
+        let read = reading(&w);
+        let run = tokio::spawn(s.clone().run(read));
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(waiting.try_take().is_none() && told.try_recv().is_err());
+        clock.set(T0 + 28 * 60_000);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let grant = waiting.try_take().expect("A takes every job again");
+        assert_eq!(on(&grant), ('A', PlacementReason::Primary));
+        assert_eq!(told.try_recv().ok(), Some(RoutingExpired { provider: id(1), until: T0 + 28 * 60_000, again: 0 }));
+        assert!(told.try_recv().is_err(), "once");
+        // The record holds it still: told again, later, as another try.
+        tokio::time::sleep(PINNED_TOLD_AGAIN + Duration::from_secs(1)).await;
+        assert_eq!(told.try_recv().ok().map(|t| t.again), Some(1));
+        run.abort();
+    }
+
+    /// With nothing waiting or running, the run loop still wakes as a
+    /// provider's time is up, set while it slept too; with none set, it
+    /// sleeps until it is woken.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_hub_wakes_as_a_pinned_only_time_is_up() {
+        let w = workspace(None, &[limits(1, OverflowPolicy::WhenFull)]);
+        let (s, clock, _rx) = clocked(&w, steady());
+        assert_eq!(s.next_look(Instant::now()), None);
+        let (tell, mut told) = mpsc::unbounded_channel();
+        s.on_routing_expired(move |one| drop(tell.send(one)));
+        let set = next(&w, |w| { w.sandbox_jobs.providers.insert(id(1), aside(limits(1, OverflowPolicy::WhenFull), Some(T0 + 10_000))); });
+        let kept = Arc::new(Mutex::new(w.clone()));
+        let read = kept.clone();
+        let run = tokio::spawn(s.clone().run(move || std::future::ready(Some(read.lock().unwrap().clone()))));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        *kept.lock().unwrap() = set.clone();
+        // As the record tells it: the loop, asleep, reads it now.
+        s.take_routing(&id(1), &set.sandbox_jobs.of(&id(1)), set.rev.0);
+        let mut changes = s.changes();
+        changes.borrow_and_update();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(changes.has_changed().unwrap(), "whoever watches looks again");
+        assert_eq!(s.pinned_only(), HashSet::from([id(1)]));
+        clock.set(T0 + 10_000);
+        assert!(s.pinned_only().is_empty(), "up at once, told or not");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(told.recv().await.map(|t| (t.provider, t.until)), Some((id(1), T0 + 10_000)));
+        // Taken back by the record: nothing is left to look at.
+        *kept.lock().unwrap() = next(&set, |w| { w.sandbox_jobs.providers.remove(&id(1)); });
+        s.take_routing(&id(1), &ProviderJobLimits::default(), set.rev.0 + 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(s.next_look(Instant::now()), None);
+        run.abort();
+    }
+
+    /// An unpinned job that waits stands in no pinned-only provider's way:
+    /// it counts for none, as a job is still to pack its folder.
+    #[tokio::test]
+    async fn a_waiting_job_counts_for_no_pinned_only_provider() {
+        let w = workspace(None, &[aside(limits(1, OverflowPolicy::WhenFull), Some(T0 + 60_000)), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, _, _rx) = clocked(&w, steady());
+        let _held = [s.ask(pinned("p", 1)).try_take().unwrap(), s.ask(pinned("p", 2)).try_take().unwrap()];
+        let none = FollowupsOnTheirWay::new();
+        assert_eq!(s.probe_and_may_take(&ask("p", &[1, 2]), &HashMap::new(), &none), (Probe::Wait, vec![id(2)]));
+        assert_eq!(s.probe_and_may_take(&ask("p", &[1]), &HashMap::new(), &none), (Probe::Wait, vec![]));
+        let waiting = s.ask(ask("p", &[1, 2]));
+        assert_eq!(s.queued_providers(), HashSet::from([id(2)]));
+        assert!(!s.waits_out_pinned_only(waiting.ticket()), "B may take it");
+    }
+
+    #[tokio::test]
+    async fn the_status_and_the_digest_say_a_pinned_only_provider_and_its_time_left() {
+        let w = workspace(None, &[aside(limits(1, OverflowPolicy::WhenFull), Some(T0 + 27 * 60_000 + 1)), aside(limits(1, OverflowPolicy::WhenFull), None), limits(1, OverflowPolicy::WhenFull)]);
+        let (s, clock, _rx) = clocked(&w, steady());
+        let said = |n: usize| {
+            let p = s.status()["providers"][n].clone();
+            (p["routing"].clone(), p["pinned_until"].clone(), p["pinned_remaining_s"].clone())
+        };
+        assert_eq!(said(0), (json!("pinned_only"), json!(T0 + 27 * 60_000 + 1), json!(27 * 60 + 1)));
+        assert_eq!(said(1), (json!("pinned_only"), Value::Null, Value::Null));
+        assert_eq!(said(2), (json!("normal"), Value::Null, Value::Null));
+        let digest = s.digest_summary();
+        assert_eq!(digest.providers.iter().map(|p| (p.pinned_only, p.pinned_remaining_s, p.quiet())).collect::<Vec<_>>(), [(true, Some(27 * 60 + 1), false), (true, None, false), (false, None, true)]);
+        assert_eq!(digest.tight_line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s) — A 0/1 (0 queued) pinned-only (28m left), B 0/1 (0 queued) pinned-only, +1 quiet");
+        clock.set(T0 + 28 * 60_000);
+        assert_eq!(said(0), (json!("normal"), Value::Null, Value::Null), "its time is up, the record told or not");
+        assert!(!s.digest_summary().providers[0].pinned_only);
+        assert!(s.next_look(Instant::now()).is_some_and(|at| at <= Instant::now()), "and the record is to be told now");
+    }
+
+    #[test]
+    fn a_time_left_is_said_short_and_rounded_up() {
+        for (ms, said) in [(1, "1s"), (45_000, "45s"), (59_001, "1m"), (60_000, "1m"), (60_001, "2m"), (28 * 60_000, "28m"), (3_600_000, "1h"), (3_660_000, "1h 1m"), (86_400_000, "1d"), (7 * 86_400_000 - 1, "7d"), (27 * 3_600_000, "1d 3h"), (-5, "0s")] {
+            assert_eq!(left_words(ms), said, "{ms}");
+        }
     }
 }

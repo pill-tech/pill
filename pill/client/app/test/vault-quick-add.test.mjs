@@ -190,13 +190,20 @@ test("the composer something was opened over: the one with the focus, while it t
   a.off();
 });
 
-test("the picker offers what an agent can ask for: never an entry gone from its password manager", () => {
+test("the picker offers what an agent can ask for: never an entry gone from its password manager, nor one whose sync could not be read", () => {
   const e = (name, over = {}) => ({ name, kind: "password", label: null, meta: null, policy: null, ...over });
   assert.deepEqual(I.attachable([e("A"), e("GONE", { upstream_deleted: true, sync_state: "tombstoned" }), e("B", { sync_state: "conflict" })]).map((x) => x.name), ["A", "B"]);
+  // Told to no thread either (SEC-7A), its source known or not.
+  assert.deepEqual(I.attachable([e("A"), e("LOST", { provenance_unread: true }), e("KNOWN", { provenance_unread: true, source_id: "vs_a", read_only: true })]).map((x) => x.name), ["A"]);
   assert.deepEqual(I.attachable(null), []);
+  // With none to offer: words typed find none; a vault whose logins can't be read is not an empty one.
+  const lost = [e("LOST", { provenance_unread: true })];
+  assert.equal(I.noneSaid(lost, " "), "thread.slash.vaultFault");
+  assert.equal(I.noneSaid(lost, "git"), "thread.box.noMatch");
+  for (const kept of [[], null, [e("GONE", { upstream_deleted: true })]]) assert.equal(I.noneSaid(kept, ""), "thread.slash.vaultEmpty");
   // The hub's answer read as the app reads it: a tombstoned one is told as gone, whichever way it says so.
   assert.match(read("settings/vaultParts.tsx"), /o\.upstream_deleted === true \|\| o\.sync_state === "tombstoned" \? \{ upstream_deleted: true \}/);
-  assert.match(read("thread/slash/VaultPicker.tsx"), /attachable\(vaultEntries\(\)\)/);
+  assert.match(read("thread/slash/VaultPicker.tsx"), /attachable\(vaultEntries\(\)\)[\s\S]*t\(noneSaid\(vaultEntries\(\), query\(\)\)\)/);
 });
 
 test("Add item to vault: offered where the hub offers it, found by what is kept there, one effect", () => {

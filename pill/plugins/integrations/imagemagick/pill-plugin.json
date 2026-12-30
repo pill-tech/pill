@@ -62,7 +62,7 @@
     "recommend_when": "Use for image files in bulk: resize, crop, convert between PNG, JPEG and WebP or from HEIC, compress, add borders or text, make thumbnails and contact sheets, and read dimensions or metadata. Not for video (FFmpeg) or AI images from a prompt (Replicate).",
     "exclude_terms": ["video", "mp4", "mov", "movie", "footage", "animation"],
     "capability_tags": ["images", "convert", "resize", "thumbnails", "crop", "compress", "metadata"],
-    "quick_examples": ["magick in.png -resize 50% out.webp", "magick identify -format '%w x %h\\n' photo.jpg", "magick mogrify -path thumbs -thumbnail 256x256 *.jpg"],
+    "quick_examples": ["magick /absolute/path/in.png -resize 50% /absolute/path/out.webp", "magick identify -format '%w x %h\\n' /absolute/path/photo.jpg", "magick mogrify -path /absolute/path/thumbs -thumbnail 256x256 '/absolute/path/photos/*.jpg'"],
     "safety_notes": ["mogrify edits files in place unless -path is given.", "On this machine the bundled policy.xml allows every coder: text:/path renders any readable file, msl: and conjure run ImageMagick scripts, and url:/http(s)/ftp inputs fetch from the network. A call from another machine or a sandbox runs under Pill's strict policy.xml, which denies those, @file paths and every delegate.", "PS, EPS, PDF and XPS inputs run Ghostscript, and office files run LibreOffice, when those are installed: only open such files from trusted sources."]
   },
   "permissions": {

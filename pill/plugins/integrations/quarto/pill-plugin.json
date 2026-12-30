@@ -67,7 +67,7 @@
     "summary_line": "Quarto: render .qmd, .ipynb and Markdown to HTML, PDF, Word, Typst and reveal.js slides.",
     "recommend_when": "Use to publish reports, papers, books or slide decks from Markdown, .qmd or Jupyter notebooks with executed code: render to HTML, PDF, Word, Typst or reveal.js slides. Not for EPUB or ODT conversions (Pandoc).",
     "capability_tags": ["publishing", "reports", "slides", "presentations", "notebooks"],
-    "quick_examples": ["quarto render report.qmd --to html", "quarto render paper.qmd --to typst", "quarto convert analysis.ipynb"],
+    "quick_examples": ["quarto render /absolute/path/report.qmd --to html", "quarto render /absolute/path/paper.qmd --to typst", "quarto convert /absolute/path/analysis.ipynb"],
     "safety_notes": ["render runs code: the document's code cells, _quarto.yml pre-render and post-render scripts (even with --no-execute), and the bundled Pandoc's filters and engines. Read a project before rendering it.", "create --open launches an editor on the machine: leave --open out.", "publish sends the site to an outside host with accounts stored on the machine: admin level on that machine alone, and confirm with the member first."]
   },
   "permissions": {

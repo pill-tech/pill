@@ -16,7 +16,7 @@
 // click one element and says what it is.
 
 import { HTML_MOST, STYLE_EMPTY as PICK_EMPTY, STYLE_KEYS as PICK_STYLES } from "../review/marks";
-import { guardSource, watchLoads } from "../shell/frameGuard";
+import { LEFT, guardSource, watchLoads, watchUnload } from "../shell/frameGuard";
 import type { GuardClock } from "../shell/frameGuard";
 import { activePalette } from "../appearance/active";
 import { withAlpha } from "../appearance/color";
@@ -344,8 +344,8 @@ const heardByTest = (): ((frame: HTMLIFrameElement, m: unknown) => void) | undef
   return g.__PILL_TEST__ && typeof g.__pillViewHeard === "function" ? g.__pillViewHeard : undefined;
 };
 
-/** Why a view's frame was ended, beyond its loads (`LOAD_ENDS`). */
-export const LEFT = "the page left for another document";
+// `onEnd`'s reason when a view leaves, for those who read it here; the others are `LOAD_ENDS`.
+export { LEFT };
 
 export interface ViewLink {
   /** Pick: on or off, over the port (asked before it opens, as it opens). */
@@ -358,7 +358,8 @@ export interface ViewLink {
  * The app's side of one view's frame, from before it loads. On `ear` (the app's window) it hears one thing only: the
  * frame's `hello`, from that frame's window, with `token` and a port; everything after goes over that port, which no
  * other document holds. Its loads are watched (`watchLoads`): the second counts only once the bridge's guard vouches for
- * it, and a third, a `reset`, an unvouched second or the page saying it leaves ends the frame (`onEnd`, once). `onMessage`
+ * it, and a third, a `reset`, an unvouched second or the page saying it leaves ends the frame (`onEnd`, once), but not a
+ * `leave` of the app's own going (`watchUnload`, on `ear` too), after which the guard is asked to vouch again. `onMessage`
  * hears the rest. A frame that never says hello is the caller's to time out (its host page never started).
  */
 export function linkView(o: {
@@ -379,10 +380,17 @@ export function linkView(o: {
     ms: o.loadedMs,
     clock: o.clock,
   });
+  const unload = watchUnload({
+    ear: o.ear,
+    ask: () => (port && loads.vouched ? (port.postMessage({ t: "vouch" }), true) : false),
+    end: (detail) => end(detail),
+    clock: o.clock,
+  });
   const stop = () => {
     if (done) return;
     done = true;
     loads.stop();
+    unload.stop();
     o.ear.removeEventListener("message", onHello as EventListener);
     o.frame.removeEventListener("load", onLoad);
     if (port) {
@@ -400,7 +408,8 @@ export function linkView(o: {
     const m = readMessage(e.data);
     if (!m) return;
     heardByTest()?.(o.frame, m);
-    if (m.t === "leave") return end(LEFT);
+    if (m.t === "leave") return unload.excuses() ? undefined : end(LEFT);
+    if (m.t === "loaded") unload.heard();
     if (m.t === "loaded" || m.t === "reset") return loads.heard(m.t);
     o.onMessage(m);
   };

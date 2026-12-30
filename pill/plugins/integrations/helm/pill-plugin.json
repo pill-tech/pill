@@ -128,7 +128,7 @@
     "summary_line": "Helm: search, template, install, upgrade and roll back Kubernetes charts.",
     "recommend_when": "Use to install, upgrade, roll back or inspect apps on a Kubernetes cluster with Helm charts: search chart repos, render templates and list releases. Not for container images (Docker).",
     "capability_tags": ["kubernetes", "packages", "deploy", "releases"],
-    "quick_examples": ["helm list -A -o json", "helm template my-release ./chart", "helm upgrade --install my-release ./chart --dry-run=server"],
+    "quick_examples": ["helm list -A -o json", "helm template my-release /absolute/path/chart", "helm upgrade --install my-release /absolute/path/chart --dry-run=server"],
     "safety_notes": [
       "Read-only lists releases and their history, searches charts and shows a chart's own files. `status`, `get`, `template`, `lint`, `env` and `repo list` need Standard: they can print a release's values, a file or a repository's password.",
       "install, upgrade, rollback and uninstall change the cluster: run with --dry-run first and confirm.",

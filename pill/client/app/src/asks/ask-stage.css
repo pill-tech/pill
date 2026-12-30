@@ -200,9 +200,9 @@ html[data-u-at="phone"] .bd article.ask .anote-o>.anote-ow{position:absolute;wid
 .nc-line>.nc-l{display:flex;flex-wrap:nowrap;align-items:flex-end;gap:0;margin:0;padding-block:0;padding-inline:0 4px;border-radius:var(--u-r-window);background:var(--u-panel)}
 html[data-mode="paper"] .nc-line>.nc-l{background:var(--u-ground)}
 /* `--_nc-row` is one line's whole height, its words' (`--_nc-ls`) in the middle of it: the mic and Send stand in a row as
-   tall at its foot, so on the middle of the last line at any size of text, and the first letter moves nothing. */
-.nc-line{--_nc-ls:calc(var(--u-tap) - 12px);--_nc-row:max(32px,var(--u-tap))}
-.nc-line[data-written]{--_nc-ls:var(--u-ls-24,24px);--_nc-row:max(32px,var(--u-tap),calc(var(--_nc-ls) + 8px))}
+   tall at its foot, so on the middle of the last line at any size of text. The same empty and written in, and the height of
+   the buttons beside it, so the first letter moves nothing: a larger line takes of the room over and under it. */
+.nc-line{--_nc-ls:var(--u-ls-24,24px);--_nc-row:max(32px,var(--u-tap),var(--_nc-ls))}
 .nc-line .nc-l>.vb{min-height:var(--_nc-row)}
 /* Empty, it is one line however long the thread's name is, cut with an ellipsis: WebKit wraps a textarea's own placeholder
    and cuts none, so that one is there unseen (its name to a screen reader) and `.nc-ph` draws the same words over it. */
@@ -221,7 +221,7 @@ html[data-mode="paper"] .nc-line>.nc-l{background:var(--u-ground)}
 .nc-line .nc-go{flex:none;align-self:flex-end;width:28px;height:28px;margin:calc((var(--_nc-row) - 28px)/2) 2px;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button)}
 .nc-line .nc-go>.ic{width:16px;height:16px;color:inherit}
 @media (pointer:coarse){
-  .nc-line,.nc-line[data-written]{--_nc-ls:var(--u-ls-24,24px);--_nc-row:max(44px,var(--u-tap),calc(var(--_nc-ls) + 20px))}
+  .nc-line{--_nc-row:max(44px,var(--u-tap),calc(var(--_nc-ls) + 20px))}
   /* 44 to a finger, and drawn within the line. */
   .nc-line[data-written]>.nc-l{padding:0}
   .nc-line .nc-go{box-sizing:border-box;width:44px;height:44px;margin:calc((var(--_nc-row) - 44px)/2) 0;border:4px solid transparent;background-clip:padding-box}

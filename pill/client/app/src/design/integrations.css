@@ -372,6 +372,12 @@ html[data-mode] .um-int-ic[data-size="20"] {
 :is(.u-col, .us-col) > * + .um-int-add {
   margin-top: 24px;
 }
+/* A file that breaks several rules is told of each on a line of its own (`fileFault`). */
+.um-int-add .u-field[data-state="error"] > .u-field-h > bdi,
+.um-int-add-out > .why {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .um-int-add-out:not(:empty) {
   margin-top: 32px;
 }
@@ -1360,7 +1366,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   margin-top: calc((36px - var(--u-tap)) / 2);
 }
 /* The one way in: a deliberate pill, never a stub ("Connect"), and a long one ("Add Audio & Video Converter") whole. */
-.um-int-intro-act > .u-btn.u-btn.um-int-connect {
+.um-int-intro-act > .u-btn.u-btn {
   min-width: 104px;
   padding: 0 20px;
   font: var(--u-t-name);
@@ -1376,8 +1382,15 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
 html[data-u-at="phone"] .um-int-intro-act {
   grid-column: 1 / -1;
 }
-html[data-u-at="phone"] .um-int-intro-act > .u-btn.u-btn.um-int-connect {
+html[data-u-at="phone"] .um-int-intro-act > .u-btn.u-btn {
   width: 100%;
+}
+/* Before the machines have come it waits in its place, the control's own grey with its words in the second colour, as
+   every action not to be pressed yet (r5b-ops.css). The colour alone: the shorthand would reset a finger's clip. */
+.um-int-intro-act > .u-btn.pri:disabled {
+  opacity: 1;
+  background-color: var(--u-step);
+  color: var(--u-text-2);
 }
 /* What sets an entry apart, under its line: the line's own second sentence, in the second colour. */
 .um-int-about {
@@ -2196,12 +2209,15 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   color: var(--u-text);
   font: var(--u-t-ui);
 }
+/* A long title wraps beside the icon and the chevron, which stand on its first line at every width. */
 .um-int-card > .ue-card-h {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+  box-sizing: border-box;
   min-width: 0;
   min-height: var(--u-tap);
+  padding-block: calc((var(--u-tap) - 1lh) / 2);
   list-style: none;
   cursor: pointer;
   border-radius: var(--u-r-hover);
@@ -2220,8 +2236,12 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   flex: none;
   width: 16px;
   height: 16px;
+  margin-block: calc((1lh - 16px) / 2);
   color: var(--u-text-2);
   stroke-width:var(--ic-w,2);
+}
+.um-int-card > .ue-card-h > .ue-chev {
+  margin-block: calc((1lh - 14px) / 2);
 }
 .um-int-card .ue-card-t {
   flex: 1 1 auto;
@@ -2374,21 +2394,13 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
    Connect buttons at 390). */
 html[data-u-at="phone"] .um-int-card > .ue-card-h {
   flex-wrap: wrap;
-  align-items: flex-start;
   align-content: center;
   row-gap: 0;
   padding: 6px 0;
 }
-/* A long title wraps beside the icon and the chevron, which stand on its first line: asked for its whole width, it
-   would take a line of its own under the one and over the other. */
+/* Asked for its whole width, a long title would take a line of its own under the icon and over the chevron. */
 html[data-u-at="phone"] .um-int-card .ue-card-t {
   flex: 1 1 0;
-}
-html[data-u-at="phone"] .um-int-card > .ue-card-h > .ue-card-i {
-  margin-block: calc((1lh - 16px) / 2);
-}
-html[data-u-at="phone"] .um-int-card > .ue-card-h > .ue-chev {
-  margin-block: calc((1lh - 14px) / 2);
 }
 html[data-u-at="phone"] .um-int-card .ue-card-2 {
   display: block;
@@ -2451,6 +2463,13 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
 .bd .phn .app ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at,
 .bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at {
   align-self: start;
+}
+/* The page's title is whole, on as many lines as it takes: its actions stand on the first (over ask-view.css's middle). */
+.bd .um-int-rqp .akv-tr {
+  align-items: flex-start;
+}
+.bd .um-int-rqp .akv-tr > .akv-t {
+  padding-block: calc((var(--u-tap) - 1lh) / 2);
 }
 /* The page: why it is asked, over the question's card (an ask's own, asks-focus.css, with an ask's options and bar). */
 .um-int-rqp .um-int-why {

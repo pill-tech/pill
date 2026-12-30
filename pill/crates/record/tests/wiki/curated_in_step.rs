@@ -16,7 +16,11 @@
 //!
 //! - An index damaged on disk is put right by the next open: where the
 //!   damage is seen by the look every open takes, or by a search or a
-//!   change that failed on it since.
+//!   change that failed on it since. A page of the file damaged under it
+//!   never keeps the record from opening: its tables are left where they are
+//!   under another name and made again beside them, or, where they cannot
+//!   be, nothing is found in it and every other change is taken.
+//! - One document's words lost keep no other from being found.
 //!
 //! Whether an open checked is told by a title planted in the index alone:
 //! a check puts it right, and nothing else looks.
@@ -111,9 +115,29 @@ fn counted(path: &Path) -> (i64, i64, i64, i64, i64) {
 /// The record as it is, checked whole in a copy: nothing in it is
 /// otherwise than the changes left it.
 fn in_step(path: &Path, when: &str) {
+    in_step_in(path, when, |copy| {
+        Connection::open(path).unwrap().execute("VACUUM INTO ?1", [copy.to_str().unwrap()]).unwrap();
+    });
+}
+
+/// [`in_step`] of a closed record, copied as a file: SQLite copies no
+/// damaged page, and one may be left in it, in a table nothing reads.
+fn in_step_closed(path: &Path, when: &str) {
+    in_step_in(path, when, |copy| {
+        folded(path);
+        std::fs::copy(path, copy).unwrap();
+    });
+}
+
+/// The closed record's log folded back into its file.
+fn folded(path: &Path) {
+    Connection::open(path).unwrap().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+}
+
+fn in_step_in(path: &Path, when: &str, copied: impl FnOnce(&Path)) {
     assert_eq!(state(path), counted(path), "{when}: what the record says of its index");
     let copy = Folder::new(&format!("copy-{}", when.replace(|c: char| !c.is_alphanumeric(), "-")));
-    Connection::open(path).unwrap().execute("VACUUM INTO ?1", [copy.record().to_str().unwrap()]).unwrap();
+    copied(&copy.record());
     raw(&copy.record(), "DROP TABLE curated_state");
     let before = tier(&copy.record());
     drop(SqliteStore::open(copy.record()).unwrap());
@@ -796,14 +820,20 @@ fn page_written(store: &SqliteStore, slug: &str) -> Envelope {
 /// A record of a few pages, one between the others, and another with an
 /// enrichment; closed. Its path and the documents of the two.
 fn several(name: &str) -> (Folder, PathBuf, [String; 2]) {
+    several_of(name, 0)
+}
+
+/// [`several`], each page with `more` words than it needs.
+fn several_of(name: &str, more: usize) -> (Folder, PathBuf, [String; 2]) {
+    let more = "tide ".repeat(more);
     let folder = Folder::new(name);
     let path = folder.record();
     let mut w = World::with(SqliteStore::open(&path).unwrap());
     let alpha = w.project("Alpha");
-    wiki(&mut w, &alpha, "dunlin", "Dunlin count", "# Dunlin\nThe count.");
-    let page = wiki(&mut w, &alpha, "plover-roost", "Plover roost", "# Plover\nThe roost count.");
-    let enriched = wiki(&mut w, &alpha, "knot", "Knot count", "# Knot\nThe count.");
-    wiki(&mut w, &alpha, "curlew", "Curlew count", "# Curlew\nThe count.");
+    wiki(&mut w, &alpha, "dunlin", "Dunlin count", &format!("# Dunlin\nThe count. {more}"));
+    let page = wiki(&mut w, &alpha, "plover-roost", "Plover roost", &format!("# Plover\nThe roost count. {more}"));
+    let enriched = wiki(&mut w, &alpha, "knot", "Knot count", &format!("# Knot\nThe count. {more}"));
+    wiki(&mut w, &alpha, "curlew", "Curlew count", &format!("# Curlew\nThe count. {more}"));
     enrich(&w.store, &enriched, "sandpiper colocation", &[]);
     drop(w);
     let conn = Connection::open(&path).unwrap();
@@ -828,8 +858,26 @@ fn whole(path: &Path, [page, enriched]: &[String; 2], kept: bool, what: &str) {
     assert!(!checked_by_an_open(path, page), "{what}: put right once, not at every open");
     raw(path, "UPDATE curated_state SET dirty = 1");
     drop(SqliteStore::open(path).unwrap());
-    in_step(path, what);
+    in_step_closed(path, what);
 }
+
+/// The document of the page at `slug`.
+fn page_at(path: &Path, slug: &str) -> String {
+    Connection::open(path).unwrap().query_row("SELECT doc_id FROM curated_doc WHERE kind = 'wiki' AND path = ?1", [slug], |row| row.get(0)).unwrap()
+}
+
+/// `read` by the store that writes, or by one that only reads, inside a
+/// read of its own (which may fail as it ends, too).
+fn read_by<T>(path: &Path, writer: &SqliteStore, reader: bool, read: impl Fn(&SqliteStore) -> Result<T, StoreError>) -> Result<T, StoreError> {
+    if !reader {
+        return read(writer);
+    }
+    let mut got = None;
+    let _ = SqliteStore::open_reader(path).unwrap().snapshot(|store| got = Some(read(store)));
+    got.expect("read")
+}
+
+const WRITER_AND_READER: [(&str, bool); 2] = [("the writer", false), ("a reader", true)];
 
 /// One document's words lost, between the first and the last.
 const ONE_LOST: &str = "DELETE FROM curated_fts_content WHERE id = (SELECT fts FROM curated_doc WHERE path = 'plover-roost');";
@@ -864,7 +912,6 @@ fn an_index_with_a_table_gone_or_emptied_is_put_right_by_the_next_open() {
 #[test]
 fn an_index_a_search_failed_on_is_put_right_by_the_next_open() {
     for (n, (what, sql)) in [
-        ("one document's words lost", ONE_LOST),
         ("its index's pages lost", INDEX_LOST),
         ("its lengths' table gone", "DROP TABLE curated_fts_docsize;"),
         ("its terms' table gone", "DROP TABLE curated_fts_idx;"),
@@ -872,19 +919,13 @@ fn an_index_a_search_failed_on_is_put_right_by_the_next_open() {
     .into_iter()
     .enumerate()
     {
-        for (by, reader) in [("the writer", false), ("a reader", true)] {
+        for (by, reader) in WRITER_AND_READER {
             let what = format!("{what}, seen by {by}");
             let (_folder, path, pages) = several(&format!("searched-{n}-{reader}"));
             raw(&path, sql);
             let writer = SqliteStore::open(&path).unwrap();
             assert_eq!(state(&path), counted(&path), "{what}: the premise, passed over by an open");
-            let mut searched = Ok(Vec::new());
-            if reader {
-                // The read it is inside may fail as it ends, too.
-                let _ = SqliteStore::open_reader(&path).unwrap().snapshot(|store| searched = found(store, "plover"));
-            } else {
-                searched = found(&writer, "plover");
-            }
+            let searched = read_by(&path, &writer, reader, |store| found(store, "plover"));
             assert!(matches!(searched, Err(StoreError::Sql(_))), "{what}: {searched:?}");
             assert_eq!(state(&path).4, 1, "{what}: said");
             drop(writer);
@@ -893,35 +934,118 @@ fn an_index_a_search_failed_on_is_put_right_by_the_next_open() {
     }
 }
 
-/// A document whose words are gone, read by its id: never left out as one
-/// that is not there. The read says so, on either connection, and the next
-/// open puts it right; the others are read as before.
+/// One document's words lost, among several a search finds: the others are
+/// found all the same, that one is never given with no words, and the next
+/// open is told, by either connection, and puts it right.
 #[test]
-fn a_document_read_by_its_id_whose_words_are_gone_is_put_right_by_the_next_open() {
-    for (by, reader) in [("the writer", false), ("a reader", true)] {
-        let (_folder, path, pages) = several(&format!("by-id-{reader}"));
-        let [page, other] = &pages;
+fn a_search_finds_the_others_where_one_documents_words_are_gone() {
+    for (by, reader) in WRITER_AND_READER {
+        let (_folder, path, pages) = several(&format!("others-{reader}"));
+        let page = &pages[0];
+        let all = {
+            let store = SqliteStore::open(&path).unwrap();
+            found(&store, "count").unwrap()
+        };
+        assert!(all.len() == 4 && all.contains(page), "{by}: the premise: {all:?}");
         raw(&path, ONE_LOST);
         let writer = SqliteStore::open(&path).unwrap();
-        let read = |ids: &[String]| {
-            let mut read = Ok(Vec::new());
-            if reader {
-                // The read it is inside may fail as it ends, too.
-                let _ = SqliteStore::open_reader(&path).unwrap().snapshot(|store| read = by_ids(store, ids));
-            } else {
-                read = by_ids(&writer, ids);
-            }
-            read
-        };
-        assert_eq!(read(std::slice::from_ref(other)).unwrap(), std::slice::from_ref(other), "{by}: another is read");
-        assert_eq!(read(&["wiki:wik_nothere".into()]).unwrap(), Vec::<String>::new(), "{by}: one not there is left out");
-        assert_eq!(state(&path), counted(&path), "{by}: the premise, passed over by an open and by those");
-        let gone = read(&pages);
-        assert!(matches!(gone, Err(StoreError::Sql(_))), "{by}: {gone:?}");
+        assert_eq!(state(&path), counted(&path), "{by}: the premise, passed over by an open");
+        let others: Vec<String> = all.iter().filter(|doc| *doc != page).cloned().collect();
+        assert_eq!(read_by(&path, &writer, reader, |store| found(store, "count")).unwrap(), others, "{by}: the others, in their order");
         assert_eq!(state(&path).4, 1, "{by}: said");
+        assert_eq!(read_by(&path, &writer, reader, |store| found(store, "plover")).unwrap(), Vec::<String>::new(), "{by}: itself never, with no words");
+        assert_eq!(state(&path).4, 1, "{by}: still said");
         drop(writer);
-        assert_eq!(by_ids(&SqliteStore::open(&path).unwrap(), std::slice::from_ref(page)).unwrap(), std::slice::from_ref(page), "{by}: read again");
+        assert_eq!(found(&SqliteStore::open(&path).unwrap(), "count").unwrap(), all, "{by}: found again");
         whole(&path, &pages, true, by);
+    }
+}
+
+/// The connection that writes, inside a read of its caller's: said on one of
+/// its own, so the read stays one.
+#[test]
+fn damage_met_inside_a_read_of_the_writer_is_said_beside_it() {
+    let (_folder, path, _) = several("inside");
+    raw(&path, ONE_LOST);
+    let writer = SqliteStore::open(&path).unwrap();
+    let (first, said, second) = writer.snapshot(|store| (found(store, "count").unwrap(), state(&path).4, store.curated_doc_count().unwrap())).unwrap();
+    assert_eq!((first.len(), second), (3, 5));
+    assert_eq!(said, 1, "said, and kept, before the read is over: the read wrote nothing");
+    assert_eq!(state(&path).4, 1, "and after it");
+}
+
+/// Documents whose words are gone take no place of one that has them,
+/// however many are better matches than it.
+#[test]
+fn documents_with_no_words_take_no_place_in_what_a_search_gives() {
+    let folder = Folder::new("places");
+    let path = folder.record();
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let alpha = w.project("Alpha");
+    let there = wiki(&mut w, &alpha, "a-first", "Ringing log", "# Ringing\nOne whimbrel among many other birds.");
+    for n in 0..20 {
+        wiki(&mut w, &alpha, &format!("whimbrel-{n}"), &format!("Whimbrel {n}"), "# Whimbrel\nWhimbrel.");
+    }
+    wiki(&mut w, &alpha, "z-last", "Tide table", "# Tides\nHigh water.");
+    drop(w);
+    raw(&path, "DELETE FROM curated_fts_content WHERE id IN (SELECT fts FROM curated_doc WHERE path LIKE 'whimbrel-%');");
+    let store = SqliteStore::open(&path).unwrap();
+    let hits = store.curated_search(&everything(&store), "whimbrel", CURATED_KINDS, None, None, 1).unwrap();
+    assert_eq!(hits.iter().map(|hit| format!("{}:{}", hit.kind, hit.row_id)).collect::<Vec<_>>(), [there]);
+    assert_eq!(state(&path).4, 1);
+}
+
+/// Documents read by their ids, one with its words gone: the others are
+/// given in the order named, and the next open is told, by either
+/// connection, and puts it right. One that is not there is no damage.
+#[test]
+fn a_document_read_by_its_id_whose_words_are_gone_is_put_right_by_the_next_open() {
+    for (by, reader) in WRITER_AND_READER {
+        let (_folder, path, pages) = several(&format!("by-id-{reader}"));
+        let [page, other] = &pages;
+        let third = page_at(&path, "curlew");
+        raw(&path, ONE_LOST);
+        let writer = SqliteStore::open(&path).unwrap();
+        let read = |ids: &[String]| read_by(&path, &writer, reader, |store| by_ids(store, ids)).unwrap();
+        assert_eq!(read(std::slice::from_ref(other)), std::slice::from_ref(other), "{by}: another is read");
+        assert_eq!(read(&["wiki:wik_nothere".into()]), Vec::<String>::new(), "{by}: one not there is left out");
+        assert_eq!(state(&path), counted(&path), "{by}: the premise, passed over by an open and by those");
+        assert_eq!(read(&[third.clone(), page.clone(), other.clone()]), [third.clone(), other.clone()], "{by}: the others, as named");
+        assert_eq!(state(&path).4, 1, "{by}: said");
+        assert_eq!(read(&[other.clone(), page.clone(), third.clone()]), [other.clone(), third.clone()], "{by}: as named");
+        drop(writer);
+        assert_eq!(by_ids(&SqliteStore::open(&path).unwrap(), &pages).unwrap(), pages, "{by}: read again");
+        whole(&path, &pages, true, by);
+    }
+}
+
+/// An enrichment of a document whose words are gone, or that says one
+/// supersedes it: never taken for a document that is not there. It fails,
+/// leaves nothing of itself, and the next open is told and puts it right.
+#[test]
+fn an_enrichment_that_meets_a_document_with_no_words_says_so() {
+    for (n, what) in ["read by the writer", "read by a reader", "written", "written of another"].into_iter().enumerate() {
+        let (_folder, path, pages) = several(&format!("enriched-{n}"));
+        let [page, other] = &pages;
+        raw(&path, ONE_LOST);
+        let store = SqliteStore::open(&path).unwrap();
+        let stamp = store.curated_enrich_source(other, 0).unwrap().unwrap().stamp;
+        assert!(store.curated_enrich_source("wiki:wik_nothere", 0).unwrap().is_none(), "{what}: one not there is none");
+        assert_eq!(state(&path), counted(&path), "{what}: the premise, passed over by an open and by those");
+        let phrase = ["turnstone ledger".to_owned()];
+        let failed = match n {
+            0 | 1 => read_by(&path, &store, n == 1, |store| store.curated_enrich_source(page, 8)).map(|_| ()),
+            2 => store.curated_apply_enrichment(page, "any", &phrase, &[]).map(|_| ()),
+            _ => store.curated_apply_enrichment(other, &stamp, &phrase, std::slice::from_ref(page)).map(|_| ()),
+        };
+        assert!(matches!(failed, Err(StoreError::Sql(_))), "{what}: {failed:?}");
+        assert_eq!(state(&path).4, 1, "{what}: said");
+        assert!(!alias(&path, other).contains("turnstone"), "{what}: nothing of it left");
+        drop(store);
+        whole(&path, &pages, true, what);
+        // Taken once it is.
+        let store = SqliteStore::open(&path).unwrap();
+        enrich(&store, page, "turnstone ledger", &[]);
     }
 }
 
@@ -940,38 +1064,411 @@ fn damage_page(path: &Path, page_of: &str, zeroed: bool) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// A page of the file damaged under a table FTS5 keeps, which SQLite can
-/// then neither clear nor drop: the search that fails on it never keeps the
-/// record from opening after. It opens as it did, every time, takes changes
-/// that write no document, and goes on saying the index is to be put right.
+/// The first page of a table or an index.
+fn root_of(name: &str) -> String {
+    format!("SELECT rootpage FROM sqlite_master WHERE name = '{name}'")
+}
+
+/// What was set aside of the index and could not be let go.
+fn aside(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'curated_aside_*' ORDER BY name").unwrap();
+    let names = stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    names
+}
+
+/// The tables the index is kept in, in the order of their names: those a
+/// search finds documents by, and all of them.
+const SEARCHED_BY: &[&str] = &["curated_fts_config", "curated_fts_data", "curated_fts_docsize", "curated_fts_idx"];
+const ALL_OF_IT: &[&str] = &["curated_doc", "curated_fts_config", "curated_fts_content", "curated_fts_data", "curated_fts_docsize", "curated_fts_idx", "curated_state"];
+
+/// What `tables` are named once set aside together, the `n`th time.
+fn set_aside(n: u32, tables: &[&str]) -> Vec<String> {
+    tables.iter().map(|table| format!("curated_aside_{n}_{table}")).collect()
+}
+
+/// A page of the file damaged under any table the index is kept in, which
+/// SQLite can then neither clear nor drop, whether an open sees it or a
+/// search fails on it first: the record opens, everything is found and
+/// changed again, and what was set aside with the damaged table is left with
+/// it, read by nothing: what a search finds documents by where the words are
+/// whole, so what an enrichment gave is kept, and else all of it.
 #[test]
-fn a_damaged_page_of_the_index_never_keeps_the_record_from_opening() {
+fn a_damaged_page_of_the_index_is_made_again_beside_it() {
     // More rows than a page holds, so the table has pages under its root.
     const MANY: &str = "INSERT INTO curated_fts_docsize (id, sz) SELECT 1000 + value, x'01010101' FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM n WHERE value < 3000) SELECT value FROM n);";
-    let root = |table: &str| format!("SELECT rootpage FROM sqlite_master WHERE name = '{table}'");
-    let first_leaf = "SELECT pageno FROM dbstat WHERE name = 'curated_fts_docsize' AND pagetype = 'leaf' ORDER BY path LIMIT 1".to_owned();
-    for (n, (what, sql, page_of)) in [("its terms' table", "", root("curated_fts_idx")), ("its lengths' table", "", root("curated_fts_docsize")), ("a part of its lengths' table", MANY, first_leaf)].into_iter().enumerate() {
+    let leaf = |table: &str, nth: usize| format!("SELECT pageno FROM dbstat WHERE name = '{table}' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET {nth}");
+    // Whose page, its table, words more a page, SQL before, enrichment kept.
+    let cases = [
+        ("its words' first page", root_of("curated_fts_content"), "curated_fts_content", 0, "", false),
+        ("the page over its words'", root_of("curated_fts_content"), "curated_fts_content", 600, "", false),
+        ("a page amid its words", leaf("curated_fts_content", 1), "curated_fts_content", 600, "", false),
+        ("its index's", root_of("curated_fts_data"), "curated_fts_data", 0, "", true),
+        ("its terms'", root_of("curated_fts_idx"), "curated_fts_idx", 0, "", true),
+        ("its lengths'", root_of("curated_fts_docsize"), "curated_fts_docsize", 0, "", true),
+        ("a part of its lengths'", leaf("curated_fts_docsize", 0), "curated_fts_docsize", 0, MANY, true),
+        ("its settings'", root_of("curated_fts_config"), "curated_fts_config", 0, "", true),
+        ("its documents'", root_of("curated_doc"), "curated_doc", 0, "", false),
+        ("its documents' ids'", root_of("sqlite_autoindex_curated_doc_1"), "curated_doc", 0, "", false),
+        ("what says it is in step", root_of("curated_state"), "curated_state", 0, "", false),
+    ];
+    for (n, (what, page_of, table, more, sql, kept)) in cases.into_iter().enumerate() {
         for zeroed in [true, false] {
             let what = format!("{what}, zeroed: {zeroed}");
-            let (_folder, path, _) = several(&format!("page-{n}-{zeroed}"));
+            let (_folder, path, pages) = several_of(&format!("page-{n}-{zeroed}"), more);
             raw(&path, sql);
             damage_page(&path, &page_of, zeroed);
 
-            let store = SqliteStore::open(&path).unwrap();
-            assert_eq!(state(&path), counted(&path), "{what}: the premise, passed over by an open");
-            assert!(matches!(found(&store, "plover"), Err(StoreError::Sql(_))), "{what}: the premise, a search fails");
-            assert_eq!(state(&path).4, 1, "{what}: said");
-            drop(store);
-            for open in ["the next open", "the one after"] {
-                let mut store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{what}: {open}: {why}"));
-                let (schema, rev, seq, docs, _) = counted(&path);
-                assert_eq!(state(&path), (schema, rev, seq, docs, 1), "{what}: {open}: checked, and still to be put right");
-                assert!(matches!(found(&store, "plover"), Err(StoreError::Sql(_))), "{what}: {open}: searches fail as they did");
-                let member = Actor::Member { member: store.all::<Member>().unwrap().remove(0).id };
-                store.apply(&Envelope::new(format!("t-{open}"), member, Command::ThreadCreate(new_thread(None, open))), START + HOUR).unwrap_or_else(|why| panic!("{what}: {open}: {why}"));
-                store.tick(START + HOUR).unwrap();
+            // Seen by this open, or passed over by it and met since.
+            let store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{what}: the first open: {why}"));
+            let seen = !aside(&path).is_empty();
+            if !seen {
+                let _ = found(&store, "plover");
             }
+            drop(store);
+            if !seen {
+                raw(&path, "UPDATE curated_state SET dirty = 1");
+            }
+            whole(&path, &pages, kept, &what);
+            let round = if kept { SEARCHED_BY } else { ALL_OF_IT };
+            assert!(round.contains(&table), "{what}: the premise");
+            assert_eq!(aside(&path), set_aside(1, round), "{what}: left together");
         }
+    }
+}
+
+/// A search that fails on a damaged page amid the words says so itself, and
+/// is an error: what else it would have found is not known.
+#[test]
+fn a_search_fails_on_a_damaged_page_of_the_words_and_the_next_open_makes_it_again() {
+    let (_folder, path, pages) = several_of("amid", 600);
+    damage_page(&path, "SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1", true);
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!(state(&path), counted(&path), "the premise, passed over by an open");
+    assert!(matches!(found(&store, "plover"), Err(StoreError::Sql(_))));
+    assert_eq!(state(&path).4, 1, "said");
+    drop(store);
+    whole(&path, &pages, false, "amid");
+}
+
+/// The bytes of the file where `page_of` says, read or put back.
+fn page_bytes(path: &Path, page_of: &str) -> (usize, Vec<u8>) {
+    let conn = Connection::open(path).unwrap();
+    let page: i64 = conn.query_row(page_of, [], |row| row.get(0)).unwrap();
+    let size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
+    drop(conn);
+    folded(path);
+    let from = ((page - 1) * size) as usize;
+    (from, std::fs::read(path).unwrap()[from..from + size as usize].to_vec())
+}
+
+/// Nothing at all is given of the index: it is out of use.
+fn nothing_given(store: &SqliteStore, docs: &[String], what: &str) {
+    let reach = everything(store);
+    let alpha = store.all::<Project>().unwrap().into_iter().find(|p| p.name == "Alpha").unwrap().id;
+    assert_eq!(found(store, "count plover godwit").unwrap_or_else(|why| panic!("{what}: search: {why}")), Vec::<String>::new(), "{what}: search");
+    assert_eq!(by_ids(store, docs).unwrap(), Vec::<String>::new(), "{what}: by ids");
+    assert!(store.curated_catalogue(&reach, "count", CURATED_KINDS, 50, 50).unwrap().is_empty(), "{what}: catalogue");
+    assert!(store.curated_superseded(&reach, CURATED_KINDS, 50).unwrap().is_empty(), "{what}: superseded");
+    assert!(store.curated_superseded_for(&reach, docs, &[(alpha, "dunlin".into())]).unwrap().is_empty(), "{what}: superseded of those");
+    assert_eq!(store.curated_enrich_source(&docs[0], 8).unwrap(), None, "{what}: to enrich");
+    assert_eq!(store.curated_backfill_ids(CURATED_KINDS, &None, 50).unwrap(), (Vec::new(), None), "{what}: to go over");
+    assert_eq!((store.curated_doc_count().unwrap(), store.curated_stats().unwrap().kinds.len()), (0, 0), "{what}: counted");
+}
+
+/// The index over the documents damaged, which SQLite can neither drop nor
+/// rename: the record opens all the same, every time. Who may be given a
+/// document was not checked, so none is, on any connection; every change is
+/// taken, those that write a document too; and the first open that can makes
+/// the index again from the rows as they are by then. What an enrichment
+/// wrote goes with what was not followed meanwhile. None of these opens makes
+/// again what a search finds documents by, for documents that do not stay.
+#[test]
+fn an_index_that_cannot_be_made_again_is_out_of_use_and_holds_nothing_up() {
+    for zeroed in [true, false] {
+        let folder = Folder::new(&format!("out-{zeroed}"));
+        let path = folder.record();
+        let mut w = World::with(SqliteStore::open(&path).unwrap());
+        let alpha = w.project("Alpha");
+        let old = wiki(&mut w, &alpha, "dunlin", "Dunlin count", "# Dunlin\nThe count.");
+        w.pass(MINUTE);
+        let new = wiki(&mut w, &alpha, "knot", "Knot count", "# Knot\nThe count.");
+        let going = wiki(&mut w, &alpha, "plover-roost", "Plover roost", "# Plover\nThe roost count.");
+        enrich(&w.store, &new, "sandpiper colocation", std::slice::from_ref(&old));
+        let walls = compartment(&mut w, "Clients");
+        drop(w);
+        let docs = [old.clone(), new.clone(), going.clone()];
+        let scope = root_of("curated_doc_scope");
+        let (from, sound) = page_bytes(&path, &scope);
+        damage_page(&path, &scope, zeroed);
+        raw(&path, &format!("{INDEX_LOST} UPDATE curated_state SET dirty = 1"));
+        let was = tier(&path);
+
+        for open in ["the first open", "the next", "the one after"] {
+            let what = format!("zeroed: {zeroed}: {open}");
+            let mut store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{what}: {why}"));
+            assert_eq!(state(&path).4, 1, "{what}: still to be put right");
+            assert_eq!(aside(&path), Vec::<String>::new(), "{what}: nothing is set aside for nothing");
+            nothing_given(&store, &docs, &what);
+            nothing_given(&SqliteStore::open_reader(&path).unwrap(), &docs, &format!("{what}, a reader"));
+            let slug = format!("godwit-{}", open.replace(' ', "-"));
+            store.apply(&page_written(&store, &slug), START + HOUR).unwrap_or_else(|why| panic!("{what}: a page: {why}"));
+            store.apply(&thread_made(&store, open), START + HOUR).unwrap_or_else(|why| panic!("{what}: a thread: {why}"));
+            store.tick(START + HOUR).unwrap();
+            assert!(store.curated_apply_enrichment(&new, "any", &["never kept".into()], &[]).unwrap().stale, "{what}: an enrichment is left out");
+            nothing_given(&store, &docs, &format!("{what}, after changes"));
+        }
+        // Changed while out of use: walled off, and one page put away.
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = Actor::Member { member: store.all::<Member>().unwrap().remove(0).id };
+        let gone = store.all::<WikiPage>().unwrap().into_iter().find(|p| p.slug == "plover-roost").unwrap();
+        store.apply(&Envelope::new("wall", owner.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: alpha.clone(), compartment: Some(walls.clone()) })), START + HOUR).unwrap();
+        store.apply(&Envelope::new("away", owner, command("wiki.archive", json!({ "project": alpha, "slug": gone.slug }))), START + HOUR).unwrap();
+        nothing_given(&store, &docs, "walled off");
+        drop(store);
+        assert_eq!(tier(&path), was, "nothing of it was written meanwhile");
+        let index: i64 = Connection::open(&path).unwrap().query_row("SELECT count(*) FROM curated_fts_data WHERE id > 10", [], |row| row.get(0)).unwrap();
+        assert_eq!(index, 0, "nor made again, open after open");
+
+        folded(&path);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[from..from + sound.len()].copy_from_slice(&sound);
+        std::fs::write(&path, bytes).unwrap();
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(state(&path), counted(&path), "in use again");
+        assert_eq!(found(&store, "godwit").unwrap().len(), 3, "the pages written meanwhile");
+        assert_eq!(found(&store, "plover").unwrap(), Vec::<String>::new(), "the one put away");
+        assert_eq!(found(&store, "sandpiper").unwrap(), Vec::<String>::new(), "no enrichment");
+        assert_eq!(column(&path, &old, "superseded_by"), None, "nor an edge one wrote");
+        assert_eq!(column(&path, &new, "compartment_id"), Some(walls.to_string()), "behind its wall");
+        drop(store);
+        in_step(&path, &format!("in use again {zeroed}"));
+    }
+}
+
+/// What says the index is out of use damaged as well: made again beside
+/// itself, so it can say so.
+#[test]
+fn an_index_is_out_of_use_where_what_says_so_is_damaged_too() {
+    let (_folder, path, pages) = several("out-state");
+    damage_page(&path, &root_of("curated_doc_scope"), true);
+    damage_page(&path, &root_of("curated_state"), true);
+    for open in ["the first open", "the next"] {
+        let mut store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{open}: {why}"));
+        nothing_given(&store, &pages, open);
+        store.apply(&page_written(&store, &format!("ruff-{}", open.len())), START + HOUR).unwrap();
+        assert_eq!(state(&path).4, 1, "{open}: still to be put right");
+        assert_eq!(aside(&path), ["curated_aside_1_curated_state"], "{open}: once");
+    }
+}
+
+/// Tables are set aside so many times and no more: past that the index is
+/// out of use, never the record. So it is whichever of its tables is
+/// damaged, those FTS5 reads to say what columns it has among them, and with
+/// one of its own tables or its index gone besides: an open that leaves the
+/// index be does not look at its shape either.
+#[test]
+fn a_record_with_no_more_room_for_damaged_tables_opens_with_its_index_out_of_use() {
+    let cases = [
+        ("its words damaged", "", "curated_fts_content"),
+        ("its index damaged", "", "curated_fts_data"),
+        ("its terms damaged", "", "curated_fts_idx"),
+        ("its lengths damaged", "", "curated_fts_docsize"),
+        ("its settings damaged", "", "curated_fts_config"),
+        ("its documents damaged", "", "curated_doc"),
+        ("its documents gone", "DROP TABLE curated_doc;", "curated_fts_content"),
+        ("the index over them gone", "DROP INDEX curated_doc_scope;", "curated_fts_data"),
+        ("its words gone", "DROP TABLE curated_fts;", "curated_doc"),
+    ];
+    for (n, (what, gone, damaged)) in cases.into_iter().enumerate() {
+        let (_folder, path, pages) = several(&format!("aside-most-{n}"));
+        raw(&path, &(1..=8).map(|n| format!("CREATE TABLE curated_aside_{n}_curated_fts_content (id INTEGER PRIMARY KEY);")).collect::<String>());
+        raw(&path, &format!("UPDATE curated_state SET dirty = 1; {gone}"));
+        damage_page(&path, &root_of(damaged), true);
+        for open in ["the first open", "the next"] {
+            let what = format!("{what}: {open}");
+            let mut store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{what}: {why}"));
+            nothing_given(&store, &pages, &what);
+            nothing_given(&SqliteStore::open_reader(&path).unwrap(), &pages, &format!("{what}, a reader"));
+            store.apply(&page_written(&store, &format!("ruff-{}", open.len())), START + HOUR).unwrap_or_else(|why| panic!("{what}: a page: {why}"));
+            assert_eq!(state(&path).4, 1, "{what}: still to be put right");
+            assert_eq!(aside(&path).len(), 8, "{what}");
+        }
+        raw(&path, "DROP TABLE curated_aside_3_curated_fts_content;");
+        let store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{what}: with room: {why}"));
+        assert_eq!(found(&store, "godwit").unwrap().len(), 2, "{what}: made again");
+        assert_eq!(state(&path), counted(&path), "{what}");
+        let there: Vec<&str> = ALL_OF_IT.iter().copied().filter(|table| !gone.contains("TABLE curated_doc;") || *table != "curated_doc").filter(|table| !gone.contains("TABLE curated_fts;") || !table.starts_with("curated_fts")).collect();
+        assert_eq!(aside(&path), set_aside(3, &there), "{what}: the other rounds let go");
+    }
+}
+
+/// The first `last` events of the record, each whole.
+fn history(path: &Path, last: i64) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn.prepare("SELECT json_array(seq, rev, at, actor, cause, kind, row_kind, row_id, detail) FROM events WHERE seq <= ?1 ORDER BY seq").unwrap();
+    let rows = stmt.query_map([last], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap_or_else(|why| panic!("the history does not read: {why}"));
+    rows
+}
+
+/// A record whose index's words have a page older than the rest of the file
+/// (a write the disk lost): it names pages the words have since let go of,
+/// which hold the record's history by now. The page `also` gives, if any, is
+/// lost besides. Closed, its index in doubt; its path, the document of a page, and
+/// its last event with all of them up to it.
+fn an_old_page_among_the_words(name: &str, also: Option<&str>) -> (Folder, PathBuf, String, i64, Vec<String>) {
+    // Rows of the index's words let go of again, and events in their place.
+    const MORE: &str = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 200) \
+        INSERT INTO curated_fts_content (id, c0, c1, c2, c3) SELECT 1000 + v, 'Whimbrel', '', printf('%.1200c', 'w'), '' FROM n;";
+    const EVENTS: &str = "DELETE FROM curated_fts_content WHERE id > 1000; \
+        WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 3000) \
+        INSERT INTO events SELECT e.seq + v, e.rev, e.at, e.actor, e.cause, e.kind, e.row_kind, e.row_id, e.detail FROM n, (SELECT * FROM events ORDER BY seq DESC LIMIT 1) e;";
+    let leaves = |path: &Path, table: &str| -> Vec<i64> {
+        let conn = Connection::open(path).unwrap();
+        let mut stmt = conn.prepare("SELECT pageno FROM dbstat WHERE name = ?1 AND pagetype = 'leaf' ORDER BY path").unwrap();
+        let pages = stmt.query_map([table], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        pages
+    };
+    let (folder, path, [page, _]) = several_of(name, 600);
+    raw(&path, MORE);
+    let (from, stale) = page_bytes(&path, &root_of("curated_fts_content"));
+    let named = leaves(&path, "curated_fts_content");
+    raw(&path, EVENTS);
+    let shared = leaves(&path, "events").iter().filter(|page| named.contains(page)).count();
+    assert!(shared > 10, "the premise: pages the old one names are the history's: {shared}");
+    let last = counted(&path).2;
+    let was = history(&path, last);
+    assert!(was.len() > 3000, "the premise");
+
+    put_back(&path, also, from, &stale);
+    (folder, path, page, last, was)
+}
+
+/// The closed record's index in doubt, the page `also` gives lost, if any,
+/// and at `from` the `stale` page that was there once.
+fn put_back(path: &Path, also: Option<&str>, from: usize, stale: &[u8]) {
+    raw(path, "UPDATE curated_state SET dirty = 1");
+    match also {
+        Some(also) => damage_page(path, also, true),
+        None => folded(path),
+    }
+    let mut bytes = std::fs::read(path).unwrap();
+    assert_ne!(&bytes[from..from + stale.len()], stale, "the premise: the page changed since");
+    bytes[from..from + stale.len()].copy_from_slice(stale);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// [`an_old_page_among_the_words`], but it is the index over the documents
+/// that has the old page; what it names is the history's by now (`taken`),
+/// or free.
+fn an_old_page_over_the_documents(name: &str, also: Option<&str>, taken: bool) -> (Folder, PathBuf, [String; 2], i64, Vec<String>) {
+    let ask = |path: &Path, sql: &str| -> i64 { Connection::open(path).unwrap().query_row(sql, [], |row| row.get(0)).unwrap() };
+    let (folder, path, pages) = several_of(name, 0);
+    // So many that its first page names all the others, and not two that do.
+    raw(&path, "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 1500) \
+        INSERT INTO curated_doc (fts, doc_id, kind, row_id, audience, at, title) SELECT 100000 + v, 'x' || v, 'wiki', 'x', printf('%.60c', 'a') || v, v, 't' FROM n;");
+    let (from, stale) = page_bytes(&path, &root_of("curated_doc_scope"));
+    raw(&path, "DELETE FROM curated_doc WHERE fts > 100000;");
+    if taken {
+        raw(&path, "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 6000) \
+            INSERT INTO events SELECT e.seq + v, e.rev, e.at, e.actor, e.cause, e.kind, e.row_kind, e.row_id, e.detail FROM n, (SELECT * FROM events ORDER BY seq DESC LIMIT 1) e;");
+    }
+    let last = counted(&path).2;
+    let was = history(&path, last);
+    put_back(&path, also, from, &stale);
+    let shared = ask(&path, "SELECT count(*) FROM dbstat WHERE name = 'events' AND pageno IN (SELECT pageno FROM dbstat WHERE name = 'curated_doc_scope')");
+    let free = ask(&path, "PRAGMA freelist_count");
+    assert!(if taken { shared > 10 } else { shared == 0 && free > 10 }, "the premise: {shared} pages it names are the history's, {free} free");
+    (folder, path, pages, last, was)
+}
+
+/// Opened twice, its index in doubt each time, with many changes after each:
+/// `opened` finds each as it should be, and the history stays whole, what
+/// the changes wrote to it as well.
+fn history_kept_through_changes(path: &Path, last: i64, was: Vec<String>, opened: impl Fn(&SqliteStore, &str)) {
+    let (mut last, mut was) = (last, was);
+    for open in ["the first open", "the next"] {
+        let mut store = SqliteStore::open(path).unwrap_or_else(|why| panic!("{open}: {why}"));
+        opened(&store, open);
+        history_kept(path, last, &was, open);
+        let changes: Vec<Envelope> = (0..400).map(|n| thread_made(&store, &format!("{open} {n}"))).collect();
+        for done in store.apply_all(&changes, START + HOUR) {
+            done.unwrap_or_else(|why| panic!("{open}: a change is taken: {why:?}"));
+        }
+        drop(store);
+        history_kept(path, last, &was, &format!("{open}, after changes"));
+        let before = last;
+        last = counted(path).2;
+        assert!(last >= before + 400, "{open}: the premise, as many events written");
+        was = history(path, last);
+        raw(path, "UPDATE curated_state SET dirty = 1");
+    }
+}
+
+/// The history up to `last` is as it `was`, and SQLite finds nothing wrong.
+fn history_kept(path: &Path, last: i64, was: &[String], what: &str) {
+    assert!(history(path, last) == was, "{what}: the history is as it was");
+    let said: String = Connection::open(path).unwrap().query_row("PRAGMA integrity_check('events')", [], |row| row.get(0)).unwrap();
+    assert_eq!(said, "ok", "{what}");
+}
+
+/// A damaged table left in the record is never written to: what was written
+/// or deleted through one with an old page would be the history's.
+#[test]
+fn a_damaged_table_that_names_pages_of_the_history_leaves_the_history_alone() {
+    // Another of its own pages gone, so SQLite cannot drop it.
+    let (_folder, path, page, last, was) = an_old_page_among_the_words("shared", Some("SELECT pageno FROM dbstat WHERE name = 'curated_fts_content' AND pagetype = 'leaf' ORDER BY path LIMIT 1 OFFSET 1"));
+    for open in ["the first open", "the next"] {
+        let mut store = SqliteStore::open(&path).unwrap_or_else(|why| panic!("{open}: {why}"));
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "{open}: left");
+        assert_eq!(found(&store, "plover").unwrap(), std::slice::from_ref(&page), "{open}: made again beside it");
+        store.apply(&page_written(&store, &format!("ruff-{}", open.len())), START + HOUR).unwrap_or_else(|why| panic!("{open}: a change is taken: {why}"));
+        drop(store);
+        history_kept(&path, last, &was, open);
+        // Looked through by the next open as well.
+        raw(&path, "UPDATE curated_state SET dirty = 1");
+    }
+}
+
+/// Nor is it dropped where one set aside with it cannot be, though SQLite
+/// would: the pages it names would be free, whole until something is written,
+/// and written over by the changes that follow.
+#[test]
+fn a_table_that_names_pages_of_the_history_is_not_dropped_beside_a_damaged_one() {
+    let (_folder, path, page, last, was) = an_old_page_among_the_words("beside", Some(&root_of("curated_doc")));
+    history_kept_through_changes(&path, last, was, |store, open| {
+        assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "{open}: left together");
+        assert_eq!(found(store, "plover").unwrap(), std::slice::from_ref(&page), "{open}: made again beside them");
+    });
+}
+
+/// Nor where nothing else is damaged, so SQLite would drop it as any other:
+/// whether the open would write to it or make it again for its shape.
+#[test]
+fn a_table_that_names_pages_of_the_history_is_not_dropped_though_it_reads() {
+    for (n, (what, sql)) in [("in doubt", ""), ("of another shape", "DROP INDEX curated_doc_scope;")].into_iter().enumerate() {
+        let (_folder, path, page, last, was) = an_old_page_among_the_words(&format!("alone-{n}"), None);
+        raw(&path, sql);
+        history_kept_through_changes(&path, last, was, |store, open| {
+            assert_eq!(aside(&path), set_aside(1, ALL_OF_IT), "{what}: {open}: left together");
+            assert_eq!(found(store, "plover").unwrap(), std::slice::from_ref(&page), "{what}: {open}: made again beside them");
+        });
+    }
+}
+
+/// The index over the documents with such a page, which has to be dropped
+/// for another to take its name: it is not, whatever else is damaged, and
+/// whoever has the pages it names by now, or no one. The record opens with
+/// the tier out of use.
+#[test]
+fn an_index_that_names_pages_of_the_history_is_not_dropped() {
+    let cases = [("nothing else", None, true), ("the documents", Some("curated_doc"), true), ("the words", Some("curated_fts_content"), true), ("nothing else, and they are free", None, false)];
+    for (n, (what, also, taken)) in cases.into_iter().enumerate() {
+        let (_folder, path, pages, last, was) = an_old_page_over_the_documents(&format!("over-{n}"), also.map(root_of).as_deref(), taken);
+        history_kept_through_changes(&path, last, was, |store, open| {
+            nothing_given(store, &pages, &format!("{what}: {open}"));
+            assert_eq!(aside(&path), Vec::<String>::new(), "{what}: {open}: nothing is set aside for nothing");
+        });
     }
 }
 

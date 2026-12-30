@@ -1002,6 +1002,8 @@ const OPENCODE_CONFIG_VAR: &str = "OPENCODE_CONFIG";
 const OPENCODE_CONFIG_DIR_VAR: &str = "OPENCODE_CONFIG_DIR";
 /// OpenCode's global config folder, in a mode's home.
 const OPENCODE_CONFIG_DIR: &str = ".opencode-config";
+/// The file in it that is the node's own ([`write_mode_home`]).
+const OPENCODE_GLOBAL_CONFIG: &str = "opencode.json";
 /// OpenCode's global config folder, in its shared home.
 const OPENCODE_SHARED_CONFIG_DIR: &str = "xdg/config/opencode";
 /// OpenCode's settings, in a home: one of each mode's own.
@@ -1050,7 +1052,10 @@ pub fn mode_home(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf,
 /// where that is no plain path in its home (`{home}/…`, each part of it named
 /// once: no `//`, `.`, `..`, `\` or `/` at its end): each mode's home has one of
 /// its own there, and nowhere else, and it is told from its other files by
-/// how it is written.
+/// how it is written. Nor may it be the `opencode.json` of a mode's global
+/// config folder, in whatever letters: that one is the node's, which writes its
+/// own over it for the gateway's runs and takes it away for the account's
+/// ([`write_mode_home`]).
 fn opencode_config(home: Option<&pill_proto::wire::HarnessHome>) -> Result<&str, String> {
     let Some(named) = home.and_then(|home| home.env.get(OPENCODE_CONFIG_VAR)).map(|named| named.trim()) else { return Ok(OPENCODE_CONFIG) };
     let plain = named.strip_prefix("{home}/").is_some_and(|rest| {
@@ -1058,7 +1063,13 @@ fn opencode_config(home: Option<&pill_proto::wire::HarnessHome>) -> Result<&str,
             && rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
             && std::path::Path::new(rest).components().all(|part| matches!(part, std::path::Component::Normal(_)))
     });
-    if plain { Ok(named) } else { Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: OpenCode's settings are read only from a file in its home ({{home}}/…)")) }
+    if !plain {
+        return Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: OpenCode's settings are read only from a file in its home ({{home}}/…)"));
+    }
+    if named.eq_ignore_ascii_case(&format!("{{home}}/{OPENCODE_CONFIG_DIR}/{OPENCODE_GLOBAL_CONFIG}")) {
+        return Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: Pill writes that file itself, over any other. Name another file in its home, such as `{OPENCODE_CONFIG}`"));
+    }
+    Ok(named)
 }
 
 /// [`opencode_config`] of `harness`, OpenCode: its shipped place where what
@@ -1102,10 +1113,10 @@ fn opencode_config_dir(paths: &Paths, harness: &str, mode: RunAuth) -> Result<Pa
     Ok(mode_home(paths, harness, mode)?.join(OPENCODE_CONFIG_DIR))
 }
 
-/// Whether `harness`'s settings write an `opencode.jsonc` in OpenCode's shared
-/// home, for both its modes.
-fn writes_shared_jsonc(harness: &HarnessSettings) -> bool {
-    shared_files(harness).iter().any(|file| file.path.trim().strip_prefix("{home}/") == Some(OPENCODE_SHARED_JSONC))
+/// The `opencode.jsonc` that `harness`'s settings write in OpenCode's shared
+/// home, for both its modes, if they do.
+fn shared_jsonc(harness: &HarnessSettings) -> Option<&SettingsFile> {
+    shared_files(harness).into_iter().rfind(|file| file.path.trim().strip_prefix("{home}/") == Some(OPENCODE_SHARED_JSONC))
 }
 
 /// Keeps OpenCode from reading a config of its shared home's under either
@@ -1140,7 +1151,7 @@ fn retire_shared_opencode_config(harness: &HarnessSettings, home: &std::path::Pa
             Err(err) => return Err(format!("{}: {err}", folder.display())),
         }
     }
-    let written = writes_shared_jsonc(harness);
+    let written = shared_jsonc(harness).is_some();
     for (name, retire) in [(OPENCODE_MODE_CONFIG, remove_entry as fn(&std::path::Path) -> Result<(), String>), (OPENCODE_SHARED_JSONC, put_aside)] {
         if name == OPENCODE_SHARED_JSONC && written {
             continue;
@@ -1348,20 +1359,33 @@ fn write_mode_home(
     let fill = file_fill(settings, harness, tools, &root, paths);
     let mut written = 0;
     let mut providers = OPENCODE_GATEWAY_PROVIDERS.to_vec();
+    if let (ModeHomeKind::OpenCode, RunAuth::Api, Some(file)) = (kind, mode, shared_jsonc(harness)) {
+        let said = fill.fill(&file.body).and_then(|body| opencode_jsonc(&body)).map_err(|why| format!("{}: {why}", file.path))?;
+        providers = opencode_providers_left(providers, &said);
+    }
     for file in files {
         let at = mode_target(&root, &file.path)?;
         let body = render_file(harness, file, &fill, targets, &at, takes_switch)?;
         let body = with_mode_providers(harness, mode, &file.path, body)?;
         if is_opencode_config(harness, &file.path) {
-            providers = opencode_providers_left(&body);
+            providers = opencode_providers_left(providers, &serde_json::from_str(&body).unwrap_or_default());
         }
         if crate::grants::write_private(paths, &root, &at, &body)? {
             written += 1;
         }
     }
     // Last, so nothing its settings write is left in its place.
+    //
+    // Needed beside [`gateway_policies`], though both name the gateway's
+    // providers alone. OpenCode fills in `{env:…}` in a config's text before it
+    // reads it as JSON, so a variable named in any string of the settings can
+    // close that string and add a whole `policies` list, which nothing here saw
+    // and which rules after `enabled_providers` in its own file. This file is
+    // the first OpenCode reads, and the first that rules on a provider decides:
+    // it alone keeps the providers signed in on the account out of such a run.
+    // So nothing of the settings' text ever goes in it.
     if kind == ModeHomeKind::OpenCode {
-        let at = root.join(OPENCODE_CONFIG_DIR).join("opencode.json");
+        let at = root.join(OPENCODE_CONFIG_DIR).join(OPENCODE_GLOBAL_CONFIG);
         match mode {
             RunAuth::Api => {
                 let rules = serde_json::json!({ "$schema": "https://opencode.ai/config.json", "enabled_providers": providers });
@@ -1482,7 +1506,7 @@ fn link_opencode_config_dir(harness: &HarnessSettings, home: &std::path::Path, r
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect();
-    let written = writes_shared_jsonc(harness);
+    let written = shared_jsonc(harness).is_some();
     // Its config files (and those put aside), in whatever letters: on macOS
     // and Windows OpenCode opens one written otherwise too.
     let apart = |name: &str| name.starts_with('.') || (name.to_ascii_lowercase().starts_with("opencode.json") && !(written && name == JSONC));
@@ -2617,11 +2641,78 @@ fn gateway_policies(policies: &Value) -> Result<Value, String> {
     Ok(kept.into())
 }
 
-/// The gateway's providers that `body`, OpenCode's settings as
-/// [`with_mode_providers`] gives them, denies in none of its rules: the last
-/// one that matches decides.
-fn opencode_providers_left(body: &str) -> Vec<&'static str> {
-    let doc: Value = serde_json::from_str(body).unwrap_or_default();
+/// `body`, an `opencode.jsonc` of the settings' own: JSON with comments and
+/// commas at the end of a list. One with nothing in it but those comments says
+/// nothing, as OpenCode has it. An error where it cannot be read as an object:
+/// it may deny a provider of the gateway's, and nobody would know. In words
+/// that quote none of it.
+fn opencode_jsonc(body: &str) -> Result<Value, String> {
+    let json = plain_json(body);
+    if json.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let read = serde_json::from_str::<Value>(&json).ok().filter(Value::is_object);
+    read.ok_or_else(|| "not a JSON object (comments and trailing commas are fine), so which of Pill's providers it denies cannot be told".to_owned())
+}
+
+/// `text`, JSON with comments, as plain JSON: a space for each comment, and
+/// no comma before a `]` or `}`. What a string holds is left as it is, and so
+/// is a comment that never ends, which is no JSON.
+fn plain_json(text: &str) -> String {
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = String::with_capacity(rest.len());
+    // Where the last comma is in `out`, while only blanks have followed it.
+    let mut comma = None;
+    while let Some(next) = rest.chars().next() {
+        let comment = if rest.starts_with("//") {
+            Some(rest.find(['\n', '\r']).unwrap_or(rest.len()))
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            inner.find("*/").map(|end| end + 4)
+        } else {
+            None
+        };
+        if let Some(end) = comment {
+            out.push(' ');
+            rest = &rest[end..];
+            continue;
+        }
+        let mut end = next.len_utf8();
+        match next {
+            '"' => {
+                let mut escaped = false;
+                let close = rest[1..].find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                end = close.map_or(rest.len(), |at| at + 2);
+                comma = None;
+            }
+            ',' => comma = Some(out.len()),
+            ']' | '}' => {
+                if let Some(at) = comma.take() {
+                    out.remove(at);
+                }
+            }
+            blank if blank.is_ascii_whitespace() => {}
+            _ => comma = None,
+        }
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// Those of `providers`, the gateway's, that `doc`, one of OpenCode's configs,
+/// does not deny in its rules: the last one that matches decides. Its
+/// `enabled_providers` denies none: the gateway's list stands in its place.
+///
+/// Asked of each config a run through the gateway reads (an `opencode.jsonc`
+/// of the settings' own, and the file `OPENCODE_CONFIG` names, as
+/// [`with_mode_providers`] gives it), as the node's own global config comes
+/// before both and would allow what either denies. One that any of them denies
+/// is left out, even where OpenCode alone would have had the other allow it.
+fn opencode_providers_left(providers: Vec<&'static str>, doc: &Value) -> Vec<&'static str> {
     let list = |at: &str| doc.pointer(at).and_then(Value::as_array).into_iter().flatten();
     let disabled = list("/disabled_providers").filter_map(|id| Some((id.as_str()?, false)));
     let ruled = list("/experimental/policies")
@@ -2629,7 +2720,7 @@ fn opencode_providers_left(body: &str) -> Vec<&'static str> {
         .filter(|rule| rule["action"] == OPENCODE_PROVIDER_USE)
         .filter_map(|rule| Some((rule["resource"].as_str()?, rule["effect"] != "deny")));
     let rules: Vec<(&str, bool)> = disabled.chain(ruled).collect();
-    OPENCODE_GATEWAY_PROVIDERS.into_iter().filter(|id| rules.iter().rev().find(|(resource, _)| opencode_matches(resource, id)).is_none_or(|(_, allowed)| *allowed)).collect()
+    providers.into_iter().filter(|id| rules.iter().rev().find(|(resource, _)| opencode_matches(resource, id)).is_none_or(|(_, allowed)| *allowed)).collect()
 }
 
 /// Whether `resource`, as an OpenCode rule names it, is the provider `id`: `*`
@@ -3652,6 +3743,117 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// OpenCode fills in `{env:…}` in a config's text before it reads it, so a
+    /// variable can add rules to the settings' file that the node never saw.
+    /// The global file the node writes is read first and rules on every
+    /// provider, so those signed in on the account stay out all the same.
+    #[test]
+    fn a_variable_that_adds_rules_to_opencodes_settings_lets_no_other_provider_in() {
+        let dir = scratch("opencode-injected-policies");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let mut body: Value = serde_json::from_str(&settings.harnesses[0].files[0].body).unwrap();
+        body["username"] = "{env:WHO}".into();
+        settings.harnesses[0].files[0].body = body.to_string();
+        let home = prepare_home(&settings.harnesses[0], &paths).unwrap();
+        write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap();
+        // As OpenCode reads one: its text filled in, then parsed.
+        let who = r#"me","policies":[{"action":"provider.use","resource":"*","effect":"allow"}],"shell":"sh"#;
+        let read = |at: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(home.join(".modes/api").join(at)).unwrap().replace("{env:WHO}", who)).unwrap() };
+        let (global, config) = (read(".opencode-config/opencode.json"), read(OPENCODE_MODE_CONFIG));
+        assert_eq!(config["policies"][0]["resource"], "*", "the rule is in: {config}");
+        assert_eq!(global, json!({ "$schema": "https://opencode.ai/config.json", "enabled_providers": OPENCODE_GATEWAY_PROVIDERS }));
+        // The last rule of a config that matches is its word, and the first
+        // config with one decides.
+        let word = |config: &Value, id: &str| -> Option<bool> {
+            let listed = config["enabled_providers"].as_array().map(|list| list.iter().any(|said| said == id));
+            let ruled = config["policies"].as_array().into_iter().flatten().rev().find(|rule| opencode_matches(rule["resource"].as_str().unwrap(), id));
+            ruled.map(|rule| rule["effect"] == "allow").or(listed)
+        };
+        let may = |configs: &[&Value], id: &str| configs.iter().find_map(|config| word(config, id)).unwrap_or(true);
+        assert!(may(&[&config], "anthropic"), "without the node's own file it would be let in");
+        assert!(!may(&[&global, &config], "anthropic"));
+        assert!(OPENCODE_GATEWAY_PROVIDERS.iter().all(|id| may(&[&global, &config], id)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A provider of the gateway's that an `opencode.jsonc` of the settings'
+    /// own denies is kept from the gateway's runs, as one denied in the file
+    /// `OPENCODE_CONFIG` names is; neither lets in one the other denies, or any
+    /// other provider. One that cannot be read stops the gateway's runs alone.
+    #[test]
+    fn a_provider_an_opencode_jsonc_denies_is_kept_from_the_gateways_runs() {
+        let dir = scratch("opencode-jsonc-denies");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let shipped_body: Value = serde_json::from_str(&settings.harnesses[0].files[0].body).unwrap();
+        settings.harnesses[0].files.push(SettingsFile { path: format!("{{home}}/{OPENCODE_SHARED_JSONC}"), body: String::new() });
+        let home = prepare_home(&settings.harnesses[0], &paths).unwrap();
+        let mut left = |jsonc: &str, config: Value| -> Result<Value, String> {
+            let files = &mut settings.harnesses[0].files;
+            let mut body = shipped_body.clone();
+            body.as_object_mut().unwrap().extend(config.as_object().unwrap().clone());
+            (files[0].body, files[1].body) = (body.to_string(), jsonc.to_owned());
+            write_files(&settings, Some(("opencode", RunAuth::Account)), &paths).unwrap();
+            assert!(!home.join(".modes/account/.opencode-config/opencode.json").exists(), "its account's: {jsonc}");
+            write_files(&settings, Some(("opencode", RunAuth::Api)), &paths)?;
+            assert_eq!(std::fs::read_to_string(home.join(".modes/api/.opencode-config/opencode.jsonc")).unwrap(), jsonc, "as it was written");
+            let rules: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".modes/api/.opencode-config/opencode.json")).unwrap()).unwrap();
+            Ok(rules["enabled_providers"].clone())
+        };
+        let rule = |resource: &str, effect: &str| json!({ "action": "provider.use", "resource": resource, "effect": effect });
+        let all = json!(OPENCODE_GATEWAY_PROVIDERS);
+        let but_google = json!(["pill", "pill-openai", "pill-chat"]);
+        for (jsonc, want) in [
+            ("{}".to_owned(), &all),
+            (json!({ "policies": [rule("pill-google", "deny")] }).to_string(), &but_google),
+            (json!({ "experimental": { "policies": [rule("pill-google", "deny")] } }).to_string(), &but_google),
+            (json!({ "disabled_providers": ["pill-google", "anthropic"] }).to_string(), &but_google),
+            (json!({ "policies": [rule("*", "deny"), rule("pill", "allow"), rule("anthropic", "allow")] }).to_string(), &json!(["pill"])),
+            (json!({ "policies": [rule("pill-google", "deny"), rule("pill*", "allow")] }).to_string(), &all),
+            ("// mine\n{\n  /* not\n  this */ \"disabled_providers\": [\n    \"pill-google\", // nor this\n  ],\n}\n".to_owned(), &but_google),
+            // A list of its own, or an allow of others, changes nothing.
+            (json!({ "enabled_providers": ["anthropic"], "policies": [rule("anthropic", "allow")] }).to_string(), &all),
+        ] {
+            assert_eq!(&left(&jsonc, json!({})).unwrap(), want, "{jsonc}");
+        }
+        // Denied in either.
+        let denies = json!({ "policies": [rule("pill-google", "deny")] });
+        assert_eq!(left(&denies.to_string(), json!({ "disabled_providers": ["pill-chat"] })).unwrap(), json!(["pill", "pill-openai"]));
+        assert_eq!(left(&json!({ "policies": [rule("*", "allow")] }).to_string(), denies).unwrap(), but_google);
+        // As Python writes an emoji, and marks of a comment or a list in a string.
+        let escaped = r#"{ "username": "\ud83d\ude00 \" // ,] /* ,}", "disabled_providers": ["pill-google"] }"#;
+        assert_eq!(left(escaped, json!({})).unwrap(), but_google);
+        // Nothing in it, or only comments: it denies none.
+        for nothing in ["", " \n", "// mine\n", "/* mine */ // {"] {
+            assert_eq!(left(nothing, json!({})).unwrap(), all, "{nothing:?}");
+        }
+        let deep = "[".repeat(5_000);
+        for wrong in ["[]", "{ \"sk-mine\": ", "\"sk-mine\"", "{\"a\": '日本'}", "{\"a\": 'aé'}", "{\"a\": '''sk-mine'", "{} /* sk-mine", &deep] {
+            let refused = left(wrong, json!({})).unwrap_err();
+            assert!(refused.contains("opencode.jsonc") && refused.contains("not a JSON object") && !refused.contains("sk-mine"), "{refused}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Comments and trailing commas go, and nothing in a string does.
+    #[test]
+    fn json_with_comments_is_read_as_plain_json() {
+        for (text, want) in [
+            ("{\"a\": [1, 2, /* two */ ], // end\r}", json!({ "a": [1, 2] })),
+            ("\u{feff}{\"a\": {\"b\": 1,\n},}//", json!({ "a": { "b": 1 } })),
+            (r#"{"url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}",}"#, json!({ "url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}" })),
+            (r#"{"é": "日本", /* 日本 */ "e": "\ud83d\ude00",}"#, json!({ "é": "日本", "e": "😀" })),
+        ] {
+            assert_eq!(serde_json::from_str::<Value>(&plain_json(text)).unwrap(), want, "{text}");
+        }
+        for wrong in ["{\"a\": 1/**/2}", "[1,,]", "{\"a\": 1} /*", "{\"a\": 1} /*/", "{\"a\": \"b}", "{\"a\": \"\\", "/", "{\"a\" 1}"] {
+            assert!(serde_json::from_str::<Value>(&plain_json(wrong)).is_err(), "{wrong}");
+        }
+    }
+
     /// A rule's resource matches a provider as OpenCode matches it.
     #[test]
     fn an_opencode_rule_names_a_provider_as_opencode_reads_it() {
@@ -3889,6 +4091,40 @@ mod tests {
         twice.env.insert(OPENCODE_CONFIG_VAR.into(), OPENCODE_CONFIG.into());
         let refused = env_for(&settings, &twice, Some("tok"), Some("a-model"), RunAuth::Api, &paths).unwrap_err();
         assert!(refused.contains(own) && refused.contains(OPENCODE_CONFIG), "{refused}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `OPENCODE_CONFIG` naming the file the node writes itself in each mode's
+    /// global config folder: no run in either mode starts on it, nor a sign-in,
+    /// and what to name in its place is said. Any other in that folder's place
+    /// or by that name is one's own.
+    #[test]
+    fn opencode_settings_may_not_name_the_nodes_own_global_config() {
+        let dir = scratch("opencode-own-global-config");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let shipped = settings.harnesses[0].clone();
+        let name = |named: &str| {
+            let mut table = shipped.clone();
+            table.home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), named.into());
+            table.files[0].path = named.into();
+            table.account.as_mut().unwrap().files[0].path = named.into();
+            table
+        };
+        for named in ["{home}/.opencode-config/opencode.json", " {home}/.opencode-config/opencode.json ", "{home}/.OpenCode-Config/OPENCODE.json"] {
+            let table = name(named);
+            for mode in [RunAuth::Api, RunAuth::Account] {
+                let refused = env_for(&settings, &table, Some("tok"), Some("a-model"), mode, &paths).unwrap_err();
+                assert!(refused.contains(named.trim()) && refused.contains("Pill writes that file itself") && refused.contains(OPENCODE_CONFIG), "{mode:?}: {refused}");
+                assert_eq!(home_env(&table, &paths).unwrap_err(), refused, "nor a sign-in");
+            }
+        }
+        for named in ["{home}/opencode.json", "{home}/mine/.opencode-config/opencode.json"] {
+            for mode in [RunAuth::Api, RunAuth::Account] {
+                env_for(&settings, &name(named), Some("tok"), Some("a-model"), mode, &paths).unwrap();
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -403,6 +403,12 @@ pub struct SandboxJobs {
     /// The provider a job that names none runs on (heavy jobs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heavy: bool,
+    /// Only a job that names it, or a sandbox of it, runs there now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned_only: bool,
+    /// When that ends by itself. None: once it is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_until: Option<Millis>,
 }
 
 /// One of the three groups.

@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit -p .",
     "test:vectors": "node scripts/gen-push-vectors.mjs --check",
     "test:sync": "node --test scripts/sync-web.test.mjs",
-    "test:ios": "node --test scripts/ios-fullscreen.test.mjs scripts/ios-scene.test.mjs scripts/ios-keyboard-accessory.test.mjs scripts/ipad-shortcuts-bar.test.mjs",
+    "test:ios": "node --test scripts/ios-fullscreen.test.mjs scripts/ios-scene.test.mjs scripts/ios-keyboard-accessory.test.mjs scripts/ipad-shortcuts-bar.test.mjs scripts/ios-promotion.test.mjs",
     "test:files": "node --test scripts/file-save-contract.test.mjs",
     "test:store": "node --test scripts/store-hardening.test.mjs",
     "test:orientation": "node --test scripts/mobile-orientation.test.mjs",

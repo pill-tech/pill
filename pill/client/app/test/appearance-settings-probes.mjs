@@ -121,6 +121,56 @@ export const CHECKS = [
     },
   },
   {
+    name: "the preview is pinned on the bar's foot and never over the Name: at the top and scrolled, a notch over the pane or none, with a draft and larger text",
+    async run(app) {
+      // The device's top inset, stood in for on the root: no engine but Chrome can be told one.
+      const notch = (px) => app.run(`(document.documentElement.style.${px === null ? "removeProperty('--u-safe-t')" : `setProperty('--u-safe-t', '${px}px')`}, true)`);
+      const LOOK = `(() => {
+        const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main');
+        const bar = r(document.querySelector('.us-page > .u-bar')), pv = r(document.querySelector('.ap-build-pv')), i = document.querySelector('.ap-name input'), at = r(i);
+        return { y: Math.round(m.scrollTop), most: Math.floor(m.scrollHeight - m.clientHeight), stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(document.querySelector('.ap-build-pv')).position, pane: r(m).top, bar: [bar.top, bar.bottom], pv: [pv.top, pv.bottom],
+          fade: parseFloat(getComputedStyle(document.querySelector('.ap-build-pv'), '::after').height), card: r(document.querySelector('.ap-build-c > :first-child')).top, name: r(document.querySelector('.ap-name')).top, start: r(${row("Start from")}).top,
+          pressed: document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === i, draft: !!document.querySelector('.ap-draft') };
+      })()`;
+      try {
+        for (const [w, h, top] of app.touch ? [[390, 844, 59], [390, 844, 0], [834, 1194, 24], [1194, 834, 24]] : [[1100, 900, 0]]) {
+          await app.size(w, h);
+          await app.until(`innerWidth === ${w}`, 5_000);
+          await notch(top);
+          await set(app, { theme: "nord" });
+          await builder(app);
+          for (const draft of [false, true]) {
+            if (draft) await app.run(typeHex("line", "#445566"));
+            for (const fontScale of [100, 125, 150]) {
+              // 125 is the most the app offers; past it the scale is stood in for, so the bar's height is never a table of steps.
+              await app.run(`(__pillAppearance.changeDevice({ fontScale: ${Math.min(fontScale, 125)} }), ${fontScale > 125 ? `document.documentElement.style.setProperty('--u-scale', '${fontScale / 100}'), ` : ""}document.querySelector('.us-main').scrollTo(0, 0), true)`);
+              await wait(400);
+              const at = `${w}x${h}, ${top}px of notch, ${fontScale}%${draft ? ", a draft" : ""}`;
+              const rest = await app.run(LOOK);
+              assert.deepEqual([rest.y, rest.stacked, rest.pinned, rest.draft], [0, true, "sticky", draft], `${at}: ${J(rest)}`);
+              assert.ok(rest.pane >= top - 0.5 && rest.pane <= top + 16 && Math.abs(rest.bar[0] - rest.pane) <= 1, `the pane and its bar start under the notch, once, ${at}: ${J(rest)}`);
+              assert.ok(Math.abs(rest.pv[0] - rest.bar[1]) <= 1, `on the bar's foot at the top, ${at}: ${J(rest)}`);
+              assert.ok(rest.card >= rest.pv[1] + rest.fade - 0.6 && rest.name >= rest.pv[1] && rest.start > rest.name, `the Name and Start from are clear of it, ${at}: ${J(rest)}`);
+              assert.equal(rest.pressed, true, `the Name takes a press, ${at}: ${J(rest)}`);
+              for (const y of [6, 60, 600]) {
+                const down = await app.run(`(async () => { document.querySelector('.us-main').scrollTo(0, ${y}); await new Promise((r) => setTimeout(r, 120)); return ${LOOK}; })()`);
+                assert.ok(Math.abs(down.y - Math.min(y, down.most)) <= 1 && down.y > 0, `${y}px down, ${at}: ${J(down)}`);
+                assert.ok(Math.abs(down.bar[0] - rest.bar[0]) <= 1 && Math.abs(down.pv[0] - down.bar[1]) <= 1, `still on its foot ${y}px down, ${at}: ${J(down)}`);
+              }
+            }
+          }
+          await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
+          await app.reload();
+          await clean(app);
+        }
+      } finally {
+        await notch(null);
+      }
+      await app.size(...SIZES[app.touch ? "finger" : "mouse"][app.touch ? 1 : 0]);
+      await clean(app);
+    },
+  },
+  {
     name: "a page opened from far down another starts at its top: the builder with its Name in view, Appearance again after Save",
     async run(app) {
       await page(app);

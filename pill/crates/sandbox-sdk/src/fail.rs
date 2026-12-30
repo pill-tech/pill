@@ -29,6 +29,9 @@ pub mod codes {
     pub const INBOUND_CLOSED: &str = "inbound_closed";
     pub const BAD_ANSWER: &str = "bad_answer";
     pub const BAD_STDIN: &str = "bad_stdin";
+    /// A size `create` cannot give, refused before anything was made: the
+    /// hub tries the next provider and counts nothing against this one.
+    pub const SIZE_REFUSED: &str = "size_refused";
     pub const CREATE_FAILED: &str = "create_failed";
     pub const RESUME_FAILED: &str = "resume_failed";
     pub const SANDBOX_STOPPING: &str = "sandbox_stopping";

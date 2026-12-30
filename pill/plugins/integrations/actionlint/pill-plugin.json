@@ -70,10 +70,10 @@
     "summary_line": "actionlint: lint GitHub Actions workflow files for syntax, expression, input and script mistakes.",
     "recommend_when": "Use to check GitHub Actions workflow YAML before pushing: syntax, ${{ }} expressions, action inputs, runner labels, and untrusted inputs reaching run scripts. Not for running CI or reading its results (GitHub).",
     "capability_tags": ["github-actions", "workflows", "lint", "yaml"],
-    "quick_examples": ["actionlint", "actionlint .github/workflows/ci.yml", "actionlint -format '{{json .}}' .github/workflows/*.yml"],
+    "quick_examples": ["actionlint /absolute/path/to/repo/.github/workflows/ci.yml", "actionlint -format '{{json .}}' /absolute/path/to/repo/.github/workflows/ci.yml /absolute/path/to/repo/.github/workflows/release.yml"],
     "safety_notes": [
       "Offline: it reads workflow files and runs shellcheck or pyflakes from PATH when they are installed; choosing another program for them (-shellcheck, -pyflakes) is refused.",
-      "-init-config writes .github/actionlint.yaml: Standard only."
+      "Name each workflow file by absolute path: with none named, actionlint looks for the Git project around the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so it finds none (and no shell expands *). For the same reason -init-config, which writes .github/actionlint.yaml into that project, does not work here; it is Standard only."
     ]
   }
 }

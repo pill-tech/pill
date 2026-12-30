@@ -51,6 +51,7 @@ const float BTOP = .46;         // the body's open end
 const float CBOT = -.02;        // the cap's open end
 const float IOR = 1.47;
 const float FAR = 1e8;
+float gLit = 0.;          // metal on a dark page mirrors the lit room, not the page (uDark 2: a small picture)
 float gJ = 0.;            // this sample's own shift, so a spread highlight has no steps
 
 float sq(float x){ return x*x; }
@@ -84,7 +85,7 @@ vec3 room(vec3 d, float rough, float thru){
   float R = card(d, rim, rr, vec2(.20, 1.3), s);
   float R2 = card(d, rim2, r2, vec2(.12, 1.0), s);
   float up = smoothstep(-.9, 1., d.y);
-  if (uDark > .5) {
+  if (uDark > .5 && gLit < .5) {
     vec3 base = mix(uGround * .55, uGround * 1.6 + .012, up);
     float back = smoothstep(.15, -.75, d.z);
     base = mix(base, mix(uGround * 1.5 + .018, uGround, thru), back);
@@ -102,7 +103,7 @@ vec3 room(vec3 d, float rough, float thru){
   base = mix(base, mix(vec3(.20), uGround, thru), back);
   // Two dark flags beside a bright set: they draw the edges of glass and metal on a pale page.
   float flag = card(d, normalize(vec3(-.97, .0, -.12)), vec3(0,1,0), vec2(1.4, .24), s + .04) + card(d, normalize(vec3(.93, .0, -.34)), vec3(0,1,0), vec2(1.4, .26), s + .04);
-  base *= 1. - .86 * min(flag, 1.);
+  base *= 1. - (gLit > .5 ? .30 : .86) * min(flag, 1.);
   float low = card(d, normalize(vec3(.1, -.93, .35)), vec3(1,0,0), vec2(1.1, .5), s + .15);
   base *= 1. - .45 * low;
   vec3 c = base;
@@ -119,7 +120,7 @@ vec3 irr(vec3 n){
   float s = sq(max(dot(n, normalize(vec3(.93, .16, .34))) * .5 + .5, 0.));
   float r = sq(max(dot(n, normalize(vec3(-.86, .10, -.50))) * .5 + .5, 0.));
   float up = n.y * .5 + .5;
-  if (uDark > .5) return vec3(1., .98, .95) * k * 1.02 + vec3(.9, .95, 1.) * s * .20 + r * .12 + mix(uGround * .5, vec3(.10), up);
+  if (uDark > .5) return vec3(1., .98, .95) * k * 1.02 + vec3(.9, .95, 1.) * s * .20 + r * .12 + mix(uDark > 1.5 ? vec3(.10) : uGround * .5, vec3(uDark > 1.5 ? .22 : .10), up);
   return vec3(1., .99, .97) * k * .84 + s * .17 + r * .06 + mix(uGround * .22, vec3(.30), up);
 }
 
@@ -160,6 +161,7 @@ vec3 F0(vec3 f, float c){ return f + (1. - f) * pow(1. - clamp(c, 0., 1.), 5.); 
 vec3 metal(vec3 n, vec3 v, vec3 col, float rough, vec3 along, float lathe){
   vec3 c = vec3(0.);
   float w = 0.;
+  gLit = uDark > 1.5 ? 1. : 0.;
   if (lathe > .01) {
     for (int i = -2; i <= 2; i++) {
       float x = (float(i) + gJ) * .5;
@@ -169,6 +171,7 @@ vec3 metal(vec3 n, vec3 v, vec3 col, float rough, vec3 along, float lathe){
     }
     c /= w;
   } else c = env(reflect(-v, n), rough);
+  gLit = 0.;
   return c * F0(col, max(dot(n, v), 0.));
 }
 

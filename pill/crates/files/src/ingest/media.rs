@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::{AttachmentClass, AttachmentMeta, Derivative};
 
-use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, Cancel, IngestOptions, HEAD, INCOMING};
+use super::{finished, hold, ingest_file, private_dir, real_dir, run_held, sniff, uploads_root, Cancel, IngestOptions, Ran, HEAD, INCOMING};
 
 /// The largest copy kept: under the least any model that hears or watches
 /// takes inline (10 MiB), so it fits wherever any does.
@@ -340,11 +340,11 @@ fn has_encoder(program: &Path, name: &str, limit: Duration, cancel: &Cancel) -> 
 
 /// Runs `cmd` (never through a shell) held as a probe is, reading what it
 /// writes as it goes (so it never stalls on a full pipe), and kills it
-/// past `limit` or once cancelled (cancelled already, it is never started):
-/// what it wrote, when it finished well within `most` bytes. One that says
-/// more is not trusted.
+/// past `limit` or once cancelled (cancelled already, or with no time at
+/// all, it is never started): what it wrote, when it finished well within
+/// `most` bytes. One that says more is not trusted.
 fn said_by(cmd: &mut Command, limit: Duration, most: u64, cancel: &Cancel) -> Option<String> {
-    if cancel.cancelled() {
+    if limit.is_zero() || cancel.cancelled() {
         return None;
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -362,7 +362,7 @@ fn said_by(cmd: &mut Command, limit: Duration, most: u64, cancel: &Cancel) -> Op
     });
     let ended = finished(&mut child, limit, cancel);
     let said = reader.join().ok()?;
-    if !ended || said.len() as u64 > most {
+    if ended != Ran::Well || said.len() as u64 > most {
         return None;
     }
     String::from_utf8(said).ok()
@@ -391,15 +391,14 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 pub(super) fn slot(by: Instant, cancel: &Cancel) -> Option<Slot> {
     let mut running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
-        if cancel.cancelled() {
+        // Its time asked before whether one is free: one taken with none
+        // left would only be given back.
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() || cancel.cancelled() {
             return None;
         }
         if *running < AT_ONCE {
             break;
-        }
-        let left = by.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
         }
         running = FREED.wait_timeout(running, left.min(LOOK_EVERY)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
     }
@@ -444,7 +443,7 @@ pub(super) fn convert_within(source: &Path, mime: &str, kind: Kind, work: &Path,
     let out = work.join(format!("preview.{}", recipe.ext()));
     let _ = std::fs::remove_file(&out);
     // One try: an encoder killed is never tried again under another.
-    if !run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS, cancel) || !made_as(&out, recipe.mime()) {
+    if run_held(&mut encoder(&ffmpeg, source, format, &recipe, &out), limit, MEDIA_CPU_SECONDS, cancel) != Ran::Well || !made_as(&out, recipe.mime()) {
         return None;
     }
     let back = probe(&ffprobe, &out, recipe.format(), left().min(PROBE_FOR), cancel).and_then(|p| p.seconds);
@@ -716,8 +715,9 @@ mod tests {
         assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         held.pop();
-        // Nor is a free one taken.
+        // Nor is a free one taken, nor one with no time left to run in.
         assert!(slot(start + MEDIA_TOTAL, &cancel).is_none());
+        assert!(slot(Instant::now(), &Cancel::default()).is_none(), "its time is up");
         // (Another may take it first: it is given back in its turn.)
         assert!(slot(Instant::now() + MEDIA_TOTAL, &Cancel::default()).is_some(), "one given back is taken");
     }
@@ -959,6 +959,83 @@ mod tests {
         let (first, second) = (|_: &str| Some(one.clone()), |_: &str| Some(two.clone()));
         assert_eq!(make_media_preview_of(&att, &uploads, &[&first, &second], Duration::from_secs(1), &Cancel::default()), MediaPreview::NoConverter);
         assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With no time at all nothing is started, not even to be killed at once.
+    #[cfg(unix)]
+    #[test]
+    fn with_no_time_left_a_probe_is_never_started() {
+        let dir = scratch("no-time");
+        let asked = dir.join("asked");
+        let marks = program(&dir, "marks", &format!("#!/bin/sh\ntouch '{}'\necho said\n", asked.display()));
+        let said = |limit| said_by(&mut Command::new(&marks), limit, VERSION_SAID_MOST, &Cancel::default());
+        for _ in 0..5 {
+            assert_eq!(said(Duration::ZERO), None);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!asked.exists(), "never started");
+        // (Busy for an instant while another test starts a process.)
+        let ran = (0..20).find_map(|_| said(PROBE_FOR).or_else(|| { std::thread::sleep(Duration::from_millis(50)); None }));
+        assert_eq!(ran.as_deref(), Some("said\n"), "the premise: it runs, given the time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An `ffmpeg` that is a wrapper script: what it started goes with it,
+    /// when it is killed past its time or cancelled, and when it ends and
+    /// leaves that running, so what holds its output open never holds up
+    /// whoever reads it.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_wrapper_script_started_is_killed_with_it() {
+        let dir = scratch("wrapper");
+        let gone = |pid: i32| {
+            // SAFETY: signal 0 only asks whether the process is there.
+            let there = || unsafe { libc::kill(pid, 0) } == 0;
+            let start = Instant::now();
+            // (A zombie until whoever took it over reaps it.)
+            let zombie = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')));
+            while there() && !zombie() {
+                if start.elapsed() > Duration::from_secs(5) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            true
+        };
+        for (name, ends, cancelled) in [("killed", "wait", false), ("cancelled", "wait", true), ("left", "echo said", false)] {
+            let started = dir.join(format!("{name}.pid"));
+            let wrapper = program(&dir, name, &format!("#!/bin/sh\nsleep 60 &\necho $! > '{0}.part'\nmv '{0}.part' '{0}'\n{ends}\n", started.display()));
+            let cancel = Cancel::default();
+            let start = Instant::now();
+            let said = std::thread::scope(|scope| {
+                let limit = if cancelled { Duration::from_secs(40) } else { Duration::from_secs(3) };
+                let (wrapper, cancel, started) = (&wrapper, &cancel, &started);
+                let saying = scope.spawn(move || {
+                    // (Busy for an instant while another test starts a process.)
+                    for _ in 0..20 {
+                        let said = said_by(&mut Command::new(wrapper), limit, VERSION_SAID_MOST, cancel);
+                        if said.is_some() || started.exists() {
+                            return said;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    None
+                });
+                while cancelled && !started.exists() {
+                    assert!(start.elapsed() < Duration::from_secs(20), "{name}: it never started");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if cancelled {
+                    cancel.cancel();
+                }
+                saying.join().unwrap()
+            });
+            assert!(start.elapsed() < Duration::from_secs(30), "{name}: held up by what it started: {:?}", start.elapsed());
+            assert_eq!(said.as_deref(), (name == "left").then_some("said\n"), "{name}");
+            let pid: i32 = std::fs::read_to_string(&started).unwrap().trim().parse().unwrap();
+            assert!(gone(pid), "{name}: what it started runs on");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

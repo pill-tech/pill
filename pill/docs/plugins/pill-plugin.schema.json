@@ -45,7 +45,9 @@
     },
     "version": {
       "type": "string",
-      "pattern": "^\\d+\\.\\d+\\.\\d+([-+][0-9A-Za-z.-]+)?$"
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "maxLength": 128,
+      "description": "MAJOR.MINOR.PATCH, then optionally a pre-release (-rc.1) and a build (+build.5): dotted parts of letters, digits and -, none empty. At most 128 characters."
     },
     "kind": {
       "enum": [

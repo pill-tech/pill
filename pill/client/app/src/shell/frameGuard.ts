@@ -105,7 +105,12 @@ export const LOAD_ENDS = {
   reset: "the page reset its document",
 } as const;
 
+/** Why a frame was ended for saying it leaves. */
+export const LEFT = "the page left for another document";
+
 export interface LoadWatch {
+  /** Whether the guard has vouched for the second load: only then may it be asked again (before its load, it says `reset`). */
+  readonly vouched: boolean;
   /** The frame fired `load`. */
   load(): void;
   /** The frame's port opened: a vouch asked before it is asked now. */
@@ -125,6 +130,7 @@ export function watchLoads(o: { ask: () => boolean; end: (detail: string) => voi
   const clock = o.clock ?? realClock;
   let loads = 0;
   let vouching = false;
+  let vouched = false;
   let early = false;
   let timer: unknown = null;
   let done = false;
@@ -136,6 +142,7 @@ export function watchLoads(o: { ask: () => boolean; end: (detail: string) => voi
     done = true;
     early = false;
     vouching = false;
+    vouched = false;
     clear();
   };
   const end = (detail: string) => {
@@ -144,6 +151,9 @@ export function watchLoads(o: { ask: () => boolean; end: (detail: string) => voi
     o.end(detail);
   };
   return {
+    get vouched() {
+      return vouched;
+    },
     load() {
       if (done) return;
       loads += 1;
@@ -167,7 +177,182 @@ export function watchLoads(o: { ask: () => boolean; end: (detail: string) => voi
       // Only an answer to the app's own ask: a page cannot make one up early, and the guard says it only when asked.
       if (!vouching) return;
       vouching = false;
+      vouched = true;
       clear();
+    },
+    stop,
+  };
+}
+
+/**
+ * How long after the app's window says it may go (`beforeunload`), or is back (`pageshow`), a frame's `leave` may still be
+ * the app's own doing. The frame hears the same event after the app does, in a process of its own in some browsers, and
+ * says so over a port: it is heard after a `setTimeout(0)` of the app's in Chromium, WebKit and Firefox alike, and one
+ * said as the app was put away is heard only once it is back, after `pageshow`.
+ */
+export const UNLOAD_SETTLE_MS = 1000;
+
+/** How long after a frame vouched for itself, once a `leave` of its was excused, it is asked to again. */
+export const VOUCH_AGAIN_MS = 2000;
+
+/** How long such an ask waits for its answer, counted in seconds one by one: a machine asleep spends one, not all. */
+export const VOUCH_WAIT_S = 5;
+
+const TICK_MS = 1000;
+
+/** One wait at a time. Safe on a clock that runs what it is given at once: what ran is never kept as still to run. */
+function oneWait(clock: GuardClock): { after(ms: number, fn: () => void): void; clear(): void } {
+  let timer: unknown = null;
+  let turn = 0;
+  const clear = () => {
+    turn += 1;
+    if (timer !== null) clock.clear(timer);
+    timer = null;
+  };
+  return {
+    after(ms, fn) {
+      clear();
+      const mine = turn;
+      const t = clock.set(() => {
+        if (mine !== turn) return;
+        turn += 1;
+        timer = null;
+        fn();
+      }, ms);
+      if (mine === turn) timer = t;
+    },
+    clear,
+  };
+}
+
+export interface UnloadWatch {
+  /** Whether a frame's `leave`, heard now, may be the app's own going: each of the app's events excuses one. */
+  excuses(): boolean;
+  /** The frame's guard vouched for its document (`loaded`, over its port). */
+  heard(): void;
+  /** Hears no more; its waits are cleared. */
+  stop(): void;
+}
+
+/**
+ * Tells a frame's `leave` that the app itself caused (it reloads, closes or goes elsewhere, and every frame in it hears
+ * `beforeunload` and `pagehide` too) from a page's own navigation. Only the app's window (`ear`) is believed, never the
+ * frame. The app's `beforeunload` excuses one `leave` and its `pagehide` one, as a frame says one for each. An excuse not
+ * used is taken back `UNLOAD_SETTLE_MS` after an unload that never came (cancelled, a download) and after the app is back
+ * from the back/forward cache. The port stays open throughout: what the page still says is heard.
+ *
+ * An excuse can go to the wrong `leave`: at a "Leave site?" dialog the person cancels, a frame may never hear of it, and a
+ * page that navigates then spends the app's. One that goes on says a second `leave` as it goes, and is ended by it; one
+ * that hangs its own process never does, and its new document may never finish loading either. So once a `leave` was
+ * excused and the app is still here, the frame's guard is asked to vouch again (`ask`: false until it has vouched for the
+ * frame's second load), at once and then every `VOUCH_AGAIN_MS` for as long as the frame lives, since the document it
+ * went to may take any time to answer. Only the app's own document holds the port, so with no answer in `VOUCH_WAIT_S`
+ * the frame is ended (`end`). Nothing is asked, or waited for, while the app is put away or its tab hidden: a browser may
+ * hold a hidden frame's timers, its answer with them, for far longer than that. Once seen again it is asked at once, its
+ * wait begun anew.
+ */
+export function watchUnload(o: { ear: Pick<Window, "addEventListener" | "removeEventListener">; ask: () => boolean; end: (detail: string) => void; clock?: GuardClock }): UnloadWatch {
+  const { ear } = o;
+  // A window's own; an `ear` that is no window may have none.
+  const doc = (ear as { document?: Document }).document;
+  const clock = o.clock ?? realClock;
+  const settling = oneWait(clock);
+  const checking = oneWait(clock);
+  let asked = false;
+  let hidden = false;
+  let away = false;
+  let done = false;
+  // A `leave` was excused, so the frame is asked from now on; whether an ask is out; the seconds it has waited.
+  let doubted = false;
+  let out = false;
+  let waited = 0;
+  const pausedNow = () => away || doc?.visibilityState === "hidden";
+  let paused = pausedNow();
+  // Counted from the app's next turn: a "Leave site?" dialog holds the app's timers, and all that came due while it was
+  // open would run at once as it closes, before what the frame said is heard.
+  const settle = () => settling.after(0, () => settling.after(UNLOAD_SETTLE_MS, () => (asked = hidden = false)));
+  // Its wait set first: the answer may come before `o.ask` returns.
+  const send = () => {
+    checking.after(TICK_MS, tick);
+    out = true;
+    if (!o.ask()) out = false;
+  };
+  const ask = () => {
+    waited = 0;
+    send();
+  };
+  const tick = () => {
+    waited += 1;
+    // Its second load not vouched for yet: that has a wait of its own (`LOADED_MS`), but only once it loads.
+    if (waited >= (out ? VOUCH_WAIT_S : LOADED_MS / TICK_MS)) {
+      stop();
+      return o.end(LEFT);
+    }
+    // Asked again each second: a page that clears every timer may have lost the last ask.
+    const was = out;
+    send();
+    if (!was && out) waited = 0;
+  };
+  // Only a change counts: told twice that the app is seen, a wait under way goes on.
+  const syncPause = () => {
+    const next = pausedNow();
+    if (next === paused) return;
+    paused = next;
+    if (paused) {
+      checking.clear();
+      out = false;
+      waited = 0;
+    } else if (doubted) ask();
+  };
+  // The app's own window alone: a capture listener there also hears what is dispatched at any element in the page.
+  const ours = (e: Event) => !e.target || e.target === ear || e.target === doc;
+  const onBeforeUnload = (e: Event) => {
+    if (!ours(e)) return;
+    asked = true;
+    settle();
+  };
+  const onPageHide = (e: Event) => {
+    if (!ours(e)) return;
+    hidden = away = true;
+    settling.clear();
+    syncPause();
+  };
+  const onPageShow = (e: Event) => {
+    if (!ours(e)) return;
+    away = false;
+    if (asked || hidden) settle();
+    syncPause();
+  };
+  // Not every `doc` a test stands in hears events.
+  const seen = typeof doc?.addEventListener === "function" ? doc : undefined;
+  const stop = () => {
+    done = true;
+    asked = hidden = doubted = out = false;
+    settling.clear();
+    checking.clear();
+    ear.removeEventListener("beforeunload", onBeforeUnload, true);
+    ear.removeEventListener("pagehide", onPageHide, true);
+    ear.removeEventListener("pageshow", onPageShow, true);
+    seen?.removeEventListener("visibilitychange", syncPause);
+  };
+  ear.addEventListener("beforeunload", onBeforeUnload, true);
+  ear.addEventListener("pagehide", onPageHide, true);
+  ear.addEventListener("pageshow", onPageShow, true);
+  seen?.addEventListener("visibilitychange", syncPause);
+  return {
+    excuses() {
+      if (done || (!asked && !hidden)) return false;
+      if (asked) asked = false;
+      else hidden = false;
+      if (!asked && !hidden) settling.clear();
+      doubted = true;
+      if (!paused) ask();
+      return true;
+    },
+    heard() {
+      if (!out) return;
+      out = false;
+      if (!paused && !done) checking.after(VOUCH_AGAIN_MS, ask);
     },
     stop,
   };

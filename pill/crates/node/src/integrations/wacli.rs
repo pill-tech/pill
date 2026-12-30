@@ -759,7 +759,8 @@ fn text_of<'a>(message: &'a Map<String, Value>, field: &str) -> Option<&'a str> 
 /// message, oldest first: `id`, `chat_jid`, `chat_name`, `sender_jid`,
 /// `sender_name`, `is_from_me`, `text`, `media_type`, `created_at` (UTC,
 /// to the second), over every page read, oldest first. A message with no
-/// id or time is passed over.
+/// id or time is passed over. A page with none lists them as `null` (Go's
+/// empty slice), which is no failure.
 pub(crate) fn message_events(pages: Vec<Value>) -> Result<Vec<Value>, String> {
     let mut events = Vec::new();
     for page in pages {
@@ -768,7 +769,11 @@ pub(crate) fn message_events(pages: Vec<Value>) -> Result<Vec<Value>, String> {
             let said = page.get("error").and_then(Value::as_str).unwrap_or("it failed");
             return Err(format!("wacli could not read the store: {said}"));
         }
-        let messages = page.get("data").and_then(|data| data.get("messages")).and_then(Value::as_array).ok_or("what wacli printed has no data.messages")?;
+        let messages = match page.get("data").and_then(|data| data.get("messages")) {
+            Some(Value::Array(messages)) => messages.as_slice(),
+            Some(Value::Null) => &[],
+            _ => return Err("what wacli printed has no data.messages".into()),
+        };
         for message in messages.iter().filter_map(Value::as_object) {
             let (Some(id), Some(chat)) = (text_of(message, "MsgID"), text_of(message, "ChatJID")) else { continue };
             let Some(at) = text_of(message, "Timestamp").and_then(unix_of) else { continue };
@@ -1420,6 +1425,27 @@ exit 0
         let page = |id: &str, at: &str| json!({"success": true, "data": {"messages": [{"ChatJID": "1@s.whatsapp.net", "MsgID": id, "Timestamp": at}]}});
         let events = message_events(vec![page("late", "2026-12-18T20:05:09Z"), page("early", "2026-12-18T20:05:01Z")]).unwrap();
         assert_eq!(events.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["early", "late"]);
+    }
+
+    /// `wacli` lists no messages as `null`, not `[]`: a quiet page, where a
+    /// page with no list at all is still a failure.
+    #[test]
+    fn a_page_whose_messages_are_null_is_an_empty_one() {
+        let quiet = json!({"success": true, "data": {"messages": null, "fts": true, "page": {"has_more": false, "next_cursor": null}}, "error": null});
+        assert_eq!(message_events(vec![quiet.clone()]), Ok(Vec::new()));
+        assert_eq!(newest_at(&quiet), None);
+        assert_eq!(next_page(&quiet), None);
+        assert!(!has_more(&quiet));
+        let full = json!({"success": true, "data": {"messages": [{"ChatJID": "1@s.whatsapp.net", "MsgID": "a", "Timestamp": "2026-12-18T20:05:01Z"}]}});
+        for pages in [vec![quiet.clone(), full.clone()], vec![full, quiet]] {
+            let events = message_events(pages).unwrap();
+            assert_eq!(events.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a"]);
+        }
+        for data in [json!(null), json!([]), json!({}), json!({"messages": {}}), json!({"messages": 42}), json!({"messages": "none"}), json!({"messages": false})] {
+            let said = message_events(vec![json!({"success": true, "data": data})]);
+            assert_eq!(said, Err("what wacli printed has no data.messages".to_owned()), "{data}");
+        }
+        assert!(message_events(vec![json!({"success": true})]).is_err());
     }
 
     /// `wacli` at `version` in the node's own installs: its `sync` notes

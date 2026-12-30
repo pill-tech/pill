@@ -1,8 +1,11 @@
 //! Programs the tests write and then run, themselves among them.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::hub::Programs;
 
 /// Writes a program at `path`, through a process of its own: this one never
 /// has it open to write, so no program another test starts meanwhile holds
@@ -11,6 +14,35 @@ pub fn write_program(path: &Path, text: &str) {
     let mut writer = Command::new("/bin/sh").args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "sh"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
     writer.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
     assert!(writer.wait().unwrap().success(), "{}", path.display());
+}
+
+/// A hub that never comes up, and drains for a moment when it is told to
+/// stop: `run` is written with its process id as it starts, `drained` as it
+/// ends, `made` as its `init`, which takes `init_s`, does.
+pub fn slow_hub(name: &str, init_s: &str) -> (PathBuf, Programs) {
+    let dir = std::env::temp_dir().join(format!("pill-desktop-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = r#"#!/bin/sh
+cd '@DIR@' || exit 9
+if [ "$1" = init ]; then : >making; sleep @INIT@; : >made; exit 0; fi
+trap 'sleep 0.3; : >drained; exit 0' TERM
+echo $$ >run.tmp && mv run.tmp run
+while :; do sleep 0.05; done
+"#;
+    write_program(&dir.join("pill-hub"), &text.replace("@DIR@", &dir.display().to_string()).replace("@INIT@", init_s));
+    let programs = Programs::in_dir(&dir);
+    (dir, programs)
+}
+
+/// What `path` says once it is there.
+pub fn wait_for(path: &Path) -> String {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(Instant::now() < until, "no {}", path.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::read_to_string(path).unwrap()
 }
 
 /// Whether a process still has `path` open to write, so that running it now is

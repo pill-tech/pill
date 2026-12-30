@@ -516,6 +516,77 @@ fn a_threads_plugin_update_asks_and_says_what_grew() {
     assert!(shown.contains("reach nothing outside"), "{shown}");
 }
 
+/// A version kept is one a manifest may say, whoever installs or updates
+/// (the member, the hub with what pill.dev ships), and what a plugin asks to
+/// reach is plain text. A row from before the rule keeps the version it has,
+/// and is brought to a sound one or removed as any other.
+#[test]
+fn a_plugins_version_is_checked_as_it_comes_in_and_never_on_a_row_kept() {
+    let (mut w, dir) = lines_on_file("plugin-versions");
+    let update = |version: &str| {
+        Command::PluginUpdate(PluginUpdate {
+            plugin: CALLBOX.into(),
+            version: version.into(),
+            manifest_hash: "sha256:next".into(),
+            package: format!("/hub/plugins/{CALLBOX}"),
+            permissions: callbox().permissions,
+            offers: callbox().offers,
+        })
+    };
+    let fresh = |version: &str| PluginInstall { id: "dev.example.fresh".into(), version: version.into(), ..speaker() };
+    let over = format!("1.0.0+{}", "a".repeat(PLUGIN_VERSION_MOST - 5));
+    for bad in ["", "1", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0\nforged", "1.0.0-\u{202E}x", "1.0.0 ", over.as_str()] {
+        let built_in = PluginInstall { version: bad.into(), ..sendblue() };
+        for (actor, command) in [(w.member(), Command::PluginInstall(fresh(bad))), (w.member(), update(bad)), (Actor::Hub, Command::HubPluginBuiltIn(built_in))] {
+            let refused = w.refused(actor, command);
+            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("the plugin's version")), "{bad:?}: {refused:?}");
+        }
+    }
+    // Its id too, whoever installs it: reverse-DNS, as every manifest's.
+    for bad in ["", "dev", "dev..fresh", "Dev.example.fresh", "dev.example/fresh", "dev.example.fre\u{200D}sh", "dev.example.fre\u{200C}sh", "dev.example.fresh\u{FE0F}", "dev.example.fresh\u{E0100}", "dev.example.\u{0}fresh", "dev.example.\u{1B}[2Kfresh", "dev.example.\u{202E}fresh", "dev.example.\u{200B}fresh", "dev.example.fresh\u{FEFF}"] {
+        let built_in = PluginInstall { id: bad.into(), ..sendblue() };
+        for (actor, command) in [(w.member(), Command::PluginInstall(PluginInstall { id: bad.into(), ..fresh("1.0.0") })), (Actor::Hub, Command::HubPluginBuiltIn(built_in))] {
+            let refused = w.refused(actor, command);
+            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("the plugin's id is not reverse-DNS")), "{bad:?}: {refused:?}");
+        }
+        assert!(w.store.find::<Plugin>(bad).unwrap().is_none(), "{bad:?}");
+    }
+    let mut forged = fresh("1.0.0");
+    forged.permissions.network = vec!["ok.example\u{202E}x".into()];
+    assert!(matches!(w.refused(w.member(), Command::PluginInstall(forged)), Rejected::Invalid { .. }));
+    w.ok(w.member(), Command::PluginInstall(fresh(&over[..PLUGIN_VERSION_MOST])));
+
+    let old = "1\u{202E}0\nold";
+    for id in [CALLBOX, "dev.example.fresh", SENDBLUE] {
+        let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+        let kept = raw.execute("UPDATE r_plugin SET body = json_set(body, '$.version', ?1) WHERE id = ?2", [old, id]).unwrap();
+        assert_eq!(kept, 1, "{id}");
+        assert_eq!(w.store.find::<Plugin>(id).unwrap().unwrap().version, old, "still read");
+    }
+    assert_eq!(w.ok(w.member(), update("1.0.1")).output, Output::Done);
+    assert_eq!(w.store.find::<Plugin>(CALLBOX).unwrap().unwrap().version, "1.0.1");
+    assert_eq!(w.hub(Command::HubPluginBuiltIn(sendblue())).unwrap().output, Output::Done);
+    assert_eq!(w.store.find::<Plugin>(SENDBLUE).unwrap().unwrap().version, sendblue().version);
+    // One kept from before ids were held to plain text, or to reverse-DNS,
+    // is read, brought to a new version and removed by the member as any
+    // other.
+    w.ok(w.member(), Command::PluginRemove(OnPlugin { plugin: "dev.example.fresh".into() }));
+    for kept_id in ["dev.example.\u{202E}fresh\u{200B}", "dev.example.fre\u{200D}sh", "dev.example.fresh\u{FE0F}", "Dev.Example.fresh_one"] {
+        w.ok(w.member(), Command::PluginInstall(fresh("1.0.0")));
+        let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+        assert_eq!(raw.execute("UPDATE r_plugin SET id = ?1, body = json_set(body, '$.id', ?1) WHERE id = 'dev.example.fresh'", [kept_id]).unwrap(), 1);
+        drop(raw);
+        assert_eq!(w.store.find::<Plugin>(kept_id).unwrap().unwrap().id, kept_id, "still read");
+        let Command::PluginUpdate(newer) = update("1.0.2") else { unreachable!() };
+        assert_eq!(w.ok(w.member(), Command::PluginUpdate(PluginUpdate { plugin: kept_id.into(), ..newer })).output, Output::Done, "{kept_id:?}");
+        assert_eq!(w.store.find::<Plugin>(kept_id).unwrap().unwrap().version, "1.0.2");
+        w.ok(w.member(), Command::PluginRemove(OnPlugin { plugin: kept_id.into() }));
+        assert!(w.store.find::<Plugin>(kept_id).unwrap().is_none(), "{kept_id:?}");
+    }
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The edges of plugins and channels: an id with a space or a hash with no
 /// digest is refused; an update is skipped only when nothing it brings
 /// differs; a channel may name its plugin's kind; turning a line into an

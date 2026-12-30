@@ -103,8 +103,8 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
     let (profile, connection, revoked) = way
         .record
         .read(move |store| {
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration).collect();
+            let connection = store.integration_connection_of(&integration)?;
+            let profiles = store.integration_profiles_of(&integration)?;
             let revoked: std::collections::HashSet<NodeId> = store.all::<pill_proto::Node>()?.into_iter().filter(|n| n.revoked).map(|n| n.id).collect();
             Ok::<_, pill_record::StoreError>((connection, profiles, revoked))
         })
@@ -3312,5 +3312,22 @@ mod tests {
         assert_eq!(bare_host("api.cloudflare.com"), "api.cloudflare.com");
         assert_eq!(bare_host("api.cloudflare.com:evil"), "api.cloudflare.com:evil", "matched by nothing");
         assert_eq!(bare_host("::1"), "::1");
+    }
+
+    /// A lease finds its vault, and the machine that keeps it, past another
+    /// integration's connection or profile that does not read, and never past
+    /// its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lease_finds_its_vault_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("vault-host-past", &["openbao", "docker"]).await;
+        let found = async || vault_host(&w.hub.way, &VaultScope::of("openbao", None)).await.map(|host| (host.profile.map(|p| p.slug), host.node));
+        let kept = Ok((Some("work".to_owned()), w.node.clone()));
+        assert_eq!(found().await, kept, "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            assert_eq!(w.spoiled(table, "docker", found()).await, kept, "another's {table}");
+            assert!(w.spoiled(table, "openbao", found()).await.is_err(), "its own {table}");
+        }
+        w.end().await;
     }
 }

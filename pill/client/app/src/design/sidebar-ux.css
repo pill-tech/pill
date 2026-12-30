@@ -66,7 +66,11 @@
    rows, fold heads, New discussion, a project's menu and an outcome's grip. */
 @media (pointer:coarse){
   .bd .app.r27:not(.phn)>.rail button{width:44px;height:44px}
-  .bd .app.r27:not(.phn)>.sh .ib{width:44px;height:44px}
+  /* The head's are painted 36 inside their 44, as the composer's are: at 44 a filled circle stood half a pixel from the
+     window's top edge. A clear 4px border keeps the fill off it (4.5px clear above and below in the 45px bar) and the
+     press keeps all 44. The two boxes meet edge to edge, so their circles stand 8px apart. */
+  .bd .app.r27:not(.phn)>.sh{gap:0}
+  .bd .app.r27:not(.phn)>.sh .ib{box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box}
   .bd .app.r27:not(.phn)>.sft .wsb{height:44px}
   .bd .app.r27:not(.phn)>.sft .hm{min-width:44px;height:44px}
   .bd .app.r27:not(.phn)>.sft .hm:not(:has(.fw2)){width:44px}
@@ -83,6 +87,12 @@
   .bd .app.r27:not(.phn)>.col .tfl>.cl{height:44px}
   .bd .app.r27:not(.phn)>.col .add{width:44px;height:44px}
   .bd .app.r27:not(.phn)>.col .pj .ib{width:44px;height:44px}
+}
+/* Windows' High Contrast draws a clear border in the button's own ink: the 4px one round each of the head's circles would
+   stand as a thick ring. Opted out, it stays clear, as tablet-touch.css's do; the circle, whose fill is then the page's,
+   is told by a hairline inside it, at rest, pointed at, pressed or open. */
+@media (pointer:coarse) and (forced-colors:active){
+  .bd .app.r27:not(.phn)>.sh .ib{--step:ButtonFace;--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
 }
 /* Health with no words beside its mark is 32px and never runs past the column (8px inside its edge at 1440, on it at
    834, where a mouse's strip lies over its last 6px), so it sits above the strip: its last 6px stay Health's. A Health
@@ -105,8 +115,8 @@
 .bd .app.r27:not(.phn)>.sh>.wmk::before{content:none;display:block;width:32px;height:calc(120px * 331.4 / 1011.07);background:url("./pill-dev-mascot-small.svg") center/contain no-repeat}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk>svg{display:none}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk::before{content:""}
-/* Under a finger every button is 44 (above), 12 more than the mouse's: the lockup, search and New thread need 228, so the
-   buddy takes over below 236 (a step set for the 136 link and kept: 8px to spare). */
+/* Under a finger every button is 44 (above), 12 more than the mouse's, with no gap: the lockup, search and New thread
+   need 220, so the buddy takes over below 236 (a step set for the 136 link and a 4px gap, and kept: 16px to spare). */
 @media (pointer:coarse){
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk>svg{display:none}
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk::before{content:""}
@@ -394,12 +404,15 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bot
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
    `--row-zone`  what a thread's row keeps past that room for its time or its mark
                  (wider in Chinese: cjk.css);
-   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: six of its type's own size
-                 (78), so it grows with the text. The widest (`Wed 00:00`) is 69 of it, `周三 09:00` 66;
+   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: 78, the widest
+                 (`Wed 00:00`, 69 of it; `周三 09:00`, 66) growing with the text and the gap before it staying a gap, so
+                 at the largest text a title keeps the room. A device's own face is wider than ours: more of it by the
+                 letter, less by the gap;
    `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
    `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
                  the row's actions goes, however tall they are to a finger. */
-.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(6 * var(--u-fs-13,13px));--fold-gap:4px}
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(4.9 * var(--u-fs-13,13px) + 14px);--fold-gap:4px}
+html[data-u-font=system] .bd .app.r27>.col{--wake-zone:calc(5.4 * var(--u-fs-13,13px) + 9px)}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
@@ -544,6 +557,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bot
 .bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
 .bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}
 .bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
+/* A snoozed row's Draft gives way to its title: under the wake time, on the second line, ending where it does, in the
+   room the row keeps there anyway (so its track is none, and the title runs to the wake zone as in every row of the
+   fold). A title of one line stays on the first, and the row is two lines tall. Twice the class: over the phone's track
+   for Draft (below) too. Swiped or swept, it goes with the wake time, and takes no line. */
+.bd .app.r27>.col li.trw.trw:has(>.wk)>.row>.dft{grid-column:5;justify-self:end;margin-block-start:var(--u-ls-20,20px);margin-inline:0 calc(0px - var(--wake-zone))}
+.bd .app.r27>.col li.trw:has(>.wk)>.row>.one{align-self:start}
+.bd .app.r27>.col li.trw[data-sw]:has(>.wk)>.row>.dft{position:absolute;opacity:0}
+.bd .app.r27>.col li.trw.swept:has(>.wk)>.row>.dft{opacity:0}
 /* A running thread whose cloud sandbox is being updated: its download mark where the running ring stands, in the quiet
    ink of a wait and as still as one (slot-wait.css): only a ring that moves is a turn running. */
 .bd .app .mk.mk-upd{color:var(--text-2)}

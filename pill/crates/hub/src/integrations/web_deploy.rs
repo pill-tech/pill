@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use pill_proto::integrations_exec::{runs_subcommand, IntegrationOp, IntegrationResult, IntegrationRunOutput, DEFAULT_PROFILE, EXEC_OUTPUT_DEFAULT, WEB_DEPLOY_PROMOTE_ASK_COMMAND, WEB_DEPLOY_ROLLBACK_COMMAND};
 use pill_proto::{
-    Actor, AnswerValue, Applied, Ask, AskId, AskState, CapabilityTier, Command, Deliverable, DeliverableId, DeliverableRevision, DeliverableRevisionId, DeliverableSource, IntegrationConnectionRow, IntegrationProfileRow, MemberId, Millis, OutwardActionId, OutwardActionStatus, Output,
+    Actor, AnswerValue, Applied, Ask, AskId, AskState, CapabilityTier, Command, Deliverable, DeliverableId, DeliverableRevision, DeliverableRevisionId, DeliverableSource, IntegrationProfileRow, MemberId, Millis, OutwardActionId, OutwardActionStatus, Output,
     PartSpec, PreflightKind, Rejected, RevisionState, Thread, ThreadId,
 };
 use serde_json::{json, Map, Value};
@@ -1545,8 +1545,8 @@ async fn run_for_owner(way: &WayIn, integration: &str, profile: Option<&str>, ar
     let (connection, row) = way
         .record
         .read(move |store| {
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            let connection = store.integration_connection_of(&key)?;
+            let profiles = store.integration_profiles_of(&key)?;
             let row = match wanted.as_deref() {
                 Some(slug) => Some(profiles.iter().find(|p| p.slug == slug).cloned()),
                 None => Some((profiles.len() == 1).then(|| profiles[0].clone()).or_else(|| profiles.iter().find(|p| p.slug == DEFAULT_PROFILE).cloned())),
@@ -2619,5 +2619,24 @@ mod tests {
         assert_eq!(p.team_slug.as_deref(), Some("pill-tech"));
         let p = parse("vercel", Call::Deploy(Env::Preview), &argv(&["deploy", "--scope", "other-team"]), "https://web-1.vercel.app\n", "", true);
         assert_eq!(p.team_slug.as_deref(), Some("other-team"));
+    }
+
+    /// A deploy's run finds the account it is of past another integration's
+    /// connection or profile that does not read, and never past its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_finds_its_account_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("web-deploy-past", &["vercel", "docker"]).await;
+        // Found, it goes as far as its machine, which is not here.
+        let runs = async |profile: Option<&'static str>| run_for_owner(&w.hub.way, "vercel", profile, &argv(&["whoami"])).await.unwrap_err();
+        let away = RunError::NotRun(format!("{} is away", w.node));
+        for profile in [Some("work"), None] {
+            assert_eq!(runs(profile).await, away, "the premise, {profile:?}");
+            for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+                assert_eq!(w.spoiled(table, "docker", runs(profile)).await, away, "another's {table}, {profile:?}");
+                assert_ne!(w.spoiled(table, "vercel", runs(profile)).await, away, "its own {table}, {profile:?}");
+            }
+        }
+        w.end().await;
     }
 }

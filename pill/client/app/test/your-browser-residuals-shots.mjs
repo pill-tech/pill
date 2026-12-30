@@ -29,7 +29,7 @@
 //                    and Access to a browser paired there
 //   confirm-shared   another integration's Disconnect with nothing using it; refused-shared: refused
 //   stopped          Disconnect refused for Dia after Chrome's went through
-//   dia-profile      a Dia named after its machine: Dia in its title; dia-profile-remove: its Remove profile
+//   dia-profile      a Dia named after its machine: Dia in its title; dia-profile-remove: its Disconnect Dia
 //   page-ocrmypdf / page-flighty   their Setup; connect-flighty: the same note in Flighty's sheet
 //
 //   CHROME=… node test/your-browser-residuals-shots.mjs <folder>     SHOTS_VIEWS=desktop,tablet,phone
@@ -206,8 +206,8 @@ await scene({
     await app.until(`!!document.querySelector('section[data-sec-name="Access"]')`, 15_000);
     if (/Dia on Studio server/.test(await app.run(`document.querySelector('.us-page').innerText`))) missed.push(`dia-profile-${tag}: Account says the title and the Machine row again`);
     await shot(app, "dia-profile", tag, `(() => { const t = document.querySelector('.us-page #us-t'); const r = t?.getBoundingClientRect(); return t?.textContent.trim() === 'Dia' && r.top >= 0 && r.bottom <= innerHeight; })()`);
-    await app.run(`([...document.querySelectorAll('.us-page button')].find((b) => /^Remove/.test(b.textContent.trim()))?.scrollIntoView({ block: 'end' }), true)`);
-    await shot(app, "dia-profile-remove", tag, `/Remove profile/.test(document.querySelector('.us-page')?.innerText ?? '')`);
+    await app.run(`([...document.querySelectorAll('.us-page button')].find((b) => /^Disconnect/.test(b.textContent.trim()))?.scrollIntoView({ block: 'end' }), true)`);
+    await shot(app, "dia-profile-remove", tag, `/Disconnect Dia/.test(document.querySelector('.us-page')?.innerText ?? '')`);
     await app.run(`(globalThis.__wbFail["integration.owner_step"] = "pill-dia-mcp is not installed on this machine", true)`);
     await settings(app, "Your Browser", "your-browser");
     await pressed(app, ".us-page", /^Add browser$/);

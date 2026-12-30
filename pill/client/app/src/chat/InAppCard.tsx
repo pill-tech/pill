@@ -23,6 +23,9 @@ import { copyText } from "../clipboard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { onPark, useParked, whileShown } from "../thread/parked";
 import { afterPolicy, sansFont } from "../views/fonts";
+import { palette, shadeFor } from "../appearance/active";
+import { mode } from "../theme";
+import { afterKit, kitTheme, themeMessage } from "./kitTheme";
 import { lineDown } from "../sync";
 import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
@@ -423,11 +426,27 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   // A page dressed by Pill's card kit reads the way the app does; its frame's name is the one word it can be told
   // before it draws (`cards2/kit/kit.ts`). Any other page is told nothing.
   const name = () => (props.kit && getComputedStyle(document.documentElement).direction === "rtl" ? "pill-kit-rtl" : undefined);
+  // And it is dressed in the member's theme: given the one there is as its page is made, and told of one taken on after
+  // that. It hears from when it has said its height: its page is there by then.
+  const theme = createMemo(() => (props.kit ? kitTheme(page(), palette(), shadeFor(mode())) : ""));
+  let worn = "";
+  let hears = false;
+  const dress = (css: string) => {
+    if (!props.kit || !hears || css === worn) return;
+    worn = css;
+    // Its origin is opaque: no target origin names it.
+    frame?.contentWindow?.postMessage(themeMessage(css), "*");
+  };
+  createEffect(theme, dress);
   const hear = (e: MessageEvent) => {
     if (!frame || e.source !== frame.contentWindow) return;
     const m = readFrameMessage(e.data);
     if (!m) return;
-    if (m.kind === "size") return tall.say(m.height);
+    if (m.kind === "size") {
+      hears = true;
+      dress(untrack(theme));
+      return tall.say(m.height);
+    }
     if (!props.actions) return;
     cardAction(props.card, m.payload, props.drawnIn).then(
       () => toast(t("assistant.card.sent")),
@@ -449,8 +468,11 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
       setHeight(null);
     }
     drawn = m.page;
+    const css = untrack(theme);
+    hears = false;
+    worn = css;
     // A page dressed by the card kit has the app's typeface too, which it cannot fetch: given with it, after its policy.
-    const page = props.kit ? sansFont().then((rule) => afterPolicy(m.page, rule)) : m.page;
+    const page = props.kit ? sansFont().then((rule) => afterPolicy(afterKit(m.page, css), rule)) : m.page;
     // Held from when its page starts, not from when its frame is made: one out of view (`loading="lazy"`) starts only once
     // it is scrolled to.
     unhand = handDoc(el, m.channel, page, window, () => {

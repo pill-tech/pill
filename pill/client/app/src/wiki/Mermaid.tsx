@@ -28,7 +28,7 @@ import type { DiagramColours } from "./diagramLook";
 import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
-import { watchLoads } from "../shell/frameGuard";
+import { watchLoads, watchUnload } from "../shell/frameGuard";
 import { paletteKey } from "../appearance/active";
 import { lessMotion, onMotion } from "../appearance/motion";
 import { t } from "../i18n/t";
@@ -105,6 +105,12 @@ function openFrame(): Frame {
     ask: () => (port ? (port.postMessage({ token, t: "vouch" }), true) : false),
     end: () => made.close(),
   });
+  // The app's own going (a reload cancelled, a download) has the page say it leaves too: not the page's doing.
+  const unload = watchUnload({
+    ear: window,
+    ask: () => (port && loads.vouched ? (port.postMessage({ token, t: "vouch" }), true) : false),
+    end: () => made.close(),
+  });
   const onLoad = () => {
     if (!closed) loads.load();
   };
@@ -116,6 +122,7 @@ function openFrame(): Frame {
   const onPort = (ev: MessageEvent) => {
     if (closed) return;
     const r = readReply(ev.data, token);
+    if (r?.t === "loaded") unload.heard();
     if (r?.t === "loaded" || r?.t === "reset") return loads.heard(r.t);
     if (r?.t === "drawn") waiting.get(r.id)?.(r);
     else if (r?.t === "csp") waiting.get("csp")?.(r);
@@ -124,7 +131,7 @@ function openFrame(): Frame {
     if (closed || ev.source !== el.contentWindow || ev.source === null) return;
     const r = readReply(ev.data, token);
     if (!r) return;
-    if (r.t === "leave") return made.close();
+    if (r.t === "leave") return unload.excuses() ? undefined : made.close();
     if (r.t !== "ready" || port) return;
     const p = ev.ports[0];
     if (!r.ok || !p) return startFailed("Diagrams can't be drawn here");
@@ -145,6 +152,7 @@ function openFrame(): Frame {
       closed = true;
       clearTimeout(late);
       loads.stop();
+      unload.stop();
       removeEventListener("message", on);
       unhand?.();
       el.removeEventListener("load", onLoad);

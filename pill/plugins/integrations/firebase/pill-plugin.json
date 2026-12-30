@@ -253,10 +253,11 @@
       "firebase apps:list --project <project-id> --json",
       "firebase firestore:databases:list --project <project-id> --json",
       "firebase functions:list --project <project-id> --json",
-      "firebase deploy --only hosting --project <project-id>"
+      "firebase deploy --only hosting --project <project-id> --config /absolute/path/to/project/firebase.json"
     ],
     "safety_notes": [
       "deploy and hosting:channel:deploy publish to production hosting, functions and rules: confirm the project and --only targets first.",
+      "Project commands (deploy, hosting:channel:deploy, use) read firebase.json and .firebaserc from the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends: pass --config /absolute/path/to/project/firebase.json (on the machine that keeps the project) and --project <project-id> on every project command. auth:export and other commands that write a file take an absolute path on the machine that keeps it.",
       "firestore:delete, firestore:bulkdelete, firestore:databases:delete and database:remove delete data; database:set, database:update and database:push overwrite it.",
       "functions:delete, hosting:disable, hosting:sites:delete, apphosting:backends:delete and functions:secrets:destroy remove live resources.",
       "auth:export writes every user's account data (including password hashes) to a local file.",

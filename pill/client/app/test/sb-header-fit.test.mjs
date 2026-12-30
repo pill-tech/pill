@@ -11,11 +11,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, synced } from "./browser.mjs";
+import { HC, near, pixels, rgb } from "./forced-colors-pixels.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -373,6 +375,331 @@ test("a phone by touch, 390x844: the board's bar is the pane's bar, its controls
         const g = await app.send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 390, height: Math.ceil(b.bottom) + 24, scale: 1 } });
         await writeFile(join(process.env.SB_HEADER_SHOTS, `fullbar-phone-390-${mode}.png`), Buffer.from(g.data, "base64"));
       }
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------ a finger's 36px circles in their 44px boxes, and
+// Settings' search in the narrowest column (itm_01MAGGBYSWC69XRW15JED01DS9, waves/active #89335)
+
+const sheet = (file) => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/design", file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("the sheets: a finger's head buttons keep a clear 4px edge, High Contrast's too, off the phone; a search's words end in an ellipsis", () => {
+  const css = sheet("sidebar-ux.css");
+  assert.match(css, /@media \(pointer:coarse\)\{[^@]*\.bd \.app\.r27:not\(\.phn\)>\.sh \.ib\{box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box\}/);
+  const forced = /@media \(pointer:coarse\) and \(forced-colors:active\)\{\s*\.bd \.app\.r27:not\(\.phn\)>\.sh \.ib\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(forced, /forced-color-adjust:none/);
+  assert.match(forced, /box-shadow:inset 0 0 0 1px ButtonBorder/);
+  assert.doesNotMatch(forced, /outline|(?:^|;)border/);
+  const kit = sheet("unified.css");
+  for (const sel of ["\\.u-search-in", "\\.u-search-in::placeholder"]) assert.match(kit, new RegExp(`\\n${sel} \\{[^}]*text-overflow: ellipsis;`), sel);
+});
+
+test("the sheets: the board's bar draws its controls 36 in their 44 under a finger, off the phone; High Contrast keeps the edge clear and rings the keyboard's inside it", () => {
+  const css = sheet("app.css"), bar = ".bd .app.r27:not(.phn) .s10m .ab-bar ";
+  const has = (text, what) => assert.ok(css.includes(text), what);
+  has(`${bar}.ab-ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}`, "an icon button");
+  has(`${bar}:is(.ab-btn,.ab-seg){box-sizing:border-box;height:44px;border:0 solid transparent;border-block-width:4px;border-radius:18px/22px;background-clip:padding-box}`, "Channel, and the pill's track");
+  has(`${bar}.ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;margin-block:-4px;border:2px solid transparent;border-block-width:6px;border-radius:18px/22px;background-clip:padding-box}`, "a choice");
+  const forced = /@media \(forced-colors: active\) \{\s*@media \(pointer:coarse\)\{\s*(\.bd \.app\.r27:not\(\.phn\) \.s10m \.ab-bar [\s\S]*?)\n  \}\n\}/.exec(css)?.[1] ?? "";
+  assert.match(forced, /forced-color-adjust:none/);
+  assert.match(forced, /box-shadow:inset 0 0 0 1px ButtonBorder/);
+  assert.match(forced, /background-color:Highlight;color:HighlightText/);
+  assert.doesNotMatch(forced, /outline|[;{]border/);
+});
+
+/** The head's buttons: the box a press takes, the circle painted in it, and what the pointer has done to them. */
+const CIRCLES = `(() => {
+  const sh = document.querySelector('.app.r27 > .sh'), foot = sh.getBoundingClientRect().bottom;
+  return [...sh.querySelectorAll(':scope > .ib')].map((e) => {
+    const c = getComputedStyle(e), r = e.getBoundingClientRect(), b = ['Top', 'Right', 'Bottom', 'Left'].map((s) => parseFloat(c['border' + s + 'Width']));
+    const up = c.translate === 'none' ? 0 : parseFloat(c.translate.split(' ')[1] ?? '0');
+    return { name: e.getAttribute('aria-label'), w: r.width, h: r.height, left: r.left, right: r.right, border: b, clip: c.backgroundClip, bg: c.backgroundColor, shadow: c.boxShadow, up, top: r.top - up + b[0], below: foot - (r.bottom - up - b[2]) };
+  });
+})()`;
+const isCircles = (list, what) => {
+  assert.equal(list.length, 2, `${what}: Search and New: ${J(list)}`);
+  for (const c of list) {
+    assert.deepEqual([c.w, c.h], [44, 44], `${what}: a press has all 44: ${J(c)}`);
+    assert.deepEqual(c.border, [4, 4, 4, 4], `${what}: the circle is 36: ${J(c)}`);
+    assert.equal(c.clip, "padding-box", `${what}: the fill keeps off the edge: ${J(c)}`);
+    assert.notEqual(c.bg, "rgba(0, 0, 0, 0)", `${what}: it is filled: ${J(c)}`);
+    assert.ok(c.top >= 4 && c.below >= 4, `${what}: 4px clear of the window's top and the bar's foot: ${J(c)}`);
+  }
+  const [a, b] = [...list].sort((p, q) => p.left - q.left);
+  assert.ok(Math.abs(b.left - a.right) < 0.5, `${what}: the boxes meet and never overlap, the circles 8px apart: ${J(list)}`);
+};
+/** Settings' search: its words' width against the field's room. */
+const FIND = `(() => { const e = document.querySelector('.us-side .u-search-in'), c = getComputedStyle(e), w = document.createElement('span'); w.textContent = e.placeholder; w.style.cssText = 'position:fixed;visibility:hidden;white-space:pre'; for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing']) w.style[k] = c[k]; document.body.append(w); const need = w.getBoundingClientRect().width; w.remove(); return { words: e.placeholder, need, room: e.clientWidth, field: c.textOverflow, placeholder: getComputedStyle(e, '::placeholder').textOverflow }; })()`;
+const isFind = (f, cut, what) => {
+  assert.equal(f.need > f.room, cut, `${what}: ${cut ? "too narrow for the words" : "the words fit whole"}: ${J(f)}`);
+  assert.deepEqual([f.field, f.placeholder], ["ellipsis", "ellipsis"], `${what}: cut, they end in an ellipsis: ${J(f)}`);
+};
+let opened = 0;
+/** The app with its column at 180, at a project's Board or at Settings. */
+async function narrowAt(app, { mode, dir = "ltr", settings = false }) {
+  await app.run(`(localStorage.setItem('pill.sidebar.width.v1', '180'), true)`);
+  await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}&n=${++opened}#/${settings ? "settings/general" : ""}` });
+  await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+  await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
+  if (!settings) await app.run(`__pill.go({ project: ${J(app.world.projects[0])}, screen: { kind: "board" } })`);
+  await app.until(settings ? `!!document.querySelector('.us-side .u-search-in')` : `!!${NEW} && !!${BOARD_BTN}`, 20_000);
+  await app.until(`${COL_W} === 180`, 5_000);
+  await sleep(300);
+}
+const middle = (app) => app.run(`(() => { const r = document.querySelector('.app.r27 > .sh > .ib').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+
+test("an iPad on its side, the column at 180: the head's circles stand 4px clear in their 44px boxes, open and pressed too, and Settings' search ends in an ellipsis; Dark and Light, both directions, and High Contrast", async (t) => {
+  const app = await openApp({ width: 1366, height: 1024, signal: t.signal });
+  try {
+    await coarsen(app);
+    await app.send("DOM.enable");
+    await app.send("CSS.enable");
+    for (const mode of ["ink", "paper"]) {
+      for (const dir of ["ltr", "rtl"]) {
+        await narrowAt(app, { mode, dir });
+        isCircles(await app.run(CIRCLES), `${mode} ${dir}`);
+        await narrowAt(app, { mode, dir, settings: true });
+        isCircles(await app.run(CIRCLES), `${mode} ${dir}, Settings`);
+        isFind(await app.run(FIND), true, `${mode} ${dir}`);
+      }
+      // Open, and with each state a pointer gives it.
+      await app.run(`(document.querySelectorAll('.app.r27 > .sh > .ib').forEach((e) => e.setAttribute('aria-expanded', 'true')), true)`);
+      isCircles(await app.run(CIRCLES), `${mode}, open`);
+      const { root } = await app.send("DOM.getDocument", { depth: 0 });
+      const { nodeIds } = await app.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: ".app.r27 > .sh > .ib" });
+      for (const nodeId of nodeIds) await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover", "active"] });
+      const list = await app.run(CIRCLES);
+      for (const c of list) assert.ok(c.clip === "padding-box" && c.border.every((b) => b === 4), `${mode}, pressed: still 36: ${J(c)}`);
+    }
+    // High Contrast: the clear edge is the bar's own colour, never a ring in the button's ink; a hairline tells the circle.
+    for (const scheme of ["dark", "light"]) {
+      const m = (name, value) => ({ name, value });
+      await app.send("Emulation.setEmulatedMedia", { features: [m("hover", "none"), m("pointer", "coarse"), m("any-hover", "none"), m("any-pointer", "coarse"), m("prefers-color-scheme", scheme), m("forced-colors", "active")] });
+      await narrowAt(app, { mode: scheme === "dark" ? "ink" : "paper" });
+      const sys = await app.run(HC);
+      const on = (dy) => `(() => { const r = document.querySelector('.app.r27 > .sh > .ib').getBoundingClientRect(); return [r.left + r.width / 2, r.top + ${dy}]; })()`;
+      isCircles(await app.run(CIRCLES), `High Contrast ${scheme}`);
+      const { at } = await pixels(app, { at: { edge: on(2), line: on(4.25), fill: on(9), bar: `(() => { const r = document.querySelector('.app.r27 > .sh > .ib').getBoundingClientRect(); return [r.left + 1, r.top + 1]; })()` } });
+      const said = `High Contrast ${scheme}: ${J({ at, sys })}`;
+      assert.ok(near(at.edge, at.bar), `the clear edge shows the bar: ${said}`);
+      assert.ok(near(at.fill, rgb(sys.ButtonFace)), `the circle takes the system's face: ${said}`);
+      assert.ok(!near(at.line, at.edge), `a hairline tells it: ${said}`);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * The board's bar: each control's box, and what is drawn in it (its box less its clear edge, when its fill is clipped to
+ * that; a fill that is not covers the whole box).
+ */
+const BAR = `(() => {
+  const bar = document.querySelector('.app.r27 > .main .ab-bar'), foot = bar.getBoundingClientRect().bottom;
+  return [...bar.querySelectorAll('.ab-ib, .ab-btn, .ab-seg, .ab-seg > [data-slot=segmented-control-item]')].filter((e) => e.getClientRects().length > 0).map((e) => {
+    const c = getComputedStyle(e), r = e.getBoundingClientRect(), held = c.backgroundClip === 'padding-box';
+    const [t, i, b, s] = ['Top', 'Right', 'Bottom', 'Left'].map((k) => (held ? parseFloat(c['border' + k + 'Width']) : 0));
+    return { kind: e.matches('.ab-seg') ? 'track' : e.matches('.ab-ib') ? 'icon' : e.matches('.ab-btn') ? 'channel' : 'choice', name: e.getAttribute('aria-label') || e.textContent.trim(), chosen: e.getAttribute('aria-checked') === 'true', w: r.width, h: r.height, dw: r.width - s - i, dh: r.height - t - b, left: r.left + s, right: r.right - i, top: r.top + t, below: foot - (r.bottom - b) };
+  });
+})()`;
+const isBar = (list, kinds, what) => {
+  assert.deepEqual(list.map((c) => c.kind), kinds, `${what}: ${J(list)}`);
+  for (const c of list) {
+    assert.ok(c.h === 44 && c.w >= 44, `${what}: a press has all 44: ${J(c)}`);
+    assert.equal(c.dh, c.kind === "choice" ? 32 : 36, `${what}: drawn smaller than it is pressed: ${J(c)}`);
+    if (c.kind === "icon") assert.equal(c.dw, 36, `${what}: a circle: ${J(c)}`);
+    assert.ok(c.top >= 4 && c.below >= 4, `${what}: 4px clear of the window's top and the bar's foot: ${J(c)}`);
+  }
+  const track = list.find((c) => c.kind === "track");
+  if (track) {
+    const [a, b] = list.filter((c) => c.kind === "choice");
+    assert.deepEqual([a.left - track.left, track.right - b.right, a.top - track.top, a.below - track.below].map(Math.round), [2, 2, 2, 2], `${what}: a choice 2px inside its track all round: ${J(list)}`);
+  }
+  // From Stream/Inspect to the bar's end: 8px between one fill and the next.
+  const end = list.filter((c) => c.kind !== "choice").slice(kinds[0] === "icon" ? 1 : 0);
+  for (let i = 1; i < end.length; i++) assert.equal(Math.round(end[i].left - end[i - 1].right), 8, `${what}: ${end[i - 1].name} and ${end[i].name} 8px apart: ${J(end)}`);
+};
+/** What tells the first icon button's circle in High Contrast; and that button pressed, so the channels are put away: closed and at rest, no edge. */
+const EDGE = `getComputedStyle(document.querySelector('.s10m .ab-bar .ab-ib')).boxShadow`;
+const putAway = async (app) => {
+  await app.run(`(document.querySelector('.s10m .ab-bar .ab-ib[aria-expanded=true]').click(), true)`);
+  await app.until(`document.querySelector('.s10m .ab-bar .ab-ib').getAttribute('aria-expanded') === 'false' && ${EDGE} === 'none'`, 5_000);
+};
+const choose = async (app, name) => {
+  await app.run(`([...document.querySelectorAll('.s10m .ab-seg [data-slot=segmented-control-item]')].find((e) => e.textContent.trim() === ${J(name)}).click(), true)`);
+  await app.until(`[...document.querySelectorAll('.s10m .ab-seg [aria-checked=true]')].some((e) => e.textContent.trim() === ${J(name)}) && !document.querySelector('.s10m .ab-seg[data-u-glide]')`, 10_000);
+};
+
+test("an iPad by touch: the board's bar is drawn as the head beside it, 36px in 44px boxes on one line, chosen, pointed at and pressed too; Dark and Light, both directions, and High Contrast", async (t) => {
+  const app = await openApp({ width: 1366, height: 1024, signal: t.signal });
+  try {
+    await coarsen(app);
+    await app.send("DOM.enable");
+    await app.send("CSS.enable");
+    const WIDE = ["icon", "track", "choice", "choice", "channel"];
+    const force = async (selector, states) => {
+      const { root } = await app.send("DOM.getDocument", { depth: 0 });
+      const { nodeIds } = await app.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+      assert.ok(nodeIds.length > 0, `${selector} is there`);
+      for (const nodeId of nodeIds) await app.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: states });
+    };
+    const ONES = ".ab-bar :is(.ab-ib, .ab-btn, [data-slot=segmented-control-item])";
+    for (const mode of ["ink", "paper"]) {
+      for (const dir of ["ltr", "rtl"]) {
+        await narrowAt(app, { mode, dir });
+        const list = await app.run(BAR);
+        // Right to left the same bar, read from its other end.
+        isBar(dir === "rtl" ? list.map((c) => ({ ...c, left: -c.right, right: -c.left })) : list, WIDE, `${mode} ${dir}`);
+        const head = await app.run(CIRCLES);
+        assert.ok(Math.abs(head[0].top - list[0].top) < 0.6 && Math.abs(head[0].below - list[0].below) < 0.6, `${mode} ${dir}: the head's circles and the bar's on one line, one size: ${J({ head, list })}`);
+      }
+      await narrowAt(app, { mode });
+      await choose(app, "Inspect");
+      isBar(await app.run(BAR), ["track", "choice", "choice", "channel"], `${mode}, Inspect chosen`);
+      await choose(app, "Stream");
+      await force(ONES, ["hover"]);
+      isBar(await app.run(BAR), WIDE, `${mode}, pointed at`);
+      // Pressed, Channel gives by a hair (`scale(.97)`): what each keeps is the clear edge its fill stands in by.
+      await force(ONES, ["hover", "active"]);
+      for (const c of await app.run(BAR)) assert.equal(Math.round(c.h - c.dh), c.kind === "choice" ? 12 : 8, `${mode}, pressed: the clear edge holds: ${J(c)}`);
+    }
+    for (const scheme of ["dark", "light"]) {
+      const m = (name, value) => ({ name, value });
+      await app.send("Emulation.setEmulatedMedia", { features: [m("hover", "none"), m("pointer", "coarse"), m("any-hover", "none"), m("any-pointer", "coarse"), m("prefers-color-scheme", scheme), m("forced-colors", "active")] });
+      await narrowAt(app, { mode: scheme === "dark" ? "ink" : "paper" });
+      const sys = await app.run(HC);
+      isBar(await app.run(BAR), WIDE, `High Contrast ${scheme}`);
+      const on = (sel, dy) => `(() => { const r = document.querySelector('.s10m .ab-bar ${sel}').getBoundingClientRect(); return [r.left + r.width / 2, r.top + ${dy}]; })()`;
+      const read = async () => (await pixels(app, { at: { bar: `(() => { const r = document.querySelector('.s10m .ab-bar .ab-grow').getBoundingClientRect(); return [r.left + r.width / 2, 22]; })()`, icon: on(".ab-ib", 2), iconRing: on(".ab-ib", 1), iconLine: on(".ab-ib", 4.25), channel: on(".ab-btn", 2), channelRing: on(".ab-btn", 1), channelLine: on(".ab-btn", 4.25), track: on(".ab-seg", 2), trackLine: on(".ab-seg", 4.25), chosen: on(".ab-seg > [aria-checked=true]", 8), other: on(".ab-seg > [aria-checked=false]", 8) } })).at;
+      const at = await read(), said = `High Contrast ${scheme}: ${J({ at, sys })}`;
+      for (const k of ["icon", "channel", "track"]) {
+        assert.ok(near(at[k], at.bar), `${k}: the clear edge shows the bar: ${said}`);
+        assert.ok(!near(at[`${k}Line`], at.bar), `${k}: a hairline tells it: ${said}`);
+      }
+      assert.ok(near(at.chosen, rgb(sys.Highlight, sys.ButtonFace)) && !near(at.other, at.chosen), `the choice made is the system's selection: ${said}`);
+      // The keyboard's ring: inside the 44, so whole at the window's top; a choice's on its own fill.
+      await force(ONES, ["focus", "focus-visible"]);
+      const ring = await read();
+      for (const k of ["icon", "channel"]) assert.ok(near(at[`${k}Ring`], at.bar) && near(ring[`${k}Ring`], rgb(sys.CanvasText)), `${k}: the ring is drawn on the clear edge: ${J({ ring, at, sys })}`);
+      const rings = await app.run(`[...document.querySelectorAll(${J(ONES)})].map((e) => { const own = getComputedStyle(e), a = getComputedStyle(e, '::after'), r = e.getBoundingClientRect(); return { name: e.getAttribute('aria-label') || e.textContent.trim(), own: own.outlineStyle, style: a.outlineStyle, width: a.outlineWidth, top: r.top + parseFloat(own.borderTopWidth) + parseFloat(a.top) - parseFloat(a.outlineOffset) - 2 }; })`);
+      for (const r of rings) assert.ok(r.own === "none" && r.style === "solid" && r.width === "2px" && r.top >= 0, `${r.name}: one ring, whole inside the window: ${J(rings)}`);
+      await force(ONES, []);
+      // The channels put away, their button has no fill of its own: pressed, a hairline tells it.
+      await putAway(app);
+      await force(".s10m .ab-bar .ab-ib", ["active"]);
+      await app.until(`${EDGE}.includes('inset')`, 3_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("the board's bar by touch where the inspector floats (1194) and on one pane (834): Inspector and Channel are 36px circles too; a phone's bar, upright and on its side, and a mouse's keep their own", async (t) => {
+  for (const [width, height, kinds] of [[1194, 834, ["track", "choice", "choice", "channel", "icon"]], [834, 1194, ["icon", "channel"]]]) {
+    const app = await openApp({ width, height, signal: t.signal });
+    try {
+      await coarsen(app);
+      for (const mode of ["ink", "paper"]) {
+        await narrowAt(app, { mode });
+        if (width === 1194) {
+          await choose(app, "Inspect");
+          await app.until(`!!document.querySelector('.s10m .ab-bar .ab-ib[aria-controls=ab-insp]')`, 10_000);
+        }
+        const list = await app.run(BAR);
+        isBar(list, kinds, `${width} ${mode}`);
+        if (width === 834) assert.equal(list[1].dw, 36, `${width} ${mode}: Channel is a circle: ${J(list)}`);
+      }
+    } finally {
+      await app.close();
+    }
+  }
+  const phone = await openApp({ width: 390, height: 844, signal: t.signal });
+  try {
+    await coarsen(phone);
+    await phone.run(`__pill.go({ project: ${J(phone.world.projects[0])}, screen: { kind: "board" } })`);
+    await phone.until(`!!document.querySelector('.app.r27.phn .ab-bar button')`, 20_000);
+    for (const c of await phone.run(BAR)) assert.deepEqual([c.h, c.dh], [44, 44], `a phone: ${J(c)}`);
+  } finally {
+    await phone.close();
+  }
+  // A large phone on its side: a phone still, with a board wide enough for Stream/Inspect, all of it 44 to press.
+  const side = await openApp({ width: 915, height: 412, signal: t.signal });
+  try {
+    await coarsen(side);
+    await side.run(`__pill.go({ project: ${J(side.world.projects[0])}, screen: { kind: "board" } })`);
+    await side.until(`!!document.querySelector('.app.r27.phn > .main .ab-bar .ab-seg [data-slot=segmented-control-item]')`, 20_000);
+    await sleep(300);
+    for (const name of ["Stream", "Inspect"]) {
+      await choose(side, name);
+      const list = await side.run(BAR);
+      assert.deepEqual(list.filter((c) => c.kind !== "icon").map((c) => c.kind), ["track", "choice", "choice", "channel"], `a phone on its side, ${name}: ${J(list)}`);
+      for (const c of list) assert.ok(c.h === 44 && c.w >= 44, `a phone on its side, ${name}: a press has all 44: ${J(c)}`);
+    }
+  } finally {
+    await side.close();
+  }
+  const desk = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await narrowAt(desk, { mode: "ink" });
+    for (const c of await desk.run(BAR)) assert.deepEqual([c.h, c.dh], c.kind === "choice" ? [26, 26] : [32, 32], `a mouse: ${J(c)}`);
+  } finally {
+    await desk.close();
+  }
+});
+
+test("an iPad with a trackpad: the head's circle rises under the pointer and casts no shade past itself; in High Contrast a hairline tells the board's closed icon button under it", async (t) => {
+  const app = await openApp({ width: 1366, height: 1024, signal: t.signal, chrome: ["--blink-settings=primaryHoverType=1,availableHoverTypes=3,primaryPointerType=2,availablePointerTypes=6"] });
+  try {
+    assert.equal(await app.run(`matchMedia('(pointer: coarse) and (any-hover: hover) and (any-pointer: fine)').matches`), true, "a finger first, a trackpad beside it");
+    for (const mode of ["ink", "paper"]) {
+      await narrowAt(app, { mode });
+      await mouse(app, "mouseMoved", await middle(app));
+      await sleep(350);
+      const list = await app.run(CIRCLES);
+      isCircles(list, `${mode}, hovered`);
+      assert.deepEqual([list[0].up, list[0].shadow], [-1, "none"], `${mode}: up a pixel, no shade: ${J(list[0])}`);
+      await mouse(app, "mouseMoved", [1200, 900]);
+    }
+    for (const scheme of ["dark", "light"]) {
+      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }, { name: "forced-colors", value: "active" }] });
+      await narrowAt(app, { mode: scheme === "dark" ? "ink" : "paper" });
+      assert.equal(await app.run(`matchMedia('(pointer: coarse) and (any-hover: hover) and (forced-colors: active)').matches`), true, "High Contrast, a finger first and a trackpad beside it");
+      await putAway(app);
+      await mouse(app, "mouseMoved", await app.run(`(() => { const r = document.querySelector('.s10m .ab-bar .ab-ib').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`));
+      await app.until(`${EDGE}.includes('inset')`, 3_000);
+      await mouse(app, "mouseMoved", [1200, 900]);
+      await app.until(`${EDGE} === 'none'`, 3_000);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("a mouse keeps its own: 32px buttons 4px apart, lifted and shaded under the pointer; Settings' search fits its words whole at 180", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    for (const mode of ["ink", "paper"]) {
+      await narrowAt(app, { mode, settings: true });
+      isFind(await app.run(FIND), false, mode);
+      await narrowAt(app, { mode });
+      const at = await middle(app);
+      await mouse(app, "mouseMoved", at);
+      await sleep(350);
+      const list = await app.run(CIRCLES);
+      for (const c of list) assert.deepEqual([c.w, c.h, ...c.border], [32, 32, 0, 0, 0, 0], `${mode}: ${J(c)}`);
+      assert.equal(Math.round(list[1].left - list[0].right), 4, `${mode}: ${J(list)}`);
+      assert.equal(list[0].up, -1, `${mode}: up a pixel: ${J(list[0])}`);
+      assert.match(list[0].shadow, /0px 1px 2px/, `${mode}: its shade: ${J(list[0])}`);
+      assert.equal(list[1].shadow, "none", `${mode}: the other's is its own to take`);
+      await mouse(app, "mousePressed", at, 1);
+      await sleep(350);
+      const down = (await app.run(CIRCLES))[0];
+      assert.deepEqual([down.up, down.shadow], [0, "none"], `${mode}: pressed, back down: ${J(down)}`);
+      await mouse(app, "mouseReleased", [1200, 880]);
+      await mouse(app, "mouseMoved", [1200, 880]);
     }
   } finally {
     await app.close();

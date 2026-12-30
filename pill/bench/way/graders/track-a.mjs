@@ -1594,6 +1594,7 @@ export const READER_DENIED = Object.freeze({
     "files_move_on_node",
     "files_delete_on_node",
     "files_mkdir_on_node",
+    "files_send_to_node",
   ]),
   renders: Object.freeze(["media_render_start", "media_render_update", "media_render_cancel"]),
   git: Object.freeze(["branch_push", "branch_delete", "git_tag"]),

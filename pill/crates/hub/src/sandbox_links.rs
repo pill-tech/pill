@@ -9557,6 +9557,7 @@ esac
                             arch: None,
                             update: None,
                             tool_catalogs: Vec::new(),
+                            boot_id: None,
                             threads_dir: None,
                             home: None,
                             wire: std::fs::read_to_string(here.join("wire")).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(WIRE_VERSION),

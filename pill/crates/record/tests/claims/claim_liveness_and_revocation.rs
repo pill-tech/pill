@@ -12,13 +12,17 @@
 //!    message queued alone.
 //! 2. `item.hold`: the project's Hive never hands on another thread's
 //!    claim while that thread is at work, nor one its check-in does not
-//!    govern; an idle one it may. The member's word stands over any claim.
+//!    govern, nor one a dispatch just started, its first turn still to come
+//!    (reclaim refuses that too); an idle one it may. The member's word
+//!    stands over any claim.
 //!    Another thread's claim handed on fences that thread; a thread's own
 //!    (or its helper's) hand-on fences nothing.
 //! 3. Revocation (`hub::notify_claim_revoked`): a thread at work whose
 //!    claim is taken (handed on, reclaimed, its lease lapsed, or taken over)
 //!    is told at once to stop; an idle one is never woken for it, and one
-//!    across a sealed wall from the item hears nothing of it.
+//!    across a sealed wall from the item hears nothing of it. An opening
+//!    whose turn failed before it was handed over leaves the queue with
+//!    the thread's last claim.
 //! 4. A close that opens (or folds into) a close-burst micro check-in wakes
 //!    that one Hive thread alone, never an item worker beside it, and the
 //!    close it fires for is always named.
@@ -37,6 +41,7 @@ use pill_proto::*;
 use pill_record::{SqliteStore, MICRO_DIGEST_HEAD, MICRO_DIGEST_MOST_BYTES, TOLD};
 use serde_json::{json, Value};
 
+const SECOND: Millis = 1_000;
 const REVOKED: &str = "Claim revoked: ";
 const LAPSED: &str = "Lease lapsed: ";
 const UNGOVERNED: &str = "held from another project or across a wall";
@@ -380,6 +385,230 @@ fn hive_never_hands_on_a_claim_whose_thread_is_at_work() {
     assert_eq!(started.output, Output::Started);
     let refused = w.refused(World::agent(&hive), hold(&item2, Holder::Agent { role: None }, None));
     assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains(runner.as_str()), "{refused:?}");
+}
+
+/// The worker Hive's `item.batch` starts on `item`: its claim made, its
+/// opening waiting in its queue, no turn of it wanted yet.
+fn dispatched(w: &mut World, hive: &ThreadId, project: &ProjectId, role: &RoleId, item: &ItemId) -> ThreadId {
+    let results = match w.ok(World::agent(hive), command("item.batch", json!({ "project": project, "action": "dispatch", "items": [item], "role": role }))).output {
+        Output::Batched { results, .. } => results,
+        other => panic!("a batch answered {other:?}"),
+    };
+    let worker = result_of(&results, item).thread.clone().unwrap_or_else(|| panic!("not started: {results:?}"));
+    let row = thread_row(w, &worker);
+    assert!(row.state == ThreadState::Asleep && row.queued.len() == 1, "the premise: its first turn still to come: {:?} {:?}", row.state, row.queued);
+    assert!(w.item(item).claim.is_some_and(|c| c.thread == worker), "the premise: it claims the item");
+    worker
+}
+
+/// `thread` runs a turn on what waits in its queue, which ends as `how`.
+fn takes_a_turn(w: &mut World, thread: &ThreadId, how: HowEnded) {
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started);
+    let row = thread_row(w, thread);
+    for message in row.queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+    let reason = (how != HowEnded::Completed).then(|| "the provider is down".to_owned());
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn, how, reason })).unwrap();
+}
+
+/// Two Hive threads place one item seconds apart: the worker the first
+/// started keeps its claim from the second's hand-on and reclaim, though
+/// its first turn is still to come (`itm_01MA8X33EYAZGHMRA1BRWPZSJX`). Once
+/// that turn is over the claim is an idle one, Hive's to take.
+#[test]
+fn hive_never_takes_a_claim_a_dispatch_just_started() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
+    let second = w.discussion(&project, "Hive, second desk");
+    let item = task(&mut w, &outcome, &workhorse, "Review the notes");
+    let worker = dispatched(&mut w, &hive, &project, &workhorse, &item);
+    let before = w.item(&item);
+    let opening = thread_row(&w, &worker).queued[0].id.clone();
+
+    for by in [&second, &hive] {
+        let refused = w.refused(World::agent(by), hold(&item, Holder::Agent { role: Some(workhorse.clone()) }, Some("to the warm one")));
+        assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+        let said = refused.to_string();
+        assert!(said.contains(worker.as_str()) && said.contains("just started") && said.contains(&opening) && said.contains("thread.queued_cancel"), "{said}");
+        let results = reclaim(&mut w, World::agent(by), &project, &[&item]);
+        let found = result_of(&results, &item);
+        assert!(!found.ok && found.code.as_deref() == Some("thread_running"), "{found:?}");
+    }
+    let kept = w.item(&item);
+    assert_eq!(kept.claim.map(|c| (c.thread, c.epoch)), before.claim.map(|c| (c.thread, c.epoch)), "the claim is kept");
+    assert!(kept.fenced.is_none() && kept.past_claims.len() == before.past_claims.len(), "no claim ended");
+    assert_eq!(thread_row(&w, &worker).queued.len(), 1, "its opening alone waits: it is told nothing");
+
+    takes_a_turn(&mut w, &worker, HowEnded::Completed);
+    w.ok(World::agent(&second), hold(&item, Holder::Agent { role: None }, None));
+    assert!(w.item(&item).fenced.is_some_and(|f| f.thread == worker), "idle now: handed on, its thread fenced");
+}
+
+/// An opening that will not run keeps no claim: taken off the queue, or put
+/// back as its turn failed, the claim is Hive's to take. The member's
+/// hand-on never waits for any of it.
+#[test]
+fn an_opening_that_will_not_run_keeps_no_claim() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w, "Spring launch");
+
+    let cancelled = task(&mut w, &outcome, &workhorse, "Called off");
+    let worker = dispatched(&mut w, &hive, &project, &workhorse, &cancelled);
+    let opening = thread_row(&w, &worker).queued[0].id.clone();
+    w.ok(World::agent(&hive), Command::ThreadQueuedCancel(QueuedOne { thread: worker.clone(), message: opening }));
+    w.ok(World::agent(&hive), hold(&cancelled, Holder::Agent { role: None }, None));
+    assert!(w.item(&cancelled).claim.is_none(), "as its refusal says, cancelled first");
+
+    let failed = task(&mut w, &outcome, &workhorse, "Provider down");
+    let worker = dispatched(&mut w, &hive, &project, &workhorse, &failed);
+    let text = thread_row(&w, &worker).queued[0].text.clone();
+    takes_a_turn(&mut w, &worker, HowEnded::Failed);
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(worker.clone(), text, Actor::Hub, Vec::new(), None) })).unwrap();
+    assert_eq!(thread_row(&w, &worker).queued.len(), 1, "the premise: put back");
+    let results = reclaim(&mut w, World::agent(&hive), &project, &[&failed]);
+    assert!(result_of(&results, &failed).ok, "a failed claim is Hive's to take back: {results:?}");
+
+    let overridden = task(&mut w, &outcome, &workhorse, "Mine now");
+    let worker = dispatched(&mut w, &hive, &project, &workhorse, &overridden);
+    w.ok(w.member(), hold(&overridden, Holder::Outside { who: "Reviewer".into() }, None));
+    assert!(w.item(&overridden).fenced.is_some_and(|f| f.thread == worker));
+}
+
+/// A worker Hive dispatched on a new task `title`, whose first turn failed
+/// before its opening was handed over (its provider refused, no room lent):
+/// that opening is in its queue still, under its own id, and `beside` it
+/// what the member wrote before the turn failed. With its task and opening.
+fn could_not_start(w: &mut World, of: &(ProjectId, ThreadId, OutcomeId, RoleId), title: &str, beside: Option<&str>) -> (ItemId, ThreadId, String) {
+    let (project, hive, outcome, workhorse) = of;
+    let item = task(w, outcome, workhorse, title);
+    let worker = dispatched(w, hive, project, workhorse, &item);
+    let opening = thread_row(w, &worker).queued[0].id.clone();
+    if let Some(text) = beside {
+        write(w, &worker, text);
+    }
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started);
+    let turn = thread_row(w, &worker).turn;
+    w.pass(SECOND);
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.clone(), turn, how: HowEnded::Failed, reason: Some("the provider is down".into()) })).unwrap();
+    w.pass(SECOND);
+    let row = thread_row(w, &worker);
+    assert!(row.state == ThreadState::Warm && row.last_turn.as_ref().is_some_and(|t| t.how == HowEnded::Failed), "the premise: {:?} {:?}", row.state, row.last_turn);
+    assert!(opening.starts_with("dispatch:") && row.queued[0].id == opening, "the premise: never handed over: {:?}", row.queued);
+    assert_eq!(row.queued.len(), 1 + usize::from(beside.is_some()), "the premise: {:?}", row.queued);
+    assert!(w.item(&item).claim.is_some_and(|c| c.thread == worker), "the premise: it claims the item still");
+    (item, worker, opening)
+}
+
+/// The member writes `text` to `thread`.
+fn write(w: &mut World, thread: &ThreadId, text: &str) {
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None }));
+}
+
+/// Hive takes `item` from `worker`: handed on, or taken back by a batch.
+/// Either way the claim ends and the worker is fenced. What it did.
+fn taken_from(w: &mut World, of: &(ProjectId, ThreadId, OutcomeId, RoleId), item: &ItemId, worker: &ThreadId, by_hold: bool) -> Vec<Event> {
+    let (project, hive, ..) = of;
+    let done = if by_hold {
+        w.ok(World::agent(hive), hold(item, Holder::Agent { role: None }, None))
+    } else {
+        w.ok(World::agent(hive), command("item.batch", json!({ "project": project, "action": "reclaim", "items": [item] })))
+    };
+    if let Output::Batched { results, .. } = &done.output {
+        assert!(result_of(results, item).ok, "{results:?}");
+    }
+    let row = w.item(item);
+    assert!(row.claim.is_none_or(|c| c.thread != *worker) && row.fenced.is_some_and(|f| f.thread == *worker), "taken, its thread fenced");
+    done.events
+}
+
+/// The messages of `thread` the events say were cancelled, and queued.
+fn cancelled_and_queued(events: &[Event], thread: &ThreadId) -> (Vec<String>, usize) {
+    let of = |kind: EventKind| events.iter().filter(move |e| e.kind == kind && e.row.id == thread.as_str());
+    (of(EventKind::ThreadQueuedCancelled).map(|e| e.detail["message"].as_str().unwrap().to_owned()).collect(), of(EventKind::ThreadMessageQueued).count())
+}
+
+/// A worker whose first turn failed before its opening was handed over has a
+/// failed claim, as the digest says, so Hive's hand-on and reclaim each take
+/// it. The opening goes with the claim, so no later turn runs the task taken
+/// from it, and nothing is queued that would ask for one.
+#[test]
+fn a_first_turn_that_could_not_start_keeps_no_claim() {
+    let mut w = World::new();
+    let of = launch(&mut w, "Spring launch");
+    for by_hold in [true, false] {
+        let (item, worker, opening) = could_not_start(&mut w, &of, if by_hold { "Handed on" } else { "Taken back" }, None);
+        let events = taken_from(&mut w, &of, &item, &worker, by_hold);
+        assert!(!revoked_told(&w, &worker), "nothing of it is to come: never woken to be told: {}", told(&w, &worker));
+        assert!(thread_row(&w, &worker).queued.is_empty(), "no turn finds its opening: {:?}", thread_row(&w, &worker).queued);
+        assert_eq!(cancelled_and_queued(&events, &worker), (vec![opening], 0), "said to be cancelled, so the runner lets go of it");
+    }
+}
+
+/// What the member wrote to such a worker is kept, whether before its turn
+/// failed or since: it is what the next turn takes, never the task taken
+/// from it, and the worker is told of that behind it.
+#[test]
+fn words_beside_a_failed_opening_outlive_it_and_the_worker_is_told() {
+    let mut w = World::new();
+    let of = launch(&mut w, "Spring launch");
+    for (since, by_hold) in [(true, true), (true, false), (false, true), (false, false)] {
+        let title = format!("Since {since}, held {by_hold}");
+        let (item, worker, opening) = could_not_start(&mut w, &of, &title, (!since).then_some("Mind the margins"));
+        if since {
+            write(&mut w, &worker, "Mind the margins");
+        }
+        let before = thread_row(&w, &worker).queued;
+        assert!(before.len() == 2 && before[0].id == opening, "the premise: {before:?}");
+        let events = taken_from(&mut w, &of, &item, &worker, by_hold);
+        let row = thread_row(&w, &worker);
+        assert!(row.queued.len() == 2 && row.queued[0] == before[1], "{title}: his words are kept as they were, at the head: {:?}", row.queued);
+        assert!(row.queued[1].id.starts_with(TOLD) && revoked_told(&w, &worker), "{title}: told behind them: {:?}", row.queued);
+        assert_eq!(cancelled_and_queued(&events, &worker).0, vec![opening], "{title}");
+        let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+        assert_eq!(started.output, Output::Started);
+        assert_eq!(thread_row(&w, &worker).may_take(), Some(before[1].id.as_str()), "{title}: his words are what runs");
+    }
+}
+
+/// One that holds another open claim keeps its opening as it is, and is not
+/// woken by being told; as the last claim is taken the opening goes.
+#[test]
+fn a_failed_opening_stays_while_its_worker_claims_anything_else() {
+    let mut w = World::new();
+    let of = launch(&mut w, "Spring launch");
+    let (item, worker, opening) = could_not_start(&mut w, &of, "First", None);
+    let other = task(&mut w, &of.2, &of.3, "Second");
+    claim_for(&mut w, &worker, &other, HOUR);
+    let before = thread_row(&w, &worker).queued;
+    let events = taken_from(&mut w, &of, &item, &worker, true);
+    assert_eq!(thread_row(&w, &worker).queued, before, "untouched");
+    assert_eq!(cancelled_and_queued(&events, &worker), (vec![], 0));
+    let events = taken_from(&mut w, &of, &other, &worker, false);
+    assert_eq!(cancelled_and_queued(&events, &worker), (vec![opening], 0), "its last claim");
+}
+
+/// A turn that failed on an opening it was handed leaves what waited behind
+/// it to run next: that worker still hears its claim was taken.
+#[test]
+fn words_behind_an_opening_that_ran_still_bring_the_word() {
+    let mut w = World::new();
+    let of = launch(&mut w, "Spring launch");
+    let item = task(&mut w, &of.2, &of.3, "Ran and failed");
+    let worker = dispatched(&mut w, &of.1, &of.0, &of.3, &item);
+    write(&mut w, &worker, "Mind the margins");
+    let opening = thread_row(&w, &worker).queued[0].id.clone();
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: worker.clone(), message: opening })).unwrap();
+    let turn = thread_row(&w, &worker).turn;
+    w.pass(SECOND);
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.clone(), turn, how: HowEnded::Failed, reason: Some("the harness refused".into()) })).unwrap();
+    assert_eq!(thread_row(&w, &worker).queued.len(), 1, "the premise: his words alone wait");
+    let events = taken_from(&mut w, &of, &item, &worker, true);
+    assert_eq!(cancelled_and_queued(&events, &worker).0, Vec::<String>::new());
+    assert!(revoked_told(&w, &worker), "{:?}", thread_row(&w, &worker).queued);
 }
 
 /// Hive may hand on an idle thread's claim: cleared, the thread fenced off

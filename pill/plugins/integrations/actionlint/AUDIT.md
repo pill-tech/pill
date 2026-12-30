@@ -55,3 +55,9 @@ actionlint runs `shellcheck` and `pyflakes` from `PATH` on `run:` scripts when t
 `windows_x86_64` is [actionlint_1.7.12_windows_amd64.zip](https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_windows_amd64.zip), SHA-256 `6e7241b51e6817ea6a047693d8e6fed13b31819c9a0dd6c5a726e1592d22f6e9`, computed over the download and equal to the one its publisher gives. The program is `actionlint.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
 
 Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. `actionlint -version` ran through Pill, called from another machine; no workflow file was checked.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned v1.7.12 in an empty folder: with no file named, actionlint reports no project in any parent folder; `-init-config` fails the same way; and a `*.yml` word is read literally (no shell expands it). The quick examples name each workflow file by absolute path.

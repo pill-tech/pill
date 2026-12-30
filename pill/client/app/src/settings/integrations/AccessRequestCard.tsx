@@ -35,6 +35,8 @@ import { Options } from "../../asks/Options";
 import { sameContent } from "../../asks/sameContent";
 import { AskOrigin } from "../../asks/AskOrigin";
 import { ProjectTag } from "../../asks/Provenance";
+import { cameBackAt, comesBackAt, keepPlace, placeOf } from "../../asks/keepPlace";
+import { provenance } from "../../asks/lead";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
 import { KEEP_LIVE, escapeTaken } from "../../asks/PinFrame";
@@ -69,7 +71,7 @@ import "../../i18n/catalogs/en/settingsInline";
 import "../../i18n/catalogs/en/asks";
 import { t } from "../../i18n/t";
 import { colon, factComma, nameComma } from "../commas";
-import { factGap, nameGap } from "../../i18n/join";
+import { factGap } from "../../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -227,7 +229,8 @@ function useRequest(id: () => string) {
   const place = () => placeWord(row()?.place, m.projects());
   const title = () => requestTitle(place(), name(), profile()?.name);
   const named = () => cap(str(role()?.name));
-  const who = () => named() || t("settingsInline.accessRequestCard.agent");
+  // Its role gone, Hive in a project, as the head of its page says it (`AskOrigin`); Home has none to name.
+  const who = () => named() || (thread()?.project ? "Hive" : t("settingsInline.accessRequestCard.agent"));
   // The asking thread runs elsewhere than the machine that keeps it (P2-4), whatever the owner's switch says.
   const remote = createMemo((): boolean => {
     const e = entry();
@@ -693,12 +696,8 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
 /** One open request as an Inbox row: its title, the one-press answer its tick gives, who asked, when. */
 function RequestRow(props: { request: AccessRequestRow; showProject: boolean; swept: boolean; onTickDown: (e: PointerEvent) => void; onTick: (e: MouseEvent) => void }): JSX.Element {
   const q = useRequest(() => props.request.id);
-  const from = () => {
-    const title = str(q.thread()?.title).trim();
-    const where = title && t("settingsInline.accessRequestCard.in", { title });
-    // One phrase, as the head of its page says it: "Hive in Launch prep".
-    return q.named() ? `${q.named()}${where && nameGap(q.named(), where)}${where}` : title || q.who();
-  };
+  // One phrase, as the head of its page says it: "Hive in Launch prep", and a thread called what its role is, once.
+  const from = () => provenance({ role: q.named(), hive: !!q.thread()?.project, thread: str(q.thread()?.title) }) || q.who();
   // Open beside the list, its row is marked as an ask's is (NeedsYou.tsx).
   const openHere = () => {
     const s = shownScreen();
@@ -786,8 +785,11 @@ export function AccessRequestGroup(props: { where: InboxScopeId; showProject: bo
 
 // ------------------------------------------------------------------ in Inbox: its page
 
-/** Why the hub refused each request's last answer, said on it as it opens again; gone with its next answer. */
-const refusals = hubMap<string>();
+/**
+ * Each request's last answer the hub refused, and why, said on it as it opens again with that answer still picked (its
+ * button has the focus: the key that sent a Deny, pressed again, never grants); gone with its next answer.
+ */
+const refusals = hubMap<{ why: string; gave: AccessDecision }>();
 
 /**
  * The request's page in Inbox (`#/needs/<request>`): the ask's own page, with a choice of three answers, each saying
@@ -804,9 +806,10 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   /** Drawn ahead of its turn, or just left (`AskPanes.tsx`): out of sight, it takes no key and no focus. */
   const parked = useParked();
   const stands = parkedAs(parked);
-  const [pick, setPick] = createSignal<AccessDecision>("grant_to_project");
+  const refused = untrack(() => refusals.get(props.id));
+  const [pick, setPick] = createSignal<AccessDecision>(refused?.gave ?? "grant_to_project", { ownedWrite: true });
   const [proxy, setProxy] = createSignal(false, { ownedWrite: true });
-  const [why, setWhy] = createSignal(untrack(() => refusals.get(props.id) ?? ""), { ownedWrite: true });
+  const [why, setWhy] = createSignal(refused?.why ?? "", { ownedWrite: true });
   /** Open to be answered: never while an answer given here is still on its way (another grant to the same place goes first). */
   const open = () => !!q.row() && isOpen(q.row()!) && !isLeaving(props.id);
   /** The answer given here, while it is on its way. */
@@ -817,6 +820,19 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     () => !!q.row() && !isOpen(q.row()!),
     (done) => void (done && refusals.delete(props.id)),
   );
+  // Refused, the page is where it was read, why and its button on screen, as an ask's is (`keepPlace.ts`).
+  let sentFrom: ReturnType<typeof placeOf> | undefined;
+  let letPlaceGo: (() => void) | undefined;
+  const placeDone = () => {
+    sentFrom?.stop();
+    letPlaceGo?.();
+  };
+  onCleanup(placeDone);
+  createEffect(parked, (away, was) => void (away && was === false && placeDone()));
+  const stayAt = (at: Parameters<typeof keepPlace>[1]) => {
+    letPlaceGo?.();
+    if (!gone && rootEl) letPlaceGo = keepPlace(rootEl, at);
+  };
   const group = `irq-${props.id}`;
   const asks = () => t("settingsInline.accessRequestCard.giveAccess", { place: q.place() });
   // By what they say: any project's row written makes the projects anew, and a list of new objects would draw the
@@ -934,26 +950,37 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     hapticNotify("success");
     const mine = {};
     leave(id, mine);
+    letPlaceGo?.();
+    sentFrom?.stop();
+    const from = (sentFrom = placeOf(rootEl, "send"));
     setGiven(d);
     const said = answeredToast(told, d, () => was, undoable, going);
     const went = goOn();
     void going.then((a) => {
       stay(id, mine);
+      from.stop();
       if (a.ok) return;
       hapticNotify("warning");
       setGiven(undefined);
       const words = plainWords(a.reason, SEND_FAILED()) || SEND_FAILED();
       unrecordQueueAction(id);
       dismissToast(said);
+      const say = () => void toast({ text: words, tone: "fault" });
       // Still on it: said here, and nothing is kept for another visit. Opened from its thread and left since: in a toast.
-      if (went === undefined) return void (gone ? toast({ text: words, tone: "fault" }) : setWhy(words));
-      refusals.set(id, words);
-      toast({ text: words, tone: "fault" });
+      if (went === undefined) {
+        if (gone) return say();
+        setWhy(words);
+        return stayAt(from);
+      }
+      refusals.set(id, { why: words, gave: d });
       const s = untrack(place).screen;
-      if (s.kind !== "needs" || (s.ask ?? null) !== went) return;
-      // It comes back under the pointer by itself: a press waits a while before it counts there.
+      if (s.kind !== "needs" || (s.ask ?? null) !== went) return say();
+      // It comes back under the pointer by itself: a press waits a while before it counts there. Its own bar says why, so
+      // no toast says it again, unless something held where the member is keeps it from opening.
       moved([`ask:${id}`]);
-      openAsk(id);
+      let back = false;
+      openAsk(id, { taken: () => ((back = true), comesBackAt(id, from)) });
+      if (!back) say();
     });
   };
 
@@ -1010,15 +1037,18 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     return () => window.removeEventListener("keydown", onKey);
   });
   // In sight, it comes to rest as any ask handed on to does, and its title takes the focus once, as an ask's.
+  // Brought back by a refusal, it is where it was read, and the focus is its button's.
   let drawnOnce = false;
   createEffect(
     () => !!q.row() && !parked(),
     (on) => {
       if (!on || drawnOnce) return;
       drawnOnce = true;
+      const back = cameBackAt(props.id);
       queueMicrotask(() => {
         if (gone || !rootEl) return;
         if (handingOver()) arriveFrom(rootEl);
+        if (back) return stayAt(back);
         const at = document.activeElement;
         if (at && (rootEl.contains(at) || at.closest("[role=menu]:not([data-ending-style]), [role=dialog]:not([data-ending-style])"))) return;
         rootEl.querySelector<HTMLElement>(".akv-t")?.focus({ preventScroll: true });
@@ -1115,7 +1145,8 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
           <Show when={rqRow()} fallback={<ScreenTrail shape="stacked" onGo={goUp} />}>
             {nav()}
           </Show>
-          <h1 class="tt who one akv-t u-trail-who" tabindex="-1" title={q.row() ? q.title() : undefined}>
+          {/* Whole, on as many lines as it takes: it names the profile asked for at its end, which a cut would hide. */}
+          <h1 class="tt who one akv-t u-trail-who" id={q.row() ? `${group}-t` : undefined} tabindex="-1" title={q.row() ? q.title() : undefined} data-whole="">
             <bdi>{q.row() ? q.title() : t("settingsInline.accessRequestCard.ask2")}</bdi>
           </h1>
           <Show when={!rqRow()}>
@@ -1140,7 +1171,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
             <header class="akv-h">
               <Show when={!phone()}>
                 <div class="akv-tr">
-                  <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1" title={q.title()}>
+                  <h1 class="tt akv-t" id={`${group}-t`} tabindex="-1" title={q.title()} data-whole="">
                     <bdi>{q.title()}</bdi>
                   </h1>
                   {actions()}
@@ -1207,7 +1238,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   </p>
                 </Show>
                 <div class="acts akb-acts">
-                  <button type="button" class="btn pri" data-hold="" onClick={(e) => give(pick(), e)}>
+                  <button type="button" class="btn pri" data-hold="" data-answers="send" onClick={(e) => give(pick(), e)}>
                     {answerWord(pick(), q.place())}
                   </button>
                 </div>

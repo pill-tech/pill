@@ -29,10 +29,12 @@
 //!   turn.
 //! - **Sent over `exec`'s stdin.** Compressed where the sandbox can
 //!   unpack it (kept compressed on the hub, so sent again without work),
-//!   in parts of [`CHUNK_BYTES`] as base64, so a sandbox with no way out
-//!   to the network gets it too. Read from the disk a part at a time: the
-//!   whole program is never in the hub's memory, however many are sent. Checked by its SHA-256 where the sandbox
-//!   has `sha256sum`, unpacked, run once (`--version`), and only then put
+//!   in parts of [`CHUNK_BYTES`] as base64, [`UPLOAD_CONCURRENCY`] at
+//!   once ([`PROVIDER_UPLOAD_PARTS`] into all of a provider's), so a
+//!   sandbox with no way out to the network gets it too. Read from the disk
+//!   as its parts are sent: no more than those on their way are ever in the
+//!   hub's memory. Unpacked, checked by its SHA-256 where
+//!   the sandbox has `sha256sum`, run once (`--version`), and only then put
 //!   in place, in one step: `$PILL_SANDBOX_HOME/bin/pill-node` (else
 //!   `~/.pill/bin/pill-node`), which the bootstrap and the warm base's
 //!   staging look for first.
@@ -57,6 +59,18 @@ pub const MAX_BIN_BYTES: u64 = 256 * 1024 * 1024;
 /// How much of the program goes in one `exec` (about 2 MiB as base64).
 pub const CHUNK_BYTES: usize = 1_500_000;
 
+/// How many parts of one program are on their way at once into a provider's
+/// sandbox, at most: as many as a push alone at its provider sends.
+pub const UPLOAD_CONCURRENCY: usize = 8;
+
+/// How many parts are on their way at once into all of one provider's
+/// sandboxes, shared by its pushes ([`PushLimiter`]): its threads'
+/// ([`MAX_CONCURRENT_PUSHES_PER_PROVIDER`]) and its warm base's one beside
+/// them. Without it those five would send 40 at once, each part with only
+/// [`STEP_WITHIN`] to arrive over the hub's one way out. Not counted: what a
+/// push asks before and after its parts, one `exec` at a time.
+pub const PROVIDER_UPLOAD_PARTS: usize = 12;
+
 /// How long the sandbox may take to say what it is.
 const PROBE_WITHIN: Duration = Duration::from_secs(30);
 
@@ -66,6 +80,9 @@ const STEP_WITHIN: Duration = Duration::from_secs(60);
 /// How many pushes of `pill-node` run at once into one provider's
 /// sandboxes ([`PushLimiter`]): probe, parts and putting in place alike.
 pub const MAX_CONCURRENT_PUSHES_PER_PROVIDER: usize = 4;
+
+/// How long letting go of the parts of a send that failed may take.
+const CLEAN_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a step that failed on the way (a transient
 /// [`EnsureErrorKind::Transport`] failure) waits before each try again:
@@ -93,9 +110,13 @@ pub const STAGE_MORE: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; base64 -d
 /// whole beside the others (`.pill-node.parts/<n>`) in one step, through
 /// a `.tmp.<pid>` of its own moved over it, so a part sent again (a try again after a
 /// failure on the way) replaces itself and never adds to what is there.
-/// Part 0 begins anew. Shell built-ins and `base64`, `mkdir`, `rm`, `mv`
-/// alone.
+/// Part 0 begins anew, so it is there before any other is sent; the rest
+/// come in any order, several at once. Shell built-ins and `base64`,
+/// `mkdir`, `rm`, `mv` alone.
 pub const STAGE_PART: &str = r#"umask 077; case "$1" in ''|*[!0-9]*) echo "not a part's number: $1" >&2; exit 2 ;; esac; d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.pill-node.parts"; if [ "$1" = 0 ]; then rm -rf "$p"; fi; mkdir -p "$p" && base64 -d > "$p/$1.tmp.$$" && mv -f "$p/$1.tmp.$$" "$p/$1""#;
+
+/// Lets go of the parts of a send that failed before [`FINISH`].
+const STAGE_CLEAN: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; rm -rf "$d/bin/.pill-node.parts""#;
 
 /// What was sent, checked (`$1`, its SHA-256, where the sandbox has
 /// `sha256sum`, else `$3`, its size in bytes, by `wc -c`), unpacked (`$2`:
@@ -105,10 +126,15 @@ pub const STAGE_PART: &str = r#"umask 077; case "$1" in ''|*[!0-9]*) echo "not a
 ///
 /// With `$4`, the number of parts [`STAGE_PART`] put in place: every part
 /// is checked to be there first (3 when one is missing), and they are read
-/// in order, never put together in a file of their own: compressed, straight
-/// into the check and then the unpacking; not compressed, once, straight
-/// into the program's own file, which is then checked (3, let go when it
-/// differs). They are let go once it is in place or refused (3, 4, 5). Run
+/// once, in order, never put together in a file of their own: straight into
+/// the program's own file (compressed, through the unpacking), which is then
+/// checked, before it is ever run: not compressed, by `$1` and `$3`;
+/// compressed, by `$5` and `$6`, the SHA-256 and the size of the program
+/// itself, refused where they are not given. Only a compressed one that
+/// fails is read again, to tell parts spoilt on the way (3) from ones that
+/// arrived as they were sent and do not unpack to that program (4: the
+/// hub's own copy is spoilt). They are let go once it is in place or
+/// refused (3, 4, 5). Run
 /// again once it is in place (its answer lost on the way), it answers 0:
 /// the SHA-256 it put in place last, and the size of what it put there
 /// where the sandbox has `wc`, are kept beside it (`.pill-node.sent`), so a
@@ -125,6 +151,8 @@ want="$1"
 kind="$2"
 size="$3"
 count="${4:-}"
+program="${5:-}"
+bytes="${6:-}"
 d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
 s="$d/bin/.pill-node.stage"
 t="$d/bin/.pill-node.tmp"
@@ -169,24 +197,41 @@ if [ -n "$count" ]; then
   done
   rm -f "$t"
   if [ "$kind" = gz ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      got=$(stream_parts | sha256sum) || got=
+    bad=
+    if ! stream_parts | gzip -dc > "$t"; then
+      bad="could not be unpacked"
+    elif command -v sha256sum >/dev/null 2>&1; then
+      got=$(sha256sum < "$t") || got=
       set -- $got
-      if [ "${1:-}" != "$want" ]; then
-        echo "the pill-node sent did not arrive whole: its SHA-256 differs" >&2
-        exit 3
+      if [ -z "$program" ] || [ "${1:-}" != "$program" ]; then
+        bad="does not unpack to the program it should: its SHA-256 differs"
       fi
     elif command -v wc >/dev/null 2>&1; then
-      n=$(stream_parts | wc -c) || n=
+      n=$(wc -c < "$t") || n=
       set -- $n
       n="${1:-0}"
-      if [ "$n" != "$size" ]; then
-        echo "the pill-node sent did not arrive whole: $n bytes of $size" >&2
-        exit 3
+      if [ "$n" != "$bytes" ]; then
+        bad="does not unpack to the program it should: $n bytes of $bytes"
       fi
     fi
-    if ! stream_parts | gzip -dc > "$t"; then
-      echo "the pill-node sent could not be unpacked" >&2
+    if [ -n "$bad" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        got=$(stream_parts | sha256sum) || got=
+        set -- $got
+        if [ "${1:-}" != "$want" ]; then
+          echo "the pill-node sent did not arrive whole: its SHA-256 differs" >&2
+          exit 3
+        fi
+      elif command -v wc >/dev/null 2>&1; then
+        n=$(stream_parts | wc -c) || n=
+        set -- $n
+        n="${1:-0}"
+        if [ "$n" != "$size" ]; then
+          echo "the pill-node sent did not arrive whole: $n bytes of $size" >&2
+          exit 3
+        fi
+      fi
+      echo "the pill-node sent $bad" >&2
       exit 4
     fi
   else
@@ -723,6 +768,8 @@ pub struct Payload {
     pub sha256: String,
     /// Of the program itself, before it was compressed.
     pub bin_sha256: String,
+    /// The program's own size.
+    pub bin_len: u64,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -882,12 +929,17 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
+/// How hard `pill-node` is compressed, once per release: 14% smaller at each
+/// push than the fastest, for about 2 s more (105 MB to 40.0 MB in 2.8 s,
+/// against 46.6 MB in 0.9 s; the default level's 38.9 MB takes 6.5 s).
+const GZIP_LEVEL: flate2::Compression = flate2::Compression::new(3);
+
 /// Compresses the program at `bin` (`len` bytes, of `bin_sha256`) into
 /// `kept`, in one step.
 fn compress(bin: &Path, len: u64, bin_sha256: &str, kept: &Path) -> Result<Digested, CompressError> {
     let (gz_len, sha256) = write_atomic(kept, 0o600, |tmp| {
         let out = HashingWriter { inner: BufWriter::with_capacity(READ_BYTES, tmp), sha: Sha256::new(), len: 0 };
-        let mut encoder = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+        let mut encoder = flate2::write::GzEncoder::new(out, GZIP_LEVEL);
         // Kept under the program's own SHA-256: never another's bytes, had
         // it changed since that was taken.
         let source = std::fs::File::open(bin).map_err(CompressError::SourceRead)?;
@@ -907,8 +959,8 @@ fn kept_len(path: &Path) -> Option<u64> {
 }
 
 /// The program at `bin` as it is sent: compressed when `gzip` (kept so,
-/// by its own SHA-256, under `<data>/sandbox-bins/gz/`, compressed well
-/// once so every send after has fewer parts, and taken from there next
+/// by its own SHA-256, under `<data>/sandbox-bins/gz/`, at [`GZIP_LEVEL`], as
+/// the first sandbox of a release waits for it, and taken from there next
 /// time), else as it is. Its digests are kept too ([`Digests`]), so one
 /// sent before and not changed since is not read again.
 pub fn payload(data: &Path, bin: &Path, gzip: bool) -> Result<Payload, String> {
@@ -948,7 +1000,7 @@ fn payload_once(digests: &Mutex<Digests>, data: &Path, bin: &Path, gzip: bool, h
     // Let go, or another size than it was made: never sent, made again.
     let spoilt = had.as_ref().is_some_and(|gz| kept_len(&gz.path) != Some(gz.len));
     let gz = had.filter(|_| !spoilt);
-    let raw = |bin_sha256: String| Payload { gz_path: bin.to_path_buf(), gz_len: len, kind: "raw", sha256: bin_sha256.clone(), bin_sha256 };
+    let raw = |bin_sha256: String| Payload { gz_path: bin.to_path_buf(), gz_len: len, kind: "raw", sha256: bin_sha256.clone(), bin_sha256, bin_len: len };
     if !gzip {
         locked(digests).keep(key, bin_sha256.clone(), gz);
         return Ok(raw(bin_sha256));
@@ -994,7 +1046,7 @@ fn payload_once(digests: &Mutex<Digests>, data: &Path, bin: &Path, gzip: bool, h
         }
     };
     locked(digests).keep(key, bin_sha256.clone(), Some(gz.clone()));
-    Ok(Payload { gz_path: gz.path, gz_len: gz.len, kind: "gz", sha256: gz.sha256, bin_sha256 })
+    Ok(Payload { gz_path: gz.path, gz_len: gz.len, kind: "gz", sha256: gz.sha256, bin_sha256, bin_len: len })
 }
 
 /// Only the newest [`GZ_KEPT`] compressed programs are kept.
@@ -1232,6 +1284,9 @@ struct Lane {
     /// The one slot of its warm base's pushes ([`PushTurn::WarmBase`]),
     /// beside `sem`; the breaker is the same.
     warm_sem: Arc<tokio::sync::Semaphore>,
+    /// The slots of the parts on their way, shared by the pushes of both
+    /// ([`PROVIDER_UPLOAD_PARTS`]).
+    parts: Arc<tokio::sync::Semaphore>,
     breaker: Mutex<Breaker>,
     tripped: tokio::sync::Notify,
 }
@@ -1259,7 +1314,8 @@ impl Lane {
 /// push waits [`PUSH_PERMIT_WAIT`] at most for its turn.
 ///
 /// Beside that bound, one push at a time into a warm base's staging sandbox
-/// ([`PushLimiter::acquire_warm`]), under the same breaker.
+/// ([`PushLimiter::acquire_warm`]), under the same breaker. The parts all
+/// of them have on their way share [`PROVIDER_UPLOAD_PARTS`] slots.
 pub struct PushLimiter {
     limit: AtomicUsize,
     threshold: AtomicUsize,
@@ -1341,7 +1397,7 @@ impl PushLimiter {
     fn lane(&self, provider: &SandboxProviderId) -> Arc<Lane> {
         let mut per = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         per.entry(provider.clone())
-            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), warm_sem: Arc::new(tokio::sync::Semaphore::new(1)), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
+            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), warm_sem: Arc::new(tokio::sync::Semaphore::new(1)), parts: Arc::new(tokio::sync::Semaphore::new(PROVIDER_UPLOAD_PARTS)), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
             .clone()
     }
 
@@ -1720,46 +1776,50 @@ fn unread(payload: &Payload, why: &str) -> EnsureError {
     EnsureError::unavailable(format!("{}: {why}", payload.gz_path.display()))
 }
 
+/// How many of a send's parts are on their way at once: its own bound, and
+/// the slots it shares with its provider's other pushes, where it has one.
+#[derive(Clone, Copy)]
+struct PartSlots<'a> {
+    at_once: usize,
+    shared: Option<&'a tokio::sync::Semaphore>,
+}
+
+impl<'a> PartSlots<'a> {
+    /// A slot for one part, waited for: held until dropped. None where none
+    /// are shared (nor are they ever closed).
+    async fn take(self) -> Option<tokio::sync::SemaphorePermit<'a>> {
+        self.shared?.acquire().await.ok()
+    }
+}
+
 /// Sends `payload`, read from `file` (its own, opened), in parts of `chunk`
-/// bytes ([`STAGE_PART`]), and puts it in place ([`FINISH`]): each step
-/// tried again after each of `backoff` while it fails on the way. One part
-/// is in memory at a time, in one buffer. A file that is not the size it
-/// was hashed at (cut short, or grown) is never put in place. What was kept
-/// compressed is let go only when the sandbox could not unpack it, never
-/// for a failure on the way.
-async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: usize, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<(), EnsureError> {
-    use tokio::io::AsyncReadExt;
+/// bytes, as many at once as `slots` lets ([`send_parts`]), and puts it in place
+/// ([`FINISH`]): each step tried again after each of `backoff` while it
+/// fails on the way. A file that is not the size it was hashed at (cut
+/// short, or grown) is never put in place. Parts that could not all be sent
+/// are let go, unless the way there is what failed (the next send's first
+/// part begins anew). What was kept compressed is let go only when the
+/// sandbox could not unpack it, never for a failure on the way.
+async fn upload_from(exec: &impl Exec, payload: &Payload, file: tokio::fs::File, chunk: usize, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<(), EnsureError> {
     let size = payload.gz_len;
     if size == 0 {
         return Err(EnsureError::unavailable("nothing to send".into()));
     }
     let chunk = chunk.max(1) as u64;
     let parts = size.div_ceil(chunk);
-    let mut part = vec![0u8; chunk.min(size) as usize];
-    let mut sent = 0u64;
-    for at in 0..parts {
-        let part = &mut part[..chunk.min(size - sent) as usize];
-        let mut filled = 0;
-        while filled < part.len() {
-            match file.read(&mut part[filled..]).await.map_err(|err| unread(payload, &err.to_string()))? {
-                0 => return Err(unread(payload, &format!("it was cut short while it was sent ({} bytes of {size})", sent + filled as u64))),
-                read => filled += read,
-            }
+    if let Err(error) = send_parts(exec, payload, file, chunk, parts, slots, backoff).await {
+        if !error.is_transport() {
+            let _ = exec.run(STAGE_CLEAN, &[], None, CLEAN_WITHIN).await;
         }
-        sent += filled as u64;
-        let (number, lines) = (at.to_string(), base64_lines(part));
-        run_step(exec, Step::Stage, STAGE_PART, &[&number], Some(&lines), STEP_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("part {} of {parts} could not be sent: {why}", at + 1)))?;
-    }
-    if file.read(&mut [0u8; 1]).await.map_err(|err| unread(payload, &err.to_string()))? != 0 {
-        return Err(unread(payload, &format!("it grew while it was sent (past {size} bytes)")));
+        return Err(error);
     }
     if let Some(may_replace) = may_replace {
         if !may_replace().await {
             return Err(EnsureError::withheld());
         }
     }
-    let (size, count) = (size.to_string(), parts.to_string());
-    match run_step(exec, Step::Finish, FINISH, &[&payload.sha256, payload.kind, &size, &count], None, STEP_WITHIN, backoff).await {
+    let (size, count, bin_len) = (size.to_string(), parts.to_string(), payload.bin_len.to_string());
+    match run_step(exec, Step::Finish, FINISH, &[&payload.sha256, payload.kind, &size, &count, &payload.bin_sha256, &bin_len], None, STEP_WITHIN, backoff).await {
         Ok(_) => Ok(()),
         Err((error, exit)) => {
             if error.kind == EnsureErrorKind::Guest && matches!(exit, Some(3 | 4)) {
@@ -1777,8 +1837,61 @@ async fn upload_from(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::F
     }
 }
 
-/// Sends the program at `bin` to a sandbox that said it is `guest`.
-async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
+/// Sends `file`'s `parts` parts of `chunk` bytes ([`STAGE_PART`]): the first
+/// alone, as it begins the folder they go in anew, then the rest, as many at
+/// once as `slots` lets, each read once it has its slot, which it keeps
+/// through its tries again. Waiting for a slot, it goes on with those on their
+/// way, so no push holds the slots another waits for without using them. The
+/// first that fails (its tries again over) ends the send: those on their way
+/// are dropped, their plugins stopped, and no more are read.
+async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: u64, parts: u64, slots: PartSlots<'_>, backoff: &[Duration]) -> Result<(), EnsureError> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    use tokio::io::AsyncReadExt;
+    let size = payload.gz_len;
+    let stage = |at: u64, lines: Vec<u8>, slot| async move {
+        let _slot = slot;
+        run_step(exec, Step::Stage, STAGE_PART, &[&at.to_string()], Some(&lines), STEP_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("part {} of {parts} could not be sent: {why}", at + 1)))
+    };
+    let mut on_their_way = FuturesUnordered::new();
+    let (mut next, mut sent) = (0u64, 0u64);
+    loop {
+        let most = if next <= 1 { 1 } else { slots.at_once.max(1) };
+        if next < parts && on_their_way.len() < most {
+            let slot = tokio::select! {
+                biased;
+                Some(staged) = on_their_way.next() => {
+                    staged?;
+                    continue;
+                }
+                slot = slots.take() => slot,
+            };
+            let mut part = vec![0u8; chunk.min(size - sent) as usize];
+            let mut filled = 0;
+            while filled < part.len() {
+                match file.read(&mut part[filled..]).await.map_err(|err| unread(payload, &err.to_string()))? {
+                    0 => return Err(unread(payload, &format!("it was cut short while it was sent ({} bytes of {size})", sent + filled as u64))),
+                    read => filled += read,
+                }
+            }
+            sent += filled as u64;
+            on_their_way.push(stage(next, base64_lines(&part), slot));
+            next += 1;
+            continue;
+        }
+        match on_their_way.next().await {
+            Some(staged) => staged?,
+            None => break,
+        };
+    }
+    if file.read(&mut [0u8; 1]).await.map_err(|err| unread(payload, &err.to_string()))? != 0 {
+        return Err(unread(payload, &format!("it grew while it was sent (past {size} bytes)")));
+    }
+    Ok(())
+}
+
+/// Sends the program at `bin` to a sandbox that said it is `guest`, as many of
+/// its parts at once as `slots` lets.
+async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
     let lock = key_lock(&format!("gz:{}", bin.display()));
     let make = || async {
         let _held = lock.lock().await;
@@ -1796,7 +1909,7 @@ async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, backoff: 
             tokio::fs::File::open(&made.gz_path).await.map_err(|err| unread(&made, &err.to_string()))?
         }
     };
-    upload_from(exec, &made, file, CHUNK_BYTES, backoff, may_replace).await?;
+    upload_from(exec, &made, file, CHUNK_BYTES, slots, backoff, may_replace).await?;
     Ok(made.gz_len as usize)
 }
 
@@ -1842,11 +1955,14 @@ where
         Some((limiter, provider)) => Some(limiter.take(provider, push.turn).await?),
         None => None,
     };
+    let shared = permit.as_ref().map(|permit| Arc::clone(&permit.lane.parts));
+    // A server over SSH, which bounds the sessions it opens: one at a time.
+    let slots = PartSlots { at_once: if shared.is_some() { UPLOAD_CONCURRENCY } else { 1 }, shared: shared.as_deref() };
     let pushed = async {
         let guest = probe_with(exec, backoff).await?;
         let first = async {
             let bin = resolve(guest.arch).await.map_err(EnsureError::unavailable)?;
-            send(exec, data, &bin, guest, backoff, push.may_replace).await
+            send(exec, data, &bin, guest, slots, backoff, push.may_replace).await
         }
         .await;
         let (why, fall_back) = match (first, fall_back) {
@@ -1856,7 +1972,7 @@ where
         };
         let nor = |error: EnsureError| error.context(|theirs| format!("{}; nor could the hub's own: {theirs}", why.message));
         let bin = fall_back(guest.arch).await.map_err(|theirs| nor(EnsureError::unavailable(theirs)))?;
-        let sent = send(exec, data, &bin, guest, backoff, push.may_replace).await.map_err(nor)?;
+        let sent = send(exec, data, &bin, guest, slots, backoff, push.may_replace).await.map_err(nor)?;
         Ok::<_, EnsureError>((guest, sent, Some(why)))
     }
     .await;
@@ -1980,10 +2096,15 @@ mod tests {
         dir
     }
 
+    /// A send alone, sharing its slots with none.
+    fn alone(at_once: usize) -> PartSlots<'static> {
+        PartSlots { at_once, shared: None }
+    }
+
     /// [`upload_from`], from the payload's own file.
     async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
         let file = tokio::fs::File::open(&payload.gz_path).await.unwrap();
-        upload_from(exec, payload, file, chunk, backoff, None).await
+        upload_from(exec, payload, file, chunk, alone(UPLOAD_CONCURRENCY), backoff, None).await
     }
 
     /// The bytes a payload sends.
@@ -1995,7 +2116,7 @@ mod tests {
     fn not_gzip(path: &Path, bytes: &[u8]) -> Payload {
         std::fs::write(path, bytes).unwrap();
         let sha256 = hex(&Sha256::digest(bytes));
-        Payload { gz_path: path.to_path_buf(), gz_len: bytes.len() as u64, kind: "gz", bin_sha256: sha256.clone(), sha256 }
+        Payload { gz_path: path.to_path_buf(), gz_len: bytes.len() as u64, kind: "gz", bin_sha256: sha256.clone(), sha256, bin_len: bytes.len() as u64 }
     }
 
     fn elf(machine: u16) -> Vec<u8> {
@@ -2240,7 +2361,7 @@ mod tests {
         if tools_present(&["sha256sum"]) {
             let home = dir.join("sandbox-spoilt");
             let mut made = payload(&data, &bin, true).unwrap();
-            made.sha256 = "0".repeat(64);
+            (made.sha256, made.bin_sha256) = ("0".repeat(64), "0".repeat(64));
             let why = upload(&Local { home: home.clone(), path: None }, &made, 50_000, NO_WAIT).await.unwrap_err();
             assert!(why.message.contains("did not arrive whole"), "{why}");
             assert_eq!(why.kind, EnsureErrorKind::Guest, "{why}");
@@ -2431,12 +2552,13 @@ mod tests {
     struct Taking<F: Fn()> {
         parts: Mutex<Vec<Vec<u8>>>,
         finished: AtomicUsize,
+        cleaned: AtomicUsize,
         then: F,
     }
 
     impl<F: Fn()> Taking<F> {
         fn new(then: F) -> Taking<F> {
-            Taking { parts: Mutex::default(), finished: AtomicUsize::new(0), then }
+            Taking { parts: Mutex::default(), finished: AtomicUsize::new(0), cleaned: AtomicUsize::new(0), then }
         }
     }
 
@@ -2445,7 +2567,10 @@ mod tests {
             use base64::Engine;
             if script == FINISH {
                 self.finished.fetch_add(1, Ordering::SeqCst);
+            } else if script == STAGE_CLEAN {
+                self.cleaned.fetch_add(1, Ordering::SeqCst);
             } else {
+                assert_eq!(script, STAGE_PART);
                 let text: Vec<u8> = stdin.unwrap().into_iter().filter(|b| *b != b'\n').collect();
                 let mut parts = self.parts.lock().unwrap();
                 assert_eq!(args[0], parts.len().to_string(), "in order");
@@ -2460,7 +2585,8 @@ mod tests {
 
     /// The parts are the file's own bytes, each of the size asked but the
     /// last; a file cut short or grown, before or while it is sent, fails
-    /// the push as the hub's own and is never put in place.
+    /// the push as the hub's own, is never put in place, and the parts sent
+    /// are let go.
     #[tokio::test]
     async fn a_file_is_sent_whole_in_parts_and_never_put_in_place_cut_short_or_grown() {
         let dir = scratch("streamed");
@@ -2476,7 +2602,7 @@ mod tests {
             let parts = taking.parts.into_inner().unwrap();
             assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), if size == 30_000 { vec![10_000; 3] } else { vec![10_000, 10_000, 10_000, 1] });
             assert_eq!(parts.concat(), body);
-            assert_eq!(taking.finished.into_inner(), 1);
+            assert_eq!((taking.finished.into_inner(), taking.cleaned.into_inner()), (1, 0));
         }
 
         let resize = |to: u64| std::fs::File::options().write(true).open(&bin).unwrap().set_len(to).unwrap();
@@ -2497,6 +2623,7 @@ mod tests {
             assert_eq!((why.kind, why.transient), (EnsureErrorKind::BinaryUnavailable, false), "{case}");
             assert_eq!(taking.parts.into_inner().unwrap().len(), parts, "{case}");
             assert_eq!(taking.finished.into_inner(), 0, "{case}: never put in place");
+            assert_eq!(taking.cleaned.into_inner(), 1, "{case}: what was sent is let go");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2518,9 +2645,9 @@ mod tests {
         let guest = parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=1\n").unwrap();
         let why = upload(&local, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
         assert!(why.message.contains("did not arrive whole"), "{why}");
-        let why = send(&local, &data, &bin, guest, NO_WAIT, None).await.unwrap_err();
+        let why = send(&local, &data, &bin, guest, alone(UPLOAD_CONCURRENCY), NO_WAIT, None).await.unwrap_err();
         assert!(why.message.contains("could not be unpacked"), "hashed again: {why}");
-        send(&local, &data, &bin, guest, NO_WAIT, None).await.unwrap();
+        send(&local, &data, &bin, guest, alone(UPLOAD_CONCURRENCY), NO_WAIT, None).await.unwrap();
         assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2813,7 +2940,7 @@ mod tests {
             if !tools_present(&[shell[0]]) {
                 continue;
             }
-            for (name, script) in [("PROBE", PROBE), ("STAGE_FIRST", STAGE_FIRST), ("STAGE_MORE", STAGE_MORE), ("STAGE_PART", STAGE_PART), ("FINISH", FINISH)] {
+            for (name, script) in [("PROBE", PROBE), ("STAGE_FIRST", STAGE_FIRST), ("STAGE_MORE", STAGE_MORE), ("STAGE_PART", STAGE_PART), ("STAGE_CLEAN", STAGE_CLEAN), ("FINISH", FINISH)] {
                 let out = std::process::Command::new(shell[0]).args(&shell[1..]).arg("-c").arg(script).output().unwrap();
                 assert!(out.status.success(), "{shell:?} {name}: {}", String::from_utf8_lossy(&out.stderr));
             }
@@ -3193,7 +3320,7 @@ mod tests {
         // Not whole (3): its own, once.
         let home = dir.join("not-whole");
         let flaky = Flaky::new(&home, &[]);
-        let spoilt = Payload { sha256: "0".repeat(64), ..made.clone() };
+        let spoilt = Payload { sha256: "0".repeat(64), bin_sha256: "0".repeat(64), ..made.clone() };
         let why = upload(&flaky, &spoilt, 7_000, NO_WAIT).await.unwrap_err();
         assert_eq!((why.kind, why.transient), (EnsureErrorKind::Guest, false), "{why}");
         assert_eq!(flaky.runs("finish"), 1);
@@ -3347,6 +3474,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stand-in sandbox that takes every part after a second, or refuses
+    /// the one numbered `fails`; how many are on their way at once is noted.
+    #[derive(Default)]
+    struct TakesParts {
+        fails: Option<&'static str>,
+        now: AtomicUsize,
+        most: AtomicUsize,
+    }
+
+    impl Exec for &TakesParts {
+        async fn run(&self, script: &str, args: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+            if script != STAGE_PART {
+                return Ok((Some(0), if script == PROBE { "os=Linux\narch=x86_64\ngzip=0\nbase64=1\n".into() } else { String::new() }, String::new()));
+            }
+            self.most.fetch_max(self.now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            Ok(if self.fails == Some(args[0]) { (Some(1), String::new(), "No space left on device".into()) } else { (Some(0), String::new(), String::new()) })
+        }
+    }
+
+    /// A push alone at its provider has as many parts on their way as one may;
+    /// all of a provider's, its warm base's among them, share its slots and
+    /// all get through, another provider's beside them with its own. One that
+    /// fails gives its slots back.
+    #[tokio::test(start_paused = true)]
+    async fn the_parts_on_their_way_into_one_providers_sandboxes_share_its_slots() {
+        let dir = scratch("part-slots");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        // Its first part, and as many after it as one push sends at once.
+        std::fs::write(&bin, vec![b'#'; CHUNK_BYTES * UPLOAD_CONCURRENCY + 1]).unwrap();
+        let limiter = PushLimiter::default();
+        let (a, b) = (provider_id(1), provider_id(2));
+        let free = |provider: &SandboxProviderId| limiter.lane(provider).parts.available_permits();
+        let most = |parts: &TakesParts| parts.most.load(Ordering::SeqCst);
+        let pushed = |parts, provider, turn: PushTurn| {
+            let (limiter, data, bin) = (&limiter, &data, bin.clone());
+            async move {
+                let none: Option<NoFallBack> = None;
+                push_or_fall_back(&parts, Some((limiter, provider)), turn.into(), data, NO_WAIT, |_| async { Ok(bin) }, none).await
+            }
+        };
+
+        let one = TakesParts::default();
+        pushed(&one, &a, PushTurn::Wait).await.unwrap();
+        assert_eq!(most(&one), UPLOAD_CONCURRENCY, "alone: its full speed");
+
+        let (theirs, others) = (TakesParts::default(), TakesParts::default());
+        let mut all: Vec<_> = (0..MAX_CONCURRENT_PUSHES_PER_PROVIDER).map(|_| pushed(&theirs, &a, PushTurn::Wait)).collect();
+        all.push(pushed(&theirs, &a, PushTurn::WarmBase));
+        all.push(pushed(&others, &b, PushTurn::Wait));
+        for done in futures_util::future::join_all(all).await {
+            done.unwrap();
+        }
+        assert_eq!((most(&theirs), most(&others)), (PROVIDER_UPLOAD_PARTS, UPLOAD_CONCURRENCY));
+        assert_eq!((free(&a), free(&b)), (PROVIDER_UPLOAD_PARTS, PROVIDER_UPLOAD_PARTS), "every slot back");
+
+        let refused = TakesParts { fails: Some("3"), ..TakesParts::default() };
+        assert_eq!(pushed(&refused, &a, PushTurn::Wait).await.unwrap_err().kind, EnsureErrorKind::Guest);
+        assert_eq!(free(&a), PROVIDER_UPLOAD_PARTS, "those of the parts it dropped too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// With its parts, `FINISH` reads them in order straight into its check
     /// and its unpacking: the file the three arguments' way puts them
     /// together in is only ever let go there.
@@ -3357,6 +3547,9 @@ mod tests {
         let parts_way = &FINISH[begun..ended];
         assert_eq!(parts_way.matches("\"$s\"").count(), 1, "{parts_way}");
         assert!(parts_way.contains("rm -f \"$s\""), "{parts_way}");
+        // Compressed: unpacked first, once; read again only where that failed.
+        let (unpacked, failed, again) = (parts_way.find("stream_parts | gzip -dc > \"$t\"").unwrap(), parts_way.find("if [ -n \"$bad\" ]").unwrap(), parts_way.find("stream_parts | sha256sum").unwrap());
+        assert!(unpacked < failed && failed < again, "{parts_way}");
         assert!(parts_way.contains("stream_parts | sha256sum") && parts_way.contains("stream_parts | gzip -dc > \"$t\"") && parts_way.contains("stream_parts > \"$t\""), "{parts_way}");
         // Not compressed: read once, into the program's own file, which is
         // what is checked.
@@ -3383,7 +3576,8 @@ mod tests {
         let body = fake_node(&bin, true, 20_000);
         let made = payload(&data, &bin, true).unwrap();
         let (size, count) = (made.gz_len.to_string(), made.gz_len.div_ceil(7_000).to_string());
-        let args: [&str; 4] = [&made.sha256, made.kind, &size, &count];
+        let bin_len = made.bin_len.to_string();
+        let args: [&str; 6] = [&made.sha256, made.kind, &size, &count, &made.bin_sha256, &bin_len];
 
         let home = dir.join("with-wc");
         let local = Local { home: home.clone(), path: None };
@@ -3942,11 +4136,11 @@ mod tests {
         (tools, log)
     }
 
-    /// Not compressed, each part is read once, into the program's own
+    /// Compressed or not, each part is read once, into the program's own
     /// file, which is what is checked (by its SHA-256, else its size): one
-    /// that differs is refused (3), and let go with its parts.
+    /// not compressed that differs is refused (3), and let go with its parts.
     #[tokio::test]
-    async fn finish_reads_parts_not_compressed_once_and_checks_what_it_wrote() {
+    async fn finish_reads_each_part_once_and_checks_what_it_wrote() {
         if !tools_present(&["base64", "gzip", "sha256sum", "wc"]) {
             eprintln!("skipped: this machine has no base64, gzip, sha256sum or wc");
             return;
@@ -3970,7 +4164,7 @@ mod tests {
             let read = std::fs::read_to_string(&log).unwrap();
             for part in 0..count {
                 let times = read.lines().filter(|l| l.ends_with(&format!(".pill-node.parts/{part}"))).count();
-                assert_eq!(times, if gzip { 2 } else { 1 }, "sha {sha}, gzip {gzip}, part {part}: {read}");
+                assert_eq!(times, 1, "sha {sha}, gzip {gzip}, part {part}: {read}");
             }
 
             // What it wrote differs from what was said (its SHA-256, else
@@ -3989,6 +4183,149 @@ mod tests {
             assert!(!home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists() && !home.join("bin/.pill-node.stage").exists(), "let go");
             assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "the one before kept");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Compressed, what is unpacked is checked against the program itself,
+    /// before it is ever run: parts spoilt on the way are refused as not
+    /// whole (3), and the hub's copy kept; a copy that arrived as it was
+    /// sent and unpacks to another program is refused as the hub's own (4),
+    /// and let go. By its size alone where there is no `sha256sum`; never
+    /// taken where the program's own SHA-256 is not said.
+    #[tokio::test]
+    async fn finish_checks_the_program_a_compressed_one_unpacks_to() {
+        if !tools_present(&["base64", "gzip", "sha256sum", "wc"]) {
+            eprintln!("skipped: this machine has no base64, gzip, sha256sum or wc");
+            return;
+        }
+        let dir = scratch("unpacks-to");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        fake_node(&bin, true, 20_000);
+        // Another program, that would say it ran.
+        let (other, ran) = (dir.join("other"), dir.join("ran"));
+        std::fs::write(&other, format!("#!/bin/sh\n: > '{}'\necho 'pill-node 9.9.9'\n", ran.display())).unwrap();
+        for sha in [true, false] {
+            let case = dir.join(format!("sha-{sha}"));
+            let mut names = vec!["sh", "base64", "gzip", "mkdir", "rm", "mv", "chmod", "cat", "printf", "wc"];
+            if sha {
+                names.push("sha256sum");
+            }
+            let home = case.join("sandbox");
+            let local = Local { home: home.clone(), path: Some(tools_only(&case, &names)) };
+            let left = || std::fs::read_dir(home.join("bin")).unwrap().count();
+            let made = payload(&data, &bin, true).unwrap();
+            let theirs = payload(&data, &other, true).unwrap();
+
+            // The copy kept for the program is another's: whole as sent.
+            let copy = case.join("copy.gz");
+            std::fs::copy(&theirs.gz_path, &copy).unwrap();
+            let swapped = Payload { gz_path: copy.clone(), bin_sha256: made.bin_sha256.clone(), bin_len: made.bin_len, ..theirs.clone() };
+            let why = upload(&local, &swapped, 7_000, NO_WAIT).await.unwrap_err();
+            assert!(why.message.contains("does not unpack to the program it should"), "sha {sha}: {why}");
+            assert_eq!((why.kind, left()), (EnsureErrorKind::Guest, 0), "sha {sha}: nothing put in place, nor left");
+            assert!(!copy.exists(), "sha {sha}: made again next time");
+
+            // The program's own said, but not what was sent: spoilt on the way.
+            std::fs::copy(&theirs.gz_path, &copy).unwrap();
+            let (code, _, err) = local.run(STAGE_PART, &["0"], Some(base64_lines(&sent(&theirs))), STEP_WITHIN).await.unwrap();
+            assert_eq!(code, Some(0), "{err}");
+            let (size, bin_len) = (made.gz_len.to_string(), made.bin_len.to_string());
+            let (code, _, err) = local.run(FINISH, &[&made.sha256, "gz", &size, "1", &made.bin_sha256, &bin_len], None, STEP_WITHIN).await.unwrap();
+            assert_eq!(code, Some(3), "sha {sha}: {err}");
+            assert!(err.contains("did not arrive whole"), "sha {sha}: {err}");
+
+            // Neither said: refused, whole as it is.
+            let (code, _, err) = local.run(STAGE_PART, &["0"], Some(base64_lines(&sent(&made))), STEP_WITHIN).await.unwrap();
+            assert_eq!(code, Some(0), "{err}");
+            let (code, _, err) = local.run(FINISH, &[&made.sha256, "gz", &size, "1"], None, STEP_WITHIN).await.unwrap();
+            assert_eq!(code, Some(4), "sha {sha}: {err}");
+            assert_eq!(left(), 0, "sha {sha}");
+            assert!(!ran.exists(), "sha {sha}: never run");
+            upload(&local, &made, 7_000, NO_WAIT).await.unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox whose parts end out of order: each takes the longer the
+    /// sooner it was sent, and part `fails` is refused (as the sandbox's own
+    /// or on the way). Notes how many ran at once, and what ended.
+    struct Shuffled {
+        fails: Option<(u64, bool)>,
+        at_once: AtomicUsize,
+        most: AtomicUsize,
+        begun: Mutex<Vec<u64>>,
+        ended: Mutex<Vec<u64>>,
+        others: Mutex<Vec<&'static str>>,
+        parts: Mutex<std::collections::BTreeMap<u64, Vec<u8>>>,
+    }
+
+    impl Shuffled {
+        fn new(fails: Option<(u64, bool)>) -> Shuffled {
+            Shuffled { fails, at_once: AtomicUsize::new(0), most: AtomicUsize::new(0), begun: Mutex::default(), ended: Mutex::default(), others: Mutex::default(), parts: Mutex::default() }
+        }
+    }
+
+    impl Exec for Shuffled {
+        async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+            use base64::Engine;
+            if script != STAGE_PART {
+                self.others.lock().unwrap().push(if script == FINISH { "finish" } else { "clean" });
+                return Ok((Some(0), String::new(), String::new()));
+            }
+            let at: u64 = args[0].parse().unwrap();
+            self.begun.lock().unwrap().push(at);
+            self.most.fetch_max(self.at_once.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            let fails = self.fails.filter(|(n, _)| *n == at);
+            tokio::time::sleep(Duration::from_millis(if fails.is_some() { 1 } else { 1_000 - at * 10 })).await;
+            self.at_once.fetch_sub(1, Ordering::SeqCst);
+            if let Some((_, on_the_way)) = fails {
+                let out = if on_the_way { "{\"error\":{\"code\":\"network\",\"message\":\"reset\"}}" } else { "" };
+                return Ok((Some(1), out.into(), "No space left on device".into()));
+            }
+            let text: Vec<u8> = stdin.unwrap().into_iter().filter(|b| *b != b'\n').collect();
+            self.parts.lock().unwrap().insert(at, base64::engine::general_purpose::STANDARD.decode(text).unwrap());
+            self.ended.lock().unwrap().push(at);
+            Ok((Some(0), String::new(), String::new()))
+        }
+    }
+
+    /// The first part is there before any other is sent; the rest go
+    /// several at once, no more than they may, and in whatever order they
+    /// arrive are the program's. The first that fails ends the others on
+    /// their way and sends no more: never put in place, and its parts let go
+    /// (one last script), unless the way there is what failed.
+    #[tokio::test(start_paused = true)]
+    async fn parts_go_several_at_once_after_the_first_and_one_that_fails_ends_them() {
+        let dir = scratch("at-once");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        let body = fake_node(&bin, true, 40_000);
+        let made = payload(&data, &bin, false).unwrap();
+        let parts = body.len().div_ceil(1_000);
+
+        let whole = Shuffled::new(None);
+        upload(&whole, &made, 1_000, NO_WAIT).await.unwrap();
+        assert_eq!(whole.most.load(Ordering::SeqCst), UPLOAD_CONCURRENCY);
+        assert_eq!(whole.ended.lock().unwrap()[0], 0, "the first alone");
+        assert!(!whole.ended.lock().unwrap().is_sorted(), "the rest as they come");
+        assert_eq!(whole.parts.lock().unwrap().len(), parts);
+        assert_eq!(whole.parts.lock().unwrap().values().flatten().copied().collect::<Vec<_>>(), body);
+        assert_eq!(*whole.others.lock().unwrap(), ["finish"]);
+
+        for on_the_way in [false, true] {
+            let fails = Shuffled::new(Some((3, on_the_way)));
+            let why = upload(&fails, &made, 1_000, NO_WAIT).await.unwrap_err();
+            assert!(why.message.contains(&format!("part 4 of {parts} could not be sent")), "{why}");
+            assert_eq!(why.kind, if on_the_way { EnsureErrorKind::Transport } else { EnsureErrorKind::Guest });
+            assert_eq!(*fails.ended.lock().unwrap(), [0], "those on their way ended with it");
+            assert!(fails.begun.lock().unwrap().iter().all(|at| *at <= UPLOAD_CONCURRENCY as u64), "no more sent");
+            assert_eq!(*fails.others.lock().unwrap(), if on_the_way { vec![] } else { vec!["clean"] });
+        }
+
+        // One at a time, as over SSH.
+        let one = Shuffled::new(None);
+        let file = tokio::fs::File::open(&made.gz_path).await.unwrap();
+        upload_from(&one, &made, file, 10_000, alone(1), NO_WAIT, None).await.unwrap();
+        assert_eq!(one.most.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4038,7 +4375,7 @@ mod tests {
                             .arg("-c")
                             .arg(FINISH)
                             .arg("pill")
-                            .args([made.sha256.as_str(), made.kind, &made.gz_len.to_string(), &chunks.len().to_string()])
+                            .args([made.sha256.as_str(), made.kind, &made.gz_len.to_string(), &chunks.len().to_string(), &made.bin_sha256, &made.bin_len.to_string()])
                             .env("PATH", &tools)
                             .env("PILL_SANDBOX_HOME", &home)
                             .env("PILL_SANDBOX_NO_LINK", "1")

@@ -429,7 +429,7 @@ pub fn describe_resources() -> DescribeResources {
         max_ram_gb: Some(MAX_RAM_GB),
         // A sandbox asked no size is Daytona's default snapshot's.
         default_vcpu: Some(BASE_VCPU),
-        default_ram_gb: Some(BASE_RAM_GB),
+        default_ram_gb: Some(BASE_RAM_GB.into()),
         gpus: Vec::new(),
         // v2 keys alone (a v0 one refuses `--os macos`): a whole Apple
         // Silicon Mac of a model Daytona picks, with Xcode and the iOS
@@ -1549,7 +1549,7 @@ mod tests {
         assert_eq!(item, json!({ "id": "sb1", "up_s": 10, "thread": "thr_1", "vcpu": 2, "mem_gb": 4 }));
         let d: Describe = serde_json::from_value(describe()).unwrap();
         let r = d.resources.unwrap();
-        assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb, r.gpus.len()), (Some(1), Some(1), Some(8), Some(16), 0));
+        assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb, r.gpus.len()), (Some(1), Some(pill_sandbox_sdk::RamGb::gib(1)), Some(8), Some(16), 0));
         assert_eq!(labels_query(&[("pill", "1")]), "%7B%22pill%22%3A%221%22%7D");
     }
 }

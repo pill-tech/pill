@@ -129,6 +129,16 @@ class AppearanceAndKeyboardTest {
         }
     }
 
+    /** A grey is as light whichever channel has which weight; a pure red, green or blue is not. */
+    @Test
+    fun eachChannelHasItsOwnWeight() {
+        val (red, green, blue) = listOf("#FF0000", "#00FF00", "#0000FF").map { parseHexColor(it)!! }
+        assertTrue("Light on red", barIconsDark(true, red))
+        assertFalse("Light on blue", barIconsDark(true, blue))
+        assertFalse("Dark on red", barIconsDark(false, red))
+        assertTrue("Dark on green", barIconsDark(false, green))
+    }
+
     /** The grounds in `appearance/palettes.ts`. */
     @Test
     fun everyPresetKeepsItsThemesOwnIcons() {

@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { asEnglish } from "./i18n-english.mjs";
 import { hubHidden } from "./hub-hidden.mjs";
+import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -26,13 +27,16 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
+/** How a plugin's own words are shown: a module with nothing of a page in it, so always the real one. */
+const SHOWN = await load("settings/shownText");
+
 /** `src/<rel>.tsx` with no page: JSX draws nothing (or what `h` makes of it), imports are `stub` but those named in `real`. */
 async function loadTsx(rel, real = {}, h = () => null) {
   const js = ts.transpileModule(source(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__sp0b_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub, h };
+  globalThis[deps] = { real: { "./shownText": SHOWN, ...real }, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
@@ -134,6 +138,26 @@ test("max job size: the words threads read, the size named only while the member
   assert.equal(sb.maxJobWords({ kind: "custom", plugin: "/opt/pool" }, INTEGRATED), "default");
   // As parts, for the row's chip: the hub's words split at the dot.
   assert.deepEqual(sb.maxJobParts(row("boat.dev"), INTEGRATED), ["default", "4c/8G"]);
+});
+
+test("a fraction of a GiB is said as it is: E2B's stock 0.5 GiB sandbox", () => {
+  const e2b = {
+    id: "e2b.dev",
+    name: "E2B",
+    resources: {
+      sizes: [size("default", 2, 0.5), size("small", 1, 1), size("medium", 2, 4), size("large", 4, 8), size("xlarge", 8, 8)],
+      default_vcpu: 2,
+      default_ram_gb: 0.5,
+    },
+  };
+  const all = [...INTEGRATED, e2b];
+  assert.equal(sb.maxJobWords(row("e2b.dev"), all), "default \u00b7 2c/0.5G");
+  assert.deepEqual(sb.maxJobParts(row("e2b.dev"), all), ["default", "2c/0.5G"]);
+  assert.equal(sb.maxJobWords(row("e2b.dev", { max_size: "medium" }), all), "medium \u00b7 2c/4G");
+  assert.deepEqual(sb.sizeChoices(sb.effectiveResources(row("e2b.dev"), all)).slice(0, 2), [
+    { value: "", name: "default, 2 vCPU, 0.5 GiB" },
+    { value: "small", name: "small, 1 vCPU, 1 GiB" },
+  ]);
 });
 
 test("GPUs: a range in the provider's order, only while GPU jobs are on", () => {

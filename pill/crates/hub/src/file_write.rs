@@ -60,6 +60,8 @@ use sha2::{Digest, Sha256};
 use crate::files::{Files, HostOp};
 use crate::record::Record;
 
+mod send;
+
 /// How long a node has to say a file's version (it may hash up to 512 MiB).
 const STAT_WAIT: Duration = Duration::from_secs(120);
 /// How long a node has to stage a chunk.
@@ -1357,11 +1359,15 @@ pub const MOVE_TOOL: &str = "files_move_on_node";
 pub const DELETE_TOOL: &str = "files_delete_on_node";
 /// `files_mkdir_on_node`: a folder made there.
 pub const MKDIR_TOOL: &str = "files_mkdir_on_node";
+/// `files_send_to_node`: a file of the thread's own (in its cloud sandbox, or
+/// on its machine), or one the hub keeps, carried to a machine a chunk at a
+/// time, never through the thread's context ([`send`]).
+pub const SEND_TOOL: &str = "files_send_to_node";
 /// An agent's writes on the owner's machines: the hub's own tools (never
 /// the record's commands or reads, so no View or Sidebar Page writes a
 /// disk), a worker's and every tier above it (`tools::WORKER_TOOLS`), held
 /// from a thread that only reads (`tools::READS_ONLY_HELD`).
-pub const AGENT_WRITE_TOOLS: [&str; 5] = [WRITE_TOOL, EDIT_TOOL, MOVE_TOOL, DELETE_TOOL, MKDIR_TOOL];
+pub const AGENT_WRITE_TOOLS: [&str; 6] = [WRITE_TOOL, EDIT_TOOL, MOVE_TOOL, DELETE_TOOL, MKDIR_TOOL, SEND_TOOL];
 
 /// Whether a tool is one of [`AGENT_WRITE_TOOLS`].
 pub fn is_agent_write_tool(tool: &str) -> bool {
@@ -1392,7 +1398,7 @@ pub fn agent_write_specs() -> Vec<pill_proto::wire::ToolSpec> {
     vec![
         spec(
             WRITE_TOOL,
-            "Create or replace a file on a machine (`node`: its name or `nod_...` id, from `places_list`): `content` or `base64`, at most 8 MiB. What it replaces is kept first.",
+            "Create or replace a file on a machine (`node`: its name or `nod_...` id, from `places_list`): `content` or `base64`, at most 8 MiB. What it replaces is kept first. A file you have, to 64 MiB: `files_send_to_node`.",
             "Write a file on a machine",
             json!({
                 "node": machine(),
@@ -1463,6 +1469,28 @@ pub fn agent_write_specs() -> Vec<pill_proto::wire::ToolSpec> {
             }),
             &["path"],
         ),
+        spec(
+            SEND_TOOL,
+            "Send a file to a machine, at most 64 MiB, never through your context: one of `from` (your workspace's), `attachment`, `wiki_asset` or `deliverable`. What it replaces is kept first.",
+            "Send a file to a machine",
+            json!({
+                "node": machine(),
+                "place": place(),
+                "path": text("Full or ~/ path there."),
+                "from": text("Your file's path."),
+                "attachment": text("Or a kept file, `att_...`."),
+                "wiki_asset": text("Or a wiki picture, `was_...`."),
+                "project": text("Its wiki's, if not yours."),
+                "contact": text("Or its contact's."),
+                "deliverable": text("Or a deliverable, `del_...`."),
+                "revision": text("Its revision, `rev_...`."),
+                "create_parents": flag("Make missing folders."),
+                "create_only": flag("Only if not there."),
+                "expected_sha256": text("Only if still this content."),
+                "note": text("Why."),
+            }),
+            &["path"],
+        ),
     ]
 }
 
@@ -1518,6 +1546,46 @@ fn agent_write_path(path: &str) -> Result<String, String> {
         return Err(format!("{bare} is never written: {why}"));
     }
     Ok(bare)
+}
+
+/// Refuses `paths` where one's name, or where it lies, says it holds keys or
+/// logins: the machine refuses it as well.
+fn no_secret_named(paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        let leaf = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
+        if pill_files::recent::secret_name(leaf) || pill_proto::node_files::host_read(path) == pill_proto::node_files::HostRead::Never {
+            return Err(format!("{path} is never written: its name says it holds keys or logins"));
+        }
+    }
+    Ok(())
+}
+
+/// What `expected_sha256` and `create_only` may say of a whole file written.
+fn replaces_ok(create_only: bool, expected_sha256: Option<&str>) -> Result<(), String> {
+    if expected_sha256.is_some_and(|sha| !pill_proto::node_files::sha256_hex_ok(sha)) {
+        return Err("`expected_sha256` is 64 hex digits".into());
+    }
+    if create_only && expected_sha256.is_some() {
+        return Err("`create_only` writes a file not there yet: leave out `expected_sha256`".into());
+    }
+    Ok(())
+}
+
+/// The version a whole file is committed over, held to what the call says
+/// of the one there (`reply`): none there (`create_only`), that content
+/// (`expected_sha256`), or whatever is there.
+fn expected_there(reply: &FileStatReply, create_only: bool, expected_sha256: Option<&str>) -> Result<Option<FileVersion>, String> {
+    if create_only {
+        if reply.version.exists {
+            return Err(format!("{} is there already: leave out `create_only` to replace it", reply.path));
+        }
+        return Ok(Some(FileVersion::absent()));
+    }
+    let Some(sha) = expected_sha256 else { return Ok(None) };
+    if !reply.version.exists || !sha.eq_ignore_ascii_case(&reply.version.sha256) {
+        return Err(format!("{} is no longer that content: read it again", reply.path));
+    }
+    Ok(Some(reply.version.clone()))
 }
 
 /// What an agent's change does, for the member's yes to it to stand for no
@@ -1647,6 +1715,7 @@ pub async fn call(way: &crate::way_in::WayIn, thread: &ThreadId, tool: &str, arg
         MOVE_TOOL => Box::pin(writes.agent_move(way, thread, args)).await,
         DELETE_TOOL => Box::pin(writes.agent_delete(way, thread, args)).await,
         MKDIR_TOOL => Box::pin(writes.agent_mkdir(way, thread, args)).await,
+        SEND_TOOL => Box::pin(writes.agent_send(way, thread, args)).await,
         other => Err(format!("`{other}` is not a write of files on a machine")),
     };
     match done {
@@ -1732,24 +1801,24 @@ impl Writes<'_> {
     /// Having waited for it, that the thread may still change files at all,
     /// and what it may write there, are read again.
     async fn agent_confirmed(&self, way: &crate::way_in::WayIn, thread: &ThreadId, op: HostOp, target: AgentTarget, change: &str) -> Result<AgentTarget, String> {
-        for path in &target.paths {
-            // By its name, or where it lies: the machine refuses it as well.
-            let leaf = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
-            if pill_files::recent::secret_name(leaf) || pill_proto::node_files::host_read(path) == pill_proto::node_files::HostRead::Never {
-                return Err(format!("{path} is never written: its name says it holds keys or logins"));
-            }
-        }
+        self.agent_asked(way, thread, op, target, change).await.map(|(target, _)| target)
+    }
+
+    /// [`Writes::agent_confirmed`], and whether the member was asked, and so
+    /// waited for.
+    async fn agent_asked(&self, way: &crate::way_in::WayIn, thread: &ThreadId, op: HostOp, target: AgentTarget, change: &str) -> Result<(AgentTarget, bool), String> {
+        no_secret_named(&target.paths)?;
         let paths: Vec<&str> = target.paths.iter().map(String::as_str).collect();
         let asked = self.files.confirm_host_file(&way.record, &Actor::Thread { thread: thread.clone() }, op, &target.node, &paths, change).await?;
         self.agent_may(way, thread).await?;
         if !asked {
-            return Ok(target);
+            return Ok((target, false));
         }
         let now = Box::pin(self.agent_target(way, thread, Some(target.node.as_str()), None, &paths)).await?;
         if now.node != target.node {
             return Err("this machine is no longer the one named".into());
         }
-        Ok(now)
+        Ok((now, true))
     }
 
     /// A file's version on `node` for an agent's change, and whether it
@@ -1806,12 +1875,7 @@ impl Writes<'_> {
         if bytes.len() as u64 > pill_proto::node_files::NODE_WRITE_MOST {
             return Err(format!("a write holds at most {} bytes", pill_proto::node_files::NODE_WRITE_MOST));
         }
-        if asked.expected_sha256.as_deref().is_some_and(|sha| !pill_proto::node_files::sha256_hex_ok(sha)) {
-            return Err("`expected_sha256` is 64 hex digits".into());
-        }
-        if asked.create_only && asked.expected_sha256.is_some() {
-            return Err("`create_only` writes a file not there yet: leave out `expected_sha256`".into());
-        }
+        replaces_ok(asked.create_only, asked.expected_sha256.as_deref())?;
         note_ok(asked.note.as_deref())?;
         self.agent_may(way, thread).await?;
         let target = self.agent_target(way, thread, asked.node.as_deref(), asked.place.as_ref(), &[&asked.path]).await?;
@@ -1827,60 +1891,93 @@ impl Writes<'_> {
                 self.agent_mkdir_on(&target.node, &actor, &target.authority, &parent, true).await?;
             }
         }
-        let reply = self.agent_stat(&target.node, &target.authority, &path).await?;
+        let reply = self.agent_stat_to_write(&target, &path).await?;
+        let created = !reply.version.exists;
+        let expected = expected_there(&reply, asked.create_only, asked.expected_sha256.as_deref())?;
+        let lease = self.agent_lease(&target, reply, who, actor)?;
+        let staged = self.stage_bytes(&lease, &bytes).await.map_err(|err| err.message)?;
+        let note = asked.note.unwrap_or_else(|| WRITE_TOOL.to_owned());
+        let (new_version, snapshot_id) = self.agent_commit(way, thread, &lease, &path, &staged.token, expected, note).await?;
+        Ok(serde_json::json!({
+            "node": lease.node,
+            "path": lease.path,
+            "bytes": bytes.len(),
+            "sha256": new_version.sha256,
+            "size": new_version.size,
+            "mtime_ns": new_version.mtime_ns,
+            "snapshot_id": snapshot_id,
+            "created": created,
+        }))
+    }
+
+    /// [`Writes::agent_stat`] of a file an agent would write whole at
+    /// `path`: refused where the machine says it may not, or resolved it to
+    /// one never written.
+    async fn agent_stat_to_write(&self, target: &AgentTarget, path: &str) -> Result<FileStatReply, String> {
+        let reply = self.agent_stat(&target.node, &target.authority, path).await?;
         if !reply.writable {
             return Err(format!("{} is not this thread's to write: the machine's user may not, or it holds keys, logins or Pill's own state", reply.path));
         }
         if let Some(why) = write_path_refused(&reply.path) {
             return Err(format!("{} is never written: {why}", reply.path));
         }
-        let created = !reply.version.exists;
-        let expected = if asked.create_only {
-            if reply.version.exists {
-                return Err(format!("{} is there already: leave out `create_only` to replace it", reply.path));
-            }
-            Some(FileVersion::absent())
-        } else if let Some(sha) = &asked.expected_sha256 {
-            if !reply.version.exists || !sha.eq_ignore_ascii_case(&reply.version.sha256) {
-                return Err(format!("{} is no longer that content: read it again", reply.path));
-            }
-            Some(reply.version.clone())
-        } else {
-            None
-        };
+        Ok(reply)
+    }
+
+    /// An agent's lease on the file `reply` names on `target`, for a save of
+    /// it whole: in process alone, as every lease is.
+    fn agent_lease(&self, target: &AgentTarget, reply: FileStatReply, who: Actor, actor: String) -> Result<WriteLease, String> {
         let epoch = self.agent_mint(&target.node, &reply)?;
-        let lease = WriteLease {
+        Ok(WriteLease {
             node: target.node.clone(),
-            path: reply.path.clone(),
+            path: reply.path,
             epoch,
-            actor: actor.clone(),
+            actor,
             authority: target.authority.clone(),
-            version: reply.version.clone(),
+            version: reply.version,
             minted: Instant::now(),
             ttl: AGENT_LEASE_TTL,
+            asked: who.thread().cloned(),
             who,
             session: None,
-            asked: Some(thread.clone()),
             place: None,
-        };
-        let staged = self.stage_bytes(&lease, &bytes).await.map_err(|err| err.message)?;
-        // Looked at again before it lands: a thread archived or made a
-        // reader meanwhile, or a wall sealed, writes nothing.
-        let still = match self.agent_may(way, thread).await {
-            Ok(()) => self.agent_target(way, thread, Some(target.node.as_str()), None, &[&path]).await.and_then(|now| if now.node == target.node { Ok(now.authority) } else { Err("this machine is no longer the one named".into()) }),
-            Err(why) => Err(why),
+        })
+    }
+
+    /// Whether `thread` may still change `path` on `node`, looked at again:
+    /// that it may change files at all ([`Writes::agent_may`]), and what it
+    /// may write there now ([`Writes::agent_target`]). A thread archived or
+    /// made a reader meanwhile, or a wall sealed, is refused.
+    async fn agent_still(&self, way: &crate::way_in::WayIn, thread: &ThreadId, node: &NodeId, path: &str) -> Result<AgentTarget, String> {
+        self.agent_may(way, thread).await?;
+        let now = Box::pin(self.agent_target(way, thread, Some(node.as_str()), None, &[path])).await?;
+        if now.node != *node {
+            return Err("this machine is no longer the one named".into());
+        }
+        Ok(now)
+    }
+
+    /// A whole save staged under `lease` (`token`) put in place for an
+    /// agent, over `expected` where it names a version, what it replaces
+    /// kept first: the version there now, and the one kept. Who may write is
+    /// looked at again just before ([`Writes::agent_still`], of `path` as it
+    /// was named); the stage dropped wherever nothing lands.
+    #[allow(clippy::too_many_arguments)]
+    async fn agent_commit(&self, way: &crate::way_in::WayIn, thread: &ThreadId, lease: &WriteLease, path: &str, token: &str, expected: Option<FileVersion>, note: String) -> Result<(FileVersion, Option<String>), String> {
+        let still = match lease.live() {
+            Ok(()) => self.agent_still(way, thread, &lease.node, path).await,
+            Err(err) => Err(err.message),
         };
         let authority = match still {
-            Ok(authority) => authority,
+            Ok(now) => now.authority,
             Err(why) => {
-                self.abort_quietly(&lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 return Err(why);
             }
         };
-        let note = asked.note.clone().or_else(|| Some(WRITE_TOOL.to_owned()));
-        let args = FileCommitArgs { path: lease.path.clone(), token: staged.token.clone(), expected_version: expected, lease_epoch: lease.epoch, note, ..FileCommitArgs::default() };
+        let args = FileCommitArgs { path: lease.path.clone(), token: token.to_owned(), expected_version: expected, lease_epoch: lease.epoch, note: Some(note), ..FileCommitArgs::default() };
         if let Err(why) = args.check() {
-            self.abort_quietly(&lease, &staged.token).await;
+            self.abort_quietly(lease, token).await;
             return Err(why);
         }
         let id = self.files.order_id("file-commit");
@@ -1896,26 +1993,17 @@ impl Writes<'_> {
         };
         match outcome {
             Ok(outcome @ FileCommitOutcome::Committed { .. }) => {
-                self.landed(&way.record, &lease, &outcome);
+                self.landed(&way.record, lease, &outcome);
                 let FileCommitOutcome::Committed { new_version, snapshot_id, .. } = outcome else { unreachable!() };
-                Ok(serde_json::json!({
-                    "node": lease.node,
-                    "path": lease.path,
-                    "bytes": bytes.len(),
-                    "sha256": new_version.sha256,
-                    "size": new_version.size,
-                    "mtime_ns": new_version.mtime_ns,
-                    "snapshot_id": snapshot_id,
-                    "created": created,
-                }))
+                Ok((new_version, snapshot_id))
             }
             Ok(FileCommitOutcome::Conflict { .. }) => {
-                self.abort_quietly(&lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 Err(format!("{} changed meanwhile: read it again, then write", lease.path))
             }
             Ok(FileCommitOutcome::StaleLease { .. }) => Err(format!("{} was written by a newer save meanwhile: read it again, then write", lease.path)),
             Err(why) => {
-                self.abort_quietly(&lease, &staged.token).await;
+                self.abort_quietly(lease, token).await;
                 Err(why)
             }
         }

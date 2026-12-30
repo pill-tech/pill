@@ -140,9 +140,9 @@
       "page-speed"
     ],
     "quick_examples": [
-      "lighthouse https://example.com --output=json --output-path=./report.json --quiet",
-      "lighthouse https://example.com --only-categories=performance,seo --preset=desktop --output=json --output-path=./desktop.json --quiet",
-      "lighthouse https://example.com --output=html --output-path=./report.html --quiet"
+      "lighthouse https://example.com --output=json --output-path=/absolute/path/report.json --quiet",
+      "lighthouse https://example.com --only-categories=performance,seo --preset=desktop --output=json --output-path=/absolute/path/desktop.json --quiet",
+      "lighthouse https://example.com --output=html --output-path=/absolute/path/report.html --quiet"
     ],
     "safety_notes": [
       "Each run loads the page in a fresh headless Chrome, as a first-time visitor. For a signed-in page, pass --extra-headers with a cookie the member gives you; never read cookies from their own browser.",

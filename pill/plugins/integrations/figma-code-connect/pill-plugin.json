@@ -48,7 +48,7 @@
     "seed_files": [
       {
         "path": "home/.env",
-        "content": "# Kept empty by Pill before every run: Code Connect loads ./.env from its working folder.\n",
+        "content": "# Kept empty by Pill before every run (defense in depth): Code Connect loads ./.env from its working folder, which is a fresh empty runs/<id> folder on every run.\n",
         "overwrite": true
       }
     ]
@@ -87,8 +87,8 @@
     "summary_line": "Figma Code Connect: parse, preview and publish code snippets for Figma components.",
     "recommend_when": "Use when linking a Figma design system's components to their real code: parse, preview and publish Code Connect snippets so Dev Mode shows the right component usage. Not for editing designs or exporting images from Figma.",
     "capability_tags": ["figma", "design-system", "components", "dev-mode", "snippets"],
-    "quick_examples": ["figma connect parse", "figma connect publish --dry-run", "figma connect create <figma-node-url>"],
-    "safety_notes": ["publish changes what everyone sees in the team's Dev Mode: confirm with the member first.", "migrate and unpublish are blocked: both can run the project's own parser (a figma.config.json parserCommand, its gradlew or swift run) with the token in its environment. The member runs them outside Pill.", "Never pass -a/--api-url or -t/--token: the API host is fixed to api.figma.com and the token comes from setup."]
+    "quick_examples": ["figma connect parse --dir /absolute/path/to/repo", "figma connect publish --dir /absolute/path/to/repo --dry-run", "figma connect create <figma-node-url> --dir /absolute/path/to/repo --outDir /absolute/path/to/repo/src/figma"],
+    "safety_notes": ["publish changes what everyone sees in the team's Dev Mode: confirm with the member first.", "migrate and unpublish are blocked: both can run the project's own parser (a figma.config.json parserCommand, its gradlew or swift run) with the token in its environment. The member runs them outside Pill.", "Always pass --dir /absolute/path/to/repo (and an absolute --outFile or --outDir for create): Code Connect reads figma.config.json and writes new files from the working folder otherwise, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends.", "Never pass -a/--api-url or -t/--token: the API host is fixed to api.figma.com and the token comes from setup."]
   },
   "permissions": {
     "network": ["api.figma.com"]

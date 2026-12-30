@@ -82,19 +82,25 @@ export const WIDE = 900;
  * takes what it is wide.
  */
 const [wide, setWide] = createSignal(false, { ownedWrite: true });
-function followWidth(column: HTMLElement): () => void {
-  const page = column.closest(".us-page");
+/** That width, and the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger text. */
+function followPage(column: HTMLElement): () => void {
+  const page = column.closest<HTMLElement>(".us-page");
+  const bar = page?.querySelector<HTMLElement>(":scope > .u-bar");
   const look = () => {
     const w = column.getBoundingClientRect().width >= WIDE;
     setWide(w);
     page?.toggleAttribute("data-ap-wide", w);
+    // As it is, never rounded: a part of a pixel more would open a slit between the two, with the page seen through it.
+    if (bar) page!.style.setProperty("--_ap-bar", `${bar.getBoundingClientRect().height}px`);
   };
   look();
   const seen = new ResizeObserver(look);
   seen.observe(column);
+  if (bar) seen.observe(bar, { box: "border-box" });
   return () => {
     seen.disconnect();
     page?.removeAttribute("data-ap-wide");
+    page?.style.removeProperty("--_ap-bar");
     setWide(false);
   };
 }
@@ -234,7 +240,7 @@ export function Builder(props: { of: string }): JSX.Element {
   const now = createMemo((was?: ThemeDraft): ThemeDraft => themeAt(props.of) ?? was ?? fresh());
   createEffect(now, (theme) => void setOpen({ key: props.of, theme }));
   let controls: HTMLDivElement | undefined;
-  onSettled(() => followWidth(controls!.parentElement!));
+  onSettled(() => followPage(controls!.parentElement!));
   const of = props.of;
   onCleanup(() => setOpen((o) => (o?.key === of ? null : o)));
   const rows = createMemo(() => rowsOf(now(), shade()));

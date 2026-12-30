@@ -104,7 +104,7 @@ export const LET_GO = "(window.__held.splice(0).forEach((go) => go()), true)";
 /** What the hub has of an ask's first part, or of the one named. */
 export const partOf = (app, ask, part) => rows(app.hub, "ask").find((a) => a.id === ask)?.parts?.find((p) => !part || p.id === part);
 
-/** A card saved on file with a merchant, nothing charged now: on a hub told to offer `vault_card_save`. */
+/** A card saved on file with a merchant, nothing charged now (`vault_card_save`, on every hub). */
 export const askCardSave = (app, thread, title = "Keep the test workspace running", more = {}) =>
   raise(app, thread, title, [{ id: "c", kind: "card_save", card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Keep the test workspace running after its trial ends", billing_terms: "Billed monthly for what is used", ...more }]);
 

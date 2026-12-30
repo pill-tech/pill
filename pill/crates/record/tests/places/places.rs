@@ -18,7 +18,7 @@ fn workspace(w: &World) -> Workspace {
 /// An update that changes none of a provider's job limits: the base the
 /// tests' updates fill in.
 fn limits_unchanged() -> SandboxProviderUpdate {
-    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }
+    SandboxProviderUpdate { provider: SandboxProviderId::parse("sbx_01JD0000000000000000000000").unwrap(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }
 }
 
 fn node(w: &World, id: &NodeId) -> Node {
@@ -1238,7 +1238,7 @@ fn a_sandbox_providers_job_limits_are_set_cleared_and_dropped_with_it() {
     assert_eq!(said[0].detail["changed"], serde_json::json!(["max_jobs", "daily_minutes", "monthly_minutes", "overflow_wait_s", "overflow"]));
     assert_eq!(said[0].detail["jobs"]["max_jobs"], 3);
     let limits = workspace(&w).sandbox_jobs.of(&boat.id);
-    assert_eq!(limits, ProviderJobLimits { max_sandboxes: None, max_threads: None, max_jobs: Some(JobCap::Count(3)), overflow: Some(OverflowPolicy::WhenFull), overflow_wait_s: Some(30), daily_minutes: Some(120), monthly_minutes: Some(2_000) });
+    assert_eq!(limits, ProviderJobLimits { max_sandboxes: None, max_threads: None, max_jobs: Some(JobCap::Count(3)), overflow: Some(OverflowPolicy::WhenFull), overflow_wait_s: Some(30), daily_minutes: Some(120), monthly_minutes: Some(2_000), routing: None, pinned_until: None });
     // The same again: nothing changes.
     assert!(matches!(w.ok(w.member(), set(&|u| u.max_jobs = Some(JobCap::Count(3)))).output, Output::Skipped { .. }));
     // Out of range: refused, nothing changes.
@@ -1276,6 +1276,121 @@ fn a_sandbox_providers_job_limits_are_set_cleared_and_dropped_with_it() {
     // Removed: its limits go with it.
     w.ok(w.member(), Command::SandboxProviderRemove(OnSandboxProvider { provider: boat.id.clone() }));
     assert!(workspace(&w).sandbox_jobs.providers.is_empty());
+}
+
+/// A provider is set aside for jobs that name it, for good or for a while
+/// counted from when it is said, and given back: by the member, by turning
+/// its heavy jobs off, or by the hub once its time is up, and only then.
+#[test]
+fn a_sandbox_provider_is_pinned_only_until_turned_off_or_its_time_is_up() {
+    use pill_proto::places::{ProviderJobRouting::{Normal, PinnedOnly}, PINNED_FOR_MOST_S};
+    let mut w = World::new();
+    let add = |plugin: &str, heavy: bool| Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: plugin.into(), name: None, credential: Some(format!("sandbox:{plugin}")), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: heavy });
+    w.ok(w.member(), add("boat.dev", true));
+    w.ok(w.member(), add("modal.com", false));
+    let (boat, idle) = (workspace(&w).sandbox_providers[0].clone(), workspace(&w).sandbox_providers[1].clone());
+    let set = |routing: Option<ProviderJobRouting>, pinned_for_s: Option<u32>| SandboxProviderUpdate { provider: boat.id.clone(), routing, pinned_for_s, ..limits_unchanged() };
+    let send = |update: SandboxProviderUpdate| Command::SandboxProviderUpdate(update);
+    let now_is = |w: &World| {
+        let limits = workspace(w).sandbox_jobs.of(&boat.id);
+        (limits.routing, limits.pinned_until)
+    };
+    let changed = |applied: &Applied| events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail["changed"].clone();
+    let rule = |w: &World| pill_proto::places::heavy_jobs_rule(&workspace(w).sandbox_providers);
+    let told = rule(&w);
+
+    // Normal already: nothing changes, and nothing is kept.
+    assert!(matches!(w.ok(w.member(), send(set(Some(Normal), None))).output, Output::Skipped { .. }));
+    assert!(matches!(w.ok(w.member(), send(set(Some(Normal), Some(0)))).output, Output::Skipped { .. }));
+    // What no provider could be given, or this one not now: refused.
+    for bad in [set(None, Some(60)), set(None, Some(0)), set(Some(Normal), Some(60)), set(Some(PinnedOnly), Some(PINNED_FOR_MOST_S + 1)), SandboxProviderUpdate { use_for_heavy_jobs: Some(false), ..set(Some(PinnedOnly), None) }] {
+        assert!(matches!(w.refused(w.member(), send(bad.clone())), Rejected::Invalid { .. }), "{bad:?}");
+    }
+    for bad in [set(Some(PinnedOnly), None), set(Some(PinnedOnly), Some(60)), set(None, Some(60))] {
+        w.refused(w.member(), send(SandboxProviderUpdate { provider: idle.id.clone(), ..bad }));
+    }
+    assert!(workspace(&w).sandbox_jobs.providers.is_empty());
+
+    // Until turned off: said once, and never over.
+    let applied = w.ok(w.member(), send(set(Some(PinnedOnly), None)));
+    assert_eq!(changed(&applied), serde_json::json!(["routing"]));
+    assert_eq!(events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail["jobs"], serde_json::json!({ "routing": "pinned_only" }));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), None));
+    assert_eq!(rule(&w), told, "not a byte of what threads are told");
+    assert!(matches!(w.ok(w.member(), send(set(Some(PinnedOnly), None))).output, Output::Skipped { .. }));
+    let expire = |of: &SandboxProvider| Command::HubSandboxRoutingExpire(SandboxRoutingExpire { provider: of.id.clone() });
+    let not_expired = |w: &mut World, of: &SandboxProvider| {
+        let applied = w.hub(expire(of)).unwrap();
+        assert!(matches!(applied.output, Output::Skipped { ref reason } if reason == "not expired"), "{:?}", applied.output);
+        assert!(applied.events.is_empty());
+    };
+    w.now += 30 * 24 * 3_600_000;
+    not_expired(&mut w, &boat);
+    not_expired(&mut w, &idle);
+
+    // Given a time, counted from now; asked again with none, it keeps what
+    // is left; given more, from then; 0, none again.
+    let start = w.now;
+    assert_eq!(changed(&w.ok(w.member(), send(set(None, Some(3_600))))), serde_json::json!(["pinned_until"]));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), Some(start + 3_600_000)));
+    w.now += 60_000;
+    assert!(matches!(w.ok(w.member(), send(set(Some(PinnedOnly), None))).output, Output::Skipped { .. }));
+    w.ok(w.member(), send(set(Some(PinnedOnly), Some(PINNED_FOR_MOST_S))));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), Some(start + 60_000 + i64::from(PINNED_FOR_MOST_S) * 1000)));
+    w.ok(w.member(), send(set(Some(PinnedOnly), Some(0))));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), None));
+
+    // Its time up: the hub says so. Extended before the hub came to it, it
+    // stays; a moment early, too.
+    w.ok(w.member(), send(set(None, Some(900))));
+    let until = now_is(&w).1.unwrap();
+    w.now = until - 1;
+    not_expired(&mut w, &boat);
+    w.ok(w.member(), send(set(None, Some(900))));
+    w.now = until;
+    not_expired(&mut w, &boat);
+    w.now = until + 900_000;
+    let applied = w.hub(expire(&boat)).unwrap();
+    assert!(matches!(applied.output, Output::Done), "{:?}", applied.output);
+    assert_eq!(changed(&applied), serde_json::json!(["routing", "pinned_until"]));
+    assert!(events_of(&applied.events, EventKind::SandboxProviderUpdated)[0].detail["jobs"].is_null());
+    assert!(workspace(&w).sandbox_jobs.providers.is_empty(), "all defaults again: nothing kept");
+    not_expired(&mut w, &boat);
+
+    // Over, and the record not told yet: no time is added to what is over,
+    // and asked for again with none, it has none.
+    w.ok(w.member(), send(set(Some(PinnedOnly), Some(1))));
+    w.now += 1_000;
+    w.refused(w.member(), send(set(None, Some(60))));
+    assert_eq!(changed(&w.ok(w.member(), send(set(Some(PinnedOnly), None)))), serde_json::json!(["pinned_until"]));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), None));
+
+    // Normal again by the member, its other limits kept.
+    w.ok(w.member(), send(SandboxProviderUpdate { max_jobs: Some(JobCap::Count(3)), ..set(None, Some(60)) }));
+    assert_eq!(changed(&w.ok(w.member(), send(set(Some(Normal), None)))), serde_json::json!(["routing", "pinned_until"]));
+    assert_eq!(workspace(&w).sandbox_jobs.of(&boat.id), ProviderJobLimits { max_jobs: Some(JobCap::Count(3)), ..Default::default() });
+    assert_eq!(rule(&w), told, "nor given back");
+
+    // Its heavy jobs turned off takes it along; turned on again with it, it
+    // is set aside from the start.
+    w.ok(w.member(), send(set(Some(PinnedOnly), Some(60))));
+    let off = w.ok(w.member(), send(SandboxProviderUpdate { use_for_heavy_jobs: Some(false), ..set(None, None) }));
+    assert_eq!(changed(&off), serde_json::json!(["use_for_heavy_jobs", "routing", "pinned_until"]));
+    assert_eq!(now_is(&w), (None, None));
+    w.ok(w.member(), send(SandboxProviderUpdate { use_for_heavy_jobs: Some(true), ..set(Some(PinnedOnly), None) }));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), None));
+
+    // Only the hub says a time is up; a thread's change is asked first, and
+    // one no provider could be given is refused before it is.
+    let thread = w.thread(None, "A helper");
+    for actor in [w.member(), World::agent(&thread)] {
+        assert!(matches!(w.send(actor, expire(&boat)), Err(Rejected::HubOnly { .. })));
+    }
+    assert!(!matches!(w.ok(World::agent(&thread), send(set(Some(Normal), None))).output, Output::Done));
+    w.refused(World::agent(&thread), send(set(Some(Normal), Some(60))));
+    assert_eq!(now_is(&w), (Some(PinnedOnly), None));
+    let gone = SandboxProvider { id: SandboxProviderId::parse("sbx_01JD0000000000000000000099").unwrap(), ..boat.clone() };
+    assert!(matches!(w.hub(expire(&gone)).unwrap().output, Output::Skipped { ref reason } if reason == "no such sandbox provider"));
 }
 
 /// The workspace's sandbox jobs at once is set alone, without an order,

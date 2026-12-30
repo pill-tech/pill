@@ -80,7 +80,7 @@
     "summary_line": "Lean 4: type-check proofs and definitions in .lean files and print the result as JSON.",
     "recommend_when": "Use to check math formally: type-check Lean 4 proofs and definitions (with Mathlib), confirm that a theorem or step really holds, and read precise errors where it fails. Not for numeric computing or plotting.",
     "capability_tags": ["proofs", "theorem-prover", "maths", "formal-verification"],
-    "quick_examples": ["lean Proof.lean", "lean --json Proof.lean", "lean --run Main.lean"],
+    "quick_examples": ["lean /absolute/path/Proof.lean", "lean --json /absolute/path/Proof.lean", "lean --run /absolute/path/Main.lean"],
     "safety_notes": ["Checking a file runs its #eval commands, which can start programs (IO.Process.run): read files before checking them.", "--run executes the file's main; --plugin and --load-dynlib load native libraries. Never pass the last two."]
   },
   "permissions": {

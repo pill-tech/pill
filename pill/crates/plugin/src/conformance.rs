@@ -2,7 +2,8 @@
 //! capability it declares tried, and each check named with what it found.
 //! `pill plugin test <path>` runs it.
 //!
-//! What it checks: the manifest is sound; the plugin starts and takes
+//! What it checks: the manifest is sound; its name is plain text on one
+//! line, as the hub holds a channel plugin's to; the plugin starts and takes
 //! `configure`; it says how it is; it resolves an address of each kind it
 //! uses; it sends each part it declares (from spec 2, a file by `path` and
 //! the others by `data`, as the hub sends both); where 1:1 conversations
@@ -41,6 +42,9 @@ pub struct Options {
     pub built_in: bool,
     /// Where built-in programs are, beside the host's own folder.
     pub built_in_programs: Vec<PathBuf>,
+    /// Its name was checked by the caller: the hub, as it attaches one,
+    /// which may be under another name than its own.
+    pub name_checked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +150,13 @@ pub async fn run(dir: &Path, options: Options) -> Report {
     report.check("manifest is sound", wrong.is_empty(), wrong.join("; "));
     if !wrong.is_empty() {
         return report;
+    }
+
+    // Its name is held to what the hub attaches one under. The rest is
+    // checked all the same, as it can still be attached under another.
+    if !options.name_checked {
+        let plain = pill_proto::places::check_plain_name("the plugin's name", manifest.name.trim());
+        report.check("its name is plain text", plain.is_ok(), plain.err().map(|why| format!("{}: {why}", pill_proto::places::shown_name(&manifest.name))).unwrap_or_default());
     }
 
     // Secret values: the ones given, else made up.

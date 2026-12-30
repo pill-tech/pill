@@ -11,7 +11,8 @@
 //            alone, and 1px inside them on a strong fill, picked still or not; in High Contrast the text's own colour on every side. A
 //            noted cell's ring stands inside its borders, thin or medium; an open one keeps its frame; a note's marker
 //            stands 1px or more inside the ring, with borders or without; a range is tinted on a filled cell as on a plain.
-//   handle   whole in a frozen cell, its list button free.
+//   handle   whole in a frozen cell, its list button free; by touch a noted cell's marker answers all over its face, the
+//            handle past the cell's foot and end, and the cell below on the rest of its height.
 //   edges    the first row's and first column's own borders are in sight beside the heads.
 //   notes    a noted cell's Notes are up and drawn, their rise over: a phone's in Dark and in Light.
 //   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
@@ -163,6 +164,14 @@ async function startDemo() {
   // A number at the end of a cell in the frozen row, and of one in the frozen column.
   const year = (s, cell) => ({ op: "xlsx_set_cell_value", sheet: s, cell, value: { type: "number", value: 1052 } });
   keep("years", "Weekly figures by year.xlsx", await book("Regions", (s) => [year(s, "B1"), year(s, "A5"), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
+  // Notes on words, numbers and cells with a list, in a plain sheet and with the first row and column frozen; no two side by
+  // side in the panes, where a marker's area reaches 5px into the cell beside it.
+  const noted = async (panes) =>
+    withXml(await book("Regions", (s) => [...["F1", "A7"].map((cell) => year(s, cell)), { op: "xlsx_set_cell_value", sheet: s, cell: "C6", value: { type: "text", value: "Review" } }, { op: "xlsx_set_cell_value", sheet: s, cell: "B6", value: { type: "text", value: "Open" } }, ...(panes ? [{ op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }] : [])]),
+      '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="B6 C8 D1 A10"><formula1>"Open,Held,Closed"</formula1></dataValidation></dataValidations>');
+  const told = ["A1", "B1", "D1", "F1", "A5", "A7", "A10", "C4", "C6", "B6", "C8"];
+  keep("noted", "Weekly notes.xlsx", await noted(false), told);
+  keep("noted-held", "Weekly notes, frozen.xlsx", await noted(true), told);
   keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
   keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
 }
@@ -206,7 +215,7 @@ async function openPage(browser, view, scheme) {
     await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
     await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
     await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
-    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled", "choice-row", "choice-column", "choice-both", "years"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
+    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled", "choice-row", "choice-column", "choice-both", "years", "noted-held"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
     await run(STILL);
     await sleep(500);
   };
@@ -360,9 +369,9 @@ async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]
 /**
  * The white line of the ring round a range, told by its order alone, so at any zoom and right to left: along each side in
  * sight, clear of the corners (the fill handle's), in from outside: accent, then white, wherever the active cell's own line
- * meets it. Cells on a strong fill, whose ground is far from white.
+ * meets it. Cells on a strong fill, whose ground is far from white. `slack`: how many page px of a side may go without.
  */
-async function whiteLine(p, a, b, at, z = 1) {
+async function whiteLine(p, a, b, at, z = 1, slack = 0) {
   const r = await p.run(`(() => { const [A, B] = [${TD(a)}, ${TD(b)}].map((e) => e.getBoundingClientRect()); return { l: Math.min(A.left, B.left), r: Math.max(A.right, B.right), t: A.top, b: B.bottom }; })()`);
   const f = await p.run(FRAME);
   // Between the heads and the scroller's far side: right to left, the row heads stand at the right.
@@ -382,7 +391,7 @@ async function whiteLine(p, a, b, at, z = 1) {
       // The first pixel past the accent, or the next where a zoom has the two share one.
       if (i < 0 || ![strip[i], strip[i + 1]].some((c) => c && apart(c, WHITE) <= (z === 1 ? 16 : 70))) gone.push(`${Math.round(v)}:${strip.map(hex).join(" ")}`);
     }
-    if (gone.length) bad.push(`${side}: ${gone.length} missing, ${gone.slice(0, 2).join(" | ")}`);
+    if (gone.length > slack * img.k) bad.push(`${side}: ${gone.length} missing, ${gone.slice(0, 2).join(" | ")}`);
   }
   assert.ok(read > 60, `${at}: the ring from ${a} to ${b} in sight (${read})`);
   assert.deepEqual(bad, [], `${at}: the white line inside the ring from ${a} to ${b}`);
@@ -514,6 +523,48 @@ const closeUp = async (p, name) => {
   const f = await p.run(FRAME);
   await p.page.screenshot({ path: join(SHOTS, `${name}-corner.png`), clip: { x: Math.floor(f.x), y: Math.floor(f.y), width: 120, height: 72 } });
 };
+
+/** The noted cells: in the first row and column (frozen in `noted-held`), and past them. */
+const NOTED = [["0:0", "word"], ["0:1", "word"], ["0:3", "word, list"], ["0:5", "number"], ["4:0", "word"], ["6:0", "number"], ["9:0", "word, list"], ["3:2", "number"], ["5:2", "word"], ["5:1", "word, list"], ["7:2", "number, list"]];
+/** Picks a noted cell by its words' side: past its marker's touch area, where a press selects the cell. */
+async function pickNoted(p, rc) {
+  await scrollTo(p, 0, 0);
+  // With the row below it in sight too.
+  if (!rc.startsWith("0:")) await p.run(`(${TD(rc)}.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }), true)`);
+  else await p.run(`(${TD(rc)}.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' }), true)`);
+  await settle(p);
+  const at = await p.run(`(() => { const td = ${TD(rc)}, b = td.getBoundingClientRect(); for (const j of [0.5, 0.3, 0.7]) for (let x = b.left + 3; x < b.right - 3; x += 2) { const y = b.top + b.height * j, e = document.elementFromPoint(x, y); if (e?.closest('td') === td && !e.closest('.dlv-marker,.dlv-list-btn,.dlv-fill-handle')) return [x, y]; } return null; })()`);
+  assert.ok(at, `${rc}: somewhere to press it`);
+  await p.page.mouse.click(...at);
+  await p.until(`${TD(rc)}.getAttribute('aria-selected') === 'true' && !!${TD(rc)}.querySelector('.dlv-fill-handle') && !!${TD(rc)}.querySelector('.dlv-marker')`, 8000);
+  await settle(p);
+}
+/** Whose a tap is about a picked noted cell's corner: over its marker's round face, the handle's area, the cell below, the list button. */
+const TOUCHED = `(td, wrap) => {
+  const m = td.querySelector('.dlv-marker'), f = td.querySelector('.dlv-fill-handle'), btn = td.querySelector('.dlv-list-btn'), w = wrap.getBoundingClientRect(), rtl = getComputedStyle(td).direction === 'rtl';
+  const [mb, fb, cb, bb] = [m, f, td, btn].map((e) => e?.getBoundingClientRect()), out = rtl ? -1 : 1, end = rtl ? cb.left : cb.right, [cx, cy] = [(fb.left + fb.right) / 2, (fb.top + fb.bottom) / 2];
+  const whose = (x, y) => { const e = document.elementFromPoint(x, y); return !e ? 'none' : m.contains(e) ? 'marker' : f.contains(e) ? 'handle' : btn?.contains(e) ? 'button' : e.closest('td')?.dataset.cell ?? e.tagName + '.' + e.className; };
+  // Its box is on part px: the px beside it may be either's.
+  const onHandle = (x, y) => x >= fb.left - 1 && x <= fb.right + 1 && y >= fb.top - 1 && y <= fb.bottom + 1;
+  const r = mb.height / 2, taken = [];
+  let face = 0, answers = 0;
+  for (let y = mb.top + 0.5; y < mb.bottom; y++) for (let x = mb.left + 0.5; x < mb.right; x++) {
+    const dx = Math.max(mb.left + r - x, x - (mb.right - r), 0);
+    if (Math.hypot(dx, y - (mb.top + r)) > r - 0.5) continue;
+    face++;
+    const by = whose(x, y);
+    if (by === 'marker') answers++;
+    else if (!onHandle(x, y)) taken.push([Math.round(x - mb.left), Math.round(y - mb.top), by].join(' '));
+  }
+  const nb = wrap.querySelector('td[data-cell="' + (Number(td.dataset.cell.split(':')[0]) + 1) + ':' + td.dataset.cell.split(':')[1] + '"]').getBoundingClientRect();
+  const inside = (x) => x > Math.max(w.left, 0) + 1 && x < Math.min(w.right, innerWidth) - 1;
+  return {
+    face, answers, taken: taken.slice(0, 6), middle: whose((mb.left + mb.right) / 2, (mb.top + mb.bottom) / 2), own: whose(cx, cy),
+    foot: [-16, -8, 0].map((d) => whose(cx + out * d, cb.bottom + 8)), end: inside(end + out * 8) ? [-12, 0, 12].map((d) => whose(end + out * 8, cy + d)) : [],
+    below: [-20, -12, -8].map((d) => whose(cx + out * d, nb.bottom - 6)), quarter: whose(cx - out * 14, cy - 10),
+    button: bb ? [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.15, 0.5], [0.85, 0.5]].map(([i, j]) => whose(bb.left + bb.width * i, bb.top + bb.height * j)) : null,
+  };
+}`;
 
 // ------------------------------------------------------------------------------------------------------------ the tests
 
@@ -691,24 +742,31 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
   on("the white line of a range's ring runs on past the active cell, first or last in it: panes frozen, right to left, at 90% and 125%", async (p, at) => {
     // B16:D19 and B20:D23, filled; by its first cell, by its last, and by a cell at another corner.
     const picks = (r0, r1) => [[`${r0}:1`, `${r1}:3`], [`${r1}:3`, `${r0}:1`], [`${r1}:1`, `${r0}:3`]];
+    // With nothing frozen the lines are the table's: zoomed, the one px where the active cell's own line meets the side may be its.
+    const slack = (file, pct) => (file !== "corner" && pct !== 100 ? 1 : 0);
     for (const [file, r0, r1] of [["bordered", 15, 18], ["merged", 19, 22], ["corner", 19, 22]]) {
       await p.open(file);
-      for (const pct of file === "corner" && !p.view.coarse ? [100, 90, 125] : [100]) {
+      // Nothing frozen in the merged one: its white line was a part of a device pixel zoomed out at 1x, and WebKit drew none.
+      const zooms = p.view.coarse ? [100] : { corner: [100, 90, 125], merged: [100, 90, 75] }[file] ?? [100];
+      for (const pct of zooms) {
         if (pct !== 100) await zoomTo(p, pct);
         for (const [a, b] of picks(r0, r1)) {
           await press(p, a);
           await press(p, b, true);
           if (pct === 100) await wholeRing(p, `${r0}:1`, `${r1}:3`, `${at} ${file}, active ${a}`);
-          await whiteLine(p, `${r0}:1`, `${r1}:3`, `${at} ${file} ${pct}%, active ${a}`, pct / 100);
+          await whiteLine(p, `${r0}:1`, `${r1}:3`, `${at} ${file} ${pct}%, active ${a}`, pct / 100, slack(file, pct));
         }
       }
       if (file === "corner") continue;
       await p.run(`(${WRAP}.setAttribute('dir', 'rtl'), true)`);
       await settle(p);
-      for (const [a, b] of picks(r0, r1)) {
-        await press(p, a);
-        await press(p, b, true);
-        await whiteLine(p, `${r0}:1`, `${r1}:3`, `${at} ${file} right to left, active ${a}`);
+      for (const pct of zooms.toReversed()) {
+        if (zooms.length > 1) await zoomTo(p, pct);
+        for (const [a, b] of picks(r0, r1)) {
+          await press(p, a);
+          await press(p, b, true);
+          await whiteLine(p, `${r0}:1`, `${r1}:3`, `${at} ${file} ${pct}% right to left, active ${a}`, pct / 100, slack(file, pct));
+        }
       }
     }
   });
@@ -934,6 +992,59 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     }
   });
 
+  // itm_01MB1SQFMAQ77FATQ3BAJVNHS5: the handle's 44px area lay over the marker in the same corner, its middle too: a tap there
+  // took hold of the handle. In the panes the next frozen cell lies over one way out of the cell; the other stays the handle's.
+  on("by touch a noted cell's marker answers all over its face, its fill handle past the cell, and the cell below it, frozen or not, right to left too", async (p, at) => {
+    const seen = [];
+    for (const file of ["noted", "noted-held"]) {
+      await p.open(file);
+      await p.until(`${WRAP}.querySelectorAll('td.has-note>.dlv-marker').length >= 11`, 30_000);
+      for (const dir of ["ltr", "rtl"]) {
+        await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+        await settle(p);
+        for (const [rc, what] of NOTED) {
+          await pickNoted(p, rc);
+          const [r, c] = rc.split(":").map(Number), held = file === "noted-held", why = `${at} ${file} ${rc} (${what}) ${dir}`;
+          const got = await p.run(`(${TOUCHED})(${TD(rc)}, ${WRAP})`);
+          seen.push(`${file} ${rc} ${dir} ${got.answers}/${got.face}`);
+          assert.equal(got.middle, "marker", `${why}: a tap on the marker's middle`);
+          assert.deepEqual(got.taken, [], `${why}: its face, but where the handle is drawn over it: ${got.answers} of ${got.face} px answer`);
+          assert.ok(got.answers >= got.face * 0.95, `${why}: ${got.answers} of the face's ${got.face} px answer`);
+          assert.equal(got.own, "handle", `${why}: the handle's own middle`);
+          // Down out of the cell, unless a frozen cell stands under it; past its end, unless one stands beside it.
+          if (!held || r === 0) assert.deepEqual(got.foot, Array(3).fill("handle"), `${why}: under the cell's foot`);
+          if (!held || c === 0) assert.deepEqual(got.end, Array(got.end.length).fill("handle"), `${why}: past the cell's end`);
+          assert.deepEqual(got.below, Array(3).fill(`${r + 1}:${c}`), `${why}: the cell below, on the rest of its height`);
+          assert.deepEqual(got.button, what.includes("list") ? Array(5).fill("button") : null, `${why}: the list button`);
+          // A number's marker is at the cell's left: left to right, the handle keeps its whole area.
+          if (what === "number" && dir === "ltr") assert.equal(got.quarter, "handle", `${why}: the handle's area inside the cell`);
+        }
+      }
+    }
+    console.log(`  ${at}, the marker's face that answers: ${seen.join(", ")}`);
+    // A finger's own tap on the marker opens its note; and the handle, held under the cell, fills down.
+    for (const [file, rc, dir] of [["noted-held", "0:1", "ltr"], ["noted-held", "0:5", "rtl"], ["noted", "5:2", "rtl"], ["noted", "5:1", "ltr"]]) {
+      await p.open(file);
+      await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+      await settle(p);
+      await pickNoted(p, rc);
+      const [x, y] = await p.run(`(() => { const b = ${TD(rc)}.querySelector('.dlv-marker').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+      await p.page.touchscreen.tap(x, y);
+      await p.until(`${TD(rc)}.classList.contains('is-noted')`, 8000).catch(() => assert.fail(`${at} ${file} ${rc} ${dir}: a tap on the marker did not open its note`));
+    }
+    await p.open("noted");
+    await pickNoted(p, "5:2");
+    const [x, y, foot] = await p.run(`(() => { const f = ${TD("5:2")}.querySelector('.dlv-fill-handle').getBoundingClientRect(), b = ${TD("7:2")}.getBoundingClientRect(); return [(f.left + f.right) / 2, ${TD("5:2")}.getBoundingClientRect().bottom + 10, b.top + b.height / 2]; })()`);
+    await p.page.mouse.move(x, y);
+    await p.page.mouse.down();
+    await p.page.mouse.move(x - 4, y + 12, { steps: 3 });
+    await p.page.mouse.move(x - 8, foot, { steps: 6 });
+    await settle(p);
+    const filling = await p.run(`[...${WRAP}.querySelectorAll('td.is-fill-preview')].map((e) => e.dataset.cell)`);
+    await p.page.mouse.up();
+    assert.ok(filling.includes("6:2") && filling.includes("7:2"), `${at}: the handle held under the cell and drawn down two rows: ${J(filling)}`);
+  }, VIEWS.filter((v) => v.coarse));
+
   // The active cell of a range has its own thinner lines, and the range's in its ::after.
   on("in High Contrast every side of the ring is drawn in the text's own colour, a copied cell's too", async (p, at) => {
     await p.open("plain");
@@ -1019,6 +1130,43 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     assert.ok(got.scrolls && got.colour.startsWith(got.want), `${at}: the app's own thumb: ${J(got)}`);
     assert.ok(contrast >= 1.8, `${at}: it stands off the panel, ${contrast.toFixed(2)}:1`);
   });
+
+  // Noted cells picked, frozen and not, both ways; and with nothing frozen, right to left at 90%, the ring's white line.
+  for (const scheme of SHOTS ? ["dark", "light"] : [])
+    on(`noted pictures (${scheme})`, async (p, at, engine, view) => {
+      const name = (what) => `${engine}-${view.id}-${scheme}-${what}`;
+      const about = async (what, a, b = a, pad = 40) => {
+        const [A, B, f] = [await cellBox(p, a), await cellBox(p, b), await p.run(FRAME)];
+        const [x, y] = [Math.max(f.x, Math.min(A.x, B.x) - pad), Math.max(f.y, Math.min(A.y, B.y) - pad)].map(Math.floor);
+        await p.page.screenshot({ path: join(SHOTS, `${name(what)}-close.png`), clip: { x, y, width: Math.min(f.right, Math.max(A.right, B.right) + pad) - x, height: Math.min(f.bottom, Math.max(A.bottom, B.bottom) + pad) - y } });
+      };
+      if (view.id !== "desktop1x")
+        for (const [file, cells] of [["noted", [["5:2", "word"], ["3:2", "number"], ["5:1", "list"]]], ["noted-held", [["0:1", "word"], ["0:5", "number"], ["0:3", "list"], ["4:0", "word-column"]]]]) {
+          await p.open(file);
+          await p.until(`${WRAP}.querySelectorAll('td.has-note>.dlv-marker').length >= 11`, 30_000);
+          for (const dir of ["ltr", "rtl"]) {
+            await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+            await settle(p);
+            for (const [rc, what] of cells) {
+              await pickNoted(p, rc);
+              await shot(p, name(`${file}-${what}-${dir}`));
+              await about(`${file}-${what}-${dir}`, rc);
+            }
+          }
+        }
+      if (view.coarse) return;
+      await p.open("plain");
+      await zoomTo(p, 90);
+      for (const dir of ["ltr", "rtl"]) {
+        await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+        await settle(p);
+        await press(p, "1:1");
+        await press(p, "3:3", true);
+        await scrollTo(p, 0, 0);
+        await shot(p, name(`rim-90-${dir}`));
+        await about(`rim-90-${dir}`, "1:1", "3:3", 16);
+      }
+    }, VIEWS, scheme);
 
   // The pictures (PILL_SHOTS), Dark and Light.
   for (const scheme of SHOTS ? ["dark", "light"] : [])

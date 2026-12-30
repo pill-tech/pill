@@ -6,8 +6,8 @@
 // accepted: a full commit hash anywhere else and a path in mixed case with a digit are held; a short password and a seed
 // of 16 characters pass (Open point 12). Accepted for logs too: a secret that is a bare UUID or 40 hex digits passes on a
 // log's own line where nothing on it or the line before says so (`INFO using <40 hex>`), for it reads
-// as a request id or a commit does; so does one a log names by a word `SAYS_SECRET` lacks. In doubt a word is added there:
-// an id held for nothing costs a press of "Send as words", a secret passed is kept on the device.
+// as a request id or a commit does; so does one a log names by a word `SAYS_SECRET` and `SAYS_SHORT` lack. In doubt a word
+// is added there: an id held for nothing costs a press of "Send as words", a secret passed is kept on the device.
 
 /** Shapes that are a secret wherever they stand in the words. */
 const SHAPE: readonly RegExp[] = [
@@ -42,29 +42,39 @@ const LOG_LINE = /^\s*\[?(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}|\d{2}:\d{2}:\d{2}|(
 /** This many such lines are a log, not a line or two copied with a secret in them. */
 const LOG_LINES = 20;
 /** Words that say what stands on their line may be a secret: anywhere in a word, then the short ones as a word or a part of
- *  a name (`x_sig`, never `design`), then a name and its password (`curl -u admin:…`, `://user:…`). */
+ *  a name (`x_sig`, never `design`), then those that say so only right before an id (`access=<id>`, never `GET /access` or
+ *  `last_access=2026…`; `pin=` before a UUID alone, for a commit is pinned so), then a name and its password
+ *  (`curl -u admin:…`, `://user:…`). */
 const SAYS_SECRET = new RegExp(
   [
-    "key|token|secret|pass|pwd|auth|bearer|cred|cookie|sess|signature|private|seed|hmac|csrf|xsrf|nonce|salt|totp|licen[cs]e|hook|api[_-]?id|heroku_api|_api\\s*=",
+    "key|token|secret|pass|pwd|auth|bearer|cred|cookie|sess|signature|private|seed|hmac|csrf|xsrf|nonce|salt|totp|mnemonic|licen[cs]e|hook|api[_-]?id|heroku_api|_api\\s*=",
     "(?<![a-z])(?:sig|signing|pat|otp|sid|jwt|tok)(?![a-z])",
+    "(?<![a-z])(?:dd_app\\s*=|access\\s*=\\s*[\"']?(?:[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{40})|pin\\s*=\\s*[\"']?[0-9a-f]{8}-[0-9a-f]{4}-)",
     "\\s(?:-u|--user)(?:\\s+|=)?\\S+:|://[^\\s/@:]*:(?!\\d{1,5}\\b)[^\\s/]",
   ].join("|"),
   "i",
 );
+/** The short ones as a later part of a name in camelCase (`userOtp`, `reqSig`; never `design`, `filePath`, `requestId`). */
+const SAYS_SHORT = /(?<=[a-z0-9])(?:Sig|Signing|Pat|Otp|Sid|Jwt|Tok)(?![a-z])/;
+/** A line that ends on a label, its value still to come (`api_key:`, `TOKEN="`, `the token is`). */
+const ENDS_ON_LABEL = /(?:[:=]|\bis)\s?["'{[|>]*$/i;
 /** A UUID or a full commit hash standing by itself: never a part of more (`x.<hex>`, `<hex>.sig`, `sha256:<hex>`,
  *  `<hex>@host`), though a sentence may end on it. */
 const LOG_ID = /(?<![A-Za-z0-9_+:-]|[A-Za-z0-9_]\.)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40})(?![A-Za-z0-9_+=@-]|[.:][A-Za-z0-9_])/g;
 
 /**
  * The words with an ordinary log's ids left out: a UUID or a full commit hash, on a log's own line that says nothing of a
- * secret, nor follows one that does (`"api_key":` or `the token is`, the value on the next), among `LOG_LINES` such lines
- * or more. Any other shape on those lines, and an id on any other line, stays.
+ * secret, nor follows one that does (`"api_key":` or `the token is`, the value on the next; past a blank line, only a
+ * log's own line that ends so, never the words a log is pasted under), among `LOG_LINES` such lines or more. Any other
+ * shape on those lines, and an id on any other line, stays.
  */
 function withoutLogIds(t: string): string {
   const lines = t.split(/\r\n?|\n/);
   if (lines.length < LOG_LINES || lines.filter((l) => LOG_LINE.test(l)).length < LOG_LINES) return t;
-  const says = lines.map((l) => SAYS_SECRET.test(l));
-  const plain = (l: string, i: number) => LOG_LINE.test(l) && !says[i] && !says[i - 1];
+  const says = lines.map((l) => SAYS_SECRET.test(l) || SAYS_SHORT.test(l));
+  const labelled = (l: string | undefined) => !!l && LOG_LINE.test(l) && ENDS_ON_LABEL.test(l.trimEnd());
+  const named = (i: number) => says[i - 1] || (!lines[i - 1]?.trim() && says[i - 2] && labelled(lines[i - 2]));
+  const plain = (l: string, i: number) => LOG_LINE.test(l) && !says[i] && !named(i);
   return lines.map((l, i) => (plain(l, i) ? l.replace(LOG_ID, "") : l)).join("\n");
 }
 

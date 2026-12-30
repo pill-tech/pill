@@ -1634,7 +1634,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     let opening_before = opening_of(&store, &row(&store, &task), None, now).unwrap();
     // Turned on: a thread on a machine of its own is told once, strictly,
     // naming it, last among its opening's rules; its later turns say nothing.
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: Some(true), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: Some(true), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }));
     let (told, on) = sent(&store, &mac, &off);
     let told = told.expect("the opening again once heavy jobs go to a sandbox");
     assert_ne!(on, off, "the opening's digest follows where heavy jobs run");
@@ -1662,7 +1662,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     }
     assert_eq!(digest_of(&opening_before), digest_of(&opening_of(&store, &row(&store, &task), None, now).unwrap()));
     // Turned off again: the opening once more without it, then nothing.
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat, name: None, credential: None, key: None, use_for_heavy_jobs: Some(false), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: boat, name: None, credential: None, key: None, use_for_heavy_jobs: Some(false), max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: None, allow_windows: None, default_image: None }));
     assert_eq!(heavy(&heavy_on(&store, &mac)), None);
     let (dropped, after) = sent(&store, &mac, &on);
     assert_eq!(heavy(&dropped.expect("the opening again once heavy jobs stay home").rules), None);
@@ -1699,6 +1699,64 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     let neither = without(&["wake_set", "board_schedule"]);
     assert!(neither.starts_with("Never wait with") && neither.ends_with("is dropped."), "{neither}");
     assert!(told(&on(Some("claude-code"))).is_empty() && told(&on(None)).is_empty());
+}
+
+/// A provider set aside for jobs that name it (until turned off, or for a
+/// while) and given back, by the member or by its time being up, changes not
+/// one byte of what any thread is told of heavy jobs, nor its opening's
+/// digest: every thread's prompt cache holds through all of it.
+#[test]
+fn a_provider_set_aside_and_given_back_changes_no_byte_of_what_threads_are_told() {
+    use pill_proto::command::*;
+    use pill_record::RecordStore;
+    let mut store = SqliteStore::in_memory().unwrap();
+    let mut now: Millis = 1_800_000_000_000;
+    let me = Actor::Member { member: store.init("A workspace", "The owner", now).unwrap() };
+    let mut n = 0;
+    let mut send = |store: &mut SqliteStore, actor: Actor, now: Millis, name: &str, args: serde_json::Value| {
+        n += 1;
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+        store.apply(&pill_proto::Envelope::new(format!("c{n}"), actor, command), now).unwrap().output
+    };
+    let made = |output: Output| match output {
+        Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let project = made(send(&mut store, me.clone(), now, "project.create", serde_json::json!({ "name": "Web" })));
+    let thread: ThreadId = made(send(&mut store, me.clone(), now, "discussion.create", serde_json::json!({ "project": project, "title": "Launch", "first_message": "Let's plan it" }))).parse().unwrap();
+    let mac: NodeId = made(send(&mut store, me.clone(), now, "node.pair", serde_json::json!({ "name": "Mac", "public_key": format!("sha256:{}", "01".repeat(32)) }))).parse().unwrap();
+    for plugin in ["instabox.sh", "boat.dev"] {
+        send(&mut store, me.clone(), now, "sandbox_provider.add", serde_json::json!({ "kind": "integrated", "plugin": plugin, "credential": format!("sandbox:{plugin}"), "use_for_heavy_jobs": true }));
+    }
+    let workspace = |store: &SqliteStore| store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    let ids: Vec<_> = workspace(&store).sandbox_providers.iter().map(|p| p.id.clone()).collect();
+    // What a thread is told (by its reach, and with none), and the digest
+    // its opening is sent, or not sent again, by.
+    let told = |store: &SqliteStore| {
+        let row = store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+        let rules = heavy_jobs_rules_of(store, &row, &mac).unwrap();
+        let opening = with_static_rules(opening_of(store, &row, None, 1_800_000_000_000).unwrap(), None, rules.clone());
+        let providers = workspace(store).sandbox_providers;
+        (rules, pill_proto::places::heavy_jobs_rule(&providers), pill_proto::places::heavy_jobs_rule_for(&providers, None), opening_to_send(opening, "", RegistryNote::WithOpening).1)
+    };
+    let before = told(&store);
+    assert!(before.0.len() == 1 && before.1.as_ref() == before.0.first(), "the premise: it is told {before:?}");
+    // The first set aside for good, then the other too, for a while.
+    for (id, args) in [(&ids[0], serde_json::json!({ "routing": "pinned_only" })), (&ids[1], serde_json::json!({ "routing": "pinned_only", "pinned_for_s": 900 })), (&ids[1], serde_json::json!({ "pinned_for_s": 1800 }))] {
+        let mut args = args;
+        args["provider"] = serde_json::json!(id);
+        assert!(matches!(send(&mut store, me.clone(), now, "sandbox_provider.update", args.clone()), Output::Done), "{args}");
+        assert_eq!(told(&store), before, "{args}");
+    }
+    assert!(ids.iter().all(|id| workspace(&store).sandbox_jobs.of(id).is_pinned_only(now)), "the premise: both are set aside");
+    // Given back: one by the member, one as its time is up.
+    assert!(matches!(send(&mut store, me.clone(), now, "sandbox_provider.update", serde_json::json!({ "provider": ids[0], "routing": "normal" })), Output::Done));
+    assert_eq!(told(&store), before);
+    now += 1_800_000;
+    assert_eq!(told(&store), before, "up, the record not told yet");
+    assert!(matches!(send(&mut store, Actor::Hub, now, "hub.sandbox_routing_expire", serde_json::json!({ "provider": ids[1] })), Output::Done));
+    assert_eq!(told(&store), before);
+    assert!(workspace(&store).sandbox_jobs.providers.is_empty());
 }
 
 /// P2-2(b): the heavy-job rule a turn is sent follows its thread's reach.
@@ -1746,7 +1804,7 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     }
     let providers = |store: &SqliteStore| store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
     let (insta, boat) = (providers(&store)[0].id.clone(), providers(&store)[1].id.clone());
-    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true), allow_windows: None, default_image: None }));
+    send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true), allow_windows: None, default_image: None }));
     let whole = pill_proto::places::heavy_jobs_rule(&providers(&store)).unwrap();
     assert!(whole.contains("`instabox.sh` (with automatic failover to `boat.dev`)") && whole.contains(insta.as_str()), "{whole}");
     // No reach set: every thread's rule is the workspace's, as before.

@@ -93,11 +93,12 @@
   .dlv-filter-actions .dlv-btn{min-width:72px;padding-inline:16px}
   .dlv-fill-handle{inline-size:var(--_fs,11px);block-size:var(--_fs,11px);inset-block-end:var(--_fh,-6px);inset-inline-end:var(--_fh,-6px)}
   .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
-  /* Beside a list button, in the same corner, the handle's area is that 44px less the cell's own quarter, where the button is
-     (a tap on it took hold of the handle): half of it below the cell's foot, half past the cell's end. The cell below keeps
-     the rest of its height and is picked there, as below any other cell. */
-  .dlv-grid td.has-list>.dlv-fill-handle::after{inset:50% auto auto calc(50% - 22px);block-size:22px;transform:none}
-  .dlv-grid td.has-list>.dlv-fill-handle::before{content:"";position:absolute;inset-block-start:calc(50% - 22px);inset-inline-start:50%;inline-size:22px;block-size:44px}
+  /* Beside a list button or a note's marker, in the same corner, the handle's area is that 44px less the cell's own quarter,
+     where those are (a tap on either took hold of the handle): half of it below the cell's foot, half past the cell's end. The
+     cell below keeps the rest of its height and is picked there, as below any other cell. A number's marker is at its left: in
+     the handle's corner right to left alone. */
+  .dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle::after{inset:50% auto auto calc(50% - 22px);block-size:22px;transform:none}
+  .dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle::before{content:"";position:absolute;inset-block-start:calc(50% - 22px);inset-inline-start:50%;inline-size:22px;block-size:44px}
   /* The header row of a filtered sheet is a finger tall, so a filter button's touch area never reaches row 1. 45px:
      the line the head draws below itself takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
      (#29302: 44 by 43 at 44px). The sheet says it is filtered (`data-has-filter`, SpreadsheetEditor.tsx): a

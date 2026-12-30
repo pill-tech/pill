@@ -144,7 +144,7 @@ export function BundleActs(props: { bulk: Bulk; held: boolean; onApproveAll: (e:
   return (
     <div class={props.class} ref={(el: HTMLDivElement) => (root = el)}>
       <Show when={state() !== "some"}>
-        <button type="button" class="btn pri" data-hold="" disabled={props.held} onClick={send}>
+        <button type="button" class="btn pri" data-hold="" data-answers="send" disabled={props.held} onClick={send}>
           {state() === "mix" ? t("asks.bundle.send", { n: props.bulk.total() }) : t("inbox.queue.approveAll", { n: props.bulk.total() })}
         </button>
       </Show>

@@ -105,11 +105,17 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
      inside that border (a button with none has its own edge there), so 2px clear of the pill all round. Not where the ring
      is drawn inside (a bar, a sidebar, a field, a sheet's foot over the keyboard: below). */
   @media (pointer: coarse){
-    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*)){outline:none !important}
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.pob *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*)){outline:none !important}
     :where(.btn,.u-btn):where(:focus-visible){position:relative}
-    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.pob *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
     /* A model's and a place's chip cut what reaches past them (kit/model-picker.css): theirs is on the pill's own edge. */
     .u-btn:is(.u-mp-chip,.u-mp-place):focus-visible::after{inset:0}
+    /* The Board's bar, at the window's very top, the same (app.css): inside each button's 44, so the window never cuts it.
+       A choice of its pill has it on the fill, which is 32 in that 44. */
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,[data-slot="segmented-control-item"]):focus-visible{position:relative;outline:none !important}
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,[data-slot="segmented-control-item"]):focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+    .bd .app.r27:not(.phn) .s10m .ab-bar [data-slot="segmented-control-item"]:focus-visible::after{inset:0}
+    .bd .app.r27:not(.phn) .s10m .ab-bar [data-slot="segmented-control-item"][aria-checked="true"]:focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
   }
   /* The message box's Send, Stop, Queue and Steer, and a recording's Done, keep that clear border in a narrow window under a
      mouse too, and Queue's and Steer's have no sides: theirs is on such a layer wherever they are, so it never meets the
@@ -156,7 +162,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split):focus-visible,
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
-  :is(.sh,.col,.thh,.u-bar-tools,.tf-bar,.tf-jump) :is(button,a):focus-visible,
+  :is(.sh,.col,.thh,.pob,.u-bar-tools,.tf-bar,.tf-jump) :is(button,a):focus-visible,
   :is(.pgh,.amh)>.ib:focus-visible,
   .bd .app.r27>.rail>button:focus-visible,
   /* A choice in a track, and the older kind's face: outside, it ran over the track's own line and into the next. */

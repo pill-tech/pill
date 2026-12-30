@@ -973,6 +973,24 @@ const AUDIT_EXPR = `(() => {
     }
   }
 
+  // 9. A card's head in a thread (an integration's setup or access request), at any width: its icon before the title and its
+  //    chevron after it, each level with the title's first line however many it wraps to, never on a line of its own.
+  for (const head of [...document.querySelectorAll('.um-int-card > .ue-card-h')].filter(vis)) {
+    const title = head.querySelector('.ue-card-t');
+    if (!title) continue;
+    const t = title.getBoundingClientRect();
+    const first = t.top + parseFloat(getComputedStyle(title).lineHeight) / 2;
+    for (const [sel, part] of [['.ue-card-i', 'icon'], ['.ue-chev', 'chevron']]) {
+      const el = head.querySelector(sel);
+      if (!el || !vis(el)) continue;
+      const r = el.getBoundingClientRect();
+      const off = Math.round(r.top + r.height / 2 - first);
+      if (Math.abs(off) > 2) issues.push({ rule: 'card-head-alignment', detail: labelOf(title) + ': its ' + part + ' stands ' + off + "px off its title's first line" });
+      const over = part === 'icon' ? r.right > t.left + 0.5 : r.left < t.right - 0.5;
+      if (over) issues.push({ rule: 'card-head-alignment', detail: labelOf(title) + ': its ' + part + ' is not beside its title' });
+    }
+  }
+
   return issues;
 })()`;
 
@@ -1289,7 +1307,11 @@ const FLOORS_EXPR = (phone) => `(() => {
       // the edge for that step only (the probe would land outside the scroller); the next step sees it whole.
       // One cut at every step it shows (a strip lower than the floor, a row at a scroller's end) is said by the walk.
       const area = { left: Math.min(r.left, cxp - need / 2), top: Math.min(r.top, cyp - need / 2), right: Math.max(r.right, cxp + need / 2), bottom: Math.max(r.bottom, cyp + need / 2) };
-      if (!wholeIn(t, area)) {
+      // wholeIn lets the area pass an edge by 1px of rounding, never a probe: a point on a clip's right or bottom edge
+      // is already past it, and what lies beyond would answer for the target. A side its box fills is not probed.
+      const tall = r.height + 0.5 >= need, wide = r.width + 0.5 >= need, c = clipOf(t);
+      const past = (!tall && cyp + need / 2 - 1 >= c.bottom) || (!wide && cxp + need / 2 - 1 >= c.right);
+      if (past || !wholeIn(t, area)) {
         const k = cut(t, area);
         taps.cut.push({ key: keyOf(t), detail: labelOf(el) + ' has its tap area cut to ' + Math.round(Math.min(k.right - k.left, need)) + 'x' + Math.round(Math.min(k.bottom - k.top, need)) + 'px at every scroll step (needs ' + need + 'x' + need + ' on screen)' });
         continue;
@@ -1301,8 +1323,8 @@ const FLOORS_EXPR = (phone) => `(() => {
       // the finding, so a target that a cover takes now and then names its cover.
       let over = null;
       const hits = (x, y) => { const h = tapAt(x, y); const ok = !!h && (h === t || t.contains(h)); if (!ok && h && !over && !h.contains(t)) over = labelOf(h); return ok; };
-      const okH = r.height + 0.5 >= need || (hits(cxp, cyp - need / 2 + 1) && hits(cxp, cyp + need / 2 - 1));
-      const okW = r.width + 0.5 >= need || (hits(cxp - need / 2 + 1, cyp) && hits(cxp + need / 2 - 1, cyp));
+      const okH = tall || (hits(cxp, cyp - need / 2 + 1) && hits(cxp, cyp + need / 2 - 1));
+      const okW = wide || (hits(cxp - need / 2 + 1, cyp) && hits(cxp + need / 2 - 1, cyp));
       if (!okH || !okW) say('touch-target', labelOf(el) + ' is ' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px (needs ' + need + 'x' + need + ')' + (over ? '; its tap area is covered by ' + over : ''));
     }
   }
@@ -4409,6 +4431,8 @@ async function waveBWalk(findings) {
     seed("github", "integration.connect", { integration_id: "github", default_node: studio?.id });
     seed("github Work", "integration.profile_add", { integration_id: "github", name: "Work", account_label: "octo-work", capability_tier: "standard", git: { forge: "github", clone_mode: "ssh", prs_enabled: true } });
     seed("github Personal", "integration.profile_add", { integration_id: "github", name: "Personal", account_label: "octo", capability_tier: "read_only" });
+    // A name long enough that a request for it alone wraps its title on a phone, in its card and on its page.
+    seed("github Release", "integration.profile_add", { integration_id: "github", name: "Northfield release engineering", slug: "release", account_label: "northfield-release", capability_tier: "standard" });
     seed("docker", "integration.connect", { integration_id: "docker" });
     seed("docker profile", "integration.profile_add", { integration_id: "docker", name: studio?.name ?? "Studio", node: studio?.id, capability_tier: "standard" });
     seed("your-browser", "integration.connect", { integration_id: "your-browser" });
@@ -4420,13 +4444,22 @@ async function waveBWalk(findings) {
     refused.push(...signInSeeded(WAVE_B_HUB, hub).refused.map((why) => `signed in: ${why}`));
     const work = rows("integration_profile").find((p) => p.integration_id === "github" && p.name === "Work");
     if (project && work) seed("access", "integration.set_access", { place: { kind: "project", project }, integration_id: "github", all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: work.id, max_capability_tier: "read_only" }] });
-    const made = project ? cmd("thread.create", { project, title: "Checkout errors", harness: "claude-code" }) : null;
-    const thread = made?.result?.output?.row?.id ?? made?.output?.row?.id ?? null;
-    if (thread) cmd("thread.send", { thread, text: "show me integrations" });
-    for (let i = 0; i < 60 && thread && !rows("integration_access_request").length; i++) await sleep(500);
-    const request = rows("integration_access_request")[0];
+    /** The access request a thread of its own makes, asked to "show me integrations" (`of`: which, and which profile of it). */
+    const asked = async (title, of = "") => {
+      const made = project ? cmd("thread.create", { project, title, harness: "claude-code" }) : null;
+      const thread = made?.result?.output?.row?.id ?? made?.output?.row?.id ?? null;
+      if (!thread) return undefined;
+      cmd("thread.send", { thread, text: `show me integrations ${of}`.trim() });
+      const mine = () => rows("integration_access_request").find((r) => r.thread === thread);
+      for (let i = 0; i < 60 && !mine(); i++) await sleep(500);
+      return mine();
+    };
+    const request = await asked("Checkout errors");
+    const long = await asked("Release notes", "github release");
     if (refused.length) findings.push({ view: "Settings > Integrations (Wave B seed)", rule: "missing-view", detail: `the hub refused the seed: ${refused.join("; ")}` });
     if (!request) findings.push({ view: "Inbox > integration access request", rule: "missing-view", detail: "the thread's agent made no access request (demo/run.mjs, show me integrations)" });
+
+    if (request && !long?.profile) findings.push({ view: "Thread > integration card, long title", rule: "missing-view", detail: "no request for the one profile with a long name (demo/run.mjs, show me integrations github release)" });
 
     const go = (screen, p = null) => app.run(`(window.__pill.go({ project: ${J(p)}, screen: ${J(screen)} }), true)`);
     const area = (...path) => go({ kind: "settings-page", area: "integrations", ...(path.length ? { path } : {}) });
@@ -4437,7 +4470,7 @@ async function waveBWalk(findings) {
       await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
     };
     const press = (scope, words) => app.run(`(() => { const b = [...document.querySelectorAll(${J(`${scope} button`)})].find((b) => b.getClientRects().length && (b.textContent.trim() === ${J(words)} || b.getAttribute('aria-label') === ${J(words)})); b?.click(); return !!b; })()`);
-    const primary = () => app.run(`(() => { const b = document.querySelector('.us-page .u-btn.pri, .us-page button.pri'); b?.click(); return !!b; })()`);
+    const primary = () => app.run(`(() => { const b = document.querySelector('.us-page .u-btn.pri:not(:disabled), .us-page button.pri:not(:disabled)'); b?.click(); return !!b; })()`);
     const setSearch = (q) => app.run(`(() => { const i = document.querySelector('.um-int-top input'); if (!i) return false; i.focus(); i.value = ${J(q)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
     /** Audits a view once `ready` holds; a view that never draws is a finding. */
     const view = async (name, vp, ready, shot, want) => {
@@ -4522,6 +4555,15 @@ async function waveBWalk(findings) {
           await go({ kind: "thread", id: request.thread }, request.project ?? project);
           await app.run(`(() => { const c = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow once'); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
           await view("Thread > integration cards", vp, `/Allow once/.test(document.body.innerText) && /Not now/.test(document.body.innerText)`, shot("thread-cards"), { ...AT.thread(request.thread), text: /Allow once/ });
+          // On a phone, a title of several lines: the card's head (card-head-alignment), and the request's page with it whole.
+          if (w > PHONE_MAX || !long?.profile) continue;
+          const LONG = `[...document.querySelectorAll('.um-int-card .ue-card-t')].find((t) => t.getClientRects().length && /release engineering/.test(t.textContent))`;
+          await go({ kind: "thread", id: long.thread }, long.project ?? project);
+          await app.until(`!!${LONG}`, 12_000).catch(() => {});
+          await app.run(`(${LONG}?.scrollIntoView({ block: 'center' }), true)`);
+          await view("Thread > integration card, long title", vp, `(() => { const t = ${LONG}; return !!t && t.getBoundingClientRect().height > 1.5 * parseFloat(getComputedStyle(t).lineHeight); })()`, shot("thread-card-long"), { ...AT.thread(long.thread), text: /release engineering/ });
+          await app.run(`(location.hash = ${J(`#/needs/${long.id}`)}, true)`);
+          await view("Inbox > integration access request, long title", vp, `/release engineering/.test(document.querySelector('.um-int-rqp > .pgh h1')?.innerText ?? '')`, shot("inbox-request-long"), { hash: new RegExp(`^#/(needs|inbox)/${reEsc(long.id)}$`), el: ".um-int-rqp", text: /release engineering/ });
         }
       }
     }

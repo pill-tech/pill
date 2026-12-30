@@ -277,3 +277,9 @@ Left to Standard on purpose, though each reads by name:
 
 `a_read_only_firebase_account_runs_its_reads_alone` (`crates/hub/tests/integrations_proxy.rs`) and
 `firebase_reads_alone_at_read_only` (`crates/plugin/tests/builtin_blocked_flags.rs`) hold it.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 15.39.0: `firebase deploy` in an empty folder fails with "Not in a Firebase app directory (could not locate firebase.json)". The global `-c, --config <path>` names `firebase.json`, so the deploy example passes it with `--project`.

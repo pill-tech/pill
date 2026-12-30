@@ -17,7 +17,7 @@ import { Btn, Spin } from "../../kit/Button";
 import { VaultItem } from "../../settings/vaultItem";
 import { nearest, vaultIndex } from "../../settings/vaultFind";
 import { refreshVault, useLineAway, useVaultOwner, vaultEntries, vaultFault } from "../../settings/vaultParts";
-import { attachable } from "./vaultItems";
+import { attachable, noneSaid } from "./vaultItems";
 import { t } from "../../i18n/t";
 import "../../i18n/catalogs/en/composer";
 import "../../i18n/catalogs/en/thread";
@@ -178,7 +178,7 @@ function Picker(props: VaultPickerProps): JSX.Element {
                 <Spin label={t("thread.slash.vaultRead")} />
               </Show>
               <Show when={state() === "none"}>
-                <span>{t(query().trim() ? "thread.box.noMatch" : "thread.slash.vaultEmpty")}</span>
+                <span>{t(noneSaid(vaultEntries(), query()))}</span>
               </Show>
               <Show when={state() === "away"}>
                 <span>{t("thread.slash.vaultAway")}</span>

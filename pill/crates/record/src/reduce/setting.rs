@@ -1112,6 +1112,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubJobObserved(_)
         | Command::HubSandboxDestroying(_)
         | Command::HubCancelPeer(_)
+        | Command::HubCardAction(_)
         | Command::HubPeerObserved(_)
         | Command::HubPeerReading(_)
         | Command::PageAddVersion(_)
@@ -1276,6 +1277,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubFleetAutoStart(_)
         | Command::HubSandboxCounted(_)
         | Command::HubSandboxDescribed(_)
+        | Command::HubSandboxRoutingExpire(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
         | Command::HubTurnSandboxWait(_)
@@ -4401,13 +4403,27 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             PluginAttachKind::Sandbox => super::places::provider_named,
             PluginAttachKind::Channel => super::channel::plugin_name_plain,
         }),
-        Command::PluginInstall(a) => super::channel::plugin_name_plain(&a.name),
+        // What its ask's title says: the name, the version and what it asks
+        // for that it did not before. An update or a removal names the plugin
+        // by its id, as sent, there or not; an install keeps the id it gives,
+        // so that one is held to more.
+        Command::PluginInstall(a) => {
+            super::channel::plugin_id_new(a.id.trim())?;
+            super::channel::plugin_name_plain(&a.name)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
+        Command::PluginUpdate(a) => {
+            super::channel::plugin_id_plain(&a.plugin)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
+        Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
         // another.
         Command::SandboxProviderUpdate(a) => {
             a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::routing_asked(a)?;
             super::places::linux_sizing_checked(ctx, mine, a)
         }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
@@ -8841,6 +8857,75 @@ mod tests {
         }
     }
 
+    /// What an ask to install or update a plugin says in its title beside the
+    /// name (the version, the plugin's id, what it newly asks to reach and
+    /// read) is plain text too: refused to a thread now, never asked.
+    #[test]
+    fn a_plugin_asks_title_never_holds_what_would_forge_or_turn_it() {
+        let mut s = Sizing::new();
+        let inside = s.inside.clone();
+        let install = json!({ "id": "dev.example.chat", "name": "Chat", "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:9f2a", "source": { "kind": "file", "path": "/opt/plugins/chat" }, "package": "/opt/plugins/chat" });
+        let update = json!({ "plugin": "dev.example.chat", "version": "1.1.0", "manifest_hash": "sha256:9f2b", "package": "/opt/plugins/chat" });
+        let commands = [("plugin.install", &install), ("plugin.update", &update)];
+        let mut refused = |command: &str, args: Value, why: &str| match s.send(&inside, command, args.clone()) {
+            Err(Rejected::Invalid { reason }) => {
+                assert!(reason.contains(why), "{command} {args}: {reason}");
+                assert!(reason.chars().all(pill_proto::places::sandbox_provider_name_takes), "{reason:?}");
+            }
+            other => panic!("{command} {args}: {other:?}"),
+        };
+        let over = format!("1.0.0+{}", "a".repeat(pill_proto::places::PLUGIN_VERSION_MOST));
+        for (command, args) in commands {
+            for version in ["", "  ", "1", "1.0.0 ", "1.0.0\nApproved: yes", "1.0.0\u{202E}x", "1.0.0-\u{200B}", "1.0.0\t", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0+a+b", over.as_str()] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                refused(command, args, "the plugin's version");
+            }
+            for (field, what) in [("network", "a host it may reach"), ("files", "a file it may read")] {
+                for bad in ["", "ok.example\nforged", "ok.example\u{202E}x"] {
+                    let mut args = args.clone();
+                    args["permissions"] = json!({ field: [bad] });
+                    refused(command, args, what);
+                }
+            }
+        }
+        for id in ["", "dev.example.chat\nforged", "dev.example.\u{202E}chat", "dev.example.\u{0}chat", "dev.example.\u{1B}[2Kchat", "dev.example.\u{200B}chat", "dev.example.chat\u{FEFF}"] {
+            let mut args = update.clone();
+            args["plugin"] = json!(id);
+            refused("plugin.update", args, "the plugin's id");
+            refused("plugin.remove", json!({ "plugin": id }), "the plugin's id");
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id");
+        }
+        // One it would bring in is held to reverse-DNS too: none that reads
+        // as another.
+        for id in ["dev.example.ch\u{200D}at", "dev.example.ch\u{200C}at", "dev.example.chat\u{FE0F}", "dev.example.chat\u{E0100}", "Dev.example.chat", "dev..chat", "chat"] {
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id is not reverse-DNS");
+        }
+        assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        match s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.chat" })) {
+            Ok(Output::Raised { ask }) => assert!(ask.title.contains("dev.example.chat"), "{}", ask.title),
+            other => panic!("{other:?}"),
+        }
+        // One there from before that rule may still be asked to be removed.
+        let kept = s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.ch\u{200D}at" }));
+        assert!(matches!(kept, Ok(Output::Raised { .. })), "{kept:?}");
+        for (command, args) in commands {
+            for version in ["1.0.0-rc.1+build.5", "2026.01.05"] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                args["permissions"] = json!({ "network": ["api.example.com", "*.example.com"], "files": ["~/Library/Café notes"] });
+                match s.send(&inside, command, args) {
+                    Ok(Output::Raised { ask }) => assert!(ask.title.contains(version), "{}", ask.title),
+                    other => panic!("{command} {version}: {other:?}"),
+                }
+            }
+        }
+    }
+
     /// The member's yes to a sandbox provider's Linux ceilings is held to
     /// what the ask showed him: moved since, in Settings or by another ask's
     /// yes, the change is not made and both sides are told why. That reads
@@ -9024,6 +9109,8 @@ mod tests {
             ("overflow_wait_s", json!(90)),
             ("daily_minutes", json!(0)),
             ("monthly_minutes", json!(0)),
+            ("routing", json!("normal")),
+            ("pinned_for_s", json!(0)),
         ] {
             let mut args = json!({ "max_size": "small" });
             args[field] = value;
@@ -11137,6 +11224,31 @@ mod tests {
             .unwrap()
     }
 
+    /// What `command` is refused with, done as the member and read by the
+    /// owner's assistant thread (`Ctx::read_by`). Nothing of it is kept.
+    fn read_by_the_assistant(fleet: &mut super::super::plain::fleet::Fleet, command: &Command) -> Option<Rejected> {
+        let member = fleet.member.clone();
+        fleet
+            .store
+            .in_test_ctx(member, |ctx| {
+                ctx.read_by = super::super::assistant::ensure_assistant_thread(ctx, None)?;
+                assert!(ctx.read_by.is_some(), "the owner's assistant");
+                match super::super::run(ctx, command) {
+                    Ok(_) => Ok(None),
+                    Err(Stop::No(why)) => Ok(Some(why)),
+                    Err(other) => Err(other),
+                }
+            })
+            .unwrap()
+    }
+
+    /// The assistant's yes to a wall's change (`ask::moves_wall`): never its
+    /// to give, whatever stands in the way, and told nothing of that.
+    fn assert_walls_are_the_members(why: Option<Rejected>, at: &str) {
+        let reason = "a wall's change is the member's own to answer: the owner answers this himself, in the app";
+        assert_eq!(why, Some(Rejected::NotAllowed { reason: reason.into() }), "{at}");
+    }
+
     /// What stands in the way of a setting the owner's assistant thread says
     /// yes to for the member is named to it as to any thread, by what it
     /// sees; the member's own yes is told each. What it may approve is the
@@ -11229,7 +11341,8 @@ mod tests {
     /// A compartment the assistant says yes to removing or sealing for the
     /// member, still in use: its yes is refused by the name of nothing it is
     /// not told of, neither a project, its work nor a resource. The member's
-    /// own yes is told each.
+    /// own yes is told each. Sealing one is a wall's change, not its to answer
+    /// at all, and is worded by its sight even so.
     #[test]
     fn a_yes_on_a_compartment_names_to_the_assistant_only_what_it_is_told_of() {
         use super::super::plain::fleet::Fleet;
@@ -11268,7 +11381,13 @@ mod tests {
             let why = why.unwrap_or_else(|| panic!("{name}: made")).to_string();
             assert!(secrets.iter().all(|secret| why.contains(secret)), "{name}, to the member: {why}");
             assert_eq!(left.state, AskState::Open, "{name}");
-            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command));
+            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command.clone()));
+            let why = if name == "compartment.update" {
+                assert_walls_are_the_members(why, name);
+                read_by_the_assistant(&mut fleet, &command)
+            } else {
+                why
+            };
             assert_eq!(why, Some(Rejected::Conflict { reason: told.into() }), "{name}, to the assistant");
             assert_eq!(left.state, AskState::Open, "{name}");
         }

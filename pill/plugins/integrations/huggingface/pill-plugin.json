@@ -337,7 +337,7 @@
     ],
     "quick_examples": [
       "hf download <repo_id> <file>",
-      "hf upload <repo_id> ./out .",
+      "hf upload <repo_id> /absolute/path/out .",
       "hf auth whoami --format json"
     ],
     "safety_notes": [

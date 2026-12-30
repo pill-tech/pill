@@ -558,6 +558,33 @@ fn rid_of_format_marks(manifest: &mut IntegrationManifest) {
     manifest.agent_hints.agent_managed_node = manifest.agent_hints.agent_managed_node.take().filter(|node| !node.provisioning_steps.is_empty());
 }
 
+/// Why a manifest does not read, with the field it is about first
+/// (`triggers_none_reason: unknown variant ...`): serde's own words quote the
+/// value alone. `why` as it is where it is no field's (a webhook named).
+/// The value is said as the file has it, never made plain as a tool call's
+/// is: whoever checks the file wrote it, and looks for it there.
+fn with_field(raw: &Value, why: String) -> String {
+    const WHAT: &str = "integration manifest: ";
+    let Some(said) = why.strip_prefix(WHAT) else { return why };
+    match crate::tool_args::error_path_for::<IntegrationManifest>(raw, said) {
+        Some(at) => format!("{WHAT}{at}: {said}"),
+        None => why,
+    }
+}
+
+/// Every rule a manifest breaks. One being added says each on a line of its
+/// own (a rule may hold `; ` itself), as the screen its file is checked on
+/// shows them. One kept already says them in one line: its list, its ask and
+/// the log each hold one.
+fn rules_refused(wrong: &[String], leniency: Leniency) -> String {
+    let between = match leniency {
+        Leniency::New => "\n",
+        Leniency::Kept => "; ",
+    };
+    let rules: Vec<String> = wrong.iter().map(|why| why.replace(['\r', '\n'], " ")).collect();
+    format!("the plugin does not pass its checks: {}", rules.join(between))
+}
+
 /// [`custom_entry`], read as `leniency` says.
 pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> Result<Entry, String> {
     if text.len() as u64 > MAX_PLUGIN_MANIFEST_BYTES {
@@ -567,13 +594,13 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
     if !raw.is_object() {
         return Err("the plugin's file is not a JSON object".into());
     }
-    let mut manifest = IntegrationManifest::from_json(text).map_err(|why| format!("the plugin's file does not read: {why}"))?;
+    let mut manifest = IntegrationManifest::from_json(text).map_err(|why| format!("the plugin's file does not read: {}", with_field(&raw, why)))?;
     if leniency == Leniency::Kept {
         let notes = std::mem::take(&mut manifest.agent_hints.safety_notes);
         manifest.agent_hints.safety_notes = notes.iter().filter_map(|note| pill_proto::mcp_safety_note_line(note)).collect();
         rid_of_format_marks(&mut manifest);
     }
-    manifest.check(None, false).map_err(|wrong| format!("the plugin does not pass its checks: {}", wrong.join("; ")))?;
+    manifest.check(None, false).map_err(|wrong| rules_refused(&wrong, leniency))?;
     let id = pill_proto::integration_id_check(&manifest.id)?;
     if id != manifest.id {
         return Err(format!("{:?} is not an id of its own: no spaces around it", manifest.id));
@@ -582,13 +609,13 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
         return Err(reserved_id_refused());
     }
     if manifest.built_in || raw.get("built_in").and_then(Value::as_bool) == Some(true) {
-        return Err(format!("{id} says it is built in, and only a package pill ships may"));
+        return Err(format!("{id} says it is built in, and only a package Pill ships may"));
     }
     if manifest.tier != pill_plugin::integration::IntegrationTier::Custom {
         return Err("a plugin of your own is of the custom tier".into());
     }
     if manifest.install.as_ref().is_some_and(|install| install.allow_scripts) {
-        return Err("install.allow_scripts is only for audited packages pill ships: a plugin of your own installs with scripts off".into());
+        return Err("install.allow_scripts is only for audited packages Pill ships: a plugin of your own installs with scripts off".into());
     }
     // Held again here, whatever the checks above come to say: a plugin of the
     // owner's own is never given the whole web and a service of its own.
@@ -1349,6 +1376,41 @@ mod tests {
             });
             assert!(refused(&caps).contains(pill_plugin::installer::RELEASE_CAPS_BUILT_IN_ONLY), "{field}: {}", refused(&caps));
         }
+        // A field that does not read is named, with what may stand there.
+        let mut why_none = mcp_manifest("com.example.askdesk");
+        why_none["triggers_policy"] = json!("none");
+        why_none["triggers_none_reason"] = json!("It is a local tool");
+        let said = refused(&why_none);
+        assert!(said.starts_with("the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `It is a local tool`, expected one of `stateless_local_tool`, "), "{said}");
+        let mut nested = good.clone();
+        nested["runtime"]["mode"] = json!("later");
+        assert!(refused(&nested).contains("integration manifest: runtime.mode: unknown variant `later`"), "{}", refused(&nested));
+        let mut deep = mcp_manifest("com.example.askdesk");
+        deep["auth"] = json!({ "flow": "api_key_guided", "secrets": [{ "name": "api_key", "env": "ASKDESK_API_KEY", "label": 5 }] });
+        assert!(refused(&deep).contains("integration manifest: auth.secrets[0].label: invalid type: integer `5`, expected a string"), "{}", refused(&deep));
+        // By its name as the file has it, whatever characters are in it.
+        let mut schema = good.clone();
+        schema["$schema"] = json!(5);
+        assert!(refused(&schema).contains("integration manifest: $schema: invalid type: integer `5`, expected a string"), "{}", refused(&schema));
+        let mut adapter = good.clone();
+        adapter["adapters"] = json!({ "work.items@1": 5 });
+        assert!(refused(&adapter).contains("integration manifest: adapters.work.items@1: invalid type: integer `5`, expected "), "{}", refused(&adapter));
+        // Every rule broken, each on a line of its own; one line of a plugin kept already.
+        let mut rules = good.clone();
+        rules["publisher"] = json!(" ");
+        rules["summary"] = json!(" ");
+        rules["binary_name"] = json!("bash");
+        let said = refused(&rules);
+        let lines: Vec<&str> = said.strip_prefix("the plugin does not pass its checks: ").unwrap_or_else(|| panic!("{said}")).split('\n').collect();
+        assert!(lines.len() >= 3 && lines.iter().all(|line| !line.trim().is_empty()) && lines.contains(&"publisher is empty"), "{said}");
+        let kept = custom_entry_as(&rules.to_string(), &built_ins, Leniency::Kept).unwrap_err();
+        assert!(!kept.contains('\n') && kept.contains("publisher is empty; "), "{kept}");
+        // A value's own line break never makes a line of its own.
+        assert_eq!(rules_refused(&["a\nb".into(), "c; d".into()], Leniency::New), "the plugin does not pass its checks: a b\nc; d");
+        // One refused before its fields are read keeps its own reason.
+        let mut webhook = why_none.clone();
+        webhook["webhook_url"] = json!("https://example.com/in");
+        assert!(refused(&webhook).contains("names a webhook"), "{}", refused(&webhook));
         let mut shell = good.clone();
         shell["binary_name"] = json!("bash");
         assert!(!refused(&shell).is_empty());

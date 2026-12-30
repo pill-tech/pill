@@ -49,7 +49,7 @@ webhook setting can never slip through. Shared fields:
 |---|---|
 | `spec` | The manifest contract's version: `1`. |
 | `id` | Reverse-DNS: `dev.example.acme`. Built-ins are `dev.pill.*`. |
-| `name`, `version`, `publisher` | The tool's or the service's own name, the package's own `MAJOR.MINOR.PATCH` version (not the upstream's), who made it. |
+| `name`, `version`, `publisher` | The tool's or the service's own name, the package's own version (not the upstream's), who made it. The version is `MAJOR.MINOR.PATCH`, then optionally a pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of letters, digits and `-`, none of them empty; at most 128 characters in all. |
 | `kind` | `integration`. |
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |
@@ -1233,6 +1233,23 @@ added by hand, give none. Each note is one line with no space at either
 end; a plugin kept before that was checked has its notes made one line
 when the hub reads it, and the hub and the machine make every note one
 line again (no hidden, zero-width or direction characters) as they add it.
+
+A run starts in a fresh, empty working folder of its own, removed when the
+run ends, unless the manifest names a `runtime.run_folder` (with
+`allow_input_files`, the files a call gives are put there first): nothing a
+run leaves there reaches the next one. Write `quick_examples` and
+`safety_notes` to match: name files and folders by absolute path
+(`trivy fs /absolute/path/to/repo`, `duckdb /absolute/path/sales.duckdb`),
+since a relative input names nothing, a scan of `.` finds nothing and a
+relative output is deleted with the folder. Give the program's own flags
+for a project, never a link or context it keeps in the working folder
+(`--site`, `--project`, `--root`, `--workdir`, `--config`, `-chdir`). A call
+from another machine or a sandbox may name no host path at all. The
+built-in audit (`scripts/audit-integrations.mjs`) refuses a relative path in
+a CLI's quick examples. One with a `run_folder` starts in the thread's own
+folder on the thread's own machine (elsewhere, see `run_folder` above), so
+its examples name files relative to it (`pandoc notes.md -o notes.docx`) and
+are not held to this.
 
 `recommend_when` says when an agent should reach for it or suggest it to
 the member: the tasks it fits, what it does that is easy to miss, and the

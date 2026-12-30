@@ -623,7 +623,7 @@ pub async fn read(record: &Record, places: Option<&crate::places::Places>, actor
     // so until it answers otherwise or the pause is let go.
     let paused = |id: &SandboxProviderId| places.and_then(|pl| pl.sandboxes.provider_paused_reason(id));
     let runs = |p: &SandboxProvider| runs_unpaused(p, &plugin_runs, &paused);
-    sandbox_jobs(&mut targets, &ws.sandbox_providers, reaching.as_ref(), ws.hub_state == HubState::Running, &runs);
+    sandbox_jobs(&mut targets, &ws.sandbox_providers, &ws.sandbox_jobs, crate::now_ms(), reaching.as_ref(), ws.hub_state == HubState::Running, &runs);
     let mut answer = serde_json::to_value(&targets).map_err(|err| err.to_string())?;
     answer["rev"] = json!(rev);
     if let Some(links) = places.and_then(|p| p.sandbox_links_here()) {
@@ -855,11 +855,15 @@ fn runs_unpaused(provider: &SandboxProvider, runs: &dyn Fn(&SandboxProvider) -> 
 /// Each sandbox provider says whether jobs run in sandboxes it makes on
 /// demand (`job.start` with `sandbox`), which needs no sandbox connected,
 /// and which one takes heavy jobs. Threads, which need a sandbox that runs
-/// a node, still wait for one; their reason says jobs need not.
-fn sandbox_jobs(targets: &mut pill_proto::targets::PlaceTargets, providers: &[SandboxProvider], reaching: Option<&Reaching>, hub_running: bool, runs: &dyn Fn(&SandboxProvider) -> Result<(), String>) {
+/// a node, still wait for one; their reason says jobs need not. One that is
+/// pinned-only at `now` by its `limits` says so, and is never that one while
+/// another is not.
+fn sandbox_jobs(targets: &mut pill_proto::targets::PlaceTargets, providers: &[SandboxProvider], limits: &pill_proto::places::SandboxJobLimits, now: Millis, reaching: Option<&Reaching>, hub_running: bool, runs: &dyn Fn(&SandboxProvider) -> Result<(), String>) {
     // The one a job naming none runs on for this work: the first in its
-    // reach (`sandbox_jobs::job_providers_for`).
-    let heavy = pill_proto::heavy_job_sandboxes(providers).into_iter().find(|p| pill_proto::targets::provider_covers(reaching, p)).map(|p| p.id.clone());
+    // reach (`sandbox_jobs::job_providers_for`) that takes a job that does
+    // not name it.
+    let pinned_only = |p: &SandboxProvider| p.use_for_heavy_jobs && limits.of(&p.id).is_pinned_only(now);
+    let heavy = pill_proto::heavy_job_sandboxes(providers).into_iter().find(|p| pill_proto::targets::provider_covers(reaching, p) && !pinned_only(p)).map(|p| p.id.clone());
     let mut changed = false;
     for t in targets.groups.iter_mut().flat_map(|g| g.targets.iter_mut()) {
         let ExecTarget::Sandbox { provider } = &t.target else { continue };
@@ -878,7 +882,8 @@ fn sandbox_jobs(targets: &mut pill_proto::targets::PlaceTargets, providers: &[Sa
         if ready.is_ok() && !t.available && t.reason.as_deref() == Some(unconnected.as_str()) {
             t.reason = Some(format!("no {} sandbox is connected for threads yet; jobs run in one made on demand", p.name));
         }
-        t.jobs = Some(pill_proto::SandboxJobs { available: ready.is_ok(), reason: ready.err(), heavy: heavy.as_ref() == Some(provider) });
+        let aside = pinned_only(p);
+        t.jobs = Some(pill_proto::SandboxJobs { available: ready.is_ok(), reason: ready.err(), heavy: heavy.as_ref() == Some(provider), pinned_only: aside, pinned_until: limits.of(provider).pinned_until.filter(|_| aside) });
     }
     // Several tried in order can take a thread while any of them can.
     for t in targets.groups.iter_mut().flat_map(|g| g.targets.iter_mut()) {
@@ -1573,10 +1578,10 @@ mod tests {
         let lab_id = lab.id.clone();
         let runs = move |p: &SandboxProvider| if p.id == lab_id { Err("its plugin cannot be run on the hub's machine (/opt/lab)".to_owned()) } else { Ok(()) };
         let mut targets = view.targets(None, None);
-        sandbox_jobs(&mut targets, &providers, None, true, &runs);
+        sandbox_jobs(&mut targets, &providers, &Default::default(), 0, None, true, &runs);
         let boat_t = targets.find(&ExecTarget::Sandbox { provider: boat.id.clone() }).unwrap();
         assert!(boat_t.available, "boat.dev makes a thread's sandbox on demand: none needs to be connected");
-        assert_eq!(boat_t.jobs, Some(pill_proto::SandboxJobs { available: true, reason: None, heavy: true }));
+        assert_eq!(boat_t.jobs, Some(pill_proto::SandboxJobs { available: true, reason: None, heavy: true, pinned_only: false, pinned_until: None }));
         assert_eq!(boat_t.reason, None);
         let lab_t = targets.find(&ExecTarget::Sandbox { provider: lab.id.clone() }).unwrap();
         let jobs = lab_t.jobs.clone().unwrap();
@@ -1584,7 +1589,7 @@ mod tests {
         assert_eq!(lab_t.reason.as_deref(), Some("no Lab sandbox is connected yet"), "a provider that cannot run jobs keeps its words");
         // The hub paused: nothing starts, jobs neither.
         let mut paused = view.targets(None, None);
-        sandbox_jobs(&mut paused, &providers, None, false, &runs);
+        sandbox_jobs(&mut paused, &providers, &Default::default(), 0, None, false, &runs);
         let jobs = paused.find(&ExecTarget::Sandbox { provider: boat.id.clone() }).unwrap().jobs.clone().unwrap();
         assert_eq!((jobs.available, jobs.reason.as_deref()), (false, Some("the hub is paused")));
         // A provider that runs threads, whose plugin the hub cannot run,
@@ -1597,7 +1602,7 @@ mod tests {
         let broken = move |p: &SandboxProvider| if p.id == cloud_id { Err("its plugin cannot be run on the hub's machine (/opt/Cloud)".to_owned()) } else { Ok(()) };
         let mut t2 = view2.targets(None, None);
         assert!(t2.find(&ExecTarget::Sandbox { provider: cloud.id.clone() }).unwrap().available);
-        sandbox_jobs(&mut t2, &with_cloud, None, true, &broken);
+        sandbox_jobs(&mut t2, &with_cloud, &Default::default(), 0, None, true, &broken);
         let cloud_t = t2.find(&ExecTarget::Sandbox { provider: cloud.id.clone() }).unwrap();
         assert!(!cloud_t.available && cloud_t.reason.as_deref().unwrap().contains("cannot be run"), "{cloud_t:?}");
         assert_eq!(t2.safest, Some(ExecTarget::Sandbox { provider: boat.id.clone() }));
@@ -1609,7 +1614,7 @@ mod tests {
         for t in staying.groups.iter_mut().flat_map(|g| g.targets.iter_mut()).filter(|t| t.kind == TargetKind::Sandbox) {
             t.reason = Some("this thread runs on MacBook Pro and stays there".into());
         }
-        sandbox_jobs(&mut staying, &providers, None, true, &runs);
+        sandbox_jobs(&mut staying, &providers, &Default::default(), 0, None, true, &runs);
         let boat_t = staying.find(&ExecTarget::Sandbox { provider: boat.id.clone() }).unwrap();
         assert_eq!(boat_t.reason.as_deref(), Some("this thread runs on MacBook Pro and stays there"));
         assert!(boat_t.jobs.as_ref().unwrap().available);
@@ -1638,7 +1643,7 @@ mod tests {
 
         // None paused: as before.
         let mut fine = view.targets(None, None);
-        sandbox_jobs(&mut fine, &providers, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &none_paused));
+        sandbox_jobs(&mut fine, &providers, &Default::default(), 0, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &none_paused));
         for id in [&home.id, &boat.id] {
             let t = fine.find(&ExecTarget::Sandbox { provider: id.clone() }).unwrap();
             assert!(t.available && t.jobs.as_ref().unwrap().available, "{t:?}");
@@ -1648,7 +1653,7 @@ mod tests {
 
         // Home Sandbox paused: it takes nothing, and says why; auto stays.
         let mut t = view.targets(None, None);
-        sandbox_jobs(&mut t, &providers, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &home_paused));
+        sandbox_jobs(&mut t, &providers, &Default::default(), 0, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &home_paused));
         let home_t = t.find(&ExecTarget::Sandbox { provider: home.id.clone() }).unwrap();
         assert!(!home_t.available, "{home_t:?}");
         assert!(home_t.reason.as_deref().unwrap().contains("Home Sandbox is paused by its operator"), "{home_t:?}");
@@ -1664,7 +1669,7 @@ mod tests {
 
         // Every one paused: auto takes none either, and says why.
         let mut none = view.targets(None, None);
-        sandbox_jobs(&mut none, &providers, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &all_paused));
+        sandbox_jobs(&mut none, &providers, &Default::default(), 0, None, true, &|p: &SandboxProvider| runs_unpaused(p, &plugin_ok, &all_paused));
         let auto = none.find(&ExecTarget::SandboxAuto).unwrap();
         assert!(!auto.available && auto.reason.as_deref().unwrap().contains("paused by its operator"), "{auto:?}");
 
@@ -1691,7 +1696,7 @@ mod tests {
         let work = |p: &pill_proto::ProjectId| Reaching::work(pill_proto::ReachCtx { project: Some(p.clone()), ..Default::default() });
         let heavy = |reaching: Option<&Reaching>| -> Vec<SandboxProviderId> {
             let mut targets = view.targets(reaching, None);
-            sandbox_jobs(&mut targets, &providers, reaching, true, &runs);
+            sandbox_jobs(&mut targets, &providers, &Default::default(), 0, reaching, true, &runs);
             targets
                 .groups
                 .iter()
@@ -1707,6 +1712,39 @@ mod tests {
         assert_eq!(heavy(Some(&mine)).as_slice(), std::slice::from_ref(&lab.id));
         assert_eq!(heavy(Some(&other)).as_slice(), std::slice::from_ref(&boat.id), "Lab leaves it out: boat.dev is where its jobs run");
         assert_eq!(heavy(None).as_slice(), std::slice::from_ref(&lab.id), "the member: the first");
+    }
+
+    /// A provider that is pinned-only now says so, and until when, and is
+    /// not where a job that names none runs while another is; its time up,
+    /// or taking no heavy jobs, it says nothing of it.
+    #[test]
+    fn a_pinned_only_provider_says_so_and_is_no_jobs_default() {
+        use pill_proto::places::{ProviderJobLimits, ProviderJobRouting, SandboxJobLimits};
+        let lab = provider("sbx_01JD0000000000000000000004", "Lab", true);
+        let boat = provider("sbx_01JD0000000000000000000003", "boat.dev", true);
+        let nodes = vec![node(A, "MacBook Pro")];
+        let all = |_: &NodeId| true;
+        let said = |providers: &[SandboxProvider], limits: &SandboxJobLimits, now: Millis| -> Vec<(bool, bool, Option<Millis>)> {
+            let view = Places { providers, nodes: &nodes, places: &[], local: None, hub_running: true, online: &all };
+            let mut targets = view.targets(None, None);
+            sandbox_jobs(&mut targets, providers, limits, now, None, true, &|_: &SandboxProvider| Ok(()));
+            providers.iter().map(|p| targets.find(&ExecTarget::Sandbox { provider: p.id.clone() }).unwrap().jobs.clone().unwrap()).map(|j| (j.heavy, j.pinned_only, j.pinned_until)).collect()
+        };
+        let aside = |until: Option<Millis>| ProviderJobLimits { routing: Some(ProviderJobRouting::PinnedOnly), pinned_until: until, ..Default::default() };
+        let mut limits = SandboxJobLimits::default();
+        let providers = vec![lab.clone(), boat.clone()];
+        assert_eq!(said(&providers, &limits, 5), [(true, false, None), (false, false, None)]);
+        limits.providers.insert(lab.id.clone(), aside(None));
+        assert_eq!(said(&providers, &limits, 5), [(false, true, None), (true, false, None)]);
+        limits.providers.insert(lab.id.clone(), aside(Some(10)));
+        assert_eq!(said(&providers, &limits, 9), [(false, true, Some(10)), (true, false, None)]);
+        assert_eq!(said(&providers, &limits, 10), [(true, false, None), (false, false, None)], "its time is up");
+        limits.providers.insert(boat.id.clone(), aside(None));
+        assert_eq!(said(&providers, &limits, 9), [(false, true, Some(10)), (false, true, None)], "neither takes one that names none");
+        let idle = SandboxProvider { use_for_heavy_jobs: false, ..lab.clone() };
+        assert_eq!(said(&[idle], &limits, 9), [(false, false, None)]);
+        let quiet = serde_json::to_value(pill_proto::SandboxJobs { available: true, reason: None, heavy: false, pinned_only: false, pinned_until: None }).unwrap();
+        assert_eq!(quiet, json!({ "available": true }), "nothing more is said where there is nothing to say");
     }
 
     /// With no gateway sandboxes reach, every sandbox target that takes

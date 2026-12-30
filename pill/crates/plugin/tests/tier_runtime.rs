@@ -198,7 +198,7 @@ fn a_levels_pins_are_checked_whole() {
         (json!({ "read_only": { "env": { "XDG_CONFIG_HOME": "x" } } }), "may not be set"),
         (json!({ "read_only": { "env": { "NODE_TLS_REJECT_UNAUTHORIZED": "0" } } }), "may not be set"),
         (json!({ "read_only": { "env": { "HTTPS_PROXY": "x" } } }), "may not be set"),
-        (json!({ "read_only": { "env": { "DO_NOT_TRACK": "1" } } }), "pill forces"),
+        (json!({ "read_only": { "env": { "DO_NOT_TRACK": "1" } } }), "Pill forces"),
         (json!({ "read_only": { "env": { "chat_x": "1" } } }), "not an environment variable name"),
         (json!({ "read_only": { "env": { "CHAT_DIR": "/home/me" } } }), "not a plain value"),
         (json!({ "read_only": { "env": { "CHAT_X": "a b" } } }), "not a plain value"),

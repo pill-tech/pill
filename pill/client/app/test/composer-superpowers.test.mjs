@@ -434,12 +434,21 @@ test("looksSecret passes an ordinary log's request ids and commit hashes, and ho
   // Labels, each beside either id.
   for (const says of [
     "LICENSE=", "licence: ", "HEROKU_API=", "MY_API = ", "otp ", "user_otp=", "totp=", "jwt ", "sig=", "x_sig=", "signing ", "hmac=", "csrf=", "xsrf=", "nonce=", "salt=", "pat=", "sid=", "connect_sid=", "sess=",
-    "tok=", "api_id=", "webhook ", "webhook https://example.com/", "https://hooks.example.com/services/", "https://example.com/in?sig=", "curl -u admin:", "curl -u 'admin:", "curl --user=admin:", "postgres://user:", "https://user:",
+    "tok=", "api_id=", "DD_APP=", "dd_app = ", "access=", 'access="', "user_access=", "mnemonic=", "mnemonic: ", "webhook ", "webhook https://example.com/", "https://hooks.example.com/services/", "https://example.com/in?sig=", "curl -u admin:", "curl -u 'admin:", "curl --user=admin:", "postgres://user:", "https://user:",
   ]) for (const [id, v] of [["UUID", UUID], ["hash", SHA]]) {
     // An address is passed over for its hash, as it always was, but for one with a password in it.
     if (id === "hash" && /https:(?!\/\/user:)/.test(says)) continue;
     assert.equal(G.looksSecret(log(line(`${says}${v}`))), true, `held: ${says}<${id}>`);
   }
+  // The short ones as a later part of a camelCase name, and the words that only hold one inside them.
+  for (const v of [UUID, SHA]) {
+    for (const name of ["userOtp", "accessJwt", "connectSid", "githubPat", "reqSig", "reqSigning", "refreshTok", "oauth2Sid", "userOtpCode", "reqSigV2"]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), true, `held: ${name}`);
+    for (const name of ["design", "redesignId", "filePath", "requestId", "outsideId", "rightSide", "bothSides", "urlPattern", "lastPatch", "userSignin", "newTokio", "Side", "Patch"]) assert.equal(G.looksSecret(log(line(`${name}=${v}`))), false, `passed: ${name}`);
+  }
+  // Labels that name one only right before it; a commit is pinned by its hash, never a PIN.
+  assert.equal(G.looksSecret(log(line(`pin=${UUID}`))), true);
+  for (const v of [`pin=${SHA}`, `spin=${UUID}`, `mapping=${UUID}`, `add_app=${UUID}`, `DD_APP_VERSION=${SHA}`, `GET /access request=${UUID}`, `access granted request_id=${UUID}`, `access: ${UUID} 200`, `last_access=1766311260 request=${UUID}`, `last_access=20261221 at ${SHA}`])
+    assert.equal(G.looksSecret(log(line(v))), false, `passed: ${v}`);
   // Named on the line before, however it is written; and no further back.
   const after = (label, next = line(SHA)) => log(`${line(label)}\n${next}`);
   for (const label of ['{"api_key":', "api_key:", "api_key: ", "client_secret: |", "TOKEN=", 'password: "', '"secrets": [', "auth: {", "the api token is", "here is the webhook", "token refreshed"]) {
@@ -448,6 +457,14 @@ test("looksSecret passes an ordinary log's request ids and commit hashes, and ho
     assert.equal(G.looksSecret(after(label).replaceAll("\n", "\r\n")), true, `held after: ${label} (CRLF)`);
   }
   for (const label of ["request is", '{"request_id":', `token refreshed\n${line("done")}`]) assert.equal(G.looksSecret(after(label)), false, `passed after: ${label}`);
+  // Past a blank line too, where a log's own line ends on the label; never the words a log is pasted under.
+  for (const label of ['{"api_key":', "api_key: ", "client_secret: |", "TOKEN=", 'password: "', "the api token is", "userOtp="]) for (const blank of ["", "  "]) {
+    const split = after(`${label}\n${blank}`);
+    assert.equal(G.looksSecret(split), true, `held past a blank line: ${label}`);
+    assert.equal(G.looksSecret(split.replaceAll("\n", "\r\n")), true, `held past a blank line: ${label} (CRLF)`);
+  }
+  for (const label of ["token refreshed\n", "request is\n", "api_key:\n\n"]) assert.equal(G.looksSecret(after(label)), false, `passed past a blank line: ${label}`);
+  for (const intro of ["Why does auth fail here?", "Here is the token error:"]) assert.equal(G.looksSecret(`${intro}\n\n${log(line("done")).replace("sync tick 0", `request ${UUID}`)}`), false, `passed under: ${intro}`);
   // A part of more is no id; one a sentence, a range or a list ends on is.
   for (const v of [`x.${SHA}`, `${SHA}.sig`, `sha256:${SHA}`, `user:${SHA}`, `${SHA}:x`, `v1.${UUID}`, `${SHA}@example.com`]) assert.equal(G.looksSecret(log(line(`using ${v}`))), true, `held: ${v}`);
   for (const v of [`at ${SHA}.`, `${SHA}: ok`, `${SHA}..${SHA}`, `(${UUID})`, `"request_id":"${UUID}",`, `https://example.com:8080/orders/${UUID}`, `design ${SHA}`, `inside ${UUID}`, `assigning ${UUID}`, `spat ${UUID}`])
@@ -1477,13 +1494,21 @@ function secretHands(app, SECRET, fail) {
     await app.until(`__pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]')`, 20_000);
     return id;
   };
-  const askSecret = async (thread, name) => {
+  const askSecret = async (thread, name, more = {}) => {
     const title = `Add ${name}`;
-    const out = hubCmd(app.hub, "ask.raise", { thread, title, context: "The release pipeline needs it to push the tagged build.", parts: [{ id: "s", kind: "secret", name, what: "A token to push the release with", service: "GitHub" }] });
+    const out = hubCmd(app.hub, "ask.raise", { thread, title, context: "The release pipeline needs it to push the tagged build.", parts: [{ id: "s", kind: "secret", name, what: "A token to push the release with", service: "GitHub" }], ...more });
     assert.ok(out.ok !== false, J(out).slice(0, 400));
     const ask = hubRows(app.hub, "ask").find((a) => a.title === title && a.state === "open")?.id;
     assert.ok(ask, "the ask is open");
     await app.until(`!!__pill.the().row('ask', ${J(ask)})`, 15_000);
+    await pause(300);
+    return ask;
+  };
+  /** The ask closed, unanswered: no secret is asked for in its thread any more. */
+  const closeAsk = async (ask) => {
+    const out = hubCmd(app.hub, "ask.withdraw", { ask });
+    assert.ok(out.ok !== false, J(out).slice(0, 400));
+    await app.until(`__pill.the().row('ask', ${J(ask)})?.state !== 'open'`, 15_000).catch((e) => fail(e, "the ask closed"));
     await pause(300);
   };
   const [draftOf, pastesOf, dictatedOf] = ["draft", "pastes", "dictated"].map((part) => (id) => `localStorage.getItem(${J(`pill:${part}:`)} + ${J(id)})`);
@@ -1497,7 +1522,7 @@ function secretHands(app, SECRET, fail) {
   /** Every write of the secret to a store of the device from here on, by its name. */
   const watchWrites = () =>
     app.run(`(() => { window.__wrote = []; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(v).includes(${J(SECRET)})) window.__wrote.push(k); return set.call(this, k, v); }; return true; })()`);
-  return { press, rewrite, open, askSecret, draftOf, pastesOf, clean, watchWrites };
+  return { press, rewrite, open, askSecret, closeAsk, draftOf, pastesOf, dictatedOf, clean, watchWrites };
 }
 
 test("a long paste with a secret in it, while a secret is asked for in its thread: held at its send, back by Edit, and never on the device", { timeout: 300_000 }, async (t) => {
@@ -1899,16 +1924,10 @@ test("a draft held off the device while a secret is asked for: there again on co
 
     step("words the store was given meanwhile come after the held ones, all of them held");
     await goTo(AWAY);
-    const tab = await sameDevice(app);
-    try {
-      await tab.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(T)} } })`);
-      await tab.until(`__pillRoute.place().screen?.id === ${J(T)} && !!document.querySelector('.th .comp #msg')`, 20_000);
-      assert.equal(await tab.run(value), "", "held by the page that has it alone");
+    await inAnotherTab(app, T, async (tab) => {
       await tab.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = "from another tab"; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
       await app.until(`${draftOf(T)} === 'from another tab'`).catch((e) => fail(e, "the other tab's words"));
-    } finally {
-      await tab.close();
-    }
+    });
     await goTo(T);
     await held(T, ["and more", "from another tab"], "joined");
     assert.ok((await app.run(value)).endsWith("\n\nfrom another tab"));
@@ -1963,6 +1982,157 @@ test("a draft held off the device while a secret is asked for: there again on co
     await goTo(L);
     await empty("nothing back after a reload");
     assert.equal(await app.run(`JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(${J(SECRET)})`), false);
+  } finally {
+    await app.close();
+  }
+});
+
+/** Another tab of the device on `id`'s thread, where a draft held here shows nothing, for `write` to write in; then closed. */
+async function inAnotherTab(app, id, write) {
+  const tab = await sameDevice(app);
+  try {
+    await tab.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } })`);
+    // A page still loading draws its thread again as its rows come, the field with it: written in once it stays.
+    const settled = `__pill.the().status.caughtUp === true && !!__pill.the().row('thread', ${J(id)}) && __pillRoute.place().screen?.id === ${J(id)} && !!document.querySelector('form.comp:not([data-parked] *) [data-mic]') && document.querySelector('#msg')`;
+    await tab.until(`(() => { const f = ${settled}; if (!f) return false; const same = window.__field === f; window.__field = f; window.__since = same ? window.__since : performance.now(); return same && performance.now() - window.__since > 500; })()`, 30_000);
+    assert.equal(await tab.run(value), "", "held by the page that has it alone");
+    await write(tab);
+  } finally {
+    await tab.close();
+  }
+}
+
+test("a held draft joined with another tab's: a mark either had stays with it, and once the ask has closed nothing is kept until the member types", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { SECRET, label, fail, goTo, kept, hands } = secretPaste(app);
+  const { open, askSecret, closeAsk, draftOf, pastesOf, dictatedOf, clean, watchWrites } = hands;
+  const pill = `!!document.querySelector('form.comp:not([data-parked] *) .vcd-pill')`;
+  const joined = (words) => `${label} === 'Log 85 lines' && ${value}.startsWith('See ') && ${value}.endsWith(${J(`\n\n${words}`)})`;
+  /** Held in `title`'s thread, which is then left. */
+  const heldThenLeft = async (title, name) => {
+    const id = await open(title);
+    await kept(hands, id);
+    const ask = await askSecret(id, name);
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    await more(app, " typed on");
+    await app.until(`${value}.includes('typed on')`, 5_000).catch((e) => fail(e, "typed on"));
+    await clean(id, "held");
+    await goTo(AWAY);
+    return { id, ask };
+  };
+  let AWAY;
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+    AWAY = await open("Elsewhere");
+
+    step("typed here, spoken in another tab: the joined words keep the mark, across threads");
+    const S = await heldThenLeft("Spoken there", "joined-spoken-token");
+    await inAnotherTab(app, S.id, async (tab) => {
+      await tab.run(`__pill.dictation.stage("recording")`);
+      await tab.run(`__pill.dictation.stage(null, { text: "spoken there" })`);
+      await app.until(`${draftOf(S.id)} === 'spoken there' && ${dictatedOf(S.id)} === '1'`).catch((e) => fail(e, "the other tab's words, spoken"));
+      await pause(300);
+    });
+    for (const what of ["joined", "away and back"]) {
+      await goTo(S.id);
+      await app.until(`${joined("spoken there")} && ${pill}`, 10_000).catch((e) => fail(e, what));
+      await clean(S.id, what);
+      await goTo(AWAY);
+      assert.equal(await app.run(pill), false, "the other thread's own draft");
+    }
+
+    step("the ask closed meanwhile: joined on coming back, and the device as the other tab left it");
+    const C = await heldThenLeft("Closed meanwhile", "joined-closed-token");
+    await inAnotherTab(app, C.id, async (tab) => {
+      await tab.run(`(() => { const t = document.querySelector('#msg'); t.focus(); t.value = "from another tab"; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+      await app.until(`${draftOf(C.id)} === 'from another tab'`).catch((e) => fail(e, "the other tab's words"));
+      await pause(300);
+    });
+    await closeAsk(C.ask);
+    const untouched = async (what) => {
+      await app.until(joined("from another tab"), 10_000).catch((e) => fail(e, what));
+      assert.equal((await app.run(value)).split("from another tab").length, 2, `once: ${what}`);
+      // The page put away and shown again keeps what was typed: nothing was.
+      await app.run(`(() => {
+        for (const v of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+        delete document.visibilityState;
+        return true;
+      })()`);
+      await pause(400);
+      assert.deepEqual(await app.run(`[${draftOf(C.id)}, ${pastesOf(C.id)}]`), ["from another tab", null], what);
+      assert.deepEqual(await app.run("window.__wrote"), [], `never written: ${what}`);
+      assert.equal(await app.run(`${journaled}.then((r) => JSON.stringify(r).includes(${J(SECRET)}))`), false, `the journal: ${what}`);
+    };
+    await goTo(C.id);
+    await untouched("back");
+    await goTo(AWAY);
+    await goTo(C.id);
+    await untouched("back again");
+
+    step("typed on: kept as any draft, whole");
+    await app.run(`(document.querySelector('#msg').focus(), true)`);
+    await more(app, "!");
+    await app.until(`${draftOf(C.id)}?.includes('[[pill:paste:') && /from another tab/.test(${draftOf(C.id)}) && ${draftOf(C.id)}.includes('!') && ${pastesOf(C.id)}?.includes(${J(SECRET)})`, 5_000).catch((e) => fail(e, "kept once typed on"));
+  } finally {
+    await app.close();
+  }
+});
+
+test("a held draft comes back after a queued message's edit, let go or saved: whole, and none of it on the device", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, OFFERED);
+  const { label, fail, goTo, kept, hands } = secretPaste(app);
+  const { press, open, askSecret, clean, watchWrites } = hands;
+  const editing = `!!document.querySelector('.cmp-ed')`;
+  const edit = `document.querySelector('.qs .qr [aria-label="Edit in the composer"]')`;
+  const back = async (id, what) => {
+    await app.until(`!${editing} && ${label} === 'Log 85 lines' && ${value}.startsWith('See ') && ${value}.includes('typed on')`, 10_000).catch((e) => fail(e, what));
+    await clean(id, what);
+  };
+  try {
+    await app.until(offeredNow, 30_000);
+    await app.run(spy);
+    await watchWrites();
+    const AWAY = await open("Elsewhere");
+    const T = await open("Edited in the queue");
+    await kept(hands, T);
+    // An ask that blocks: what is sent meanwhile waits in the queue, however long the test takes.
+    await askSecret(T, "queued-edit-token", { blocking: true });
+    await app.run("(window.__wrote = [], document.querySelector('#msg').focus(), true)");
+    await more(app, " typed on");
+    await back(T, "held");
+    const sent = await app.run(`__pill.the().send("thread.send", ${J({ thread: T, text: "first in the queue" })}).answer`);
+    assert.ok(sent.ok, J(sent));
+    const queued = () => (hubRows(app.hub, "thread").find((x) => x.id === T)?.queued ?? []).map((q) => String(q.text));
+    const startEdit = async (words) => {
+      await app.until(`!!${edit} || !!document.querySelector('.qs .qh')`, 15_000).catch((e) => fail(e, "the queue"));
+      if (!(await app.run(`!!${edit}`))) await press(".qs .qh");
+      await app.until(`!!${edit}`, 5_000).catch((e) => fail(e, "its Edit"));
+      await app.run(`(${edit}.click(), true)`);
+      await app.until(`${editing} && ${value} === ${J(words)}`, 5_000).catch((e) => fail(e, "the queued message in the words"));
+      await clean(T, "while it is edited");
+    };
+
+    step("let go");
+    await startEdit("first in the queue");
+    await more(app, " thrown away");
+    await press(".cmp-ed .cmp-edx");
+    await back(T, "let go");
+    assert.deepEqual(queued(), ["first in the queue"]);
+
+    step("saved, then another thread and back");
+    await startEdit("first in the queue");
+    await more(app, ", changed");
+    await key(app, "Enter");
+    await back(T, "saved");
+    for (const end = Date.now() + 10_000; !queued().includes("first in the queue, changed"); await pause()) assert.ok(Date.now() < end, J(queued()));
+    await goTo(AWAY);
+    await goTo(T);
+    await back(T, "away and back");
   } finally {
     await app.close();
   }

@@ -46,6 +46,7 @@ use std::time::Duration;
 
 use pill_proto::board::{BOARD_READ_THREADS_MOST, CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::command::Expect;
+use pill_proto::places::escape_unseen;
 use pill_proto::reads::{BoardGrantsExplain, BoardListChannels, BoardOnProject, BoardReadArgs, BoardSearchArgs, BoardStatsArgs, BoardTasksArgs};
 use pill_proto::{
     actor_key, member_may, Actor, Applied, BoardPerm, BoardReason, BoardScope, BoardTaskClaim, ClaimGrant, Millis, Output, ProjectId, Rejected,
@@ -2500,7 +2501,7 @@ async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::
         // a job's id were to name: this path does not know its
         // server's port, whose link the hub runs the thread over.
         if places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
-            return Err(format!("`{sandbox}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`"));
+            return Err(format!("`{}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`", escape_unseen(sandbox)));
         }
         let done = places.sandboxes.revoke_private_endpoint(&provider, sandbox, asked.port).await?;
         return Ok(json!({ "port": done.port, "public": done.public, "sandbox": sandbox, "job": job.id, "revoked": done.revoked, "was_open": done.was_open }));
@@ -2541,7 +2542,7 @@ async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWit
     // A thread's own cloud sandbox is never a job's to destroy, even
     // one a job's id were to name.
     if places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, &asked.sandbox)).is_some() {
-        return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", asked.sandbox));
+        return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", escape_unseen(&asked.sandbox)));
     }
     // Never pulled out from under a job running in it, nor from
     // under the thread that keeps it while that thread works.
@@ -2577,9 +2578,9 @@ async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWit
             // the mark is cleared all the same (a job then started
             // in it fails `not_found`, as before the mark).
             if let Err(err) = mark(false).await {
-                eprintln!("pill-hub: `{}` was not destroyed, and its mark could not be cleared (it lapses by itself): {err}", asked.sandbox);
+                eprintln!("pill-hub: `{}` was not destroyed, and its mark could not be cleared (it lapses by itself): {err}", escape_unseen(&asked.sandbox));
             }
-            return Err(format!("{} could not destroy `{}`: {why}", provider.name, asked.sandbox));
+            return Err(format!("{} could not destroy `{}`: {why}", provider.name, escape_unseen(&asked.sandbox)));
         }
     };
     forget_destroyed_uploads(&places.config.data, &provider.id, &asked.sandbox);
@@ -2598,7 +2599,7 @@ async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWit
             sandbox_id: None,
             sandbox_destroyed: true,
         });
-        record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", asked.sandbox))?;
+        record.hub(format!("job-sandbox-destroyed:{}", job.id), command).await.map_err(|why| format!("`{}` was destroyed, and the record could not be told: {why:?}", escape_unseen(&asked.sandbox)))?;
     }
     Ok(json!({ "sandbox": asked.sandbox, "provider": provider.id, "job": job.id, "destroyed": true, "was_there": was_there }))
 }
@@ -2852,6 +2853,7 @@ fn forget_destroyed_uploads(data: &std::path::Path, provider: &pill_proto::Sandb
 
 /// What anyone is told of a sandbox they may not reach, or that is not there.
 fn no_kept_sandbox(sandbox: &str) -> String {
+    let sandbox = escape_unseen(sandbox);
     format!("no sandbox a job of yours kept is `{sandbox}` (`sandbox`, as its job said: `kept <id>`)")
 }
 
@@ -2894,7 +2896,7 @@ async fn destroy_orphan(record: &Record, places: &crate::places::Places, actor: 
     let item = match places.sandboxes.member_item_for_lookup(&provider, &sandbox).await {
         Ok(Some(item)) => item,
         Ok(None) => return Err(not_here),
-        Err(why) if in_reach => return Err(format!("{} could not list its sandboxes, so `{sandbox}` could not be looked for: {why}", provider.name)),
+        Err(why) if in_reach => return Err(format!("{} could not list its sandboxes, so `{}` could not be looked for: {why}", provider.name, escape_unseen(&sandbox))),
         Err(_) => return Err(not_here),
     };
     let job = item["job"].as_str().map(str::to_owned);
@@ -2915,7 +2917,7 @@ async fn destroy_orphan(record: &Record, places: &crate::places::Places, actor: 
         Some(Refused::NotHere) => return Err(not_here),
         Some(Refused::Why(why)) => return Err(why),
     }
-    let was_there = places.sandboxes.destroy_gone_ok(&provider, &sandbox).await.map_err(|why| format!("{} could not destroy `{sandbox}`: {why}", provider.name))?;
+    let was_there = places.sandboxes.destroy_gone_ok(&provider, &sandbox).await.map_err(|why| format!("{} could not destroy `{}`: {why}", provider.name, escape_unseen(&sandbox)))?;
     forget_destroyed_uploads(&places.config.data, &provider.id, &sandbox);
     if let Some(jobs) = jobs {
         jobs.orphan_destroyed(&provider.id, &sandbox);
@@ -2995,8 +2997,11 @@ pub(crate) fn orphan_refusal(
         _ => return Ok(Some(Refused::NotHere)),
     }
     let why = |why: String| Ok(Some(Refused::Why(why)));
+    // The id as a refusal says it: one from before ids were held to what
+    // shows may hold anything.
+    let said = escape_unseen(sandbox);
     if bound.is_some() {
-        return why(format!("`{sandbox}` is a thread's own cloud sandbox: it is never destroyed here"));
+        return why(format!("`{said}` is a thread's own cloud sandbox: it is never destroyed here"));
     }
     // Not said to be a job's, or one a job the caller does not reach kept.
     if !job_s || store.kept_sandbox_jobs(sandbox)?.iter().any(|row| row.kept_sandbox(provider, sandbox)) {
@@ -3007,8 +3012,8 @@ pub(crate) fn orphan_refusal(
     let in_use = |by: Vec<(&str, Option<&ThreadId>)>| {
         let told = JobsTold::of(store, actor, by.iter().filter_map(|(_, thread)| *thread))?;
         why(match by.iter().find(|(_, thread)| told.names(*thread)) {
-            Some((job, _)) => format!("`{sandbox}` is in use: job `{job}` runs in it, or it is being made for it, now. Wait for its end, or stop it first (`job_stop`), then destroy the sandbox"),
-            None => format!("`{sandbox}` is in use: another active job runs in it, or it is being made for one, now. Wait for it to end, then destroy the sandbox"),
+            Some((job, _)) => format!("`{said}` is in use: job `{job}` runs in it, or it is being made for it, now. Wait for its end, or stop it first (`job_stop`), then destroy the sandbox"),
+            None => format!("`{said}` is in use: another active job runs in it, or it is being made for one, now. Wait for it to end, then destroy the sandbox"),
         })
     };
     // Before the ledger is read: see [`destroy_orphan`].
@@ -3147,7 +3152,8 @@ pub(crate) fn is_hive_thread(store: &pill_record::SqliteStore, me: &Thread) -> R
 fn working_owner_refusal(sandbox: &str, owner: &Thread) -> Option<String> {
     matches!(owner.state, pill_proto::ThreadState::Running | pill_proto::ThreadState::Queued).then(|| {
         format!(
-            "`{sandbox}` is kept by thread `{}`, which is working now and may be using it (a preview, a hub it runs): ask it (`thread_ask_peer`) to destroy it once done, or stop its turn first",
+            "`{}` is kept by thread `{}`, which is working now and may be using it (a preview, a hub it runs): ask it (`thread_ask_peer`) to destroy it once done, or stop its turn first",
+            escape_unseen(sandbox),
             owner.id
         )
     })
@@ -3159,9 +3165,10 @@ fn working_owner_refusal(sandbox: &str, owner: &Thread) -> Option<String> {
 /// kept ([`hive_reaches`]: never across a sealed wall); never a contact's
 /// conversation, never another project's, never one no job kept (a thread's
 /// own cloud sandbox among them). One not reached is said not to be there,
-/// whether it is or not.
+/// whether it is or not. One kept from before ids were held to what shows is
+/// reached too, to be destroyed: any other call to its provider refuses it.
 async fn kept_sandbox_reached(record: &Record, actor: &Actor, sandbox: &str, provider: Option<&pill_proto::SandboxProviderId>) -> Result<(pill_proto::SandboxProvider, pill_proto::Job), String> {
-    crate::sandboxes::sandbox_id(sandbox)?;
+    crate::sandboxes::sandbox_id_let_go(sandbox)?;
     let (who, id, named) = (actor.clone(), sandbox.to_owned(), provider.cloned());
     record.read(move |store| kept_sandbox_for(store, &who, &id, named.as_ref())).await.map_err(|err| err.to_string())?
 }
@@ -3209,7 +3216,7 @@ pub(crate) fn kept_sandbox_for(store: &pill_record::SqliteStore, actor: &Actor, 
     let providers_of: std::collections::BTreeSet<String> = reached.iter().map(|(p, _)| p.id.to_string()).collect();
     Ok(match (reached.into_iter().next(), providers_of.len()) {
         (None, _) => not_here(),
-        (Some(_), n) if n > 1 => Err(format!("`{sandbox}` is kept on {n} providers: name its `provider`")),
+        (Some(_), n) if n > 1 => Err(format!("`{}` is kept on {n} providers: name its `provider`", escape_unseen(sandbox))),
         (Some(found), _) => Ok(found),
     })
 }
@@ -3273,13 +3280,13 @@ fn kept_active_jobs_refusal(store: &pill_record::SqliteStore, actor: &Actor, pro
     let told = JobsTold::of(store, actor, active.iter().map(|job| &job.thread))?;
     active.retain(|job| told.names(Some(&job.thread)));
     // Of none left the record's words say nothing: never read as free.
-    Ok(Some(pill_record::kept_sandbox_in_use_refusal(sandbox, &active).unwrap_or_else(|| kept_in_use_redacted(sandbox))))
+    Ok(Some(pill_record::kept_sandbox_in_use_refusal(&escape_unseen(sandbox), &active).unwrap_or_else(|| kept_in_use_redacted(sandbox))))
 }
 
 /// What a caller is told of a kept sandbox in use by jobs it is told
 /// nothing of.
 fn kept_in_use_redacted(sandbox: &str) -> String {
-    format!("`{sandbox}` is in use: another active job runs in it now. Wait for it to end, then destroy the sandbox")
+    format!("`{}` is in use: another active job runs in it now. Wait for it to end, then destroy the sandbox", escape_unseen(sandbox))
 }
 
 /// What `actor` is told when the record refuses to mark the sandbox
@@ -3290,7 +3297,9 @@ fn kept_in_use_redacted(sandbox: &str) -> String {
 /// know of them, or, with none left, only that it is in use. Any other
 /// conflict is taken for that one, so none is ever passed on that names a
 /// job. Two name none, and are: that another destroy holds it, and that the
-/// hub is frozen for its move ([`crate::record::is_frozen_out`]).
+/// hub is frozen for its move ([`crate::record::is_frozen_out`]). The
+/// record says a sandbox's id as it is kept, so its words are written out
+/// here ([`escape_unseen`]), once they are told apart.
 fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provider: &pill_proto::SandboxProviderId, sandbox: &str, refused: &pill_proto::Rejected) -> Result<String, pill_record::StoreError> {
     let names_jobs = match (actor, refused) {
         (Actor::Member { .. } | Actor::Hub, _) => false,
@@ -3299,7 +3308,7 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
         _ => false,
     };
     if !names_jobs {
-        return Ok(refused.to_string());
+        return Ok(escape_unseen(&refused.to_string()));
     }
     Ok(kept_active_jobs_refusal(store, actor, provider, sandbox)?.unwrap_or_else(|| kept_in_use_redacted(sandbox)))
 }
@@ -3309,6 +3318,7 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
 /// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
 /// record was told.
 fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
+    let sandbox = escape_unseen(sandbox);
     if job.sandbox_destroyed {
         return Some(format!("the sandbox `{sandbox}` was destroyed"));
     }
@@ -4901,6 +4911,76 @@ mod tests {
             assert!(why.contains("`sb-1` is being destroyed already") && why == refused.to_string(), "{actor:?}: {why}");
             assert_eq!(told(&w, actor, &invalid), "the job keeps no sandbox", "{actor:?}");
         }
+    }
+
+    /// A sandbox kept from before ids were held to what shows is still
+    /// reached to be destroyed, and no refusal says its id raw: what turns
+    /// text round, hides or breaks it is written out, once, in the record's
+    /// words passed on too.
+    #[test]
+    fn no_refusal_says_a_kept_sandboxs_id_raw() {
+        use pill_proto::JobState;
+
+        const RAW: &str = "sb\u{202E}1\u{200B}\t\u{1B}[2K";
+        const SAID: &str = "`sb\\u{202e}1\\u{200b}\\u{9}\\u{1b}[2K`";
+        let plain = |why: &str, words: &str| {
+            assert!(why.contains(SAID) && why.contains(words), "{words}: {why:?}");
+            assert!(why.chars().all(pill_proto::places::sandbox_provider_name_takes), "{why:?}");
+        };
+        let mut w = Told::new();
+        let me = w.me.clone();
+        let (hive, worker, talk) = (Told::thread(&w.hive), Told::thread(&w.worker), Told::thread(&w.talk));
+        plain(&no_kept_sandbox(RAW), "no sandbox a job of yours kept");
+        plain(&kept_sandbox_for(&w.store, &worker, RAW, None).unwrap().unwrap_err(), "no sandbox a job of yours kept");
+
+        // The job keeping it still runs: named, or not, and as it is marked.
+        let id: String = w.made(&me, "job.start", json!({ "thread": w.worker, "command": "make", "sandbox": { "keep": true, "ttl_s": 14_400 } }));
+        let started = w.job(&id);
+        w.set(&started, JobState::Running, Some(RAW));
+        let keeper = w.job(&id);
+        assert_eq!(keeper.sandbox_id.as_deref(), Some(RAW), "the premise: kept as it was");
+        let refused = w.mark(&keeper).expect_err("the job keeping it runs");
+        for (actor, words) in [(&me, "is in use: job"), (&worker, "is in use: job"), (&hive, "is in use: job"), (&talk, "is in use: another active job")] {
+            plain(&kept_destroy_refusal(&w.store, actor, &w.lab, RAW, &keeper, Told::NOW).unwrap().expect("refused"), words);
+            plain(&mark_destroy_refusal(&w.store, actor, &w.lab, RAW, &refused).unwrap(), words);
+        }
+        w.set(&started, JobState::Done, None);
+
+        // Its thread works.
+        let mut owner = w.store.find::<Thread>(w.worker.as_str()).unwrap().unwrap();
+        owner.state = pill_proto::ThreadState::Running;
+        plain(&working_owner_refusal(RAW, &owner).expect("it works"), "is kept by thread");
+
+        // Another destroy holds it: still told apart from a job in it.
+        assert!(matches!(w.mark(&keeper), Ok(Output::Done)));
+        let refused = w.mark(&keeper).expect_err("one destroy at a time");
+        for actor in [&hive, &worker, &me, &Actor::Hub] {
+            plain(&mark_destroy_refusal(&w.store, actor, &w.lab, RAW, &refused).unwrap(), "is being destroyed already");
+        }
+        let mut row = w.job(&id);
+        plain(&kept_preview_refusal(&row, RAW, Told::NOW).unwrap(), "is being destroyed (");
+        plain(&kept_preview_refusal(&row, RAW, Told::NOW + 14_400_001).unwrap(), "reached the time to live");
+        row.sandbox_destroyed = true;
+        plain(&kept_preview_refusal(&row, RAW, Told::NOW).unwrap(), "was destroyed");
+
+        // Left being made, on a provider no job kept it on.
+        let lab = w.lab.clone();
+        w.apply(&me, "sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/pill-sandbox-rack", "name": "Rack", "fields": { "live_sandboxes": true, "owning_thread": true, "stop_action": true }, "use_for_heavy_jobs": false }));
+        let rack = w.store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.iter().find(|p| p.name == "Rack").unwrap().id.clone();
+        let item = json!({ "id": RAW, "thread": w.worker, "kind": "job" });
+        let leased = || vec![crate::sandboxes::Leased { provider: rack.to_string(), sandbox: RAW.into(), job: "job_01JD0000000000000000000099".into(), doomed: false, kept: false }];
+        for (actor, bound, words) in [(&worker, Some(&w.worker), "is a thread's own cloud sandbox"), (&worker, None, "is in use: another active job"), (&me, None, "is in use: job")] {
+            match orphan_refusal(&w.store, actor, &rack, RAW, &item, bound, &|_: &str| false, leased).unwrap() {
+                Some(Refused::Why(why)) => plain(&why, words),
+                other => panic!("{words}: {other:?}"),
+            }
+        }
+
+        // Kept there too: which one is asked for.
+        w.lab = rack;
+        w.keeper(RAW);
+        w.lab = lab;
+        plain(&kept_sandbox_for(&w.store, &me, RAW, None).unwrap().unwrap_err(), "is kept on 2 providers");
     }
 
     /// A sandbox left being made that a job the caller is not told of may be

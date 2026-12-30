@@ -156,6 +156,13 @@ pub(super) fn expire_later(data: &Path) {
     });
 }
 
+/// How many outputs are kept and not read to their end: each until the hub
+/// has it removed, or its time is up. Only looks: nothing is removed.
+pub(super) fn unread_count(data: &Path) -> usize {
+    let Ok(Some(dir)) = folder(data) else { return 0 };
+    entries(&dir).iter().filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !expired(&meta))).count()
+}
+
 /// Removes every output a crash left in `<data>/integrations/outputs`: run
 /// at the node's start, before any could be waited for. Never follows a
 /// link: one is unlinked, and a folder that is one is left as it is. Never

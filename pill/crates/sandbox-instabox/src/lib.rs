@@ -392,7 +392,7 @@ pub fn describe_resources() -> DescribeResources {
         max_vcpu: Some(MAX_VCPU),
         max_ram_gb: Some(MAX_RAM_GB),
         default_vcpu: Some(default_vcpu),
-        default_ram_gb: Some(default_ram_gb),
+        default_ram_gb: Some(default_ram_gb.into()),
         gpus: GPUS.iter().map(|(shown, _)| (*shown).to_owned()).collect(),
         macos: Some(DescribeMacos { min_lease_hours: Some(MACOS_LEASE_HOURS), vcpu: Some(MACOS_VCPU), ram_gb: Some(MACOS_RAM_GB), xcode_preinstalled: false }),
         windows: Some(DescribeWindows { sizes: WINDOWS_SIZES.iter().map(|(name, cpu, ram)| SizeTier::new(name, *cpu, *ram)).collect(), default_vcpu: Some(default_vcpu), default_ram_gb: Some(default_ram_gb), license_surcharge: true }),
@@ -1813,8 +1813,8 @@ mod tests {
     fn sizes_are_named_once_and_described() {
         assert_eq!(SIZE_NAMES, ["small", "default", "large", "xlarge"]);
         let r = describe_resources();
-        assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb), (Some(4), Some(8), Some(16), Some(32)));
-        assert_eq!(r.size("small").map(|s| (s.vcpu, s.ram_gb)), Some((2, 4)));
+        assert_eq!((r.default_vcpu, r.default_ram_gb, r.max_vcpu, r.max_ram_gb), (Some(4), Some(pill_sandbox_sdk::RamGb::gib(8)), Some(16), Some(32)));
+        assert_eq!(r.size("small").map(|s| (s.vcpu, s.ram_gb)), Some((2, pill_sandbox_sdk::RamGb::gib(4))));
         assert_eq!(r.gpus, ["RTX4090", "L4", "RTX5090", "A100", "H100"], "cheapest first");
         assert!(size("medium").is_err() && size("large").is_ok());
         assert_eq!((gpu("H100").unwrap(), gpu("rtx4090").unwrap()), ("h100", "rtx4090"));
@@ -1884,7 +1884,7 @@ mod tests {
         assert_eq!((Os::asked("windows").unwrap(), Os::asked("Windows").unwrap_err().code), (Os::Windows, "invalid_input".to_owned()));
         let r = describe_resources();
         let windows = r.windows.unwrap();
-        assert_eq!(windows.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb)).collect::<Vec<_>>(), [("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
+        assert_eq!(windows.sizes.iter().map(|s| (s.name.as_str(), s.vcpu, s.ram_gb.whole_gib().unwrap())).collect::<Vec<_>>(), [("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)]);
         assert!(windows.license_surcharge);
         assert_eq!(r.android.unwrap().template.as_deref(), Some("android"));
     }

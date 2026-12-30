@@ -167,6 +167,10 @@ const REMOTE_MCP_SIGN_IN_WAIT: Duration = Duration::from_secs(120);
 /// hub a chunk at a time.
 const SAVES_TO_FOLDER: &[&str] = &["deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"];
 const SAVE_TO_FOLDER_WAIT: Duration = Duration::from_secs(600);
+/// A file of up to 64 MiB sent to one of the owner's machines (the hub's
+/// `file_write::SEND_TOOL`), a chunk at a time through the hub: waited for as
+/// long as a save the other way.
+const SEND_TO_NODE: &str = "files_send_to_node";
 /// How long the hub may take over a call whose file it reads where the
 /// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: it
 /// gives each piece 20 s (its `files::ANSWER`), so 320 s for the 16 MiB a
@@ -1565,9 +1569,10 @@ pub(crate) enum CallKind {
 /// `branch_list` and `git_remote_refs` only read ([`GIT_READS`]). A save
 /// into the thread's folder (`deliverable_save`, `attachment_save`,
 /// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
-/// may have landed. `deliverable_commit` is the hub's own tool, no command
+/// may have landed. So does a file sent to a machine
+/// (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
 /// of the record's: a retry may make a second deliverable.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", "deliverable_commit"];
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -1868,9 +1873,9 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         // A git handoff or origin call: the hub's limit on each git command
         // it runs (`HUB_GIT_WAIT`), and the grace.
         _ if GIT_HANDOFFS.contains(&tool) => wait.max(GIT_HANDOFF_WAIT + LONG_POLL_GRACE),
-        // A file of up to 64 MiB saved into the thread's folder a chunk at
-        // a time, through the hub.
-        _ if SAVES_TO_FOLDER.contains(&tool) => wait.max(SAVE_TO_FOLDER_WAIT + LONG_POLL_GRACE),
+        // A file of up to 64 MiB saved into the thread's folder, or sent to
+        // a machine, a chunk at a time, through the hub.
+        _ if SAVES_TO_FOLDER.contains(&tool) || tool == SEND_TO_NODE => wait.max(SAVE_TO_FOLDER_WAIT + LONG_POLL_GRACE),
         // A file the hub reads where the thread runs, a piece at a time.
         _ if reads_from_folder(tool, arguments) => {
             let within = if UPLOADS_MANY.contains(&tool) { UPLOAD_MANY_FROM_FOLDER_WAIT } else { UPLOAD_FROM_FOLDER_WAIT };
@@ -3156,13 +3161,15 @@ mod tests {
         assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "branch_list", "args": {} }), settings), settings);
     }
 
-    /// A save into the thread's folder writes a file: once it went out it
-    /// may have landed, by its own name or through `tool_run`.
+    /// A save into the thread's folder writes a file, as one sent to a
+    /// machine does there: once it went out it may have landed, by its own
+    /// name or through `tool_run`.
     #[test]
     fn a_late_save_to_folder_may_still_run() {
         let tiered = [ToolSpec { name: TOOL_RUN.into(), ..ToolSpec::default() }];
         assert_eq!(SAVES_TO_FOLDER, ["deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save"]);
-        for tool in SAVES_TO_FOLDER.iter().copied() {
+        assert!(pill_proto::tool_run::served(SEND_TO_NODE), "a tool the hub serves");
+        for tool in SAVES_TO_FOLDER.iter().copied().chain([SEND_TO_NODE]) {
             assert!(MAY_RUN.contains(&tool), "{tool}");
             assert_eq!(call_kind(&tiered, tool, &json!({})), CallKind::MayRun, "{tool} unlisted, by its own name");
             assert_eq!(call_kind(&tiered, TOOL_RUN, &json!({ "name": tool, "args": {} })), CallKind::MayRun, "{tool} through tool_run");

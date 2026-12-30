@@ -5,7 +5,7 @@
 //! `hub_skills.rs`, `mcp_proxy.rs` and `centralized_skills_mcp_e2e.rs`.
 
 use pill_proto::wire::{HubFrame, NodeFrame, StartTurn, HUB_MCP_PROXY_FEATURE, HUB_SKILLS_FEATURE};
-use pill_proto::{McpHostCatalog, McpProxyReply, McpProxyReq, ReadSkillBlob, SkillBlobPiece, ThreadId};
+use pill_proto::{McpHostCatalog, McpProxyReply, McpProxyReq, ReadSkillBlob, ReadSkillBundle, SkillBlobPiece, SkillBundlePiece, ThreadId};
 use serde_json::{json, Value};
 
 use super::*;
@@ -35,6 +35,17 @@ pub async fn piece(node: &mut StandIn, n: u32, sha256: &str, offset: u64) -> Ski
     node.send(&NodeFrame::ReadSkillBlob(ReadSkillBlob { id: id.clone(), sha256: sha256.to_owned(), offset, length: 0 })).await;
     node.until("a piece of a skill's file", |frame| match frame {
         HubFrame::SkillBlobPiece(piece) if piece.id == id => Some(piece.clone()),
+        _ => None,
+    })
+    .await
+}
+
+/// One piece of a whole skill's archive, by its bundle's hash, from `offset`.
+pub async fn bundle_piece(node: &mut StandIn, n: u32, bundle_hash: &str, offset: u64) -> SkillBundlePiece {
+    let id = format!("sb-{n}");
+    node.send(&NodeFrame::ReadSkillBundle(ReadSkillBundle { id: id.clone(), bundle_hash: bundle_hash.to_owned(), offset, length: 0 })).await;
+    node.until("a piece of a skill's archive", |frame| match frame {
+        HubFrame::SkillBundlePiece(piece) if piece.id == id => Some(piece.clone()),
         _ => None,
     })
     .await

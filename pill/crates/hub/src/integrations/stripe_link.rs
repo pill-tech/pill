@@ -2917,8 +2917,8 @@ pub async fn wallet_list(way: &WayIn, actor: &Actor, args: &Value) -> Result<Val
     let (connection, profiles) = way
         .record
         .read(|store| {
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == INTEGRATION);
-            let mut profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == INTEGRATION).collect();
+            let connection = store.integration_connection_of(INTEGRATION)?;
+            let mut profiles = store.integration_profiles_of(INTEGRATION)?;
             profiles.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.as_str().cmp(b.id.as_str())));
             Ok((connection, profiles))
         })
@@ -3118,8 +3118,8 @@ fn from_ask(store: &pill_record::SqliteStore, ask: &AskId, said: Option<&str>) -
         _ => None,
     });
     let Some((id, profile_id, card_label, merchant)) = spend else { return Ok(None) };
-    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == INTEGRATION);
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == INTEGRATION).collect();
+    let connection = store.integration_connection_of(INTEGRATION)?;
+    let profiles = store.integration_profiles_of(INTEGRATION)?;
     let (profile, profile_gone) = match &profile_id {
         Some(named) => match profiles.iter().find(|p| p.id.as_str() == named) {
             Some(p) => (Some(p.clone()), false),
@@ -5763,5 +5763,33 @@ mod tests {
             assert!(!registry().get(id).unwrap().outward_owed, "{id}: owed no longer");
             registry().forget(id);
         }
+    }
+
+    /// The wallet, and the account a spend request's ask names, are read past
+    /// another integration's connection or profile that does not read, and
+    /// never past Stripe Link's own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wallet_and_a_requests_account_are_read_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("link-past", &[INTEGRATION, "docker"]).await;
+        let account = w.hub.record.read(|store| store.integration_profiles_of(INTEGRATION)).await.unwrap().remove(0);
+        let request = Shop::request("lsrq_past_1", "pending_approval");
+        let ask = raise_ask(&w.hub.way, &w.thread, &request, Some(&account), None).await.ok().flatten().expect("its ask");
+        let wallet = async || wallet_list(&w.hub.way, &w.owner, &json!({})).await;
+        let named = async || {
+            let ask = ask.clone();
+            let found = w.hub.record.read(move |store| from_ask(store, &ask, None)).await.map_err(|err| err.to_string())?;
+            Ok::<_, String>(found.map(|found| (found.id, found.profile.map(|p| p.id), found.profile_gone, found.node)))
+        };
+        let (whole, its) = (wallet().await.unwrap(), Ok(Some(("lsrq_past_1".to_owned(), Some(account.id.clone()), false, Some(w.node.clone())))));
+        assert_eq!(whole["profiles"][0]["profile_id"], json!(account.id), "the premise: {whole}");
+        assert_eq!(named().await, its, "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let (listed, found) = w.spoiled(table, "docker", async { (wallet().await, named().await) }).await;
+            assert_eq!((listed.as_ref(), &found), (Ok(&whole), &its), "another's {table}");
+            let (listed, found) = w.spoiled(table, INTEGRATION, async { (wallet().await, named().await) }).await;
+            assert!(listed.is_err() && found.is_err(), "its own {table}: {listed:?} {found:?}");
+        }
+        w.end().await;
     }
 }

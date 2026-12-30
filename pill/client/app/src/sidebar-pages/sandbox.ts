@@ -17,10 +17,15 @@
 // sees the wipe, and a document it does not live in cannot answer at all. If the frame ever loads a third document (a
 // link, `location`, a form), its second goes unvouched, or its document is reset, the mount is ended: the frame removed,
 // the port closed, a fault said; and the new document never holds the port, so it can neither hear nor speak to the
-// app. What this cannot stop, being the browser's: the request that starts a navigation is sent before the frame can
-// be removed (so a Page can still carry words out in the URL it navigates to), and no policy covers WebRTC (STUN).
+// app. The app's own going (a reload, a closed tab) also has the bootstrap say it leaves: that is no fault of the View's,
+// and only the app's own window is believed about it (`watchUnload`, shell/frameGuard.ts), the bootstrap asked to vouch
+// again from then on. What this cannot stop, being the browser's: the request that starts a navigation is sent before the
+// frame can be removed (so a Page can still carry words out in the URL it navigates to), and no policy covers WebRTC
+// (STUN).
 
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
+import { LEFT, watchUnload } from "../shell/frameGuard";
+import type { UnloadWatch } from "../shell/frameGuard";
 import { Bridge, mint, realClock } from "./bridge";
 import type { Clock } from "./bridge";
 import { frameScript, inScript } from "./frame";
@@ -234,7 +239,7 @@ export function assemble(o: AssembleOpts): string {
 /** The window and document a mount lives in, stood in for by the tests. */
 export interface Env {
   doc: Document;
-  /** The app's window: it hears the frame's `hello`, and its sandbox host page saying it is ready. */
+  /** The app's window: it hears the frame's `hello`, its sandbox host page saying it is ready, and the app itself going. */
   win: Pick<Window, "addEventListener" | "removeEventListener">;
   clock?: Clock;
   random?: (b: Uint8Array) => Uint8Array;
@@ -328,6 +333,10 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
   let listening = false;
   // Stops listening for the frame's host page to say it is ready (it may never have).
   let unhand: (() => void) | undefined;
+  // Which of the frame's `leave`s are the app's own going, not the View's.
+  let unload: UnloadWatch | undefined;
+  // Whether the bootstrap has vouched for the frame's second load: only then may it be asked again.
+  let vouched = false;
   // The wait for the host page to say it is ready, from the frame going in until its page is handed.
   let hostTimer: unknown = null;
   const clearHostTimer = () => {
@@ -367,6 +376,8 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
     clearLoadedTimer();
     unhand?.();
     unhand = undefined;
+    unload?.stop();
+    unload = undefined;
     if (f) {
       f.removeEventListener("load", onLoad);
       // Emptied first: whatever it shows goes now, before the screen catches up.
@@ -434,9 +445,17 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
             if (bridge === b) o.onPicked?.({ ...p, route: (route ?? {}) as Record<string, string>, errors });
           });
       },
-      onLeave: () => kill("the page left for another document"),
+      onLeave: () => {
+        if (!unload?.excuses()) return kill(LEFT);
+        // The app may be going: what the View wrote and the rate still holds goes now, as it would were the mount ended.
+        // Never on the View's own word: the app's window excused this, once.
+        if (bridge === b) b.flushLs();
+      },
       onLoaded: () => {
-        if (bridge === b) clearLoadedTimer();
+        if (bridge !== b) return;
+        vouched = true;
+        clearLoadedTimer();
+        unload?.heard();
       },
       onReset: () => kill("the page reset its document"),
       localStorage: ls,
@@ -445,6 +464,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       ...(o.pageId === undefined ? {} : { pageId: o.pageId }),
     });
     loads = 0;
+    vouched = false;
     dirty = false;
     frame = f;
     bridge = b;
@@ -459,6 +479,16 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
     f.src = frameSrc(channel);
     if (!listening) env.win.addEventListener("message", onMessage as EventListener);
     listening = true;
+    unload = watchUnload({
+      ear: env.win,
+      ask: () => {
+        if (!vouched || bridge !== b) return false;
+        b.vouch();
+        return true;
+      },
+      end: kill,
+      clock,
+    });
     o.parent.append(f);
     // A host page that never says it is ready (missing, refused, stalled) ends the mount, never a skeleton forever;
     // the fault is the app's (`host`), not the View's.

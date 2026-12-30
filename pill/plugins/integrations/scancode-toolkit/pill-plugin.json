@@ -76,9 +76,9 @@
       "compliance"
     ],
     "quick_examples": [
-      "scancode -clpi --json-pp scan.json ./src",
-      "scancode --license --cyclonedx sbom.json ./",
-      "scancode --license --spdx-tv out.spdx ./"
+      "scancode -clpi --json-pp /absolute/path/scan.json /absolute/path/src",
+      "scancode --license --cyclonedx /absolute/path/sbom.json /absolute/path/to/repo",
+      "scancode --license --spdx-tv /absolute/path/out.spdx /absolute/path/to/repo"
     ],
     "safety_notes": [
       "The first scan builds the license index and can outlast a 120 s call timeout: start with a small folder and a long timeout.",

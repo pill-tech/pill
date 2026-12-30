@@ -3457,10 +3457,11 @@ pub(crate) fn with_attachments_spent(message: &QueuedMessage, input: &pill_proto
 
 /// [`with_attachments_spent`], each clip or recording of `message` with the
 /// smaller copy the hub made of it in the background since it was kept
-/// (or its mark that none could be made), as `uploads` keeps it now
+/// (or its mark that none could be made), and each HEIC/HEIF/AVIF picture
+/// with its JPEG preview, as `uploads` keeps it now
 /// ([`crate::attachments::with_media_previews`]).
 pub(crate) fn with_attachments_now(message: &QueuedMessage, uploads: &std::path::Path, input: &pill_proto::ModelInput, share: &PathShare, by_path: bool, spent: &mut pill_proto::InlineSpent) -> (Option<String>, Vec<pill_proto::wire::NativeAttachment>, Vec<pill_proto::wire::StagedAttachment>) {
-    if !message.attachments.iter().any(|att| matches!(att.class, pill_proto::AttachmentClass::Audio | pill_proto::AttachmentClass::Video)) {
+    if !message.attachments.iter().any(crate::attachments::awaits_preview) {
         return with_attachments_spent(message, input, share, by_path, spent);
     }
     let now = QueuedMessage { attachments: crate::attachments::with_media_previews(uploads, &message.attachments), ..message.clone() };

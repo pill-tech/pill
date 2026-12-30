@@ -149,3 +149,9 @@ Left to Standard on purpose:
 - `domain`, `volume`, `usage`, `environment` alone: with no subcommand `domain` makes one, so only their reads are listed.
 - `api`, `observability query`: any query, and for `api` any change.
 - `docs`, `open`: open a browser on the machine.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 5.81.1: `railway status` in an empty folder fails with "No linked project found", and the link `railway link` writes is keyed by folder in `~/.railway/config.json`, so it never carries over to the next run. `status`, `variable list`, `logs`, `deployment list` and `up` take `-p/--project` (with `-e/--environment` and `-s/--service`), so the quick examples name them and a safety note tells agents to.

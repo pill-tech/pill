@@ -96,7 +96,9 @@ The shared form, with what it declares before it runs:
 }
 ```
 
-- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`.
+- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`, then optionally a
+  pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of
+  letters, digits and `-`, none of them empty; at most 128 characters in all.
 - **run.command**: its program, with no `..`, `\`, spaces or control
   characters. Never a shell (`sh`, `bash`, `cmd`, `powershell`, ...), a
   launcher (`env`, `npx`, `uvx`, `bunx`, `sudo`, `nohup`, `timeout`,

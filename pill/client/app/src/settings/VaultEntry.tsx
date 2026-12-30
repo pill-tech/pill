@@ -13,8 +13,9 @@
 //
 // One the hub could not read the sync of (`provenance_unread`) says so where its state would stand, and nothing it would have
 // to guess: no time, no direction. In their place it says that agents can't use it: the hub gives it to none till it is read,
-// whatever Access under it is set to. It is never changed here; it is deleted here only where no source the hub has would
-// hold it, and then its manager keeps it.
+// whatever Access under it is set to. Where neither its source nor a policy of its own is known, Access is Unknown, and nothing
+// is set there (`accessUnknown`). It is never changed here; it is deleted here only where no source the hub has would hold it,
+// and then its manager keeps it.
 //
 // On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
@@ -44,7 +45,7 @@ import { FieldWhy } from "./vaultForm";
 import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { CopyBtn, VaultItem } from "./vaultItem";
-import { AccessSection, hasGrants } from "./VaultAccess";
+import { AccessSection, accessUnknown, hasGrants } from "./VaultAccess";
 import { AuthorFacts, HistorySection, ScopeSection } from "./VaultAuthor";
 import { VaultConflictSheet } from "./VaultConflictSheet";
 import { notFound } from "./shared";
@@ -545,8 +546,12 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       </Show>
 
       {/* A synced login follows its source's default: who may use it is drawn once that is known, never guessed. */}
-      <Show when={hasGrants(entry()) && (!synced() || !!source() || sourcesIn())}>
-        <AccessSection entry={entry()} source={source()} />
+      <Show when={hasGrants(entry()) && (!fromManager(entry()) || !!source() || sourcesIn())}>
+        <Show when={accessUnknown(entry(), m.workspace()?.vault_policies)} fallback={<AccessSection entry={entry()} source={source()} />}>
+          <dl class="vt-facts" data-vault="access-unknown">
+            <Fact name={t("settingsInline.detailParts.access")}>{t("settings.desktopIntegrationSection.unknown")}</Fact>
+          </dl>
+        </Show>
       </Show>
       <Show when={scope()}>{(owner) => <ScopeSection entry={entry()} owner={owner()} />}</Show>
       <Show when={agentWritesOn() && entry().history_count}>

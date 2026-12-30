@@ -1326,7 +1326,7 @@ impl Link {
     /// and whether any is left waiting. The writer takes them as text, held
     /// to a turn's bytes too ([`Self::take_loose_text`]).
     #[cfg(test)]
-    fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
+    pub(crate) fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
         let mut frames = Vec::with_capacity(max);
         while frames.len() < max {
             let Some(frame) = self.next_loose(tools) else { break };
@@ -2545,6 +2545,7 @@ where
         arch: Some(std::env::consts::ARCH.into()),
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
+        boot_id: Some(crate::node::boot_id().to_owned()),
         threads_dir: threads_dir(&config.data),
         home: home(),
     });
@@ -2602,6 +2603,8 @@ where
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
+    // A skill is asked for whole only of a hub that sends one so.
+    node.skill_cache.hub_packs(welcome.features.iter().any(|feature| feature == pill_proto::wire::SKILL_BUNDLES_FEATURE));
     // A hub that has macOS asked by an order of its own, or one from before.
     crate::integrations::welcomed(&config.data, &welcome.features);
     // The hub's MCP servers are reached through a hub that carries them,
@@ -2805,11 +2808,11 @@ where
                     // call that waits, never behind the orders, and on a
                     // node that is stopping too.
                     Ok(HubFrame::ToolResult(result)) => crate::drive::take_tool_result(&node, result),
-                    // A piece of a skill's file goes straight to the start of
-                    // a turn that waits for it; a look at the node's own
-                    // skill folders is taken off the line.
-                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_))) => {
-                        if !node.closing.load(Ordering::Acquire) || matches!(frame, HubFrame::SkillBlobPiece(_)) {
+                    // A piece of a skill's file or bundle goes straight to the
+                    // start of a turn that waits for it; a look at the node's
+                    // own skill folders is taken off the line.
+                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_))) => {
+                        if !node.closing.load(Ordering::Acquire) || !matches!(frame, HubFrame::DetectLocalSkills(_)) {
                             crate::skill_sync::take(&node, &frame);
                         }
                     }
@@ -2849,8 +2852,10 @@ where
                     // drains: a job stopped lets the update go sooner.
                     Ok(HubFrame::RunJob(order)) => {
                         // How the drain stands is told from memory alone:
-                        // the threads' states as last said, never the store.
-                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count()).unwrap_or_default();
+                        // the threads' states as last said, never the store
+                        // (but for the few large outputs kept, looked at in
+                        // their folder).
+                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::unfinished_count(&node.shared.config.data)).unwrap_or_default();
                         let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }

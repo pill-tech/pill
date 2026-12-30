@@ -37,14 +37,49 @@ pub(crate) fn plugin_name_plain(name: &str) -> R<()> {
     pill_proto::places::check_plain_name("the plugin's name", name.trim()).or_else(invalid)
 }
 
-fn plugin_parts(a: &PluginInstall) -> R<()> {
-    let id = a.id.trim();
-    if id.is_empty()
-        || id.contains(char::is_whitespace)
-        || id.split('.').filter(|part| !part.is_empty()).count() < 2
-    {
-        return invalid("a plugin's id is reverse-DNS, such as `dev.pill.sendblue`");
+/// A plugin's id as a command names one there already (an update, a
+/// removal): plain text on one line, since an ask's title says it. Held to
+/// as a thread's ask is raised, and no more than that: one kept from before
+/// ids were held to [`plugin_id_new`] is still brought up to date or
+/// removed, and by the member whatever it holds.
+pub(crate) fn plugin_id_plain(id: &str) -> R<()> {
+    pill_proto::places::check_plain_name("the plugin's id", id).or_else(invalid)
+}
+
+/// The id a plugin comes in under: reverse-DNS, the rule every manifest's
+/// is held to (`places::plugin_id_ok`), so none is told from another by a
+/// joiner or a variation selector no one sees. Held to as one is installed
+/// and as a thread's ask to is raised, never on a row kept from before.
+pub(crate) fn plugin_id_new(id: &str) -> R<()> {
+    if !pill_proto::places::plugin_id_ok(id) {
+        return invalid("the plugin's id is not reverse-DNS, such as `dev.example.chat`: lower-case letters, digits and `-`, in two parts or more joined by `.`");
     }
+    Ok(())
+}
+
+/// What an ask to install or update a plugin says of it in the ask's title
+/// beside its name: its version, one its manifest may say
+/// (`places::plugin_version_ok`), and what it asks to reach and read, each
+/// plain text on one line. A thread's is refused before it is asked, and
+/// the command itself here, whoever sends it.
+pub(crate) fn plugin_said_plain(version: &str, permissions: &PluginPermissions) -> R<()> {
+    named(version, "the plugin's version")?;
+    if let Some(long) = pill_proto::places::plugin_version_long(version) {
+        return invalid(format!("the plugin's version {long}"));
+    }
+    if !pill_proto::places::plugin_version_ok(version) {
+        return invalid("the plugin's version is not one such as `1.0.0` or `1.0.0-rc.1`: MAJOR.MINOR.PATCH, in plain letters, digits, `.`, `-` and `+`");
+    }
+    for (asked, what) in [(&permissions.network, "a host it may reach"), (&permissions.files, "a file it may read")] {
+        for one in asked {
+            pill_proto::places::check_plain_name(what, one).or_else(invalid)?;
+        }
+    }
+    Ok(())
+}
+
+fn plugin_parts(a: &PluginInstall) -> R<()> {
+    plugin_id_new(a.id.trim())?;
     named(&a.name, "the plugin's name")?;
     named(&a.kind, "the plugin's kind")?;
     offered(
@@ -63,14 +98,11 @@ fn offered(
     permissions: &PluginPermissions,
     offers: &PluginOffers,
 ) -> R<()> {
-    named(version, "the plugin's version")?;
+    plugin_said_plain(version, permissions)?;
     if !hash.starts_with("sha256:") || hash.len() <= "sha256:".len() {
         return invalid("the manifest's hash is `sha256:` and its digest");
     }
     named(package, "the folder the package is in")?;
-    for host in &permissions.network {
-        named(host, "a host it may reach")?;
-    }
     for kind in &offers.addresses {
         if !ADDRESS_KINDS.contains(&kind.as_str()) {
             return invalid(format!(
@@ -107,13 +139,14 @@ fn plugin_row(a: &PluginInstall) -> Plugin {
 /// [`plugin_parts`]: what pill.dev ships is brought up to date by it at each
 /// start, and one kept from before the rule is changed without its name.
 pub(crate) fn plugin_install(ctx: &mut Ctx, a: &PluginInstall) -> R<Output> {
-    plugin_parts(a)?;
-    plugin_name_plain(&a.name)?;
     // `dev.pill` and `dev.pill.*` are what pill.dev ships: only the hub
     // installs those (`HubPluginBuiltIn`), never a member or an agent.
+    // Said first, so `Dev.Pill.x` is told whose it is, not how it is written.
     if pill_proto::integrations_exec::is_reserved_built_in_id(a.id.trim()) {
         return invalid(pill_proto::integrations_exec::reserved_id_refused());
     }
+    plugin_parts(a)?;
+    plugin_name_plain(&a.name)?;
     match &a.source {
         PluginSource::BuiltIn => {
             return invalid("what pill.dev ships, the hub installs itself");

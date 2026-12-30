@@ -211,7 +211,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // take (their Vision too), opens no capabilities of a subscription's
     // models to change (an API provider's open by `provider_model_picker` as
     // well), and marks no attached file "by path".
-    redpill("multimodal_input_controls", "What a model takes as input, set by hand"),
+    stable("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The hub waits for it too: unsaid, it reads no models.dev for an API
     // provider's models, answers no `models.search`, and offers its agents
@@ -397,7 +397,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its agents' tools wait for it too (`WayIn::offers_feature`):
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
-    redpill("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
+    stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
     // Merged ahead of its tools and its screens: nothing of it is served or
     // drawn yet. It moves on once a sandbox's screen can be started, watched
     // and taken over from the app.
@@ -405,6 +405,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
+    // The record takes and keeps a provider's routing, and the scheduler holds
+    // to it, whatever is said here; a hub from before it drops the fields
+    // unsaid, so the app draws and sends them only where this is said.
+    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -587,6 +591,7 @@ mod tests {
             crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
+            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -599,19 +604,6 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
-        }
-    }
-
-    /// A card put on file, until it has been lived with on Redpill.
-    #[test]
-    fn a_card_is_saved_on_file_by_a_redpill_build_and_no_public_one() {
-        let id = crate::vault::VAULT_CARD_SAVE_FEATURE;
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let token = format!("{FEATURE_PREFIX}{id}");
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
-        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-vault_card_save")));
-        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
         }
     }
 
@@ -704,19 +696,6 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
             assert!(says(channel, Some("view_open_links")) && !says(channel, Some("all,-view_open_links")), "{channel:?}");
-        }
-    }
-
-    /// Until it has been lived with on Redpill, a public build says nothing of
-    /// the PDFs, audio and video a model takes, unless told to.
-    #[test]
-    fn what_a_model_takes_is_set_on_a_redpill_build_and_no_public_one() {
-        const ID: &str = "multimodal_input_controls";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
-        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
 

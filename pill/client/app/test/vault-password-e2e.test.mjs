@@ -899,7 +899,7 @@ const LIAR = "Bupa only. No one";
 const SAVE = ".akv [data-kind=card_save]";
 
 test("a card saved on file: read with its risk, allowed by its owner's own press, with the Vault password where one is on", { timeout: 300_000 }, async (t) => {
-  const app = await vaultApp({ features: "vault_sync_ui,vault_card_save", signal: t.signal });
+  const app = await vaultApp({ signal: t.signal });
   try {
     await app.listen();
     const { project, thread } = stock(app);

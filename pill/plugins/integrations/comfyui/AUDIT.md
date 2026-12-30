@@ -257,3 +257,9 @@ One poll every 10 s, on the read-only list: `jobs.status_changed`, `comfy --wher
 - **Plain HTTP.** comfy-cli speaks `http://` only. For a server on another machine, use a private network.
 - **Long runs and the call timeout.** A `run --wait` of a long video workflow can outlive the runner's default 120 s call timeout. `agent_hints` shows the other way: submit without `--wait`, then `jobs wait <id> --timeout 100` until the job finishes.
 - **`discover` lists every command.** That includes the blocked ones, which pill refuses with a blocked-command error.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 1.32.0: `comfy download` without `--out-dir` writes to the governing project's `outputs/`, else the `default_project_dir` config key's, else `./outputs`, which is the run's own folder. The examples and safety note pass an absolute `--out-dir`.

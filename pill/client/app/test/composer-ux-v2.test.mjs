@@ -1192,6 +1192,237 @@ test("a turn runs in a narrow pane: /model opens over the composer once its chip
   }
 });
 
+/** Where it runs, as it is open: its list, the place chosen in it, and what of them is in sight, clear of the band its top fades in; `gutter`, the room past that place's end for the scrollbar. `foot` tells a phone's sheet still rising from one at rest. */
+const PLACES = `(() => {
+  const p = document.querySelector('.pkp.plp[data-open]');
+  if (!p) return null;
+  const list = p.querySelector('.pkl'), on = list.querySelector('[role=option][aria-selected=true]'), head = p.querySelector('.pkh');
+  const box = (e) => e.getBoundingClientRect(), n = (x) => Math.round(x * 10) / 10, whole = (e, by) => box(e).top >= box(by).top - 0.5 && box(e).bottom <= box(by).bottom + 0.5;
+  const rows = [...list.querySelectorAll('[role=option]')];
+  return {
+    chosen: on?.textContent ?? null, seen: !!on && whole(on, list) && box(on).top >= box(list).top + parseFloat(getComputedStyle(list).paddingTop) - 0.5, gutter: on && n(box(list).right - box(on).right), head: whole(head, p), long: list.scrollHeight > list.clientHeight + 1, at: list.scrollTop, panel: p.scrollTop, page: document.scrollingElement.scrollTop,
+    rows: rows.length, least: n(Math.min(...rows.map((r) => box(r).height))), round: rows.every((r) => parseFloat(getComputedStyle(r).borderRadius) >= 12), inside: box(p).top >= 0 && box(p).bottom <= innerHeight + 0.5, foot: n(box(p).bottom),
+    spilt: rows.filter((r) => [...r.querySelectorAll('.pkn,.pka')].some((c) => !whole(c, r))).map((r) => r.textContent),
+  };
+})()`;
+
+test("the pickers over a composer: Where it runs opens on the place chosen, its rows a finger's; each is held to its pane as that narrows, stays as its chip comes back, and goes with its row or the address", { timeout: 600_000 }, async (t) => {
+  const app = await appOn("none,composer_superpowers,composer_ux_v2", { signal: t.signal });
+  let chain = null;
+  try {
+    await app.until(offered, 30_000);
+    chain = addChain(app.hub);
+    await holdThreads(app);
+    const project = app.world.projects[0], studio = `node:${rows(app.hub, "node").find((n) => n.name === "Studio server").id}`;
+    const astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex" };
+    const WORDS = "Leave out the excess, I know it already", DRAFT = Array.from({ length: 16 }, (_, i) => `line ${i} of a long draft`).join("\n");
+    const OPEN = `document.querySelector('.u-mp[data-open], .pkp.plp[data-open]')`;
+    const begin = async (title, project, as) => {
+      const id = made(app, "thread.create", { title, project, harness: "claude-code" });
+      made(app, "thread.set_target", { thread: id, target: studio });
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
+      made(app, "thread.send", { thread: id, text: "show me live work" });
+      await app.until(`(${ends}).includes('Stop') && __pill.the().row('thread', ${J(id)})?.state === 'running'`, 40_000).catch(say(app, ends));
+      await app.run(`(__keep(${J(id)}, ${J({ ...as, state: "running", queued: [] })}), __still(${J(id)}))`);
+      return id;
+    };
+    const size = async (touch, width, height) => {
+      if (touch) return finger(app, width, height);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === ${width}`, 10_000);
+    };
+    /** `/model`, with `text` in the composer: opens what the composer offers, and gives it once it stands still. */
+    const slash = async (text, seen = PICKER) => {
+      await words(app, text);
+      await app.until(`(${ends}).join() === ${J(text ? "Stop,Queue,Steer" : "Stop")}`, 5_000).catch(say(app, ends));
+      await app.run(`(${M}.focus(), getSelection().selectAllChildren(${M}), getSelection().collapseToEnd(), true)`);
+      await app.send("Input.insertText", { text: text ? " /mod" : "/mod" });
+      await app.until(`${listOpen} && (${names}).length > 0`, 10_000).catch(say(app, `${M}.value`));
+      await key(app, "Enter");
+      await app.until(`!!${OPEN}`, 5_000).catch(say(app, `document.activeElement?.outerHTML.slice(0, 200)`));
+      return unmoved(app, seen);
+    };
+    const shut = async () => {
+      await key(app, "Escape");
+      await app.until(`!document.querySelector('.u-mp, .pkp.plp') && !${FORM}.closest('[inert]')`, 5_000).catch(say(app, PICKER));
+    };
+    const gone = (why) => app.until(`!${OPEN}`, 3_000).catch(async () => assert.fail(`still open ${why}: ${J(await app.run(PICKER))}`));
+
+    const last = { target: studio }, among = { target: `sandbox:${chain.ids["boat.dev"]}` };
+    const long = (m, where, place = "Studio server") => {
+      assert.ok(m?.long, `${where}: the list has more than it has room for: ${J(m)}`);
+      assert.ok(m.chosen === place && m.seen && m.at > 0, `${where}: scrolled to the place chosen: ${J(m)}`);
+      assert.ok(m.gutter >= 8, `${where}: the scrollbar beside the place chosen, not over it: ${J(m)}`);
+      assert.deepEqual(m.spilt, [], `${where}: each row as high as its words: ${J(m)}`);
+      assert.deepEqual([m.head, m.panel, m.page, m.inside, m.round], [true, 0, 0, true, true], `${where}: only its list has scrolled: ${J(m)}`);
+    };
+    step("a mouse, a narrow and low window, a long draft: on the place chosen, its rows as low as ever");
+    await size(false, 1440, 900);
+    const work = await begin("Many places, a mouse", project, last);
+    await size(false, 620, 560);
+    let m = await slash(DRAFT, PLACES);
+    long(m, "620 mouse");
+    assert.equal(m.least, 32, J(m));
+    await shut();
+    await app.run(`__keep(${J(work)}, ${J(among)})`);
+    long(await slash(DRAFT, PLACES), "620 mouse, a place among the others", "boat.dev");
+    await shut();
+    await app.run(`__keep(${J(work)}, ${J(last)})`);
+
+    step("the turn over with it open over the composer: it stays where it stands");
+    for (const [at, text] of [["a project", WORDS], ["Home", WORDS]]) {
+      const id = at === "Home" ? await (async () => { await size(false, 1440, 900); return begin("Home, a mouse", null, astra); })() : work;
+      await size(false, 620, 900);
+      const stood = await slash(text);
+      assert.equal(stood.chip, null, `${at}: its chip has stepped out: ${J(stood)}`);
+      await app.run(`__keep(${J(id)}, { state: "asleep" })`);
+      await app.until(`(${ends}).join() === 'Send'`, 5_000).catch(say(app, ends));
+      const now = await unmoved(app, PICKER);
+      assert.ok(now?.chip, `${at}: its chip is back: ${J(now)}`);
+      assert.deepEqual([now.l, now.r, now.b], [stood.l, stood.r, stood.b], `${at}: ${J(stood)} to ${J(now)}`);
+      await shut();
+      await app.run(`__keep(${J(id)}, { state: "running" })`);
+    }
+
+    /** The window narrowed and widened under a picker over the composer: never wider than the composer is by then. */
+    const narrowed = async (what, from) => {
+      await size(false, from, 900);
+      const wide = await slash(WORDS);
+      assert.deepEqual([wide.what, wide.chip, wide.l, wide.r], [what, null, wide.shape.l, wide.shape.r], `as wide as the composer: ${J(wide)}`);
+      await size(false, 620, 900);
+      const less = await unmoved(app, PICKER);
+      assert.ok(less && less.shape.r - less.shape.l < wide.shape.r - wide.shape.l, `the composer is narrower: ${J(less)}`);
+      assert.deepEqual([less.l, less.r], [less.shape.l, less.shape.r], `and so is the picker: ${J(less)}`);
+      await size(false, from, 900);
+      const again = await unmoved(app, PICKER);
+      assert.deepEqual([again?.l, again?.r], [wide.l, wide.r], J(again));
+    };
+    step("the window narrowed and widened under the model picker: never wider than the composer it stands on");
+    await narrowed("model", 632);
+
+    step("its row put away under it, as dictation does: closed, on the composer or on its chip, and not back with the row");
+    const hide = (on) => app.run(`(${FORM}.querySelector('.comp-r').style.display = ${J(on ? "none" : "")}, true)`);
+    const putAway = async (why) => {
+      await hide(true);
+      await gone(why);
+      await hide(false);
+      await sleep(400);
+      assert.equal(await app.run(`!!${OPEN}`), false, `${why}: back with its row`);
+    };
+    await putAway("the model picker over the composer");
+    await words(app, "");
+    await size(false, 1440, 900);
+    await unmoved(app, ACTS);
+    for (const chip of [".u-mp-chip", ".u-mp-place"]) {
+      await click(app, `.cmp .comp-r > ${chip}`);
+      await app.until(`!!${OPEN}`, 5_000);
+      await unmoved(app, PICKER);
+      await putAway(`on its chip, ${chip}`);
+    }
+    await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: work } })}), true)`);
+    await app.until(`location.hash.includes(${J(work)}) && !!document.querySelector('.cmp .comp-r > .u-mp-place')`, 20_000);
+    await narrowed("place", 664);
+    await putAway("Where it runs over the composer");
+
+    /** Goes to the thread's Lineage and back, with Where it runs open: on another address, and on the same thread's own again. */
+    const lineage = async (id, on) => {
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id, ...(on ? { lineage: true } : {}) } })}), true)`);
+      await app.until(`location.hash.includes('lineage') === ${on}`, 10_000);
+    };
+    const kinds = [["the list", last, ".u-mp-place:not(.pkc-lock)"], ["the locked place's note", { target: studio.replace("node:", "vm:") }, ".pkc-lock"]];
+    step("the address changed on a desktop, the composer in sight throughout: the list and the locked place's note each closed");
+    await size(false, 1440, 900);
+    await words(app, "");
+    const stayed = [];
+    for (const [what, as, chip] of kinds) {
+      await app.run(`__keep(${J(work)}, ${J(as)})`);
+      await app.until(`!!document.querySelector(${J(`.cmp .comp-r > ${chip}`)})?.getClientRects().length`, 10_000).catch(say(app, ACTS));
+      await unmoved(app, ACTS);
+      await click(app, `.cmp .comp-r > ${chip}`);
+      await app.until(`!!${OPEN} && ${OPEN}.matches('.pkp-lock') === ${chip === ".pkc-lock"}`, 5_000).catch(say(app, PICKER));
+      await unmoved(app, PICKER);
+      await lineage(work, true);
+      await sleep(1000);
+      assert.ok(await app.run(`document.querySelector(${J(`.cmp .comp-r > ${chip}`)}).getClientRects().length > 0`), `${what}: its chip is in sight still, so only the address closes it`);
+      if (await app.run(`!!${OPEN}`)) stayed.push(what), await shut();
+      await lineage(work, false);
+      await sleep(400);
+      assert.equal(await app.run(`!!${OPEN}`), false, `${what}: back with the address`);
+    }
+    assert.deepEqual(stayed, [], "still open on another address");
+    await app.run(`__keep(${J(work)}, ${J(last)})`);
+
+    step("a finger, a tablet's narrow window and a phone: on the place chosen, each row 44 at least");
+    await size(true, 834, 1194);
+    const touched = await begin("Many places, a finger", project, last);
+    for (const [width, height, text] of [[615, 700, DRAFT], [390, 560, WORDS]]) {
+      await size(true, width, height);
+      m = await slash(text, PLACES);
+      long(m, `${width} touch`);
+      assert.ok(m.least >= 44, `${width}: a finger's rows: ${J(m)}`);
+      if (width === 615) {
+        // Once a person has scrolled it, it is theirs.
+        await app.run(`(() => { const l = document.querySelector('.pkp.plp .pkl'); l.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); l.scrollTop = 0; return true; })()`);
+        await size(true, width, height - 24);
+        assert.equal((await unmoved(app, PLACES)).at, 0, "left where they put it");
+      }
+      if (width !== 390) await shut();
+    }
+
+    step("the address changed under a phone's sheet whose chip has stepped out: closed, on the same thread's own screen too");
+    await lineage(touched, true);
+    await gone("on another screen of the thread");
+    await lineage(touched, false);
+    await app.until(`!!${M}`, 10_000);
+    await sleep(400);
+    assert.equal(await app.run(`!!${OPEN}`), false, "and not back with it");
+
+    step("a phone: once the address has closed what /model opened, the chip's own sheet gives the focus back to its chip, never to the words, which would bring the keyboard up");
+    await size(true, 390, 844);
+    for (const [what, as, chip] of kinds) {
+      const at = `.cmp .comp-r > ${chip}`;
+      await app.run(`__keep(${J(touched)}, ${J({ ...as, state: "running" })})`);
+      await slash(WORDS);
+      await lineage(touched, true);
+      await gone(`${what}, on another address`);
+      await lineage(touched, false);
+      // The turn over, its chip is back beside the words.
+      await app.run(`__keep(${J(touched)}, { state: "asleep" })`);
+      await app.until(`!!document.querySelector(${J(at)})?.getClientRects().length`, 10_000).catch(say(app, ACTS));
+      await unmoved(app, ACTS);
+      assert.equal(await app.run(`document.activeElement === ${M}`), false, `${what}: the words took the focus as the address came back`);
+      await tap(app, at);
+      await app.until(`!!${OPEN}`, 5_000).catch(say(app, ACTS));
+      await unmoved(app, PICKER);
+      await shut();
+      await sleep(400);
+      const focus = await app.run(`(() => { const e = document.activeElement; return { words: e === ${M}, chip: e === document.querySelector(${J(at)}), is: e?.className ?? null }; })()`);
+      assert.deepEqual([focus.words, focus.chip], [false, true], `${what}: ${J(focus)}`);
+    }
+
+    step("a phone: a task's holders, more than there is room for, which share these lists' rules: scrolled to the one chosen, out to the popover's own edges");
+    const scope = { kind: "project", project }, held = ["Researcher", "Copy editor", "Data analyst", "Bookkeeper", "Translator", "Release manager", "Support", "Archivist"].map((name, i) => made(app, "role.create", { scope, name, harness: i % 2 ? "codex" : "claude-code" }));
+    const task = rows(app.hub, "item").find((i) => i.title === "Restart the dashboard proxy on dev"), outcome = rows(app.hub, "outcome").find((o) => o.title === "Companion app v1");
+    made(app, "item.hold", { item: task.id, holder: { kind: "agent", role: held[6] }, auto_dispatch: false });
+    await app.run(`(__pill.go(${J({ project, screen: { kind: "outcome", id: outcome.id, item: task.id } })}), true)`);
+    await app.until(`document.querySelector('.itm .chip')?.textContent.includes('Support')`, 20_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+    await app.run(`(document.querySelector('.itm .chip').click(), true)`);
+    await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Archivist'))`, 10_000);
+    const holders = await unmoved(app, `(() => {
+      const p = document.querySelector('.hdp[data-open]'), list = p.querySelector('.pkl'), on = list.querySelector('[role=option][aria-selected=true]'), c = getComputedStyle(list);
+      const n = (x) => Math.round(x * 10) / 10, [P, L, R] = [p, list, on].map((e) => e?.getBoundingClientRect());
+      return { chosen: on?.querySelector('.pkn').textContent.trim(), long: list.scrollHeight > list.clientHeight + 1, at: list.scrollTop, panel: p.scrollTop, top: n(L.top - P.top), right: n(P.right - L.right), gutter: R && n(L.right - R.right), seen: !!R && R.top >= L.top - 0.5 && R.bottom <= L.bottom + 0.5, fades: (c.maskImage || c.webkitMaskImage) !== 'none' };
+    })()`);
+    assert.ok(holders.long && holders.at > 0 && holders.panel === 0 && holders.chosen === "Support" && holders.seen, `its list scrolled to the holder chosen: ${J(holders)}`);
+    assert.deepEqual([holders.top, holders.right], [0, 0], `the list's top and right edges are the popover's: ${J(holders)}`);
+    assert.ok(holders.gutter >= 8 && !holders.fades, `the scrollbar clear of the rows, which fade under nothing: ${J(holders)}`);
+  } finally {
+    chain?.done();
+    await app.close();
+  }
+});
+
 test("on a phone the composer stays open under the snippets and the vault's picker, though the focus is in their own field", { timeout: 120_000 }, async (t) => {
   // Both of the composer's parts at once, as a Redpill hub offers them.
   const app = await appOn("none,composer_superpowers,composer_ux_v2", { signal: t.signal });

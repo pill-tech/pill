@@ -101,10 +101,10 @@ fn with_ticks<T>(conn: &Connection, step: u32, total: u32, run: impl FnOnce() ->
 
 /// The shape of the tables this build writes.
 #[cfg(not(feature = "next-schema"))]
-pub const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub const CURRENT_SCHEMA_VERSION: u32 = 22;
 /// A build one step ahead, for the upgrade tests (the `next-schema` feature).
 #[cfg(feature = "next-schema")]
-pub const CURRENT_SCHEMA_VERSION: u32 = 22;
+pub const CURRENT_SCHEMA_VERSION: u32 = 23;
 
 /// Makes a record's tables whole at one version, on an empty file.
 pub type Create = fn(&Connection) -> rusqlite::Result<()>;
@@ -183,6 +183,9 @@ impl std::fmt::Debug for Migration {
 /// before cannot read, and a View's approvals say which rules and which
 /// schedule they were given for, which one would drop unread, running a
 /// script on a schedule nobody approved.
+/// Version 22 changes no table: from it a sandbox provider's sizes may hold
+/// a fraction of a GiB (E2B's default, `0.5`), which a build before cannot
+/// read, so a record that may hold one is refused by one untouched.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -289,9 +292,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "Views' requests for folders, and what their approvals were given for",
         up: schema::mark_view_consent,
     },
-    #[cfg(feature = "next-schema")]
     Migration {
         to: 22,
+        name: "fractional_ram_gb",
+        up: schema::mark_fractional_ram_gb,
+    },
+    #[cfg(feature = "next-schema")]
+    Migration {
+        to: 23,
         name: "every event's kind, backfilled and indexed (the upgrade tests' step)",
         up: schema::create_next,
     },

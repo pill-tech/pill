@@ -215,7 +215,10 @@ fn describe_answers_without_a_key_or_the_network() {
     assert_eq!((out.code, out.json["name"].as_str(), out.json["secrets"].clone()), (0, Some("E2B"), json!(["E2B_API_KEY"])), "{}", out.stdout);
     assert!(out.took < Duration::from_secs(2));
     assert!(f.control.seen().is_empty());
-    assert_eq!(out.json["resources"]["default_vcpu"], 2);
+    assert_eq!((&out.json["resources"]["default_vcpu"], &out.json["resources"]["default_ram_gb"]), (&json!(2), &json!(0.5)));
+    assert_eq!(out.json["resources"]["sizes"][0], json!({ "name": "default", "vcpu": 2, "ram_gb": 0.5 }));
+    // Whole GiB stay integers, as an older hub reads them.
+    assert!(out.stdout.contains(r#""ram_gb":8"#) && !out.stdout.contains("8.0"), "{}", out.stdout);
 }
 
 #[test]
@@ -237,6 +240,45 @@ fn create_makes_a_private_sandbox_with_pill_s_metadata_and_its_work_folder() {
     assert_eq!(started(&start), ("mkdir -p /home/user/work".to_owned(), false));
     assert_eq!(start.header("e2b-sandbox-id"), Some(ID));
     hosts_kept_apart(&f);
+}
+
+/// A control plane whose account may not resize a template, as E2B answers.
+fn fixed_size(req: &Seen) -> Reply {
+    if req.path() == "/v2/sandboxes" && (req.body.get("cpuCount").is_some() || req.body.get("memoryMB").is_some()) {
+        return Reply::json(400, json!({ "code": 400, "message": "Resizable templates are not enabled for your team" }));
+    }
+    control(req)
+}
+
+#[test]
+fn a_size_the_account_may_not_ask_for_is_size_refused() {
+    let f = fixture_with(fixed_size, envd);
+    let base = ["create", "--image", "default", "--thread", "t", "--ttl", "1800"];
+    for size in [&["--size", "small"][..], &["--size", "medium"], &["--size", "large"], &["--vcpu", "4"], &["--ram-gb", "2"]] {
+        let out = f.plugin.run(&[&base[..], size].concat());
+        assert_eq!((out.code, out.error_code()), (1, Some("size_refused")), "{size:?}: {}", out.stdout);
+        assert!(out.stdout.contains("Resizable templates are not enabled for your team") && out.stdout.contains("via `template` in the credential") && !out.stdout.contains("E2B_TEMPLATE"), "{}", out.stdout);
+    }
+    // The template as it comes: asked for with no size, and made.
+    for size in [&[][..], &["--size", "default"]] {
+        let out = f.plugin.run(&[&base[..], size].concat());
+        assert_eq!((out.code, out.json["image"].as_str()), (0, Some("default")), "{size:?}: {}", out.stdout);
+        let body = f.control.seen().into_iter().rev().find(|r| r.path() == "/v2/sandboxes").unwrap().body;
+        assert!(body.get("cpuCount").is_none() && body.get("memoryMB").is_none(), "{body}");
+    }
+}
+
+#[test]
+fn a_refusal_of_no_size_is_never_size_refused() {
+    fn refuses(req: &Seen) -> Reply {
+        if req.path() == "/v2/sandboxes" {
+            return Reply::json(400, json!({ "code": 400, "message": "template memory settings are invalid" }));
+        }
+        control(req)
+    }
+    let f = fixture_with(refuses, envd);
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t", "--size", "default"]);
+    assert_eq!((out.code, out.error_code()), (1, Some("http_400")), "{}", out.stdout);
 }
 
 /// A control plane on a Hobby account: any time to live past an hour is
@@ -947,7 +989,7 @@ fn a_json_credential_names_the_domain_and_is_never_shown() {
 fn values_are_checked_before_anything_is_asked() {
     let f = fixture();
     for (args, code) in [
-        (vec!["create", "--image", "default", "--thread", "t", "--size", "medium"], "invalid_input"),
+        (vec!["create", "--image", "default", "--thread", "t", "--size", "huge"], "invalid_input"),
         (vec!["create", "--image", "default", "--thread", "t", "--vcpu", "0"], "invalid_input"),
         (vec!["create", "--image", "default", "--thread", "t", "--ram-gb", "33"], "invalid_input"),
         (vec!["create", "--image", "default", "--thread", "t", "--inbound", "closed"], "bad_args"),

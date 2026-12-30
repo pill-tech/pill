@@ -131,3 +131,9 @@ Left to Standard on purpose:
 - `platform status`: opens a browser on the machine unless `--json` is given.
 - `redis *`, `mpg *`, `tokens list`: may print connection strings, or say what a sign-in can do.
 - `history`: deprecated by upstream.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 0.5.33: `fly deploy [WORKING_DIRECTORY]` builds from the working folder and reads `fly.toml` there unless given `-c`, and takes the app from `--app`, `FLY_APP` or `fly.toml`. A safety note tells agents to pass `-a` and the app's folder by absolute path.

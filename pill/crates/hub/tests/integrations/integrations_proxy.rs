@@ -12049,6 +12049,34 @@ async fn a_large_output_file_outlives_one_dropped_connection() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// A studio that restarts or stops before a large output is read back says
+/// its read never ran: the caller is told the output is lost and the command
+/// ran, never that it did not, which would have it run again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_output_lost_to_a_restart_is_never_said_to_be_a_run_that_never_was() {
+    use pill_proto::integrations_exec::{restarting_reason, stopping_reason, OutputSpool};
+    let mut w = World::open("integrations-output-file-restart", &streaming_features(), Runs::LaptopSaves).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    // One piece, asked for once; or more, the first asked for once more.
+    for (bytes, asks) in [(99, 1), ((1 << 20) + 99, 2)] {
+        for reason in [restarting_reason("0.2.0"), stopping_reason("told by a signal")] {
+            let call = w.call(EXEC_TOOL, json!({ "integration": "github", "args": ["run", "download", "42"], "output_file": "out/a.bin" })).await;
+            laptop_stats(&mut w, "/work/runner/out/a.bin", None).await;
+            studio_keeps(&mut w, OutputSpool { token: KEPT_TOKEN.into(), bytes, sha256: "ab".repeat(32) }, None).await;
+            for ask in 0..=asks {
+                let order = w.studio_answers(IntegrationResult::Refused { reason: reason.clone() }).await;
+                let IntegrationOp::ReadOutputPiece { offset: 0, length, release, .. } = order.op else { panic!("{:?}", order.op) };
+                assert_eq!(length == 0 && release, ask == asks, "its reads, then let go of");
+            }
+            let why = w.result(&call).await.error.expect("not written");
+            assert_eq!(why, "gh ran (exit 0) but `output_file` was not written: its machine restarted or stopped before the rest of its output could be read. The command itself did run: check what it did before running it again", "{reason}");
+            laptop_saves_nothing_more(&mut w).await;
+        }
+    }
+    let _ = (&w.hub, &w.laptop_id);
+}
+
 /// A run whose large output its machine could not keep ran all the same:
 /// said with how it ended and why, nothing staged, nothing asked for again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -12794,12 +12822,16 @@ async fn an_approved_email_spends_its_yes_only_on_a_machine_that_is_there() {
     // A direct send is refused before any machine is asked.
     assert!(w.refused(EXEC_TOOL, json!({ "integration": "emails", "args": ["message", "add", "--send"] })).await.contains("outward_draft"));
 
-    // Refused by the machine: not sent, unless it had started.
-    for (reason, said) in [("himalaya could not start: no such file", "Not sent: "), ("himalaya timed out after 90s", "Not confirmed: "), ("himalaya's `stdin` could not be written: broken pipe", "Not confirmed: ")] {
+    // Refused by the machine: not sent, unless it had started. One that
+    // restarts or stops never began it, whatever it stops for.
+    use pill_proto::integrations_exec::{restarting_reason, stopping_reason};
+    let (restarting, stopping, slow) = (restarting_reason("0.2.0"), stopping_reason("told by a signal"), stopping_reason("its hub timed out after 90s"));
+    for (reason, said) in [(restarting.as_str(), "Not sent: "), (stopping.as_str(), "Not sent: "), (slow.as_str(), "Not sent: "), ("himalaya could not start: no such file", "Not sent: "), ("himalaya timed out after 90s", "Not confirmed: "), ("himalaya's `stdin` could not be written: broken pipe", "Not confirmed: ")] {
         let ask = approve(&mut w, "Pill Ops <ops@pill.dev>");
         let call = w.call(tool, json!({ "ask": ask, "part": "p1" })).await;
         w.studio_answers(IntegrationResult::Refused { reason: reason.into() }).await;
-        assert!(w.result(&call).await.error.is_some());
+        let told = w.result(&call).await.error.expect("not sent as far as is known");
+        assert!(told.starts_with(&said.to_lowercase()), "{told}");
         let (used, status, line) = summary(&mut w, &ask);
         assert!(used && status == "cancelled" && line.starts_with(said), "{status} {line}");
     }

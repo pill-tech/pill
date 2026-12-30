@@ -586,6 +586,106 @@ fn a_purged_ask_is_indexed_as_it_reads_now_and_by_nothing_it_was() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The first page of the index over Memory's documents, which SQLite can
+/// neither drop nor rename once it is damaged: swapped for `with` in the
+/// closed record's file, and given as it was.
+fn swap_scope_page(path: &std::path::Path, with: Option<&[u8]>) -> Vec<u8> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let (page, size): (i64, i64) = conn.query_row("SELECT rootpage, (SELECT page_size FROM pragma_page_size) FROM sqlite_master WHERE name = 'curated_doc_scope'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    drop(conn);
+    let (page, size) = (page as usize, size as usize);
+    let mut bytes = std::fs::read(path).unwrap();
+    let at = (page - 1) * size..page * size;
+    let was = bytes[at.clone()].to_vec();
+    bytes[at].copy_from_slice(with.unwrap_or(&vec![0; size]));
+    std::fs::write(path, bytes).unwrap();
+    was
+}
+
+/// A purge made while Memory's index is out of use (a damaged page keeps it
+/// from being made again) does not reach it. Once it is in use again it
+/// holds nothing of what was purged all the same: no word, no title an ask
+/// or a page went by, no phrase of an enrichment, and no page superseded by
+/// what it said.
+#[test]
+fn a_purge_made_while_the_index_is_out_of_use_is_not_undone_when_it_is_in_use_again() {
+    let dir = std::env::temp_dir().join(format!("pill-retention-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let p = w.project("Launch");
+    let worker = w.thread(Some(&p), "Read the mail");
+    let t0 = w.now;
+    let written = |slug: &str, title: &str, body: &str, expected: Option<u32>, sources: Vec<RetentionSource>| {
+        let Command::WikiWrite(write) = page(&p, slug, body, expected, sources) else { unreachable!() };
+        Command::WikiWrite(WikiWrite { title: Some(title.into()), ..write })
+    };
+    w.ok(World::agent(&worker), written("roster", "Plover roster", "The plover roster.", None, Vec::new()));
+    w.pass(60_000);
+    w.ok(World::agent(&worker), written("plan", "Kestrel plan", "Kestrel launch plan.", None, Vec::new()));
+    w.ok(World::agent(&worker), written("plan", "Zephyrine plan", "Zephyrine figures from the drive.", Some(1), vec![source(t0)]));
+    let ask = raised(&w.ok(World::agent(&worker), raise(&worker, "Zephyrine summary", "The zephyrine summary of the inbox is ready for review today.", vec![source(t0)])));
+    let hive = ask.for_hive.clone().expect("raised to its project's Hive");
+    w.ok(
+        World::agent(&hive),
+        Command::AskAnswer(AskAnswer {
+            retention_sources: vec![source(t0)],
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
+            ask: ask.id.clone(),
+            part: "p1".into(),
+            value: AnswerValue::Text { text: "Say the zephyrine total".into() },
+            through: "web".into(),
+            note: String::new(),
+            expect_rev: None,
+        }),
+    );
+    let (roster, plan) = (format!("wiki:{}", page_row(&w, &p, "roster").id), format!("wiki:{}", page_row(&w, &p, "plan").id));
+    let made_from = w.store.curated_enrich_source(&plan, 8).unwrap().unwrap();
+    let done = w.store.curated_apply_enrichment(&plan, &made_from.stamp, &["halcyon digest".into()], std::slice::from_ref(&roster)).unwrap();
+    assert_eq!((done.aliases, done.superseded), (1, 1), "the premise: {done:?}");
+    assert!(memory_found(&w, "zephyrine") == 2 && memory_found(&w, "halcyon") == 1, "the premise: found");
+    let now = w.now;
+    drop(w);
+
+    let sound = swap_scope_page(&path, None);
+    rusqlite::Connection::open(&path).unwrap().execute_batch("UPDATE curated_state SET dirty = 1").unwrap();
+    let hits = |store: &SqliteStore, words: &str| store.curated_search(&everything(store), words, CURATED_KINDS, None, None, 50).unwrap().len();
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert_eq!(hits(&store, "zephyrine plover"), 0, "the premise: out of use");
+    let purged = store.apply(&Envelope::new("purge", Actor::Hub, purge(None, None)), now).unwrap();
+    assert!(matches!(purged.output, Output::Done), "{:?}", purged.output);
+    assert!(skipped(&store.apply(&Envelope::new("again", Actor::Hub, purge(None, None)), now).unwrap()), "nothing would do it again");
+    drop(store);
+    // Still out of use at the next open, which says so anew.
+    assert_eq!(hits(&SqliteStore::open(&path).unwrap(), "zephyrine plover"), 0);
+
+    swap_scope_page(&path, Some(&sound));
+    let store = SqliteStore::open(&path).unwrap();
+    assert_eq!((hits(&store, "zephyrine"), hits(&store, "halcyon")), (0, 0), "nothing of it is found");
+    assert_eq!((hits(&store, "plover"), hits(&store, "kestrel")), (1, 1), "in use again, as the rows read now");
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let holding: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM curated_doc d LEFT JOIN curated_fts f ON f.rowid = d.fts \
+             WHERE lower(concat_ws(' ', d.title, d.path, f.title, f.heading, f.body)) GLOB '*zephyrine*' \
+                OR hex(f.alias) LIKE '%' || hex('ephyrine') || '%' OR hex(f.alias) LIKE '%' || hex('halcyon') || '%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(holding, 0, "no title, body or alias of it");
+    let edge: Option<String> = conn.query_row("SELECT superseded_by FROM curated_doc WHERE doc_id = ?1", [&roster], |row| row.get(0)).unwrap();
+    assert_eq!(edge, None, "and what it superseded stands again");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An item filed from the integration's data, and one dropped with a
 /// note of it, lose their words; where they are, their state and what
 /// waits on them stay; a clean item waiting on the first is untouched.

@@ -18,7 +18,7 @@ import type { GoTo } from "../areaPage";
 import { plainWords } from "../../shell/refusals";
 import { asSentence } from "./sentence";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
-import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
+import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
 import { REFUSED_MS, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
@@ -26,7 +26,7 @@ import type { Refused } from "./lateAnswer";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, lastErrorOf, listedName, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
+import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, hostsIn, lastErrorOf, listedIn, listedName, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
 import { ErrorDetailsRow, FactRows } from "./parts";
 import "../../i18n/catalogs/en/settingsInline";
 import { noteAfter } from "../../i18n/join";
@@ -181,9 +181,20 @@ export function doneSays(name: string, gone: readonly Gone[]): Refused & { durat
 const REFUSED = "your-browser-refused";
 /**
  * What had gone as that toast went up, kept past the page, which is made again each time it is come to: read only while
- * the toast is up, by the Disconnect that takes its place.
+ * the toast is up, by the Disconnect that takes its place, there or on a browser's own page (`takeRefused`).
  */
 let kept: readonly Gone[] = [];
+
+/**
+ * That toast taken down, as one of the browsers it called still connected has gone by its own page (Profile.tsx), and what
+ * it alone still said: each sign-in left behind, for the toast that takes its place (`doneSays`).
+ */
+export function takeRefused(): Gone[] {
+  const was = isToastOpen(REFUSED) ? kept.filter((g) => g.left) : [];
+  dismissToast(REFUSED);
+  kept = [];
+  return was;
+}
 
 // ------------------------------------------------------------------ the page
 
@@ -197,8 +208,8 @@ export function BrowserDetail(props: { entry: Entry; go: GoTo }): JSX.Element {
       const k = connectionOf(rows.connections(), e.id);
       if (!k) return [];
       const ps = shownProfiles(e.id, profilesNow(e, k, profilesOf(rows.profiles(), e.id), machines()));
-      const named = namedApart(ps, (p) => machineName(machines(), profileMachine(k, p)));
-      return [{ e, k, ps, named, h: health(e, k, named, machines(), Date.now(), (p) => browserOnline(e.id, p)) }];
+      const named = namedApart(ps, (p) => listedName(machines, profileMachine(k, p)));
+      return [{ e, k, ps, named, h: health(e, k, named, machines(), Date.now(), (p) => browserOnline(e.id, p), false, machines.loaded()) }];
     }),
   );
   /** What the offer names beside Your Browser's own tool: a child some machine here can run (Dia's, only with a Mac). */
@@ -289,12 +300,11 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const [placeOpen, setPlaceOpen] = createSignal(false);
   let placeRow: (() => HTMLElement | null) | undefined;
   /** A place's access to each backend, read together: its words, and which places have the same. */
-  const accessIn = (pl: PlaceRef) => props.sides.map((s) => ({ e: s.e, policy: policyFor(rows.policies(), pl.place, s.e.id), profiles: s.ps, on: (p: ProfileRow) => machineName(machines(), profileMachine(s.k, p)) }));
+  const accessIn = (pl: PlaceRef) => props.sides.map((s) => ({ e: s.e, policy: policyFor(rows.policies(), pl.place, s.e.id), profiles: s.ps, on: (p: ProfileRow) => listedName(machines, profileMachine(s.k, p)) }));
   const first = () => props.sides[0]!;
 
   // ---------------------------------------------------------------- runs on
   const hosts = () => [...new Set(listed().map((r) => r.node).filter(Boolean))];
-  const names = () => hosts().map((id) => machineIn(machines(), id));
 
   // ---------------------------------------------------------------- disconnect
   const [asking, setAsking] = createSignal(false);
@@ -308,7 +318,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   /** The browsers' machines; with none paired and no Dia, the connection's own. */
   const host = () => {
     const at = props.sides.find((s) => s.k.default_node_id)?.k.default_node_id;
-    return said(names(), "machines") || (at ? machineIn(machines(), at) : "");
+    return hostsIn(machines, hosts()) || (at ? listedIn(machines, at) : "");
   };
   const wakes = () => props.sides.flatMap((s) => wokenNames(wakesOf(routines(), s.e, places())));
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
@@ -323,7 +333,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     for (const s of over) {
       const names = browsersSay([s]);
       const one = s.ps.length === 1;
-      const at = one ? machineIn(machines(), profileMachine(s.k, s.ps[0]!)) : host();
+      const at = one ? listedIn(machines, profileMachine(s.k, s.ps[0]!)) : host();
       // Each browser's pairing revoked and each profile's secrets forgotten on its machine, then its connection.
       const a = await disconnectAll(s.e.id, s.k.id, s.ps, { pair: s.e.auth === "extension_pair", node: s.k.default_node_id });
       if (!a.ok) {
@@ -368,7 +378,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
           />
           <FactRows facts={reading() ? [] : (h().facts ?? [])} />
           <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() || reading() ? undefined : checked()} />
-          <Show when={!testing() && lastErrorOf(all())}>
+          <Show when={!testing() && lastErrorOf(all(), healthDetailLine(h(), all().length))}>
             {(x) => (
               <>
                 <LRow name={x().name} line={x().text} class="um-int-err" />
@@ -411,8 +421,8 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         <AccessRows
           of={e().name}
           places={places()}
-          says={(pl) => accessAcross(accessIn(pl))}
-          alike={(pl) => accessKeyAcross(accessIn(pl))}
+          says={(pl) => accessAcross(accessIn(pl), !reading())}
+          alike={(pl) => accessKeyAcross(accessIn(pl), !reading())}
           onOpen={(pl, row) => {
             placeRow = row;
             setPlace(pl);
@@ -422,11 +432,14 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       </LSection>
       <Show when={props.sides.length > 1} fallback={<RunsOn entry={first().e} k={first().k} profiles={first().ps} along={[]} />}>
         <LSection find="Runs on" name={t("settingsInline.channels.runs")} id="int-host">
-          <LRows label={t("settingsInline.channels.runs")}>
-            <For each={[...props.sides]} keyed={(s) => s.e.id}>
-              {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()]) || OTHER_BROWSERS()} />}
-            </For>
-          </LRows>
+          {/* Each named by its browsers, so none before they are known: never "Other browsers" on the way to "Chrome". */}
+          <Show when={!reading()}>
+            <LRows label={t("settingsInline.channels.runs")}>
+              <For each={[...props.sides]} keyed={(s) => s.e.id}>
+                {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()]) || OTHER_BROWSERS()} />}
+              </For>
+            </LRows>
+          </Show>
         </LSection>
       </Show>
       <WhatRuns entry={first().e} go={props.go} also={props.sides.slice(1).map((s) => s.e)} />

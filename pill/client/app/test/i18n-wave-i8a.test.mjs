@@ -40,7 +40,7 @@ test("every word the vault's package draws has one in each Chinese, and is as it
   // Those that hold a value of their own: seen for what they are, and never a name a person gave.
   await inLocale("zh-CN", () => {
     const seen = (w) => S.syncSaid(w) !== w;
-    for (const w of ["Only 2", "Never 1", "Behind 5h", "In 40m", "3 conflicts", "1 change not sent", "12m ago", "2d ago", "Just now", "now", "Ready on Studio Mac", "Not a domain: x y", "Check ftp://x"]) assert.ok(seen(w), w);
+    for (const w of ["Only 2", "Never 1", "Behind 5h", "In 40m", "3 conflicts", "1 change not sent", "1 login can't be read", "3 logins can't be read", "12m ago", "2d ago", "Just now", "now", "Ready on Studio Mac", "Not a domain: x y", "Check ftp://x"]) assert.ok(seen(w), w);
     for (const w of ["Never mind", "Only this one", "Visa 4242", "sam@example.com", "GitHub", "Behind the wall", "Ready player"]) assert.ok(!seen(w), w);
     assert.equal(S.syncSaid("12m ago"), "12 分钟前");
     assert.equal(S.syncSaid("2d ago"), "2 天前");

@@ -105,7 +105,7 @@ const RUNS = [false, true].map((finger) => ({ frames: FRAMES.filter((f) => f.fin
 if (EXTRA) RUNS.push({ frames: FRAMES.filter((f) => f.name === "phone"), finger: true, locales: ["zh-CN", "zh-TW"] });
 for (const { frames, finger, locales } of RUNS) {
   if (!frames.length) continue;
-  const app = await vaultApp({ features: ["vault_sync_ui", "vault_card_save", ...(locales[0] === "en" ? [] : ["i18n_chinese"]), ...WITH].join(","), width: frames[0].width, height: frames[0].height, webgl: true, chrome: finger ? FINGER : HOVER_FLAGS });
+  const app = await vaultApp({ features: ["vault_sync_ui", ...(locales[0] === "en" ? [] : ["i18n_chinese"]), ...WITH].join(","), width: frames[0].width, height: frames[0].height, webgl: true, chrome: finger ? FINGER : HOVER_FLAGS });
   try {
     await app.listen();
     const { project, thread } = stock(app);

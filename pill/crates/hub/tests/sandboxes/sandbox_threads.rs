@@ -307,6 +307,7 @@ async fn sandboxd(here: &Path) -> Sandboxd {
                     arch: None,
                     update: None,
                     tool_catalogs: Vec::new(),
+                    boot_id: None,
                     threads_dir: None,
                     home: None,
                     wire: WIRE_VERSION,
@@ -7369,6 +7370,118 @@ async fn a_sandbox_thread_saves_nothing_while_its_sandbox_is_gone_or_away() {
     wait_for("the dropped link to be seen", || links.live(&thread).is_none() && !s.hub.nodes.outbox().connected(&link)).await;
     assert!(links.thread_link(&thread).is_some(), "its sandbox still there, its link away");
     refused_by_every_save(&s.hub, &thread, saves(), SANDBOX_AWAY).await;
+    assert!(tokio::time::timeout(Duration::from_millis(400), mac.until("no file order on the Mac", file_order_of)).await.is_err(), "the Mac was sent a file order");
+}
+
+/// `files_send_to_node` (itm_01MB3CDF9ET4J81MNCSFQ5TBX0): a thread in a
+/// cloud sandbox sends a file of its workspace to the owner's Mac, with no
+/// ask: read over its sandbox's link alone, a piece of at most 1 MiB at a
+/// time, staged and committed on the Mac under what an agent may write
+/// there, the thread answered with none of its bytes. Another sandbox's
+/// link is no machine to send to, a key of the sandbox's is never read, and
+/// with its sandbox away nothing is read on the Mac in its stead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_thread_sends_a_file_of_its_workspace_to_the_owners_mac() {
+    use pill_proto::node_files::{FileCommitOutcome, FileStageReply, FileStatReply, FileVersion, STAGE_CHUNK_MOST};
+    use pill_proto::wire::{FileCommitResult, FileStageResult, FileStatResult, WriteAuthority, FILES_AGENT_WRITES_FEATURE, FILE_WRITE_FEATURE};
+    const THERE: &str = "/Volumes/ExternalSSD/build/app.zip";
+    let mut s = setup("sandbox-send", true).await;
+    let address = format!("ws://{}", s.hub.node_address());
+    let mac_id: NodeId = IdGen::new().id(7);
+    s.member.done("node.pair", json!({ "id": mac_id, "name": "MacBook", "public_key": pill_hub::keys::digest("the-macs-key") }));
+    let mut mac = match common::StandIn::hello_full(&address, mac_id.as_str(), "the-macs-key", None, false, &["durable_steer", FILE_WRITE_FEATURE, FILES_AGENT_WRITES_FEATURE]).await {
+        common::Greeted::Welcomed(node, _) => node,
+        common::Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let box_id: NodeId = IdGen::new().id(8);
+    s.member.done("node.pair", json!({ "id": box_id, "name": "Boat box", "public_key": pill_hub::keys::digest("the-boxs-key") }));
+    let _boxed = common::StandIn::welcomed_in_sandbox(&address, box_id.as_str(), "the-boxs-key", &["durable_steer", FILE_WRITE_FEATURE, FILES_AGENT_WRITES_FEATURE], "boat").await;
+    wait_for("the Mac and the box, connected", || s.hub.nodes.outbox().connected(&mac_id) && s.hub.nodes.outbox().connected(&box_id)).await;
+
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    let thread = s.member.created("thread.create", json!({ "project": project, "title": "Build", "harness": "a-harness" }));
+    s.member.done("thread.set_target", json!({ "thread": thread, "target": format!("sandbox:{}", s.provider.id) }));
+    let thread = ThreadId::parse(&thread).unwrap();
+    let links = s.hub.sandbox_links.clone();
+    let (l, t, p) = (links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { l.ensure_ready(&t, std::slice::from_ref(&p), EnsureOpts::default()).await });
+    let mut conn = s.sandboxd.next().await;
+    let link = made.await.unwrap().unwrap();
+    let mut b = links.binding(&thread).unwrap();
+    b.workspace = SANDBOX_WORK.into();
+    links.put_binding_for_tests(&b).unwrap();
+    let call = |args: serde_json::Value| {
+        let (way, thread) = (s.hub.way.clone(), thread.clone());
+        tokio::spawn(async move { pill_hub::file_write::call(&way, &thread, "files_send_to_node", &args).await })
+    };
+
+    // Over 1 MiB, no text: two chunks, each read over its link.
+    let whole: Vec<u8> = (0..(1usize << 20) + 4_321).map(|n| ((n * 7 + 3) % 256) as u8).collect();
+    let pending = call(json!({ "node": "MacBook", "from": "dist/app.zip", "path": THERE }));
+    let reads = async {
+        loop {
+            let order = conn.until("a read over the sandbox's link", |f| if let HubFrame::ReadFile(order) = f { Some(order.clone()) } else { None }).await;
+            assert_eq!(order.path, format!("{SANDBOX_WORK}/dist/app.zip"));
+            assert!(order.length.unwrap() <= STAGE_CHUNK_MOST);
+            let from = order.offset as usize;
+            let to = (from + order.length.unwrap() as usize).min(whole.len());
+            let piece = pill_proto::wire::FilePiece {
+                id: order.id.clone(),
+                path: order.path.clone(),
+                offset: order.offset,
+                size: whole.len() as u64,
+                length: (to - from) as u64,
+                base64: Some(pill_hub::pictures::base64_encode(&whole[from..to])),
+                ..Default::default()
+            };
+            conn.send(&NodeFrame::FilePiece(piece)).await;
+        }
+    };
+    let agent = WriteAuthority::agent(vec![thread.to_string()]);
+    let writes = async {
+        let mut staged: Vec<u8> = Vec::new();
+        let mut stages = 0;
+        loop {
+            match mac.until("an order on the Mac", |f| file_order_of(f).map(|_| f.clone())).await {
+                HubFrame::FileStat(order) => {
+                    assert_eq!((order.args.path.as_str(), &order.authority), (THERE, &agent));
+                    mac.send(&NodeFrame::FileStatResult(FileStatResult { id: order.id, reply: Some(FileStatReply { path: order.args.path, version: FileVersion::absent(), writable: true, media_type: None, lease_epoch: None }), error: None })).await;
+                }
+                HubFrame::FileStage(order) => {
+                    stages += 1;
+                    staged.extend(pill_hub::pictures::base64_decode(&order.args.base64).unwrap());
+                    mac.send(&NodeFrame::FileStageResult(FileStageResult { id: order.id, reply: Some(FileStageReply { token: "d".repeat(32), received: staged.len() as u64, sha256: order.args.sha256 }), error: None })).await;
+                }
+                HubFrame::FileCommit(order) => {
+                    assert_eq!((&order.authority, order.args.without_snapshot), (&agent, false));
+                    let new_version = FileVersion { sha256: pill_proto::sha256_hex(&staged), size: staged.len() as u64, mtime_ns: 1, exists: true };
+                    mac.send(&NodeFrame::FileCommitResult(FileCommitResult { id: order.id, outcome: Some(FileCommitOutcome::Committed { new_version, snapshot_id: None, lease_epoch: order.lease_epoch }), error: None })).await;
+                    break (staged, stages);
+                }
+                other => panic!("the Mac was asked {other:?}"),
+            }
+        }
+    };
+    let (staged, stages) = tokio::select! { () = reads => unreachable!("it reads on"), done = writes => done };
+    let (content, error) = pending.await.unwrap();
+    assert_eq!(error, None);
+    assert_eq!((staged == whole, stages), (true, 2), "the very bytes, two chunks of at most 1 MiB");
+    let said: serde_json::Value = serde_json::from_str(&content).unwrap();
+    assert_eq!((&said["node"], &said["path"], &said["bytes"], &said["sha256"], &said["created"]), (&json!(mac_id), &json!(THERE), &json!(whole.len()), &json!(pill_proto::sha256_hex(&whole)), &json!(true)), "{said}");
+    assert_eq!(said["source"], json!({ "kind": "workspace", "path": format!("{SANDBOX_WORK}/dist/app.zip") }));
+    assert!(content.len() < 1_024, "none of its bytes: {} B", content.len());
+
+    // A sandbox's link is no machine to send to; a key is never read.
+    let (_, error) = call(json!({ "node": "Boat box", "from": "dist/app.zip", "path": THERE })).await.unwrap();
+    assert!(error.as_ref().is_some_and(|why| why.contains("Boat box is a cloud sandbox")), "{error:?}");
+    let (_, error) = call(json!({ "node": "MacBook", "from": "~/.aws/credentials", "path": THERE })).await.unwrap();
+    assert!(error.as_ref().is_some_and(|why| why.contains("is never read")), "{error:?}");
+
+    // Its link away: said so, and nothing read on the Mac in its stead.
+    drop(conn);
+    wait_for("the dropped link to be seen", || links.live(&thread).is_none() && !s.hub.nodes.outbox().connected(&link)).await;
+    let (_, error) = call(json!({ "node": "MacBook", "from": "dist/app.zip", "path": THERE })).await.unwrap();
+    assert!(error.as_ref().is_some_and(|why| why.contains(pill_hub::files::SANDBOX_AWAY)), "{error:?}");
     assert!(tokio::time::timeout(Duration::from_millis(400), mac.until("no file order on the Mac", file_order_of)).await.is_err(), "the Mac was sent a file order");
 }
 

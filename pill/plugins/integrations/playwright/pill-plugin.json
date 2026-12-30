@@ -64,9 +64,9 @@
     "summary_line": "Playwright: run browser end-to-end tests, screenshots and PDFs in Chromium, Firefox or WebKit.",
     "recommend_when": "Use to test or capture a website in real browser engines: run end-to-end test suites (sign-up or login flows) in Chromium, Firefox or WebKit, take full-page screenshots or print pages to PDF. Not for casual browsing (Agent Browser) or the member's own browser (Your Browser).",
     "capability_tags": ["testing", "e2e", "browser", "screenshots", "pdf"],
-    "quick_examples": ["playwright install chromium", "playwright test --reporter=json", "playwright screenshot --full-page https://example.com shot.png"],
+    "quick_examples": ["playwright install chromium", "playwright test -c /absolute/path/to/project/playwright.config.ts --reporter=json", "playwright screenshot --full-page https://example.com /absolute/path/shot.png"],
     "safety_notes": [
-      "Tests run the project's own code with the node's network access.",
+      "Tests run the project's own code with the node's network access. Always pass -c with the project's config file or test folder by absolute path: without it, playwright test looks for tests in the working folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so it finds none.",
       "Never pass test --ui, --ui-host or --ui-port (starts a UI server), or install --with-deps (runs the system package manager with sudo).",
       "Servers (run-server, launch-server, show-report, show-trace, trace snapshot, mcp, run-test-mcp-server, test-server), the cli passthrough and install-deps are blocked.",
       "There is no Read-only level: even `test --list` runs the project's own config and test files."

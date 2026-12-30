@@ -25,6 +25,7 @@ import { isInternalName, sandboxDisplayName } from "./sandboxNames";
 import { Select } from "../Select";
 import { Ic, cap as roleCap, str } from "../ui";
 import { ago } from "../kit/say";
+import { dayClock } from "../times";
 import { toast } from "../kit/Toast";
 import { Chip } from "../kit/Button";
 import { Toggle as KitToggle } from "../kit/Field";
@@ -416,6 +417,53 @@ const MINUTES_MOST = 31 * 24 * 60 * 64;
 /** A provider's own job limits as the workspace keeps them (`sandbox_jobs.providers`), defaults left out. */
 export const limitsOf = (ws: Row | undefined, id: string): Row => ((((ws?.sandbox_jobs as Row | undefined)?.providers as Row | undefined)?.[id] as Row | undefined) ?? {});
 
+/** How long "Auto-reset" offers a provider to stay pinned-only, in seconds; 0 is never: until turned off. */
+const PINNED_FOR = [0, 15 * 60, 30 * 60, 3600, 2 * 3600, 4 * 3600, 24 * 3600];
+/** How long it starts with where no other provider takes the rest: with no end, those waiting already would fail at once. */
+const PINNED_ALONE_S = 3600;
+
+/**
+ * Whether a provider takes only the heavy jobs that name it, by its limits as the workspace keeps them, at `now`
+ * (`ProviderJobLimits::is_pinned_only`): over once its time is up, before the hub says so.
+ */
+export const pinnedOnly = (limits: Row, now: number): boolean => limits.routing === "pinned_only" && (typeof limits.pinned_until !== "number" || now < limits.pinned_until);
+
+/** How long a pinned-only provider stays so, in words, to the next whole minute; "" for one with no end, or that is not. */
+export const pinnedLeft = (limits: Row, now: number): string => (pinnedOnly(limits, now) && typeof limits.pinned_until === "number" ? up(Math.ceil((limits.pinned_until - now) / 60_000) * 60) : "");
+
+/** What a pinned-only provider's row ends in, in place of its rank: "Pinned only", then the time it has `left`, if any. */
+export const asideParts = (left: string): string[] => [t("settings.sandboxes.pinnedOnly"), ...(left ? [t("settings.sandboxes.left", { left })] : [])];
+
+/** "Auto-reset"'s choices: each length of time from now; and first, for one with a time, when that is (`at`). */
+export function autoResetChoices(at: string): Array<{ value: string; name: string }> {
+  const length = (s: number) => (!s ? t("settingsInline.advancedWords.never") : s < 3600 ? t("settings.sandboxes.nMinutes", { n: s / 60 }) : t(s === 3600 ? "settings.sandboxes.nHours.one" : "settings.sandboxes.nHours.many", { n: s / 3600 }));
+  return [...(at ? [{ value: "at", name: t("settings.sandboxes.atTime", { at }) }] : []), ...PINNED_FOR.map((s) => ({ value: String(s), name: length(s) }))];
+}
+
+/** Whether the hub sets a provider aside for the jobs that name it: else nothing of it is drawn, nor sent. */
+const routes = () => hasFeature("sandbox_provider_pinned_only");
+
+/**
+ * Which of the providers `list` reads are pinned-only now, and for how long: none on a hub that has no such thing, nor
+ * one that takes no heavy jobs. Read a provider at a time (`at`, whose `on` and `left` change only as what they say
+ * does), or across them (`on`, `left`). The time moves on while one of them has an end, and stands still otherwise.
+ */
+function usePinned(list: () => Row[]) {
+  const m = useModel();
+  const limits = (p: Row): Row => (routes() && p.use_for_heavy_jobs === true ? limitsOf(m.workspace(), str(p.id)) : {});
+  const [now, setNow] = createSignal(Date.now(), { ownedWrite: true });
+  const timed = createMemo(() => list().some((p) => limits(p).routing === "pinned_only" && typeof limits(p).pinned_until === "number"));
+  createEffect(timed, (on) => {
+    if (!on) return;
+    setNow(Date.now());
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  });
+  const on = (p: Row) => pinnedOnly(limits(p), now());
+  const left = (p: Row) => pinnedLeft(limits(p), now());
+  return { now, on, left, at: (p: () => Row) => ({ on: createMemo(() => on(p())), left: createMemo(() => left(p())) }) };
+}
+
 /**
  * A stand-in for the tests and the layout lint (`__pill.sandboxJobs.fixture`, never set in a shipped build): two more
  * providers beside the workspace's own, and live counts on every one as a hub would hand them over, with jobs
@@ -556,16 +604,17 @@ export const overflowWords = (policy: string, wait: number) =>
 /**
  * A provider's jobs now, in a line of plain words: running of its cap, waiting, its overflow (only behind a provider
  * that takes heavy jobs, and only while it takes them too: the first to take them never takes overflow), minutes
- * against a budget.
+ * against a budget. One that is pinned-only (`aside`) says that in place of its overflow: it takes none.
  */
-export const jobsLine = (j: Row, overflows: boolean) => {
+export const jobsLine = (j: Row, overflows: boolean, aside = false) => {
   // Under its section's name, Jobs: "0 of 8", never "Jobs 0 of 8 jobs".
   const parts = [jobsOfCap(Number(j.running ?? 0), j.max)];
   const queued = Number(j.queued ?? 0);
   const held = Number(j.cap_blocked ?? 0);
   if (queued) parts.push(t("settings.sandboxes.waiting", { queued }));
   if (held > 0) parts.push(held < queued ? t("settings.sandboxes.heldMaxOnce", { held }) : t("settings.sandboxes.heldMaxOnce2"));
-  if (overflows) parts.push(overflowWords(str(j.overflow), Number(j.overflow_wait_s ?? 90)));
+  if (aside) parts.push(t("settings.sandboxes.pinnedOnlyNote"));
+  else if (overflows) parts.push(overflowWords(str(j.overflow), Number(j.overflow_wait_s ?? 90)));
   if (j.daily_minutes) parts.push(t("settings.sandboxes.minToday", { minutesToday: String(Math.floor(Number(j.minutes_today ?? 0))), dailyMinutes: String(Number(j.daily_minutes)) }));
   if (j.monthly_minutes) parts.push(t("settings.sandboxes.minMonth", { minutesMonth: String(Math.floor(Number(j.minutes_month ?? 0))), monthlyMinutes: String(Number(j.monthly_minutes)) }));
   if (j.over_budget) parts.push(t("settings.sandboxes.budgetUsed"));
@@ -1296,9 +1345,9 @@ const PART_SAID = ", ";
  * The parts of a line or a value drawn apart (the copy floor: a gap between them, never a character), a screen
  * reader hearing a comma between each.
  */
-function Parts(props: { parts: string[] }): JSX.Element {
+function Parts(props: { parts: string[]; class?: string }): JSX.Element {
   return (
-    <span class="sbx-parts">
+    <span class={props.class ? `sbx-parts ${props.class}` : "sbx-parts"}>
       {props.parts.map((t, i) => (
         <>
           {i > 0 ? <span class="u-sr">{PART_SAID}</span> : null}
@@ -1340,7 +1389,11 @@ function ProviderLine(props: { parts: string[]; text: string; chips: MetaChipWor
   return (
     <span class="sbx-line">
       {props.parts.length ? <Parts parts={props.parts} /> : props.text}
-      <For each={props.chips}>{(c) => <MetaChip chip={c} />}</For>
+      <Show when={props.chips.length}>
+        <span class="sbx-chips">
+          <For each={props.chips}>{(c) => <MetaChip chip={c} />}</For>
+        </span>
+      </Show>
     </span>
   );
 }
@@ -1580,12 +1633,13 @@ export function sandboxesWide(path: string[]): boolean {
 /** What the search of Settings finds here, by its path under the places area. */
 export function sandboxesIndex(): Array<{ words: string; name: string; path: string[] }> {
   providerRows();
+  const routing = hasFeature("sandbox_provider_pinned_only") ? " pinned only routing reserve" : "";
   return [
-    { words: "cloud sandboxes providers capacity jobs threads max at once overflow budget", name: "Cloud sandboxes", path: ["sandboxes"] },
+    { words: `cloud sandboxes providers capacity jobs threads max at once overflow budget${routing}`, name: "Cloud sandboxes", path: ["sandboxes"] },
     { words: "add cloud sandboxes provider plugin attach create spec", name: "Add cloud sandboxes", path: ["sandboxes", "add"] },
     ...integratedNames().map((e) => ({ words: `${str(e.name)} ${str(e.id)} api key set up connect`, name: str(e.name) || str(e.id), path: ["sandboxes", "add", integratedSlug(str(e.id))] })),
     { words: "attach a plugin folder", name: "Attach a plugin", path: ["sandboxes", "add", "attach"] },
-    ...[...providerBook().names].map(([id, name]) => ({ words: `${name} provider sandbox`, name, path: ["sandboxes", id] })),
+    ...[...providerBook().names].map(([id, name]) => ({ words: `${name} provider sandbox${routing}`, name, path: ["sandboxes", id] })),
     ...managedIndex(),
   ];
 }
@@ -1600,6 +1654,7 @@ const toSandboxes = (go: GoTo, ...path: string[]) => go("places", ["sandboxes", 
  * of its own, "Providers and capacity", leading to the area. Places' row counts none of it.
  */
 export function SandboxesSection(props: { go: GoTo }): JSX.Element {
+  const m = useModel();
   const list = useProviders();
   const { name } = useReachRows();
   const live = useJobsNow(() => list().length > 0);
@@ -1607,6 +1662,7 @@ export function SandboxesSection(props: { go: GoTo }): JSX.Element {
   const jobsOf = (id: string) => now()?.providers.find((j) => str(j.id) === id);
   // Nothing under a provider's name until the first read is back: never a count from the provider's own guess first.
   const ready = () => Boolean(standIn()) || live.loaded();
+  const pinned = usePinned(list);
   const waiting = useWaiting(now);
   const order = useRowOrder(() => list().map((p) => str(p.id)), putOrder, rankWords);
   return (
@@ -1617,13 +1673,14 @@ export function SandboxesSection(props: { go: GoTo }): JSX.Element {
             {(p, i) => {
               const id = str(untrack(p).id);
               const grip = order.grip(id, () => str(p().name));
-              const row = () => providerRow(p(), jobsOf(str(p().id)), { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
+              const aside = pinned.at(p);
+              const row = () => providerRow(p(), jobsOf(str(p().id)), aside.on() ? null : { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
               // What runs there, then its Access chip (Thread Mobility S3). Held, every row says where it would stand.
               return (
                 <LRow
                   name={str(p().name)}
                   line={<ProviderLine parts={ready() ? row().parts : []} text={ready() ? row().line : ""} chips={accessChips(p(), name)} />}
-                  value={(order.lifted() ? rankWords(order.at(id, i())) : row().end) || undefined}
+                  value={order.lifted() ? rankWords(order.at(id, i())) : row().end || (aside.on() ? <Parts class="sbx-aside" parts={asideParts(aside.left())} /> : undefined)}
                   fault={!order.lifted() && row().fault}
                   class={order.cls(id)}
                   data={{ "data-provider": id }}
@@ -1690,6 +1747,7 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
   const integrated = useIntegrated();
   const { name } = useReachRows();
   const m = useModel();
+  const pinned = usePinned(list);
   const waiting = useWaiting(now);
   const order = useRowOrder(() => list().map((p) => str(p.id)), putOrder, rankWords);
   // The limits across every provider, as the workspace keeps them.
@@ -1711,14 +1769,15 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
                 {(p, i) => {
                   const id = str(untrack(p).id);
                   const grip = order.grip(id, () => str(p().name));
-                  const row = () => providerRow(p(), jobsOf(str(p().id)), { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
+                  const aside = pinned.at(p);
+                  const row = () => providerRow(p(), jobsOf(str(p().id)), aside.on() ? null : { at: order.at(id, i()), of: list().length }, capacity() ? waiting.at(id) : undefined);
                   // Its max job size and GPUs as chips after its status: the job ceilings at a glance (never a thread's).
                   const chips = () => [...sizeChips(p(), integrated()), ...accessChips(p(), name)];
                   return (
                     <LRow
                       name={str(p().name)}
                       line={<ProviderLine parts={ready() ? row().parts : []} text={ready() ? row().line : ""} chips={chips()} />}
-                      value={(order.lifted() ? rankWords(order.at(id, i())) : row().end) || undefined}
+                      value={order.lifted() ? rankWords(order.at(id, i())) : row().end || (aside.on() ? <Parts class="sbx-aside" parts={asideParts(aside.left())} /> : undefined)}
                       fault={!order.lifted() && row().fault}
                       class={order.cls(id)}
                       data={{ "data-provider": id }}
@@ -2043,6 +2102,16 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
   const jobs = () => (standIn() ? standInNow(list().map((x) => str(x.id))) : live.now())?.providers.find((j) => str(j.id) === id());
   const limits = () => limitsOf(m.workspace(), id());
   const uses = () => usesOf(m, p());
+  // Set aside for the jobs that name it (`sandbox_provider_pinned_only`), and until when.
+  const pinned = usePinned(list);
+  const { on: aside, left } = pinned.at(p);
+  // What becomes of the jobs that name none: another provider takes them; or they wait, for the first whose time is up;
+  // or, with no such time, they fail (`Pick::Never`, crates/hub/src/placement.rs).
+  const elsewhere = createMemo(() => list().some((x) => str(x.id) !== id() && x.use_for_heavy_jobs === true && !pinned.on(x)));
+  const waits = createMemo(() => list().some((x) => !!pinned.left(x)));
+  // Its choices are made again only as one of them changes, never as the time moves on: an open menu keeps its place.
+  const resets = createMemo(() => (left() ? dayClock(Number(limits().pinned_until), pinned.now()) : ""));
+  const resetOptions = createMemo(() => autoResetChoices(resets()));
   const displayUsers = () => displayUsersOf(m, p());
   const trouble = () => providerTrouble(jobs());
   const F = () => fieldsOf(p());
@@ -2151,6 +2220,30 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
               refused={t("settingsInline.form.notChanged")}
               onChange={(v) => update({ use_for_heavy_jobs: v })}
             />
+            <Show when={routes() && p().use_for_heavy_jobs === true}>
+              <LChoice
+                find="Heavy-job routing" name={t("settings.sandboxes.heavyJobRouting")}
+                line={!aside() ? undefined : t(elsewhere() ? "settings.sandboxes.onlyJobsNameItRunHere" : waits() ? "settings.sandboxes.onlyNamedOthersWait" : "settings.sandboxes.onlyNamedOthersFail")}
+                value={aside() ? "pinned_only" : "normal"}
+                refused={t("settingsInline.settings.notSaved")}
+                options={[
+                  { value: "normal", name: t("settings.sandboxes.routingNormal") },
+                  { value: "pinned_only", name: t("settings.sandboxes.pinnedOnly") },
+                ]}
+                onChange={(v) => update(v === "pinned_only" && !elsewhere() ? { routing: v, pinned_for_s: PINNED_ALONE_S } : { routing: v }, t("settingsInline.settings.notSaved"))}
+              />
+              {/* The time it ends at is its own first choice, so what is set is always what is shown; any other counts from now. */}
+              <Show when={aside()}>
+                <LChoice
+                  find="Auto-reset" name={t("settings.sandboxes.autoReset")}
+                  line={left() ? t("settings.sandboxes.left", { left: left() }) : undefined}
+                  value={resets() ? "at" : "0"}
+                  refused={t("settingsInline.settings.notSaved")}
+                  options={resetOptions()}
+                  onChange={(v) => v === "at" || update({ routing: "pinned_only", pinned_for_s: Number(v) }, t("settingsInline.settings.notSaved"))}
+                />
+              </Show>
+            </Show>
             <Show when={list().length > 1}>
               <LChoice find="Priority" name={t("settings.sandboxes.priority")} value={String(at())} refused={t("settingsInline.sandboxes.notMoved")} options={list().map((_, i) => ({ value: String(i), name: rankWords(i) }))} onChange={(v) => rankTo(Number(v))} />
             </Show>
@@ -2202,7 +2295,7 @@ function ProviderPage(props: { provider: Row; go: GoTo }): JSX.Element {
         </Show>
         {/* Main's fields (board #5651), each written from its row: refused, the row says what is saved again. */}
         <Show when={!capacity() || jobRows()}>
-        <LSection find="Jobs" name={t("settings.sandboxes.jobs2")} note={jobs() ? jobsLine(jobs()!, behind() && p().use_for_heavy_jobs === true) : undefined}>
+        <LSection find="Jobs" name={t("settings.sandboxes.jobs2")} note={jobs() ? jobsLine(jobs()!, behind() && p().use_for_heavy_jobs === true, aside()) : undefined}>
           <LRows label={t("settings.sandboxes.jobs2")}>
             {/* Read from the workspace row alone: a provider's default is never unlimited (8), so the polled count, a read
                 behind, never holds the switch on once it is turned off. On a hub that limits sandboxes, "Capacity" has it. */}

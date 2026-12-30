@@ -170,7 +170,7 @@ pub fn instances_dir(data: &Path) -> PathBuf {
 }
 
 /// The folder in `<data>/vm/` of what each VM is.
-const META: &str = "meta";
+pub(super) const META: &str = "meta";
 
 /// Where what each VM is is kept: beside the VMs' own folders and in none of
 /// them, out of reach of every VMM.
@@ -189,10 +189,11 @@ fn meta_name(id: &str) -> String {
 
 /// [`meta_dir`] held open, never through a link in its place: `None` where there
 /// is none, and [`InvalidData`](std::io::ErrorKind::InvalidData) where it is a link
-/// or no folder. (`<data>/vm` may be a link: a person may keep it on another disk.)
+/// or no folder. (`<data>/vm` may be a link: a person may keep it on another disk. While
+/// that is away it says nothing of any VM, and none is taken for gone.)
 fn open_meta_dir(data: &Path) -> std::io::Result<Option<at::Dir>> {
     let vm = match at::open_path(&data.join("vm")) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return if super::is_away(&data.join("vm")) { Err(disk_away()) } else { Ok(None) },
         vm => vm?,
     };
     match at::open_dir(&vm, META.as_ref()) {
@@ -201,6 +202,10 @@ fn open_meta_dir(data: &Path) -> std::io::Result<Option<at::Dir>> {
         Err(_) if is_other_than(&vm, META, Kind::Dir) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "where what the VMs are is kept is a link, or no folder")),
         Err(err) => Err(err),
     }
+}
+
+fn disk_away() -> std::io::Error {
+    std::io::Error::other("the disk the VMs are kept on is not there now")
 }
 
 /// Whether `name` in `dir` is there and is no `kind`. One that cannot be looked at
@@ -667,14 +672,16 @@ pub(super) fn new_sparse_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// Removes a VM's folder: its overlay and its state. What says whose
 /// it is goes first, so one that cannot go whole now (a VMM just ended may
 /// still hold a file for a moment on Windows) is no VM's any more, whoever
-/// looks at it next.
+/// looks at it next. Nothing of one is gone while the disk it is on is away.
 pub fn remove_instance(data: &Path, id: &str) -> std::io::Result<()> {
     only_a_name(id)?;
     let disowned = remove_meta(data, id);
     let dir = instances_dir(data).join(id);
     // A node from before `meta` kept it in here, and believes one it finds.
     let _ = std::fs::remove_file(dir.join("vm.json"));
-    disowned.and(at::remove_tree(&dir))
+    disowned.and(at::remove_tree(&dir))?;
+    // (It may have gone since.)
+    if super::is_away(&data.join("vm")) { Err(disk_away()) } else { Ok(()) }
 }
 
 #[cfg(test)]

@@ -196,7 +196,7 @@ test("a Settings page's buttons under a finger or on a phone: 36 painted in a 44
     assert.equal(d["padding-inline"], "14px", where);
     assert.equal(d["min-width"], "56px", where);
   }
-  const wide = rule(SETTINGS, 'html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn');
+  const wide = rule(SETTINGS, 'html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.um-int-intro-act>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn');
   assert.deepEqual(wide, { "border-block-width": "2px", "border-radius": "20px/22px" });
   // The desktop's measures stand: the kit's button is --u-tap tall (32 under a mouse).
   assert.match(UNIFIED, /\.u-btn \{[^}]*height: var\(--u-tap\);/);

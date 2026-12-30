@@ -14,7 +14,8 @@ use pill_proto::{AttachmentId, InlineSpent, ThreadId, TurnId};
 const TURN: &str = "turn:";
 
 /// How many turns on a frame given up unanswered is still remembered, in
-/// case its node's answer comes after all.
+/// case its node's answer, or its turn's start, comes after all. A turn made
+/// again (its line replaced before its node took it) is one more.
 const LEFT_FOR: u8 = 8;
 
 /// What one thread's session holds since it last started afresh or was
@@ -23,7 +24,9 @@ const LEFT_FOR: u8 = 8;
 pub struct SessionInline {
     /// Of frames their node took, no longer told apart.
     settled: InlineSpent,
-    /// Of each frame sent since the last turn's, by its id.
+    /// Of each frame not settled yet, by its id: those sent since the last
+    /// turn's, a steer's that still waits for its answer, and those given up
+    /// unanswered up to [`LEFT_FOR`] turns back ([`Counted::left`]).
     frames: HashMap<String, Counted>,
 }
 
@@ -41,6 +44,10 @@ struct Counted {
     /// How many turns were made since the hub gave it up with no word from
     /// its node that it took it: not counted, unless that word comes yet.
     left: u8,
+    /// The thread's last piece as a compaction of the hub's own was handed
+    /// ahead of its turn, the first since the frame was sent: a start after
+    /// it that names the turn is the compaction's ([`SessionInline::compacts_ahead`]).
+    compacts_after: Option<u64>,
 }
 
 /// What `thread`'s session holds beside frame `id`
@@ -95,7 +102,7 @@ impl SessionInline {
             return;
         }
         let kept = staged.iter().filter_map(|file| file.native_preview_max_bytes.map(|most| (file.id.clone(), most))).collect();
-        self.frames.insert(id.to_owned(), Counted { bytes, pdf_pages, kept, taken: false, left: 0 });
+        self.frames.insert(id.to_owned(), Counted { bytes, pdf_pages, kept, taken: false, left: 0, compacts_after: None });
     }
 
     /// Its node made these smaller copies of frame `id`'s files: each takes
@@ -120,11 +127,30 @@ impl SessionInline {
         }
     }
 
-    /// A turn began on the thread's node, `turn` where it is named: it took
-    /// that turn's frame, whether or not its answer ever comes. Never
-    /// another turn's; one given up only where it is that turn's by name.
-    pub fn begun(&mut self, turn: Option<&TurnId>) {
+    /// A compaction of the hub's own is handed ahead of `turn`, the thread's
+    /// last piece at `after`: it brings no files, and its start may name that
+    /// turn, however late it comes. So no start after `after` is taken for
+    /// one of what was sent for the turn before, until the turn's own message
+    /// is sent again ([`SessionInline::sent`]). Kept with the frame, it goes
+    /// as that does.
+    pub fn compacts_ahead(&mut self, turn: &TurnId, after: u64) {
         for (id, counted) in &mut self.frames {
+            if is_of(id, Some(turn), false) {
+                counted.compacts_after.get_or_insert(after);
+            }
+        }
+    }
+
+    /// A turn began on the thread's node at piece `seq`, `turn` where it is
+    /// named: it took that turn's frame, whether or not its answer ever
+    /// comes. Never another turn's; one given up only where it is that turn's
+    /// by name; nor one a compaction went ahead of
+    /// ([`SessionInline::compacts_ahead`]), whose start this is.
+    pub fn begun(&mut self, turn: Option<&TurnId>, seq: u64) {
+        for (id, counted) in &mut self.frames {
+            if counted.compacts_after.is_some_and(|after| seq > after) {
+                continue;
+            }
             if is_of(id, turn, counted.left == 0) {
                 (counted.taken, counted.left) = (true, 0);
             }
@@ -212,7 +238,7 @@ mod tests {
         let mut held = SessionInline::default();
         // Begun, its answer never heard; and one no node ever began.
         send(&mut held, "turn:t:1:a", 1, 0, &[]);
-        held.begun(None);
+        held.begun(None, 9);
         send(&mut held, "steer:gone", 10, 0, &[]);
         send(&mut held, "steer:waits", 100, 0, &[]);
         held.next_turn("turn:t:2:b", |id| id == "steer:waits");
@@ -259,10 +285,10 @@ mod tests {
         assert_eq!(held.beside("next"), spent(100, 0));
         // The start of the turn made since says nothing of it; its own does.
         let mut held = given_up();
-        held.begun(Some(&turns[1]));
-        held.begun(None);
+        held.begun(Some(&turns[1]), 9);
+        held.begun(None, 9);
         assert_eq!(held.beside("next"), spent(100, 0));
-        held.begun(Some(&turns[0]));
+        held.begun(Some(&turns[0]), 9);
         assert_eq!(held.beside("next"), spent(110, 5));
         // Not remembered for good.
         let mut held = given_up();
@@ -281,13 +307,58 @@ mod tests {
         let (this, other): (TurnId, TurnId) = (ids.id(1), ids.id(2));
         let mut held = SessionInline::default();
         send(&mut held, &format!("turn:t:{this}:m"), 10, 0, &[]);
-        held.begun(Some(&other));
+        held.begun(Some(&other), 9);
         held.next_turn("turn:t:n", |_| false);
         assert_eq!(held.beside("next"), spent(0, 0), "never begun");
         send(&mut held, &format!("turn:t:{this}:m"), 10, 0, &[]);
-        held.begun(Some(&this));
+        held.begun(Some(&this), 9);
         held.next_turn("turn:t:n", |_| false);
         assert_eq!(held.beside("next"), spent(10, 0));
+    }
+
+    /// A start after a compaction was handed ahead of a turn is never one of
+    /// what was sent for that turn before, given up or not, named or not; one
+    /// from before it is, and so is any once its message is sent again. Its
+    /// node's own answer always counts.
+    #[test]
+    fn a_start_after_a_compaction_went_ahead_takes_nothing_sent_before_it() {
+        let mut ids = IdGen::new();
+        let (this, other): (TurnId, TurnId) = (ids.id(1), ids.id(2));
+        let (frame, next) = (format!("turn:t:{this}:m"), format!("turn:t:{other}:n"));
+        let compacts = |given_up: bool| {
+            let mut held = SessionInline::default();
+            send(&mut held, &frame, 10, 5, &[]);
+            held.compacts_ahead(&this, 4);
+            // Another ahead of it since: the first still counts.
+            held.compacts_ahead(&this, 7);
+            if given_up {
+                held.next_turn(&next, |_| false);
+                send(&mut held, &next, 100, 0, &[]);
+                assert_eq!(held.beside("new"), spent(100, 0));
+            }
+            held
+        };
+        let taken = |held: &SessionInline| held.frames[&frame].taken;
+        for given_up in [false, true] {
+            let mut held = compacts(given_up);
+            held.begun(Some(&this), 5);
+            held.begun(None, 6);
+            held.begun(Some(&this), 8);
+            assert!(!taken(&held), "the compaction's: given up {given_up}");
+            held.begun(Some(&this), 4);
+            assert!(taken(&held), "its own, from before: given up {given_up}");
+            let mut held = compacts(given_up);
+            held.answered(&frame, true);
+            assert!(taken(&held), "answered: given up {given_up}");
+            let mut held = compacts(given_up);
+            send(&mut held, &frame, 10, 5, &[]);
+            held.begun(Some(&this), 8);
+            assert!(taken(&held), "sent again: given up {given_up}");
+        }
+        // Only that turn's.
+        let mut held = compacts(true);
+        held.begun(Some(&other), 8);
+        assert!(held.frames[&next].taken && !taken(&held));
     }
 
     /// Nothing is kept of a thread whose frames took nothing.

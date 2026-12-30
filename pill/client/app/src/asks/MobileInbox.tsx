@@ -20,6 +20,7 @@ import { spendAmount } from "./Questions";
 import { useRow } from "../sync";
 import type { PageHandle } from "../sync";
 import { go } from "../route";
+import { isPopoutWindow } from "../shell/popout";
 import { Btn } from "../kit/Button";
 import { Page } from "../kit/Page";
 import { ScreenTrail } from "../shell/ScreenTrail";
@@ -207,7 +208,9 @@ export function MobileInbox(props: MobileInboxProps): JSX.Element {
 
   return (
     <div class="main akn mbi">
-      <Page title={t("asks.inbox")} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} trail={<ScreenTrail />} layout="full" class="mbi-page">
+      {/* A root of the dock, so nothing stands above it, a project's Inbox too: the scope beside its name says the project,
+          once. A pop-out's alone has a way back, to the screen it was opened on (as `NeedsYou.tsx`'s head). */}
+      <Page title={t("asks.inbox")} titleEnd={<InboxScopePicker project={props.where} />} tools={tools()} trail={<Show when={isPopoutWindow()}><ScreenTrail /></Show>} layout="full" class="mbi-page">
         {/* The tabs stand still under the bar; only the list under them scrolls (the kit's `.u-body`, on its column). The
             picked tab's own action is at their end: beside the tab list, never in it (a tab list holds tabs alone). */}
         <div class="mbi-body">
@@ -599,7 +602,8 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const title = () => requestTitle(place(), entry()?.name ?? t("asks.anIntegration"), profile()?.name);
   const pid = () => (r().place?.kind === "project" ? (r().place as { project: string }).project : "");
   const projName = () => (pid() ? str(m.projects().find((p) => str(p.id) === pid())?.name) || t("asks.w.project") : t("asks.home"));
-  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || str(thread()?.title).trim() || t("asks.theAgent"));
+  // Its role, or Hive in a project, as the head of its page says it (`AskOrigin`).
+  const meta = () => metaWords(props.showProject && projName(), cap(str(role()?.name)) || (thread()?.project ? "Hive" : str(thread()?.title).trim() || t("asks.theAgent")));
   const quiet = () => str(r().reason).trim().split("\n")[0];
   const grant = () => answerWord("grant_to_project", place());
   return (

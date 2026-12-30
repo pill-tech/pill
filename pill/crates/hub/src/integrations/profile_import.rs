@@ -133,7 +133,7 @@ async fn import(way: &WayIn, args: &Value) -> Result<pill_proto::Output, Rejecte
         .read(move |store| {
             let row = store.find::<IntegrationProfileRow>(&wanted)?;
             let connection = match &row {
-                Some(row) => store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id),
+                Some(row) => store.integration_connection_of(&row.integration_id)?,
                 None => None,
             };
             Ok((row, connection))
@@ -278,5 +278,22 @@ mod tests {
         }
         let v = |way: &str, from: &str| ("vdirsyncer".to_owned(), way.to_owned(), from.to_owned());
         assert_eq!(found, [v("icloud", "emails"), v("google", "google-workspace"), v("google", "emails"), v("fastmail", "emails")]);
+    }
+
+    /// The connection of the profile one is set up from is read past another
+    /// integration's that does not read, and never past its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_source_is_read_past_another_integrations_connection() {
+        use super::super::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("import-past", &["docker", "github", "wacli"]).await;
+        let source = w.hub.record.read(|store| store.integration_profiles_of("github")).await.unwrap().remove(0).id;
+        // Read, it is refused for what it is: no rule names it.
+        let refused = async || import(&w.hub.way, &json!({ "integration_id": "docker", "profile_id": "work", "source_profile_id": source })).await.unwrap_err();
+        let said = refused().await;
+        assert!(said.to_string().contains("is not set up from"), "the premise: {said}");
+        assert_eq!(w.spoiled(Unread::CONNECTIONS, "wacli", refused()).await, said, "another's");
+        let own = w.spoiled(Unread::CONNECTIONS, "github", refused()).await;
+        assert!(matches!(own, Rejected::Failed { .. }), "its own: {own}");
+        w.end().await;
     }
 }

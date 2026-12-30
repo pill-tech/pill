@@ -2718,6 +2718,37 @@ struct Inspected {
     summary_unavailable: Option<String>,
 }
 
+/// What a save or a send of a deliverable reads ([`Deliverables::picked`]):
+/// the deliverable, and the revision of it, or none for its own file as it
+/// is now.
+pub(crate) struct Picked {
+    pub(crate) deliverable: Deliverable,
+    pub(crate) revision: Option<DeliverableRevision>,
+}
+
+/// Where a [`Picked`] file is read from, not opened yet
+/// ([`Deliverables::found`], [`Deliverables::opened`]).
+pub(crate) enum Found<'a> {
+    /// A file the hub keeps, and the hash its revision names.
+    Kept { kept: KeptFile, sha256: Option<String> },
+    /// Read whole, once it is opened.
+    Whole,
+    /// A machine's file, live, its first piece read.
+    Live(Box<crate::file_save::NodeSource<'a>>),
+}
+
+impl Found<'_> {
+    /// Whether it is, by its name, the live file at `path` on `node`
+    /// ([`crate::file_save::same_file_on`]).
+    pub(crate) async fn is_at(&self, record: &Record, node: &pill_proto::NodeId, path: &str) -> bool {
+        let Found::Live(live) = self else { return false };
+        match &live.answered {
+            Some((at, named)) if at == node.as_str() => crate::file_save::same_file_on(record, node, named, path).await,
+            _ => false,
+        }
+    }
+}
+
 /// A patch through the preservation gate: the patched bytes, what changed,
 /// and what the patcher verified.
 struct Gated {
@@ -2879,85 +2910,104 @@ impl Deliverables {
         self.whole_saves.permit().await
     }
 
-    /// `deliverable_save`: the deliverable's file, read as the thread
-    /// reads it (one it may not see is not there), saved into its own
-    /// folder (`crate::file_save`): a revision named (one of this
-    /// deliverable's alone); else a machine's file live, as
-    /// `files.read_from_node` reads it; else its head; else a kept file's
-    /// own bytes. A provider's document with no copy here is refused.
-    async fn save(&self, way: &WayIn, thread: &ThreadId, asked: SaveArgs) -> Result<Value, ToolError> {
-        let refused = |why: String| ToolError::new("save_refused", why);
-        let record = &way.record;
-        let Loaded { deliverable } = Self::load(record, thread, &asked.deliverable).await?;
-        let revision = match (&asked.revision, &deliverable.source, &deliverable.head_revision) {
+    /// The deliverable `thread` names for a save or a send, and the revision
+    /// of it that is read: one named (one of this deliverable's alone); else
+    /// none for a machine's file, read live; else its head; else none for a
+    /// kept file, read as it is. One the thread may not see is not there,
+    /// and a provider's document with no copy here is refused.
+    pub(crate) async fn picked(record: &Record, thread: &ThreadId, deliverable: &DeliverableId, revision: Option<&DeliverableRevisionId>) -> Result<Picked, ToolError> {
+        let Loaded { deliverable } = Self::load(record, thread, deliverable).await?;
+        let revision = match (revision, &deliverable.source, &deliverable.head_revision) {
             (Some(id), _, _) => Some(Self::revision(record, &deliverable.id, id).await?),
             (None, DeliverableSource::Node { .. }, _) => None,
             (None, _, Some(head)) => Some(Self::revision(record, &deliverable.id, head).await?),
             (None, DeliverableSource::Provider { provider, .. }, None) => return Err(snapshot_required(provider)),
             (None, DeliverableSource::Artifact { .. }, None) => None,
         };
-        let files = way.files.get().ok_or_else(|| refused("this hub saves no files yet".into()))?;
-        // Where it lands, checked before anything of it is read.
-        let (dest, lease) = crate::file_save::prepare(way, files, thread, &asked.to).await.map_err(refused)?;
+        Ok(Picked { deliverable, revision })
+    }
+
+    /// Where the file `picked` names is read from, looked up as the thread
+    /// reads it: nothing of it opened, and none of the few saves held whole
+    /// at once taken, so it may be kept while the member is asked. A
+    /// machine's live file is asked for its first piece, as
+    /// `files.read_from_node` reads it (`grant`: the member's yes to it,
+    /// where an earlier look in the same call has it).
+    pub(crate) async fn found<'a>(&self, way: &'a WayIn, files: &'a crate::files::Files, thread: &ThreadId, picked: &Picked, grant: Option<crate::files::HostGrant>) -> Result<Found<'a>, ToolError> {
         let actor = Actor::Thread { thread: thread.clone() };
         let bytes = self.bytes();
-        // The hash the record names for what is saved, where it is read a
-        // chunk at a time: held to it just before it is committed.
-        let mut expected: Option<String> = None;
-        let mut source = match (&revision, &deliverable.source) {
-            (Some(revision), _) => {
-                // A kept file: read a chunk at a time, never held whole, as
-                // whoever named it hands it on (`reader_for`, held to the
-                // same walls as the bytes read whole), its hash the
-                // revision's.
-                let kept = match &revision.content_ref {
-                    RevisionContentRef::Attachment { attachment } => bytes.kept_file(&reader_for(&actor, named_by(&deliverable, revision)), &deliverable, attachment).await.map_err(read_error)?,
-                    _ => None,
-                };
-                match kept {
-                    Some(kept) => {
-                        expected = Some(revision.sha256.clone());
-                        kept_source(kept).await?
-                    }
-                    // Not kept as a file (inline patches replayed, a
-                    // machine's file standing in for its snapshot), or a
-                    // source that gives it whole alone: read whole (at most
-                    // `BYTES_MOST`, its hash checked) as every revision is
-                    // read for the thread, once one of the few saves held
-                    // whole at once may (`whole_saves`), held until it is
-                    // saved or fails.
-                    None => {
-                        let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
-                        crate::file_save::Source::whole(self.revision_bytes(&actor, record, &deliverable, revision.clone(), 0).await?, held)
-                    }
+        let Picked { deliverable, revision } = picked;
+        let kept = match (revision, &deliverable.source) {
+            // A kept file: read a chunk at a time, never held whole, as
+            // whoever named it hands it on (`reader_for`, held to the same
+            // walls as the bytes read whole), its hash the revision's.
+            (Some(revision), _) => match &revision.content_ref {
+                RevisionContentRef::Attachment { attachment } => {
+                    let kept = bytes.kept_file(&reader_for(&actor, named_by(deliverable, revision)), deliverable, attachment).await.map_err(read_error)?;
+                    kept.map(|kept| (kept, Some(revision.sha256.clone())))
                 }
-            }
+                _ => None,
+            },
             (None, DeliverableSource::Node { node, place, path }) => {
-                let mut live = crate::file_save::NodeSource::new(way, files, thread, Some(node.to_string()), place.clone(), path.clone());
-                // Its first piece before anything is staged: never the file
-                // saved over itself.
-                live.first().await.map_err(refused)?;
-                if live.answered.as_ref().is_some_and(|(at, named)| at == dest.node.as_str() && crate::file_save::same_file(named, lease.path())) {
-                    return Err(refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
-                }
-                crate::file_save::Source::Node(Box::new(live))
+                let mut live = crate::file_save::NodeSource::new(way, files, thread, Some(node.to_string()), place.clone(), path.clone()).granted(grant);
+                live.first().await.map_err(save_refused)?;
+                return Ok(Found::Live(Box::new(live)));
             }
             // A kept file with no revision yet: a chunk at a time too, as
             // whoever registered it hands it on.
-            (None, DeliverableSource::Artifact { attachment }) => match bytes.kept_file(&reader_for(&actor, &deliverable.created_by), &deliverable, attachment).await.map_err(read_error)? {
-                Some(kept) => kept_source(kept).await?,
-                // Given whole alone: as a revision held whole is.
-                None => {
-                    let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
-                    let whole = bytes.read_source(&reader_for(&actor, &deliverable.created_by), &deliverable).await.map_err(read_error)?;
-                    if whole.len() as u64 > crate::file_save::SAVE_FILE_MOST {
-                        return Err(ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20)));
-                    }
-                    crate::file_save::Source::whole(whole, held)
-                }
-            },
+            (None, DeliverableSource::Artifact { attachment }) => bytes.kept_file(&reader_for(&actor, &deliverable.created_by), deliverable, attachment).await.map_err(read_error)?.map(|kept| (kept, None)),
             (None, DeliverableSource::Provider { provider, .. }) => return Err(snapshot_required(provider)),
         };
+        Ok(match kept {
+            Some((kept, sha256)) => Found::Kept { kept, sha256 },
+            None => Found::Whole,
+        })
+    }
+
+    /// `found` (of `picked`) opened, to be read a chunk at a time, and the
+    /// hash the record names for it where that is still to be held to it
+    /// just before it is committed.
+    pub(crate) async fn opened<'a>(&self, record: &Record, thread: &ThreadId, picked: &Picked, found: Found<'a>) -> Result<(crate::file_save::Source<'a>, Option<String>), ToolError> {
+        match found {
+            Found::Kept { kept, sha256 } => Ok((kept_source(kept).await?, sha256)),
+            Found::Live(live) => Ok((crate::file_save::Source::Node(live), None)),
+            // Not kept as a file (inline patches replayed, a machine's file
+            // standing in for its snapshot), or a source that gives it whole
+            // alone: read whole (at most `BYTES_MOST`, a revision's hash
+            // checked) as it is read for the thread, once one of the few
+            // saves held whole at once may (`whole_saves`), held until it is
+            // saved or fails.
+            Found::Whole => {
+                let actor = Actor::Thread { thread: thread.clone() };
+                let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
+                let whole = match &picked.revision {
+                    Some(revision) => self.revision_bytes(&actor, record, &picked.deliverable, revision.clone(), 0).await?,
+                    None => self.bytes().read_source(&reader_for(&actor, &picked.deliverable.created_by), &picked.deliverable).await.map_err(read_error)?,
+                };
+                if whole.len() as u64 > crate::file_save::SAVE_FILE_MOST {
+                    return Err(over_a_save());
+                }
+                Ok((crate::file_save::Source::whole(whole, held), None))
+            }
+        }
+    }
+
+    /// `deliverable_save`: the deliverable's file, read as the thread
+    /// reads it ([`Deliverables::picked`], [`Deliverables::found`]), saved
+    /// into its own folder (`crate::file_save`).
+    async fn save(&self, way: &WayIn, thread: &ThreadId, asked: SaveArgs) -> Result<Value, ToolError> {
+        let record = &way.record;
+        let picked = Self::picked(record, thread, &asked.deliverable, asked.revision.as_ref()).await?;
+        let files = way.files.get().ok_or_else(|| save_refused("this hub saves no files yet".into()))?;
+        // Where it lands, checked before anything of it is read.
+        let (dest, lease) = crate::file_save::prepare(way, files, thread, &asked.to).await.map_err(save_refused)?;
+        let found = self.found(way, files, thread, &picked, None).await?;
+        // Never the file saved over itself: before anything is staged.
+        if found.is_at(record, &dest.node, lease.path()).await {
+            return Err(save_refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
+        }
+        let (mut source, expected) = self.opened(record, thread, &picked, found).await?;
+        let Picked { deliverable, revision } = picked;
         let saved = crate::file_save::save(way, files, thread, &dest, &lease, &mut source, expected.as_deref()).await.map_err(|err| {
             let said = err.to_string();
             match err {
@@ -2970,7 +3020,7 @@ impl Deliverables {
                         None => error,
                     }
                 }
-                crate::file_save::SaveError::Failed(why) => refused(why),
+                crate::file_save::SaveError::Failed(why) => save_refused(why),
             }
         })?;
         Ok(json!({
@@ -4993,11 +5043,21 @@ fn own_snapshot_sha<'r>(deliverable: &Deliverable, root: &'r DeliverableRevision
     }
 }
 
+/// Why a save of a deliverable's file was not made.
+fn save_refused(why: String) -> ToolError {
+    ToolError::new("save_refused", why)
+}
+
+/// A deliverable's file is larger than a save takes.
+fn over_a_save() -> ToolError {
+    ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20))
+}
+
 /// A kept file opened for a save to read a chunk at a time
 /// (`crate::file_save::Source::kept`): never one over what a save takes.
 async fn kept_source(kept: KeptFile) -> Result<crate::file_save::Source<'static>, ToolError> {
     if kept.size > crate::file_save::SAVE_FILE_MOST {
-        return Err(ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20)));
+        return Err(over_a_save());
     }
     crate::file_save::Source::kept(kept.uploads, kept.path).await.map_err(|why| ToolError::new("bytes_unavailable", why))
 }

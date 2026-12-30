@@ -71,6 +71,8 @@ test("a refusal is read from the hub's own words, as its source has them", () =>
   assert.equal(W.vaultRefusal("no open part by that id").why, "changed");
   // Too many tries with other links that are good no more: to wait, whatever link this is.
   assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "TOO_MANY")), { why: "wait", words: "Too many tries. Try again in a minute" });
+  // Not read just then: the same again may be taken, and the unlock form says so, of this refusal alone.
+  assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "UNREAD")), { why: "unread", words: "" });
   assert.deepEqual(W.vaultRefusal("anything else"), { why: "other", words: "" });
   assert.deepEqual(W.vaultRefusal(undefined), { why: "other", words: "" });
   // What `vaultLock.ts` reads as this screen's unlock having ended.
@@ -100,6 +102,9 @@ test("the tries left are the hub's last word: an answer that tells none leaves n
   assert.equal(W.triesLeft(null, 2), null);
   const form = code("secret-form/VaultUnlockForm.tsx");
   assert.match(form, /if \(again\) setLeft\(again\.attempts_remaining \?\? null\);/, "left out or null, it is told as none");
+  assert.match(form, /!e\.refused\) \{\s*setLeft\(null\);\s*return void setWhy\(say\("noAnswer"\)\);/, "an answer lost tells none either");
+  assert.match(form, /if \(deny\) return void setWhy\(no\.words \|\| say\("share\.refusal\.notSent"\)\);/, "a no not taken is said as a no's, the focus left where it is");
+  assert.match(form, /whyEnd=\{!denied\(\) && tries\(\) !== null/, "and with no tries beside it, for it is not one");
   assert.match(form, /const tries = \(\) => triesLeft\(left\(\), props\.spec\.attempts_remaining\);/);
   assert.equal(form.match(/props\.spec\.attempts_remaining/g).length, 1, "read nowhere else");
 });

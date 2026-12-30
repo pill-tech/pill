@@ -90,10 +90,10 @@
     "recommend_when": "Use to find security bugs in source code with pattern or taint rules you write or keep in the repo, and to test those rules. Not for dependency CVEs (OSV-Scanner, Trivy) or leaked secrets in git history (Betterleaks).",
     "capability_tags": ["security", "sast", "static-analysis", "code-scanning", "taint-analysis", "rules"],
     "quick_examples": [
-      "opengrep scan --config ./rules --json .",
-      "opengrep scan --config rules/sqli.yaml --sarif --output findings.sarif src/",
-      "opengrep scan --pattern 'eval(...)' --lang python .",
-      "opengrep test ./rules"
+      "opengrep scan --config /absolute/path/rules --json /absolute/path/to/repo",
+      "opengrep scan --config /absolute/path/rules/sqli.yaml --sarif --output /absolute/path/findings.sarif /absolute/path/src/",
+      "opengrep scan --pattern 'eval(...)' --lang python /absolute/path/to/repo",
+      "opengrep test /absolute/path/rules"
     ],
     "safety_notes": [
       "Only local YAML rule files and folders work: auto, r2c, p/, r/, s/, git+, http(s) and .jsonnet configs are refused, and the registry address is switched off, so a scan that names no --config or --pattern exits with an error instead of fetching Semgrep registry rules. Write the rule or keep it in the project.",

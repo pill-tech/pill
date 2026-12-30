@@ -65,8 +65,10 @@
 //! place; a retracted one leaves the index. Its audience is its thread's
 //! (`audience_of_thread`): a contact's conversation's is never recalled.
 
+use std::collections::{BTreeMap, HashSet};
+
 use pill_proto::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 use crate::ctx::{self, R};
@@ -94,8 +96,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS curated_fts USING fts5 (\
   tokenize = 'unicode61 remove_diacritics 2');
 ";
 
-/// The objects [`CURATED`] makes, whose shape a record's must match.
-const CURATED_OBJECTS: &[&str] = &["curated_doc", "curated_doc_scope", "curated_fts"];
+/// The objects [`CURATED`] makes, whose shape a record's must match, but
+/// where the tier is out of use ([`out_of_use`]).
+pub(crate) const CURATED_OBJECTS: &[&str] = &["curated_doc", "curated_doc_scope", "curated_fts"];
 
 /// The SQL each of [`CURATED_OBJECTS`] is kept as, by name, as SQLite
 /// keeps it (its words as given, normalized) in `sqlite_master`.
@@ -138,6 +141,8 @@ pub(crate) fn shaped_as_built(conn: &Connection) -> rusqlite::Result<bool> {
 /// - `doc_count`: how many documents [`write`] left there;
 /// - `dirty`: something could not be followed ([`mark_dirty`]), or a read
 ///   or a write of the index found it damaged ([`note_damage`]).
+///
+/// A `stamp` of [`OUT`] says the tier is out of use ([`put_out`]).
 ///
 /// Kept in the transaction of every change to what it tells of. Where it
 /// is missing, or any of it is not as the record is, nothing is known of
@@ -188,6 +193,47 @@ CREATE TABLE IF NOT EXISTS curated_fts_docsize (id INTEGER PRIMARY KEY, sz BLOB)
 CREATE TABLE IF NOT EXISTS curated_fts_config (k PRIMARY KEY, v) WITHOUT ROWID;\
 INSERT OR IGNORE INTO curated_fts_data (id, block) VALUES (1, x''), (10, x'00000000000000');\
 INSERT OR IGNORE INTO curated_fts_config (k, v) VALUES ('version', 4);";
+
+/// The table of its words, empty, for an index about to be dropped: none
+/// that is to be kept is given one, or it would pass for one of no words.
+const FTS_WORDS: &str = "CREATE TABLE IF NOT EXISTS curated_fts_content (id INTEGER PRIMARY KEY, c0, c1, c2, c3);";
+
+/// [`FTS_TABLES`], where `curated_fts` is there, and [`FTS_WORDS`] where it
+/// is `to_drop`.
+fn empty_tables(conn: &Connection, to_drop: bool) -> rusqlite::Result<()> {
+    let there: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'curated_fts')", [], |row| row.get(0))?;
+    if there {
+        conn.execute_batch(FTS_TABLES)?;
+        if to_drop {
+            conn.execute_batch(FTS_WORDS)?;
+        }
+    }
+    Ok(())
+}
+
+/// The tables of [`FTS_TABLES`]: what a search finds documents by, all of it
+/// made again from their words ([`mend`]).
+const FTS_INDEX: &[&str] = &["curated_fts_data", "curated_fts_idx", "curated_fts_docsize", "curated_fts_config"];
+
+/// Every table the tier is kept in, by its own name, but `curated_fts`
+/// itself, which is no table of the file: FTS5 keeps it in these.
+const KEPT_IN: &[&str] = &["curated_fts_content", "curated_fts_data", "curated_fts_idx", "curated_fts_docsize", "curated_fts_config", "curated_doc", "curated_state"];
+
+/// Those of [`KEPT_IN`] that go where the tier is made again
+/// ([`DROP_CURATED`]).
+const REMADE: &[&str] = &["curated_fts_content", "curated_fts_data", "curated_fts_idx", "curated_fts_docsize", "curated_fts_config", "curated_doc"];
+
+/// What a table set aside ([`set_aside`]) is named by: this, a number and
+/// `_`, then the name it had. No name FTS5 takes for one of its own.
+const ASIDE: &str = "curated_aside_";
+/// The most times tables are set aside in one record: each may leave a
+/// damaged one in the file for good, so there is an end to it.
+const ASIDE_MOST: u32 = 8;
+
+/// The `stamp` of a tier that is out of use ([`put_out`]): none a build
+/// derives documents by, so the next open, of any build, does not take it as
+/// in step.
+const OUT: &str = "out of use";
 
 /// BM25 over `curated_fts`: a title, a heading or an alias says what a
 /// document is about more than a word in passing in its body.
@@ -755,7 +801,9 @@ pub(crate) fn damaged(err: &rusqlite::Error) -> bool {
 ///
 /// A `reader`'s connection may not write, and may be inside a read of an
 /// older state, so it is said on one opened for it, which waits a second at
-/// most for the writer and never folds the log back.
+/// most for the writer and never folds the log back. So it is where the
+/// connection that writes is inside a transaction of its caller's, which is
+/// never made to write for this.
 pub(crate) fn note_damage(conn: &Connection, reader: bool, err: &rusqlite::Error) {
     if !damaged(err) {
         return;
@@ -770,19 +818,111 @@ pub(crate) fn note_damage(conn: &Connection, reader: bool, err: &rusqlite::Error
         writer.execute_batch("PRAGMA busy_timeout = 1000; PRAGMA wal_autocheckpoint = 0;")?;
         writer.execute(MARK, [])
     };
-    let marked = if reader { on_its_own() } else { conn.execute(MARK, []) };
+    let marked = if reader || !conn.is_autocommit() { on_its_own() } else { conn.execute(MARK, []) };
     if marked.is_ok_and(|rows| rows > 0) {
         eprintln!("pill-record: warning: SQLite found damage in the record ({err}): Memory's curated index is checked, and made again where it can be, the next time the record is opened");
     }
 }
 
+/// Fails, for damage, unless every page of `tables` and of their indexes
+/// (and of an index named among them) is theirs alone, so to drop or clear
+/// them frees nothing of another's. Nothing to prove where none is there.
+///
+/// A page older than the rest of the file (a write the disk lost) reads as
+/// well as any, and names pages let go of since: the history's by now, or
+/// free ones. SQLite drops such a table without a word. The pages of the
+/// first kind would be written over, and those of the second given out twice.
+///
+/// - By `dbstat`, which walks a table as a drop does: every page of it reads,
+///   and none is under the name of anything else. Every page of what is not
+///   the tier's has to read too, or what is under it is not known. One of the
+///   tier's own need not: no table with such a page is ever let go of.
+/// - By `quick_check`, which counts the uses of each page, the free ones
+///   first: SQLite gives no list of those. How many there are would not do:
+///   the pages an old one no longer names are nobody's, and make up for
+///   those it wrongly does ([`used_twice`]).
+///
+/// Whatever cannot be read, or says something else, is no proof. Reads the
+/// whole file, so only before something is let go of, which is never on an
+/// open that finds the tier as it was left. `quick_check` fails while
+/// `curated_fts` lacks a table of its own: [`empty_tables`] first.
+fn theirs_alone(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
+    let unproven = |why: &str| malformed(&format!("nothing of {} is dropped, since its pages may be another's: {why}", tables.join(", ")));
+    let mut objects = conn.prepare("SELECT name, tbl_name, rootpage FROM sqlite_master WHERE rootpage > 0")?;
+    let (mut names, mut roots, mut tiers) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let mut rows = objects.query([])?;
+    while let Some(row) = rows.next()? {
+        let (name, table, root): (String, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        if KEPT_IN.contains(&table.as_str()) || table.starts_with(ASIDE) {
+            tiers.insert(name.clone());
+        }
+        if tables.contains(&table.as_str()) || tables.contains(&name.as_str()) {
+            names.insert(name);
+            roots.insert(root);
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let proof = || -> rusqlite::Result<()> {
+        let mut pages = HashSet::new();
+        let mut of = conn.prepare("SELECT pageno, pagetype FROM dbstat WHERE name = ?1")?;
+        for name in &names {
+            let mut rows = of.query([name])?;
+            while let Some(row) = rows.next()? {
+                if row.get_ref(1)?.as_str()? == "corrupted" {
+                    return Err(unproven(&format!("a page of {name} does not read")));
+                }
+                pages.insert(row.get::<_, i64>(0)?);
+            }
+        }
+        if !roots.is_subset(&pages) {
+            return Err(unproven("SQLite does not say which they are"));
+        }
+        let mut all = conn.prepare("SELECT name, pageno, pagetype FROM dbstat")?;
+        let mut rows = all.query([])?;
+        while let Some(row) = rows.next()? {
+            let (name, page) = (row.get_ref(0)?.as_str()?, row.get::<_, i64>(1)?);
+            if names.contains(name) {
+                continue;
+            }
+            if pages.contains(&page) {
+                return Err(unproven(&format!("page {page} is one of {name}")));
+            }
+            if row.get_ref(2)?.as_str()? == "corrupted" && !tiers.contains(name) {
+                return Err(unproven(&format!("a page of {name} does not read")));
+            }
+        }
+        // Its first row alone, which says all there is of pages, however many
+        // the rest would say. As many as there may be, or it stops short.
+        let said: String = conn.query_row("PRAGMA quick_check(2147483647)", [], |row| row.get(0))?;
+        used_twice(&said, &pages, &roots).map_or(Ok(()), |line| Err(unproven(line)))
+    };
+    // What says something of this moment alone is that; all else is no proof.
+    proof().map_err(|err| if damaged(&err) || crate::schema::transient(&err) { err } else { unproven(&err.to_string()) })
+}
+
+/// The line of what `quick_check` `said` that tells one of `pages` is used
+/// twice, that something is wrong with a table whose first page is one of
+/// `roots`, or that the list of free pages is not to be relied on.
+fn used_twice<'a>(said: &'a str, pages: &HashSet<i64>, roots: &HashSet<i64>) -> Option<&'a str> {
+    let number = |text: &str| text.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<i64>().ok());
+    said.lines().find(|line| {
+        let tree = line.strip_prefix("Tree ").is_some_and(|rest| number(rest).is_none_or(|root| roots.contains(&root)));
+        let twice = line.split_once("2nd reference to page ").is_some_and(|(_, page)| number(page).is_none_or(|page| pages.contains(&page)));
+        tree || twice || line.contains("reelist")
+    })
+}
+
 /// `curated_state` made where the record has none, or one of another
 /// shape: before the index is filled or checked whole, so no document
-/// written has to look for it.
+/// written has to look for it. One of another shape is dropped only where
+/// its pages are its own ([`theirs_alone`]).
 pub(crate) fn make_state(conn: &Connection) -> rusqlite::Result<()> {
     if state_shaped(conn)? {
         return Ok(());
     }
+    theirs_alone(conn, &["curated_state"])?;
     conn.execute_batch(&format!("DROP TABLE IF EXISTS curated_state; {STATE}"))
 }
 
@@ -797,6 +937,138 @@ pub(crate) fn mark_in_step(conn: &Connection, mended: bool) -> rusqlite::Result<
         params![stamp(), crate::migrate::CURRENT_SCHEMA_VERSION, !mended],
     )?;
     Ok(())
+}
+
+/// Sets `tables` aside, those of them there are, in the caller's
+/// transaction: renamed, never read, cleared or dropped. SQLite can do none
+/// of those to a table with a damaged page, and FTS5 can neither drop nor
+/// rename an index whose settings or whose first rows do not read. To
+/// rename one of the tables it is kept in touches the record's schema alone.
+/// What takes their place is the caller's to make; [`drop_aside`] then lets
+/// go of those that can be.
+fn set_aside(conn: &Connection, tables: &[&str]) -> rusqlite::Result<()> {
+    let named = |name: &str| -> rusqlite::Result<bool> { conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name GLOB ?1)", [name], |row| row.get(0)) };
+    let mut free = None;
+    for n in 1..=ASIDE_MOST {
+        if !named(&format!("{ASIDE}{n}_*"))? {
+            free = Some(n);
+            break;
+        }
+    }
+    let Some(n) = free else { return Err(malformed(&format!("tables were set aside {ASIDE_MOST} times already"))) };
+    for table in tables {
+        if named(table)? {
+            conn.execute_batch(&format!("ALTER TABLE {table} RENAME TO {ASIDE}{n}_{table}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The whole tier set aside ([`set_aside`]), for [`create`] to make it again
+/// from the live rows in the same transaction. Its index over the documents
+/// goes with their table but keeps its name, so it has to be dropped: where
+/// that one is damaged, or its pages are not its own ([`theirs_alone`]),
+/// this fails.
+pub(crate) fn set_tier_aside(conn: &Connection) -> rusqlite::Result<()> {
+    set_aside(conn, KEPT_IN)?;
+    empty_tables(conn, true)?;
+    theirs_alone(conn, &["curated_doc_scope"])?;
+    conn.execute_batch("DROP INDEX IF EXISTS curated_doc_scope")
+}
+
+/// Lets go of what was set aside ([`set_aside`]), once what took its place
+/// is kept: the tables set aside together in one transaction, all of them or
+/// none, as where the tier is dropped to be made again ([`create`]). Best
+/// effort, and never in a caller's transaction: what is left is read by
+/// nothing, and tried again the next time any is set aside.
+///
+/// Never a table whose pages are not proven its own ([`theirs_alone`]): one
+/// with a page older than the rest of the file may name the history's. Nor
+/// one alone: that another of its round cannot be dropped says it is not to
+/// be trusted either. Nor is one that stays ever written to, not to erase
+/// the words it holds either, though no purge reaches them.
+pub(crate) fn drop_aside(conn: &Connection) {
+    if !conn.is_autocommit() {
+        return;
+    }
+    let rounds = match aside_rounds(conn) {
+        Ok(rounds) => rounds,
+        Err(err) => return eprintln!("pill-record: warning: what was set aside of Memory's curated index was not let go: {err}"),
+    };
+    for tables in rounds {
+        let dropped = || -> rusqlite::Result<()> {
+            // Rolled back where it is let go of before it is committed.
+            let round = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            theirs_alone(&round, &tables.iter().map(String::as_str).collect::<Vec<_>>())?;
+            for table in &tables {
+                round.execute_batch(&format!("DROP TABLE \"{}\"", table.replace('"', "\"\"")))?;
+            }
+            round.commit()
+        };
+        if let Err(err) = dropped() {
+            eprintln!("pill-record: warning: tables of Memory's curated index set aside for damage could not all be dropped ({err}), so all of them are left in the record as they are, with the words they hold, read by nothing: {}", tables.join(", "));
+        }
+    }
+}
+
+/// The tables set aside, those of one [`set_aside`] together: by the number
+/// they were given. One of another name, which nothing here gives, is by
+/// itself.
+fn aside_rounds(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
+    let mut rounds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut named = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB ?1 ORDER BY name")?;
+    for name in named.query_map([format!("{ASIDE}*")], |row| row.get::<_, String>(0))? {
+        let name = name?;
+        let number = name[ASIDE.len()..].split_once('_').map(|(n, _)| n).filter(|n| n.parse::<u32>().is_ok());
+        let round = number.map_or_else(|| name.clone(), |n| format!("{ASIDE}{n}_"));
+        rounds.entry(round).or_default().push(name);
+    }
+    Ok(rounds.into_values().collect())
+}
+
+/// The tier could be neither brought in step with the live rows nor made
+/// again from them: it is put out of use until an open can. Who may be
+/// given a document was not checked, so none is: every read of it finds
+/// nothing. No change is held up for it: every write of it is left out.
+///
+/// So what it holds is never brought in step again ([`reconcile`]), only
+/// made again from the live rows (`crate::schema::ensure_curated`): a
+/// document whose words were purged meanwhile ([`on_remove`]) is one it
+/// still has, and would be known by the title it had. Until then those words
+/// stay in the file, given to nobody.
+///
+/// Said in `curated_state`, so on every connection; set aside and made again
+/// itself where it is what is damaged (`again`).
+pub(crate) fn put_out(conn: &Connection, again: bool) -> rusqlite::Result<()> {
+    if again {
+        set_aside(conn, &["curated_state"])?;
+    }
+    make_state(conn)?;
+    conn.execute("INSERT OR REPLACE INTO curated_state (id, stamp, schema_version, last_rev, last_seq, doc_count, dirty) VALUES (1, ?1, ?2, 0, 0, 0, 1)", params![OUT, crate::migrate::CURRENT_SCHEMA_VERSION])?;
+    Ok(())
+}
+
+/// Whether the tier is out of use ([`put_out`]). Not where the record has no
+/// `curated_state` (a table made by hand, a step on a record from before
+/// it); an error where it does not read, so nothing is given unchecked.
+pub(crate) fn out_of_use(conn: &Connection) -> rusqlite::Result<bool> {
+    // Prepared once and kept, it finds the table gone only when it runs.
+    let said = conn.prepare_cached("SELECT stamp = ?1 FROM curated_state WHERE id = 1").and_then(|mut stmt| stmt.query_row([OUT], |row| row.get(0)).optional());
+    said.map(|out| out.unwrap_or(false)).or_else(|err| {
+        let made: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'curated_state')", [], |row| row.get(0))?;
+        if made {
+            Err(err)
+        } else {
+            Ok(false)
+        }
+    })
+}
+
+/// An error that says the index is damaged as SQLite and FTS5 say it
+/// ([`damaged`]).
+fn malformed(why: &str) -> rusqlite::Error {
+    use rusqlite::ffi;
+    rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT_VTAB), Some(format!("curated_fts: {why}")))
 }
 
 /// Whether `curated_state` is there as this build makes it.
@@ -863,16 +1135,43 @@ pub(crate) fn doubted(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(dirty == Some(true) || !ends_held(conn)?)
 }
 
+/// Fails where a page of `curated_doc` or of one of its indexes is damaged,
+/// or they do not agree. [`reconcile`] reads each document by its id alone,
+/// so it would pass one over and every change of a document would fail after.
+/// Reads all of it: only where the tier is in doubt ([`doubted`]).
+pub(crate) fn docs_sound(conn: &Connection) -> rusqlite::Result<()> {
+    let said: String = conn.query_row("PRAGMA integrity_check('curated_doc')", [], |row| row.get(0))?;
+    if said == "ok" {
+        Ok(())
+    } else {
+        Err(malformed(&format!("curated_doc is damaged: {said}")))
+    }
+}
+
 /// What a search finds documents by made again from the words `curated_fts`
 /// keeps, where it is in doubt ([`doubted`]). Before [`reconcile`], which
 /// compares words alone: an index whose words all read, and whose own index
 /// of them is damaged, would pass it and fail every search after. No word,
 /// name or enrichment is lost by it. In a transaction of its own, rolled
 /// back whole where it fails (`crate::schema::ensure_curated`).
+///
+/// It clears those tables, and [`reconcile`] then writes the words and the
+/// documents: only where the pages of all of them are their own
+/// ([`theirs_alone`]).
 pub(crate) fn mend(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(FTS_TABLES)?;
+    empty_tables(conn, false)?;
+    theirs_alone(conn, REMADE)?;
     conn.execute("INSERT INTO curated_fts (curated_fts) VALUES ('rebuild')", [])?;
     Ok(())
+}
+
+/// [`mend`] where a page of what a search finds documents by is damaged, so
+/// SQLite can neither clear it nor write it: those tables set aside
+/// ([`set_aside`]) and made again from the words, which stay where they are
+/// with all an enrichment wrote. Fails where the words are damaged too.
+pub(crate) fn mend_aside(conn: &Connection) -> rusqlite::Result<()> {
+    set_aside(conn, FTS_INDEX)?;
+    mend(conn)
 }
 
 /// Writes (or takes out) one row's document, in the caller's transaction,
@@ -982,6 +1281,9 @@ fn write(around: &mut Around<'_>, kind: &'static str, row_id: &str, doc: Option<
 /// A row was written: its document follows it.
 pub(crate) fn on_put(conn: &Connection, kind: RowKind, row_id: &str, body: &str, now: Millis) -> R<()> {
     let Some(name) = kind_of(kind) else { return Ok(()) };
+    if out_of_use(conn)? {
+        return Ok(());
+    }
     let around = &mut Around::new(conn);
     let doc = doc_of(around, kind, body)?;
     write(around, name, row_id, doc, now)?;
@@ -994,6 +1296,9 @@ pub(crate) fn on_put(conn: &Connection, kind: RowKind, row_id: &str, body: &str,
 /// A row was removed: its document goes.
 pub(crate) fn on_remove(conn: &Connection, kind: RowKind, row_id: &str) -> R<()> {
     let Some(name) = kind_of(kind) else { return Ok(()) };
+    if out_of_use(conn)? {
+        return Ok(());
+    }
     write(&mut Around::new(conn), name, row_id, None, 0)?;
     if kind == RowKind::Role {
         follow_role(conn, row_id)?;
@@ -1041,6 +1346,9 @@ fn follow_role(conn: &Connection, role: &str) -> R<()> {
 /// stay, as a check of the whole index would leave them.
 pub(crate) fn follow_owners(conn: &Connection, threads: &[String]) -> R<()> {
     type Told = (String, String, Option<String>, String, Option<String>);
+    if out_of_use(conn)? {
+        return Ok(());
+    }
     let mut docs: Vec<Told> = Vec::new();
     // By the ends of the document ids of a kind: the posts of a board,
     // most of the index, are never read.
@@ -1084,6 +1392,9 @@ pub(crate) fn follow_owners(conn: &Connection, threads: &[String]) -> R<()> {
 /// of it. Only that is written: no word, name it went by, enrichment or
 /// edge of any.
 pub(crate) fn set_project_compartment(conn: &Connection, project: &ProjectId, compartment: Option<&CompartmentId>) -> R<()> {
+    if out_of_use(conn)? {
+        return Ok(());
+    }
     conn.prepare_cached("UPDATE curated_doc SET compartment_id = ?2 WHERE project_id = ?1 AND compartment_id IS NOT ?2")?
         .execute(params![project.as_str(), compartment.map(|c| c.as_str())])?;
     Ok(())
@@ -1100,11 +1411,10 @@ fn changed_at(conn: &Connection, rev: i64) -> rusqlite::Result<Option<Millis>> {
 /// whose shape this one no longer reads) is left out, never the step.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     // Made again from nothing, inside the step's transaction: never a
-    // half-filled or older shape trusted as done.
-    let there: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'curated_fts')", [], |row| row.get(0))?;
-    if there {
-        conn.execute_batch(FTS_TABLES)?;
-    }
+    // half-filled or older shape trusted as done. Dropped only where that
+    // frees nothing of another's.
+    empty_tables(conn, true)?;
+    theirs_alone(conn, REMADE)?;
     conn.execute_batch(DROP_CURATED)?;
     conn.execute_batch(CURATED)?;
     let around = &mut Around::new(conn);
@@ -1406,19 +1716,39 @@ fn hit_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
     })
 }
 
-/// [`hit_of`] a document its words found, or its id. Where its words are
-/// gone from the index that is damaged, and said to be as FTS5 says it of a
-/// row it matched ([`damaged`]): never a read that leaves the document out
-/// unsaid.
-fn hit_with_words(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
-    use rusqlite::{ffi, types::ValueRef};
-    // Its heading, body and alias, as `hit_columns` gives them.
-    for column in 8..=10 {
-        if row.get_ref(column)? != ValueRef::Null {
-            return hit_of(row);
+/// Whether a row has none of a document's words, its heading, body and alias
+/// in the three columns from `first`: gone from the index, which writes all
+/// three with every document, if only empty.
+fn wordless(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<bool> {
+    for column in first..first + 3 {
+        if row.get_ref(column)? != rusqlite::types::ValueRef::Null {
+            return Ok(false);
         }
     }
-    Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT_VTAB), Some("curated_fts: a document found has none of its words".into())))
+    Ok(true)
+}
+
+/// What says a document's words are gone ([`wordless`]), as FTS5 says it of
+/// a row it matched ([`damaged`]).
+fn words_gone() -> rusqlite::Error {
+    malformed("a document found has none of its words")
+}
+
+/// [`hit_of`] a document its words found, or its id; none where its words
+/// are gone ([`wordless`]), never one with empty words.
+fn hit_with_words(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<CuratedHit>> {
+    // As `hit_columns` gives them.
+    Ok(if wordless(row, 8)? { None } else { Some(hit_of(row)?) })
+}
+
+/// What [`search`] or [`get_by_ids`] found: the documents whose words are
+/// there, and, where one's are not, what says so. That one is left out, the
+/// others given all the same, and the caller has it put right
+/// ([`note_damage`]): never left out unsaid.
+#[derive(Default)]
+pub(crate) struct Found {
+    pub hits: Vec<CuratedHit>,
+    pub damage: Option<rusqlite::Error>,
 }
 
 /// The documents a search's words find, best first, as `hits(fts, score)`:
@@ -1438,8 +1768,8 @@ fn hits_sql() -> String {
     )
 }
 
-/// What [`search`] reads. A document found whose words are gone is still
-/// given, with none ([`hit_with_words`]): FTS5 says a row it matched is
+/// What [`search`] reads. A document found whose words are gone is still a
+/// row, with none ([`hit_with_words`]): FTS5 says a row it matched is
 /// missing, but of one asked for by its rowid only that there is none.
 fn search_sql() -> String {
     format!(
@@ -1460,37 +1790,58 @@ fn search_sql() -> String {
 /// A superseded document is found as any other, with the newer one that
 /// supersedes it where the caller reaches that one too
 /// ([`CuratedHit::superseded_by`]): how it ranks is the hub's to say, by
-/// the time a question asks about.
-pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> R<Vec<CuratedHit>> {
-    let Some(query) = match_query(terms) else { return Ok(Vec::new()) };
-    if limit == 0 || reach.is_empty() || kinds.is_empty() {
-        return Ok(Vec::new());
+/// the time a question asks about. One whose words are gone is left out and
+/// said ([`Found::damage`]), and takes no other's place.
+pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> R<Found> {
+    let Some(query) = match_query(terms) else { return Ok(Found::default()) };
+    if limit == 0 || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(Found::default());
     }
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
     let kinds = serde_json::to_string(kinds)?;
     let sql = search_sql();
     // The gate is held in SQL, so a post it keeps out never takes a place;
     // a little more is read only for the check after, which never differs.
-    let fetch = (limit as i64).saturating_add(8).clamp(1, 600);
-    let p = &reach_params;
-    let mut stmt = conn.prepare_cached(&sql)?;
+    let fetch = (limit as i64).saturating_add(8).clamp(1, FETCH_MOST);
+    let (found, read) = search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, fetch, limit)?;
+    // Those left out may have taken the places of others, where there were
+    // as many as were asked for: read once more, as far as a search ever
+    // reads.
+    if found.damage.is_some() && found.hits.len() < limit as usize && read >= fetch && fetch < FETCH_MOST {
+        return Ok(search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, FETCH_MOST, limit)?.0);
+    }
+    Ok(found)
+}
+
+/// The most documents one search reads.
+const FETCH_MOST: i64 = 600;
+
+/// [`search`], reading the best `fetch` its words find; and how many it read.
+#[allow(clippy::too_many_arguments)]
+fn search_most(conn: &Connection, reach: &CuratedReach, sql: &str, query: &str, kinds: &str, after: Option<Millis>, before: Option<Millis>, p: &ReachParams, fetch: i64, limit: u32) -> R<(Found, i64)> {
+    let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map(
         params![query, kinds, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled],
         hit_with_words,
     )?;
-    let mut out = Vec::new();
+    let mut found = Found::default();
     let mut caller = None;
+    let mut read = 0;
     for hit in rows {
-        let hit = hit?;
+        read += 1;
+        let Some(hit) = hit? else {
+            found.damage.get_or_insert_with(words_gone);
+            continue;
+        };
         if !gate_allows(reach, &hit.kind, hit.project.as_ref(), hit.path.as_deref()) || !note_seen(conn, reach, &mut caller, &hit.kind, &hit.row_id)? {
             continue;
         }
-        out.push(hit);
-        if out.len() >= limit as usize {
+        found.hits.push(hit);
+        if found.hits.len() >= limit as usize {
             break;
         }
     }
-    Ok(out)
+    Ok((found, read))
 }
 
 /// The most documents [`get_by_ids`] reads at once: a planner names three
@@ -1510,8 +1861,8 @@ pub fn is_doc_id(id: &str) -> bool {
 /// holds what it finds, so an id named by anything outside the record (a
 /// model's answer) never reads a document the caller could not have found.
 /// In the order named; one not there, or out of reach, left out unsaid; one
-/// there whose words are gone, an error ([`hit_with_words`]).
-pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> R<Vec<CuratedHit>> {
+/// there whose words are gone, left out and said ([`Found::damage`]).
+pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> R<Found> {
     let mut wanted: Vec<&str> = Vec::new();
     for id in ids.iter().map(|id| id.trim()).filter(|id| is_doc_id(id)) {
         if !wanted.contains(&id) {
@@ -1521,8 +1872,8 @@ pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String]
             break;
         }
     }
-    if wanted.is_empty() || reach.is_empty() || kinds.is_empty() {
-        return Ok(Vec::new());
+    if wanted.is_empty() || reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
+        return Ok(Found::default());
     }
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
     let sql = format!(
@@ -1558,14 +1909,20 @@ pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String]
         |row| Ok((row.get::<_, String>(17)?, hit_with_words(row)?)),
     )?;
     let mut found: Vec<(String, CuratedHit)> = Vec::new();
+    let mut damage = None;
     let mut caller = None;
     for row in rows {
         let (id, hit) = row?;
+        let Some(hit) = hit else {
+            damage.get_or_insert_with(words_gone);
+            continue;
+        };
         if gate_allows(reach, &hit.kind, hit.project.as_ref(), hit.path.as_deref()) && note_seen(conn, reach, &mut caller, &hit.kind, &hit.row_id)? {
             found.push((id, hit));
         }
     }
-    Ok(wanted.iter().filter_map(|id| found.iter().position(|(f, _)| f.as_str() == *id).map(|n| found.swap_remove(n).1)).collect())
+    let hits = wanted.iter().filter_map(|id| found.iter().position(|(f, _)| f.as_str() == *id).map(|n| found.swap_remove(n).1)).collect();
+    Ok(Found { hits, damage })
 }
 
 /// One curated document as a planner is shown it: its id, kind, title,
@@ -1606,7 +1963,7 @@ fn catalogue_matched_sql() -> String {
 /// other than board posts, then the `matched` that hold the most of
 /// `terms` of every one of `kinds` (a board post only so), each once.
 pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], newest: u32, matched: u32) -> R<Vec<CatalogueEntry>> {
-    if reach.is_empty() || kinds.is_empty() {
+    if reach.is_empty() || kinds.is_empty() || out_of_use(conn)? {
         return Ok(Vec::new());
     }
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
@@ -1686,7 +2043,7 @@ pub struct Superseded {
 /// Every superseded document of `kinds` `reach` lets in whose newer
 /// document it lets in too, at most `limit`, newest first.
 pub(crate) fn superseded(conn: &Connection, reach: &CuratedReach, kinds: &[&str], limit: u32) -> R<Vec<Superseded>> {
-    if reach.is_empty() || kinds.is_empty() || limit == 0 {
+    if reach.is_empty() || kinds.is_empty() || limit == 0 || out_of_use(conn)? {
         return Ok(Vec::new());
     }
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
@@ -1756,7 +2113,7 @@ impl Link {
 /// are read: no cap on how many are superseded in all.
 pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> R<Vec<Superseded>> {
     let doc_ids: Vec<&str> = doc_ids.iter().map(|id| id.trim()).filter(|id| is_doc_id(id)).collect();
-    if reach.is_empty() || (doc_ids.is_empty() && pages.is_empty()) {
+    if reach.is_empty() || (doc_ids.is_empty() && pages.is_empty()) || out_of_use(conn)? {
         return Ok(Vec::new());
     }
     let reach_params = ReachParams::of(conn, reach, false)?;
@@ -1863,6 +2220,9 @@ fn standing_page(t: &str) -> String {
 /// changes, and only on a row that has an edge: run again, it finds
 /// nothing. Returns how many were dropped.
 pub(crate) fn clear_standing_edges(conn: &Connection) -> R<usize> {
+    if out_of_use(conn)? {
+        return Ok(0);
+    }
     let standing = standing_page("curated_doc");
     Ok(conn.execute(&format!("UPDATE curated_doc SET superseded_by = NULL WHERE superseded_by IS NOT NULL AND {standing}"), [])?)
 }
@@ -1909,6 +2269,9 @@ pub(crate) fn wiki_may_supersede(newer: Option<&str>, older: &str) -> bool {
 /// so the page stands again. Only the index changes: run again, it finds
 /// nothing. Returns how many were dropped.
 pub(crate) fn clear_cross_entry_edges(conn: &Connection) -> R<usize> {
+    if out_of_use(conn)? {
+        return Ok(0);
+    }
     let edges: Vec<(String, String, Option<String>, Option<String>)> = conn
         .prepare(
             "SELECT d.doc_id, d.path, r.kind, r.path FROM curated_doc d JOIN curated_doc r ON r.doc_id = d.superseded_by \
@@ -1988,14 +2351,24 @@ struct Scoped {
     path: Option<String>,
 }
 
+/// The document `doc_id` as an enrichment checks it: none where there is no
+/// such document, an error where there is and its words are gone
+/// ([`words_gone`]). What was to be read from it or written to it waits
+/// until the next open has put it right.
 fn scoped(conn: &Connection, doc_id: &str) -> R<Option<Scoped>> {
+    if out_of_use(conn)? {
+        return Ok(None);
+    }
     let standing = standing_page("d");
     Ok(conn
         .prepare_cached(&format!(
             "SELECT d.fts, d.kind, d.project_id, d.compartment_id, d.thread_id, d.role_id, d.audience, d.at, d.title, d.superseded_by, f.heading, f.body, f.alias, d.row_id, d.answered_by, {standing}, d.contact_id, d.path \
-             FROM curated_doc d JOIN curated_fts f ON f.rowid = d.fts WHERE d.doc_id = ?1",
+             FROM curated_doc d LEFT JOIN curated_fts f ON f.rowid = d.fts WHERE d.doc_id = ?1",
         ))?
         .query_row([doc_id], |row| {
+            if wordless(row, 10)? {
+                return Err(words_gone());
+            }
             Ok(Scoped {
                 fts: row.get(0)?,
                 kind: row.get(1)?,
@@ -2406,6 +2779,9 @@ pub type BackfillAt = Option<(String, String)>;
 /// `<kind>:<row id>`, with where the walk stands after them (none: done).
 /// Only documents the curated tier holds now are named.
 pub(crate) fn doc_ids_after(conn: &Connection, kinds: &[&str], at: &BackfillAt, limit: u32) -> R<(Vec<String>, BackfillAt)> {
+    if out_of_use(conn)? {
+        return Ok((Vec::new(), None));
+    }
     let mut out: Vec<String> = Vec::new();
     let mut started = at.is_none();
     for (row_kind, _) in BACKFILL_ROWS {
@@ -2604,12 +2980,18 @@ pub struct CuratedKindStats {
 
 /// How many documents the tier holds: one count, never a read of them.
 pub(crate) fn doc_count(conn: &Connection) -> R<u64> {
+    if out_of_use(conn)? {
+        return Ok(0);
+    }
     let count: i64 = conn.prepare_cached("SELECT count(*) FROM curated_doc")?.query_row([], |row| row.get(0))?;
     Ok(count.max(0) as u64)
 }
 
 /// [`CuratedStats`] as the tier is now.
 pub(crate) fn stats(conn: &Connection) -> R<CuratedStats> {
+    if out_of_use(conn)? {
+        return Ok(CuratedStats::default());
+    }
     let enriched = format!("instr(f.alias, char({})) > 0 AND trim(substr(f.alias, instr(f.alias, char({})) + 1)) != ''", ENRICHED_MARK as u32, ENRICHED_MARK as u32);
     let sql = format!(
         "SELECT d.kind, count(*), sum(CASE WHEN {enriched} THEN 1 ELSE 0 END), sum(CASE WHEN d.superseded_by IS NOT NULL THEN 1 ELSE 0 END) \
@@ -2652,6 +3034,117 @@ pub(crate) fn found_in_place(conn: &Connection, reach: &CuratedReach, terms: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tables set aside together are dropped together or not at all, each
+    /// round by itself, and never in a caller's transaction.
+    #[test]
+    fn tables_set_aside_together_are_let_go_of_together() {
+        let conn = Connection::open_in_memory().unwrap();
+        // A row held to by another table, which SQLite refuses to drop.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON; \
+             CREATE TABLE curated_aside_1_a (id INTEGER PRIMARY KEY); CREATE TABLE curated_aside_1_c (id INTEGER PRIMARY KEY); \
+             CREATE TABLE curated_aside_2_a (id INTEGER PRIMARY KEY); INSERT INTO curated_aside_2_a VALUES (7); \
+             CREATE TABLE curated_aside_2_b (id INTEGER PRIMARY KEY); INSERT INTO curated_aside_2_b VALUES (1); \
+             CREATE TABLE curated_aside_2_c (id INTEGER PRIMARY KEY); \
+             CREATE TABLE curated_aside_21_a (id INTEGER PRIMARY KEY); \
+             CREATE TABLE \"curated_aside_by \"\"hand\"\"\" (id INTEGER PRIMARY KEY); CREATE TABLE curated_aside_x_y (id INTEGER PRIMARY KEY); \
+             CREATE TABLE holds (id INTEGER REFERENCES curated_aside_2_b (id)); INSERT INTO holds VALUES (1);",
+        )
+        .unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        drop_aside(&conn);
+        assert_eq!(aside_rounds(&conn).unwrap().concat().len(), 8, "never in a caller's transaction");
+        conn.execute_batch("COMMIT").unwrap();
+
+        drop_aside(&conn);
+        assert!(conn.is_autocommit(), "nothing left open");
+        assert_eq!(aside_rounds(&conn).unwrap(), [["curated_aside_2_a", "curated_aside_2_b", "curated_aside_2_c"]]);
+        let row: i64 = conn.query_row("SELECT id FROM curated_aside_2_a", [], |row| row.get(0)).unwrap();
+        assert_eq!(row, 7, "as it was");
+
+        conn.execute_batch("DELETE FROM holds").unwrap();
+        drop_aside(&conn);
+        assert!(aside_rounds(&conn).unwrap().is_empty(), "tried again");
+    }
+
+    /// Tables are let go of only where no page of them is another's or free,
+    /// which a page older than the rest of the file makes it, however well
+    /// all of them read; nor where that cannot be told.
+    #[test]
+    fn only_tables_whose_pages_are_their_own_are_let_go_of() {
+        const TABLE: &str = "curated_fts_docsize";
+        const BESIDE: &str = "curated_fts_data";
+        const ROWS: &str = "WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM n WHERE v < 3000) INSERT INTO";
+        // What became of the pages it had, a page lost besides, and why not.
+        let cases = [
+            ("as it was left", None, None, None),
+            ("the history's", Some("INSERT INTO events SELECT v, d FROM kept UNION ALL SELECT v + 3000, d FROM kept;"), None, Some("is one of events")),
+            ("free", Some(""), None, Some("2nd reference to page")),
+            ("free, a table of the tier lost", Some(""), Some(BESIDE), Some("2nd reference to page")),
+            ("as it was left, a table of the tier lost", None, Some(BESIDE), None),
+            ("as it was left, its own page lost", None, Some(TABLE), Some("does not read")),
+            ("as it was left, the history's page lost", None, Some("events"), Some("a page of events does not read")),
+        ];
+        for (n, (what, since, lost, why)) in cases.into_iter().enumerate() {
+            let path = std::env::temp_dir().join(format!("pill-curated-alone-{}-{n}.db", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let conn = Connection::open(&path).unwrap();
+            let number = |conn: &Connection, sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+            let size = number(&conn, "PRAGMA page_size") as usize;
+            let root = |conn: &Connection, table: &str| (number(conn, &format!("SELECT rootpage FROM sqlite_master WHERE name = '{table}'")) - 1) as usize * size;
+            conn.query_row("PRAGMA secure_delete = OFF", [], |_| Ok(())).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE spare (v); CREATE TABLE events (v INTEGER PRIMARY KEY, d); CREATE TABLE {TABLE} (v INTEGER PRIMARY KEY, d); CREATE TABLE {BESIDE} (v INTEGER PRIMARY KEY, d); \
+                 {ROWS} {TABLE} SELECT v, printf('%.200c', 'a') FROM n; {ROWS} {BESIDE} SELECT v, printf('%.200c', 'b') FROM n;"
+            ))
+            .unwrap();
+            if since.is_none() {
+                conn.execute_batch(&format!("{ROWS} events SELECT v, printf('%.200c', 'e') FROM n;")).unwrap();
+            }
+            let old = std::fs::read(&path).unwrap()[root(&conn, TABLE)..][..size].to_vec();
+            if let Some(since) = since {
+                // Written again in as many new pages, which are nobody's once
+                // the old one is back: they make up for those counted twice.
+                conn.execute_batch(&format!(
+                    "BEGIN; CREATE TABLE held (v INTEGER PRIMARY KEY, d); DELETE FROM {TABLE}; {ROWS} held SELECT v, printf('%.200c', 'h') FROM n; \
+                     {ROWS} {TABLE} SELECT v, printf('%.200c', 'a') FROM n; COMMIT;"
+                ))
+                .unwrap();
+                // The first page let go of lists the others, so it reads as
+                // none of a table: not one of those the old page names.
+                conn.execute_batch(&format!("CREATE TEMP TABLE kept AS SELECT * FROM held; DROP TABLE spare; DROP TABLE held; {since}")).unwrap();
+            }
+            let (at, lost) = (root(&conn, TABLE), lost.map(|table| root(&conn, table)));
+            drop(conn);
+            let mut bytes = std::fs::read(&path).unwrap();
+            if since.is_some() {
+                assert_ne!(bytes[at..at + size], old, "{what}: the premise");
+                bytes[at..at + size].copy_from_slice(&old);
+            }
+            if let Some(lost) = lost {
+                bytes[lost..lost + size].fill(0);
+            }
+            std::fs::write(&path, bytes).unwrap();
+
+            let conn = Connection::open(&path).unwrap();
+            if since.is_some() && lost.is_none() {
+                let counted = number(&conn, "SELECT count(DISTINCT pageno) FROM dbstat") + number(&conn, "PRAGMA freelist_count");
+                assert!(counted <= number(&conn, "PRAGMA page_count"), "{what}: the premise, how many there are says nothing");
+            }
+            match (theirs_alone(&conn, &[TABLE]), why) {
+                (Ok(()), None) => {}
+                (Err(err), Some(why)) => {
+                    assert!(damaged(&err), "{what}: {err}");
+                    assert!(err.to_string().contains(why), "{what}: {err}");
+                }
+                (done, _) => panic!("{what}: {done:?}"),
+            }
+            theirs_alone(&conn, &["curated_doc"]).unwrap_or_else(|err| panic!("{what}: nothing to prove of one not there: {err}"));
+            drop(conn);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 
     #[test]
     fn the_tier_counts_its_documents() {

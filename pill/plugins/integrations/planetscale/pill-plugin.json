@@ -297,7 +297,7 @@
       "pscale sql runs any statement it is given, including DROP, DELETE and UPDATE, against the branch named.",
       "database restore-dump writes into a branch, and backup restore creates a branch from a backup.",
       "password create, role, service-token create/duplicate, webhook create/show and api are blocked: they print database passwords, connection strings, tokens or signing secrets.",
-      "database dump and restore-dump open a short-lived 127.0.0.1 proxy; --local-addr, --api-url and --config are blocked, and so are --api-token, --service-token and --service-token-id: every call uses the profile's own sign-in.",
+      "database dump and restore-dump open a short-lived 127.0.0.1 proxy; --local-addr, --api-url and --config are blocked, and so are --api-token, --service-token and --service-token-id: every call uses the profile's own sign-in. Pass database dump --output /absolute/path/... on the machine that keeps it: by default the dump folder is made in the working folder, a fresh, empty folder deleted when the call ends.",
       "connect and shell are blocked: they open a local database proxy and run an external client.",
       "auth login and logout are blocked: they write or erase the member's own keychain login, which syncs through iCloud.",
       "Pass --org <organization> on every call: a service token works in one organization, a browser sign-in in every one its owner belongs to. org switch is blocked: it writes the shared ~/.config/planetscale/pscale.yml."

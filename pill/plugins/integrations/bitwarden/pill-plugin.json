@@ -193,7 +193,7 @@
     "safety_notes": [
       "Never print or paste a password or TOTP code into a chat: pass it straight to where it is needed.",
       "Read-only runs `status`, `sync` and the names of folders, collections and organizations, and `list org-members` (each member's email and whether two-step login is on); it never reads an item or a Send.",
-      "`bw export` writes the whole vault, unencrypted unless asked otherwise: only when the member asks.",
+      "`bw export` writes the whole vault, unencrypted unless asked otherwise: only when the member asks. Pass --output /absolute/path/... on the machine that keeps it: without it the file lands in the working folder, a fresh, empty folder deleted when the call ends.",
       "Deleting, editing or moving items changes the member's vault: confirm first. Blocked: `serve` (a local web server), `update`, `config server` and `logout` (they would redirect or drop the sign-in)."
     ]
   },

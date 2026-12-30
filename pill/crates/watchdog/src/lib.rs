@@ -152,7 +152,9 @@
 //!   `<data>/watchdog.json`.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(windows)]
+use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -161,7 +163,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -614,6 +616,197 @@ impl Said {
             Some(part) => format!("{}:{part}", self.phase),
             None => self.phase.clone(),
         }
+    }
+}
+
+/// How long what a hub said right before it ended is waited for, once it
+/// has: only while something it started still holds its pipe open, since the
+/// pipe ends with the hub otherwise. Not at all when the watchdog is told to
+/// stop.
+const LAST_LINES: Duration = Duration::from_millis(100);
+/// The most read of the pipe once that wait is over: what a pipe holds, so
+/// one that never stops writing on it is not listened to for ever.
+#[cfg(unix)]
+const PIPE_HOLDS: usize = 64 * 1024;
+
+/// The hub's status pipe, as [`Watchdog::spawn`] hands it on: its read end.
+#[cfg(windows)]
+type StatusPipe = fs::File;
+/// The hub's status pipe, as [`Watchdog::spawn`] hands it on: its read end,
+/// and the pipe its reader is woken with. That one is made before the hub is
+/// started, so no hub runs that cannot be listened to.
+#[cfg(unix)]
+struct StatusPipe {
+    read: fs::File,
+    woken: std::io::PipeReader,
+    wake: Wake,
+}
+
+#[cfg(unix)]
+impl StatusPipe {
+    fn new(read: fs::File, (woken, wake): (std::io::PipeReader, std::io::PipeWriter)) -> StatusPipe {
+        StatusPipe { read, woken, wake: Wake(wake) }
+    }
+}
+
+/// Wakes the status pipe's reader once dropped. By a byte, not only the
+/// pipe's end: a program started just as the pipe was made may hold a copy
+/// of this end (macOS makes no pipe closed on exec from the start).
+#[cfg(unix)]
+struct Wake(std::io::PipeWriter);
+
+#[cfg(unix)]
+impl Drop for Wake {
+    fn drop(&mut self) {
+        let _ = self.0.write_all(&[0]);
+    }
+}
+
+/// Hears what the hub says on its pipe, on a thread of its own. The hub's
+/// end is no sure end of the pipe: what it started may have inherited the
+/// write end and live on, so [`StatusReader::finish`] never waits for that.
+struct StatusReader {
+    thread: std::thread::JoinHandle<()>,
+    /// Set once the hub has ended: until when its last lines are waited for.
+    #[cfg(unix)]
+    until: Arc<OnceLock<Instant>>,
+    /// Dropped once `until` is set: the reader sleeps until the hub says
+    /// something, or this.
+    #[cfg(unix)]
+    wake: Wake,
+    #[cfg(windows)]
+    said: Arc<Mutex<Said>>,
+    /// Set, with `said` held, once the reader was left behind: what it reads
+    /// after is of a run that is over.
+    #[cfg(windows)]
+    left: Arc<OnceLock<()>>,
+    /// Hung up as the thread ends.
+    #[cfg(windows)]
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+impl StatusReader {
+    #[cfg(unix)]
+    fn start(pipe: StatusPipe, said: Arc<Mutex<Said>>) -> StatusReader {
+        let StatusPipe { read, woken, wake } = pipe;
+        let until = Arc::<OnceLock<Instant>>::default();
+        let told = until.clone();
+        let thread = std::thread::spawn(move || {
+            read_lines(read, Some(woken), &told, |line| {
+                let Ok(value) = serde_json::from_slice::<Value>(line) else { return };
+                said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hear(&value, Instant::now());
+            });
+        });
+        StatusReader { thread, until, wake }
+    }
+
+    /// A read of the pipe cannot be given up on Windows as it can on Unix.
+    #[cfg(windows)]
+    fn start(pipe: StatusPipe, said: Arc<Mutex<Said>>) -> StatusReader {
+        let left = Arc::<OnceLock<()>>::default();
+        let (ends, ended) = std::sync::mpsc::channel::<()>();
+        let (heard, gone) = (said.clone(), left.clone());
+        let thread = std::thread::spawn(move || {
+            let _ends = ends;
+            for line in BufReader::new(pipe).lines() {
+                let Ok(line) = line else { break };
+                let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                let mut heard = heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if gone.get().is_some() {
+                    break;
+                }
+                heard.hear(&value, Instant::now());
+            }
+        });
+        StatusReader { thread, said, left, ended }
+    }
+
+    /// Once the hub has ended: its last lines are heard, and the pipe let go
+    /// ([`LAST_LINES`] at most, whoever else still holds it).
+    #[cfg(unix)]
+    fn finish(self) {
+        let _ = self.until.set(Instant::now() + if stopping() { Duration::ZERO } else { LAST_LINES });
+        drop(self.wake);
+        let _ = self.thread.join();
+    }
+
+    /// Once the hub has ended: its last lines are heard ([`LAST_LINES`] at
+    /// most). While something else still holds the pipe, its reader is left
+    /// behind, and nothing it reads counts any more.
+    #[cfg(windows)]
+    fn finish(self) {
+        let wait = if stopping() { Duration::ZERO } else { LAST_LINES };
+        if self.ended.recv_timeout(wait) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let _said = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = self.left.set(());
+            return;
+        }
+        let _ = self.thread.join();
+    }
+}
+
+/// Reads `pipe` line by line into `hear` until every write end is closed,
+/// or, once its writer has ended, `until` has come or the watchdog is told to
+/// stop: what is on the pipe already is still read then, and nothing more is
+/// waited for. The writer has ended once `woken` says so ([`Wake`]), or
+/// already with none; with no `until` set by then, nothing is waited for.
+#[cfg(unix)]
+fn read_lines(mut pipe: impl Read + AsRawFd, mut woken: Option<std::io::PipeReader>, until: &OnceLock<Instant>, mut hear: impl FnMut(&[u8])) {
+    let mut line = Vec::new();
+    let mut read = [0u8; 4096];
+    let mut left = PIPE_HOLDS;
+    loop {
+        let now = Instant::now();
+        let wait = match &woken {
+            Some(_) => None,
+            None if stopping() => Some(Duration::ZERO),
+            None => Some(until.get().map_or(Duration::ZERO, |until| until.saturating_duration_since(now))),
+        };
+        let over = wait == Some(Duration::ZERO);
+        // Rounded up: a wait under a millisecond is no busy loop.
+        let wait_ms = wait.map_or(-1, |wait| wait.as_micros().div_ceil(1000).try_into().unwrap_or(libc::c_int::MAX));
+        // With no `woken`, the second one is -1, which poll passes over.
+        let mut fds = [pipe.as_raw_fd(), woken.as_ref().map_or(-1, |woken| woken.as_raw_fd())].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        // SAFETY: two descriptors, open here, for the length of the call.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if fds[1].revents != 0 {
+            woken = None;
+        }
+        if fds[0].revents == 0 {
+            if over {
+                break;
+            }
+            continue;
+        }
+        if left == 0 {
+            break;
+        }
+        let some = match pipe.read(&mut read) {
+            Ok(0) => break,
+            Ok(some) => some,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if over {
+            left = left.saturating_sub(some);
+        }
+        for part in read[..some].split_inclusive(|byte| *byte == b'\n') {
+            line.extend_from_slice(part);
+            if line.ends_with(b"\n") {
+                hear(&line);
+                line.clear();
+            }
+        }
+    }
+    // A last line with no end to it.
+    if !line.is_empty() {
+        hear(&line);
     }
 }
 
@@ -3463,13 +3656,84 @@ impl Ended {
     }
 }
 
+/// What a self-check says on its standard output, for [`version_of`]. As with
+/// the hub's status pipe, the program's end is no sure end of it: what it
+/// started may hold it open and live on, which is never waited for.
+#[cfg(unix)]
+struct CheckOutput(std::process::ChildStdout);
+
+#[cfg(unix)]
+impl CheckOutput {
+    fn of(out: std::process::ChildStdout) -> CheckOutput {
+        CheckOutput(out)
+    }
+
+    /// The last line of JSON it said, once it has ended ([`LAST_LINES`] at
+    /// most).
+    fn finish(self) -> Option<Vec<u8>> {
+        let mut last = None;
+        read_lines(self.0, None, &OnceLock::from(Instant::now() + LAST_LINES), |line| keep_json(&mut last, line));
+        last
+    }
+}
+
+/// On Windows, where a read cannot be given up, it is read by a thread, left
+/// behind while something else still holds the output.
+#[cfg(windows)]
+struct CheckOutput(std::sync::mpsc::Receiver<Vec<u8>>);
+
+#[cfg(windows)]
+impl CheckOutput {
+    /// How long the last of it is waited for: longer than [`LAST_LINES`], as
+    /// the thread that reads it may yet have to run.
+    const WAIT: Duration = Duration::from_secs(2);
+
+    fn of(out: std::process::ChildStdout) -> CheckOutput {
+        let (says, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).split(b'\n') {
+                let Ok(line) = line else { break };
+                if says.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        CheckOutput(said)
+    }
+
+    /// The last line of JSON it said, once it has ended ([`Self::WAIT`] at
+    /// most).
+    fn finish(self) -> Option<Vec<u8>> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let mut last = None;
+        let until = Instant::now() + Self::WAIT;
+        while !stopping() && Instant::now() < until {
+            match self.0.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => keep_json(&mut last, &line),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        last
+    }
+}
+
+/// Keeps `line` as the `last` one when it is a JSON object's.
+fn keep_json(last: &mut Option<Vec<u8>>, line: &[u8]) {
+    if line.trim_ascii_start().starts_with(b"{") {
+        *last = Some(line.to_vec());
+    }
+}
+
 /// What a `pill-hub` program says it is (`pill-hub self-check`), or None
 /// when it does not answer within 30 seconds or the watchdog is told to
-/// stop meanwhile. The self-check gets the watchdog's environment: with
+/// stop meanwhile. Something it leaves running with its output open is not
+/// waited for. The self-check gets the watchdog's environment: with
 /// `PILL_APP_VERSION` set (the desktop app's bundle) it says that version,
 /// not its build's.
 pub fn version_of(program: &Path) -> Option<String> {
     let mut child = Command::new(program).arg("self-check").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let out = child.stdout.take().map(CheckOutput::of);
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         match child.try_wait() {
@@ -3482,10 +3746,7 @@ pub fn version_of(program: &Path) -> Option<String> {
             }
         }
     }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    let line = out.lines().rev().find(|l| l.trim_start().starts_with('{'))?;
-    let said: Value = serde_json::from_str(line).ok()?;
+    let said: Value = serde_json::from_slice(&out?.finish()?).ok()?;
     said["version"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
@@ -3602,7 +3863,7 @@ impl Watchdog {
     /// passed to it as Ctrl+Break). The clients' address is let go first
     /// for the hub to bind ([`Watchdog::hold_again`] takes it back).
     #[cfg(windows)]
-    fn spawn(&self) -> std::io::Result<(Child, fs::File)> {
+    fn spawn(&self) -> std::io::Result<(Child, StatusPipe)> {
         use std::os::windows::process::CommandExt;
         let (read, write) = windows::status_pipe()?;
         let mut command = Command::new(self.hub_program());
@@ -3656,7 +3917,8 @@ impl Watchdog {
 
     /// Starts the hub once with the socket and a status pipe.
     #[cfg(unix)]
-    fn spawn(&self) -> std::io::Result<(Child, fs::File)> {
+    fn spawn(&self) -> std::io::Result<(Child, StatusPipe)> {
+        let wake = std::io::pipe()?;
         let mut fds = [0 as RawFd; 2];
         // SAFETY: a pipe for this process; both ends are closed on exec
         // but for the one the child is handed below.
@@ -3710,7 +3972,7 @@ impl Watchdog {
             }
         };
         // SAFETY: our read end, owned by the File from here on.
-        Ok((child, unsafe { fs::File::from_raw_fd(read) }))
+        Ok((child, StatusPipe::new(unsafe { fs::File::from_raw_fd(read) }, wake)))
     }
 
     /// Runs the hub until it ends. `on_passed` is called once, when the
@@ -3761,14 +4023,7 @@ impl Watchdog {
         if stopping() {
             request_stop_child();
         }
-        let said = self.said.clone();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(pipe).lines() {
-                let Ok(line) = line else { break };
-                let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
-                said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).hear(&value, Instant::now());
-            }
-        });
+        let reader = StatusReader::start(pipe, self.said.clone());
         let mut passed = false;
         // The end of the hub's own stage of the probation, once it has been
         // healthy for all of it.
@@ -3953,8 +4208,7 @@ impl Watchdog {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let updating = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).updating_since;
-        *self.last_exit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), updating));
+        let exited = Instant::now();
         CHILD.store(0, Ordering::SeqCst);
         // Every way out has the hub ended: its address is the watchdog's
         // to hold again.
@@ -3964,7 +4218,10 @@ impl Watchdog {
             self.hold_again();
         }
         self.serving.store(true, Ordering::SeqCst);
-        let _ = reader.join();
+        reader.finish();
+        // Read once its last lines are heard: `updating` may be one.
+        let updating = self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).updating_since;
+        *self.last_exit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((exited, updating));
         ended
     }
 
@@ -4876,6 +5133,146 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A pipe as the hub's: our read end, and its write end.
+    #[cfg(unix)]
+    fn status_pipe() -> (StatusPipe, fs::File) {
+        let mut fds = [0 as RawFd; 2];
+        // SAFETY: two descriptors to fill, each then owned by one File. Closed
+        // on exec: no program another test starts keeps the pipe open.
+        unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+            for fd in fds {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            (StatusPipe::new(fs::File::from_raw_fd(fds[0]), std::io::pipe().unwrap()), fs::File::from_raw_fd(fds[1]))
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_hub_says_right_before_it_ends_is_heard() {
+        // Its pipe ends with it, or something it started still holds it.
+        for held in [false, true] {
+            let (read, mut write) = status_pipe();
+            let said = Arc::<Mutex<Said>>::default();
+            let reader = StatusReader::start(read, said.clone());
+            write.write_all(b"{\"phase\":\"healthy\"}\nnot json\n{\"phase\":\"draining\"}\n{\"phase\":\"updating\",\"part\":\"last\"}").unwrap();
+            let holder = held.then(|| write.try_clone().unwrap());
+            drop(write);
+            let began = Instant::now();
+            reader.finish();
+            assert!(began.elapsed() < Duration::from_secs(2), "held {held}: {:?}", began.elapsed());
+            let said = said.lock().unwrap();
+            assert_eq!((said.phase_part().as_str(), said.lines, said.ever_healthy, said.updating_since.is_some()), ("updating:last", 3, true, true), "held {held}");
+            drop(holder);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_written_on_without_end_is_let_go_once_the_hub_has_ended() {
+        let (read, mut write) = status_pipe();
+        let writer = std::thread::spawn(move || while write.write_all(b"{\"phase\":\"booting\"}\n").is_ok() {});
+        let reader = StatusReader::start(read, Arc::default());
+        let began = Instant::now();
+        reader.finish();
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+        // The read end is closed with the reader: the writer is told so.
+        writer.join().unwrap();
+    }
+
+    /// The reader goes with the watchdog's hold on it, finished or only let go
+    /// of, while the hub's end stays open, even when another program was
+    /// handed a copy of the end that wakes it.
+    #[cfg(unix)]
+    #[test]
+    fn the_pipes_reader_ends_once_it_is_woken() {
+        for (finished, copied) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (pipe, mut write) = status_pipe();
+            let copy = copied.then(|| pipe.wake.0.try_clone().unwrap());
+            let said = Arc::<Mutex<Said>>::default();
+            let reader = StatusReader::start(pipe, said.clone());
+            write.write_all(b"{\"phase\":\"booting\"}\n").unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while said.lock().unwrap().lines == 0 {
+                assert!(Instant::now() < until, "nothing heard");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let began = Instant::now();
+            if finished {
+                reader.finish();
+            } else {
+                let StatusReader { thread, wake, .. } = reader;
+                drop(wake);
+                thread.join().unwrap();
+            }
+            assert!(began.elapsed() < Duration::from_secs(2), "finished {finished}, copied {copied}: {:?}", began.elapsed());
+            assert_eq!(write.write_all(b"x").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe, "its end is closed");
+            drop(copy);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pipes_reader_never_wakes_while_the_hub_says_nothing() {
+        let (StatusPipe { read, woken, wake }, mut write) = status_pipe();
+        let (tells, told) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            read_lines(read, Some(woken), &OnceLock::new(), |_| {
+                // SAFETY: gettid has no preconditions.
+                tells.send(unsafe { libc::gettid() }).unwrap();
+            });
+        });
+        write.write_all(b"{}\n").unwrap();
+        let status = format!("/proc/self/task/{}/status", told.recv_timeout(Duration::from_secs(10)).unwrap());
+        // How often it has gone to sleep so far.
+        let sleeps = || -> u64 {
+            let status = fs::read_to_string(&status).unwrap();
+            status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse().unwrap()
+        };
+        // Time to go to sleep after that line.
+        std::thread::sleep(Duration::from_millis(100));
+        let before = sleeps();
+        std::thread::sleep(Duration::from_millis(500));
+        let woke = sleeps() - before;
+        // At 25 ms a look, it was 20.
+        assert!(woke <= 2, "woken {woke} times");
+        drop(wake);
+        reader.join().unwrap();
+    }
+
+    /// A self-check that leaves something running with its output open is
+    /// done once it has ended: what it said is heard, the rest not waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_self_check_is_not_held_up_by_what_it_left_running() {
+        let dir = scratch("self-check-left");
+        let hub = dir.join("pill-hub");
+        // (what it says, the version heard)
+        for (said, version) in [
+            (r#"echo '{"version":"0.0.1"}'; echo '{"ok":true,"version":" 1.2.3 "}'; echo done"#, Some("1.2.3")),
+            (r#"printf '{"version":"1.2.4"}'"#, Some("1.2.4")),
+            ("echo no version", None),
+        ] {
+            // Written by a program of its own, so none another test starts
+            // meanwhile holds it open to write (`ETXTBSY`).
+            let text = format!("#!/bin/sh\nsleep 60 &\necho $! >'{}/sleeper'\n{said}\n", dir.display());
+            let mut writer = Command::new("/bin/sh").args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "sh"]).arg(&hub).stdin(Stdio::piped()).spawn().unwrap();
+            writer.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+            assert!(writer.wait().unwrap().success());
+            let began = Instant::now();
+            let heard = version_of(&hub);
+            let took = began.elapsed();
+            let sleeper: i32 = fs::read_to_string(dir.join("sleeper")).unwrap().trim().parse().unwrap();
+            // SAFETY: the sleeper this test's program left, which outlives the
+            // test: it was there all the while, and goes now.
+            assert_eq!(unsafe { libc::kill(sleeper, libc::SIGKILL) }, 0, "the output was held all the while");
+            assert_eq!(heard.as_deref(), version, "{said}");
+            assert!(took < Duration::from_secs(10), "{said}: {took:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

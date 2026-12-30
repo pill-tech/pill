@@ -380,7 +380,7 @@
       "send, edit and upload post as the member in their Zoho Cliq workspace: show the exact text and the chat first.",
       "Each profile reaches one Zoho data center, the one picked at sign-in: an account in another data center needs a profile of its own.",
       "Read-only signs in with Zoho's reading scopes alone: Zoho itself refuses a send.",
-      "download writes a new file only, never over one that is there."
+      "download --out writes a new file only, never over one that is there: give --out an absolute path, since every Pill run starts in a fresh, empty working folder that is deleted when the call ends."
     ]
   },
   "permissions": {

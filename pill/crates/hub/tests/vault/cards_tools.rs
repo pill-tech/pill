@@ -3106,7 +3106,7 @@ async fn public_action(s: &Started, card: &str) -> pill_hub::cards::CardResponse
     pill_hub::cards::serve(&s.hub.way, request).await.unwrap()
 }
 
-/// An action for an archived thread is refused, on the link and in the app,
+/// An action for a thread settled by hand is refused, on the link and in the app,
 /// not said to be taken and then lost; restored, the thread takes them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_action_for_an_archived_thread_is_refused_not_lost() {
@@ -3134,6 +3134,43 @@ async fn an_action_for_an_archived_thread_is_refused_not_lost() {
     assert_eq!(public_action(&s, &id).await.status, 202);
     app_read(&s, &member, "cards.action", press()).await.unwrap();
     told_by_hub(&s, &worker, "Card actions").await;
+}
+
+/// A thread the hub auto-settled while its card's link still stood takes a
+/// visitor's action, and one pressed in the app: it comes back, and is told.
+/// Settled by hand after that, it takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_for_an_auto_settled_thread_brings_it_back() {
+    const HOUR: i64 = 3_600_000;
+    for in_app in [false, true] {
+        let clock = std::sync::Arc::new(ManualClock::at(T0));
+        let s = start_on(&format!("cards-auto-settled-{in_app}"), clock.clone()).await;
+        let member = Actor::Member { member: s.owner.clone() };
+        let atlas = project(&s, "Atlas").await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        apply(&s.hub, member.clone(), "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+        apply(&s.hub, member.clone(), "workspace.set_auto_settle", json!({ "after_ms": HOUR })).await;
+        let made = call(&s, &worker, "card_create", json!({ "title": "Poll", "html": "<p>Vote</p>", "visibility": "public_link", "actions": ["vote"] })).await.unwrap();
+        let id = made["card"]["id"].as_str().unwrap().to_owned();
+        clock.advance(2 * HOUR);
+        for tries in 0.. {
+            if thread_row(&s, &worker).await.state == ThreadState::Archived {
+                break;
+            }
+            assert!(tries < 200, "never auto-settled: {:?}", thread_row(&s, &worker).await);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if in_app {
+            app_read(&s, &member, "cards.action", json!({ "card": id, "payload": { "action": "vote" } })).await.unwrap();
+        } else {
+            assert_eq!(public_action(&s, &id).await.status, 202);
+        }
+        let message = told_by_hub(&s, &worker, "Card actions").await;
+        assert!(message.directed_by.is_none() && message.text.contains("\"action\":\"vote\""), "{message:?}");
+        assert_ne!(thread_row(&s, &worker).await.state, ThreadState::Archived);
+        apply(&s.hub, member.clone(), "thread.archive", json!({ "thread": worker })).await;
+        assert_eq!(public_action(&s, &id).await.status, 409, "settled by hand");
+    }
 }
 
 async fn thread_row(s: &Started, thread: &ThreadId) -> Thread {

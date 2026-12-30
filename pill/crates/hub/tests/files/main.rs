@@ -10,6 +10,7 @@ mod common;
 mod attachments;
 mod attachments_sweep_seams;
 mod file_save;
+mod file_send;
 mod file_stream;
 mod file_write_rpc;
 mod files_agent_writes;

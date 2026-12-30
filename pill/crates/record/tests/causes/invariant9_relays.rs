@@ -83,7 +83,7 @@ fn its_turn(w: &mut World, thread: &ThreadId) {
 fn turn_over(w: &mut World, thread: &ThreadId) -> Vec<Event> {
     let row = thread_row(w, thread);
     let mut events = Vec::new();
-    if let Some(took) = row.turn_message.clone() {
+    if let Some(took) = row.may_take().map(str::to_owned) {
         events.extend(w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: took })).unwrap().events);
     }
     events.extend(w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap().events);

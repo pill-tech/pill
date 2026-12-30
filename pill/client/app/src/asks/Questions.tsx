@@ -430,6 +430,8 @@ export function Question(props: {
   disabled?: boolean;
   /** The member's notes that go with its answer (`askReviewNotes.ts`): a no sends them back. */
   notes?: number;
+  /** Why the answer bar says several answers were not taken: never said again on each of them. */
+  barSays?: string;
   /** A bundle's change (`BundleReview.tsx`): its name, for a screen reader; whether its card says where it is; and the
    *  heading of the place it stands under. */
   label?: string;
@@ -643,8 +645,9 @@ export function Question(props: {
           </p>
         </Show>
         {/* Why the hub did not take this question's answer (a row's tick, a Send), where it is answered again. One
-            question says it in the answer bar instead. */}
-        <Show when={props.n !== null}>
+            question, and several refused together, say it in the answer bar instead; one refused among several says it here
+            too, so it is plain which. */}
+        <Show when={props.n !== null && str(h().why) !== props.barSays}>
           <Refused why={str(h().why)} />
         </Show>
       </div>
@@ -761,7 +764,7 @@ export function AnswerBar(props: {
               when={props.bundle}
               fallback={
                 <div class="acts akb-acts">
-                  <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
+                  <button type="button" class="btn pri" data-hold="" data-answers="send" disabled={held()} onClick={(e) => props.onSend(e)}>
                     {sendWords(askId(), props.qs)}
                   </button>
                   <Refused why={props.why} />
@@ -900,6 +903,7 @@ export function AnswerBar(props: {
                           ref={(el) => (sendNo = el)}
                           class={str(h().note).trim() ? "btn pri" : "btn"}
                           data-hold=""
+                          data-answers="no"
                           disabled={held()}
                           onClick={(e) => {
                             if (e.detail > 0 && clickStart(e) < promptAt + HOLD) return;
@@ -916,7 +920,7 @@ export function AnswerBar(props: {
                       when={verdict()}
                       fallback={
                         <Show when={!OWN.has(k())}>
-                          <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
+                          <button type="button" class="btn pri" data-hold="" data-answers="send" disabled={held()} onClick={(e) => props.onSend(e)}>
                             {pickLabel()}
                           </button>
                           <Show when={VERDICTS.has(k())}>
@@ -929,20 +933,20 @@ export function AnswerBar(props: {
                     >
                       {/* The filled verdict first: Send notes with notes of the member's, or the asker's recommendation. */}
                       <Show when={filled() === "no"}>
-                        <button type="button" class="btn pri" data-hold="" data-req={canPrompt() ? fieldId() : undefined} disabled={held()} onClick={requestNo}>
+                        <button type="button" class="btn pri" data-hold="" data-answers="no" data-req={canPrompt() ? fieldId() : undefined} disabled={held()} onClick={requestNo}>
                           {labels().no}
                         </button>
                       </Show>
-                      <button type="button" class={filled() === "yes" ? "btn pri" : "btn"} data-hold="" disabled={held()} onClick={(e) => props.onSend(e, "yes")}>
+                      <button type="button" class={filled() === "yes" ? "btn pri" : "btn"} data-hold="" data-answers="yes" disabled={held()} onClick={(e) => props.onSend(e, "yes")}>
                         {labels().yes}
                       </button>
                       <Show when={always()}>
-                        <button type="button" class="btn" data-hold="" disabled={held()} aria-describedby={scopeId} onClick={(e) => props.onSend(e, "always")}>
+                        <button type="button" class="btn" data-hold="" data-answers="always" disabled={held()} aria-describedby={scopeId} onClick={(e) => props.onSend(e, "always")}>
                           {t("asks.always")}
                         </button>
                       </Show>
                       <Show when={filled() !== "no"}>
-                        <button type="button" class="btn" data-hold="" data-req={canPrompt() ? fieldId() : undefined} disabled={held()} onClick={requestNo}>
+                        <button type="button" class="btn" data-hold="" data-answers="no" data-req={canPrompt() ? fieldId() : undefined} disabled={held()} onClick={requestNo}>
                           {labels().no}
                         </button>
                       </Show>
@@ -1061,6 +1065,7 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
           type="button"
           ref={(el) => (send = el)}
           class={filled() ? "btn pri" : "btn"}
+          data-answers="no"
           disabled={props.busy || voice.on()}
           onClick={(e) => {
             if (e.detail > 0 && clickStart(e) < openedAt + HOLD) return;

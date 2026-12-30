@@ -22,10 +22,13 @@
 //!    --version` must say the target version. Any failure here reports
 //!    `failed` and leaves nothing behind; the trust state is never written
 //!    while staging.
-//! 2. **draining**: the node waits for its running turns to end, up to a
-//!    bound ([`drain_bound`]); turns still running then are cut by the
-//!    node's ordinary stop and resumed by the hub's orders as after any
-//!    restart.
+//! 2. **draining**: the node waits for its running turns, jobs and
+//!    integration calls to end, up to a bound ([`drain_bound`]); turns
+//!    still running then are cut by the node's ordinary stop and resumed
+//!    by the hub's orders as after any restart. New integration calls are
+//!    taken until no turn or job is left, then refused
+//!    ([`integration_refusal`]), but for reads of a large output an ended
+//!    call left here, waited for too ([`swap_refusal`]).
 //! 3. **swapping**: once the update commits to its swap, the manifest is
 //!    taken into the trust state (a failure to save it reports `failed`
 //!    and swaps nothing), so an update called off before then never raises
@@ -2279,6 +2282,9 @@ struct Drain {
     /// When the wait for running work ends at the latest. None once that
     /// wait is over and the binary is being swapped.
     until: Option<tokio::time::Instant>,
+    /// Integration orders are refused: nothing else holds the drain, or its
+    /// time is over ([`integration_refusal`]).
+    refuse_integrations: bool,
 }
 
 /// [`DRAINING`] for as long as it is held, cleared however the drain ends:
@@ -2289,14 +2295,15 @@ pub struct Draining(());
 impl Draining {
     /// The node drains for `version` from now, for at most `bound`.
     fn begin(version: &str, bound: Duration) -> Draining {
-        *drain_now() = Some(Drain { version: version.to_owned(), until: Some(tokio::time::Instant::now() + bound) });
+        *drain_now() = Some(Drain { version: version.to_owned(), until: Some(tokio::time::Instant::now() + bound), refuse_integrations: false });
         Draining(())
     }
 
     /// The wait is over: the binary is swapped next.
-    fn swapping(&self) {
+    pub(crate) fn swapping(&self) {
         if let Some(drain) = drain_now().as_mut() {
             drain.until = None;
+            drain.refuse_integrations = true;
         }
     }
 }
@@ -2450,6 +2457,20 @@ static DRAINING: Mutex<Option<Drain>> = Mutex::new(None);
 static ACTIVE: Mutex<Option<(String, Cancel)>> = Mutex::new(None);
 static RESTART: Mutex<Option<Restart>> = Mutex::new(None);
 
+/// Held by each test that has the node drain, or looks at whether it does:
+/// the drain is the process's.
+#[cfg(test)]
+pub(crate) fn one_drain() -> &'static tokio::sync::Mutex<()> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &ONE
+}
+
+/// The node said to drain, for a test elsewhere in the node.
+#[cfg(test)]
+pub(crate) fn drain_for_test(version: &str) -> Draining {
+    Draining::begin(version, Duration::from_secs(600))
+}
+
 fn drain_now() -> std::sync::MutexGuard<'static, Option<Drain>> {
     DRAINING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -2459,20 +2480,47 @@ pub fn draining() -> bool {
     drain_now().is_some()
 }
 
+/// Why an integration order is refused now for the update under way, if it
+/// is: only once no turn or job holds the drain any more (or its time is
+/// over), until the restart. While turns or jobs still run, which may take
+/// minutes, orders go on being taken. One update called off takes them again.
+pub fn integration_refusal() -> Option<String> {
+    let drain = drain_now();
+    let drain = drain.as_ref()?;
+    (drain.refuse_integrations || drain.until.is_none()).then(|| crate::integrations::restarting_refusal(&drain.version))
+}
+
+/// Why even an order that only ends a run already made is refused now for the
+/// update under way, if it is (`integrations::ends_a_run`): once the binary is
+/// being swapped, until the restart. The drain waits for what it reads.
+pub fn swap_refusal() -> Option<String> {
+    let drain = drain_now();
+    let drain = drain.as_ref()?;
+    drain.until.is_none().then(|| crate::integrations::restarting_refusal(&drain.version))
+}
+
+/// Has the drain under way, if any, refuse integration orders or take them.
+fn refuse_integrations(refuse: bool) {
+    if let Some(drain) = drain_now().as_mut() {
+        drain.refuse_integrations = refuse;
+    }
+}
+
 /// How the drain under way stands, for whoever a job is refused to
 /// ([`crate::jobs::arrival_refusal`]): the version it is for, the
-/// `active_turns` and `running_jobs` it waits on, and how long it may still
-/// take. None while the node does not drain.
-pub fn draining_detail(active_turns: usize, running_jobs: usize) -> Option<String> {
+/// `active_turns`, `running_jobs` and `running_integrations` it waits on, and
+/// how long it may still take. None while the node does not drain.
+pub fn draining_detail(active_turns: usize, running_jobs: usize, running_integrations: usize) -> Option<String> {
     let drain = drain_now();
     let drain = drain.as_ref()?;
     let left = drain.until.map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
-    Some(drain_said(&drain.version, left, active_turns, running_jobs))
+    Some(drain_said(&drain.version, left, active_turns, running_jobs, running_integrations))
 }
 
 /// [`draining_detail`]'s words, `left` being how long the drain may still
-/// take: None once the binary is being swapped.
-fn drain_said(version: &str, left: Option<Duration>, active_turns: usize, running_jobs: usize) -> String {
+/// take: None once the binary is being swapped. Integration calls are named
+/// only while some run.
+fn drain_said(version: &str, left: Option<Duration>, active_turns: usize, running_jobs: usize, running_integrations: usize) -> String {
     let Some(left) = left else { return format!("swapping to {version}; restarting momentarily") };
     let counted = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     let left = match left.as_secs() {
@@ -2480,7 +2528,8 @@ fn drain_said(version: &str, left: Option<Duration>, active_turns: usize, runnin
         0..60 => "<1m left".to_owned(),
         secs => format!("up to ~{}m left", secs.saturating_add(30) / 60),
     };
-    format!("draining for {version} (waiting on {}, {}; {left}; check record_rows nodes)", counted(active_turns, "active turn"), counted(running_jobs, "job"))
+    let integrations = if running_integrations == 0 { String::new() } else { format!(", {}", counted(running_integrations, "integration call")) };
+    format!("draining for {version} (waiting on {}, {}{integrations}; {left}; check record_rows nodes)", counted(active_turns, "active turn"), counted(running_jobs, "job"))
 }
 
 fn active() -> std::sync::MutexGuard<'static, Option<(String, Cancel)>> {
@@ -2706,39 +2755,52 @@ impl TurnsGate {
 }
 
 /// Wait for the node's running turns, the agents its harnesses run in the
-/// background, and the jobs running here, to end, up to `bound`.
+/// background, and the jobs and integration calls running here, to end, up
+/// to `bound`.
 pub async fn drain(node: &Arc<Node>, bound: Duration) {
     drain_counting(node, bound, &|_| {}).await;
 }
 
 /// [`drain`], telling `turns` how much work still runs: the threads that
 /// still work ([`Node::active_work_count`]: a turn running, or background
-/// agents of a harness's own; never commands left running alone) and the
+/// agents of a harness's own; never commands left running alone), the
 /// jobs running here ([`crate::jobs::running_count`]: a remote command a
-/// thread elsewhere waits on). The first count at once, then a changed one
+/// thread elsewhere waits on) and the integration calls not answered yet, or
+/// whose large output is not read yet
+/// ([`crate::integrations::unfinished_count`]). The first count at once, then a changed one
 /// at most every [`TURNS_EVERY`] (never the zero it ends on, which the next
 /// state says).
 pub async fn drain_counting(node: &Arc<Node>, bound: Duration, turns: &(dyn Fn(usize) + Sync)) {
-    drain_counting_with(|| node.active_work_count(), crate::jobs::running_count, bound, turns).await;
+    drain_counting_with(|| node.active_work_count(), crate::jobs::running_count, || crate::integrations::unfinished_count(&node.shared.config.data), bound, turns).await;
 }
 
-/// [`drain_counting`], the work counted by `active_work` (threads) and
-/// `running_jobs` (jobs): it ends once both are zero, or at `bound`.
-pub async fn drain_counting_with(active_work: impl Fn() -> usize, running_jobs: impl Fn() -> usize, bound: Duration, turns: &(dyn Fn(usize) + Sync)) {
+/// [`drain_counting`], the work counted by `active_work` (threads),
+/// `running_jobs` (jobs) and `running_integrations` (integration calls): it
+/// ends once all are zero, or at `bound`. Integration orders are taken while
+/// a turn or a job runs, and refused from when none does
+/// ([`integration_refusal`]): those running are waited for, and no new one
+/// holds the drain up or comes in once it has ended.
+pub async fn drain_counting_with(active_work: impl Fn() -> usize, running_jobs: impl Fn() -> usize, running_integrations: impl Fn() -> usize, bound: Duration, turns: &(dyn Fn(usize) + Sync)) {
     let began = tokio::time::Instant::now();
     let deadline = began + bound;
     let mut gate = TurnsGate::default();
     loop {
         let (active, jobs) = (active_work(), running_jobs());
-        let running = active.saturating_add(jobs);
+        let over = tokio::time::Instant::now() >= deadline;
+        // Before the integration calls are counted: an order that comes now
+        // is counted here, or finds itself refused (it counts itself before
+        // it looks, `integrations::take`), so none is begun and cut.
+        refuse_integrations(over || (active == 0 && jobs == 0));
+        let integrations = running_integrations();
+        let running = active.saturating_add(jobs).saturating_add(integrations);
         if running == 0 {
             return;
         }
         if gate.due(running, began.elapsed()) {
             turns(running);
         }
-        if tokio::time::Instant::now() >= deadline {
-            tracing::warn!(active, jobs, "update: turns, background agents or jobs still working at the drain's bound; turns are cut and resumed after the restart, background agents are cut and their threads told, jobs are cut and fail saying why");
+        if over {
+            tracing::warn!(active, jobs, integrations, "update: turns, background agents, jobs or integration calls still working at the drain's bound; turns are cut and resumed after the restart, background agents are cut and their threads told, jobs are cut and fail saying why, integration calls are cut and their callers told the machine went away");
             return;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -4171,6 +4233,7 @@ mod tests {
     /// together, and ends the moment both are done.
     #[tokio::test(start_paused = true)]
     async fn a_drain_waits_for_jobs_running_with_no_turn_running() {
+        let _one = one_drain().lock().await;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (work, jobs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(1)));
         let said = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
@@ -4178,7 +4241,7 @@ mod tests {
             let (work, jobs, said) = (work.clone(), jobs.clone(), said.clone());
             tokio::spawn(async move {
                 let turns = move |n: usize| said.lock().unwrap().push(n);
-                drain_counting_with(|| work.load(Ordering::Acquire), || jobs.load(Ordering::Acquire), Duration::from_secs(600), &turns).await;
+                drain_counting_with(|| work.load(Ordering::Acquire), || jobs.load(Ordering::Acquire), || 0, Duration::from_secs(600), &turns).await;
             })
         };
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -4204,34 +4267,136 @@ mod tests {
     /// up past it.
     #[tokio::test(start_paused = true)]
     async fn a_drain_ends_at_its_bound_with_a_job_still_running() {
+        let _one = one_drain().lock().await;
         let began = tokio::time::Instant::now();
-        drain_counting_with(|| 0, || 1, Duration::from_secs(10), &|_| {}).await;
+        drain_counting_with(|| 0, || 1, || 0, Duration::from_secs(10), &|_| {}).await;
         let took = began.elapsed();
         assert!(took >= Duration::from_secs(10) && took <= Duration::from_secs(10) + Duration::from_millis(250), "it took {took:?}");
+    }
+
+    /// What a drain waits for, set by a test as it goes, and the counts said.
+    #[derive(Clone, Default)]
+    struct Load {
+        turns: Arc<std::sync::atomic::AtomicUsize>,
+        jobs: Arc<std::sync::atomic::AtomicUsize>,
+        integrations: Arc<std::sync::atomic::AtomicUsize>,
+        said: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl Load {
+        fn of(turns: usize, jobs: usize, integrations: usize) -> Load {
+            let load = Load::default();
+            load.now(turns, jobs, integrations);
+            load
+        }
+
+        fn now(&self, turns: usize, jobs: usize, integrations: usize) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.turns.store(turns, SeqCst);
+            self.jobs.store(jobs, SeqCst);
+            self.integrations.store(integrations, SeqCst);
+        }
+
+        fn drain(&self, bound: Duration) -> tokio::task::JoinHandle<()> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let load = self.clone();
+            tokio::spawn(async move {
+                let said = |n: usize| load.said.lock().unwrap().push(n);
+                drain_counting_with(|| load.turns.load(SeqCst), || load.jobs.load(SeqCst), || load.integrations.load(SeqCst), bound, &said).await;
+            })
+        }
+    }
+
+    /// An integration call in flight holds the drain with no turn and no job
+    /// running, is said as work it waits for, and lets it go once answered.
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_waits_for_an_integration_call_with_nothing_else_running() {
+        let _one = one_drain().lock().await;
+        let load = Load::of(0, 0, 1);
+        let drain = load.drain(Duration::from_secs(600));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!drain.is_finished(), "the call would be cut by the swap");
+        assert_eq!(*load.said.lock().unwrap(), vec![1]);
+        load.now(0, 0, 0);
+        let ended = tokio::time::Instant::now();
+        drain.await.unwrap();
+        assert!(ended.elapsed() <= Duration::from_millis(250), "it took {:?}", ended.elapsed());
+        assert_eq!(*load.said.lock().unwrap(), vec![1], "the zero it ends on is never said");
+    }
+
+    /// Integration calls go on being taken while a turn or a job holds the
+    /// drain, which may take minutes; they are refused from when none does,
+    /// through the swap, and taken again once the update is called off.
+    #[tokio::test(start_paused = true)]
+    async fn integration_calls_are_refused_only_once_no_turn_or_job_holds_the_drain() {
+        let _one = one_drain().lock().await;
+        assert_eq!(integration_refusal(), None, "no update under way");
+        let draining = Draining::begin("0.2.0", Duration::from_secs(600));
+        assert_eq!(integration_refusal(), None, "only just draining");
+        let load = Load::of(1, 0, 1);
+        let drain = load.drain(Duration::from_secs(600));
+        let look = || tokio::time::sleep(Duration::from_secs(1));
+        look().await;
+        assert_eq!(integration_refusal(), None, "a turn runs");
+        load.now(0, 1, 1);
+        look().await;
+        assert_eq!(integration_refusal(), None, "a job runs");
+        load.now(0, 0, 1);
+        look().await;
+        assert!(!drain.is_finished(), "the call in flight is waited for");
+        assert_eq!(integration_refusal(), Some(crate::integrations::restarting_refusal("0.2.0")));
+        // A turn starts after all: calls are taken again meanwhile.
+        load.now(1, 0, 1);
+        look().await;
+        assert_eq!(integration_refusal(), None);
+        load.now(0, 0, 0);
+        drain.await.unwrap();
+        assert!(integration_refusal().is_some(), "none comes in between the drain and the swap");
+        draining.swapping();
+        assert!(integration_refusal().is_some());
+        drop(draining);
+        assert_eq!(integration_refusal(), None, "called off: taken again");
+    }
+
+    /// A call that outlives the bound never holds the update past it, and
+    /// none is taken from then on, even with a turn still running.
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_at_its_bound_refuses_integration_calls_whatever_still_runs() {
+        let _one = one_drain().lock().await;
+        for turns in [0, 1] {
+            let _draining = Draining::begin("0.2.0", Duration::from_secs(10));
+            let began = tokio::time::Instant::now();
+            Load::of(turns, 0, 1).drain(Duration::from_secs(10)).await.unwrap();
+            let took = began.elapsed();
+            assert!(took >= Duration::from_secs(10) && took <= Duration::from_millis(10_250), "it took {took:?}");
+            assert!(integration_refusal().is_some(), "{turns} turns still running");
+        }
     }
 
     /// [B105] The drain's flag is down however the drain ends, a cancel
     /// that drops it mid-way too, and what it was for goes with it.
     #[test]
     fn the_drain_flag_is_cleared_however_the_drain_ends() {
-        assert_eq!(draining_detail(1, 1), None, "no drain under way");
+        let _one = one_drain().blocking_lock();
+        assert_eq!(draining_detail(1, 1, 0), None, "no drain under way");
         {
             let held = Draining::begin("0.2.0", Duration::from_secs(600));
             assert!(draining());
-            assert_eq!(draining_detail(2, 1).unwrap(), "draining for 0.2.0 (waiting on 2 active turns, 1 job; up to ~10m left; check record_rows nodes)");
+            assert_eq!(draining_detail(2, 1, 0).unwrap(), "draining for 0.2.0 (waiting on 2 active turns, 1 job; up to ~10m left; check record_rows nodes)");
+            assert_eq!(draining_detail(0, 0, 1).unwrap(), "draining for 0.2.0 (waiting on 0 active turns, 0 jobs, 1 integration call; up to ~10m left; check record_rows nodes)");
             held.swapping();
             assert!(draining(), "still said to drain while it swaps");
-            assert_eq!(draining_detail(2, 1).unwrap(), "swapping to 0.2.0; restarting momentarily");
+            assert_eq!(draining_detail(2, 1, 3).unwrap(), "swapping to 0.2.0; restarting momentarily");
         }
         assert!(!draining());
-        assert_eq!(draining_detail(2, 1), None);
+        assert_eq!(draining_detail(2, 1, 0), None);
         let result = std::panic::catch_unwind(|| {
             let _draining = Draining::begin("0.2.0", Duration::from_secs(600));
             panic!("cut short");
         });
         assert!(result.is_err());
         assert!(!draining());
-        assert_eq!(draining_detail(0, 0), None);
+        assert_eq!(draining_detail(0, 0, 0), None);
     }
 
     /// What a refused job is told of the time a draining node has left.
@@ -4246,7 +4411,7 @@ mod tests {
             (Duration::from_millis(200), "<1m left"),
             (Duration::ZERO, "restart imminent"),
         ] {
-            assert_eq!(drain_said("0.2.0", Some(left), 1, 0), format!("draining for 0.2.0 (waiting on 1 active turn, 0 jobs; {said}; check record_rows nodes)"), "{left:?}");
+            assert_eq!(drain_said("0.2.0", Some(left), 1, 0, 0), format!("draining for 0.2.0 (waiting on 1 active turn, 0 jobs; {said}; check record_rows nodes)"), "{left:?}");
         }
     }
 

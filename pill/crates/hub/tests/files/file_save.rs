@@ -17,18 +17,18 @@ use std::time::Duration;
 
 use common::{now_ms, Client, Greeted, Scratch, StandIn};
 use pill_hub::attachments::{keep_upload, Stores};
-use pill_proto::node_files::{FileCommitOutcome, FileStageReply, FileStatReply, FileVersion};
-use pill_proto::wire::{FileCommitResult, FilePiece, FileStageResult, FileStagesAborted, FileStatResult, HubFrame, NodeFrame, ToolCallFrame, ToolResult, WriteAuthority, FILE_WRITE_FEATURE, TOOL_RESULT_IMAGES_FEATURE};
+use pill_proto::node_files::{FileCommitOutcome, FileMkdirReply, FileStageReply, FileStatReply, FileVersion};
+use pill_proto::wire::{FileCommitResult, FileMkdirResult, FilePiece, FileStageResult, FileStagesAborted, FileStatResult, HubFrame, NodeFrame, ToolCallFrame, ToolResult, WriteAuthority, FILE_WRITE_FEATURE, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::{IdGen, NodeId, ThreadId};
 use serde_json::{json, Value};
 use sha2::Digest;
 
-const T0: i64 = 1_900_000_000_000;
+pub(super) const T0: i64 = 1_900_000_000_000;
 const NODE_KEY: &str = "the-key-of-the-suite";
-const FOLDER: &str = "/srv/finance";
-const SOURCE: &str = "/srv/footage/take-1.bin";
+pub(super) const FOLDER: &str = "/srv/finance";
+pub(super) const SOURCE: &str = "/srv/footage/take-1.bin";
 
-fn sha(bytes: &[u8]) -> String {
+pub(super) fn sha(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -37,32 +37,35 @@ fn version(bytes: &[u8]) -> FileVersion {
 }
 
 /// Bytes no text reading takes for text.
-fn binary(len: usize) -> Vec<u8> {
+pub(super) fn binary(len: usize) -> Vec<u8> {
     (0..len).map(|n| ((n * 7 + 3) % 256) as u8).collect()
 }
 
 /// The machine: one file to read (`source`, at [`SOURCE`] or any path),
 /// saves staged and committed into `saved`, every order counted.
 #[derive(Default)]
-struct Machine {
-    source: Vec<u8>,
+pub(super) struct Machine {
+    pub(super) source: Vec<u8>,
     /// The size its pieces say, when it lies about it.
-    says_size: Option<u64>,
+    pub(super) says_size: Option<u64>,
     /// From its n-th read on (counted over every read it was asked), the
     /// size its pieces say instead: a file that changes size part way.
-    resizes: Option<(usize, u64)>,
+    pub(super) resizes: Option<(usize, u64)>,
     /// Run just before the last chunk staged is answered (taken once):
     /// something that changes while the file comes, before its commit.
-    before_last_staged: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
-    reads: Vec<pill_proto::wire::ReadFile>,
-    stats: Vec<pill_proto::wire::FileStatOrder>,
-    stages: Vec<pill_proto::wire::FileStageOrder>,
-    commits: Vec<pill_proto::wire::FileCommitOrder>,
-    aborts: usize,
-    saved: std::collections::HashMap<String, Vec<u8>>,
+    pub(super) before_last_staged: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    pub(super) reads: Vec<pill_proto::wire::ReadFile>,
+    pub(super) stats: Vec<pill_proto::wire::FileStatOrder>,
+    pub(super) stages: Vec<pill_proto::wire::FileStageOrder>,
+    pub(super) commits: Vec<pill_proto::wire::FileCommitOrder>,
+    pub(super) aborts: usize,
+    pub(super) mkdirs: Vec<pill_proto::wire::FileMkdirOrder>,
+    /// The path it resolves every file it is asked the version of to.
+    pub(super) resolves: Option<String>,
+    pub(super) saved: std::collections::HashMap<String, Vec<u8>>,
 }
 
-fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
+pub(super) fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
     tokio::spawn(async move {
         let mut staged: Vec<u8> = Vec::new();
         loop {
@@ -96,10 +99,14 @@ fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
                 }
                 HubFrame::FileStat(order) => {
                     machine.lock().unwrap().stats.push(order.clone());
-                    let path = order.args.path.clone();
+                    let path = machine.lock().unwrap().resolves.clone().unwrap_or_else(|| order.args.path.clone());
                     let held = machine.lock().unwrap().saved.get(&path).cloned().unwrap_or_default();
                     let reply = FileStatReply { path, version: version(&held), writable: true, media_type: None, lease_epoch: Some(2) };
                     node.send(&NodeFrame::FileStatResult(FileStatResult { id: order.id, reply: Some(reply), error: None })).await;
+                }
+                HubFrame::FileMkdir(order) => {
+                    machine.lock().unwrap().mkdirs.push(order.clone());
+                    node.send(&NodeFrame::FileMkdirResult(FileMkdirResult { id: order.id, reply: Some(FileMkdirReply { path: order.args.path, created: true }), error: None })).await;
                 }
                 HubFrame::FileStage(order) => {
                     if order.args.token.is_none() {
@@ -123,8 +130,15 @@ fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
                         let mut held = machine.lock().unwrap();
                         held.commits.push(order.clone());
                         let path = order.args.path.clone();
-                        held.saved.insert(path, staged.clone());
-                        FileCommitOutcome::Committed { new_version: version(&staged), snapshot_id: None, lease_epoch: order.lease_epoch }
+                        let current = version(held.saved.get(&path).map_or(&[][..], Vec::as_slice));
+                        // As a node does: only over the version named.
+                        if order.args.expected_version.as_ref().is_some_and(|expected| !expected.same_content(&current)) {
+                            FileCommitOutcome::Conflict { current }
+                        } else {
+                            let replaced = held.saved.insert(path, staged.clone()).is_some();
+                            let snapshot_id = (replaced && !order.args.without_snapshot).then(|| "1-0123456789ab".to_owned());
+                            FileCommitOutcome::Committed { new_version: version(&staged), snapshot_id, lease_epoch: order.lease_epoch }
+                        }
                     };
                     node.send(&NodeFrame::FileCommitResult(FileCommitResult { id: order.id, outcome: Some(outcome), error: None })).await;
                 }
@@ -138,19 +152,19 @@ fn serve_machine(mut node: StandIn, machine: Arc<Mutex<Machine>>) {
     });
 }
 
-struct World {
-    _scratch: Scratch,
-    hub: pill_hub::Hub,
-    member: Client,
-    owner: pill_proto::MemberId,
-    node: NodeId,
-    machine: Arc<Mutex<Machine>>,
-    docs: String,
+pub(super) struct World {
+    pub(super) _scratch: Scratch,
+    pub(super) hub: pill_hub::Hub,
+    pub(super) member: Client,
+    pub(super) owner: pill_proto::MemberId,
+    pub(super) node: NodeId,
+    pub(super) machine: Arc<Mutex<Machine>>,
+    pub(super) docs: String,
     /// Works in [`FOLDER`] on the suite.
-    agent: ThreadId,
+    pub(super) agent: ThreadId,
     /// Runs on no machine.
-    elsewhere: ThreadId,
-    calls: u64,
+    pub(super) elsewhere: ThreadId,
+    pub(super) calls: u64,
 }
 
 /// A picture kept in `project`'s wiki, uploaded by the member: its id.
@@ -160,7 +174,7 @@ fn asset_in(member: &mut Client, project: &str, bytes: &[u8], filename: &str) ->
 }
 
 /// A real PNG of noise (it hardly compresses), `width` by `height`.
-fn noise_png(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn noise_png(width: u32, height: u32) -> Vec<u8> {
     let mut state = 0x2545_F491_u32;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
     for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
@@ -173,15 +187,21 @@ fn noise_png(width: u32, height: u32) -> Vec<u8> {
     pixmap.encode_png().unwrap()
 }
 
-const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg>";
+pub(super) const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg>";
+
+/// `node` said its home folder is `home`.
+pub(super) async fn said_home(hub: &pill_hub::Hub, node: &NodeId, home: &str) {
+    let said = pill_proto::command::NodeReported { node: node.clone(), os: "macOS 27".into(), sandbox: None, capacity: None, threads_dir: None, home: Some(home.into()) };
+    hub.record.hub(format!("home-said-{node}"), pill_proto::Command::HubNodeReported(said)).await.unwrap();
+}
 
 /// `node`'s place, once it said hello.
-fn place_of(member: &mut Client, node: &NodeId) -> Value {
+pub(super) fn place_of(member: &mut Client, node: &NodeId) -> Value {
     let places = member.get("rows", json!({ "kind": "place" }));
     places.as_array().unwrap().iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).expect("its place")["row"]["id"].clone()
 }
 
-async fn world(name: &str) -> World {
+pub(super) async fn world(name: &str) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -216,7 +236,7 @@ async fn world(name: &str) -> World {
 }
 
 impl World {
-    async fn call(&mut self, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
+    pub(super) async fn call(&mut self, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, String> {
         self.calls += 1;
         let (content, error) = Box::pin(self.hub.tools.call_as_thread(thread, &format!("save-call-{}", self.calls), tool, args)).await;
         match error {
@@ -227,51 +247,51 @@ impl World {
 
     /// A file kept and carried into the project, as one a message there
     /// carried: a thread of work there sends it.
-    fn keep(&self, bytes: &[u8], name: &str, mime: &str) -> pill_proto::AttachmentId {
+    pub(super) fn keep(&self, bytes: &[u8], name: &str, mime: &str) -> pill_proto::AttachmentId {
         let stores = Stores::under(&self.hub.config.data);
         let id = keep_upload(&stores, bytes, Some(name), Some(mime), T0).unwrap().id;
         pill_hub::attachments::carry(&stores.uploads, &id, &self.docs.parse().unwrap());
         id
     }
 
-    fn orders(&self) -> (usize, usize, usize, usize) {
+    pub(super) fn orders(&self) -> (usize, usize, usize, usize) {
         let held = self.machine.lock().unwrap();
         (held.reads.len(), held.stats.len(), held.stages.len(), held.commits.len())
     }
 
-    fn aborts(&self) -> usize {
+    pub(super) fn aborts(&self) -> usize {
         self.machine.lock().unwrap().aborts
     }
 
     /// A kept file's deliverable in the project, registered by the member:
     /// its id.
-    fn artifact(&mut self, kept: &pill_proto::AttachmentId, name: &str) -> String {
+    pub(super) fn artifact(&mut self, kept: &pill_proto::AttachmentId, name: &str) -> String {
         let made = self.member.done("deliverable.register", json!({ "project": self.docs, "name": name, "media_type": "application/octet-stream", "source": { "kind": "artifact", "attachment": kept } }));
         made["output"]["deliverable"]["deliverable"].as_str().unwrap().to_owned()
     }
 
     /// A picture kept in `project`'s wiki, uploaded by the member: its id.
-    fn asset(&mut self, project: &str, bytes: &[u8], filename: &str) -> String {
+    pub(super) fn asset(&mut self, project: &str, bytes: &[u8], filename: &str) -> String {
         asset_in(&mut self.member, project, bytes, filename)
     }
 
     /// Where the hub keeps a wiki picture of these bytes.
-    fn asset_file(&self, bytes: &[u8]) -> std::path::PathBuf {
+    pub(super) fn asset_file(&self, bytes: &[u8]) -> std::path::PathBuf {
         self.hub.config.data.join("wiki_assets").join(sha(bytes))
     }
 
     /// The suite's place.
-    fn suite(&mut self) -> Value {
+    pub(super) fn suite(&mut self) -> Value {
         place_of(&mut self.member, &self.node)
     }
 
-    fn saved(&self, path: &str) -> Option<Vec<u8>> {
+    pub(super) fn saved(&self, path: &str) -> Option<Vec<u8>> {
         self.machine.lock().unwrap().saved.get(path).cloned()
     }
 
     /// A thread of a role of its project's (one that only reads, or not),
     /// working in [`FOLDER`] on the suite: the role and the thread.
-    async fn in_role(&mut self, name: &str, reads_only: bool) -> (String, ThreadId) {
+    pub(super) async fn in_role(&mut self, name: &str, reads_only: bool) -> (String, ThreadId) {
         let suite = self.suite();
         self.member.harness("a-harness");
         let role = self.member.created("role.create", json!({ "scope": { "kind": "project", "project": self.docs }, "name": name, "reads_only": reads_only, "harness": "a-harness" }));
@@ -359,11 +379,15 @@ async fn a_machines_file_is_saved_a_piece_at_a_time() {
     assert_eq!((empty["bytes"].as_u64(), empty["sha256"].as_str()), (Some(0), Some(sha(b"").as_str())), "{empty}");
     assert_eq!(w.machine.lock().unwrap().stages.last().map(|stage| (stage.args.base64.is_empty(), stage.args.last)), Some((true, true)));
 
-    // Over itself: refused before anything is staged.
+    // Over itself, under `~` too once the machine said its home: refused
+    // before anything is staged.
     w.machine.lock().unwrap().source = bytes.clone();
+    said_home(&w.hub, &node, "/srv").await;
     let (_, _, stages, commits) = w.orders();
-    let why = w.call(&agent, "files_save_from_node", json!({ "node": node, "path": format!("{FOLDER}/same.bin"), "to": "same.bin" })).await.unwrap_err();
-    assert!(why.contains("the file it would be saved from"), "{why}");
+    for path in [format!("{FOLDER}/same.bin"), "~/finance/same.bin".to_owned()] {
+        let why = w.call(&agent, "files_save_from_node", json!({ "node": node, "path": path, "to": "same.bin" })).await.unwrap_err();
+        assert!(why.contains("the file it would be saved from"), "{path}: {why}");
+    }
     let (_, _, stages_after, commits_after) = w.orders();
     assert_eq!((stages_after, commits_after), (stages, commits), "nothing staged or committed");
 

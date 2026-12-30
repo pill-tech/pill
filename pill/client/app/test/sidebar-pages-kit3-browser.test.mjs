@@ -19,6 +19,9 @@ import { load } from "./ts.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FRAME_HTML = readFileSync(resolve(HERE, "../public/sandbox/frame.html"), "utf8");
 const { PALETTES } = await load("appearance/palettes");
+const { FACES, faceRule } = await load("views/fonts");
+/** The faces a View's frame has in the app, for a test that measures words. */
+const FONTS = FACES.map((f) => faceRule(f.family, f.weight, readFileSync(resolve(HERE, "../public", `.${f.file}`)).toString("base64"), f.unicodeRange)).join("");
 const paletteOf = (id) => PALETTES.find((p) => p.id === id);
 
 async function bundle() {
@@ -36,14 +39,14 @@ async function bundle() {
 const HOST_JS = `
 import * as sp from "/bundle.js";
 window.app = { asked: [], feeds: [], menu: null };
-window.mount = (html, theme, kit = 3) => {
+window.mount = (html, theme, kit = 3, fontCss = "") => {
   const { app } = window;
   const rec = (window.rec = { ready: 0, faults: [], errors: [] });
   const box = document.createElement("div");
   box.style.cssText = "position: fixed; inset: 0";
   document.body.replaceChildren(box);
   window.m = sp.mountPage({
-    parent: box, html, kitCss: sp.kitCss, kit, theme, title: "View",
+    parent: box, html, kitCss: sp.kitCss, fontCss, kit, theme, title: "View",
     host: {
       menu: (items) => (app.asked.push(["menu", items]), new Promise((ok) => (app.menu = ok))),
       open: (t) => (app.asked.push(["open", t]), null),
@@ -88,7 +91,7 @@ const PHONE = { mode: "dark", frame: "phone", pointer: "coarse", safeB: 34, kb: 
  * Mounts a View whose body is `html` and whose script is `script` (with `$` for an id), and answers its page and frame.
  * Everything a View adds to the window, the document or a clock is counted from before its script runs (`held()`; what Playwright adds as it presses is left out).
  */
-async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {} } = {}) {
+async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "" } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: theme.pointer === "coarse", ...context });
   t.after(() => ctx.close());
   const page = await ctx.newPage();
@@ -109,7 +112,7 @@ async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, heig
     }
     window.held = () => ({ on: [...__held.on].filter(([k, n]) => n !== 0 && !/__playwright|:(?:mouse|pointer|touch|click|auxclick|dblclick|contextmenu)[a-z]*:true$/.test(k)), timers: __held.timers.size });
   </script>`;
-  await page.evaluate(([h, th, k]) => window.mount(h, th, k), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit]);
+  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit, fonts]);
   await page.waitForFunction(() => window.rec.ready === 1 || window.rec.faults.length > 0, null, { timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => [window.rec.faults, window.rec.errors]), [[], []]);
   const frame = await (await page.$("iframe")).contentFrame();
@@ -781,6 +784,38 @@ test("the workbench: on one pane the row last opened is not lit; beside its deta
   assert.equal(await forced.run(() => getComputedStyle(document.querySelector('.u-wrow[aria-selected="true"]')).borderLeftWidth), "0px");
   const light = await view(t, '<main class="u-page"><div id="a"></div><button class="u-btn" id="b">Out</button></main>', 'ui.agentActivity($("a"), { label: "Review", empty: { action: "Start", onStart() {} } });', { theme: { ...DESK, mode: "light" } });
   assert.ok(await light.run(() => getComputedStyle(document.querySelector("#a button")).backgroundColor !== getComputedStyle($("b")).backgroundColor));
+});
+
+test("a button to a finger: its words stay inside its pill however little room there is, and a `⋯` alone is 44px across", async (t) => {
+  const TABLET = { ...DESK, pointer: "coarse" };
+  // What stock Views and the guide's own pages have: a foot of three, a row whose title is long, and a bar of Back, an id and `⋯`.
+  const page = `<style>.bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; } .bar > :first-child { justify-self: start; } .bar > :last-child { justify-self: end; } .tight { padding: 0 12px; }</style>
+    <main class="u-page">
+      <div class="bar"><button class="u-btn">‹ All placements</button><span class="u-num" id="pid">PLC-2026-00418-AU</span><button class="u-btn dots">⋯</button></div>
+      <div class="bar"><button class="u-btn">‹ All placements</button><span class="u-num">PLC-2026-00418-AU</span><button class="u-btn tight dots">⋯</button></div>
+      <div class="u-row"><span class="u-grow">Bump the payments client to 4.2.0 and move every caller to the new retry options</span><button class="u-btn">Snooze</button><button class="u-btn">Send reminder</button></div>
+      <div class="u-row"><span class="u-grow">Decision</span><button class="u-btn">State ▾</button><button class="u-btn dots">⋯</button></div>
+      <div class="u-actionbar"><button class="u-btn">Later</button><button class="u-btn">Request changes</button><button class="u-btn pri">Approve and merge</button></div>
+    </main>`;
+  for (const [name, theme, width, height] of [["phone", PHONE, 390, 844], ["tablet", TABLET, 834, 1194], ["a tablet's narrow pane", TABLET, 420, 1194]]) {
+    const v = await view(t, page, "", { theme, width, height, fonts: FONTS });
+    const m = await v.run(async () => {
+      await Promise.all(['500 15px "Instrument Sans"', '400 15px "JetBrains Mono"'].map((f) => document.fonts.load(f, "A▾⋯")));
+      await document.fonts.ready;
+      const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); };
+      const out = [], over = [];
+      for (const b of document.querySelectorAll(".u-btn")) { const p = b.getBoundingClientRect(), w = words(b); if (w.left < p.left + 1 || w.right > p.right - 1) out.push([b.textContent, p.width, w.width]); }
+      // Nothing beside a button runs over it or its words. A foot may take two lines.
+      for (const row of document.querySelectorAll(".bar, .u-row, .u-actionbar")) {
+        const kids = [...row.children].map((e) => { const p = e.getBoundingClientRect(), w = e.matches(".u-grow") ? p : words(e); return { t: e.textContent, l: Math.min(p.left, w.left), r: Math.max(p.right, w.right), top: p.top }; });
+        kids.forEach((a, i) => { const b = kids[i + 1]; if (b && (!row.matches(".u-actionbar") || Math.abs(a.top - b.top) < 4) && a.r > b.l + 0.5) over.push([a.t, b.t, a.r - b.l]); });
+      }
+      return { out, over, dots: [...document.querySelectorAll(".dots")].map((b) => { const r = b.getBoundingClientRect(); return [r.width, r.height]; }), buttons: document.querySelectorAll(".u-btn").length };
+    });
+    assert.equal(m.buttons, 11);
+    assert.deepEqual([m.out, m.over], [[], []], name);
+    for (const [w, h] of m.dots) assert.ok(w >= 44 && h >= 44, `${name}: ⋯ is ${w} by ${h}`);
+  }
 });
 
 test("a composer in a panel has no box of its own, at rest, pointed at or in focus; one outside it, and kit 2's, keep theirs", async (t) => {

@@ -12,6 +12,7 @@ import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { factComma } from "./commas";
+import { shownLine, shownName } from "./shownText";
 
 /** One field a channel plugin declares: a sign-in (pasted here, kept by the hub) or a setting, by its label. */
 export interface Declared {
@@ -103,7 +104,7 @@ export const shownAddress = (a: { kind?: unknown; address?: unknown } | null | u
 export const fieldsOf = (raw: unknown): Declared[] =>
   ((raw as Row[] | undefined) ?? [])
     .filter((f) => str(f.name))
-    .map((f) => ({ name: str(f.name), label: str(f.label) || t("settings.channelPlugins.setting"), kind: str(f.kind), ...(f.default !== undefined ? { default: str(f.default) } : {}), ...(f.required === false ? { optional: true } : {}), ...(f.required === true ? { required: true } : {}) }));
+    .map((f) => ({ name: str(f.name), label: shownLine(str(f.label)) || t("settings.channelPlugins.setting"), kind: str(f.kind), ...(f.default !== undefined ? { default: str(f.default) } : {}), ...(f.required === false ? { optional: true } : {}), ...(f.required === true ? { required: true } : {}) }));
 
 /** A plugin's declared sign-ins and settings: from its row, else as its built-in manifest says, else none. */
 export function declared(plugin: Row | undefined): { auth: Declared[]; settings: Declared[] } {
@@ -127,11 +128,14 @@ export const wordsOf = (name: string) => {
   return w ? w[0]!.toUpperCase() + w.slice(1) : t("settings.channelPlugins.sign");
 };
 
-/** A plugin's name as a channel is first called: "iMessage (Sendblue)" is offered as "iMessage". */
-export const channelNameOf = (plugin: Row) => str(plugin.name).replace(/\s*\(.*\)\s*$/, "") || t("settings.channelPlugins.channel");
+/**
+ * A plugin's name as a channel is first called: "iMessage (Sendblue)" is offered as "iMessage". As it is shown
+ * (`shownName`): a row kept from before names were checked may hold anything.
+ */
+export const channelNameOf = (plugin: Row) => shownName(str(plugin.name)).replace(/\s*\(.*\)\s*$/, "") || t("settings.channelPlugins.channel");
 
 /** The provider a plugin goes through: "iMessage (Sendblue)" is by "Sendblue"; "" for one that names none. */
-export const viaOf = (plugin: Row) => str(plugin.via) || (/\(([^()]*)\)\s*$/.exec(str(plugin.name))?.[1]?.trim() ?? "");
+export const viaOf = (plugin: Row) => shownName(str(plugin.via)) || (/\(([^()]*)\)\s*$/.exec(shownName(str(plugin.name)))?.[1]?.trim() ?? "");
 
 /** A service's name, with its provider when another plugin offers the same service: "iMessage (Linq)" beside "iMessage (Sendblue)". */
 export const providerName = (service: string, via: string, shared: boolean) => (shared && via ? `${service} (${via})` : service);
@@ -145,7 +149,7 @@ export const providerName = (service: string, via: string, shared: boolean) => (
  */
 export function oneEach(plugins: Row[], channels: Row[] = []): Row[] {
   const used = (p: Row) => channels.some((c) => c.plugin === p.id || c.kind === p.id);
-  const plain = (p: Row) => channelNameOf(p) === str(p.name);
+  const plain = (p: Row) => channelNameOf(p) === shownName(str(p.name));
   const service = (p: Row) => channelNameOf(p).toLowerCase();
   const via = (p: Row) => viaOf(p).toLowerCase();
   const ranked = [...plugins].sort((a, b) => +builtIn(b) - +builtIn(a) || +used(b) - +used(a) || +plain(b) - +plain(a));

@@ -396,6 +396,9 @@ async fn limited_or_sealed_the_machine_is_not_there() {
         let mut all = tools();
         all.push(("files_reveal", json!({ "path": "/repo/a.md" }), "reveal"));
         all.push(("files_save_from_node", json!({ "path": "/repo/a.md", "to": "a.md" }), "read"));
+        // Said of the machine before anything is of what would be sent.
+        all.push(("files_send_to_node", json!({ "path": "/repo/a.md", "from": "a.md" }), "stat"));
+        let every = all.clone();
         for (tool, args, _) in all {
             for (how, args) in [("id", with(args.clone(), "node", &node)), ("name", with(args.clone(), "node", STUDIO)), ("place", with(args.clone(), "place", &place)), ("none", args)] {
                 let why = w.call(tool, args).await.unwrap_err();
@@ -407,7 +410,7 @@ async fn limited_or_sealed_the_machine_is_not_there() {
                     assert_eq!(why, "no machine is paired as that", "{tool}");
                     // Word for word as an id nothing is paired as.
                     let ghost: NodeId = IdGen::new().id(99);
-                    let (_, args, _) = tools().into_iter().find(|(name, ..)| *name == tool).unwrap();
+                    let (_, args, _) = every.iter().find(|(name, ..)| *name == tool).cloned().unwrap();
                     assert_eq!(w.call(tool, with(args, "node", ghost.as_str())).await.unwrap_err(), why, "{tool}");
                 }
             }
@@ -523,6 +526,7 @@ async fn everything_is_asked_before_the_machine_is_touched() {
         ("files_move_on_node", json!({ "from": "/repo/a.txt", "to": "/repo/.env" })),
         ("files_delete_on_node", json!({ "path": "/repo/id_rsa" })),
         ("files_mkdir_on_node", json!({ "path": "/repo/x.key" })),
+        ("files_send_to_node", json!({ "path": "/repo/.env", "from": "a.md" })),
     ] {
         let why = w.call(tool, with(args, "node", STUDIO)).await.unwrap_err();
         assert!(why.contains("is never written") || why.contains("is never read"), "{tool}: {why}");

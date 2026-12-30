@@ -1688,6 +1688,12 @@
       "flat": false,
       "exempt": "Saves a machine's file into the thread's own folder; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
     },
+    "files_send_to_node": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Sends a file to a machine a chunk at a time; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
     "files_volumes": {
       "kind": "read",
       "core": null,

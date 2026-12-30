@@ -244,6 +244,14 @@ pub struct MergeState {
     /// the list yet is taken up as it is shown, never from here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub yet_to_begin: Vec<String>,
+    /// Those of [`MergeState::yet_to_begin`] a member sent. One run again is
+    /// never shown a second time, so [`MergeState::waiting_member`], taken by
+    /// the turn it was shown for, says nothing of it: the turn that takes it
+    /// up from there says a person waits on it by this. Kept by message, so it
+    /// stays with one left waiting as another's turn ends, and goes with one
+    /// let go, never left for a turn that is not its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yet_to_begin_members: Vec<String>,
     /// The record's turn the open turn is: said with its start and its end,
     /// kept across a restart of the node, and let go as it ends. None for a
     /// turn the node began by itself.
@@ -2149,7 +2157,7 @@ impl Merge {
         } else {
             // It begins the next turn: a person waits on it when it is a
             // member's, though it stands above the last turn's end.
-            self.st.waiting_member |= who.hub_message(&id).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. }));
+            self.st.waiting_member |= from_a_member(&id, who);
             self.st.waiting.push(id);
         }
     }
@@ -2445,12 +2453,17 @@ impl Merge {
         // asked for since: what was is this turn's to be shown in.
         let asked = std::mem::take(&mut self.st.yet_to_begin);
         self.st.turn_has_opener = !self.st.in_turn.is_empty() || asked.last().is_some_and(|last| self.arrived(last));
+        let mut member = std::mem::take(&mut self.st.waiting_member);
         for message in asked {
-            if self.arrived(&message) && !self.st.in_turn.contains(&message) {
-                self.st.in_turn.push(message);
+            let by_member = self.forget_asked_member(&message);
+            // One not in the list yet says who it is from as it is shown.
+            if self.arrived(&message) {
+                member |= by_member;
+                if !self.st.in_turn.contains(&message) {
+                    self.st.in_turn.push(message);
+                }
             }
         }
-        let member = std::mem::take(&mut self.st.waiting_member);
         self.turn_started = true;
         // What its process runs on, as bound when the process started:
         // said with its start and its end, whatever the node is handed
@@ -2610,12 +2623,17 @@ impl Merge {
     /// its own at its start as at its end; and for one in the list already,
     /// which is not shown a second time to say so. That one is also the
     /// turn's to answer, named or not ([`MergeState::yet_to_begin`]), unless it is
-    /// not run again: the turn open has it, or one that ran it is over.
-    pub fn note_waiting_turn(&mut self, message: &str, turn_id: Option<TurnId>) {
+    /// not run again: the turn open has it, or one that ran it is over. Where
+    /// a member sent it, that turn's start says a person waits on it, as it
+    /// would shown now ([`MergeState::yet_to_begin_members`]).
+    pub fn note_waiting_turn(&mut self, message: &str, turn_id: Option<TurnId>, who: &dyn Senders) {
         self.begins_none(message);
         let ran = self.ended_for_good && self.ended_messages.iter().any(|ended| ended == message);
         if !ran && !self.st.in_turn.iter().any(|of| of == message) {
             self.st.yet_to_begin.push(message.to_owned());
+            if from_a_member(message, who) {
+                self.st.yet_to_begin_members.push(message.to_owned());
+            }
         }
         self.name_waiting_turn(message, turn_id);
     }
@@ -2625,7 +2643,16 @@ impl Merge {
     fn begins_none(&mut self, message: &str) -> bool {
         let Some(at) = self.st.yet_to_begin.iter().position(|asked| asked == message) else { return false };
         self.st.yet_to_begin.remove(at);
+        self.forget_asked_member(message);
         self.state_changed = true;
+        true
+    }
+
+    /// `message` waits no longer as a member's to begin a turn
+    /// ([`MergeState::yet_to_begin_members`]). Whether it did.
+    fn forget_asked_member(&mut self, message: &str) -> bool {
+        let Some(at) = self.st.yet_to_begin_members.iter().position(|asked| asked == message) else { return false };
+        self.st.yet_to_begin_members.remove(at);
         true
     }
 
@@ -2853,7 +2880,7 @@ impl Merge {
         let ended = self.never_began(id, why, TurnEnd::Cut, now, who, turn_id);
         if ended {
             // The end took the member's word with those it answers.
-            self.st.waiting_member |= listed.iter().any(|message| who.hub_message(message).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. })));
+            self.st.waiting_member |= listed.iter().any(|message| from_a_member(message, who));
         }
         self.st.waiting.extend(listed);
         self.st.yet_to_begin.extend(asked);
@@ -2952,12 +2979,12 @@ impl Merge {
                 // Run again in it, and in the list by now: its to answer,
                 // not answered by the end of the one refused.
                 self.answered.retain(|answered| answered != id);
-                self.note_waiting_turn(id, turn_id);
+                self.note_waiting_turn(id, turn_id, who);
             } else {
                 self.name_waiting_turn(&other, turn_id);
             }
             if shown {
-                self.st.waiting_member |= who.hub_message(&other).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. }));
+                self.st.waiting_member |= from_a_member(&other, who);
                 self.st.waiting.push(other);
             }
         }
@@ -4319,6 +4346,11 @@ fn walk(run: &mut SubagentRun, path: &[String], room: &mut usize, each: &mut dyn
     }
 }
 
+/// Whether a member sent the message `id`, as the hub said it.
+fn from_a_member(id: &str, who: &dyn Senders) -> bool {
+    who.hub_message(id).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. }))
+}
+
 /// How many subagents are kept under `run`, at every depth.
 fn under(run: &SubagentRun) -> usize {
     run.children.iter().map(|child| 1 + under(child)).sum()
@@ -4494,7 +4526,7 @@ mod tests {
     /// `merge` as a node started again holds it.
     fn reloaded(merge: &Merge, thread: &ThreadId) -> Merge {
         let kept: MergeState = serde_json::from_str(&serde_json::to_string(merge.state()).unwrap()).unwrap();
-        Merge::new(thread.clone(), None, kept, HashSet::from(["m1".to_owned(), "m2".to_owned()]))
+        Merge::new(thread.clone(), None, kept, HashSet::from(["m1".to_owned(), "m2".to_owned(), "sm1".to_owned()]))
     }
 
     fn done() -> Value {
@@ -4586,7 +4618,7 @@ mod tests {
             let (mut merge, who, _) = setup();
             who.turns.lock().unwrap().insert("m1".into(), shown.clone());
             if let Some(given) = given {
-                merge.note_waiting_turn("m1", Some(given.clone()));
+                merge.note_waiting_turn("m1", Some(given.clone()), &who);
             }
             merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 1, &who);
             merge.transcript(&user("m1", "hello", None), 2, &who);
@@ -4612,7 +4644,7 @@ mod tests {
         assert_eq!(marks_turn(merge.take()), both(&second));
         // Run again, its message not shown a second time, the node started
         // again before it begins.
-        merge.note_waiting_turn("m1", Some(third.clone()));
+        merge.note_waiting_turn("m1", Some(third.clone()), &who);
         assert!(merge.take().is_some(), "kept, with nothing to say");
         let mut merge = reloaded(&merge, &thread);
         merge.journal(1, &json!({ "type": "textDelta", "text": "again" }), 3, &who);
@@ -4735,12 +4767,12 @@ mod tests {
                 merge.end_cut_turn(3);
             }
             assert_eq!(marks_turn(merge.take()), both(&first), "{what}");
-            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
             if before == "restarted" {
                 merge = reloaded(&merge, &thread);
             }
             if said {
-                merge.note_waiting_turn("m1", Some(third.clone()));
+                merge.note_waiting_turn("m1", Some(third.clone()), &who);
             }
             assert!(!merge.turn_now("m1", Some(&second), third.clone()), "{what}: still to begin");
             assert_eq!(names_waiting(&merge), (Some(&third), Some("m1")), "{what}");
@@ -4767,13 +4799,13 @@ mod tests {
             merge.ends_for("m1", Some(ended.clone()));
             merge.journal(2, &done(), 3, &who);
             assert_eq!(marks_turn(merge.take()), [("started", Some(first.clone())), ("ended", Some(ended.clone()))]);
-            merge.note_waiting_turn("m1", Some(third.clone()));
+            merge.note_waiting_turn("m1", Some(third.clone()), &who);
             assert!(merge.turn_now("m1", Some(&first), third.clone()), "the third has no end yet");
             assert_eq!(names_waiting(&merge), (None, None));
             assert!(merge.answered_already("m1", 4, Some(third.clone())));
             merge.take();
             // Said again for the very turn that ended: nothing left of it.
-            merge.note_waiting_turn("m1", Some(third.clone()));
+            merge.note_waiting_turn("m1", Some(third.clone()), &who);
             assert!(!merge.turn_now("m1", None, third.clone()), "said once");
             wakes_unnamed(&mut merge, &who, "after it");
         }
@@ -4791,7 +4823,7 @@ mod tests {
             merge.transcript(&user("m1", "hello", None), 1, &who);
             merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
             if said == "before" {
-                merge.note_waiting_turn("m1", Some(now.clone()));
+                merge.note_waiting_turn("m1", Some(now.clone()), &who);
             }
             merge.journal(2, &done(), 3, &who);
             assert_eq!(marks_turn(merge.take()), [("started", None), ("ended", None)], "{said}");
@@ -4799,13 +4831,13 @@ mod tests {
                 wakes_unnamed(&mut merge, &who, said);
             }
             if said != "before" {
-                merge.note_waiting_turn("m1", Some(now.clone()));
+                merge.note_waiting_turn("m1", Some(now.clone()), &who);
             }
             assert!(merge.turn_now("m1", None, now.clone()), "{said}: it has no end yet");
             assert_eq!(names_waiting(&merge), (None, None), "{said}");
             assert!(merge.answered_already("m1", 4, Some(now.clone())));
             assert_eq!(marks_turn(merge.take()), [("started", Some(now.clone())), ("ended", Some(now.clone()))], "{said}");
-            merge.note_waiting_turn("m1", Some(now.clone()));
+            merge.note_waiting_turn("m1", Some(now.clone()), &who);
             assert!(!merge.turn_now("m1", None, now.clone()), "{said}: once");
             wakes_unnamed(&mut merge, &who, said);
         }
@@ -4828,20 +4860,20 @@ mod tests {
             merge.take();
             let was = match again {
                 "in none" => {
-                    merge.note_waiting_turn("m1", None);
+                    merge.note_waiting_turn("m1", None, &who);
                     None
                 }
                 "let go" => {
-                    merge.note_waiting_turn("m1", Some(second.clone()));
+                    merge.note_waiting_turn("m1", Some(second.clone()), &who);
                     merge.turn_gone("m1", &second);
                     None
                 }
                 _ => {
-                    merge.note_waiting_turn("m1", Some(now.clone()));
+                    merge.note_waiting_turn("m1", Some(now.clone()), &who);
                     Some(&now)
                 }
             };
-            merge.note_waiting_turn("m1", Some(now.clone()));
+            merge.note_waiting_turn("m1", Some(now.clone()), &who);
             assert!(!merge.turn_now("m1", was, now.clone()), "{again}: still to begin");
             assert_eq!(names_waiting(&merge), (Some(&now), Some("m1")), "{again}");
             merge.journal(2, &json!({ "type": "textDelta", "text": "again" }), 4, &who);
@@ -4862,7 +4894,7 @@ mod tests {
             merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
             merge.end_cut_turn(3);
             merge.take();
-            merge.note_waiting_turn("m1", Some(now.clone()));
+            merge.note_waiting_turn("m1", Some(now.clone()), &who);
             let crate::threads::Note::TurnNow { message, was, now: named } = crate::drive::turn_now("m1".into(), renamed.clone(), now.clone()) else { panic!("another note") };
             assert_eq!((message.as_str(), was.as_ref(), &named), ("m1", said, &now), "{renamed:?}");
             assert_eq!(merge.turn_now(&message, was.as_ref(), named), over, "{renamed:?}");
@@ -4886,7 +4918,7 @@ mod tests {
             merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
             merge.end_cut_turn(3);
             assert_eq!(marks_turn(merge.take()), both(&first), "{what}");
-            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
             if renamed {
                 assert!(!merge.turn_now("m1", Some(&second), third.clone()), "{what}");
             }
@@ -4908,7 +4940,7 @@ mod tests {
         let (mut merge, who, _) = setup();
         merge.transcript(&user("m1", "hello", None), 1, &who);
         assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 2, &who, Some(first.clone())));
-        merge.note_waiting_turn("m1", Some(second.clone()));
+        merge.note_waiting_turn("m1", Some(second.clone()), &who);
         merge.journal(1, &json!({ "type": "textDelta", "text": "again" }), 3, &who);
         merge.take();
         assert!(!merge.never_began("m1", "the node stopped first", TurnEnd::Cut, 4, &who, Some(second.clone())), "open");
@@ -4928,7 +4960,7 @@ mod tests {
         merge.transcript(&user("m1", "hello", None), 1, &who);
         assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 2, &who, Some(first.clone())));
         merge.take();
-        merge.note_waiting_turn("m1", Some(second.clone()));
+        merge.note_waiting_turn("m1", Some(second.clone()), &who);
         assert!(!merge.turn_now("m1", Some(&second), third.clone()));
         merge.turn_gone("m1", &second);
         assert_eq!(names_waiting(&merge), (Some(&third), Some("m1")));
@@ -4951,7 +4983,7 @@ mod tests {
             who.turns.lock().unwrap().extend([("m1".to_owned(), first.clone()), ("m2".to_owned(), second.clone())]);
             merge.transcript(&user("m1", "hello", None), 1, &who);
             merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
-            merge.note_waiting_turn("m2", Some(second.clone()));
+            merge.note_waiting_turn("m2", Some(second.clone()), &who);
             let show = |merge: &mut Merge| merge.transcript(&user("m2", "next", Some("m1")), 3, &who);
             if shown == "before" {
                 show(&mut merge);
@@ -4991,7 +5023,7 @@ mod tests {
                 merge.transcript(&user("m1", "hello", None), 1, &who);
                 merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
             }
-            merge.note_waiting_turn("m2", Some(second.clone()));
+            merge.note_waiting_turn("m2", Some(second.clone()), &who);
             who.turns.lock().unwrap().insert("m2".into(), second.clone());
             if listed {
                 merge.transcript(&user("m2", "next", behind.then_some("m1")), 3, &who);
@@ -5010,7 +5042,7 @@ mod tests {
         }
         // Another's word lets nothing of a newer one go.
         let (mut merge, who, _) = setup();
-        merge.note_waiting_turn("m2", Some(third.clone()));
+        merge.note_waiting_turn("m2", Some(third.clone()), &who);
         merge.turn_gone("m1", &first);
         merge.turn_gone("m2", &second);
         merge.refused_behind("m1", Some(first.clone()), false);
@@ -5071,7 +5103,7 @@ mod tests {
                 if listed {
                     merge.transcript(&user("m2", "next", Some("m1")), 2, &who);
                 }
-                merge.note_waiting_turn("m2", Some(second.clone()));
+                merge.note_waiting_turn("m2", Some(second.clone()), &who);
                 merge.take();
                 assert!(merge.cut_unbegun("m1", "the node stopped first", 3, &who, own.cloned(), |message| since && message == "m2"), "{what}");
                 let batch = merge.take().unwrap();
@@ -5108,7 +5140,7 @@ mod tests {
         let [second] = record_turns();
         for since in [true, false] {
             let (mut merge, who, _) = run_again(None);
-            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
             merge.take();
             assert_eq!(merge.cut_unbegun("m1", "the node stopped first", 5, &who, None, |_| since), !since);
             let batch = merge.take();
@@ -5138,7 +5170,7 @@ mod tests {
                 let what = format!("{own:?}, sibling: {sibling}");
                 let (mut merge, who, _) = run_again(own);
                 if sibling {
-                    merge.note_waiting_turn("m2", Some(second.clone()));
+                    merge.note_waiting_turn("m2", Some(second.clone()), &who);
                 }
                 assert_ne!(merge.state().waiting_message.as_deref(), Some("m1"), "{what}: the premise");
                 merge.take();
@@ -5174,7 +5206,7 @@ mod tests {
             let batch = merge.take().unwrap();
             assert_eq!(batch.answered, ["m1"], "{own:?}");
             assert_eq!((&merge.state().waiting[..], merge.state().waiting_member), (&["sm2".to_owned()][..], true), "{own:?}");
-            merge.note_waiting_turn("sm2", Some(second.clone()));
+            merge.note_waiting_turn("sm2", Some(second.clone()), &who);
             speaks(&mut merge, &who);
             let started: Vec<_> = merge.take().unwrap().pieces.into_iter().filter_map(|piece| match piece.turn? {
                 TurnMark::Started { member, turn_id, .. } => Some((member, turn_id)),
@@ -5192,7 +5224,7 @@ mod tests {
         let [second] = record_turns();
         let (mut merge, who, _) = run_again(None);
         merge.unnamed_turn_gone("m1");
-        merge.note_waiting_turn("m2", Some(second.clone()));
+        merge.note_waiting_turn("m2", Some(second.clone()), &who);
         who.turns.lock().unwrap().insert("m2".into(), second.clone());
         merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
         assert_eq!(names_waiting(&merge), (Some(&second), Some("m2")), "the premise");
@@ -5220,7 +5252,7 @@ mod tests {
                 if listed == "waiting" {
                     merge.transcript(&user("m1", "hello", None), 4, &who);
                 }
-                merge.note_waiting_turn("m1", Some(second.clone()));
+                merge.note_waiting_turn("m1", Some(second.clone()), &who);
                 who.turns.lock().unwrap().insert("m1".into(), second.clone());
                 merge.take();
                 let failed = how == TurnEnd::Failed;
@@ -5249,8 +5281,8 @@ mod tests {
         let [open, first, second] = record_turns();
         let (mut merge, who, _) = run_again(Some(&open));
         speaks(&mut merge, &who);
-        merge.note_waiting_turn("m2", Some(first.clone()));
-        merge.note_waiting_turn("m2", Some(second.clone()));
+        merge.note_waiting_turn("m2", Some(first.clone()), &who);
+        merge.note_waiting_turn("m2", Some(second.clone()), &who);
         assert!(!merge.never_began("m2", "refused", TurnEnd::Failed, 21, &who, Some(first.clone())));
         assert_eq!(merge.state().turn_id.as_ref(), Some(&first));
         assert_eq!((names_waiting(&merge), &merge.state().yet_to_begin[..]), ((Some(&second), Some("m2")), &["m2".to_owned()][..]));
@@ -5275,7 +5307,7 @@ mod tests {
         assert!(completes(&mut merge, &who).is_empty());
 
         let (mut merge, who, _) = run_again(None);
-        merge.note_waiting_turn("m1", Some(second.clone()));
+        merge.note_waiting_turn("m1", Some(second.clone()), &who);
         merge.unnamed_turn_gone("m1");
         assert_eq!(names_waiting(&merge), (Some(&second), Some("m1")));
         speaks(&mut merge, &who);
@@ -5320,7 +5352,7 @@ mod tests {
                 let what = format!("{own:?}, at once: {at_once}");
                 let (mut merge, who, _) = run_again(Some(&open));
                 speaks(&mut merge, &who);
-                merge.note_waiting_turn("m2", Some(second.clone()));
+                merge.note_waiting_turn("m2", Some(second.clone()), &who);
                 if at_once {
                     merge.refused_behind("m2", own.cloned(), true);
                 } else {
@@ -5364,7 +5396,7 @@ mod tests {
             if one_shown {
                 merge.transcript(&user("m1", "hello", None), 1, &who);
             }
-            merge.note_waiting_turn("m2", Some(second.clone()));
+            merge.note_waiting_turn("m2", Some(second.clone()), &who);
             if two_shown {
                 merge.transcript(&next, 2, &who);
             }
@@ -5396,7 +5428,7 @@ mod tests {
         merge.journal(1, &json!({ "type": "textDelta", "text": "one" }), 2, &who);
         merge.end_cut_turn(3);
         assert_eq!(merge.take().unwrap().answered, ["m1"], "the premise");
-        merge.note_waiting_turn("m1", turn.cloned());
+        merge.note_waiting_turn("m1", turn.cloned(), &who);
         (merge, who, thread)
     }
 
@@ -5456,6 +5488,121 @@ mod tests {
         }
     }
 
+    /// The turns that began, by the pieces taken: whether a person waits on
+    /// each, and the record's turn it is.
+    fn begun(merge: &mut Merge) -> Vec<(bool, Option<TurnId>)> {
+        let pieces = merge.take().map(|batch| batch.pieces).unwrap_or_default();
+        pieces.into_iter().filter_map(|piece| match piece.turn? {
+            TurnMark::Started { member, turn_id, .. } => Some((member, turn_id)),
+            _ => None,
+        }).collect()
+    }
+
+    /// `id`, shown, then cut before its turn began: that is read before it is
+    /// asked for again. `who` knows the thread's other messages: `sm2` a
+    /// member's, `m2` another thread's.
+    fn cut_first(id: &str) -> (Merge, Who, ThreadId) {
+        let (mut merge, mut who, thread) = setup();
+        who.hub.extend([(id.into(), "hello".into()), ("sm2".into(), "next".into()), ("m2".into(), "next".into())]);
+        merge.transcript(&user(id, "hello", None), 1, &who);
+        assert!(merge.cut_unbegun(id, "the node stopped first", 2, &who, None, |_| false));
+        assert_eq!(begun(&mut merge), [(id.starts_with("sm"), None)], "the premise");
+        assert!(!merge.state().waiting_member, "taken by the turn cut");
+        (merge, who, thread)
+    }
+
+    /// A message cut, then asked for again, is not shown a second time: the
+    /// turn that runs it says a person waits on it where a member sent it, in
+    /// a turn of the record's or in none, and after a restart too. The next
+    /// says so no more.
+    #[test]
+    fn a_members_message_asked_for_again_after_its_cut_begins_a_members_turn() {
+        let [second] = record_turns();
+        for (id, member) in [("sm1", true), ("m1", false)] {
+            for turn in [Some(&second), None] {
+                for restarted in [false, true] {
+                    let what = format!("{id}, {turn:?}, restarted: {restarted}");
+                    let (mut merge, who, thread) = cut_first(id);
+                    merge.note_waiting_turn(id, turn.cloned(), &who);
+                    if restarted {
+                        merge = reloaded(&merge, &thread);
+                    }
+                    speaks(&mut merge, &who);
+                    assert_eq!(begun(&mut merge), [(member, turn.cloned())], "{what}");
+                    assert_eq!(completes(&mut merge, &who), [id], "{what}");
+                    speaks(&mut merge, &who);
+                    assert_eq!(begun(&mut merge), [(false, None)], "{what}: the harness's own");
+                }
+            }
+        }
+        assert!(!serde_json::to_string(&MergeState::default()).unwrap().contains("yet_to_begin"));
+    }
+
+    /// Asked for again though the turn open has it, or one that ran it is
+    /// over, a member's message is not run again: the turn after is not a
+    /// member's for it. Nor is it once its turn is let go.
+    #[test]
+    fn a_members_message_that_is_not_run_again_leaves_no_word_for_the_next_turn() {
+        let [second] = record_turns();
+        for how in ["in the turn open", "ran", "let go", "let go unnamed", "refused"] {
+            let (mut merge, who, _) = cut_first("sm1");
+            if matches!(how, "in the turn open" | "ran") {
+                merge.note_waiting_turn("sm1", None, &who);
+                speaks(&mut merge, &who);
+                if how == "ran" {
+                    completes(&mut merge, &who);
+                }
+                merge.note_waiting_turn("sm1", Some(second.clone()), &who);
+                if how == "in the turn open" {
+                    completes(&mut merge, &who);
+                }
+            } else {
+                let turn = (how != "let go unnamed").then_some(&second);
+                merge.note_waiting_turn("sm1", turn.cloned(), &who);
+                match how {
+                    "let go" => merge.turn_gone("sm1", &second),
+                    "let go unnamed" => merge.unnamed_turn_gone("sm1"),
+                    _ => assert!(merge.never_began("sm1", "refused", TurnEnd::Failed, 5, &who, turn.cloned())),
+                }
+            }
+            assert!(!merge.state().waiting_member && merge.state().yet_to_begin_members.is_empty(), "{how}");
+            merge.take();
+            speaks(&mut merge, &who);
+            assert!(matches!(begun(&mut merge)[..], [(false, _)]), "{how}");
+        }
+    }
+
+    /// A member's message asked for again waits on while the turn of another
+    /// ends by itself, cut, refused, or answered already: that end is not a
+    /// member's turn's, and the member's own still says a person waits.
+    #[test]
+    fn a_siblings_end_leaves_a_members_message_asked_for_again_a_members() {
+        let [second, third] = record_turns();
+        for named in [true, false] {
+            for how in ["cut", "refused", "refused, let go", "answered already", "cut already"] {
+                let what = format!("{how}, named: {named}");
+                let (mut merge, who, _) = cut_first("sm1");
+                merge.note_waiting_turn("m2", Some(second.clone()), &who);
+                merge.transcript(&user("m2", "next", Some("sm1")), 3, &who);
+                merge.note_waiting_turn("sm1", named.then(|| third.clone()), &who);
+                merge.take();
+                let turn = Some(second.clone());
+                assert!(match how {
+                    "cut" => merge.cut_unbegun("m2", "the node stopped first", 5, &who, turn, |message| message == "sm1"),
+                    "refused" => merge.never_began("m2", "refused", TurnEnd::Failed, 5, &who, turn),
+                    "refused, let go" => merge.let_go_refused("m2", "refused", 5, &who, turn),
+                    "answered already" => merge.answered_already("m2", 5, turn),
+                    _ => merge.cut_already("m2", "cut", 5, turn),
+                }, "{what}");
+                assert_eq!(begun(&mut merge).into_iter().map(|(member, _)| member).collect::<Vec<_>>(), [false], "{what}: the sibling's");
+                assert_eq!((&merge.state().yet_to_begin[..], &merge.state().yet_to_begin_members[..]), (&["sm1".to_owned()][..], &["sm1".to_owned()][..]), "{what}");
+                speaks(&mut merge, &who);
+                assert_eq!(begun(&mut merge).into_iter().map(|(member, _)| member).collect::<Vec<_>>(), [true], "{what}: the member's");
+                assert_eq!(completes(&mut merge, &who), ["sm1"], "{what}");
+            }
+        }
+    }
+
     /// A message the list has not shown is no turn's until it does, though
     /// its turn begins first: answered once, by the turn it is shown in, and
     /// by none that ended before it came.
@@ -5464,7 +5611,7 @@ mod tests {
         let [first] = record_turns();
         for shown in ["before", "in it", "after"] {
             let (mut merge, who, _) = setup();
-            merge.note_waiting_turn("m1", Some(first.clone()));
+            merge.note_waiting_turn("m1", Some(first.clone()), &who);
             let show = |merge: &mut Merge| merge.transcript(&user("m1", "hello", None), 2, &who);
             if shown == "before" {
                 show(&mut merge);
@@ -5493,7 +5640,7 @@ mod tests {
                     who.turns.lock().unwrap().insert("m2".into(), third.clone());
                 }
                 if said {
-                    merge.note_waiting_turn("m2", named.then(|| third.clone()));
+                    merge.note_waiting_turn("m2", named.then(|| third.clone()), &who);
                 }
                 let show = |merge: &mut Merge| merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
                 if shown_first {
@@ -5523,7 +5670,7 @@ mod tests {
             merge.turn_gone("m1", &second);
             speaks(&mut merge, &who);
             assert!(merge.state().in_turn.is_empty() && !merge.state().turn_has_opener, "the premise: begun by itself");
-            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
             if taken {
                 let at = merge.state().journal;
                 merge.journal(at + 1, &json!({ "type": "steered", "messageId": "m1" }), 5, &who);
@@ -5548,7 +5695,7 @@ mod tests {
                 "by its name" => merge.turn_gone("m1", &second),
                 "refused" => merge.refused_behind("m1", None, false),
                 _ => {
-                    merge.note_waiting_turn("m2", Some(third.clone()));
+                    merge.note_waiting_turn("m2", Some(third.clone()), &who);
                     merge.turn_gone("m1", &second);
                     assert_eq!(names_waiting(&merge), (Some(&third), Some("m2")));
                 }
@@ -5559,7 +5706,7 @@ mod tests {
         }
         // Not where it was asked for since in a newer turn.
         let (mut merge, who, _) = run_again(Some(&second));
-        merge.note_waiting_turn("m1", Some(third));
+        merge.note_waiting_turn("m1", Some(third), &who);
         merge.turn_gone("m1", &second);
         speaks(&mut merge, &who);
         assert_eq!(completes(&mut merge, &who), ["m1"]);
@@ -5578,7 +5725,7 @@ mod tests {
             if over {
                 assert_eq!(completes(&mut merge, &who), ["m1"]);
             }
-            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
             if !over {
                 assert_eq!(completes(&mut merge, &who), ["m1"]);
             }
@@ -5603,8 +5750,8 @@ mod tests {
             let mut answered = merge.take().unwrap().answered;
             answered.sort();
             assert_eq!(answered, ["m1", "m2"], "one end for both");
-            merge.note_waiting_turn("m1", Some(second.clone()));
-            merge.note_waiting_turn("m2", Some(third.clone()));
+            merge.note_waiting_turn("m1", Some(second.clone()), &who);
+            merge.note_waiting_turn("m2", Some(third.clone()), &who);
             if refused {
                 assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 6, &who, Some(second.clone())));
                 assert_eq!(merge.take().unwrap().answered, ["m1"]);
@@ -5615,10 +5762,10 @@ mod tests {
             speaks(&mut merge, &who);
             assert_eq!(completes(&mut merge, &who), if refused { vec!["m2"] } else { vec!["m1", "m2"] }, "refused: {refused}");
             if refused {
-                merge.note_waiting_turn("m1", Some(fourth.clone()));
+                merge.note_waiting_turn("m1", Some(fourth.clone()), &who);
                 assert!(merge.never_began("m1", "refused", TurnEnd::Failed, 30, &who, Some(fourth.clone())));
                 assert_eq!(merge.take().unwrap().answered, ["m1"]);
-                merge.note_waiting_turn("m1", Some(fourth.clone()));
+                merge.note_waiting_turn("m1", Some(fourth.clone()), &who);
                 speaks(&mut merge, &who);
                 assert_eq!(completes(&mut merge, &who), ["m1"], "run again after a refusal");
             }

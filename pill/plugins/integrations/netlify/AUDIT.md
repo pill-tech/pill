@@ -98,7 +98,9 @@ One poll, on the Read-only list. No webhook.
 
 ## Agent safety
 
-Named in `safety_notes`: production deploys and deploy restore/rollback, `sites:delete`, env var writes/removals, `blobs:delete`, arbitrary `netlify api` write methods (e.g. `deleteSite`, `deleteDeploy`), and `link`/`unlink`.
+Named in `safety_notes`: production deploys and deploy restore/rollback, `sites:delete`, env var writes/removals, arbitrary `netlify api` write methods (e.g. `deleteSite`, `deleteDeploy`), and `link`/`unlink`.
+
+`blobs:*` and `functions:list` are named there too, as commands that do not work in Pill: the pinned 27.29.0's `--help` gives them no `--site` (only `--filter`, 2026-12-20), so they need a linked project folder, and every run starts in an empty one. `blobs:delete` is not blocked, and has no warning of its own for that reason.
 
 ## Known gaps
 

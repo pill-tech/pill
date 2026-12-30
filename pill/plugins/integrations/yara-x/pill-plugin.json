@@ -78,10 +78,10 @@
     "recommend_when": "Use to hunt malware or suspicious files: scan a file, folder or memory dump with YARA rules, test or lint rules, or inspect what a file's modules (PE, ELF, Mach-O, dotnet) expose to rules. Not for known CVEs in dependencies (OSV-Scanner, Trivy).",
     "capability_tags": ["malware", "yara", "rules", "threat-hunting", "forensics", "pattern-matching"],
     "quick_examples": [
-      "yr scan rules.yar ./suspicious",
-      "yr scan -r -s --output-format=ndjson rules/ ./samples",
-      "yr check rules/",
-      "yr dump -m pe sample.exe"
+      "yr scan /absolute/path/rules.yar /absolute/path/suspicious",
+      "yr scan -r -s --output-format=ndjson /absolute/path/rules/ /absolute/path/samples",
+      "yr check /absolute/path/rules/",
+      "yr dump -m pe /absolute/path/sample.exe"
     ],
     "safety_notes": [
       "Read-only runs scan, check, dump and deps only; compile (writes a compiled rules file), fmt and fix (rewrite rule files in place) need Standard.",

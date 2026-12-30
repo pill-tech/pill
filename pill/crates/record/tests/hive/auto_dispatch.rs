@@ -1081,7 +1081,11 @@ fn what_hive_places_mid_turn_is_never_swept_by_anyone_elses_pass() {
     let mut w = World::new();
     let (project, outcome, workhorse, reviewer) = launch(&mut w);
     let (y, _) = member_files(&mut w, held_for(&outcome, "Y", &workhorse));
-    assert!(claimer(&w, &y).is_some(), "Y started earlier");
+    let y_worker = claimer(&w, &y).expect("Y started earlier");
+    // Its worker took its opening and is idle between turns: Hive never
+    // hands on a claim whose worker's first turn is still to come.
+    run(&mut w, &y_worker);
+    end(&mut w, &y_worker);
     let other = w.thread(Some(&project), "Something else");
     w.ok(w.member(), Command::ThreadSend(ThreadText { thread: other.clone(), text: "Go".into(), mentions: Vec::new(), execution_target: None, draft: None }));
     run(&mut w, &other);

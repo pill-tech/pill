@@ -2312,12 +2312,22 @@ export const dropPairLink = (): void => void (pairLink = null);
 /** The reason a plugin call carries when the hub has no plugin commands at all. */
 export const PLUGINS_NOT_HERE = "plugins-not-here";
 
-/** Whether a refusal says the hub does not know the command (as opposed to refusing what it was given). */
-export const unknownCommand = (reason: string): boolean => /unknown variant|unknown command|no such command|is no command/i.test(reason);
+/**
+ * Whether a refusal says the hub does not know the command `name`, as opposed to refusing what it was given. A hub says
+ * so of the name itself, first (`unknown variant \`<name>\`, …`, or `\`<name>\`: unknown command`). serde says "unknown
+ * variant" of a value in a plugin's file too (`… triggers_none_reason: unknown variant \`later\`, …`): that is the
+ * file's fault, never the hub's age.
+ */
+export function unknownCommand(reason: string, name: string): boolean {
+  const said = reason.trim();
+  const of = `\`${name}\`: `;
+  const rest = said.startsWith(of) ? said.slice(of.length) : said;
+  return rest.startsWith(`unknown variant \`${name}\``) || /^(?:unknown|no such) command\b/i.test(rest);
+}
 
 async function pluginCall<T = Record<string, unknown>>(name: string, args: Record<string, unknown>): Promise<Answer<T>> {
   const a = await call<T>(name, args);
-  return !a.ok && unknownCommand(a.reason) ? { ok: false, reason: PLUGINS_NOT_HERE } : a;
+  return !a.ok && unknownCommand(a.reason, name) ? { ok: false, reason: PLUGINS_NOT_HERE } : a;
 }
 
 /**

@@ -20,6 +20,9 @@
 //       the sticky row head beside it (which lies over it).
 //   N2  Right to left, a number's list button and marker share the left corner; a text cell's share the end corner
 //       either way. Under a finger their touch areas meet halfway across the 3px between them, never over each other.
+//   N3  Under a finger the fill handle, in the same corner, leaves the cell's own quarter of its 44px area to the marker, as
+//       to a list button: a tap on either took hold of the handle (itm_01MB1SQFMAQ77FATQ3BAJVNHS5). The real taps:
+//       sheet-grid-seams.test.mjs.
 //   V1  A cell's words stand at its bottom unless its format says otherwise (Excel's default, and the engine's for a
 //       cell given only a horizontal alignment): an aligned cell sits level with its unformatted neighbours (#46857
 //       Minor 4). A wrapped cell, and a row with a height of its own, take no more room for it (#55880).
@@ -194,6 +197,14 @@ test("N1/N2: a marker and a list button sharing a corner split their touch areas
   const buttonSel = ".dlv-grid td:not(.is-num).has-note.has-list .dlv-list-btn::after,:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list .dlv-list-btn::after,.dlv-grid td.is-num.has-note.has-list[dir=rtl] .dlv-list-btn::after";
   assert.ok(at(`${markerSel}{inset-inline:auto -1.5px;transform:translateY(-50%)}`) > at(".dlv-marker::after{"), "the marker's area from the midpoint inward, after the centred base");
   assert.ok(at(`${buttonSel}{inset-inline:-1.5px -14px;inline-size:auto;transform:translateY(-50%)}`) >= 0, "the button's from the midpoint (1.5px past its own edge) out to 11px past the cell");
+});
+
+test("N3: under a finger the fill handle's area leaves the cell's own quarter to a marker or a list button in its corner", () => {
+  const coarse = coarseBlock(source("deliverables/office/css/sheet-po2b.css"), ".dlv-fill-handle::after{");
+  // A number's marker is at its left: in the handle's corner right to left alone. By the attribute: the build's `:dir()` matches nothing.
+  const cells = ".dlv-grid td:is(.has-list,.has-note:not(.is-num),[dir=rtl].has-note,[dir=rtl] .has-note)>.dlv-fill-handle";
+  assert.ok(coarse.includes(`${cells}::after{inset:50% auto auto calc(50% - 22px);block-size:22px;transform:none}`), "below the cell's foot");
+  assert.ok(coarse.includes(`${cells}::before{content:"";position:absolute;inset-block-start:calc(50% - 22px);inset-inline-start:50%;inline-size:22px;block-size:44px}`), "past the cell's end");
 });
 
 test("M2: column A's number under a finger: its marker's touch area starts at the cell's own edge", () => {

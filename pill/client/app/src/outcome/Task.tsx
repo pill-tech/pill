@@ -275,7 +275,7 @@ function Working(props: { i: Row; closed: boolean }): JSX.Element {
                       {(badge) => (
                         <span class="tkcut">
                           {t("outcomes.on")} {badge}
-                          {when() ? t("outcomes.comma") : ""}
+                          {when() ? <span class="tk-cm">{t("outcomes.comma")}</span> : ""}
                         </span>
                       )}
                     </ExecWhere>

@@ -381,7 +381,7 @@ test("where it runs: a hosted server's address, each profile's machine for the p
   assert.equal(C.eligible(byId("blender"), [M({ id: "w", os: "Windows" })])[0].why, "Not for Windows");
   assert.equal(C.firstHost(byId("github"), ms), "nod_a", "the hub's machine first");
   assert.equal(C.firstHost(byId("github"), ms, { here: "nod_b" }), "nod_b", "where the member is, for what is in their hands");
-  assert.equal(C.needs(byId("imessage")), "a Mac");
+  assert.deepEqual(["imessage", "aws", "github"].map((id) => C.needs(byId(id))), ["Mac", "Mac or Linux machine", "machine"], "one system, two, any");
 });
 
 // ------------------------------------------------------------------ levels (#11966) and access (7.4)

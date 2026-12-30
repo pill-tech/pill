@@ -87,6 +87,8 @@ struct Shell {
     /// The hub this app runs here: none while Pill is connected to another
     /// device, or choosing (`workspace`).
     hub: Mutex<Option<hub::Running>>,
+    /// The hub still starting, which is not in `hub` yet.
+    starts: hub::Starts,
     /// Whose Pill the window shows, and what it is told of it.
     workspace: workspace::State,
     /// Whether the hub is being started now, and who waits for that to end.
@@ -278,7 +280,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
         if saved.mode != workspace::Mode::Local {
             return boot_with_no_hub(app.clone(), finish, &saved, probation);
         }
-        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref())));
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()), &shell.starts, &shell.quitting));
         let handle = app.clone();
         match booted {
             Ok(running) => {
@@ -581,12 +583,14 @@ fn begin_shutdown(shell: &Shell) {
 /// Stops the hub, holding `shell.hub` while it drains (up to `hub::DRAIN_FOR`):
 /// a `put_back` and a quit at the same time are serialized here, so neither
 /// lets the single-instance lock go (`take_instance`, after this) before
-/// the hub has finished draining.
+/// the hub has finished draining. One still starting is stopped the same way
+/// (`hub::Starts`), and the thread that starts it finds it stopped.
 fn stop_hub(shell: &Shell) {
     let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(running) = hub.take() {
         running.stop();
     }
+    shell.starts.stop();
     drop(hub);
 }
 
@@ -1153,6 +1157,7 @@ fn main() {
                 data,
                 resources,
                 hub: Mutex::new(None),
+                starts: hub::Starts::default(),
                 workspace: workspace::State::default(),
                 boot: Arc::default(),
                 quitting: AtomicBool::new(false),
@@ -1258,6 +1263,10 @@ fn main() {
 #[cfg(test)]
 mod boot_tests {
     use super::{activation_target, begin_retry, probation, should_begin_shutdown_on_exit_requested, try_begin, ActivationTarget, BootState, Probation};
+    #[cfg(unix)]
+    use super::{stop_hub, Shell};
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -1392,7 +1401,7 @@ mod boot_tests {
         let mut seen = None;
         let finish = begin_retry(&boot, done, || {
             seen = Some(boot.lock().unwrap().starting);
-            assert_eq!(activation_target(false, true, true), ActivationTarget::AppOnly);
+            assert_eq!(activation_target(false, true, boot.lock().unwrap().starting), ActivationTarget::AppOnly);
         })
         .expect("no start under way: this retry starts the hub");
         assert_eq!(seen, Some(true), "the page hides with `starting` already true");
@@ -1413,6 +1422,42 @@ mod boot_tests {
     fn only_an_exit_that_goes_ahead_begins_the_shutdown() {
         assert!(should_begin_shutdown_on_exit_requested(false));
         assert!(!should_begin_shutdown_on_exit_requested(true));
+    }
+
+    /// Pill quits while its hub is not up yet: `stop_hub` finds none in `hub`,
+    /// and stops the one still starting. Not told of the quit (`quitting`),
+    /// so nothing but `stop_hub` can be what ended it.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_hub_stops_one_still_starting() {
+        let (dir, programs) = crate::test_programs::slow_hub("stop-hub", "0");
+        let data = dir.join("data");
+        let shell = Shell {
+            resources: None,
+            hub: Mutex::new(None),
+            starts: Default::default(),
+            workspace: Default::default(),
+            boot: Arc::default(),
+            quitting: AtomicBool::new(false),
+            instance: Mutex::new(None),
+            updater: crate::update::UpdaterService::new(&data),
+            #[cfg(target_os = "linux")]
+            appimage: None,
+            data,
+        };
+        std::thread::scope(|scope| {
+            let booting = scope.spawn(|| crate::hub::boot(&shell.data, &programs, &shell.starts, &shell.quitting).err());
+            crate::test_programs::wait_for(&dir.join("run"));
+            assert!(shell.hub.lock().unwrap().is_none(), "not up yet");
+            stop_hub(&shell);
+            let drained = dir.join("drained").exists();
+            // Were it not stopped, the start would go on: this ends it.
+            shell.quitting.store(true, Ordering::SeqCst);
+            let gave_up = booting.join().unwrap();
+            assert!(drained, "asked, and waited for, by the time stop_hub answers");
+            assert!(gave_up.is_some_and(|why| why.contains("told to stop")));
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

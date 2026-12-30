@@ -22,10 +22,12 @@ export interface StoreApp {
  * once Pill is on sale in France.
  */
 const FRANCE = ["Europe/Paris", "Europe/Monaco", "America/Martinique", "America/Guadeloupe", "America/Cayenne", "Indian/Reunion", "Indian/Mayotte"];
+/** Mainland China: Pill is not in its App Store, and it has no Google Play. */
+const CHINA = ["Asia/Shanghai", "Asia/Urumqi"];
 
 export const STORE_APPS: { readonly ios: StoreApp; readonly android: StoreApp } = {
-  ios: { device: "iPhone", store: "App Store", href: "https://apps.apple.com/app/id6851017535", live: true, offIn: [...FRANCE, "Asia/Shanghai", "Asia/Urumqi"] },
-  android: { device: "Android", store: "Google Play", href: "https://play.google.com/store/apps/details?id=dev.pill.app", live: false, offIn: [] },
+  ios: { device: "iPhone", store: "App Store", href: "https://apps.apple.com/app/id6851017535", live: true, offIn: [...FRANCE, ...CHINA] },
+  android: { device: "Android", store: "Google Play", href: "https://play.google.com/store/apps/details?id=dev.pill.app", live: true, offIn: CHINA },
 };
 
 /** The page and the device it is on, as the browser says them. */

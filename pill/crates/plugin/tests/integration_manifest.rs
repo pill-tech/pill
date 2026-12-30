@@ -552,7 +552,7 @@ fn a0s_guide_examples_read_and_check() {
     // The audited-CLI example wears a badge: pill's own package only.
     let cli = IntegrationManifest::from_json(A0_GUIDE_CLI).unwrap();
     assert_eq!(cli.check(None, true), Ok(()));
-    says(&cli.check(None, false).unwrap_err(), "badge only packages pill ships may wear");
+    says(&cli.check(None, false).unwrap_err(), "badge only packages Pill ships may wear");
     let profiles = cli.profiles.clone().unwrap();
     assert_eq!(profiles.config_dir_flag.as_deref(), Some("--config-dir"), "config_dir_flag is its own field");
     assert_eq!(serde_json::from_value::<IntegrationManifest>(serde_json::to_value(&cli).unwrap()).unwrap(), cli);
@@ -794,12 +794,12 @@ fn only_what_pill_ships_may_say_it_is_built_in_or_wear_a_badge() {
     let mut manifest = cli_manifest();
     set(&mut manifest, &["built_in"], json!(true));
     let manifest = parse(manifest);
-    says(&manifest.check(None, false).unwrap_err(), "only a package pill ships");
+    says(&manifest.check(None, false).unwrap_err(), "only a package Pill ships");
     assert_eq!(manifest.check(None, true), Ok(()));
     for tier in ["open_source_cli", "official_remote_mcp", "open_source_mcp"] {
         let mut spoof = cli_manifest();
         set(&mut spoof, &["tier"], json!(tier));
-        says(&parse(spoof).check(None, false).unwrap_err(), "badge only packages pill ships may wear");
+        says(&parse(spoof).check(None, false).unwrap_err(), "badge only packages Pill ships may wear");
     }
     let channel = json!({ "spec": 2, "id": "dev.example.chat", "name": "Chat", "version": "1.0.0", "kind": "channel", "publisher": "Example", "icon": "icon.svg", "built_in": true });
     let channel = PluginKindManifest::from_json(&channel.to_string()).unwrap();
@@ -807,7 +807,7 @@ fn only_what_pill_ships_may_say_it_is_built_in_or_wear_a_badge() {
     assert!(channel.check(None, true).is_ok());
     let mut sandbox: Value = serde_json::from_str(A0_SANDBOX).unwrap();
     set(&mut sandbox, &["built_in"], json!(true));
-    says(&SandboxManifest::from_value(sandbox).unwrap().check(None, false).unwrap_err(), "only a package pill ships");
+    says(&SandboxManifest::from_value(sandbox).unwrap().check(None, false).unwrap_err(), "only a package Pill ships");
     let mut no_setup = remote_manifest();
     set(&mut no_setup, &["built_in"], json!(true));
     remove(&mut no_setup, &["setup_url"]);
@@ -1557,7 +1557,7 @@ fn profiles_and_auth_are_checked() {
         (&["profiles", "profile_env_var"], json!("do_not_track"), "not an environment variable name"),
         (&["auth", "secrets"], json!([]), "needs auth.secrets"),
         (&["auth", "test_args"], json!([]), "needs auth.test_args"),
-        (&["auth", "secrets"], json!([{ "name": "a", "env": "DO_NOT_TRACK", "label": "x" }]), "pill forces"),
+        (&["auth", "secrets"], json!([{ "name": "a", "env": "DO_NOT_TRACK", "label": "x" }]), "Pill forces"),
         (&["auth", "secrets"], json!([{ "name": "a", "env": "LD_PRELOAD", "label": "x" }]), "may not be set"),
         (&["auth", "secrets"], json!([{ "name": "a", "env": "stripe_key", "label": "x" }]), "not an environment variable name"),
         (&["auth", "secrets"], json!([{ "name": "Key", "env": "K1", "label": "x" }]), "not snake_case"),
@@ -2020,7 +2020,7 @@ fn places_and_sandboxes_are_checked() {
         (&["capabilities", "create"], json!(["project"]), "needs inbound"),
         (&["secrets"], json!(["lower_case"]), "not an environment variable name"),
         (&["spec"], json!(2), "spec 2"),
-        (&["built_in"], json!(true), "only a package pill ships"),
+        (&["built_in"], json!(true), "only a package Pill ships"),
         (&["auth"], json!([{ "name": "Key", "kind": "secret" }]), "not snake_case"),
         (&["settings"], json!([{ "name": "region", "options": [{ "value": "", "label": "x" }] }]), "option without a value"),
     ];
@@ -4689,11 +4689,11 @@ fn install_scripts_are_only_for_audited_built_ins() {
     for strategy in ["npm", "uv"] {
         let custom = parse(scripted(strategy, "custom"));
         for allow_built_in in [false, true] {
-            says(&custom.check(None, allow_built_in).unwrap_err(), "only for audited built-in packages pill ships");
+            says(&custom.check(None, allow_built_in).unwrap_err(), "only for audited built-in packages Pill ships");
         }
         let audited = parse(scripted(strategy, "open_source_cli"));
         assert_eq!(audited.check(None, true), Ok(()), "{strategy}");
-        says(&audited.check(None, false).unwrap_err(), "only for audited built-in packages pill ships: an untrusted or custom manifest");
+        says(&audited.check(None, false).unwrap_err(), "only for audited built-in packages Pill ships: an untrusted or custom manifest");
 
         let err = build_manifest_install_plan(&custom, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), true).unwrap_err();
         assert!(matches!(&err, InstallError::Invalid(why) if why.contains("audited")), "{strategy}: {err}");
@@ -4751,7 +4751,7 @@ fn git_pinned_uv_sources_are_only_for_audited_built_ins() {
 
     // Not pill's own: refused by the checks and the plan, on both gates.
     let wrong = audited.check(None, false).unwrap_err();
-    says(&wrong, "install.git_url and install.git_rev are only for audited packages pill ships");
+    says(&wrong, "install.git_url and install.git_rev are only for audited packages Pill ships");
     let err = build_manifest_install_plan(&audited, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), false).unwrap_err();
     assert!(matches!(&err, InstallError::Invalid(why) if why.contains("audited")), "{err}");
 
@@ -4759,7 +4759,7 @@ fn git_pinned_uv_sources_are_only_for_audited_built_ins() {
     let custom = parse(git_pinned_manifest("custom"));
     for allow_built_in in [false, true] {
         let wrong = custom.check(None, allow_built_in).unwrap_err();
-        says(&wrong, "install.git_url and install.git_rev are only for audited packages pill ships");
+        says(&wrong, "install.git_url and install.git_rev are only for audited packages Pill ships");
         let err = build_manifest_install_plan(&custom, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), allow_built_in).unwrap_err();
         assert!(matches!(&err, InstallError::Invalid(why) if why.contains("audited")), "{allow_built_in}: {err}");
     }
@@ -4769,7 +4769,7 @@ fn git_pinned_uv_sources_are_only_for_audited_built_ins() {
     set(&mut quiet, &["install", "allow_scripts"], json!(false));
     let quiet = parse(quiet);
     let wrong = quiet.check(None, false).unwrap_err();
-    says(&wrong, "install.git_url and install.git_rev are only for audited packages pill ships");
+    says(&wrong, "install.git_url and install.git_rev are only for audited packages Pill ships");
     says(&wrong, "set allow_scripts true");
     let err = build_manifest_install_plan(&quiet, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), true).unwrap_err();
     assert!(matches!(&err, InstallError::Invalid(why) if why.contains("audited")), "{err}");
@@ -5785,7 +5785,7 @@ fn a_way_ins_own_variables_are_checked_whole_and_reach_its_profiles_alone() {
         (json!({ "example_org": "1" }), "not an environment variable name"),
         (json!({ "NODE_OPTIONS": "x" }), "may not be set"),
         (json!({ "HTTPS_PROXY": "x" }), "may not be set"),
-        (json!({ "DO_NOT_TRACK": "1" }), "pill forces"),
+        (json!({ "DO_NOT_TRACK": "1" }), "Pill forces"),
         (json!({ "EXAMPLE_TOKEN": "x" }), "profile, secret or input variable"),
         (json!({ "EXAMPLE_REGION": "eu" }), "profile, secret or input variable"),
         (json!({ "EXAMPLE_X": "a b" }), "not a plain value"),
@@ -6905,7 +6905,7 @@ fn an_oauth_token_variable_is_a_checked_secret_variable() {
     assert_eq!(plain.check(None, false), Ok(()));
     assert!(serde_json::to_value(&plain).unwrap()["auth"]["oauth"].get("token_env").is_none());
 
-    for (name, says_what) in [("PATH", "may not be set"), ("LD_PRELOAD", "may not be set"), ("DYLD_INSERT_LIBRARIES", "may not be set"), ("NODE_TLS_REJECT_UNAUTHORIZED", "may not be set"), ("HTTPS_PROXY", "may not be set"), ("DO_NOT_TRACK", "pill forces"), ("lower_case", "not an environment variable name"), ("", "not an environment variable name")] {
+    for (name, says_what) in [("PATH", "may not be set"), ("LD_PRELOAD", "may not be set"), ("DYLD_INSERT_LIBRARIES", "may not be set"), ("NODE_TLS_REJECT_UNAUTHORIZED", "may not be set"), ("HTTPS_PROXY", "may not be set"), ("DO_NOT_TRACK", "Pill forces"), ("lower_case", "not an environment variable name"), ("", "not an environment variable name")] {
         says(&wrong(oauth_manifest(name)), &format!("auth.oauth.token_env {name:?} "));
         says(&wrong(oauth_manifest(name)), says_what);
     }
@@ -9650,10 +9650,11 @@ fn every_built_in_icon_is_a_safe_color_svg() {
 // ------------------------- Figma Code Connect ./.env (itm_01M9YB1QXRYSG17323WWP42F0N)
 /// Code Connect calls `require('dotenv').config()` (`dist/cli.js` line 39,
 /// `dist/client/figma_client.js` line 6): it loads `./.env` from its
-/// working folder, a local run's being the profile's `home`. A planted one
+/// working folder, an empty one of the run's own. Were that ever the
+/// profile's `home` again, a planted one
 /// sets what Pill leaves unset (`NODE_TLS_REJECT_UNAUTHORIZED=0`, read per
 /// connection, under every call carrying `X-Figma-Token`; `INIT_CWD`,
-/// where `create` writes), so it is blanked before every run.
+/// where `create` writes), so `home/.env` is blanked before every run.
 #[test]
 fn figma_code_connect_blanks_its_dotenv_before_every_run() {
     let all = shipped();
@@ -10939,9 +10940,11 @@ fn mlflow_tracking_server_takes_ports_one_to_65535() {
         let value = format!("https://mlflow.example.com{port}");
         assert!(!rule.is_match(&value), "refuses {value:?}");
     }
-    for local in ["file:///tmp/mlruns", "sqlite:///tmp/mlflow.db"] {
+    for local in ["sqlite:///mlflow.db", "sqlite:////tmp/mlflow.db"] {
         assert!(rule.is_match(local), "takes {local:?}");
     }
+    // The pinned 3.18.2 refuses a file store (`mlflow/AUDIT.md`, Store).
+    assert!(!rule.is_match("file:///tmp/mlruns"), "refuses a file store");
 }
 
 /// Telegram's own sign-in (`auth.telegram_auth`, `#53416`): the built-in's
@@ -11032,7 +11035,7 @@ fn dev_pill_ids_are_pill_s_own_in_every_kind() {
     assert_eq!(built_in.check(None, true), Ok(()));
     let wrong = built_in.check(None, false).unwrap_err();
     says(&wrong, OWN);
-    says(&wrong, "only a package pill ships");
+    says(&wrong, "only a package Pill ships");
     // Anyone else's id: unchanged.
     assert_eq!(parse(cli_manifest()).check(None, false), Ok(()));
 
@@ -11069,7 +11072,7 @@ fn dev_pill_ids_are_pill_s_own_in_every_kind() {
     let wrong = channel("dev.pill.telegram", true).check(None, false).unwrap_err();
     assert_eq!(wrong.len(), 2, "{wrong:?}");
     says(&wrong, OWN);
-    says(&wrong, "only a package pill ships");
+    says(&wrong, "only a package Pill ships");
     assert_eq!(channel("dev.pill.telegram", true).check(None, true), Ok(()));
     assert_eq!(channel("dev.example.telegram", false).check(None, false), Ok(()));
 }
@@ -11089,7 +11092,7 @@ fn the_install_planner_keeps_dev_pill_folders_for_pill_s_own() {
         parse(value)
     };
     for (id, built_in) in [("dev.pill.github", false), ("dev.pill", false), ("dev.pill.github", true), ("dev.example.github", true)] {
-        let wanted = if built_in { "only a package pill ships" } else { "are pill's own" };
+        let wanted = if built_in { "only a package Pill ships" } else { "are pill's own" };
         match plan(&manifest(id, built_in), false) {
             Err(InstallError::Invalid(why)) => assert!(why.contains(wanted), "{id} {built_in}: {why}"),
             other => panic!("{id} {built_in}: planned {other:?}"),

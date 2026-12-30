@@ -76,3 +76,9 @@ The runner refuses these flags when a caller passes them, before anything starts
 `trace snapshot` is blocked at every level now. With `--serve` it serves a page on localhost until it is stopped, and without it it starts the same server and a browser, and runs any command of the blocked `cli` on it.
 
 A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page. A project granted Read-only needs its access set to Standard.
+
+## Per-run working folder (2026-12-20)
+
+Every run, local, owner-step or proxied, starts in a fresh, empty working folder of its own (`<data>/integrations/runs/<id>`), removed when the run ends.
+
+Checked on the pinned 1.66.0: `playwright test` with no config uses the working folder as its root and test folder, so it finds no tests; `-c, --config <file>` takes a config file or test folder. The quick example passes `-c` by absolute path.

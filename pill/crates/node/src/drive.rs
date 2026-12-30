@@ -98,9 +98,9 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => None,
         // A piece of a file the hub keeps goes to the read that waits.
         HubFrame::AttachmentPiece(_) => None,
-        // So does a piece of a skill's file; a look at the node's own skill
-        // folders is answered under its own id.
-        HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => None,
+        // So does a piece of a skill's file or bundle; a look at the node's
+        // own skill folders is answered under its own id.
+        HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => None,
         // The hub's MCP servers' frames are taken beside the line
         // (`crate::mcp_proxy`), never as orders.
         HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_) => None,
@@ -167,6 +167,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::GatewayHttpEnd(_)
         | HubFrame::AttachmentPiece(_)
         | HubFrame::SkillBlobPiece(_)
+        | HubFrame::SkillBundlePiece(_)
         | HubFrame::DetectLocalSkills(_)
         | HubFrame::McpHostCatalog(_)
         | HubFrame::McpProxyReq(_)
@@ -391,6 +392,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::GitCheckpointBranches(_) => "GitCheckpointBranches",
         HubFrame::PageActionRun(_) => "PageActionRun",
         HubFrame::SkillBlobPiece(_) => "SkillBlobPiece",
+        HubFrame::SkillBundlePiece(_) => "SkillBundlePiece",
         HubFrame::DetectLocalSkills(_) => "DetectLocalSkills",
         HubFrame::McpHostCatalog(_) => "McpHostCatalog",
         HubFrame::McpProxyReq(_) => "McpProxyReq",
@@ -409,7 +411,9 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
 /// - an update: the one swapping says `swapping` again; any other fails as
 ///   `busy`, to be asked again once the node is back;
 /// - a routine's run: cancelled, as a run the stop cut short says it was;
-/// - a card's fill: refused, `node_stopping`.
+/// - a card's fill: refused, `node_stopping`;
+/// - an integration's order: refused, as it never ran
+///   ([`crate::integrations::stopping_refusal`]).
 pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Option<&str>) -> Option<NodeFrame> {
     use pill_proto::fleet::{FailureCode, NodeUpdateState, UpdateReport};
     match frame {
@@ -448,6 +452,12 @@ pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Optio
             stderr: String::new(),
             gate: None,
             error: Some(format!("not run: the node is stopping ({why})")),
+        })),
+        // The hub never sends it again: unanswered, its caller would wait
+        // out its whole time.
+        HubFrame::Integration(order) => Some(NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer {
+            id: order.id.clone(),
+            result: pill_proto::integrations_exec::IntegrationResult::Refused { reason: crate::integrations::stopping_refusal(why) },
         })),
         _ => None,
     }
@@ -1318,7 +1328,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),
-        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
+        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
         // Taken beside the line (`crate::mcp_proxy`); one that came this
         // way anyway goes to it still.
         frame @ (HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_)) => {
@@ -1859,6 +1869,10 @@ async fn create(node: &Arc<Node>, order: CreateThread) -> anyhow::Result<()> {
     node.store().set_allowed_threads(&row.thread, &order.folder_threads)?;
     // The node's own row first: the engine may lose what it is about to be told.
     node.store().add_thread(&row)?;
+    // (One that moved here may have run here before.)
+    if !order.moved {
+        node.shared.vm.made(row.thread.as_str());
+    }
     // Not noted: the sweep notes it from the repository before it takes
     // the worktree, as for a thread from before. Never a reason to fail a
     // thread whose row is written.
@@ -3380,7 +3394,10 @@ fn none_left_up(thread: &ThreadId, chats: &std::collections::BTreeSet<String>, u
 /// keeps it ([`crate::checkpoints::left_to_vm`]).
 async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result<()> {
     for helper in node.store().helpers_under(thread)? {
-        if !node.shared.is_vm_isolated(&helper.thread) {
+        // Left only where that is plainly said: one taken for it because nobody can tell
+        // ([`crate::vm::VmManager::is_kept_in`]) would run on where the guest writes.
+        let (vm, key) = (&node.shared.vm, helper.thread.as_str());
+        if vm.id_for(key).is_none() && !vm.has_mark(key) {
             end_all_for_vm(node, &helper).await?;
             anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
         }
@@ -3448,6 +3465,12 @@ async fn start(node: &Arc<Node>, order: StartTurn, enqueued: Option<u64>) -> any
         cut_owed(node, &thread, message, owed, asked_in);
     }
     started
+}
+
+/// [`start`], for the tests of what is held as a thread moves.
+#[cfg(test)]
+pub(crate) async fn start_for_test(node: &Arc<Node>, order: StartTurn) -> anyhow::Result<bool> {
+    start(node, order, None).await
 }
 
 /// A message whose turn is to run anew (the first time, or again), on its way
@@ -3670,7 +3693,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // older hub.
     if harness_changed {
         let from_slot = pill_proto::wire::foreground_slot(&held.harness);
+        // What is held for the thread stays where it is as it moves to another
+        // chat, from before the turn in the chat it leaves is stopped.
+        let mut moving = None;
         if drain {
+            // Let go only once the thread has moved, below: a message released
+            // in between would run in the chat it leaves. Nothing is awaited
+            // until then.
+            moving = Some(threads::moving(node, &row.thread).await);
             // Left draining (NH-3): its process goes on in its own chat, its
             // wake turns cut off, the tool key it holds no longer the
             // thread's (its calls refused), watched until its work ends.
@@ -3713,10 +3743,15 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             None => (held.chat.clone(), 0),
         };
         if chat != held.chat {
-            node.store().set_thread_chat_at(&row.thread, &chat, rechat_seq)?;
+            // A slot taken up again: what ran in the chat it leaves is ended by
+            // now, which a release may have waited on.
+            let moving = match moving {
+                Some(moving) => moving,
+                None => threads::moving(node, &row.thread).await,
+            };
+            node.engine.set_skip_history_replay(&chat, order.slot_id.is_some());
+            moving.to(&held.chat, &chat, rechat_seq, drain)?;
             row.chat = chat;
-            node.engine.set_skip_history_replay(&row.chat, order.slot_id.is_some());
-            threads::note(node, &row.thread, threads::Note::Rechat { from: held.chat.clone(), to: row.chat.clone(), drains: drain });
         }
         if let Some((slot, _)) = &promoted {
             node.engine.set_draining(&slot.chat_id, false);
@@ -8577,6 +8612,45 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// So are those that only may run in a VM of their own, for the disk that says so is away:
+    /// one with a VM, or plainly said to be kept in, is left.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bare_helpers_are_ended_where_it_cannot_be_told_which_are() {
+        let place = crate::node::test_node::Place::new("vm-entry-away");
+        let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+        std::fs::create_dir(&disk).unwrap();
+        std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        crate::node::test_node::run_up(&node, &bare).await;
+        std::fs::rename(&disk, &away).unwrap();
+        // (As one from before the node started, of which nothing is known.)
+        let _ = node.shared.vm.keep_in(bare.thread.as_str());
+        assert!(node.shared.is_vm_isolated(&bare.thread), "the premise");
+        end_bare_helpers(&node, &parent.thread).await.unwrap();
+        assert!(!node.engine.has_process(&bare.chat), "it runs on where the guest writes");
+        node.engine.shutdown().await;
+    }
+
+    /// A thread made while the disk the VMs are kept on is away was never kept in; one that
+    /// moved here may have been, before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_made_while_the_vms_disk_is_away_is_on_the_machine() {
+        let place = crate::node::test_node::Place::new("made-away");
+        std::os::unix::fs::symlink(place.work().join("no-disk"), place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        for moved in [false, true] {
+            let thread = node.new_id::<ThreadId>();
+            let order = json!({ "id": uuid::Uuid::new_v4().to_string(), "thread": thread, "title": "made", "harness": "mock", "moved": moved });
+            create(&node, serde_json::from_value(order).unwrap()).await.unwrap();
+            assert_eq!(node.shared.vm.is_kept_in(thread.as_str()), moved);
+        }
+        node.engine.shutdown().await;
+    }
+
     /// Where a thread's helpers cannot be read, its turn fails and it is not
     /// settled in its VM: the next turn ends them again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -10512,6 +10586,44 @@ mod tests {
         assert!(shared_tree.symlink_metadata().is_err() && there(&shared));
         assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
         node.engine.shutdown().await;
+    }
+
+    /// A thread whose VM is on a disk that is away is archived, or removed, at the first
+    /// order, for the hub sends no other: the VM's folder goes once the disk is back.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_archived_or_removed_while_its_vms_disk_is_away() {
+        for remove in [false, true] {
+            let place = crate::node::test_node::Place::new("archived-away");
+            let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+            std::fs::create_dir(&disk).unwrap();
+            std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+            let row = place.thread(&Store::open(&place.data().join("node.sqlite3")).unwrap(), "away", None);
+            place.vm_left_for(&row.thread, "vm-1");
+            let node = place.node().await;
+            let vm = &node.shared.vm;
+            assert_eq!(vm.id_for(row.thread.as_str()).as_deref(), Some("vm-1"), "the premise");
+            let own = place.data().join("threads").join(row.thread.as_str());
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("note"), "its own").unwrap();
+            std::fs::rename(&disk, &away).unwrap();
+
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove }).await.unwrap();
+            assert!(vm.id_for(row.thread.as_str()).is_none());
+            if remove {
+                assert!(node.store().thread(&row.thread).unwrap().is_none() && !own.exists(), "what was its own stays");
+            } else {
+                assert!(node.store().archived_at(&row.thread).unwrap().is_some() && own.join("note").exists());
+            }
+
+            vm.remove_leftovers();
+            std::fs::rename(&away, &disk).unwrap();
+            let (folder, meta) = (crate::vm::image::instances_dir(&place.data()).join("vm-1"), crate::vm::image::meta_path(&place.data(), "vm-1"));
+            assert!(folder.exists() && meta.exists(), "it went, or was taken for gone, with the disk away");
+            vm.remove_leftovers();
+            assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
+            node.engine.shutdown().await;
+        }
     }
 
     /// A removed thread's worktree whose repository is gone goes, with a VM
@@ -13567,6 +13679,20 @@ mod tests {
         assert_eq!(result.stage, order.stage);
         assert!(result.cancelled);
         assert!(result.error.as_deref().is_some_and(|e| e.contains("stopping")));
+    }
+
+    /// An integration's order sent to a stopping node is answered at once,
+    /// as one that never ran, whatever the node stops for.
+    #[test]
+    fn an_integration_order_while_stopping_is_refused_as_never_run() {
+        use pill_proto::integrations_exec::{refused_after_start, refused_for_restart, IntegrationOp, IntegrationOrder, IntegrationResult};
+        for why in ["the node is restarting on version 0.1.1-redpill.28", "version 0.2.0 did not reach the hub: back to 0.1.0", "told by a signal", "the node was stopped", ""] {
+            let order = IntegrationOrder { id: "integration-1".into(), op: IntegrationOp::HostCheck { host_proof: None } };
+            let Some(NodeFrame::IntegrationAnswer(answer)) = refusal_while_closing(&HubFrame::Integration(order), why, None) else { panic!("answered: {why}") };
+            assert_eq!(answer.id, "integration-1");
+            let IntegrationResult::Refused { reason } = answer.result else { panic!("refused: {why}") };
+            assert!(!refused_after_start(&reason) && refused_for_restart(&reason) && reason.contains(why), "{reason}");
+        }
     }
 
     /// Any other frame is left for the hub to send again once the node is back.

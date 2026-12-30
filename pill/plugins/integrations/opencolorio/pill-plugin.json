@@ -90,9 +90,9 @@
       "vfx"
     ],
     "quick_examples": [
-      "ociocheck --iconfig show/config.ocio",
+      "ociocheck --iconfig /absolute/path/show/config.ocio",
       "ociocheck --iconfig ocio://default -v",
-      "ociocheck --iconfig show/config.ocio --oconfig show/config.tidy.ocio"
+      "ociocheck --iconfig /absolute/path/show/config.ocio --oconfig /absolute/path/show/config.tidy.ocio"
     ],
     "safety_notes": [
       "It reads the LUT files a config's search path names; a config from elsewhere can point outside its folder, so read its search_path first.",

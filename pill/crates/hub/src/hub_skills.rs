@@ -24,11 +24,16 @@
 //!   oracle of which files it keeps. The bytes are checked against their
 //!   hash as they are read ([`crate::skill_blobs::SkillBlobs::get`]) and
 //!   sent at most [`pill_proto::SKILL_BLOB_PIECE_MOST`] at a time.
+//! - **Or whole, packed.** A node that lacks several files of a skill asks
+//!   for its bundle by its hash ([`pill_proto::ReadSkillBundle`]), served on
+//!   the same terms ([`authorized_bundle`], weighed anew for every piece)
+//!   from one gzipped tar of its files ([`pack`]), the last few of them kept
+//!   packed in memory ([`Packs`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use pill_proto::{sha256_hex_ok, AccessPolicy, EffectiveRuntime, NodeId, ReadSkillBlob, ResolvedSkill, SandboxProviderId, SkillBlobPiece, SkillFileEntry, SkillId, SkillRow, Thread, ThreadId, ThreadState, SKILL_BLOB_PIECE_MOST};
+use pill_proto::{sha256_hex_ok, skill_cache_name, AccessPolicy, EffectiveRuntime, NodeId, ReadSkillBlob, ReadSkillBundle, ResolvedSkill, SandboxProviderId, SkillBlobPiece, SkillBundlePiece, SkillFileEntry, SkillId, SkillRow, Thread, ThreadId, ThreadState, SKILL_BLOB_PIECE_MOST};
 use pill_record::{SqliteStore, StoreError};
 
 use crate::access_policy::{self, Audience};
@@ -61,17 +66,20 @@ pub struct SkillGrants {
     /// The files of the skills that are on, by hash, as the record stands
     /// ([`ShaIndex`]): what each read of a node's is looked up in.
     pub index: ShaIndex,
+    /// The bundles packed last, for the nodes that ask for them whole.
+    pub packs: Packs,
 }
 
-/// A skill that is on holding a file ([`ShaIndex`]): what is weighed of it
-/// for a read, as the record said at the index's revision.
+/// A skill that is on holding a file, or a whole bundle ([`ShaIndex`]):
+/// what is weighed of it for a read, as the record said at the index's
+/// revision.
 #[derive(Clone, Debug)]
-struct Holder {
+struct Holder<T> {
     skill: SkillId,
     on: bool,
     /// The skill's access, one for all its files.
     access: Arc<AccessPolicy>,
-    entry: SkillFileEntry,
+    held: T,
 }
 
 /// The files of the live skills that are on, by their hash, as the skills
@@ -86,8 +94,13 @@ pub struct ShaIndex {
     at: Mutex<Option<(u64, Arc<ByHash>)>>,
 }
 
-/// The skills holding each file, by the file's hash ([`ShaIndex`]).
-type ByHash = HashMap<String, Vec<Holder>>;
+/// The skills holding each file, by the file's hash, and each bundle, by
+/// the bundle's ([`ShaIndex`]).
+#[derive(Default)]
+struct ByHash {
+    files: HashMap<String, Vec<Holder<SkillFileEntry>>>,
+    bundles: HashMap<String, Vec<Holder<Arc<Vec<SkillFileEntry>>>>>,
+}
 
 impl ShaIndex {
     /// The index as the record stands in `store` now.
@@ -99,12 +112,13 @@ impl ShaIndex {
                 return Ok(index.clone());
             }
         }
-        let mut index: ByHash = HashMap::new();
+        let mut index = ByHash::default();
         for skill in store.all::<SkillRow>()?.into_iter().filter(|skill| skill.on) {
             let access = Arc::new(skill.access);
-            for entry in skill.files {
-                index.entry(entry.sha256.clone()).or_default().push(Holder { skill: skill.id.clone(), on: skill.on, access: access.clone(), entry });
+            for entry in &skill.files {
+                index.files.entry(entry.sha256.clone()).or_default().push(Holder { skill: skill.id.clone(), on: skill.on, access: access.clone(), held: entry.clone() });
             }
+            index.bundles.entry(skill.bundle_hash).or_default().push(Holder { skill: skill.id, on: skill.on, access, held: Arc::new(skill.files) });
         }
         let index = Arc::new(index);
         *at = Some((rev, index.clone()));
@@ -225,9 +239,29 @@ pub fn authorized_entry(store: &SqliteStore, index: &ShaIndex, given: &[(ThreadI
         return Ok(None);
     }
     let index = index.now(store)?;
-    let Some(holding) = index.get(sha256) else { return Ok(None) };
+    let Some(holding) = index.files.get(sha256) else { return Ok(None) };
+    Ok(allowed_holder(store, given, holding)?.cloned())
+}
+
+/// The files of the bundle `bundle_hash` names, when a node may read them:
+/// on the very terms of [`authorized_entry`], for a live skill whose files
+/// make that bundle as the record stands now. None otherwise, whatever the
+/// reason.
+pub fn authorized_bundle(store: &SqliteStore, index: &ShaIndex, given: &[(ThreadId, Given)], bundle_hash: &str) -> Result<Option<Arc<Vec<SkillFileEntry>>>, StoreError> {
+    if given.is_empty() || skill_cache_name(bundle_hash).is_none() {
+        return Ok(None);
+    }
+    let index = index.now(store)?;
+    let Some(holding) = index.bundles.get(bundle_hash) else { return Ok(None) };
+    Ok(allowed_holder(store, given, holding)?.cloned())
+}
+
+/// What the first of `holding` a node may read holds: one of `given` was
+/// given that skill, and that thread is in the record, not archived, and
+/// still allowed the skill where its turn runs, as the record says now.
+fn allowed_holder<'a, T>(store: &SqliteStore, given: &[(ThreadId, Given)], holding: &'a [Holder<T>]) -> Result<Option<&'a T>, StoreError> {
     for (thread, given) in given {
-        let mine: Vec<&Holder> = holding.iter().filter(|holder| given.skills.contains(&holder.skill)).collect();
+        let mine: Vec<&Holder<T>> = holding.iter().filter(|holder| given.skills.contains(&holder.skill)).collect();
         if mine.is_empty() {
             continue;
         }
@@ -238,7 +272,7 @@ pub fn authorized_entry(store: &SqliteStore, index: &ShaIndex, given: &[(ThreadI
         let audience = access_policy::audience_of_row(store, &row)?;
         let Some(runtime) = access_policy::known_runtime(store, &given.runtime)? else { continue };
         if let Some(holder) = mine.into_iter().find(|holder| access_policy::allows(holder.on, &holder.access, &audience, Some(&runtime))) {
-            return Ok(Some(holder.entry.clone()));
+            return Ok(Some(&holder.held));
         }
     }
     Ok(None)
@@ -265,6 +299,107 @@ pub fn read_piece(blobs: &crate::skill_blobs::SkillBlobs, entry: &SkillFileEntry
     let length = most.min(size - req.offset);
     let (from, to) = (req.offset as usize, (req.offset + length) as usize);
     SkillBlobPiece { id: req.id.clone(), sha256: entry.sha256.clone(), offset: req.offset, size, length, base64: crate::pictures::base64_encode(&bytes[from..to]), error: None, busy: false }
+}
+
+/// The most bytes of packed bundles kept at once, and the most of them:
+/// past either, those read longest ago go first. As many as a workspace
+/// keeps skills: nodes read all of a turn's in one order, so with fewer kept
+/// than read each would be gone just before it is read again. The bytes are
+/// what bounds the memory.
+pub const PACKS_MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const PACKS_MOST: usize = pill_proto::SKILLS_MOST;
+
+/// The bundles packed last, by their hash, in memory: a node reads one in
+/// pieces, and a new sandbox asks for the ones the last did. Whether a node
+/// may have one is never asked here ([`authorized_bundle`]).
+#[derive(Default)]
+pub struct Packs {
+    /// Read longest ago first.
+    kept: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
+    /// A lock per bundle being packed: asked for by several at once, it is
+    /// packed once.
+    packing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl Packs {
+    /// The bundle kept packed, now the one read last.
+    fn kept(&self, bundle_hash: &str) -> Option<Arc<Vec<u8>>> {
+        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = kept.iter().position(|(hash, _)| hash == bundle_hash)?;
+        let found = kept.remove(at)?;
+        let packed = found.1.clone();
+        kept.push_back(found);
+        Some(packed)
+    }
+
+    /// The bundle of `files`, packed now unless it is kept. None when the
+    /// hub cannot read one of its files back whole. Blocking.
+    pub fn packed(&self, blobs: &crate::skill_blobs::SkillBlobs, bundle_hash: &str, files: &[SkillFileEntry]) -> Option<Arc<Vec<u8>>> {
+        if let Some(packed) = self.kept(bundle_hash) {
+            return Some(packed);
+        }
+        let one = {
+            let mut packing = self.packing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // One nobody packs any more is forgotten.
+            packing.retain(|_, lock| Arc::strong_count(lock) > 1);
+            packing.entry(bundle_hash.to_owned()).or_default().clone()
+        };
+        let _one = one.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(packed) = self.kept(bundle_hash) {
+            return Some(packed);
+        }
+        let mut packed = pack(blobs, files)?;
+        // What is kept is what is counted: no room left over from packing.
+        packed.shrink_to_fit();
+        let packed = Arc::new(packed);
+        let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.push_back((bundle_hash.to_owned(), packed.clone()));
+        while kept.len() > PACKS_MOST || kept.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > PACKS_MAX_BYTES {
+            kept.pop_front();
+        }
+        Some(packed)
+    }
+}
+
+/// `files` read from the hub's blobs, each checked against its hash and
+/// size, in one gzipped tar: sorted by path, no time or owner in it, so the
+/// same files make the same bytes. None when one is not kept whole.
+/// Blocking.
+pub fn pack(blobs: &crate::skill_blobs::SkillBlobs, files: &[SkillFileEntry]) -> Option<Vec<u8>> {
+    let mut sorted: Vec<&SkillFileEntry> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    for file in sorted {
+        let bytes = blobs.get(&file.sha256).filter(|bytes| bytes.len() as u64 == file.size)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(file.size);
+        header.set_mode(if file.executable { 0o555 } else { 0o444 });
+        header.set_mtime(0);
+        tar.append_data(&mut header, &file.path, bytes.as_slice()).ok()?;
+    }
+    tar.into_inner().ok()?.finish().ok()
+}
+
+/// A refusal of `req`, saying `why`.
+pub fn refused_bundle(req: &ReadSkillBundle, why: &str) -> SkillBundlePiece {
+    SkillBundlePiece { id: req.id.clone(), bundle_hash: req.bundle_hash.clone(), offset: req.offset, error: Some(why.to_owned()), ..SkillBundlePiece::default() }
+}
+
+/// The piece `req` asks of the bundle of `files`, packed: as
+/// [`read_piece`] is of a file. Blocking.
+pub fn read_bundle_piece(packs: &Packs, blobs: &crate::skill_blobs::SkillBlobs, files: &[SkillFileEntry], req: &ReadSkillBundle) -> SkillBundlePiece {
+    let Some(packed) = packs.packed(blobs, &req.bundle_hash, files) else {
+        return refused_bundle(req, NOT_KEPT);
+    };
+    let size = packed.len() as u64;
+    if req.offset > size {
+        return refused_bundle(req, "that offset is past the end of the bundle");
+    }
+    let most = if req.length == 0 { SKILL_BLOB_PIECE_MOST } else { req.length.min(SKILL_BLOB_PIECE_MOST) };
+    let length = most.min(size - req.offset);
+    let (from, to) = (req.offset as usize, (req.offset + length) as usize);
+    SkillBundlePiece { id: req.id.clone(), bundle_hash: req.bundle_hash.clone(), offset: req.offset, size, length, base64: crate::pictures::base64_encode(&packed[from..to]), error: None, busy: false }
 }
 
 #[cfg(test)]
@@ -491,6 +626,127 @@ mod tests {
         assert!(authorized_entry(&w.store, &grants.index, &held_fresh, &sha(&notes)).unwrap().is_some());
         w.send(w.me.clone(), Command::SkillDelete(pill_proto::SkillDelete { id: notes.id.clone() }));
         assert_eq!(authorized_entry(&w.store, &grants.index, &held_fresh, &sha(&notes)).unwrap(), None, "deleted");
+    }
+
+    /// A whole bundle is served on the terms its files are, at each step.
+    #[test]
+    fn a_bundle_is_served_exactly_where_its_files_are() {
+        let mut w = World::new();
+        let (studio, laptop) = (w.node("Studio", "1a"), w.node("Laptop", "2b"));
+        let docs = w.project("Docs");
+        let writer = w.thread(Some(&docs));
+        let notes = w.skill("notes", AccessPolicy::open(), b"notes");
+        let secret = w.skill("secret", policy(scoped(&[], true), RuntimeScope::All), b"secret");
+        let on_studio = EffectiveRuntime::Node { node: studio.clone() };
+        let grants = SkillGrants::default();
+        grants.give(&studio, &writer.id, Some(&on_studio), &resolve(&w.store, &writer, Some(&on_studio)).unwrap());
+        let both = |w: &World, node: &NodeId, skill: &SkillRow| {
+            let given = grants.given_on(node, std::slice::from_ref(&writer.id));
+            let file = authorized_entry(&w.store, &grants.index, &given, &skill.files[0].sha256).unwrap();
+            let bundle = authorized_bundle(&w.store, &grants.index, &given, &skill.bundle_hash).unwrap();
+            assert_eq!(file.map(|file| vec![file]), bundle.map(|files| files.to_vec()), "a file and the bundle of it alone, on the same terms");
+            authorized_bundle(&w.store, &grants.index, &given, &skill.bundle_hash).unwrap().is_some()
+        };
+        let update = |id: &SkillId, on: Option<bool>, access: Option<AccessPolicy>| Command::SkillUpdate(SkillUpdate { id: id.clone(), slug: None, name: None, description: None, on, access });
+        assert!(both(&w, &studio, &notes), "given, on the node it was given on");
+        assert!(!both(&w, &laptop, &notes), "another node");
+        assert!(!both(&w, &studio, &secret), "kept but never given");
+        let other = w.project("Other");
+        w.send(w.me.clone(), update(&notes.id, None, Some(policy(scoped(&[&other], false), RuntimeScope::All))));
+        assert!(!both(&w, &studio, &notes), "access narrowed");
+        w.send(w.me.clone(), update(&notes.id, None, Some(AccessPolicy::open())));
+        assert!(both(&w, &studio, &notes), "opened again");
+        w.send(w.me.clone(), update(&notes.id, Some(false), None));
+        assert!(!both(&w, &studio, &notes), "switched off");
+        w.send(w.me.clone(), update(&notes.id, Some(true), None));
+        assert!(both(&w, &studio, &notes));
+        let given = grants.given_on(&studio, std::slice::from_ref(&writer.id));
+        for hash in [format!("sha256:{}", "0".repeat(64)), "0".repeat(64), "../../etc".to_owned(), String::new()] {
+            assert_eq!(authorized_bundle(&w.store, &grants.index, &given, &hash).unwrap(), None, "{hash}");
+        }
+        assert_eq!(authorized_bundle(&w.store, &grants.index, &[], &notes.bundle_hash).unwrap(), None, "no thread held there");
+        w.send(w.me.clone(), Command::ThreadArchive(OnThread { thread: writer.id.clone() }));
+        assert!(!both(&w, &studio, &notes), "an archived thread");
+    }
+
+    /// The archive a node unpacks (pill-node's `skill_sync` tests unpack
+    /// these very bytes): any change of what is in it breaks nodes out there.
+    const GOLDEN: &str = "H4sIAAAAAAAE/+1VwW6DMAz1uV/B1POICYRcd5um5bYv2CAraF2okvb/Z1NtU1Wpt6RI5CmJHxGKrRcefnt9Mab87iEikNA0zVUG2j6PqoIzmVfmqq1rQEiAUzi++6JIkGmRKbbF87TvrdtAxhoVKEUpnszkdmZ0X5EEYFe35H+ONNnfFPA3oqyaP46IzLXWCCZSPRfHrtz/3n5ab11ng9hPbvd4h0X01h4it6CLK88P/wqkuH8k3Oz/qNjz9NY8iEtdVy0gJMDK/c/ey70/wXe20BSh8+PhGIQ/uTIMcYpkVyulrg7n/XlKSZ6fGS/MtWw1ZP9DdGwfxMfoRBg2thumYhjzzyC65ktKkGvJCmQF1qvAD6bN0U8AFAAA";
+
+    fn unzipped(archive: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(archive), &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_bundle_is_packed_the_same_each_time_and_kept_within_its_caps() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-packs-{}-{}", std::process::id(), NOW));
+        let blobs = crate::skill_blobs::SkillBlobs::new(dir.clone());
+        let entry = |path: &str, bytes: &[u8], executable: bool| SkillFileEntry { path: path.into(), sha256: blobs.put(bytes).unwrap(), size: bytes.len() as u64, executable };
+        let long = format!("references/{}/deep.md", "long-".repeat(24));
+        let mut files = vec![entry("scripts/run.sh", b"#!/bin/sh\necho hi\n", true), entry("SKILL.md", b"# Golden\n", false), entry(&long, b"deep\n", false)];
+        let first = pack(&blobs, &files).unwrap();
+        assert_eq!(unzipped(&first), unzipped(&crate::pictures::base64_decode(GOLDEN).unwrap()));
+        files.reverse();
+        assert_eq!(pack(&blobs, &files).unwrap(), first, "whatever order its files are named in");
+
+        let packs = Packs::default();
+        let hash = skill_bundle_hash(&files);
+        let req = |offset: u64, length: u64| ReadSkillBundle { id: "r".into(), bundle_hash: hash.clone(), offset, length };
+        let size = first.len() as u64;
+        let (head, tail) = (read_bundle_piece(&packs, &blobs, &files, &req(0, 100)), read_bundle_piece(&packs, &blobs, &files, &req(100, 0)));
+        assert_eq!((head.length, head.size, tail.length, tail.size), (100, size, size - 100, size));
+        let mut whole = crate::pictures::base64_decode(&head.base64).unwrap();
+        whole.extend(crate::pictures::base64_decode(&tail.base64).unwrap());
+        assert_eq!(whole, first);
+        assert!(read_bundle_piece(&packs, &blobs, &files, &req(size + 1, 0)).error.is_some(), "past the end");
+        // What is kept takes the bytes it is counted as.
+        assert!(packs.kept.lock().unwrap().iter().all(|(_, bytes)| bytes.capacity() == bytes.len()));
+        // Kept: the very same bytes, not packed again.
+        assert!(Arc::ptr_eq(&packs.packed(&blobs, &hash, &files).unwrap(), &packs.packed(&blobs, &hash, &files).unwrap()));
+
+        // A file not kept whole: refused, and nothing kept of it.
+        let mut gone = files.clone();
+        gone.push(SkillFileEntry { path: "gone.md".into(), sha256: "0".repeat(64), size: 4, executable: false });
+        let refused = read_bundle_piece(&packs, &blobs, &gone, &ReadSkillBundle { bundle_hash: skill_bundle_hash(&gone), ..req(0, 0) });
+        assert_eq!((refused.error.as_deref(), refused.base64.as_str()), (Some(NOT_KEPT), ""));
+        assert_eq!(packs.kept.lock().unwrap().len(), 1);
+
+        // Every skill a workspace keeps, read in one order turn after turn:
+        // each is packed once, while their bytes are within the cap.
+        let turn = Packs::default();
+        let read = || (0..pill_proto::SKILLS_MOST).map(|n| turn.packed(&blobs, &format!("skill-{n}"), &files).unwrap()).collect::<Vec<_>>();
+        assert!(read().iter().zip(read()).all(|(first, again)| Arc::ptr_eq(first, &again)), "packed again");
+
+        // Past the count, the one read longest ago goes.
+        for n in 0..PACKS_MOST - 1 {
+            packs.packed(&blobs, &format!("other-{n}"), &files).unwrap();
+        }
+        packs.packed(&blobs, &hash, &files).unwrap();
+        packs.packed(&blobs, "one more", &files).unwrap();
+        let kept: Vec<String> = packs.kept.lock().unwrap().iter().map(|(hash, _)| hash.clone()).collect();
+        assert_eq!(kept.len(), PACKS_MOST);
+        assert!(kept.contains(&hash) && !kept.contains(&"other-0".to_owned()));
+        // And past the bytes: files that do not pack, ten MiB a bundle.
+        let mut seed = 7u64;
+        let noise: Vec<SkillFileEntry> = (0..5)
+            .map(|n| {
+                let bytes: Vec<u8> = std::iter::repeat_with(|| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed.to_le_bytes() }).take(256 * 1024).flatten().collect();
+                entry(&format!("noise-{n}"), &bytes, false)
+            })
+            .collect();
+        for n in 0..4 {
+            let packed = packs.packed(&blobs, &format!("noise-{n}"), &noise).unwrap();
+            assert!(packed.len() as u64 <= pill_proto::skill_archive_most(&noise), "within what a node takes");
+        }
+        let kept: Vec<usize> = packs.kept.lock().unwrap().iter().map(|(_, bytes)| bytes.len()).collect();
+        // Bytes that grow the most a fast packer makes them: nine bits each.
+        let worst: Vec<u8> = blobs.get(&noise[0].sha256).unwrap().iter().map(|byte| 144 + byte % 112).collect();
+        let worst = [entry("worst", &worst, false)];
+        assert!(pack(&blobs, &worst).unwrap().len() as u64 <= pill_proto::skill_archive_most(&worst));
+        assert!(kept.len() == 3 && kept.iter().sum::<usize>() <= PACKS_MAX_BYTES, "{kept:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

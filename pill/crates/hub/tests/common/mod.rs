@@ -1392,6 +1392,7 @@ impl StandIn {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            boot_id: None,
             threads_dir: None,
             home: None,
             wire: WIRE_VERSION,

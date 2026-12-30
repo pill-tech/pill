@@ -1780,6 +1780,11 @@ html[data-u-at="phone"] input.u-input:not(.mono, .np-name, .lnnum > .u-input)::p
   margin-top: 1px;
   color: var(--u-fault);
 }
+/* A field's name or a value with no space in it (a path, a key) breaks where it must, never past the field. */
+.u-field-h > bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .u-field[data-state="error"] > .u-field-h {
   color: var(--u-text);
 }
@@ -2488,6 +2493,14 @@ html[data-u-at="phone"] .u-code pre,
   grid-column: 1 / -1;
 }
 
+/* Windows' High Contrast paints the block and what it stands on one colour: there it keeps an edge. A border, never an
+   outline inside its box: the numbers' sticky gutter is painted over that. */
+@media (forced-colors: active) {
+  .u-code {
+    border: 1px solid CanvasText;
+  }
+}
+
 /* Copy that answers in place (ruling 31): a check for two seconds at the same width. */
 .u-copy[data-done] > .u-ic {
   color: var(--u-text);
@@ -2525,6 +2538,7 @@ html[data-u-at="phone"] .u-code pre,
   background: none;
   color: inherit;
   font: var(--u-t-ui);
+  text-overflow: ellipsis;
   outline: 0;
   appearance: none;
 }
@@ -2534,6 +2548,7 @@ html[data-u-at="phone"] .u-code pre,
 }
 .u-search-in::placeholder {
   color: var(--u-text-2);
+  text-overflow: ellipsis;
   opacity: 1;
 }
 .u-search:has(.u-search-in:focus-visible) {

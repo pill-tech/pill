@@ -67,9 +67,9 @@
     "recommend_when": "Use before running a Postgres schema migration: Squawk flags statements that take long locks, rewrite tables or break running code, and says the safe form. Not for running migrations (Supabase, Neon) or querying data (DuckDB).",
     "capability_tags": ["postgres", "migrations", "lint", "locks", "schema"],
     "quick_examples": [
-      "squawk check migrations/0042_add_status.sql",
-      "squawk check --reporter json migrations/*.sql",
-      "squawk check --pg-version=16 --exclude=prefer-robust-stmts migrations/"
+      "squawk check /absolute/path/migrations/0042_add_status.sql",
+      "squawk check --reporter json /absolute/path/migrations/*.sql",
+      "squawk check --pg-version=16 --exclude=prefer-robust-stmts /absolute/path/migrations/"
     ],
     "safety_notes": [
       "Offline: it reads the files it is given and never connects to a database.",

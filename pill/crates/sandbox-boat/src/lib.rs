@@ -257,7 +257,7 @@ pub fn describe_resources() -> DescribeResources {
     DescribeResources {
         sizes: SIZES.iter().map(|(name, cpu, ram)| SizeTier::new(name, *cpu, *ram)).collect(),
         default_vcpu: Some(default_vcpu),
-        default_ram_gb: Some(default_ram_gb),
+        default_ram_gb: Some(default_ram_gb.into()),
         ..DescribeResources::default()
     }
 }

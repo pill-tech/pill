@@ -110,6 +110,11 @@
 .bd :is(.akv-o>.ol,.ask-scp,.aki-prop,.aki-ps,.fg-w){position:relative}
 /* The script approval's bar in a thread (`ScriptPart`) is a grid with its own gap: the comment field takes no margin there. */
 .bd .ask-scp .akb>.anote,.bd .ask-scp .akb>.anote+.acts{margin:0}
+/* A page's docked bar reads from its middle; a card in a thread from its start edge: why it was refused, and its buttons,
+   stand where the comment and the programs over them do. The bar ends its card, all four corners round. */
+.bd .ask-scp .akb>:is(.ask-err,.acts){justify-content:flex-start}
+.bd .ask-scp .akb>.ask-err+.acts{margin:0}
+.bd .ask-scp .akb{border-radius:var(--u-r-panel)}
 /* On the phone the thread's script bar is not docked either (as the ask's own screen, #18505): sticky, its open comment
    covered the script's last rows. Mid-thread it ends its card inside the card's sides, all four corners round. */
 .bd .phn .ask-scp .akb{position:static;margin-inline:0;padding-bottom:16px;border-radius:var(--u-r-panel)}

@@ -73,7 +73,7 @@
     "summary_line": "DuckDB: run analytical SQL over CSV, Parquet and JSON files, or a .duckdb database.",
     "recommend_when": "Use to answer questions from data files fast: run SQL over CSV, Parquet or JSON files (even large ones), join, filter and aggregate them, or convert between formats, with no database server. Not for hosted Postgres or MySQL (Neon, Supabase, PlanetScale).",
     "capability_tags": ["sql", "analytics", "parquet", "csv", "json", "data-analysis", "query"],
-    "quick_examples": ["duckdb -json -c \"SELECT count(*) FROM 'data/*.parquet'\"", "duckdb -csv -c \"DESCRIBE SELECT * FROM 'sales.csv'\""],
+    "quick_examples": ["duckdb -json -c \"SELECT count(*) FROM '/absolute/path/data/*.parquet'\"", "duckdb -csv -c \"DESCRIBE SELECT * FROM '/absolute/path/sales.csv'\""],
     "safety_notes": [
       "Never pass -serve or -ui, or run CALL quack_serve(...) or CALL start_ui(): they start a Quack RPC database server (localhost:9494 by default; any host with allow_other_hostname=true) or a local web UI.",
       "Never run .shell or .system, or pass -unsigned (loads unsigned extensions) or -unredacted (prints secrets in full).",

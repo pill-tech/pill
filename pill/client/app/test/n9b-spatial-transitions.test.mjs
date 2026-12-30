@@ -530,12 +530,12 @@ function nameFocus(which, { inert = false } = {}) {
   const doc = { body, get activeElement() { return w.active; }, querySelector: () => (w.overlay ? el("overlay") : null) };
   const shared = ts.transpileModule(source("settings/nameFocus.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "");
   const made = new Function(
-    "document", "performance", "requestAnimationFrame", "cancelAnimationFrame", "openers", "openerOn", "heading",
+    "document", "performance", "requestAnimationFrame", "cancelAnimationFrame", "openers", "openerOn", "pressedSinceStep", "heading",
     `${shared}
      let shownPath = null, asking = 0; const title = heading, pid = () => shownPath, queueMicrotask = (fn) => fn();
      const onFrame = ${js(onFrame)}; const apply = ${js(apply)};
      return { open: (at) => { ${key === "pid" ? "shownPath = at;" : ""} apply(at); }, leave: () => cancelAnimationFrame(asking), elsewhere: () => { shownPath = "other"; } };`,
-  )(doc, { now: () => w.t }, (fn) => (w.frames.set(++w.last, fn), w.last), (id) => void w.frames.delete(id), new Map(), () => null, heading);
+  )(doc, { now: () => w.t }, (fn) => (w.frames.set(++w.last, fn), w.last), (id) => void w.frames.delete(id), new Map(), () => null, () => true, heading);
   const frame = (ms = 16) => {
     w.t += ms;
     const now = [...w.frames.values()];

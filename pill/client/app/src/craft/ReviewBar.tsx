@@ -9,6 +9,7 @@ import { REVIEW, crafted, setCrafted } from "./which";
 import { film, running } from "./clock";
 import { draw } from "./engine";
 import { finishOf } from "./finishes";
+import { lin } from "./math";
 import { RAIL } from "./flight";
 import { mode, setTheme } from "../theme";
 import { playLaunch } from "./LaunchLayer";
@@ -134,11 +135,19 @@ const toThread = (t: Row | undefined): void => void (t && go({ project: str(t.pr
 const files = async (): Promise<void> => toThread(await named(FILES_THREAD));
 const FILES_THREAD = "Spring launch poster";
 
-/** A capsule as an icon, for the pictures in art/. */
-function art(id: string, dark: boolean, px: number): string {
+/** What would still be lost as a small icon on a dark page, a black one's own colour: seen, and no more. */
+const SEEN: Record<string, { cap?: [number, number, number]; body?: string }> = { ink: { body: "#62645c" }, butter: { cap: [0.17, 0.17, 0.168] } };
+/**
+ * A capsule as an icon, for the pictures in art/. It stands at 16px in a list: on a dark page its metal mirrors the lit
+ * room, not the page, and its body has the colour it keeps for small sizes. `lit` false: as the drawn ones are.
+ */
+function art(id: string, dark: boolean, px: number, lit = dark): string {
+  const own = finishOf(id);
+  const seen = SEEN[id] ?? {};
+  const finish = lit ? { ...own, cap: { ...own.cap, rgb: seen.cap ?? own.cap.rgb }, body: { ...own.body, rgb: lin(seen.body ?? own.flat.body) } } : own;
   const c = document.createElement("canvas");
   c.width = c.height = px;
-  draw(c, { caps: [{ finish: finishOf(id), at: [0, 0, 0], q: RAIL }], cam: { far: 14, lens: 10.6, down: 0.04 }, shade: 0 }, { ground: dark ? "#121311" : "#f4f4f1", dark }, 24);
+  draw(c, { caps: [{ finish, at: [0, 0, 0], q: RAIL }], cam: { far: 14, lens: 10.6, down: 0.04 }, shade: 0 }, { ground: dark ? "#121311" : "#f4f4f1", dark, lit }, 24);
   return c.toDataURL("image/webp", 0.92);
 }
 

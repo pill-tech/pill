@@ -146,8 +146,21 @@ function describe() {
 
 // ------------------------------------------------------------------ args
 
-/** Options before `--`, and the id and rest after it. Ids are checked as the spec has them. */
-function parse(argv) {
+// What no sandbox id holds, plain spaces aside: controls, white space, blanks and whatever joins, turns round or hides
+// text. The set the hub and the sandbox SDK hold an id to (`pill_proto::places::sandbox_id_takes`, the SDK's `id_takes`).
+const ID_REFUSED =
+  /(?! )[\p{Cc}\p{White_Space}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+
+/** Why `id` is no sandbox's, or null. `destroy` alone (`letGo`) takes one kept from before ids were held to what shows, as the hub still asks for it. */
+function idRefused(id, letGo) {
+  if (!id) return "name the sandbox after `--`";
+  if (id.startsWith("-")) return "a sandbox's id does not start with `-`";
+  if (letGo ? /[\0\n\r]/.test(id) : ID_REFUSED.test(id)) return "a sandbox's id holds no line break, control or invisible character";
+  return null;
+}
+
+/** Options before `--`, and the id and rest after it. Ids are checked as the spec has them (`idRefused`). */
+function parse(argv, { letGo = false } = {}) {
   const opts = {};
   const flags = new Set();
   const at = argv.indexOf("--");
@@ -168,7 +181,8 @@ function parse(argv) {
   if (at >= 0) {
     id = after[0] ?? null;
     after = after.slice(1);
-    if (id === null || id === "" || id.startsWith("-") || /[\n\r\0]/.test(id)) fail("invalid_input", "a sandbox id never starts with - nor holds a line break", 2);
+    const why = idRefused(id, letGo);
+    if (why) fail("invalid_input", why, 2);
   }
   return { opts, flags, id, after };
 }
@@ -644,7 +658,7 @@ if (cmd === "__proxy") {
         sync(parse(argv.slice(1)));
         break;
       case "destroy":
-        destroy(parse(argv.slice(1)));
+        destroy(parse(argv.slice(1), { letGo: true }));
         break;
       case "count":
         count();

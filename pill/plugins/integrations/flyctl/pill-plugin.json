@@ -262,7 +262,8 @@
       "Proxies and tunnels (proxy, machine api-proxy, mpg/redis/sprites proxy), mcp, setup, skills, auth login, auth logout, synthetics and metrics are blocked.",
       "Commands that print or mint credentials (auth token, tokens create, tokens deploy, tokens org, tokens attenuate, tokens 3p and tokens third-party, wireguard create and wireguard token create, ssh issue) and the agent command are blocked: create tokens in the Fly dashboard.",
       "Usage metrics, the synthetics agent and deploy-trace export are switched off through env_overrides.",
-      "Pill keeps every flyctl deploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). The card has no Promote or Roll back for Fly.io. Before deploying to Production, raise a pre-flight approval (category deploy) in Inbox pinning the current release card, and deploy only on the owner's yes."
+      "Pill keeps every flyctl deploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). The card has no Promote or Roll back for Fly.io. Before deploying to Production, raise a pre-flight approval (category deploy) in Inbox pinning the current release card, and deploy only on the owner's yes.",
+      "Pass -a <app> on app commands: they look for fly.toml in the working folder otherwise, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends. fly deploy builds from a folder: give it by absolute path (flyctl deploy /absolute/path/to/app -a <app>, or -c /absolute/path/to/fly.toml)."
     ]
   },
   "permissions": {

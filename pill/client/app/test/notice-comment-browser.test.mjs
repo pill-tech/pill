@@ -8,6 +8,7 @@
 // A notice posted from another project's thread, about this project's file: what waits goes to the file's own thread
 // (the record takes no thread of another project), and the toast names it. Expanded, Dismiss asks; Escape closes the
 // question alone, never Expanded.
+// There, with a mouse, Send is as tall as Dismiss, Start new thread and Comment beside it, at every density.
 // On a phone (390x844, touch): with a draft waiting, the file's one Send stands in the page's foot at first paint, goes
 // to the thread that posted the notice (not the file's own thread), and Dismiss asks before leaving it unsent. On a
 // phone on its side (844x390, touch) the same one Send is in view at first paint.
@@ -36,6 +37,10 @@ const canDrive =
 /** Types `text` into the field `sel` as a person would (the value set, then an input event). */
 const typeIn = (sel, text) =>
   `(() => { const f = document.querySelector(${J(sel)}); if (!f) return false; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, ${J(text)}); f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`;
+
+/** The page at a size of text (1 is 100%) and a density (null: the default), as Appearance sets them on its root. */
+const sized = (scale, density) =>
+  `(() => { const h = document.documentElement; ${density ? `h.dataset.uDensity = ${J(density)}` : "delete h.dataset.uDensity"}; h.toggleAttribute('data-u-sized', ${scale !== 1}); for (const k of ['--u-scale', '--u-read-scale']) ${scale !== 1} ? h.style.setProperty(k, '${scale}') : h.style.removeProperty(k); return true; })()`;
 
 /** The app on a hub that offers the reply line always there in a notice (`asks_notices_ux_v2`), or on one that does not. */
 async function openOn(line, opts) {
@@ -345,6 +350,16 @@ test("a notice from another project's thread sends to the file's thread, named; 
     await app.until("!!document.querySelector('.akn-focus .dlv-expand')", 15_000);
     await app.run(`document.querySelector('.akn-focus .dlv-expand').click()`);
     await app.until(`!!document.querySelector('.akn-focus .dlv-host-foot.has-tray')`, 15_000);
+    // With a mouse, Send is as tall as the notice's buttons in its row, at every density and the largest text offered.
+    assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches`), false, "a mouse, not a finger");
+    for (const [scale, density, tall] of [[1, null, 32], [1, "compact", 32], [1.25, null, 33], [1, "comfortable", 36], [1.25, "comfortable", 36]]) {
+      await app.run(sized(scale, density));
+      const row = await app.run(`(() => { const f = document.querySelector('.akn-focus .dlv-host-foot.has-tray'); return [f.querySelector('.dlv-tray-foot .dlv-btn.is-primary'), ...f.querySelectorAll('.akn-actions .btn')].map((b) => { const r = b.getBoundingClientRect(); return { said: b.textContent.trim(), top: r.top, h: r.height }; }); })()`);
+      const at = `${scale * 100}%${density ? `, ${density}` : ""}: ${J(row)}`;
+      assert.deepEqual(row.map((b) => b.said), ["Send updates to thread", "Dismiss", "Start new thread", "Comment"], at);
+      assert.ok(row.every((b) => Math.abs(b.h - tall) <= 0.5 && Math.abs(b.top - row[0].top) <= 0.5), `each ${tall}px tall, on one line, at ${at}`);
+    }
+    await app.run(sized(1, null));
     const HOST_DISMISS = `[...document.querySelectorAll('.dlv-host-foot .akn-actions button')].find((b) => b.textContent.trim() === 'Dismiss')`;
     await app.run(`${HOST_DISMISS}.click()`);
     await app.until(`!!document.querySelector('.u-confirm')`, 10_000);

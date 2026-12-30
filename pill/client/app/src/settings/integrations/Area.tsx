@@ -26,7 +26,7 @@ import { placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { browserOnline, disconnect, integrationRows, useCatalog, useListsPlugins, useMachines, usePlugins, useShipped } from "./api";
 import type { CatalogList } from "./api";
-import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, machineName, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, profilesNow, shownProfiles, unifiedChildrenOf } from "./catalog";
+import { CATEGORIES, FIRST_CATEGORY, HOSTED_SERVER, REMOVED, UNLISTED, YOUR_SERVER, cap, catalogId, categoryOf, count, entryOf, findableEntry, findablePlugin, findableRemoved, health, inCategory, liveRoutine, listedMachine, pagelessName, pluginHealth, profilesSay, removedHosts, removedLead, removedLeft, removedOf, resultsSay, retiredName, runsOn, said, search, triggerIn, triggersSay, unlistedOf, STATUS_WORD, statusHint, statusShort, withReason, backendsProfilesSay, backendsRunOn, foldBackends, isUnifiedChild, namedApart, profileMachine, profilesNow, shownProfiles, unifiedChildrenOf } from "./catalog";
 import { StopsRows, hostsOf, stopsWith, wakesOf, wokenNames } from "./Detail";
 import type { StopGroup } from "./Detail";
 import { CatRow, IntegrationIcon, RowTitle } from "./parts";
@@ -120,24 +120,25 @@ const profilesFor = (all: readonly ProfileRow[], k: ConnectionRow, e: Entry): Pr
 /**
  * Each built-in connection the catalog knows, with its entry, profiles and state; one shown under another (Dia under
  * Your Browser) folded into it, so the pair is one row, one state (their worst) and one count (`foldBackends`).
+ * `machinesLoaded` as `health` reads it.
  */
-export function builtInStates(catalog: readonly Entry[], connections: readonly ConnectionRow[], profiles: readonly ProfileRow[], machines: readonly Machine[], now = Date.now(), perLease = hasFeature("vault_lease")) {
+export function builtInStates(catalog: readonly Entry[], connections: readonly ConnectionRow[], profiles: readonly ProfileRow[], machines: readonly Machine[], now = Date.now(), perLease = hasFeature("vault_lease"), machinesLoaded = true) {
   const each = connections.flatMap((k): Backend[] => {
     const e = entryOf(catalog, k.integration_id);
     if (!e) return [];
     const ps = shownProfiles(e.id, profilesNow(e, k, profilesFor(profiles, k, e), machines));
-    const named = namedApart(ps, (p) => machineName(machines, profileMachine(k, p)));
-    return [{ e, k, ps, named, state: health(e, k, named, machines, now, (p) => browserOnline(e.id, p), perLease) }];
+    const named = namedApart(ps, (p) => listedMachine(machines, profileMachine(k, p), machinesLoaded));
+    return [{ e, k, ps, named, state: health(e, k, named, machines, now, (p) => browserOnline(e.id, p), perLease, machinesLoaded) }];
   });
   return foldBackends(catalog, each);
 }
 
 /** A built-in's Connected row: one backend's own words, or several folded into one entry's (Your Browser and Dia). */
-function builtInRow(x: ReturnType<typeof builtInStates>[number], m: readonly Machine[], triggers: string): ConnectedRow {
+function builtInRow(x: ReturnType<typeof builtInStates>[number], m: readonly Machine[], triggers: string, loaded: boolean): ConnectedRow {
   const { e, k, ps, state, members } = x;
   const folded = unifiedChildrenOf(e.id).length > 0;
   const profiles = folded ? backendsProfilesSay(members) : ps.length ? profilesSay(ps) : "";
-  const on = folded ? backendsRunOn(members, m) : runsOn(e, k, ps, m);
+  const on = folded ? backendsRunOn(members, m, loaded) : runsOn(e, k, ps, m, loaded);
   return { key: `int:${e.id}`, name: e.name, tier: e.tier, icon: { id: e.id }, profiles, on, triggers, state, path: [e.id] };
 }
 
@@ -151,15 +152,17 @@ const saidBy = (catalog: CatalogList): Entry[] | undefined => (catalog.loaded() 
  */
 export function waveStates(): Health[] {
   const r = integrationRows();
-  const m = useMachines()();
+  const machines = useMachines();
+  const m = machines();
+  const loaded = machines.loaded();
   const catalog = useCatalog();
-  return [...builtInStates(catalog(), r.connections(), r.profiles(), m).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m)), ...unlistedOf(r.connections(), saidBy(catalog)).map(() => UNLISTED), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
+  return [...builtInStates(catalog(), r.connections(), r.profiles(), m, undefined, undefined, loaded).map((x) => x.state), ...usePlugins()().map((p) => pluginHealth(p, m, loaded)), ...unlistedOf(r.connections(), saidBy(catalog)).map(() => UNLISTED), ...removedOf(r.connections(), useShipped()()).map(() => REMOVED)];
 }
 
 /** The row of a connection whose integration has left the catalog. */
-export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machines: readonly Machine[]): ConnectedRow {
+export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machines: readonly Machine[], loaded = true): ConnectedRow {
   const ps = all.filter((p) => p.integration_id === k.integration_id);
-  const on = said(removedHosts(k, ps).on.map((id) => machineName(machines, id)), "machines");
+  const on = said(removedHosts(k, ps).on.map((id) => listedMachine(machines, id, loaded)).filter(Boolean), "machines");
   return { key: `gone:${k.id}`, name: retiredName(k.integration_id), icon: { kind: "retired" }, profiles: ps.length ? profilesSay(ps) : "", on, triggers: "", state: REMOVED, path: [], removed: k };
 }
 
@@ -167,9 +170,9 @@ export function removedRow(k: ConnectionRow, all: readonly ProfileRow[], machine
  * The row of a connection made before its built-in was held back (`unlistedOf`): its own name and icon, and where it
  * runs, since it still does.
  */
-export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[], places: readonly PlaceRef[]): ConnectedRow {
+export function unlistedRow({ k, e }: { k: ConnectionRow; e: Entry }, all: readonly ProfileRow[], machines: readonly Machine[], routines: readonly Row[], places: readonly PlaceRef[], loaded = true): ConnectedRow {
   const ps = all.filter((p) => p.integration_id === k.integration_id);
-  return { key: `gone:${k.id}`, name: e.name, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, machines), triggers: triggersSay(e, triggersUsed(routines, e, places)), state: UNLISTED, path: [], removed: k };
+  return { key: `gone:${k.id}`, name: e.name, icon: { id: e.id }, profiles: ps.length ? profilesSay(ps) : "", on: runsOn(e, k, ps, machines, loaded), triggers: triggersSay(e, triggersUsed(routines, e, places)), state: UNLISTED, path: [], removed: k };
 }
 
 /** The triggers of `e` its live routines (`liveRoutine`, in `places`) use, by trigger id, each once however many it sets off. */
@@ -195,21 +198,22 @@ function useConnected() {
   const git = gitRows();
   const rows = createMemo((): ConnectedRow[] => {
     const m = machines();
-    const built = builtInStates(catalog(), r.connections(), r.profiles(), m).map((x): ConnectedRow => builtInRow(x, m, triggersSay(x.e, triggersUsed(routines(), x.e, places()))));
-    const own = plugins().map((p): ConnectedRow => ({ key: `plugin:${p.id}`, name: p.name, tier: "plugin", icon: { kind: "plugin", ...(p.iconSvg ? { svg: p.iconSvg } : {}) }, profiles: "", on: p.node ? machineName(m, p.node) : "", triggers: "", state: pluginHealth(p, m), path: ["plugins", p.id] }));
+    const here = machines.loaded();
+    const built = builtInStates(catalog(), r.connections(), r.profiles(), m, undefined, undefined, here).map((x): ConnectedRow => builtInRow(x, m, triggersSay(x.e, triggersUsed(routines(), x.e, places())), here));
+    const own = plugins().map((p): ConnectedRow => ({ key: `plugin:${p.id}`, name: p.name, tier: "plugin", icon: { kind: "plugin", ...(p.iconSvg ? { svg: p.iconSvg } : {}) }, profiles: "", on: p.node ? listedMachine(m, p.node, here) : "", triggers: "", state: pluginHealth(p, m, here), path: ["plugins", p.id] }));
     const legacy = r.legacy().map((c): ConnectedRow => {
       const l = connHealth(c);
       // A custom connection is the member's own, as a plugin is: Custom too.
       return { key: `con:${str(c.id)}`, name: str(c.name), tier: "plugin", icon: { kind: "legacy" }, profiles: "", on: runsOnLabel(c, nodes()), triggers: "", state: { word: l.word, fault: !!l.bad, why: l.line, ...(l.notYet ? { notYet: true } : {}) }, path: [str(c.id)] };
     });
     const accounts = gitLeft(git.accounts(), r.profiles(), catalog()).map((g): ConnectedRow => ({ key: `git:${str(g.id)}`, name: gitLabel(g), icon: { kind: "git" }, profiles: t("settingsInline.git.gitAccount"), on: "", triggers: "", state: gitState(g), path: ["git", str(g.id)] }));
-    const unlisted = unlistedOf(r.connections(), saidBy(catalog)).map((x) => unlistedRow(x, r.profiles(), m, routines(), places()));
-    const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m));
+    const unlisted = unlistedOf(r.connections(), saidBy(catalog)).map((x) => unlistedRow(x, r.profiles(), m, routines(), places(), here));
+    const removed = removedOf(r.connections(), shipped()).map((k) => removedRow(k, r.profiles(), m, here));
     // Grouped by state, what needs the member first; in a group, the order they were read in.
     return [...built, ...own, ...legacy, ...accounts, ...unlisted, ...removed].map((x, i) => ({ x, i })).sort((a, b) => stateRank(a.x.state) - stateRank(b.x.state) || a.i - b.i).map(({ x }) => x);
   });
   /** Each built-in's state on its catalog row, by catalog id. */
-  const states = createMemo(() => new Map(builtInStates(catalog(), r.connections(), r.profiles(), machines()).map((x) => [x.e.id, x.state] as const)));
+  const states = createMemo(() => new Map(builtInStates(catalog(), r.connections(), r.profiles(), machines(), undefined, undefined, machines.loaded()).map((x) => [x.e.id, x.state] as const)));
   const loaded = () => r.loaded() && r.legacyLoaded() && git.loaded();
   return { catalog, plugins, machines, routines, rows, states, loaded };
 }
@@ -371,8 +375,9 @@ function ConnectedTable(props: { rows: ConnectedRow[]; open: (path: string[]) =>
  * A plugin's row (5.2): the plugin's glyph, its name with Custom after it (always: a fault or a search's other name
  * never puts it away), and at its end its fault's word, or `by`, the other name a search found it by.
  */
-function PluginLine(props: { plugin: PluginRow; machines: readonly Machine[]; by?: string; onOpen: () => void }): JSX.Element {
-  const s = () => pluginHealth(props.plugin, props.machines);
+function PluginLine(props: { plugin: PluginRow; by?: string; onOpen: () => void }): JSX.Element {
+  const machines = useMachines();
+  const s = () => pluginHealth(props.plugin, machines(), machines.loaded());
   const value = () => props.by || (s().fault ? s().word : "");
   return (
     <LRow
@@ -406,7 +411,7 @@ interface Tab {
   n: number;
 }
 
-function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[]; machines: readonly Machine[]; states: ReadonlyMap<string, Health>; rows: ConnectedRow[]; leave: (k: ConnectionRow) => void; go: GoTo }): JSX.Element {
+function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[]; states: ReadonlyMap<string, Health>; rows: ConnectedRow[]; leave: (k: ConnectionRow) => void; go: GoTo }): JSX.Element {
   let strip: HTMLDivElement | undefined;
   let shelf: HTMLDivElement | undefined;
   const open = (path: string[]) => props.go("integrations", path);
@@ -523,7 +528,7 @@ function Browse(props: { catalog: readonly Entry[]; plugins: readonly PluginRow[
   };
 
   const builtRow = (e: Entry) => <CatRow entry={e} health={props.states.get(e.id)} onOpen={() => open([e.id])} />;
-  const ownRow = (p: PluginRow) => <PluginLine plugin={p} machines={props.machines} onOpen={() => open(["plugins", p.id])} />;
+  const ownRow = (p: PluginRow) => <PluginLine plugin={p} onOpen={() => open(["plugins", p.id])} />;
   return (
     <div class="um-int-browse">
       <div class="um-int-tabs" role="tablist" aria-label={t("settings.area.categories")} data-scroll-x="" ref={(el) => (strip = el)} onKeyDown={keys} onScroll={fade}>
@@ -734,7 +739,7 @@ export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
                           const it = x();
                           if (f().key.startsWith("gone:")) return <RemovedLine row={it as ConnectedRow} leave={leave} />;
                           return f().key.startsWith("plugin:") ? (
-                            <PluginLine plugin={it as PluginRow} machines={k.machines()} by={f().by} onOpen={() => open(["plugins", (it as PluginRow).id])} />
+                            <PluginLine plugin={it as PluginRow} by={f().by} onOpen={() => open(["plugins", (it as PluginRow).id])} />
                           ) : (
                             <CatRow entry={it as Entry} health={k.states().get((it as Entry).id)} by={f().by || undefined} onOpen={() => open([(it as Entry).id])} />
                           );
@@ -752,7 +757,7 @@ export function IntegrationsRoot(props: { go: GoTo }): JSX.Element {
             to Connected under the member's finger (unless the member already chose a tab). */}
         <Show when={!typed()}>
           <Show when={ready() || userPicked()} fallback={<div class="um-int-browse" aria-busy="true" />}>
-            <Browse catalog={shelved()} plugins={k.plugins()} machines={k.machines()} states={k.states()} rows={k.rows()} leave={leave} go={props.go} />
+            <Browse catalog={shelved()} plugins={k.plugins()} states={k.states()} rows={k.rows()} leave={leave} go={props.go} />
           </Show>
         </Show>
         <LeaveRemoved k={leaving()} routines={k.routines()} onClose={() => setLeaving(null)} />

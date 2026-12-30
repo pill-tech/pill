@@ -504,8 +504,9 @@
 .bd .akb-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;margin:0}
 .bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;overflow:visible}
 /* Why an answer was not taken: its mark and its words on the bar's middle, as its buttons are, and over them, an ask's as
-   an access request's: the bar grows upward, so the button just pressed stays where it is. Words of more than one line
-   keep their own start edge, the mark on the first. */
+   an access request's: a docked bar grows upward, so the button just pressed stays where it is. A phone's bar ends the ask
+   (below) and is not docked: there the line moves the button down by its own 28px, so that why is read beside the button
+   and never falls past the screen's foot. Words of more than one line keep their own start edge, the mark on the first. */
 .bd :is(.akb,.akb-acts)>.ask-err{flex-basis:100%;justify-content:center;min-width:0;margin:0}
 .bd :is(.akb,.akb-acts)>.ask-err>span{min-width:0;overflow-wrap:anywhere}
 .bd .akb-acts>.ask-err{order:-1}

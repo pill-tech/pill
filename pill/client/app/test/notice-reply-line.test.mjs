@@ -297,6 +297,25 @@ for (const engine of ["chrome", "webkit"]) {
               await empty();
               await page.evaluate(`(document.activeElement.blur(), true)`);
             }
+            // Every larger text offered (appearance/device.ts), and Comfortable: the first letter moves nothing, and under a
+            // mouse the line is as tall as the buttons it shares the foot with.
+            for (const to of [{ scale: 1.08 }, { scale: 1.16 }, { scale: 1.25 }, { scale: 1, density: "comfortable" }, { scale: 1.25, density: "comfortable" }]) {
+              await root(page, to);
+              const state = `${to.scale}${to.density ? `-${to.density}` : ""}`;
+              const bare = await read();
+              await shot(`${state}-empty`);
+              await focus();
+              await page.keyboard.insertText("a");
+              await laid(page);
+              const m = await read();
+              await shot(`${state}-letter`);
+              console.log(`${at} ${state}: line ${bare.line.h.toFixed(1)}px empty, ${m.line.h.toFixed(1)}px with a letter, buttons ${[...new Set(bare.acts.map((b) => b.h.toFixed(1)))].join(" and ")}px`);
+              if (Math.abs(m.line.h - bare.line.h) > 0.5) bad.push(`${at} ${state}: a letter typed, the line is ${m.line.h}px, ${bare.line.h} before`);
+              if (!view.finger && bare.host === "focus" && bare.acts.some((b) => Math.abs(b.h - m.line.h) > 0.5)) bad.push(`${at} ${state}: the line is ${m.line.h}px beside buttons of ${J(bare.acts.map((b) => b.h))}`);
+              bad.push(...faults(`${at} ${state}`, bare), ...beside(`${at} ${state}`, bare, 1), ...beside(`${at} ${state}, one letter`, m, 1));
+              await empty();
+              await page.evaluate(`(document.activeElement.blur(), true)`);
+            }
             // Comfortable: a finger's line is as tall as the buttons it shares the foot with.
             await root(page, { density: "comfortable" });
             const roomy = await read();

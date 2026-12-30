@@ -791,15 +791,15 @@
       "testing"
     ],
     "quick_examples": [
-      "forge build --sizes",
-      "forge test -vvv --match-contract VaultTest",
-      "forge test --fork-url <rpc-url> --fork-block-number 21000000 --match-test test_exploit",
-      "forge coverage --report summary",
-      "forge inspect src/Vault.sol:Vault storageLayout",
-      "forge lint"
+      "forge build --root /absolute/path/to/project --sizes",
+      "forge test --root /absolute/path/to/project -vvv --match-contract VaultTest",
+      "forge test --root /absolute/path/to/project --fork-url <rpc-url> --fork-block-number 21000000 --match-test test_exploit",
+      "forge coverage --root /absolute/path/to/project --report summary",
+      "forge inspect --root /absolute/path/to/project src/Vault.sol:Vault storageLayout",
+      "forge lint --root /absolute/path/to/project"
     ],
     "safety_notes": [
-      "Read-only runs build, test, lint and inspect: they may write build artifacts, caches and reports inside the project, and pass no key, signer or broadcast flag.",
+      "Always pass --root /absolute/path/to/project: forge finds the project from the working folder otherwise, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends. Read-only runs build, test, lint and inspect: they may write build artifacts, caches and reports inside the project, and pass no key, signer or broadcast flag.",
       "Broadcasting (--broadcast, --resume), the wallet, key and signer flags Foundry 1.11.0 has (raw keys, mnemonics, keystores, hardware, cloud and Tempo signers, Tempo sessions, interactive key prompts) and --ffi are refused below full access; contract verification on Etherscan is full access only.",
       "Tests run the project's own Solidity at every level. With ffi = true in foundry.toml they run shell commands; they can also read keys from the project's .env (forge loads it on its own) or the environment, ETHERSCAN_API_KEY included, sign with vm.sign and send a raw transaction through vm.rpc. Before testing an unknown repository, check forge config --json for \"ffi\": true and look at its .env and test code.",
       "--evm-profile, --flamegraph and --flamechart are blocked: they open a viewer (a local server and speedscope.app, or the desktop's default app). Avoid test --watch and --debug (a terminal debugger): both run until stopped.",

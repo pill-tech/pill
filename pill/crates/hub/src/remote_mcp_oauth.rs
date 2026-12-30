@@ -1144,7 +1144,7 @@ pub(crate) async fn for_thread(way: &WayIn, owner: &Actor, thread: &ThreadId, na
                     let seen = way
                         .record
                         .read(move |store| {
-                            let row = store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == integration && (p.id.as_str() == wanted || p.slug == wanted));
+                            let row = store.integration_profiles_of(&integration)?.into_iter().find(|p| p.id.as_str() == wanted || p.slug == wanted);
                             Ok(match row {
                                 Some(row) => crate::reads::thread_sees_integration_profile(store, &by, &row)?,
                                 None => false,
@@ -1256,7 +1256,7 @@ async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, arg
         .record
         .read(move |store| {
             let Some(wanted) = wanted else { return Ok(None) };
-            Ok(store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == key && (p.id.as_str() == wanted || p.slug == wanted)))
+            Ok(store.integration_profiles_of(&key)?.into_iter().find(|p| p.id.as_str() == wanted || p.slug == wanted))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })?;
@@ -7336,5 +7336,31 @@ pub(crate) mod tests {
         ] {
             assert_eq!(how_it_stands(Some(Standard), &now), stands, "{now:?}");
         }
+    }
+
+    /// A sign-in finds the profile it names past another integration's that
+    /// does not read, the owner's and a thread's alike; one of its own that
+    /// does not is an error, never a profile that is not there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_finds_its_profile_past_another_integrations() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("oauth-start-past", &["linear", "docker"]).await;
+        let Actor::Member { member } = &w.owner else { panic!("the owner is a member") };
+        // Its profile found, each is refused by what is looked at next, before
+        // a vendor is asked for anything: a secret Linear has none of, and an
+        // address that is not the hub's.
+        let owners = async |profile: &str| start(&w.hub.way, member, None, &json!({ "integration_id": "linear", "profile_id": profile, "secrets": { "not_one": "x" } })).await.unwrap_err();
+        let threads = async |profile: &str| {
+            let args = json!({ "integration_id": "linear", "profile_id": profile, "callback_origin": "https://elsewhere.example.com" });
+            for_thread(&w.hub.way, &w.owner, &w.thread, REMOTE_MCP_OAUTH_START_COMMAND, &args).await.unwrap_err()
+        };
+        let all = async || [owners("work").await, threads("work").await, owners("gone").await, threads("gone").await];
+        let (said, gone) = (all().await, no_profile("Linear", "gone"));
+        assert!(said[0].to_string().contains("is not a secret"), "the premise: {}", said[0]);
+        assert_eq!(said[1..], [Rejected::invalid(THREAD_ORIGIN_REFUSED), gone.clone(), gone], "the premise");
+        assert_eq!(w.spoiled(Unread::PROFILES, "docker", all()).await, said, "another's");
+        let own = w.spoiled(Unread::PROFILES, "linear", all()).await;
+        assert!(own.iter().all(|why| matches!(why, Rejected::Failed { .. })), "its own: {own:?}");
+        w.end().await;
     }
 }

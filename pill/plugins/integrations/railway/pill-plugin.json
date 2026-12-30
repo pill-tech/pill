@@ -260,10 +260,10 @@
     "quick_examples": [
       "railway whoami --json",
       "railway list --json",
-      "railway status --json",
-      "railway deployment list --json --limit 20",
-      "railway logs --build <deployment-id>",
-      "railway variable list --json"
+      "railway status --project <project-id> --environment production --json",
+      "railway deployment list --project <project-id> --service <service> --environment production --json --limit 20",
+      "railway logs --project <project-id> --service <service> --environment production --build <deployment-id>",
+      "railway variable list --project <project-id> --service <service> --environment production --json"
     ],
     "safety_notes": [
       "railway up, railway deploy, railway redeploy and railway restart replace or restart running services: confirm with the member first.",
@@ -272,7 +272,9 @@
       "railway variable delete/set changes service configuration and can trigger redeploys.",
       "railway scale and railway domain change capacity, cost and public exposure.",
       "railway api runs any GraphQL query or mutation against the account.",
-      "Pill keeps every railway up and railway redeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Before a Production deploy, raise a pre-flight approval (category deploy) in Inbox pinning the preview's release card, and deploy only on the owner's yes."
+      "Pill keeps every railway up and railway redeploy run through integration_exec as a Web Deploy Release Card on the thread (deliverable_id and revision_id come back in the answer). Before a Production deploy, raise a pre-flight approval (category deploy) in Inbox pinning the preview's release card, and deploy only on the owner's yes.",
+      "railway link keeps its link per folder, and every Pill run starts in a fresh, empty working folder that is deleted when the call ends, so no link carries over: pass --project <id> with --environment and --service on project commands (status, variable, logs, deployment, up), and give railway up the folder to upload by absolute path (on the machine that keeps it).",
+      "railway up -y with nothing linked creates a new project and service (5.81.1 implies --new for -y when nothing is linked): always pass --project <id> (with --environment and --service) so it deploys to the member's existing project."
     ]
   },
   "permissions": {

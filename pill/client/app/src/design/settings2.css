@@ -1304,7 +1304,7 @@ html[data-u-at="phone"] :is(.us-page,.pjp) :not(.u-toggle) > .u-switch::before{i
   :root :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 }
 html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn{border-block-width:2px;border-radius:20px/22px}
+html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.um-int-intro-act>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn{border-block-width:2px;border-radius:20px/22px}
 /* Vault's action at a section's foot (Reset to source default, vault.css) is a row by its markup and such a button by its look. */
 html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
 

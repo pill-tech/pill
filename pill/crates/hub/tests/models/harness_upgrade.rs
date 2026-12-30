@@ -1012,3 +1012,29 @@ fn a_members_own_codex_and_opencode_hardening_stays() {
     others.insert(OPENCODE_CONFIG.to_owned(), opencode_before[OPENCODE_CONFIG].clone());
     assert_eq!(others, opencode_before, "nothing else changes");
 }
+
+/// An OpenCode config its runs through the gateway cannot start on is refused
+/// as it is saved, with why, and the row stays as it was; one they can is
+/// saved, and told again under its id is answered from the first time.
+#[test]
+fn an_opencode_config_the_gateway_cannot_run_on_is_refused_as_it_is_saved() {
+    let scratch = Scratch::new("harness-set-opencode-json");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let mut client = hub.client();
+    let set = |id: &str, body: &str| json!({ "do": "command", "name": "harness.set", "id": id, "args": { "harness": "opencode", "settings": { OPENCODE_CONFIG: body } } });
+    let before = settings_of(&mut client, "opencode");
+    for (id, body) in [("oc-1", "// mine\n{}"), ("oc-2", "[]")] {
+        let refused = client.ask(set(id, body));
+        assert_ne!(refused["ok"], json!(true), "{refused}");
+        assert!(refused.to_string().contains("Pill's gateway"), "{refused}");
+        assert_eq!(settings_of(&mut client, "opencode"), before);
+    }
+    for replayed in [false, true] {
+        let saved = client.ask(set("oc-3", "{\"theme\":\"dark\"}"));
+        assert_eq!(saved["ok"], json!(true), "{saved}");
+        assert_eq!(saved["result"]["replayed"] == json!(true), replayed, "{saved}");
+        assert_eq!(settings_of(&mut client, "opencode")[OPENCODE_CONFIG], json!("{\"theme\":\"dark\"}"));
+    }
+}

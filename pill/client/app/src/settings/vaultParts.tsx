@@ -5,7 +5,7 @@
 
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { BRAND_NAMES, SYNC_STATE_WORDS, SYNC_UNREAD_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
+import { BRAND_NAMES, SYNC_STATE_WORDS, SYNC_UNREAD_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf, unreadBySource } from "@pill/sync";
 import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
@@ -148,6 +148,16 @@ onVaultShut(() => {
 });
 /** The hub refused the last read of the vault: what was read before stays, and nothing is said empty. */
 export const vaultFault = fault;
+
+const NONE_UNREAD: ReadonlyMap<string, number> = new Map();
+/**
+ * How many logins the hub could not read may be of each of `sources`, as the list tells (`unreadBySource`): null while its
+ * read is on its way, none once that was refused, or its line has been down a moment (`away`): what is known by then is all
+ * there is to say. Once said, it stands till the list is in, never taken back for a blank as the line returns.
+ */
+export function useUnreadBySource(sources: () => readonly VaultSource[], away: () => boolean): () => ReadonlyMap<string, number> | null {
+  return createMemo((was?: ReadonlyMap<string, number> | null) => ((all) => (all ? unreadBySource(all, sources()) : vaultFault() || away() || was ? NONE_UNREAD : null))(vaultEntries()));
+}
 
 /** The read itself; an app whose engine is not up yet has no line, as one whose line is down. */
 async function asked(passive: boolean): Promise<{ shut: boolean; answer: unknown }> {

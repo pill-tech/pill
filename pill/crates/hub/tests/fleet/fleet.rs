@@ -185,6 +185,7 @@ fn hello(id: &str, key: &str, version: &str, capable: bool, update: Option<Updat
         arch: capable.then(|| "x86_64".into()),
         update,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         jobs: Vec::new(),

@@ -890,6 +890,21 @@ Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
   renamed "Pill Instrument Companion" by
   `pill/client/app/tools/fonts/instrument-companion.py`, which makes the same
   file again from the same input.
+- The signs a View types where an icon would stand, for its words
+  (`InstrumentSans-view-signs.woff2`): `→ ← ↔ ↗` of Instrument Sans 1.000
+  (`ofl/instrumentsans/InstrumentSans[wdth,wght].ttf` of
+  [google/fonts](https://github.com/google/fonts)), Copyright 2022 The Instrument
+  Sans Project Authors, with six of Pill's own icons (`▾ ▴ ▸ ◂ ⋯ ⋮`), renamed
+  "Pill View Signs". The whole file, Pill's icons in it too, is under the SIL Open
+  Font License 1.1 (`OFL-InstrumentSans.txt`), which reserves no font name.
+- The same signs for a View's code (`JetBrainsMono-view-signs.woff2`):
+  `→ ← ↔ ↗` of JetBrains Mono (`ofl/jetbrainsmono/JetBrainsMono[wght].ttf` of
+  [google/fonts](https://github.com/google/fonts)), Copyright 2020 The JetBrains
+  Mono Project Authors, with the same six icons drawn one character wide, renamed
+  "Pill View Signs Mono". The whole file, Pill's icons in it too, is under the SIL
+  Open Font License 1.1 (`OFL-JetBrainsMono.txt`), which reserves no font name.
+  `pill/client/app/tools/fonts/instrument-view-signs.py` makes both files again
+  from the same inputs.
 - Atkinson Hyperlegible Next (`OFL-AtkinsonHyperlegibleNext.txt`), Copyright
   2020-2024 The Atkinson Hyperlegible Next Project Authors; the Latin file of
   `@fontsource-variable/atkinson-hyperlegible-next` 6.0.0, unchanged.

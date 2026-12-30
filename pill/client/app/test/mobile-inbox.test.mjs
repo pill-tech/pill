@@ -545,8 +545,8 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   const src = code(read("asks/MobileInbox.tsx")) + code(read("asks/NoticeDetailSheet.tsx"));
   assert.match(code(read("asks/MobileInbox.tsx")), /import \{ Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins \} from "\.\/NoticeDetailSheet";/);
   // The kit's page, a root the dock opens (#62368): no Back of its own, never out to a drawer over a ghost address. A
-  // project's stands under the project, and a pop-out's under the screen it was opened on (phone-root-back.test.mjs).
-  assert.match(src, /<Page title="Inbox" titleEnd=[^\n]* trail=\{<ScreenTrail \/>\} /);
+  // project's says its project once, in the scope beside its name; a pop-out's stands under the screen it was opened on.
+  assert.match(src, /<Page title="Inbox" titleEnd=[^\n]* trail=\{<Show when=\{isPopoutWindow\(\)\}><ScreenTrail \/><\/Show>\} /);
   assert.doesNotMatch(src, /\bback=|backLabel=/);
   assert.doesNotMatch(src, /goBack\(/);
   assert.doesNotMatch(src, /setDrawer/);

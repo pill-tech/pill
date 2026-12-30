@@ -57,11 +57,11 @@
     "capability_tags": ["cad", "step", "solids", "parametric", "python", "export"],
     "exclude_terms": ["fem", "finite element", "stress analysis", "openscad", "scad"],
     "quick_examples": [
-      "cq-cli --codec step --infile part.py --outfile part.step",
-      "cq-cli --getparams params.json --infile part.py",
-      "cq-cli --codec step --infile part.py --outfile part-60.step --params \"length:60;hole:6\"",
-      "cq-cli --codec stl;glb --infile part.py --outfile part.stl;part.glb",
-      "cq-cli --validate true --infile part.py"
+      "cq-cli --codec step --infile /absolute/path/part.py --outfile /absolute/path/part.step",
+      "cq-cli --getparams /absolute/path/params.json --infile /absolute/path/part.py",
+      "cq-cli --codec step --infile /absolute/path/part.py --outfile /absolute/path/part-60.step --params \"length:60;hole:6\"",
+      "cq-cli --codec stl;glb --infile /absolute/path/part.py --outfile /absolute/path/part.stl;/absolute/path/part.glb",
+      "cq-cli --validate true --infile /absolute/path/part.py"
     ],
     "safety_notes": [
       "A CadQuery script is Python and runs with this machine's access: run only scripts the member wrote or asked for, and write new scripts in their project folder.",
