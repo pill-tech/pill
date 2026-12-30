@@ -231,7 +231,7 @@ test("the access request card: three answers of its own, no Dismiss beside Deny 
   for (const w of ["Grant to ${place}", '"Allow once"', '"Deny"', '"This thread only."', "Asked you: ", "Answered", "You answered", '"Every profile"', "Question for you"]) assert.ok(src.includes(w), w);
   assert.ok(src.includes('class="u-facts um-int-asked"'), "the facts, on the kit's dl");
   assert.ok(src.includes('class="ue-kids um-int-made"'), "after a grant, a row to Settings");
-  assert.ok(src.includes("resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) })"), "answered through the one call");
+  assert.ok(src.includes("await answerInTurn(r, d, enablesProxy(d, proxy()))") && src.includes("await resolveAccessRequest(r.id, d, { enable_proxy: enable })"), "answered through the one call");
   assert.ok(src.includes("<dt>Other machines</dt>"), "Ruling 36: a fact, never a sentence");
   assert.ok(src.includes("useAccessRequest(id)"), "Inbox and its thread draw the same row");
 });

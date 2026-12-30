@@ -6,7 +6,7 @@ const TITLES = ":is(#wk-dt, #wk-ovt, h1)";
 
 /** The title of the screen the main pane shows, drawn: its own heading, a wiki doc's over the wiki's name. */
 function titleShown(): HTMLElement | null {
-  const all = [...document.querySelectorAll<HTMLElement>(`.app.r27 > :is(.main, .th:not([data-parked])) ${TITLES}`)].filter((e) => !e.closest("[inert]") && e.getClientRects().length > 0);
+  const all = [...document.querySelectorAll<HTMLElement>(`.app.r27 > :is(.main, .th):not([data-parked]) ${TITLES}`)].filter((e) => !e.closest("[inert]") && e.getClientRects().length > 0);
   return all.find((e) => e.matches("#wk-dt, #wk-ovt")) ?? all[0] ?? null;
 }
 

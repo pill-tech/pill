@@ -41,6 +41,8 @@ import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
+import { onHubSwitch } from "../shell/hubSwitch";
+import { afterHandOver } from "../kit/handoff";
 import { useParked, whileShown } from "../thread/parked";
 import { keepPins, pinsKeyOf, warmPins } from "./askWarm";
 import type { Ahead } from "./sendRow";
@@ -75,6 +77,7 @@ export interface AnswerCarry {
 
 /** The asks whose yes was stopped behind the screen by a file someone else changed: Compare opens as they come back. */
 const compareNext = new Map<string, string>();
+onHubSwitch(() => compareNext.clear());
 
 export function AskPin(props: {
   ask: string;
@@ -129,7 +132,8 @@ export function AskPin(props: {
   /** The ask is drawn ahead of being opened, out of sight (`AskPanes.tsx`): its files' list is read, no file is drawn yet. */
   const parked = useParked();
   const [opened, setOpened] = createSignal(!untrack(parked), { ownedWrite: true });
-  createEffect(parked, (away) => void (away || setOpened(true)));
+  // Handed on to from an answer, its words and answers come first: the files are drawn once those have been painted.
+  createEffect(parked, (away) => (away || untrack(opened) ? undefined : afterHandOver(() => setOpened(true))));
   // What was read ahead of opening it (`askWarm.ts`), drawn on the first frame and read again behind it.
   const ahead = untrack(() => warmPins(props.ask, pinsKeyOf(props.pinnedCount, props.pinsRev, props.askRev)));
   const [pins, setPins] = createSignal<readonly DeliverablePinRecord[]>(ahead?.deliverables ?? [], { ownedWrite: true });
@@ -529,14 +533,16 @@ export function AskPin(props: {
     const files = new Map(loaded());
     const unread = list.map((p) => p.deliverable).filter((id) => !files.has(id));
     const member = me();
-    return async () => {
+    // Taken back with Undo while a read is out (`aborted`): nothing of it goes, not the review, and nothing is kept for it.
+    return async (aborted) => {
       if (verdict === "yes") {
         let fresh: readonly DeliverablePinRecord[];
         try {
           fresh = (await readPins({ ask })).deliverables ?? [];
         } catch {
-          return t("asks.pin.couldntCheck");
+          return aborted() ? null : t("asks.pin.couldntCheck");
         }
+        if (aborted()) return null;
         const now = fresh.map((p) => ({ pin: p, live: livePinOf(p, files.get(p.deliverable), member) }));
         const lead = now.map((x) => ({ deliverable: x.pin.deliverable, model: askPinModel({ pin: x.live.pin, me: member, edits: x.live.edits }) })).sort((a, b) => Number(b.model.state === "stale") - Number(a.model.state === "stale"))[0] ?? null;
         const stop = approvalCheck({ shown, fresh: now.map((x) => ({ deliverable: x.pin.deliverable, head: x.live.pin.head_revision ?? x.pin.revision ?? null })), lead });
@@ -547,6 +553,7 @@ export function AskPin(props: {
       }
       if (!unread.length) return null;
       const left = [...(await pinCarries(unread, () => undefined, (id) => readStartFacts(id, undefined, false))).values()];
+      if (aborted()) return null;
       const drafts = left.flatMap((f) => [...f.draftIds]);
       const edits = left.some((f) => f.edits);
       if (drafts.length || edits) await sendDeliverableCommand("deliverable.answer_review", { ask, attached_note_ids: drafts, ...(edits ? { return_edits: true } : {}) });

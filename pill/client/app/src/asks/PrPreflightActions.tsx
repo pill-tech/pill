@@ -94,7 +94,7 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
     const said = settlePrAnswer(deliverable, r);
     if (r.ok && a.action === "merge" && r.output?.settled === false) setMergedOpen(true);
     // Done at the forge and the ask with it: only then is there anything to go on from.
-    if (r.ok && !said && r.output?.settled !== false) props.onSent?.(value, Promise.resolve(null));
+    if (r.ok && !said && r.output?.settled !== false) props.onSent?.(value, Promise.resolve(null), true);
     // Done at the forge, the ask not settled with it: said so, never as if it were.
     if (!said && r.ok && r.output?.settled === false) {
       const done = prDoneWord(a.action, shown?.forge_name ?? t("asks.pr.forge"), false);

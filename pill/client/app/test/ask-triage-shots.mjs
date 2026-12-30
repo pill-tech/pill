@@ -27,13 +27,14 @@ const MODES = [["ink", "dark"], ["paper", "light"]];
 const manifest = { shots: [], failures: [] };
 
 const FACTS = `(() => {
-  const vis = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+  const vis = (e) => !!e && e.getClientRects().length > 0 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
   const v = [...document.querySelectorAll('.main.akv[data-ask]')].find(vis);
   const kh = v && [...v.querySelectorAll('.akv-end > .rq-kh')].find(vis), line = kh?.getBoundingClientRect();
   const small = v && matchMedia('(pointer:coarse)').matches ? [...v.querySelectorAll(':is(.akv-nav, .pgh, .akb) button')].filter(vis).map((b) => [b.getAttribute('aria-label') ?? b.textContent.trim(), Math.round(b.getBoundingClientRect().width), Math.round(b.getBoundingClientRect().height)]).filter(([, w, h]) => w < 44 || h < 44) : [];
   return {
     ask: v?.dataset.ask ?? null, title: v?.querySelector('.akv-t')?.textContent.trim() ?? null, queue: !!v?.hasAttribute('data-review-queue'),
     over: document.documentElement.scrollWidth > innerWidth + 1, main: document.querySelectorAll('.main').length,
+    foot: v ? Math.round(document.querySelector('.app.r27').getBoundingClientRect().bottom - v.getBoundingClientRect().bottom) : 0,
     parked: [...document.querySelectorAll('.akv[data-parked]')].map(vis),
     hints: kh ? [...kh.children].filter((s) => s.getBoundingClientRect().top < line.bottom - 0.5).map((s) => s.textContent.replace(/\\s+/g, ' ').trim()) : null,
     cut: kh ? [...kh.children].map((s) => s.getBoundingClientRect()).filter((s) => s.top < line.bottom - 0.5 && (s.left < line.left - 0.5 || s.right > line.right + 0.5)).length : 0,
@@ -68,6 +69,7 @@ for (const f of FRAMES) {
           ...(at.over ? ["wider than the window"] : []),
           ...(at.cut ? ["a hint cut"] : []),
           ...(at.parked.some(Boolean) ? ["an ask drawn ahead can be seen"] : []),
+          ...(at.foot > 1 ? [`the ask ends ${at.foot}px above the frame's foot`] : []),
           ...(at.dimmed ? ["the ask is dimmed"] : []),
           ...(at.small.length ? [`under 44px: ${J(at.small)}`] : []),
           ...check(at),

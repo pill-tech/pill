@@ -449,7 +449,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
     const e = takeTyped();
     const f = editFault(e, x().channel);
     if (f) return void setWhy(f);
-    if (props.beforeSend && !props.beforeSend(ev)) return;
+    if (props.beforeSend && !props.beforeSend(ev, { kind: "yes" })) return;
     setBusy("send");
     setWhy("");
     const [ask, part] = [askId(), pid()];
@@ -471,7 +471,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
 
   const onNo = async (ev: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(ev)) return;
+    if (props.beforeSend && !props.beforeSend(ev, { kind: "no" })) return;
     setBusy("no");
     setWhy("");
     const [ask, part] = [askId(), pid()];

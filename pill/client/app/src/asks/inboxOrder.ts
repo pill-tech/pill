@@ -34,3 +34,17 @@ export function readyNext(id: () => string, order: Accessor<readonly string[]>, 
     (ids) => void (ids && wantNext(ids)),
   );
 }
+
+/**
+ * How an ask's pane stands (`AskPanes.tsx`), as `data-parked` says it: undefined on screen, `ready` drawn ahead of its turn,
+ * laid out and hidden where it will be shown, "" left, which nothing draws. A pane is drawn for one visit: once shown it is
+ * never ready again.
+ */
+export function parkedAs(parked: Accessor<boolean>): Accessor<"ready" | "" | undefined> {
+  let shown = false;
+  return createMemo(() => {
+    if (parked()) return shown ? "" : "ready";
+    shown = true;
+    return undefined;
+  });
+}

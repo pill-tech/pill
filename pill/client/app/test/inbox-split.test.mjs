@@ -520,7 +520,8 @@ test("the keys' hint on a notice beside the list is an ask's own, and comes and 
       return { words: k.textContent.replace(/\\s+/g, ' ').trim(), type: [s.fontSize, s.fontWeight, s.color, c.fontSize, c.fontWeight, c.color, c.borderRadius, c.height], end: Math.round(n.right - r.right), off: Math.round(Math.abs((r.top + r.bottom - x.top - x.bottom) / 2)) };
     })()`;
     await app.run(`${FACE(asks[0])}.click()`);
-    await app.until(`!!${hint(asks[0])}`, 15_000);
+    // Its answers are drawn a moment after its head, and Enter is said once they are.
+    await app.until(`!!${hint(asks[0])}?.words.includes('Enter Answer')`, 15_000);
     const asked = await app.run(hint(asks[0]));
     const title = (id) => `(() => { const h = ${VIEW(id)}.querySelector('h1.akv-t'), s = getComputedStyle(h); return [s.fontSize, s.fontWeight, s.lineHeight, s.letterSpacing, Math.round(h.getBoundingClientRect().top)]; })()`;
     const askTitle = await app.run(title(asks[0]));

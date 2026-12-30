@@ -15,7 +15,7 @@
 // in a sandbox, for an integration whose owner turned "Other machines and sandboxes" off, the facts say so ("Other
 // machines: Off, Mac Studio only"), and the switch beside them turns it on with the grant, in one write (`enable_proxy`).
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { createMenuController } from "@ui-sdk/solid/menu";
@@ -40,8 +40,8 @@ import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from
 import { KEEP_LIVE, escapeTaken } from "../../asks/PinFrame";
 import { QueueSteps, ReviewQueueBar, ReviewQueueKeys } from "../../asks/ReviewQueueBar";
 import { leftAsk } from "../../asks/cleared";
-import { advanced, clickStart, moved, nextOpen, openedFromList, pressCounts, pressTime, rememberQueue } from "../../asks/focusQueue";
-import { inboxOrder, readyNext } from "../../asks/inboxOrder";
+import { advanced, clickStart, moved, nextOpen, openedFromList, pressCounts, pressSettled, pressTime, rememberQueue } from "../../asks/focusQueue";
+import { inboxOrder, parkedAs, readyNext } from "../../asks/inboxOrder";
 import { RQ_ARROWS, RQ_CONTROLS, RQ_POPUPS, RQ_PRIMARY, classifyReviewQueueKey, completeReviewQueue, exitReviewQueue, inPath, isQueueActedOn, isReviewQueueActive, nextReviewAsk, recordQueueAction, reviewQueuePosition, rqOptionInputs, unrecordQueueAction } from "../../asks/reviewQueue";
 import { isPopoutWindow } from "../../shell/popout";
 import { useParked, whileShown } from "../../thread/parked";
@@ -54,11 +54,13 @@ import type { InboxSweep } from "../../asks/inboxSweep";
 import { reqKey } from "../../asks/sweepApprove";
 import { isLeaving, leave, stay } from "../../asks/leaving";
 import { plainWords } from "../../shell/refusals";
-import { connectionOf, fetchAccessRequest, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, requestLeft, resolveAccessRequest, revokeOnce, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
+import { connectionOf, fetchAccessRequest, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, requestLeft, resolveAccessRequest, revokeOnce, rowsToFollow, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
 import { connectedAs, levelWord, machineIn, namedEntry, offeredLevels, ownLabel, placeKey, policyFor, profileMachine, profileShown, settingsPathOf } from "./catalog";
 import { UNHEARD_HOST, entryLetsIn, hostsOf, othersCannot, othersGate } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { grantsOf, wholeOf } from "./AccessSheet";
+import { grantUndoable, inLane, policyWithout } from "./grantLane";
+import { onHubSwitch } from "../../shell/hubSwitch";
 import { openIntegrations } from "./launch";
 import { runsWhere } from "./ThreadSuggestCard";
 import type { AccessDecision, AccessPolicyRow, AccessRequestRow, Entry, Level, Machine, Place, ProfileRow } from "./types";
@@ -272,20 +274,50 @@ const SEND_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntSendAns
 /** Said when an Undo is refused: the answer stands. */
 const UNDO_FAILED = () => t("settingsInline.accessRequestCard.pillCouldntUndoTryAgain");
 
-/** Writes a place's access to an integration as it was (`was`) before a grant. */
-function putBack(r: AccessRequestRow, e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[]) {
-  const offered = e ? offeredLevels(e) : [];
-  return setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(was, offered), profiles: grantsOf(was, offered, profiles) });
+/** The writes to one place's access to one integration go one after the other (`grantLane.ts`). */
+const laneOf = (r: Pick<AccessRequestRow, "place" | "integration_id">): string => `${placeKey(r.place)}/${r.integration_id}`;
+
+/** What `r`'s place may use of its integration as the copy has it now, everything told of it so far read in. */
+function policyNow(rows: GrantContext["rows"], r: AccessRequestRow): AccessPolicyRow | undefined {
+  flush();
+  return policyFor(rows.policies(), r.place, r.integration_id);
+}
+
+/**
+ * Takes grants to one place back, in their lane: its access as it is by then, less what each of them gave (`was`: what the
+ * place had before the first). What was granted there since stays.
+ */
+function putBack(asked: readonly AccessRequestRow[], e: Entry | undefined, was: AccessPolicyRow | undefined, profiles: readonly ProfileRow[], rows: GrantContext["rows"]) {
+  const r = asked[0]!;
+  return inLane(laneOf(r), async (until) => {
+    const offered = e ? offeredLevels(e) : [];
+    const to = asked.reduce((now, x) => policyWithout(x, was, now), policyNow(rows, r));
+    const followed = rowsToFollow();
+    const a = await setAccess({ place: r.place, integration_id: r.integration_id, ...wholeOf(to, offered), profiles: grantsOf(to, offered, profiles) });
+    until(followed(a.ok ? a.rev : undefined));
+    return a;
+  });
+}
+
+/** Sends an answer to `r` as its lane's turn comes, telling what its place had just before (`had`, for its Undo). */
+function answerInTurn(r: AccessRequestRow, d: AccessDecision, enable: boolean, had?: (was: AccessPolicyRow | undefined) => void) {
+  return inLane(laneOf(r), async (until) => {
+    had?.(policyNow(integrationRows(), r));
+    const followed = rowsToFollow();
+    const a = await resolveAccessRequest(r.id, d, { enable_proxy: enable });
+    until(followed(a.ok ? a.rev : undefined));
+    return a;
+  });
 }
 
 /**
  * An answer given in Inbox, said in a toast (the row leaves the list; the page moves on): what was given and where,
  * Manage to its page in Settings, the thread that asked, and Undo where the record can take it back. A grant is taken
- * back by writing the place's access as it was before (`was`); Allow once by revoking its grant. A Deny has no way back:
- * the request stays answered. `sent`: how the answer ends, when it is said before the hub has taken it (the page moves on
+ * back by writing the place's access without it (`was`: what the place had before); Allow once by revoking its grant. A
+ * Deny has no way back: the request stays answered. `undoable`: whether this answer has one (`grantUndoable`). `sent`: how the answer ends, when it is said before the hub has taken it (the page moves on
  * as it goes): Undo waits for it, and does nothing to one refused. Says the toast's id.
  */
-function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | undefined, known: boolean, sent: Promise<{ ok: boolean }> = Promise.resolve({ ok: true })): string {
+function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | undefined, undoable: boolean, sent: Promise<{ ok: boolean }> = Promise.resolve({ ok: true })): string {
   const r = q.row();
   const e = q.entry();
   if (!r) return "";
@@ -301,7 +333,7 @@ function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | 
   }
   const undo =
     d === "grant_to_project"
-      ? async () => void ((await sent).ok && failed(await putBack(r, e, was(), profiles)))
+      ? async () => void ((await sent).ok && failed(await putBack([r], e, was(), profiles, integrationRows())))
       : async () => {
           if (!(await sent).ok) return;
           // The grant Allow once made is on the request's record once the answer is in.
@@ -314,9 +346,7 @@ function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | 
     actions: [
       ...(path.length ? [{ label: t("settingsInline.multiSource.manage"), primary: true, run: () => openIntegrations(...path) }] : []),
       ...(thread ? [{ label: t("settingsInline.sandboxes.thread"), quiet: true, run: () => openThread(thread, project, { under: null }) }] : []),
-      // A grant's Undo writes back the access read before it: only when that read had come, never an empty guess
-      // that would wipe the place's other grants (M7). Allow once's Undo revokes its own grant, whatever was read.
-      ...(d === "allow_once" || known ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : []),
+      ...(undoable ? [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo }] : []),
     ],
   });
 }
@@ -325,15 +355,16 @@ function answeredToast(q: Told, d: AccessDecision, was: () => AccessPolicyRow | 
  * Answers a request: one press, the hub's answer awaited. A refusal is said in plain words where it was given.
  * `proxy`: other machines are turned on with a grant or Allow once (the owner's switch beside the answers).
  */
-function useAnswer(id: () => string, onDone?: (d: AccessDecision) => void, proxy: () => boolean = () => false) {
+function useAnswer(row: () => AccessRequestRow | null | undefined, onDone?: (d: AccessDecision) => void, proxy: () => boolean = () => false) {
   const [busy, setBusy] = createSignal<AccessDecision | null>(null, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   const [given, setGiven] = createSignal<AccessDecision | null>(null, { ownedWrite: true });
   const answer = async (d: AccessDecision) => {
-    if (busy()) return;
+    const r = row();
+    if (busy() || !r) return;
     setBusy(d);
     setWhy("");
-    const a = await resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) });
+    const a = await answerInTurn(r, d, enablesProxy(d, proxy()));
     setBusy(null);
     if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());
     setGiven(d);
@@ -473,7 +504,7 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
   const [folded, setFolded] = createSignal<boolean | null>(null, { ownedWrite: true });
   const [proxy, setProxy] = createSignal(false, { ownedWrite: true });
   const a = useAnswer(
-    () => props.id,
+    () => q.row(),
     () => {
       setFolded(true);
       requestAnimationFrame(() => head?.focus({ preventScroll: true }));
@@ -580,16 +611,6 @@ function toldOf(r: AccessRequestRow, ctx: GrantContext): Told {
   return { row: () => r, entry: () => entry, name: () => entry?.name ?? t("settingsInline.accessRequestCard.integration"), profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
 }
 
-/** The writes to one place's access to one integration, each after the last: two at once could each undo the other's. */
-const lanes = new Map<string, Promise<unknown>>();
-function inLane<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const mine = (lanes.get(key) ?? Promise.resolve()).then(run);
-  lanes.set(key, mine);
-  const clear = () => void (lanes.get(key) === mine && lanes.delete(key));
-  mine.then(clear, clear);
-  return mine;
-}
-
 /** What was granted, by name: "Resend, GitLab, GitHub"; past three, the first two and how many more. */
 export function grantedNames(names: readonly string[]): string {
   const each = [...new Set(names)];
@@ -610,23 +631,24 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
   setAnsweringRequests((was) => new Set([...was, ...todo.map((r) => r.id)]));
   const byLane = new Map<string, Told[]>();
   for (const r of todo) {
-    const key = `${placeKey(r.place)}/${r.integration_id}`;
+    const key = laneOf(r);
     byLane.set(key, [...(byLane.get(key) ?? []), toldOf(r, ctx)]);
   }
   const done = await Promise.all(
     [...byLane].map(([key, asked]) =>
-      inLane(key, async () => {
-        const first = asked[0]!.row()!;
-        const was = policyFor(ctx.rows.policies(), first.place, first.integration_id);
+      inLane(key, async (until) => {
+        const was = policyNow(ctx.rows, asked[0]!.row()!);
         const known = ctx.rows.policiesLoaded() && ctx.rows.profilesLoaded();
         const granted: Told[] = [];
         const refused: Array<{ id: string; why: string }> = [];
         for (const q of asked) {
+          const followed = rowsToFollow();
           const a = await resolveAccessRequest(q.row()!.id, "grant_to_project");
-          if (a.ok) granted.push(q);
+          const shown = followed(a.ok ? a.rev : undefined);
+          if (a.ok) until(shown), granted.push(q);
           else refused.push({ id: q.row()!.id, why: plainWords(a.reason, SEND_FAILED()) || SEND_FAILED() });
         }
-        return { key, was, known, granted, refused };
+        return { was, known, granted, refused };
       }),
     ),
   );
@@ -641,12 +663,12 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
   const granted = took.flatMap((l) => l.granted).sort((a, b) => at.get(a.row()!.id)! - at.get(b.row()!.id)!);
   if (refused.length) toast({ text: refused.length === 1 ? refused[0]!.why : t("settingsInline.accessRequestCard.accessRequestsNotGranted", { n: refused.length }), subtitle: refused.length === 1 ? undefined : refused[0]!.why, tone: "fault" });
   const one = granted.length === 1 ? granted[0]! : null;
-  if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", () => took[0]!.was, took[0]!.known);
+  if (one && !withAsks && !refused.length) answeredToast(one, "grant_to_project", () => took[0]!.was, grantUndoable("grant_to_project", took[0]!.known, false));
   else if (granted.length) {
     // Home's Inbox holds every project's: each row says where, once they are not all in one place.
     const places = new Set(granted.map((q) => placeKey(q.row()!.place))).size > 1;
     const undo = async () => {
-      const back = await Promise.all(took.map((l) => inLane(l.key, () => putBack(l.granted[0]!.row()!, l.granted[0]!.entry(), l.was, l.granted[0]!.profiles()))));
+      const back = await Promise.all(took.map((l) => putBack(l.granted.map((q) => q.row()!), l.granted[0]!.entry(), l.was, l.granted[0]!.profiles(), ctx.rows)));
       if (back.some((a) => !a.ok)) toast({ text: UNDO_FAILED(), tone: "fault" });
     };
     toast({
@@ -766,6 +788,7 @@ export function AccessRequestGroup(props: { where: InboxScopeId; showProject: bo
 
 /** Why the hub refused each request's last answer, said on it as it opens again; gone with its next answer. */
 const refusals = new Map<string, string>();
+onHubSwitch(() => refusals.clear());
 
 /**
  * The request's page in Inbox (`#/needs/<request>`): the ask's own page, with a choice of three answers, each saying
@@ -781,11 +804,20 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   const q = useRequest(() => props.id);
   /** Drawn ahead of its turn, or just left (`AskPanes.tsx`): out of sight, it takes no key and no focus. */
   const parked = useParked();
+  const stands = parkedAs(parked);
   const [pick, setPick] = createSignal<AccessDecision>("grant_to_project");
   const [proxy, setProxy] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal(untrack(() => refusals.get(props.id) ?? ""), { ownedWrite: true });
-  const open = () => !!q.row() && isOpen(q.row()!);
-  const decision = () => q.row()?.decision;
+  /** Open to be answered: never while an answer given here is still on its way (another grant to the same place goes first). */
+  const open = () => !!q.row() && isOpen(q.row()!) && !isLeaving(props.id);
+  /** The answer given here, while it is on its way. */
+  const [given, setGiven] = createSignal<AccessDecision | undefined>(undefined, { ownedWrite: true });
+  const decision = () => q.row()?.decision ?? given();
+  // Answered, wherever it was: a refusal of before is nothing to say of it any more.
+  createEffect(
+    () => !!q.row() && !isOpen(q.row()!),
+    (done) => void (done && refusals.delete(props.id)),
+  );
   const group = `irq-${props.id}`;
   const asks = () => t("settingsInline.accessRequestCard.giveAccess", { place: q.place() });
   // By what they say: any project's row written makes the projects anew, and a list of new objects would draw the
@@ -835,8 +867,8 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   /** A Quick review's row is its bar alone, with no trail before it; a pop-out has no bar and keeps its trail (`AskView.tsx`). */
   const rqRow = () => rqOn() && !isPopoutWindow();
   let lastOrder: string[] = [];
-  createEffect(order, (o) => {
-    if (!o.includes(props.id)) return;
+  createEffect(() => (parked() ? null : order()), (o) => {
+    if (!o?.includes(props.id)) return;
     lastOrder = o;
     rememberQueue(o);
   });
@@ -884,36 +916,39 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     const r = q.row();
     const id = props.id;
     if (!r || !open() || gone || parked()) return;
-    // One that came by itself, or under the bounce of the press before it, takes a press a moment later (`focusQueue.ts`).
-    if (!pressCounts(`ask:${id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e))) return;
+    const known = q.policyKnown();
+    const enable = enablesProxy(d, !!q.onlyOn() && !q.cannot() && proxy());
+    const undoable = grantUndoable(d, known, enable);
+    // One that came by itself, or under the bounce of the press before it, takes a press a moment later (`focusQueue.ts`),
+    // and later still an answer no Undo takes back.
+    if (!(undoable ? pressCounts : pressSettled)(`ask:${id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e))) return;
     // Read now: this view is gone by the time the hub answers.
     const now = { entry: q.entry(), name: q.name(), profile: q.profile(), profiles: q.profiles(), place: q.place(), project: q.projectId() };
     const told: Told = { row: () => r, entry: () => now.entry, name: () => now.name, profile: () => now.profile, profiles: () => now.profiles, place: () => now.place, projectId: () => now.project };
-    const known = q.policyKnown();
-    const enable = enablesProxy(d, !!q.onlyOn() && !q.cannot() && proxy());
     refusals.delete(id);
     setWhy("");
     // What the place had, for Undo, is read as this answer's turn comes: after any grant before it to the same place and
     // integration, so taking this one back never takes that one with it.
     let was: AccessPolicyRow | undefined;
-    const going = inLane(`${placeKey(r.place)}/${r.integration_id}`, () => {
-      was = policyFor(integrationRows().policies(), r.place, r.integration_id);
-      return resolveAccessRequest(id, d, { enable_proxy: enable });
-    });
+    const going = answerInTurn(r, d, enable, (had) => (was = had));
     requestLeft(id, going);
     hapticNotify("success");
-    leave(id);
-    const said = answeredToast(told, d, () => was, known, going);
+    const mine = {};
+    leave(id, mine);
+    setGiven(d);
+    const said = answeredToast(told, d, () => was, undoable, going);
     const went = goOn();
     void going.then((a) => {
-      stay(id);
+      stay(id, mine);
       if (a.ok) return;
       hapticNotify("warning");
+      setGiven(undefined);
       const words = plainWords(a.reason, SEND_FAILED()) || SEND_FAILED();
-      refusals.set(id, words);
       unrecordQueueAction(id);
       dismissToast(said);
+      // Still on it: said here, and nothing is kept for another visit.
       if (went === undefined) return void setWhy(words);
+      refusals.set(id, words);
       toast({ text: words, tone: "fault" });
       const s = untrack(place).screen;
       if (s.kind !== "needs" || (s.ask ?? null) !== went) return;
@@ -1040,7 +1075,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   );
   const keys = () => <ReviewQueueKeys root={() => rootEl} answerable={open()} snoozable={false} single={expanded() || !queued()} beside={besideAgain()} closes={!expanded() && !rqOn()} />;
   return (
-    <div ref={(el: HTMLDivElement) => (rootEl = el)} class={{ main: !parked(), nar: true, akv: true, "um-int-rqp": true }} data-parked={parked() ? "" : undefined} data-keys={!isPopoutWindow() ? "" : undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={expanded() ? "" : undefined} data-ask={props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
+    <div ref={(el: HTMLDivElement) => (rootEl = el)} class={{ main: stands() !== "", nar: true, akv: true, "um-int-rqp": true }} data-parked={stands()} aria-hidden={parked() ? "true" : undefined} inert={parked() ? true : undefined} data-keys={!isPopoutWindow() ? "" : undefined} data-review-queue={rqRow() ? "" : undefined} data-single-expand={expanded() ? "" : undefined} data-ask={stands() === "ready" ? "" : props.id} data-state={q.row() ? (open() ? "open" : "answered") : undefined}>
       <Show
         when={phone()}
         fallback={

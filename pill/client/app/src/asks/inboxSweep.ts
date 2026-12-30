@@ -55,6 +55,8 @@ export interface InboxSweepOpts {
   tickable: (key: string) => boolean;
   /** A row that is only ever answered by itself. */
   risky: (key: string) => boolean;
+  /** A row whose answer nothing takes back (`recall.ts`): its press waits longer, though it may be swept with others. */
+  final?: (key: string) => boolean;
   /** What answering these rows does, for the count: a verb and how many, in the order said. */
   says: (keys: string[]) => SweepWord[];
   /** Answers these rows, in order. */
@@ -339,8 +341,8 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     const ok = (many ? keys.filter((k) => !opts.risky(k)) : keys).filter(opts.tickable);
     if (ok.length) opts.approve(ok);
   };
-  /** Whether a press on a row's tick that began at `at` counts: a row that goes by itself (`risky`) waits longer, as on its ask. */
-  const counts = (key: string, at: number): boolean => (opts.risky(key) ? pressSettled : pressCounts)(`row:${keyId(key)}`, at);
+  /** Whether a press on a row's tick that began at `at` counts: one that goes by itself, or that no Undo takes back, waits longer, as on its ask. */
+  const counts = (key: string, at: number): boolean => (opts.risky(key) || opts.final?.(key) ? pressSettled : pressCounts)(`row:${keyId(key)}`, at);
   const tick = (key: string, e: MouseEvent) => {
     e.stopPropagation();
     // A click with no press of a pointer (the keyboard's) is never a release's.

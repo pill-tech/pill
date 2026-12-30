@@ -252,7 +252,7 @@ test("AskView: the queue's keys run only in a session, after every guard the ask
   assert.equal(v.match(/<ReviewQueueKeys /g).length, 1);
   assert.match(v, /<Show when=\{queued\(\) && pos\(\) >= 0 && !rqOn\(\)\}>\s*<QueueSteps at=/);
   assert.match(v, /data-review-queue=\{rqRow\(\) \? "" : undefined\}/, "never in a pop-out, which has no bar for it");
-  assert.match(v, /class=\{\{ main: !parked\(\), nar: true, akv: true \}\} data-parked=\{parked\(\) \? "" : undefined\}/, "the view's classes kept; one drawn ahead is never the page's main");
+  assert.match(v, /class=\{\{ main: stands\(\) !== "", nar: true, akv: true \}\} data-parked=\{stands\(\)\} aria-hidden=\{parked\(\) \? "true" : undefined\} inert=\{parked\(\) \? true : undefined\}/, "the view's classes kept, on one drawn ahead too, which takes and says nothing");
   // No trail in a session but in a pop-out, which has no bar; the keys at the row's end.
   assert.match(v, /const rqRow = \(\) => rqOn\(\) && !isPopoutWindow\(\);/);
   assert.equal(v.match(/<ScreenTrail /g).length, 2);
@@ -443,7 +443,7 @@ test("M3: an answer that never landed is no longer counted (a cleared session ru
 
   const v = code(read("asks/AskView.tsx"));
   // M3a (an answer landing after ← or → counts once, in the session it was sent in) is proven in Chrome below.
-  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id\);\s*unrecordQueueAction\(id\);/, "refused or undone: never counted");
+  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id, token\);\s*(?:\/\/[^\n]*\n\s*)*if \(token\.over\) return void unsay\(taken, s\.taken\);\s*unrecordQueueAction\(id\);/, "refused or undone: never counted, but by an answer given since");
   // M3b: ← and → step over an ask already acted on, and the bar's Previous and Next read the same order (Minor 1).
   assert.match(v, /const rqOrder = \(\) => \(rqOn\(\) \? order\(\)\.filter\(\(id\) => id === props\.id \|\| !isQueueActedOn\(id\)\) : order\(\)\);/);
   assert.match(v, /const step = \(d: number\) => \{\s*const o = rqOrder\(\);\s*const i = o\.indexOf\(props\.id\);/);
@@ -611,7 +611,7 @@ test("M7: one fromChannel, in focusQueue.ts, re-exported by AskOrigin and used b
 test("M9: the hints read again only for the ask's own changes, never a pal, the hints, a menu, a dialog or a modal", () => {
   assert.equal(RQ.RQ_KEYS_IGNORED, '.pal-l1, .rq-kh, [aria-modal="true"], dialog[open], [role="menu"], [role="dialog"]');
   const bar = code(read("asks/ReviewQueueBar.tsx"));
-  assert.match(bar, /new MutationObserver\(\(records\) => \{\s*if \(!records\.some\(\(m\) => rqMatters\(m, root\)\)\) return;\s*if \(!frame\) frame = requestAnimationFrame\(read\);/, "scoped to the ask's root");
+  assert.match(bar, /new MutationObserver\(\(records\) => \{\s*if \(!records\.some\(\(m\) => rqMatters\(m, root\)\)\) return;\s*if \(!frame\) frame = requestAnimationFrame\(look\);/, "scoped to the ask's root");
 });
 
 test("M1: the Enter hint says what Enter does: nothing while What changes? is open, never its send; Compare, Answer, or nothing on a held button", () => {

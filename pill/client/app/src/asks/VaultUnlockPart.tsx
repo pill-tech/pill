@@ -87,7 +87,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     if (yes && locked && !typed) return void proof?.focus();
     // Never held to be sent later: what was typed stays, and nothing goes out.
     if (yes && locked && !lineUp()) return say(noLine(), "proof");
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: yes ? "yes" : "no" })) return;
     proof?.wipe();
     setWhy("");
     setBusy(yes ? "yes" : "no");

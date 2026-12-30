@@ -97,6 +97,9 @@
 .phn .akv-m:has(>.ask-from){flex-wrap:wrap}
 .phn .akn-h>.akv-m{flex-wrap:wrap;row-gap:8px}
 .phn .akv-m>.akv-from.ask-from{order:-1;flex-basis:100%}
+/* An access request in a Quick review has Open thread alone beside where it came from: one icon never takes a line. */
+.phn .um-int-rqp .akv-m:has(>.ask-from:first-child+.akv-acts:last-child){flex-wrap:nowrap}
+.phn .um-int-rqp .akv-m>.akv-from.ask-from:first-child:has(+.akv-acts:last-child){flex:1 1 0}
 .phn .akv-from:has(.ask-from-l~:is(.ask-from-l,.ask-from-i))>.akp{max-width:30cqi}
 
 /* Answered or withdrawn: a quiet mark, the app's step and its text, never a colour of its own. */
@@ -187,9 +190,15 @@
 /* ---- The keys, beside "3 of 10" (N3): a hint, not a control; one line, 8px clear of the stepper; only for a mouse that
    hovers on a column over 560px (a 592px pane, its rows 16px in from each side), never a finger or the phone ---- */
 .bd .main.akv{container:akv-pane/inline-size}
-/* An ask drawn ahead of its turn, or just left (AskPanes.tsx): out of sight, wherever the Inbox is opened from. Said here
-   too: a thread's own rule (thread-lineage.css) comes only with the thread screen. */
-.akv[data-parked]{display:none !important}
+/* An ask just left (AskPanes.tsx) is not drawn, wherever the Inbox is opened from. Said here too: a thread's own rule
+   (thread-lineage.css) comes only with the thread screen. One made ready for its turn stands where it will be shown, in
+   the same cell of the frame and as big, styled and laid out, and clear, so nothing in it can show through; `inert`
+   (AskView.tsx) keeps every press and the focus out of it. Shown, it is only painted. */
+.akv[data-parked=""]{display:none !important}
+.akv[data-parked="ready"]{opacity:0 !important;z-index:-1}
+/* The phone's frame is a column, not cells: there it stands behind the ask on screen, as big as the frame, and takes no
+   room from it. */
+.app.phn>.akv[data-parked="ready"]{position:absolute !important;inset:0 !important}
 /* The shell names the same element's container for the other screens (sidebar-ux.css, `pane mn main`, 0,4,0), more
    specifically than the line above: the ask keeps its own name beside theirs, as Files does (files-explorer.css), or
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */

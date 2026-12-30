@@ -1096,7 +1096,7 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   const row = source("asks/sendRow.ts");
   // A batch answered part by part is felt once, as a whole: each part's own answer is quiet.
   assert.equal((row.match(/await answered\([^;]*, undefined, QUIET\);/g) ?? []).length, 2);
-  assert.match(row, /settle: trackAnswer\(taken, felt\(settle\)\)/);
+  assert.match(row, /settle: trackAnswer\(taken, over\(felt\(settle\)\)\)/);
   assert.match(row, /send\("ask\.answer_many", \{ answers: sent, through: "web" \}\)\)\);\s*\} catch \(e\) \{[\s\S]{0,240}?\}\s*\/\/ Sent: felt now[^\n]*\n\s*\/\/ `quiet`: felt already[^\n]*\n\s*if \(!opts\?\.quiet\) hapticNotify\("success"\);/);
   assert.match(row, /if \(!s\.ok && !s\.undone\) hapticNotify\("warning"\);/);
   assert.match(row, /out = await sendRowPlan\(ask, list, yes\);\s*\} catch \(e\) \{[^}]*hapticNotify\("warning"\);\s*throw e;\s*\}\s*if \(!out\.ok\) hapticNotify\("warning"\);/, "refused or rejected: a warning");

@@ -837,9 +837,10 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
               <Show when={(shown() as { notice?: string }).notice} keyed>
                 {(id) => <NoticeView id={id} />}
               </Show>
-              {/* The ask open, and the next ones drawn ahead of it out of sight, so an answer only shows the next. */}
-              <Show when={!!(shown() as { ask?: string }).ask}>
-                <AskPanes id={(shown() as { ask?: string }).ask} />
+              {/* The ask open, and the next ones drawn ahead of it out of sight, so an answer only shows the next. Afresh in
+                  another Inbox: each pane keeps to the order of the one it was drawn in. */}
+              <Show when={(shown() as { ask?: string }).ask ? inboxOf() : null} keyed>
+                {(_where) => <AskPanes id={(shown() as { ask?: string }).ask} />}
               </Show>
             </Match>
             <Match when={shown().kind === "outcome"}>

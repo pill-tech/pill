@@ -474,7 +474,11 @@ function raise(): void {
   // The member is in a toast (its Undo focused): raising it again would take the focus out from under them.
   if (host.contains(document.activeElement)) return;
   try {
-    if (host.matches(":popover-open")) host.hidePopover();
+    if (host.matches(":popover-open")) {
+      // Up already, with nothing else in the top layer: over everything as it is, and the page need not be laid out again.
+      if (document.querySelectorAll(":popover-open, dialog:modal, :fullscreen").length === 1) return;
+      host.hidePopover();
+    }
     host.showPopover();
   } catch {
     // A browser with no popover: the host stays where it is, at its z-index.

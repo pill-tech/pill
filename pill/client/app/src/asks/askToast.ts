@@ -11,10 +11,9 @@
 // Review changes when it was rewritten, Retry and Details when the hub was not reached.
 
 import type { Row } from "@pill/sync";
-import { isRemoteJobChange } from "./refusalWords";
 import type { FaultKind } from "./refusalWords";
 import { choicesOf } from "./quick";
-import { routineOf } from "./sweepApprove";
+import { canRecallAll } from "./recall";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownLine, plainMarkdownTitle } from "../kit/plainMarkdown";
 import { t } from "../i18n/t";
@@ -49,7 +48,7 @@ export type About = {
   fileCount?: number;
   /** A multi-part ask answered in part: every part, answered or not. */
   parts?: Array<{ label: string; done: boolean }>;
-  /** False when what was done cannot be taken back (a message already out, a routine made and on): no Undo. */
+  /** False when what was done cannot be taken back (`recall.ts`: a message already out, a routine made and on): no Undo. */
   recallable?: boolean;
 };
 
@@ -324,6 +323,10 @@ export function aboutAsk(
   };
   // Answered in part: a required part is still open after this answer.
   const parts = ctx.parts ?? [];
+  const waits = ask.together === true && parts.some((p) => p.required && !p.done);
+  // An answer the hub acts on as it is given is never taken back (`recall.ts`): no Undo is offered for it. No value of its
+  // own said: a yes, or a no, as the whole was.
+  if (!canRecallAll(taken.map((x) => ({ part: x.part, value: x.value ?? { kind: ctx.approve ? "yes" : "no" } })), waits)) base.recallable = false;
   if (parts.length > 1 && parts.some((p) => p.required && !p.done)) return { ...base, kind: "partial", parts: parts.map((p) => ({ label: plainMarkdownLine(p.label) || p.label, done: p.done })) };
   if (taken.length !== 1) return { ...base, kind: "answer" };
   const { part, value } = taken[0]!;
@@ -332,12 +335,6 @@ export function aboutAsk(
   const said = str(v.kind);
   switch (kindOf(part)) {
     case "change":
-      // A routine proposal approved is made and turned on, and its answer used, in the same step (`routine.rs`); so is
-      // a remote command approved (once or Always), which starts at once: the hub refuses to take either back, so
-      // neither offers Undo (an Always is taken back by revoking its approval in Places). Declined, it is taken back
-      // as any answer.
-      if ((routineOf(part) || isRemoteJobChange(part)) && said !== "no" && ctx.approve) return { ...base, kind: "approval", recallable: false };
-      return { ...base, kind: "approval" };
     case "approve":
     case "spend":
     case "script":
@@ -355,8 +352,6 @@ export function aboutAsk(
         kind: "draft",
         recipient: str(s.recipient) || undefined,
         channelName: str(s.channel) ? channelName(str(s.channel)) : undefined,
-        // A message gone out is out: Undo only where the ask says it can be recalled.
-        recallable: said === "no" ? true : s.recallable === true,
       };
     case "page":
     case "sign_off":

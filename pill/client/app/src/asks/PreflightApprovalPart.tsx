@@ -189,7 +189,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
   const [why, setWhy] = createSignal("");
   const act = async (kind: "yes" | "no", e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind })) return;
     setBusy(kind);
     setWhy("");
     const [ask, part] = [askId(), pid()];
@@ -201,7 +201,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
   };
   /** A pull request's quiet Decline: the ask's own No, held as any press is. */
   const declinePr = async (e: Event): Promise<string> => {
-    if (props.beforeSend && !props.beforeSend(e)) return "";
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return "";
     const [ask, part] = [askId(), pid()];
     const first = await props.ensureActive?.({ kind: "no" });
     if (first) return first;

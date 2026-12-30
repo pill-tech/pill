@@ -57,7 +57,7 @@ export const UNCLOSED_TTL_MS = 3000;
 /** A strip that scrolls sideways by its own say: a swipe begun on it is the strip's. */
 const SCROLLS_X = "[data-scroll-x]";
 /** The pane in front, which follows the finger. */
-export const PANE = ".app.r27 > :is(.main, .th:not([data-parked]))";
+export const PANE = ".app.r27 > :is(.main, .th):not([data-parked])";
 /** How long a spring after the finger lets go takes, at least and at most (ms). */
 export const SPRING_MIN_MS = 140;
 export const SPRING_MAX_MS = 320;

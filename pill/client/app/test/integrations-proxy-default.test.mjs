@@ -226,8 +226,8 @@ test("an access request from elsewhere, where its owner turned other machines of
   assert.ok(card.includes('<Toggle class="um-int-only-on" label="Other machines and sandboxes" hint={enableHint(props.entry?.name ?? "it")} checked={props.on}'));
   assert.equal(card.match(/const \[proxy, setProxy\] = createSignal\(false, \{ ownedWrite: true \}\);/g).length, 2, "off until turned, on the card and the page");
   assert.equal(card.match(/!!q\.onlyOn\(\) && !q\.cannot\(\) && proxy\(\)/g).length, 2, "sent only where it is off, the thread runs elsewhere, and its machine can let it in");
-  assert.ok(card.includes("resolveAccessRequest(id(), d, { enable_proxy: enablesProxy(d, proxy()) })"), "the card");
-  assert.ok(card.includes("const enable = enablesProxy(d, !!q.onlyOn() && !q.cannot() && proxy());") && card.includes("resolveAccessRequest(id, d, { enable_proxy: enable })"), "the page");
+  assert.ok(card.includes("await answerInTurn(r, d, enablesProxy(d, proxy()))") && card.includes("await resolveAccessRequest(r.id, d, { enable_proxy: enable })"), "the card");
+  assert.ok(card.includes("const enable = enablesProxy(d, !!q.onlyOn() && !q.cannot() && proxy());") && card.includes("answerInTurn(r, d, enable, (had) => (was = had))"), "the page");
   assert.match(card, /Open \{e\(\)\.name\}/);
   assert.doesNotMatch(card, /runs only on|until “Other machines/, "no sentence for a status");
   // The one call: enable_proxy sent only when asked, and never with a Deny.

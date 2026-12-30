@@ -189,7 +189,7 @@ export function CardApprovalPart(props: {
 
   const act = async (choice: ShareChoice, e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "chosen", options: [choice] })) return;
     const yes = choice === "allow_once" || choice === "always" ? choice : null;
     if (yes && !canAllow()) return;
     const given = yes && state() === "ready" ? password() : "";

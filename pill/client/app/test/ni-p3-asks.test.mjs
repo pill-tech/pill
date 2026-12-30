@@ -856,7 +856,7 @@ test("NI-W5: on the ask's page Answer in words ends the draft's own answers; the
   const at = view.indexOf("<OutwardDraftPart");
   const mount = view.slice(at, at + 2000);
   assert.match(mount, /^<OutwardDraftPart [^\n]*trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
-  assert.match(mount, /class="ask akv-ctl od-words"[\s\S]*words=\{false\} note beforeSend=\{ownSend\}/, "notes on what the ask brings still show there");
+  assert.match(mount, /class="ask akv-ctl od-words"[\s\S]*words=\{false\} note beforeSend=\{\(e, value\) => ownSend\(p\(\), e, value\)\}/, "notes on what the ask brings still show there");
 });
 
 // ------------------------------------------------------------------ NI-W4 Step 4 (F10): the vault's profile, by its own name

@@ -259,7 +259,7 @@ function activeHead(): DOMRect | null {
 
 /** The pane a screen draws in on a desktop or a tablet (never the sidebar): where a fixed offline bar is kept, with no header found. */
 function activePane(): DOMRect | null {
-  for (const p of document.querySelectorAll<HTMLElement>(".scr.app > .main, .scr.app > .th:not([data-parked])")) {
+  for (const p of document.querySelectorAll<HTMLElement>(".scr.app > :is(.main, .th):not([data-parked])")) {
     const r = p.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && p.checkVisibility()) return r;
   }

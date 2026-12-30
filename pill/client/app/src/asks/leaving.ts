@@ -6,21 +6,26 @@
 
 import { createSignal } from "solid-js";
 
-const [leaving, setLeaving] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
+/** Each ask that leaves, with the send it leaves by: only that one's end lets it wait again, never an older one's. */
+const [leaving, setLeaving] = createSignal<ReadonlyMap<string, object>>(new Map(), { ownedWrite: true });
 
 /** Whether the ask's answer is given and still on its way to be sent. Read in a tracked scope, wakes it when that changes. */
 export const isLeaving = (ask: string): boolean => leaving().has(ask);
 
-/** The member answered `ask`, and its answer goes once what is ahead of it has. */
-export function leave(ask: string): void {
-  setLeaving((was) => (was.has(ask) ? was : new Set([...was, ask])));
+/** The member answered `ask`, and its answer (`by`, the send's own token) goes once what is ahead of it has. */
+export function leave(ask: string, by: object): void {
+  setLeaving((was) => (was.get(ask) === by ? was : new Map(was).set(ask, by)));
 }
 
-/** The answer went, or never will: the copy alone says how the ask stands. */
-export function stay(ask: string): void {
+/**
+ * The answer went, or never will: the copy alone says how the ask stands. `by`: the send that ended, which lets go of its
+ * own hold alone; none, whichever holds it (Undo).
+ */
+export function stay(ask: string, by?: object): void {
   setLeaving((was) => {
-    if (!was.has(ask)) return was;
-    const next = new Set(was);
+    const holds = was.get(ask);
+    if (!holds || (by && holds !== by)) return was;
+    const next = new Map(was);
     next.delete(ask);
     return next;
   });

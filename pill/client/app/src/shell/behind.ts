@@ -14,7 +14,7 @@ let kept: { file: string; still: Still } | null = null;
 const finger = (): boolean => typeof matchMedia === "function" && matchMedia("(any-pointer: coarse)").matches;
 
 /** The frame's own parts: its list, its rail, its panes, its dock. */
-const PARTS = ":scope > :is(.sh, .rail, .col, .sft, .main, .th:not([data-parked]), .u-dock)";
+const PARTS = ":scope > :is(.sh, .rail, .col, .sft, .main:not([data-parked]), .th:not([data-parked]), .u-dock)";
 
 /** The screen on show now, kept for the file about to open over it: all of the frame, an iPad's sidebar with it. */
 export function keepBehind(file: string): void {

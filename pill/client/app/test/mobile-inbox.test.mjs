@@ -590,7 +590,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.ok(!src.includes("sweepRange") && !src.includes("pressCounts") && !src.includes("answerRows"), "no sweep, guard or send of its own");
   const guard = read("asks/inboxSweep.ts");
   assert.match(guard, /if \(!counts\(key, clickStart\(e\)\)\) return;/);
-  assert.match(guard, /\(opts\.risky\(key\) \? pressSettled : pressCounts\)\(`row:\$\{keyId\(key\)\}`, at\)/, "what no Undo takes back waits longer");
+  assert.match(guard, /\(opts\.risky\(key\) \|\| opts\.final\?\.\(key\) \? pressSettled : pressCounts\)\(`row:\$\{keyId\(key\)\}`, at\)/, "what no Undo takes back waits longer");
   // Notices are dismissed with Undo (the shared batch), one or all.
   assert.match(src, /dropNotices\(\[id\], "dismissed", focusBack\)/);
   assert.match(src, /"cleared",/);

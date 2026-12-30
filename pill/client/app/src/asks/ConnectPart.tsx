@@ -219,7 +219,7 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
   const [why, setWhy] = createSignal("");
   const notNow = async (e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return;
     setBusy(true);
     setWhy("");
     const [ask, part] = [askId(), pid()];

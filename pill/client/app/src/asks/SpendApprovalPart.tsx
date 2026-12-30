@@ -120,7 +120,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
   const deny = async (e: Event) => {
     if (busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "no" })) return;
     setBusy("deny");
     setWhy("");
     const [ask, part] = [askId(), pid()];

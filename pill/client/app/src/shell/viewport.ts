@@ -1497,7 +1497,7 @@ export function watchPane(app: HTMLElement): () => void {
     const turned = wide === phoneNow;
     wide = !phoneNow;
     // Never the Inbox's list kept out of sight (App.tsx `inboxKept`): it has no width to tell, and keeps the tokens it had.
-    const now = [...app.querySelectorAll(":scope > .main:not([hidden]), :scope > .th:not([data-parked])")];
+    const now = [...app.querySelectorAll(":scope > .main:not([hidden], [data-parked]), :scope > .th:not([data-parked])")];
     const sh = app.querySelector(":scope > .sh");
     const akn = app.querySelector(":scope > .main.akn:not([hidden]) > .akn-l");
     // Marked at once, before the frame is drawn: a pane or a head drawn anew never shows a frame without its tokens. A

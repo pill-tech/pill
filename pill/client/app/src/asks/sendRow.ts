@@ -93,15 +93,39 @@ export function trackAnswer(entries: readonly Taken[], settle: Promise<Settled>)
   return settle;
 }
 
-/** The asks Undo was pressed for while their answer sent at once was still on its way: what is left of it stays unsent. */
-const undone = new Set<string>();
+/**
+ * One answer sent at once, from the press to its end. Undo cancels it for good (`undone`): whatever of it had not gone by
+ * then never goes, however soon the ask is answered again. `over`: a newer answer to the same ask has begun since, and
+ * what becomes of the ask is that one's to say.
+ */
+export interface AtOnce {
+  undone: boolean;
+  over: boolean;
+}
+
+/** Every answer sent at once and not ended, by its ask: one Undo cancelled may still be ending as the next begins. */
+const live = new Map<string, Set<AtOnce>>();
+
+function begin(ask: string): AtOnce {
+  const mine: AtOnce = { undone: false, over: false };
+  const all = live.get(ask) ?? new Set();
+  for (const before of all) before.over = true;
+  live.set(ask, all.add(mine));
+  return mine;
+}
+
+function end(ask: string, one: AtOnce): void {
+  const all = live.get(ask);
+  if (all?.delete(one) && !all.size) live.delete(ask);
+}
 
 /**
- * Undo was pressed for `ask`: an answer to it still on its way sends nothing more (an ask the record answers only part by
- * part stops before its next part), so a take-back never meets an answer that was sent after it.
+ * Undo was pressed for `ask`: an answer to it still on its way sends nothing more (one waiting on its pinned files never
+ * goes, and an ask the record answers only part by part stops before its next part), so a take-back never meets an answer
+ * that was sent after it.
  */
 export function markUndone(ask: string): void {
-  undone.add(ask);
+  for (const one of live.get(ask) ?? []) one.undone = true;
   // The ask is the member's to answer again at once: a press on it never waits on the answer Undo took back.
   atOnce.delete(ask);
   // One still waiting to be sent never will be: the ask waits again now.
@@ -114,24 +138,31 @@ export function markUndone(ask: string): void {
  * Undo lets the ask go at once (`markUndone`), and an earlier send ending after a newer one began never lets go of the
  * newer's (`endAtOnce`).
  */
-const atOnce = new Map<string, object>();
+const atOnce = new Map<string, AtOnce>();
 
 /** Begins an answer sent at once to `ask`: its token, or null while one sent before is still on its way. */
-export function beginAtOnce(ask: string): object | null {
+export function beginAtOnce(ask: string): AtOnce | null {
   if (atOnce.has(ask)) return null;
-  const token = {};
+  const token = begin(ask);
   atOnce.set(ask, token);
   return token;
 }
 
 /** The answer sent at once with `token` has ended: `ask` takes a press again, unless a newer send holds it now. */
-export function endAtOnce(ask: string, token: object): void {
+export function endAtOnce(ask: string, token: AtOnce): void {
+  end(ask, token);
   if (atOnce.get(ask) === token) atOnce.delete(ask);
 }
 
 /** Whether an answer sent at once to `ask` is still on its way (`beginAtOnce`). */
 export function atOnceNow(ask: string): boolean {
   return atOnce.has(ask);
+}
+
+/** `ask` waits in no list while the answer sent at once to it is on its way (`leaving.ts`), if one is. */
+export function leaveAtOnce(ask: string): void {
+  const token = atOnce.get(ask);
+  if (token) leave(ask, token);
 }
 
 /** An ask the record answers only part by part, never in a batch (`quick.ts`): its batch is never sent at once. */
@@ -174,16 +205,19 @@ export function goesAtOnce(ask: string, answers: readonly { part: Row; value: Re
  * Sends `answers` for `ask` in one `ask.answer_many` now, in this call (the copy draws them at once), and returns what
  * the toast can take back (`taken`, every part sent) with how it ends (`settle`). Taken, each part lets go of what it
  * held; answered only part by part (`left_asks`), each goes as its own button sends it, stopping at the first refused;
- * refused, why is said on each part and what it held stays. Call it only when `goesAtOnce` says so.
+ * refused, why is said on each part and what it held stays. Call it only when `goesAtOnce` says so. `by`: the send this is
+ * (`beginAtOnce`); none: one of its own.
  */
-export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], opts?: { quiet?: boolean }): { taken: Taken[]; settle: Promise<Settled> } {
+export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], opts?: { quiet?: boolean; by?: AtOnce }): { taken: Taken[]; settle: Promise<Settled> } {
   const sent = answers.map((p) => {
     // The comment's files and references go with each answer (`note_files`, `note_refs`), as its own button sends them.
     const { value, note, ...carried } = joinNotes(ask, p.part, p.value);
     return { ask, part: p.part, value, ...(note ? { note } : {}), ...carried, ...expectRev(ask, p.part) };
   });
   const taken = sent.map((a) => ({ ask, part: a.part }));
-  undone.delete(ask);
+  const by = opts?.by ?? begin(ask);
+  /** One of its own ends here; the screen's, where the screen says so (`endAtOnce`). */
+  const over = <T,>(settle: Promise<T>): Promise<T> => (opts?.by ? settle : settle.finally(() => end(ask, by)));
   stopSeen(ask);
   const refuse = (why: string, rewritten: boolean, got: Taken[] = [], stopped: string | null = null): Settled => {
     // One change stopped the rest: why is that one's alone.
@@ -202,7 +236,7 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], op
   try {
     out = withOnce(answering([ask], send("ask.answer_many", { answers: sent, through: "web" })));
   } catch (e) {
-    return { taken, settle: trackAnswer(taken, felt(Promise.resolve(refuse(refusalWords(e instanceof Error ? e.message : "connection"), false)))) };
+    return { taken, settle: trackAnswer(taken, over(felt(Promise.resolve(refuse(refusalWords(e instanceof Error ? e.message : "connection"), false))))) };
   }
   // Sent: felt now, on the tap, as the copy draws it answered, never once the hub answers (`felt` warns if refused).
   // `quiet`: felt already, on the press it waited behind (`answerBehind`).
@@ -222,7 +256,7 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], op
       // part at all once Undo was pressed meanwhile (`markUndone`).
       const got: Taken[] = [];
       for (const p of answers) {
-        if (undone.has(ask)) return { ok: false, taken: got, why: "", undone: true };
+        if (by.undone) return { ok: false, taken: got, why: "", undone: true };
         const why = await answered(ask, p.part, p.value, undefined, QUIET);
         if (why) return { ok: false, taken: got, why };
         got.push({ ask, part: p.part });
@@ -231,28 +265,31 @@ export function answerManyNow(ask: string, answers: readonly PlannedAnswer[], op
     },
     (e: unknown) => refuse(refusalWords(e instanceof Error ? e.message : "connection"), false),
   );
-  return { taken, settle: trackAnswer(taken, felt(settle)) };
+  return { taken, settle: trackAnswer(taken, over(felt(settle))) };
 }
 
-/** Why what goes ahead of an answer stops it, in plain words; null: the answer may go. */
-export type Ahead = () => Promise<string | null>;
+/**
+ * What goes ahead of an answer: why it stops it, in plain words; null: the answer may go. `aborted`: Undo has taken the
+ * answer back meanwhile, asked after every wait: nothing more is sent for it.
+ */
+export type Ahead = (aborted: () => boolean) => Promise<string | null>;
 
 /**
  * An answer given now and sent once what goes ahead of it has gone (`ahead`: a pinned file checked against the hub, and
  * what the member wrote on one not drawn yet, `AskPin.tsx`): the screen moves on in the press that gave it, and the ask
  * waits in no list meanwhile (`leaving.ts`). The hub hears them in the order they would go one by one: `ahead` whole, then
  * the answer (`send`). Stopped, nothing is sent, and why is said on each part, as a refusal is; Undo pressed meanwhile
- * sends nothing either. Felt once, on the tap, and again only if it did not go.
+ * sends nothing either, and nothing `ahead` had not sent yet, even once the ask is answered again: `by` is this send's own
+ * (`beginAtOnce`). Felt once, on the tap, and again only if it did not go.
  */
-export function answerBehind(ask: string, taken: readonly Taken[], ahead: Ahead, send: () => Promise<Settled>): Promise<Settled> {
-  undone.delete(ask);
-  leave(ask);
+export function answerBehind(ask: string, by: AtOnce, taken: readonly Taken[], ahead: Ahead, send: () => Promise<Settled>): Promise<Settled> {
+  leave(ask, by);
   otherAnswer(ask);
   hapticNotify("success");
   const settle = (async (): Promise<Settled> => {
     try {
-      const why = await ahead().catch((e: unknown) => refusalWords(e instanceof Error ? e.message : "connection"));
-      if (undone.has(ask)) return { ok: false, taken: [], why: "", undone: true };
+      const why = await ahead(() => by.undone).catch((e: unknown) => refusalWords(e instanceof Error ? e.message : "connection"));
+      if (by.undone) return { ok: false, taken: [], why: "", undone: true };
       if (why) {
         for (const t of taken) hold(ask, t.part, { why });
         hapticNotify("warning");
@@ -261,7 +298,7 @@ export function answerBehind(ask: string, taken: readonly Taken[], ahead: Ahead,
       return await send();
     } finally {
       // Sent and taken, the copy has let the ask go by now; else it waits again.
-      stay(ask);
+      stay(ask, by);
     }
   })();
   // It leaves by the member's hand from the press on, not from the moment it is sent (`cleared.ts`).

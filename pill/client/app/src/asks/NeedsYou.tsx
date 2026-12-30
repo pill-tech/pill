@@ -34,6 +34,7 @@ import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
 import { answerOf, answerRows, answering, nameAsksWith } from "./answerRows";
 import { outsideOrDeleting } from "./quick";
+import { canRecallAnswer } from "./recall";
 import { CONNECT_ROW, CUA_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
 import { CARD_SAVE_ROW, UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
@@ -73,6 +74,7 @@ import { InboxScopePicker } from "./InboxScopePicker";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope, matchesInboxScope } from "./inboxScope";
 import type { InboxScopeId } from "./inboxScope";
 import { integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
+import { grantUndoable } from "../settings/integrations/grantLane";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
 import "./inbox-rows.css";
@@ -847,6 +849,12 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       const a = askAt().get(key);
       return !!a && (outsideOrDeleting(a) || neverSwept(a));
     },
+    final: (key) => {
+      const a = askAt().get(key);
+      if (!a) return requestAt().has(key) && !grantUndoable("grant_to_project", integrations.policiesLoaded() && integrations.profilesLoaded(), false);
+      const r = answerOf(a);
+      return r.ok && r.parts.some((p) => !canRecallAnswer(p.part, p.step.how === "draft" ? { kind: "yes" } : (p.step.value as Row)));
+    },
     says: (keys) => sweepWords(keys.map((k) => askAt().get(k)).map((a) => (a ? answerOf(a) : null))),
     approve: (keys) => {
       const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
@@ -1033,6 +1041,8 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       const [first, loaded] = now;
       if (first) {
         visitDecided(where);
+        // It opens by itself: a key or a press meant for the list waits before it counts there.
+        moved([`ask:${first}`]);
         return void openAsk(first, { fromList: true });
       }
       // Read, and nothing waits: one that comes later is the member's to open. A beat, as the rows come just after the list.

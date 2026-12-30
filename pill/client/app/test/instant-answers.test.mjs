@@ -152,7 +152,7 @@ test("the ask's screen holds the guard by token and lets go of it however the se
   assert.equal(src.match(/const token = beginAtOnce\(id\);\s*if \(!token\) return;/g)?.length, 2, "both at-once paths take a token first");
   assert.equal(src.match(/const now = sendOne\([^\n]*\);\s*if \(!now\) return void endAtOnce\(id, token\);/g)?.length, 2, "refused before anything went: let go at once");
   assert.match(src, /return started\.sent \? \{ taken, settle: [^\n]* \} : null;/, "as `sendOne` says it");
-  assert.match(src, /\}\)\s*\.finally\(\(\) => \{\s*endAtOnce\(id, token\);\s*stay\(id\);\s*\}\);/, "let go in `.finally`, so a throw in what follows never keeps it");
+  assert.match(src, /\}\)\s*\.finally\(\(\) => \{\s*endAtOnce\(id, token\);\s*stay\(id, token\);\s*\}\);/, "let go in `.finally`, so a throw in what follows never keeps it");
   assert.equal(src.match(/settleLater\(id, token, /g)?.length, 4, "every at-once send hands its token on");
 
   // How `.finally` lets go when what follows the end throws (as `settleLater` chains it).

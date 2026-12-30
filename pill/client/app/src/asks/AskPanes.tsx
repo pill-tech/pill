@@ -1,7 +1,8 @@
 // The Inbox's column where an ask is open: the ask on screen, and the next ones drawn already, out of sight
 // (`askPanesModel.ts`), so the ask after an answer is on screen in the same frame as the press: only shown, never made.
 // Out of sight a pane is parked, as a thread's is (`thread/parked.ts`): it takes no key and no focus, plays and reads out
-// nothing, counts no words as read, and draws none of the files it pins (their list is read, `AskPin.tsx`).
+// nothing, counts no words as read, and draws none of the files it pins (their list is read, `AskPin.tsx`). One made ready
+// stands laid out where it will be shown, under the one on screen (`parkedAs`, ask-view.css); one left is not drawn at all.
 
 import { For, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -36,15 +37,28 @@ export function AskPanes(props: { id: string | null | undefined }): JSX.Element 
     seen = at.n;
     return readyPanes(now, at.next, at.most);
   });
+  // One look at rest at a time, never called off by the next answer: in a run of quick ones the page is at rest only
+  // between them, and what comes next is what it is by then.
   let n = 0;
+  let waiting = false;
+  let gone = false;
+  const pump = () => {
+    if (waiting) return;
+    waiting = true;
+    whenIdle(() => {
+      waiting = false;
+      if (!gone) setRest({ n: ++n, next: untrack(nextAsks), most: untrack(phone) ? READY_PHONE : READY_DESKTOP });
+    });
+  };
   createEffect(
     () => [panes(), nextAsks()] as const,
-    ([now, next]) => {
-      if (!now.live) return void wantNext([]);
-      return whenIdle(() => setRest({ n: ++n, next, most: untrack(phone) ? READY_PHONE : READY_DESKTOP }));
-    },
+    // Drawn one more, or the open one another: looked at again, until there is nothing left to draw.
+    ([now]) => (now.live ? pump() : wantNext([])),
   );
-  onCleanup(() => wantNext([]));
+  onCleanup(() => {
+    gone = true;
+    wantNext([]);
+  });
   const order = createMemo(() => panes().order, { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
   const live = createMemo(() => panes().live);
   return <For each={order()}>{(pane) => <Pane pane={pane} live={live} />}</For>;

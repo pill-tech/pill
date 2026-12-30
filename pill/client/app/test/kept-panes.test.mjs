@@ -145,7 +145,7 @@ test("a pane out of sight keeps its classes, is inert and hidden, and is never d
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /class="th pane"\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
   const css = source("thread/thread-lineage.css");
-  assert.match(css, /^\[data-parked\]\{display:none !important\}$/m, "where the browser cannot skip what is in it");
+  assert.match(css, /^\[data-parked\]:not\(\[data-parked="ready"\]\)\{display:none !important\}$/m, "where the browser cannot skip what is in it");
   assert.match(css, /@supports \(content-visibility:hidden\)\{\s*\.app>\.th\[data-parked\]\{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;/);
   assert.match(source("App.tsx"), /<ThreadPane id=\{shownThread\(\)\} \/>/);
   // The frame's own look at its panes hears a kept one put back: no part of the frame comes or goes then.
@@ -371,7 +371,7 @@ test("what looks through the page for a thread leaves out those kept out of sigh
   for (const f of files)
     for (const [n, line] of source(f).split("\n").entries()) {
       if (/^\s*(?:\/\/|\*|\/\*)/.test(line) || FINE.some((re) => re.test(line))) continue;
-      for (const m of line.matchAll(FROM_PAGE)) if (!/^(?:\.pane)?:not\(\[data-parked\]\)/.test(line.slice(m.index + m[0].length))) loose.push(`${f}:${n + 1} ${line.trim().slice(0, 120)}`);
+      for (const m of line.matchAll(FROM_PAGE)) if (!/^(?:\.pane|\))?:not\(\[data-parked\]\)/.test(line.slice(m.index + m[0].length))) loose.push(`${f}:${n + 1} ${line.trim().slice(0, 120)}`);
     }
   assert.deepEqual(loose, []);
   assert.match(source("thread/virtual.ts"), /const shown = \(el: HTMLElement\) => !o\.away\?\.\(\) && /);

@@ -33,6 +33,7 @@ import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
 import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, flowOf, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
+import { followRows } from "./grantLane";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -48,8 +49,11 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 // ------------------------------------------------------------------ the answer of a call
 
-/** A call's answer: done, with what it answered; or refused, with the hub's reason (never shown raw: see `plainWords`). */
-export type Answer<T = Record<string, unknown>> = { ok: true; output: T } | { ok: false; reason: string };
+/**
+ * A call's answer: done, with what it answered, and the revision of the record it was taken at, where the hub said it; or
+ * refused, with the hub's reason (never shown raw: see `plainWords`).
+ */
+export type Answer<T = Record<string, unknown>> = { ok: true; output: T; rev?: number } | { ok: false; reason: string };
 
 /**
  * Sends a command and waits for its answer. Never throws: a call that could not be sent is refused with "". One made with
@@ -59,7 +63,7 @@ export async function call<T = Record<string, unknown>>(name: string, args: Reco
   try {
     const a = await send(name, args).answer;
     if (!a.ok) return { ok: false, reason: str((a as { reason?: unknown }).reason) };
-    return { ok: true, output: (a.output ?? {}) as T };
+    return { ok: true, output: (a.output ?? {}) as T, ...(typeof a.rev === "number" ? { rev: a.rev } : {}) };
   } catch {
     return { ok: false, reason: "" };
   }
@@ -908,16 +912,19 @@ export function forgetAccessRequests(): void {
   answeringNow.clear();
 }
 onHubSwitch(forgetAccessRequests);
+/** Keeps a request as it was last read or answered, the newest 50. */
+function keepRequest(row: AccessRequestRow, id: string): void {
+  keptRequests.delete(id);
+  keptRequests.set(id, row);
+  while (keptRequests.size > 50) keptRequests.delete(keptRequests.keys().next().value!);
+}
 
 /** The hub's record of one access request: `null` when there is none the member may see. */
 export function fetchAccessRequest(id: string): Promise<AccessRequestRow | null> {
   return read<{ rows?: Row[] }>("record.rows", { collection: "integration_access_requests", id }).then((r) => {
     const got = ((r?.rows ?? []).find((x) => str(x.id) === id) as unknown as AccessRequestRow | undefined) ?? null;
-    keptRequests.delete(id);
-    if (got) {
-      keptRequests.set(id, got);
-      while (keptRequests.size > 50) keptRequests.delete(keptRequests.keys().next().value!);
-    }
+    if (got) keepRequest(got, id);
+    else keptRequests.delete(id);
     return got;
   });
 }
@@ -1115,7 +1122,7 @@ export function resolveAccessRequest(request: string, decision: AccessDecision, 
   } catch {
     row = undefined;
   }
-  if (row) keptRequests.set(request, { ...row, state: "answered", decision });
+  if (row) keepRequest({ ...row, state: "answered", decision }, request);
   const going = call("integration.resolve_access_request", { request, decision, ...(opts.enable_proxy && decision !== "deny" ? { enable_proxy: true } : {}) });
   answeringNow.set(request, going);
   void going.then((a) => {
@@ -1124,6 +1131,16 @@ export function resolveAccessRequest(request: string, decision: AccessDecision, 
   });
   return going;
 }
+
+/** Followed from before a write to a place's access is sent: what the next write to the same place waits for (`grantLane.ts`). */
+export const rowsToFollow = (): ((rev: number | undefined) => Promise<void>) => {
+  try {
+    return followRows((fn) => the().onRows(fn));
+  } catch {
+    // Before the engine has started: nothing is written either.
+    return () => Promise.resolve();
+  }
+};
 
 /** The request leaves by the member's own hand from the press on, not from the moment its answer is sent (`byHand.ts`). */
 export const requestLeft = (request: string, going: Promise<unknown>): void => sentByHand("integration.resolve_access_request", { request }, going);

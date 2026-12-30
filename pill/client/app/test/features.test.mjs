@@ -422,7 +422,7 @@ test("an outward draft's card, and Answer in words with it, follow the hub's wor
   assert.equal((part.match(/<OutwardDraftCard /g) ?? []).length, 1, "drawn in that one place");
   const view = source("asks/AskView.tsx");
   assert.match(view, /trail=\{outwardDraftsOffered\(\) \? inWords\(p\) : undefined\}/);
-  assert.match(view, /<Show\s*when=\{outwardDraftsOffered\(\)\}\s*fallback=\{\s*<div class="ask akv-ctl">\s*<div class="pt">\s*<PartControls [^\n]* always=\{false\} words beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} onSent=\{\(value, going\) => ownSent\(p\(\), value, going\)\} \/>/);
+  assert.match(view, /<Show\s*when=\{outwardDraftsOffered\(\)\}\s*fallback=\{\s*<div class="ask akv-ctl">\s*<div class="pt">\s*<PartControls [^\n]* always=\{false\} words beforeSend=\{\(e, value\) => ownSend\(p\(\), e, value\)\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} onSent=\{\(value, going\) => ownSent\(p\(\), value, going\)\} \/>/);
   assert.equal((view.match(/outwardDraftsOffered\(\)/g) ?? []).length, 2, "asked in those two places");
 });
 

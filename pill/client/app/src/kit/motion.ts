@@ -730,7 +730,7 @@ export function glidePanes(): void {
   const rtl = app.matches("[dir=rtl], [dir=rtl] *");
   const start = (r: DOMRect): number => (rtl ? r.right : r.left);
   const was: Array<{ pane: Element; part: HTMLElement; words: Element; at: number; width: number; line: boolean }> = [];
-  for (const pane of drawn(":scope > :is(.main, .th:not([data-parked]))")) {
+  for (const pane of drawn(":scope > :is(.main, .th):not([data-parked])")) {
     const wide = pane.getBoundingClientRect().width;
     const bar = (c: Element): boolean => c.matches(BARS) && c.getBoundingClientRect().width > wide - 48;
     const parts = [...pane.children].flatMap((c) => {

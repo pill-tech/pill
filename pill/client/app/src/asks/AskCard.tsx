@@ -257,9 +257,10 @@ export const speakable = (kind: unknown): boolean => kind !== "private" && kind 
 /**
  * Asked before any answer a part's controls send (`PartControls`): false holds the send back. The ask's own screen
  * passes one while its asker's update waits to be looked at (it shows the update instead) or a press came too soon
- * after the ask moved under the pointer (`focusQueue.ts`). Given the event that pressed, when there is one.
+ * after the ask moved under the pointer (`focusQueue.ts`). Given the event that pressed, when there is one, and what the
+ * press would answer: one that cannot be taken back waits longer (`recall.ts`), as does one that does not say.
  */
-export type BeforeSend = (e?: Event) => boolean;
+export type BeforeSend = (e?: Event, value?: { kind: string; options?: string[] }) => boolean;
 
 /**
  * Awaited once `beforeSend` lets a part answered by its own controls go, before its answer does: on the ask's own
@@ -272,9 +273,10 @@ export type EnsureActive = (value: Value) => Promise<string | null>;
 
 /**
  * Told by a part answered by its own controls in the call that sends its answer (`value`), with how it ends: "" or null
- * once the hub took it, else why not. The ask's own screen goes on to the next ask from it.
+ * once the hub took it, else why not. The ask's own screen goes on to the next ask from it. `done`: it was carried out
+ * somewhere else already (a pull request merged at its forge), so nothing here takes it back.
  */
-export type OwnSent = (value: Value, going: Promise<string | null>) => void;
+export type OwnSent = (value: Value, going: Promise<string | null>, done?: boolean) => void;
 
 export function Words(props: {
   ask: string;
@@ -323,7 +325,7 @@ export function Words(props: {
     const typed = field?.value.trim();
     // While the mic records or writes down, Enter belongs to the bar (Done): nothing is sent from under it.
     if (!typed || busy() || going() || voice.on()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "text" })) return;
     setBusy(true);
     const [ask, part] = [props.ask, props.part];
     hold(ask, part, { words: field?.value ?? typed, open: true });
@@ -508,7 +510,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
   const askNow = (): Row => props.askRow ?? { id: props.ask, parts: [props.part] };
   const act = async (value: Record<string, unknown>, e?: Event) => {
     if (busy() || dictating()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, value as { kind: string })) return;
     setBusy(true);
     // A yes to a proposed project goes on into its Project setup discussion (`setupPush.ts`).
     const push = armSetup(askNow(), [{ part: id(), value }]);
@@ -607,7 +609,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
             disabled={kind() === "draft" ? isSending(props.ask, id()) || going() || dictating() : held()}
             onClick={(e) => {
               if (kind() !== "draft") return void act({ kind: "yes" }, e);
-              if (!props.beforeSend || props.beforeSend(e)) void sendDraft(props.ask, props.part);
+              if (!props.beforeSend || props.beforeSend(e, { kind: "yes" })) void sendDraft(props.ask, props.part);
             }}
           >
             {yesLabel()}
@@ -661,7 +663,7 @@ export function Acts(props: { ask: string; askRow?: Row; part: Row; first: boole
             class={props.first ? "btn pri" : "btn"}
             disabled={isSending(props.ask, id()) || going() || dictating()}
             onClick={(e) => {
-              if (!props.beforeSend || props.beforeSend(e)) void sendDraft(props.ask, props.part);
+              if (!props.beforeSend || props.beforeSend(e, { kind: "yes" })) void sendDraft(props.ask, props.part);
             }}
           >
             {t("asks.w.send")}
@@ -757,7 +759,7 @@ function Choose(props: { ask: string; askRow?: Row; part: Row; first: boolean; l
   const [busy, setBusy] = createSignal(false);
   const go = async (e?: Event) => {
     if ((!picked().length && !sendsNotes()) || busy()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, sendsNotes() ? { kind: "text" } : { kind: "chosen", options: picked() })) return;
     setBusy(true);
     await answered(props.ask, id(), sendsNotes() ? { kind: "text", text: notesText(heldOf(props.ask, id()).note) } : { kind: "chosen", options: picked() });
     setBusy(false);
@@ -1179,7 +1181,7 @@ function ProposalAnswer(props: { ask: string; part: Row; first: boolean; trail?:
   const pid = `pa-${++proposalDrawn}`;
   const go = async (e?: Event) => {
     if (busy() || !text()) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "text" })) return;
     setBusy(true);
     await answered(props.ask, id(), { kind: "text", text: text() });
     setBusy(false);
@@ -1216,7 +1218,7 @@ function FileAnswer(props: { ask: string; part: Row; first: boolean; words: bool
   const fid = `fu-${++fileDrawn}`;
   const go = async (e?: Event) => {
     if (busy() || uploading() || !files().length) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind: "files" })) return;
     setBusy(true);
     await answered(props.ask, id(), { kind: "files", files: files().map((f) => f.id) });
     setBusy(false);

@@ -250,7 +250,7 @@ function resetWidth(): void {
 
 /** An Expanded file's own sidebar toggle, when it is drawn (a narrow surface hides it, deliverables.css; an ask read
  * in full over the pane, `.rd`, hides the pane and so the toggle with it). */
-const DLV_TOGGLE = ".app.r27 > :is(.main, .th:not([data-parked])) .dlv-sb-toggle";
+const DLV_TOGGLE = ".app.r27 > :is(.main, .th):not([data-parked]) .dlv-sb-toggle";
 
 /**
  * Where a focus that went with the column lands: an Expanded file's own sidebar toggle while it is drawn (the strip is

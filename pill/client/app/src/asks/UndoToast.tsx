@@ -174,7 +174,7 @@ export function UndoToast(): JSX.Element {
     if (t.reopen && back) {
       const here = place().screen;
       // The film run backwards: the ask on screen goes back down, the one taken back comes down from where it went.
-      handOff(document.querySelector<HTMLElement>(".main.akv[data-ask]"), "undone");
+      handOff(document.querySelector<HTMLElement>(".main.akv[data-ask]:not([data-parked])"), "undone");
       openAsk(t.reopen, { replace: here.kind === "needs" && !!here.ask });
     }
   };

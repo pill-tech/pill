@@ -295,7 +295,7 @@ test("the ask: drawn by its own part on the card and on the page, never through 
   assert.match(card, /<Match when=\{kind\(\) === "computer_use"\}>\s*<button type="button" class=\{props\.first \? "btn pri" : "btn"\} onClick=\{\(\) => openAsk\(props\.ask\)\}>\s*Set up/);
   const view = code("asks/AskView.tsx");
   assert.match(view, /when=\{!isComputerUsePart\(p\(\)\)\}/);
-  assert.match(view, /<ComputerUsePart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} foot=\{footFor\(\) === "own" \? footEl\(\) : null\} beforeSend=\{ownSend\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} onSent=\{\(value, going\) => ownSent\(p\(\), value, going\)\} \/>/);
+  assert.match(view, /<ComputerUsePart ask=\{ask\(\)!\} part=\{p\(\)\} heading=\{false\} live=\{partLive\(p\(\)\)\} foot=\{footFor\(\) === "own" \? footEl\(\) : null\} beforeSend=\{\(e, value\) => ownSend\(p\(\), e, value\)\} ensureActive=\{\(value\) => ensureActive\(str\(p\(\)\.id\), value\)\} onSent=\{\(value, going\) => ownSent\(p\(\), value, going\)\} \/>/);
   assert.match(source("asks/ownParts.ts"), /export const OWN: ReadonlySet<string> = new Set\(\["private", "connect", "secret", "computer_use"(?:, "[a-z_]+")*\]\);/);
   const part = code("asks/ComputerUsePart.tsx");
   // One answer of its own (`answerFelt`: one `ask.answer`, felt as it goes, #51394 n4).

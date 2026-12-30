@@ -8,6 +8,7 @@
 // - The keys on every open ask, with no Quick review: 1 to 9, Enter, A, S, N, J, K, the arrows, Escape.
 // - An access request is first in the order, answered and gone on from; refused, it is there again with why.
 // - A pre-flight approval and a secret saved go on as any; the last ask in the list goes on to one above it.
+// - An answer no Undo takes back waits longer under a run of quick presses, and offers none.
 // - A wide window's Inbox opens the first thing that waits, once a visit.
 // - An ask drawn ahead says what its asker says now, and is never taken as read.
 //
@@ -85,6 +86,104 @@ test("a pinned file's approval goes on at once and is sent once the file is chec
     await sleep(2_000);
     assert.equal(L.stateOf(app, undone.ask), "open");
     assert.equal(L.stateOf(app, last), "open");
+
+    step("Undo, then Decline, all while the first yes is still being checked: only the no is ever sent");
+    await app.run(L.LINE(0));
+    await L.openFromList(app, project, undone.ask);
+    await app.until(`!!${view(undone.ask)}.querySelector('.akp-file')`, 20_000);
+    await sleep(800);
+    // Its pins are read only when the test says so; what is sent for the ask is noted.
+    await app.run(`(() => {
+      const p = __pill.the(), read = p.read.bind(p), send = p.send.bind(p);
+      window.__sent = [];
+      window.__held = [];
+      window.__letRead = () => { p.read = read; for (const go of window.__held.splice(0)) go(); };
+      p.read = (n, ...a) => (/pins/.test(n) ? new Promise((ok, no) => window.__held.push(() => read(n, ...a).then(ok, no))) : read(n, ...a));
+      p.send = (n, a, ...r) => { if (/^ask\.answer|answer_review/.test(n)) window.__sent.push(n === 'ask.answer' ? a.value.kind : n); return send(n, a, ...r); };
+      return true;
+    })()`);
+    await L.clickAt(app, PRIMARY);
+    await app.until(`${SHOWN} !== ${J(undone.ask)} && !!${undoIn("Undone plan")}`, 5_000);
+    assert.ok(await app.run(`window.__held.length`), "the check is still out");
+    await app.run(`(${undoIn("Undone plan")}.click(), true)`);
+    // It waits in the list again at once, and is opened from there and declined.
+    await app.until(`!!document.querySelector(${J(`.main.akn li[data-ask-id="${undone.ask}"] > .ar`)})`, 5_000);
+    await app.run(`(document.querySelector(${J(`.main.akn li[data-ask-id="${undone.ask}"] > .ar`)}).click(), true)`);
+    const decline = `[...(${view(undone.ask)}?.querySelectorAll('.akp-answers button') ?? [])].find((b) => /^(Decline|Request changes)/.test(b.textContent.trim()))`;
+    await app.until(`${SHOWN} === ${J(undone.ask)} && !!(${decline}) && __pillFocus.pressSettled(${J(`ask:${undone.ask}`)}, performance.now())`, 10_000);
+    await app.run(`(${decline}.click(), true)`);
+    // What changes? asks for words where the ask is a file's: said, and sent as the no.
+    await sleep(200);
+    const words = `${view(undone.ask)}?.querySelector('.akp-req textarea')`;
+    if (await app.run(`!!(${words})`)) {
+      await app.run(`(${words}.focus(), true)`);
+      await app.send("Input.insertText", { text: "Not this week." });
+      await app.run(`([...${view(undone.ask)}.querySelectorAll('.akp-req .btn.pri')][0].click(), true)`);
+    }
+    await sleep(300);
+    await app.run(`(window.__letRead(), true)`);
+    await L.waitState(app, undone.ask, "answered");
+    await sleep(500);
+    const sent = await app.run(`window.__sent`);
+    assert.ok(!sent.includes("yes") && !sent.includes("deliverable.answer_review") && sent.length === 1, `only the no: ${J(sent)}`);
+    const said = L.rows(app.hub, "ask").find((a) => a.id === undone.ask).parts[0].answer.value.kind;
+    assert.notEqual(said, "yes", "the record has the member's last word");
+    assert.deepEqual(L.pageErrors(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("an answer with no Undo waits longer under a run of quick presses, and offers none: a payment, a Deny, other machines; what opens by itself waits as long", { skip, timeout: 420_000 }, async (t) => {
+  const app = await open(t);
+  try {
+    const { project, thread } = world(app, "Final");
+    const last = L.raise(app.hub, thread, "After all", L.APPROVE("the rest"));
+    const pay = L.raise(app.hub, thread, "Pay the invoice", [{ ...L.PREFLIGHT[0], action: "Pay the invoice", target: "Northfield", outward_kind: "payment" }]);
+    const plain = L.raise(app.hub, thread, "Plain", L.APPROVE("the plain one"));
+    L.connectGithub(app.hub, project);
+    const denied = await L.requestAccess(app.hub, project, "Checkout errors");
+    const granted = await L.requestAccess(app.hub, project, "Release notes");
+    const settled = (id) => app.until(`${SHOWN} === ${J(id)} && __pillFocus.pressSettled(${J(`ask:${id}`)}, performance.now())`, 10_000);
+    const undo = (text) => app.run(`!!${undoIn(text)}`);
+    const up = (text) => app.until(`[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].some((i) => i.textContent.includes(${J(text)}))`, 5_000);
+    await L.openFromList(app, project, granted);
+
+    step("a grant has an Undo, and the request after it takes a grant at once, but a Deny only later");
+    await L.clickAt(app, PRIMARY);
+    await takes(app, denied);
+    await L.key(app, "3");
+    await app.until(`/Deny/.test((${PRIMARY}).textContent)`, 3_000);
+    const early = await app.run(`(() => { const k = ${J(`ask:${denied}`)}; const soon = !__pillFocus.pressSettled(k, performance.now()); ${PRIMARY}.click(); return { soon, on: ${SHOWN} }; })()`);
+    if (early.soon) {
+      await sleep(100);
+      assert.equal(await app.run(SHOWN), denied, "pressed too soon: nothing is denied");
+    } else t.diagnostic("the machine was too slow to press within the guard");
+    if ((await app.run(SHOWN)) === denied) {
+      await settled(denied);
+      await L.clickAt(app, PRIMARY);
+    }
+    await app.until(`${SHOWN} === ${J(plain)}`, 5_000);
+    await L.waitState(app, denied, "answered");
+    await up("denied");
+    assert.equal(await undo("denied"), false, "a Deny has no way back, and says none");
+
+    step("a payment's pre-flight: a press right after the last answer sends nothing, a later one does, with no Undo");
+    await settled(plain);
+    await L.clickAt(app, PRIMARY);
+    await takes(app, pay);
+    const soon = await app.run(`(() => { const s = !__pillFocus.pressSettled(${J(`ask:${pay}`)}, performance.now()); ${PRIMARY}.click(); return s; })()`);
+    await sleep(150);
+    if (soon) assert.equal(await app.run(SHOWN), pay, "a run of Approves never pays");
+    if ((await app.run(SHOWN)) === pay) {
+      assert.equal(L.stateOf(app, pay), "open");
+      await settled(pay);
+      await L.clickAt(app, PRIMARY);
+    }
+    await app.until(`${SHOWN} === ${J(last)}`, 5_000);
+    await L.waitState(app, pay, "answered");
+    await up("Pay the invoice");
+    assert.equal(await undo("Pay the invoice"), false, "the hub never takes it back, so no Undo is offered");
     assert.deepEqual(L.pageErrors(app), []);
   } finally {
     await app.close();
@@ -107,7 +206,10 @@ test("ten approvals in a row, each as soon as the page takes it: ten answered; t
       assert.equal(steps.at(-1).to, ids[i + 1]);
     }
     step(`press to the next painted: ${steps.map((s) => Math.round(s.paint)).join(" ")} ms; to its taking a press: ${steps.map((s) => Math.round(s.press)).join(" ")} ms`);
-    for (const s of steps) assert.ok(s.press < 300, J(s));
+    // Each from when the page heard the press: a busy machine can hold one back before the page has any part in it. What
+    // the page itself held back would show in most of them.
+    for (const s of steps) assert.ok(s.press - s.heard < 300, J(s));
+    assert.ok(steps.map((s) => s.press).sort((a, b) => a - b)[5] < 300, J(steps));
     await takes(app, ids[11]);
     await L.key(app, "a");
     await app.until(`${SHOWN} === ${J(ids[0])}`, 5_000);
@@ -154,7 +256,7 @@ test("the keys on an ask beside the list, with no Quick review; one drawn ahead 
     await app.until(`![...document.querySelectorAll('[role=menu]')].some((m) => m.getClientRects().length)`, 5_000);
     assert.equal(await app.run(SHOWN), first, "the menu's Escape, not the ask's");
     step("the next, drawn ahead and rewritten meanwhile: read as it is now, nothing said to have changed");
-    await app.until(`!!document.querySelector(${J(`.akv[data-parked][data-ask="${second}"] .akq`)})`, 10_000);
+    await app.until(`!!document.querySelector('.akv[data-parked="ready"] .akq')`, 10_000);
     L.cmd(app.hub, "ask.update", { ask: second, reason: "A clearer question", title: "Second, said better" }, thread);
     // What is out of sight takes its new words as it is shown: the page's own copy of the ask says they came.
     await app.until(`__pill.the().row('ask', ${J(second)})?.title === 'Second, said better'`, 10_000);
@@ -166,6 +268,32 @@ test("the keys on an ask beside the list, with no Quick review; one drawn ahead 
     assert.equal(await app.run(`!!${view(second)}.querySelector('.akv-up, .apchg')`), false);
     await L.waitState(app, first, "answered");
     assert.deepEqual(L.rows(app.hub, "ask").find((a) => a.id === first).parts[0].answer.value.options, ["mon"], "what was picked");
+    step("as narrow as a phone there is no Snooze menu to open: S does nothing, and the keys go on");
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: false });
+    await app.until(`!!document.querySelector('.app.phn') && ${SHOWN} === ${J(second)}`, 5_000);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    await L.key(app, "s");
+    await sleep(300);
+    await L.key(app, "3");
+    await app.until(`${view(second)}.querySelectorAll('fieldset.aop label.aop-o > input')[2].checked`, 3_000);
+    step("an ask drawn ahead takes no room from the one on screen: phone, iPad and desktop");
+    for (const [width, height] of [[390, 844], [834, 1194], [1440, 900]]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === ${width} && !!document.querySelector('.app.phn') === ${width < 600} && !!document.querySelector('.akv[data-parked="ready"]')`, 10_000);
+      await sleep(300);
+      const at = await app.run(`(() => {
+        const frame = document.querySelector('.app.r27'), box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+        const shown = document.querySelector('.main.akv[data-ask]:not([data-parked])'), ahead = [...document.querySelectorAll('.akv[data-parked="ready"]')];
+        const both = box(shown), bar = shown.querySelector('.akb').getBoundingClientRect();
+        for (const e of ahead) e.style.setProperty('display', 'none', 'important');
+        const alone = box(shown);
+        for (const e of ahead) e.style.removeProperty('display');
+        return { both, alone, foot: frame.getBoundingClientRect().bottom - both[3], bar: bar.top < innerHeight && bar.bottom <= innerHeight + 1, ahead: ahead.map((e) => [getComputedStyle(e).opacity, e.inert, box(e)[2] - box(e)[0]]), over: frame.scrollHeight - frame.clientHeight };
+      })()`);
+      assert.deepEqual(at.both, at.alone, `${width}: as big as with nothing drawn ahead`);
+      assert.ok(at.foot <= 1 && at.bar && at.over <= 0, `${width}: down to the frame's foot, its bar on screen: ${J(at)}`);
+      for (const [opacity, inert, wide] of at.ahead) assert.deepEqual([opacity, inert, wide], ["0", true, at.both[2] - at.both[0]], `${width}: out of sight, laid out as wide as it will be shown`);
+    }
     step("Escape closes it, and it stays closed");
     await L.key(app, "Escape");
     await app.until(`!${SHOWN} && !!document.querySelector('.main.akn')`, 5_000);
@@ -249,8 +377,11 @@ test("a wide window's Inbox opens the first thing that waits beside the list, on
     const second = L.raise(app.hub, thread, "Second", L.APPROVE("the second"));
     const first = L.raise(app.hub, thread, "First", L.APPROVE("the first"));
     const go = (screen, p = project) => app.run(`(__pill.go({ project: ${J(p)}, screen: ${J(screen)} }), true)`);
+    // It opened by itself: a key meant for the list as it opens answers nothing.
+    await app.run(`(() => { const f = () => (${SHOWN} ? (window.__atOnce = __pillFocus.pressCounts('ask:' + ${SHOWN}, performance.now())) : requestAnimationFrame(f)); f(); return true; })()`);
     await go({ kind: "needs" });
     await app.until(`${SHOWN} === ${J(first)} && !!document.querySelector('.app.ib-on') && !document.querySelector('.main.akn').hidden`, 20_000);
+    assert.equal(await app.run(`window.__atOnce`), false, "guarded as anything that comes by itself");
     await takes(app, first);
     step("closed by Escape, it stays closed; a new ask opens nothing");
     await L.key(app, "Escape");

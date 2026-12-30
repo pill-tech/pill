@@ -263,7 +263,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   const act = async (kind: "yes" | "no", e: Event) => {
     if (busy()) return;
     if (kind === "yes" && !(owner() && canApprove(phase()))) return;
-    if (props.beforeSend && !props.beforeSend(e)) return;
+    if (props.beforeSend && !props.beforeSend(e, { kind })) return;
     setBusy(kind);
     setWhyAt("acts");
     setWhy("");

@@ -66,7 +66,8 @@ interface Left {
 let left: Left | null = null;
 
 const now = (): number => performance.now();
-const isRtl = (el: Element): boolean => getComputedStyle(el).direction === "rtl";
+/** Read off the page's own mark, never the drawn style: that would have the page styled in the press. */
+const isRtl = (): boolean => document.documentElement.dir === "rtl";
 
 function run(el: Element | null | undefined, frames: Keyframe[], ms: number): void {
   if (!el || typeof el.animate !== "function") return;
@@ -88,6 +89,16 @@ export function handOff(root: HTMLElement | null | undefined, verb: Verb, opts: 
 export const handingOver = (): Verb | null => (left && now() - left.at < WAIT_MS ? left.verb : null);
 
 /**
+ * Runs what the next ask's first frame can do without (a pinned file's own view, say) once that frame has been painted;
+ * now, when none is being handed over. The way to call it off.
+ */
+export function afterHandOver(run: () => void): () => void {
+  if (!handingOver() || typeof requestAnimationFrame !== "function") return run(), () => {};
+  let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(run)));
+  return () => cancelAnimationFrame(frame);
+}
+
+/**
  * The next ask is drawn in `root` (or the list, after the last) and comes to rest. Called before it is painted once. False
  * when nothing was handed over: it is simply there.
  */
@@ -100,7 +111,7 @@ export function arriveFrom(root: HTMLElement | null | undefined): boolean {
   if (!handled(4000) || reducedMotion()) return true;
   const article = root.querySelector<HTMLElement>(":scope > .akv-a");
   if (!article) return true;
-  const frames = inFrames(comesFrom(l.verb, isRtl(root), l.sideways));
+  const frames = inFrames(comesFrom(l.verb, isRtl(), l.sideways));
   for (const el of article.querySelectorAll(":scope > :is(.akv-h, .akv-b)")) run(el, frames, IN_MS);
   return true;
 }
