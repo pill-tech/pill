@@ -308,6 +308,9 @@ describe("a phone's roots", { concurrency: 3 }, () => {
       await load(thread);
       const called = rows(app.hub, "project").find((p) => p.id === project).name;
       const title = rows(app.hub, "thread").find((t) => t.id === A.screen.id).title.trim();
+      // The list of projects may come just after the rest has caught up, and its name in the bar with it.
+      const named = () => app.until(`!!document.querySelector('.pob .pob-prj')`, 10_000);
+      await named();
       const inThread = await app.run(BAR);
       assert.deepEqual([pobFaults(inThread), inThread.pob.toks.length, inThread.pob.projects], [[], 2, [called]], "a thread's window: what it is and its project");
       assert.deepEqual(await app.run(`(() => { const a = document.querySelector('.app.r27'); return [a.classList.contains('popout'), a.classList.contains('phn'), !!document.querySelector('.u-dock')]; })()`), [true, true, false]);
@@ -351,6 +354,7 @@ describe("a phone's roots", { concurrency: 3 }, () => {
       // As wide as a thread's own window opens: the same flat pills, and the project's page names it once there too.
       await app.send("Emulation.setDeviceMetricsOverride", { width: 880, height: 800, deviceScaleFactor: 0, mobile: false });
       await load(thread);
+      await named();
       const open = await app.run(BAR);
       assert.deepEqual([await app.run(`document.querySelector('.app.r27').classList.contains('phn')`), pobFaults(open, { wide: true }), open.pob.toks.length, open.pob.projects], [false, [], 2, [called]], "a wide window");
       await go(P(project, { kind: "none" }));
