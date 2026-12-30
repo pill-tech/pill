@@ -41,7 +41,7 @@ import { heldNow, heldOf, hold } from "./held";
 import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
-import { onHubSwitch } from "../shell/hubSwitch";
+import { hubMap } from "../shell/hubMap";
 import { afterHandOver } from "../kit/handoff";
 import { useParked, whileShown } from "../thread/parked";
 import { keepPins, pinsKeyOf, warmPins } from "./askWarm";
@@ -76,8 +76,7 @@ export interface AnswerCarry {
 }
 
 /** The asks whose yes was stopped behind the screen by a file someone else changed: Compare opens as they come back. */
-const compareNext = new Map<string, string>();
-onHubSwitch(() => compareNext.clear());
+const compareNext = hubMap<string>();
 
 export function AskPin(props: {
   ask: string;

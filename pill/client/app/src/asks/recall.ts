@@ -54,3 +54,10 @@ export function canRecallAnswer(part: { id?: unknown; spec?: unknown }, value: {
 
 /** Whether every one of these answers to one ask can be taken back: one that cannot leaves nothing for an Undo of the ask. */
 export const canRecallAll = (given: ReadonlyArray<{ part: Row; value?: { kind?: unknown; options?: unknown } | null }>, waits = false): boolean => given.every((g) => canRecallAnswer(g.part, g.value, waits));
+
+/**
+ * Whether a press that gives `value` to `part` waits as long as what nobody takes back (`pressSettled`). `final`: what it
+ * does is done elsewhere at once, whatever the part says of itself: a pull request merged or reviewed at its forge, whose
+ * ask need not name it (`outward_kind`).
+ */
+export const waitsLonger = (part: Parameters<typeof canRecallAnswer>[0], value: Parameters<typeof canRecallAnswer>[1], final = false): boolean => final || !canRecallAnswer(part, value);

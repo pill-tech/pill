@@ -2,7 +2,8 @@
 // one before it, and for the copy to show what that one wrote, so what a grant's Undo puts back is never read from before
 // another grant to the same place. And what an Undo takes back: what its own grant gave, never what was given since.
 
-import type { AccessDecision, AccessPolicyRow } from "./types";
+import { LEVELS } from "./types";
+import type { AccessDecision, AccessPolicyRow, Level } from "./types";
 
 /** Tells the copy's revision each time its rows are told: `the().onRows` (`@pill/sync`). */
 export type RowsTold = (fn: (rev: number) => void) => () => void;
@@ -60,13 +61,22 @@ export function inLane<T>(key: string, run: (until: (rows: Promise<unknown>) => 
  */
 export const grantUndoable = (d: AccessDecision, known: boolean, enable: boolean): boolean => !enable && (d === "allow_once" || (d === "grant_to_project" && known));
 
+const lower = (a: Level = "standard", b: Level = "standard"): Level => (LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b);
+
 /**
  * The place's access with one grant taken back: `now`, but for what the request asked (its profile, or the whole
- * integration), which is as it was before (`was`).
+ * integration), which is as it was before (`was`). It only ever lowers: what has been taken away or lowered since, in
+ * Settings or by another request's Undo, stays so.
  */
 export function policyWithout(request: { profile?: string | null }, was: AccessPolicyRow | undefined, now: AccessPolicyRow | undefined): AccessPolicyRow | undefined {
-  if (!now) return was;
-  if (!request.profile) return { ...now, all_profiles: !!was?.all_profiles, max_capability_tier: was?.max_capability_tier };
-  const had = (was?.profiles ?? []).find((g) => g.profile === request.profile);
-  return { ...now, profiles: [...(now.profiles ?? []).filter((g) => g.profile !== request.profile), ...(had ? [had] : [])] };
+  if (!now) return undefined;
+  if (!request.profile) {
+    if (!now.all_profiles) return now;
+    return was?.all_profiles ? { ...now, max_capability_tier: lower(was.max_capability_tier, now.max_capability_tier) } : { ...now, all_profiles: false, max_capability_tier: was?.max_capability_tier };
+  }
+  const had = was?.profiles?.find((g) => g.profile === request.profile);
+  return {
+    ...now,
+    profiles: (now.profiles ?? []).flatMap((g) => (g.profile !== request.profile ? [g] : had ? [{ ...g, max_capability_tier: lower(had.max_capability_tier, g.max_capability_tier) }] : [])),
+  };
 }

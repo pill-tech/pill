@@ -329,6 +329,19 @@ test("a pre-flight approval, a secret saved and an access request each go on to 
     await L.waitState(app, granted, "answered");
     assert.equal(L.rows(app.hub, "integration_access_request").find((r) => r.id === granted).decision, "grant_to_project");
 
+    step("offline with a request on screen and asks ready behind it: the offline bar is the one that can be seen");
+    await takes(app, refused);
+    await app.until(`!!document.querySelector('.akv[data-parked="ready"] .sy-off')`, 10_000);
+    await app.run(`__pill.showSync({ phase: "offline", initial: false }).then(() => true)`);
+    // Drawn, not in an ask made ready, and nothing over it: its own middle is it.
+    const seen = `[...document.querySelectorAll('.sy-off')].filter((e) => { const r = e.getBoundingClientRect(); const at = r.height > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!at && e.contains(at) && !e.closest('[data-parked], [inert]'); }).length`;
+    await app.until(`${seen} === 1`, 5_000);
+    assert.equal(await app.run(`document.querySelectorAll('[data-parked] .sy-off:not([hidden])').length`), 0, "none is given to one out of sight");
+    await sleep(1000);
+    assert.equal(await app.run(seen), 1, "and it stays");
+    await app.run(`__pill.showSync(null).then(() => true)`);
+    await app.until(`${seen} === 0`, 5_000);
+
     step("refused: it opens again where the screen went, with why");
     await app.run(`(() => { const p = __pill.the(), send = p.send.bind(p); window.__sendAgain = () => (p.send = send); p.send = (n, a, ...r) => (n === 'integration.resolve_access_request' ? { id: 'x', answer: new Promise((ok) => setTimeout(() => ok({ ok: false, reason: 'the profile asked for is gone' }), 400)) } : send(n, a, ...r)); return true; })()`);
     await takes(app, refused);

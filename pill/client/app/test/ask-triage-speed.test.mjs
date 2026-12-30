@@ -5,7 +5,24 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
+
+/** `src/<rel>.tsx` with its elements plain objects (`{ type, props, children }`), nothing run in them, and every name it imports read off `deps`. */
+async function drawnPlain(rel, deps) {
+  const text = readFileSync(new URL(`../src/${rel}.tsx`, import.meta.url), "utf8");
+  const js = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__el", jsxFragmentFactory: "null" } }).outputText;
+  const key = `__plain_${rel}`;
+  globalThis[key] = deps;
+  const body = js.replace(/^import\s+"[^"]+";$/gm, "").replace(/^import\s+\{([^}]*)\}\s+from\s+"[^"]+";$/gm, (_, names) => `const {${names.replace(/\bas\b/g, ":")}} = globalThis[${JSON.stringify(key)}];`);
+  const out = join(mkdtempSync(join(tmpdir(), "pill-plain-")), "it.mjs");
+  writeFileSync(out, `const __el = (type, props, ...children) => ({ type, props: props ?? {}, children });\n${body}`);
+  return import(pathToFileURL(out).href);
+}
 
 const P = await load("asks/askPanesModel");
 const V = await load("asks/inboxVisit");
@@ -217,6 +234,35 @@ test("an answer the hub acts on as it is given is not one to take back; any othe
   assert.equal(R.canRecallAnswer(setting("project.update"), yes, true), true, "one of several that go together, others still open: not made yet");
 });
 
+test("each action of a pull request's own bar waits as long as one nobody takes back, whether or not its ask names it", async () => {
+  // The real component, its elements as plain objects: what its bar is given is what a press there asks.
+  const read = { deliverable: "del_1", url: "https://example.test/pr/7", state: "open", head_sha: "abc", forge_name: "GitHub" };
+  const anything = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : anything), apply: () => anything });
+  const Show = () => {}, PrActionBar = () => {};
+  const deps = { Show, PrActionBar, createSignal: (v) => [() => v, () => {}], prSnapshotOf: () => read, prActionsOpen: () => true, t: (k) => k, str: (v) => (typeof v === "string" ? v : "") };
+  const { PrPreflightActions } = await drawnPlain("asks/PrPreflightActions", new Proxy(deps, { get: (d, k) => d[k] ?? anything }));
+  const find = (el) => {
+    if (Array.isArray(el)) return el.map(find).find(Boolean);
+    if (typeof el === "function") return find(el(() => read));
+    if (!el || typeof el !== "object") return undefined;
+    return el.type === PrActionBar ? el : find(el.children);
+  };
+  // A merge ask that leaves `outward_kind` out: read as a merge from its words, and merged at one press.
+  const merge = parts("preflight_approval", { action: "Squash and merge", target: "#7" });
+  const yes = { kind: "yes" };
+  const asked = [];
+  const bar = find(PrPreflightActions({ ask: { id: "a" }, part: merge, pin: { deliverable: "del_1", title: "PR" }, live: true, intent: "merge", decline: async () => "", declineLabel: "Decline", beforeSend: (e, value, final) => (asked.push([value, final]), false) }));
+  assert.equal(bar.props.beforeSend({}), false, "held back, as the ask's own screen says");
+  assert.equal(R.canRecallAnswer(merge, yes), true, "its answer alone would be one to take back");
+  assert.equal(R.waitsLonger(merge, ...asked[0]), true, "what it does at the forge is not");
+  assert.equal(R.waitsLonger(merge, yes), false);
+  assert.equal(R.waitsLonger(merge, { kind: "no" }), false, "a Decline is");
+  assert.equal(find(PrPreflightActions({ ask: { id: "a" }, part: merge, pin: { deliverable: "del_1" }, live: true, intent: "merge", decline: async () => "", declineLabel: "Decline" })).props.beforeSend, undefined, "none to ask in a thread");
+  const view = readFileSync(new URL("../src/asks/AskView.tsx", import.meta.url), "utf8");
+  assert.match(view, /<PreflightApprovalPart [^\n]*beforeSend=\{\(e, value, final\) => ownSend\(p\(\), e, value, final\)\}/);
+  assert.match(view, /\(waitsLonger\(p, value, final\) \? pressSettled : pressCounts\)/);
+});
+
 test("no Undo is offered for one, whatever its part is answered by", () => {
   const ask = { id: "a", title: "Pay the invoice", thread: "t" };
   const labels = (part, kind) => {
@@ -298,9 +344,75 @@ test("the first grant's Undo waits its turn too, and leaves the second", async (
 test("an Undo gives a profile back the level it had, and the whole integration what it had", () => {
   const was = { all_profiles: false, max_capability_tier: "standard", profiles: [{ profile: "work", max_capability_tier: "read_only" }] };
   const now = { all_profiles: true, max_capability_tier: "admin", profiles: [{ profile: "work", max_capability_tier: "standard" }, { profile: "home", max_capability_tier: "standard" }] };
-  assert.deepEqual(G.policyWithout({ profile: "work" }, was, now).profiles, [{ profile: "home", max_capability_tier: "standard" }, { profile: "work", max_capability_tier: "read_only" }]);
+  assert.deepEqual(G.policyWithout({ profile: "work" }, was, now).profiles, [{ profile: "work", max_capability_tier: "read_only" }, { profile: "home", max_capability_tier: "standard" }]);
   const whole = G.policyWithout({}, was, now);
   assert.deepEqual([whole.all_profiles, whole.max_capability_tier, whole.profiles.length], [false, "standard", 2]);
+});
+
+test("an Undo only ever lowers: two threads' grants of one profile, both taken back, leave none", async () => {
+  for (const second of ["standard", "admin", "read_only"]) {
+    const p = place();
+    const one = await p.grant("work");
+    p.rows();
+    const two = await p.grant("work", second);
+    p.rows();
+    assert.deepEqual(two.was.profiles.map((g) => g.profile), ["work"], "the second found the first's");
+    await p.undo("work", one.was);
+    p.rows();
+    assert.deepEqual(p.has(), []);
+    await p.undo("work", two.was);
+    p.rows();
+    assert.deepEqual(p.has(), [], `${second}: never given back by the second's Undo`);
+  }
+  // The other way round, the second's Undo leaves the first's, and the first's then takes it.
+  const p = place();
+  const one = await p.grant("work");
+  p.rows();
+  const two = await p.grant("work", "admin");
+  p.rows();
+  await p.undo("work", two.was);
+  p.rows();
+  assert.deepEqual(p.has(), ["work:standard"]);
+  await p.undo("work", one.was);
+  p.rows();
+  assert.deepEqual(p.has(), []);
+});
+
+test("what Settings took away or lowered since a grant is never given back by its Undo", () => {
+  const work = (level) => [{ profile: "work", max_capability_tier: level }];
+  const was = { all_profiles: false, max_capability_tier: "standard", profiles: work("read_only") };
+  const undone = (now, from = was, profile = "work") => G.policyWithout({ profile }, from, now);
+  assert.deepEqual(undone({ ...was, profiles: [] }).profiles, [], "removed there");
+  assert.equal(undone(undefined), undefined, "all of the place's access removed");
+  assert.deepEqual(undone({ ...was, profiles: work("read_only") }, { ...was, profiles: work("standard") }).profiles, work("read_only"), "lowered there");
+  assert.deepEqual(undone({ ...was, profiles: work("admin") }).profiles, work("read_only"), "raised by the grant: as it was");
+  const all = (on, level) => ({ all_profiles: on, max_capability_tier: level, profiles: work("standard") });
+  const whole = (from, now) => (({ all_profiles, max_capability_tier }) => [all_profiles, max_capability_tier])(undone(now, from, null));
+  assert.deepEqual(whole(all(true, "read_only"), all(false, "standard")), [false, "standard"], "the whole integration, turned off there");
+  assert.deepEqual(whole(all(true, "admin"), all(true, "read_only")), [true, "read_only"], "lowered there");
+  assert.deepEqual(whole(all(true, "read_only"), all(true, "admin")), [true, "read_only"], "raised by the grant");
+  assert.equal(whole(all(false, "standard"), all(true, "admin"))[0], false, "given by the grant");
+  assert.equal(undone(undefined, all(true, "admin"), null), undefined);
+});
+
+test("what is kept of one hub's asks goes with it, and never piles up", async () => {
+  const [H, S] = await loadMany(["shell/hubMap", "shell/hubSwitch"]);
+  const compare = H.hubMap();
+  const kept = H.hubMap();
+  compare.set("ask_1", "del_1");
+  for (let i = 0; i < 50; i++) kept.set(`r${i}`, i);
+  kept.set("r0", "again");
+  kept.set("r50", 50);
+  assert.deepEqual([kept.get("r0"), kept.get("r1"), kept.get("r2"), kept.get("r50")], ["again", undefined, 2, 50], "the newest 50: the one longest unread goes");
+  S.hubSwitched();
+  assert.deepEqual([compare.get("ask_1"), kept.get("r0"), kept.get("r50")], [undefined, undefined, undefined], "another hub's are none of this one's");
+  compare.set("ask_2", "del_2");
+  assert.equal(compare.get("ask_2"), "del_2");
+  // The three that are kept past their screens.
+  const src = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+  assert.match(src("asks/AskPin.tsx"), /^const compareNext = hubMap<string>\(\);$/m);
+  assert.match(src("settings/integrations/AccessRequestCard.tsx"), /^const refusals = hubMap<string>\(\);$/m);
+  assert.match(src("settings/integrations/api.ts"), /^const keptRequests = hubMap<AccessRequestRow>\(\);$/m);
 });
 
 test("which answers to an access request have an Undo", () => {

@@ -143,7 +143,7 @@ export function PrPreflightActions(props: PrPreflightActionsProps): JSX.Element 
               </Show>
             }
           >
-            {(s) => <PrActionBar snapshot={s()} act={act} direct={props.intent === "merge"} intent={props.intent} beforeSend={props.beforeSend} decline={declines() ? { label: props.declineLabel, run: props.decline } : undefined} />}
+            {(s) => <PrActionBar snapshot={s()} act={act} direct={props.intent === "merge"} intent={props.intent} beforeSend={props.beforeSend && ((e) => props.beforeSend!(e, undefined, true))} decline={declines() ? { label: props.declineLabel, run: props.decline } : undefined} />}
           </Show>
         </Show>
         <Show when={props.trail}>

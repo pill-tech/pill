@@ -203,10 +203,11 @@ const anchorOf = (el: HTMLElement): Element | null => el.closest(HEAD) ?? el.clo
 /**
  * Where `el` is drawn, when it is: on screen and in the window's upper half (a header, not a footer). A modal over it
  * (a palette's veil, a sheet's scrim) does not count as covering it: the page keeps its bar in its flow under the
- * modal. The one screen laid over another that takes the words is the phone's Search (`inTop`).
+ * modal. The one screen laid over another that takes the words is the phone's Search (`inTop`). An ask made ready stands
+ * laid out in the very box of the one on screen, its opacity alone keeping it out of sight (`parkedAs`): never drawn.
  */
 function drawn(el: Element | null): DOMRect | null {
-  if (!el || !el.isConnected) return null;
+  if (!el || !el.isConnected || el.closest("[data-parked], [inert]")) return null;
   const r = el.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth || r.top >= innerHeight / 2) return null;
   const see = (el as HTMLElement).checkVisibility;
@@ -366,7 +367,7 @@ export function SyncChromeHost(props: { sync: Accessor<SyncState> }): JSX.Elemen
     const seen = new Set<Element>();
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
     const watch = () => {
-      for (const h of document.querySelectorAll(HEADS)) if (!seen.has(h)) (seen.add(h), ro?.observe(h));
+      for (const h of document.querySelectorAll(HEADS)) if (!seen.has(h) && !h.closest("[data-parked]")) (seen.add(h), ro?.observe(h));
     };
     watch();
     const frameEl = document.querySelector(".scr.app");

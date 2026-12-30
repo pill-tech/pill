@@ -60,7 +60,7 @@ import { UNHEARD_HOST, entryLetsIn, hostsOf, othersCannot, othersGate } from "./
 import type { ShutWhy } from "./Detail";
 import { grantsOf, wholeOf } from "./AccessSheet";
 import { grantUndoable, inLane, policyWithout } from "./grantLane";
-import { onHubSwitch } from "../../shell/hubSwitch";
+import { hubMap } from "../../shell/hubMap";
 import { openIntegrations } from "./launch";
 import { runsWhere } from "./ThreadSuggestCard";
 import type { AccessDecision, AccessPolicyRow, AccessRequestRow, Entry, Level, Machine, Place, ProfileRow } from "./types";
@@ -787,8 +787,7 @@ export function AccessRequestGroup(props: { where: InboxScopeId; showProject: bo
 // ------------------------------------------------------------------ in Inbox: its page
 
 /** Why the hub refused each request's last answer, said on it as it opens again; gone with its next answer. */
-const refusals = new Map<string, string>();
-onHubSwitch(() => refusals.clear());
+const refusals = hubMap<string>();
 
 /**
  * The request's page in Inbox (`#/needs/<request>`): the ask's own page, with a choice of three answers, each saying
@@ -946,8 +945,8 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
       const words = plainWords(a.reason, SEND_FAILED()) || SEND_FAILED();
       unrecordQueueAction(id);
       dismissToast(said);
-      // Still on it: said here, and nothing is kept for another visit.
-      if (went === undefined) return void setWhy(words);
+      // Still on it: said here, and nothing is kept for another visit. Opened from its thread and left since: in a toast.
+      if (went === undefined) return void (gone ? toast({ text: words, tone: "fault" }) : setWhy(words));
       refusals.set(id, words);
       toast({ text: words, tone: "fault" });
       const s = untrack(place).screen;

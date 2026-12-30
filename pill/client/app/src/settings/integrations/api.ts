@@ -27,6 +27,7 @@ import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, status, th
 import { hasFeature } from "../../features";
 import type { ProductFeatureId } from "../../features";
 import { sentByHand } from "../../asks/byHand";
+import { hubMap } from "../../shell/hubMap";
 import { onHubSwitch } from "../../shell/hubSwitch";
 import { shared } from "../shared";
 import { integrationRows } from "./rows";
@@ -902,7 +903,7 @@ export function useAccessRequest(id: () => string | null | undefined): () => Acc
 }
 
 /** Access requests read from the hub's record (answered ones the copy no longer holds), the newest 50 kept. */
-const keptRequests = new Map<string, AccessRequestRow>();
+const keptRequests = hubMap<AccessRequestRow>();
 /** The answers given here and still on their way, by request. */
 const answeringNow = new Map<string, Promise<unknown>>();
 
@@ -912,18 +913,12 @@ export function forgetAccessRequests(): void {
   answeringNow.clear();
 }
 onHubSwitch(forgetAccessRequests);
-/** Keeps a request as it was last read or answered, the newest 50. */
-function keepRequest(row: AccessRequestRow, id: string): void {
-  keptRequests.delete(id);
-  keptRequests.set(id, row);
-  while (keptRequests.size > 50) keptRequests.delete(keptRequests.keys().next().value!);
-}
 
 /** The hub's record of one access request: `null` when there is none the member may see. */
 export function fetchAccessRequest(id: string): Promise<AccessRequestRow | null> {
   return read<{ rows?: Row[] }>("record.rows", { collection: "integration_access_requests", id }).then((r) => {
     const got = ((r?.rows ?? []).find((x) => str(x.id) === id) as unknown as AccessRequestRow | undefined) ?? null;
-    if (got) keepRequest(got, id);
+    if (got) keptRequests.set(id, got);
     else keptRequests.delete(id);
     return got;
   });
@@ -1122,7 +1117,7 @@ export function resolveAccessRequest(request: string, decision: AccessDecision, 
   } catch {
     row = undefined;
   }
-  if (row) keepRequest({ ...row, state: "answered", decision }, request);
+  if (row) keptRequests.set(request, { ...row, state: "answered", decision });
   const going = call("integration.resolve_access_request", { request, decision, ...(opts.enable_proxy && decision !== "deny" ? { enable_proxy: true } : {}) });
   answeringNow.set(request, going);
   void going.then((a) => {

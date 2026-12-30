@@ -258,9 +258,10 @@ export const speakable = (kind: unknown): boolean => kind !== "private" && kind 
  * Asked before any answer a part's controls send (`PartControls`): false holds the send back. The ask's own screen
  * passes one while its asker's update waits to be looked at (it shows the update instead) or a press came too soon
  * after the ask moved under the pointer (`focusQueue.ts`). Given the event that pressed, when there is one, and what the
- * press would answer: one that cannot be taken back waits longer (`recall.ts`), as does one that does not say.
+ * press would answer: one that cannot be taken back waits longer (`recall.ts`), as does one that does not say. `final`:
+ * what it does nobody takes back, whatever its part says (a pull request merged or reviewed at its forge).
  */
-export type BeforeSend = (e?: Event, value?: { kind: string; options?: string[] }) => boolean;
+export type BeforeSend = (e?: Event, value?: { kind: string; options?: string[] }, final?: boolean) => boolean;
 
 /**
  * Awaited once `beforeSend` lets a part answered by its own controls go, before its answer does: on the ask's own

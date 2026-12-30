@@ -67,7 +67,7 @@ import { withOnce } from "./ShownOnce";
 import { armSetup } from "./setupPush";
 import type { SetupPush } from "./setupPush";
 import { answerBehind, answerManyNow, atOnceNow, batchGoesAtOnce, beginAtOnce, endAtOnce, goesAtOnce, leaveAtOnce, trackAnswer } from "./sendRow";
-import { canRecallAnswer } from "./recall";
+import { canRecallAnswer, waitsLonger } from "./recall";
 import { isLeaving, stay } from "./leaving";
 import { inboxOrder, parkedAs, readyNext } from "./inboxOrder";
 import { useParked, whileShown } from "../thread/parked";
@@ -915,9 +915,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   /**
    * A part answered by its own controls (a private value, a sign-in) holds as the answer bar does: while its asker's
    * update waits, the press shows it and sends nothing; just after, or after the ask opened by itself, a press waits.
-   * `value`: what the press answers `p` with; one that cannot be taken back waits longer (`recall.ts`, `pressSettled`).
+   * `value`: what the press answers `p` with; one that cannot be taken back waits longer (`recall.ts`), as does one its part says
+   * is `final`.
    */
-  const ownSend = (p: Row, e?: Event, value?: { kind: string; options?: string[] }): boolean => {
+  const ownSend = (p: Row, e?: Event, value?: { kind: string; options?: string[] }, final = false): boolean => {
     // Answered already, a part of its own is still taken (`partLive`); so is one pressed while an earlier answer is on its
     // way, which `ensureActive` waits for.
     if (!answerable() && !(member() && (going() || state() === "answered" || (got.settling() && ownAtRest().size > 0)))) return false;
@@ -925,7 +926,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       showChanges();
       return false;
     }
-    return (canRecallAnswer(p, value) ? pressCounts : pressSettled)(`ask:${props.id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e));
+    return (waitsLonger(p, value, final) ? pressSettled : pressCounts)(`ask:${props.id}`, e instanceof MouseEvent ? clickStart(e) : pressTime(e));
   };
 
   // ---- Sending ----
@@ -2038,7 +2039,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                   </h2>
                   <div class="akq-b">
                     <RewriteWatch ask={props.id} part={p()} />
-                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={(e, value) => ownSend(p(), e, value)} ensureActive={(value) => ensureActive(str(p().id), value)} trail={inWords(p)} onSent={(value, going, done) => ownSent(p(), value, going, done)} />
+                    <PreflightApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} foot={footFor() === "own" ? footEl() : null} beforeSend={(e, value, final) => ownSend(p(), e, value, final)} ensureActive={(value) => ensureActive(str(p().id), value)} trail={inWords(p)} onSent={(value, going, done) => ownSent(p(), value, going, done)} />
                     {/* Answered in words here too: words never send, sign or lease anything. Its button ends the answers;
                         the field it opens stands here. */}
                     <Show when={partLive(p())}>
