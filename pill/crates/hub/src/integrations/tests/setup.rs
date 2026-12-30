@@ -2798,7 +2798,7 @@ async fn a_forges_profile_given_another_server_is_not_checked_yet() {
     send_wiped(&hub, &actor, "connect-forgejo", json!({ "name": "integration.connect", "args": { "integration_id": "forgejo", "default_node": node } })).await;
     let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "forgejo", "name": "Work", "capability_tier": "standard", "fields": { "server": "https://git.example.org" } } });
     let pill_proto::Output::Created { row } = send_wiped(&hub, &actor, "add", add).await else { panic!("no profile") };
-    let id: IntegrationProfileId = row.id.parse().unwrap();
+    let id: pill_proto::IntegrationProfileId = row.id.parse().unwrap();
     let checked = async |n: usize| {
         let passed = json!({ "name": "hub.integration_profile_checked", "args": { "profile": id, "auth_state": "ok" } });
         hub.record.hub(format!("passed-{n}"), serde_json::from_value::<Command>(passed).unwrap()).await.unwrap();
