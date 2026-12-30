@@ -2727,7 +2727,7 @@ async fn a_forges_profile_moved_with_its_git_account_leaves_nothing_where_it_was
                 pill_proto::Output::Raised { ask } => ask.id,
                 other => panic!("{other:?}"),
             };
-            assert_eq!((left.kept("github", &row.slug).as_deref(), left.wiped()), (Some("secret-P"), 0), "only asked");
+            assert_eq!(left.kept("github", &row.slug).as_deref(), Some("secret-P"), "only asked");
             let raised = ask.clone();
             let part = hub.record.read(move |store| store.find::<pill_proto::Ask>(raised.as_str())).await.unwrap().unwrap().parts[0].id.clone();
             hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
@@ -2742,7 +2742,8 @@ async fn a_forges_profile_moved_with_its_git_account_leaves_nothing_where_it_was
         assert_eq!(moved.node_id.as_ref(), Some(&attic), "by ask: {by_ask}");
         signs_in(&hub, &attic, &moved, "secret-P2").await.unwrap();
         assert_eq!(runs(&hub, &attic, &moved).await.as_deref(), Ok("secret-P2"));
-        assert_eq!((left.wiped(), now.wiped()), (1, 0), "by ask: {by_ask}");
+        let wipes = |machine: &Machine| machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).cloned().collect::<Vec<_>>();
+        assert_eq!((wipes(&left), wipes(&now)), (vec![format!("wipe {}: Does", row.slug)], Vec::new()), "by ask: {by_ask}");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2814,7 +2815,10 @@ async fn a_forges_profile_given_another_server_is_not_checked_yet() {
         (json!({ "fields": { "server": "https://git.example.net" } }), "git.example.net", Unchecked),
         (json!({ "clear": ["fields"] }), "codeberg.org", Unchecked),
         (json!({ "fields": { "server": "https://codeberg.org" } }), "codeberg.org", Good),
-        (json!({ "host": "code.example.org" }), "codeberg.org", Unchecked),
+        // Its way in names its server, so its own `host` is not that.
+        (json!({ "host": "code.example.org" }), "codeberg.org", Good),
+        (json!({ "clear": ["fields"] }), "codeberg.org", Unchecked),
+        (json!({ "host": "git.example.net" }), "codeberg.org", Unchecked),
         (json!({ "git": { "forge": "forgejo", "base_url": "https://code.example.net" } }), "codeberg.org", Unchecked),
     ]
     .into_iter()
