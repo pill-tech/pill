@@ -51,10 +51,12 @@ fn only_pill_json_is_readable_from_another_origin_and_never_with_credentials() {
     assert!(!head.contains("access-control-allow-credentials"), "{head}");
     assert!(!head.contains("set-cookie"), "{head}");
     // Where the feed is and which hub this is (its public `hpk_` key; the
-    // relay key only while the relay is on), and never a token.
+    // relay key only while the relay is on), that it offers the app's
+    // languages, and never a token.
     let said: serde_json::Value = serde_json::from_str(&body).expect("JSON");
     let keys: Vec<&str> = said.as_object().expect("an object").keys().map(String::as_str).collect();
-    assert_eq!(keys, ["hub_key", "url"], "{body}");
+    assert_eq!(keys, ["hub_key", "i18n_chinese", "url"], "{body}");
+    assert_eq!(said["i18n_chinese"], true, "{body}");
     assert_eq!(said["url"], "/", "{body}");
     assert!(said["hub_key"].as_str().is_some_and(|k| k.starts_with("hpk_") && k.len() == 24), "{body}");
 
@@ -98,11 +100,11 @@ fn only_pill_json_is_readable_from_another_origin_and_never_with_credentials() {
 }
 
 /// A screen not paired yet speaks its device's language where the hub offers
-/// it: the hub says so beside its key, and one that does not, a public build
-/// told nothing, says nothing of it (above).
+/// it: the hub says so beside its key, as every build told nothing does, and
+/// one told to leave it out says nothing of it.
 #[test]
 fn a_hub_that_offers_the_apps_languages_says_so_before_any_pairing() {
-    for (told, offers) in [("i18n_chinese", true), ("redpill", true), ("redpill,-i18n_chinese", false)] {
+    for (told, offers) in [("", true), ("none,i18n_chinese", true), ("-i18n_chinese", false), ("redpill,-i18n_chinese", false)] {
         let scratch = Scratch::new("pill-json-languages");
         let clients = format!("127.0.0.1:{}", free_port());
         let _hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", clients.as_str()), ("PILL_HUB_FEATURES", told)]);

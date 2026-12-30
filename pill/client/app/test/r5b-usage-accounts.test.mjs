@@ -879,8 +879,8 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.run(`[...${zen}.querySelectorAll('.acx-m')].find((m) => m.querySelector('.u-row-n').textContent === 'zen-mini').querySelector('[role=switch]').click()`);
     assert.ok(await settle(() => rows(app.hub, "account").find((a) => a.name === "Zen")?.catalog?.models?.["zen-mini"]?.enabled === false));
     // Each model of an API provider's has the button that changes its capabilities in place (`provider_model_picker`), closed.
-    // What this hub does not offer there (PDFs, audio and video: `multimodal_input_controls`, on Redpill): multimodal-live.test.mjs.
-    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), false);
+    // What it offers there (PDFs, audio and video too: `multimodal_input_controls`): multimodal-live.test.mjs.
+    assert.equal(await app.run(`(__pill.the().status.features ?? []).includes('feat:multimodal_input_controls')`), true);
     assert.deepEqual(await app.run(`[...${zen}.querySelectorAll('.acx-m')].filter((m) => m.querySelectorAll('button[aria-label^="Capabilities of"][aria-expanded=false]').length !== 1).map((m) => m.dataset.model)`), []);
     assert.equal(await app.run(`document.querySelectorAll('.us-page .acx-edit').length`), 0);
 

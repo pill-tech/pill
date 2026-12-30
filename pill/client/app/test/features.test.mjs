@@ -74,7 +74,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "disk_retention_ui", stage: "Stable" },
     { id: "spotlight_exclusions_ui", stage: "Stable" },
     { id: "token_efficiency_settings_ui", stage: "Stable" },
-    { id: "multimodal_input_controls", stage: "Redpill" },
+    { id: "multimodal_input_controls", stage: "Stable" },
     { id: "provider_model_picker", stage: "Stable" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },
@@ -111,11 +111,11 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "integration_remote_browser_calls", stage: "Stable" },
     { id: "device_last_active", stage: "Stable" },
     { id: "cross_project_settings_propose", stage: "Stable" },
-    { id: "i18n_chinese", stage: "Redpill" },
+    { id: "i18n_chinese", stage: "Stable" },
     { id: "view_references", stage: "Stable" },
     { id: "antigravity_verification", stage: "Stable" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
-    { id: "vault_card_save", stage: "Redpill" },
+    { id: "vault_card_save", stage: "Stable" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");

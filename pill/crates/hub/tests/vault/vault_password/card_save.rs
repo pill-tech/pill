@@ -13,9 +13,9 @@ use pill_proto::{Command, Envelope};
 use super::anywhere::{link_for, link_refused, link_shows, NOT_TOLD};
 use super::*;
 
-/// A hub that offers it: one on Stable is told to.
+/// A hub that offers it, as every one told nothing does.
 async fn start_hub(name: &str) -> Hubbed {
-    start_hub_saying(name, Some("vault_card_save")).await
+    start_hub_saying(name, None).await
 }
 
 fn save() -> Value {
@@ -41,25 +41,23 @@ async fn granted(h: &Hubbed, project: &str, rule: Value) {
     h.send("secret.set_policy", json!({ "secret": "TRAVEL_CARD", "projects": { project: rule } })).await.expect("set");
 }
 
-/// Offered by a Redpill hub, or one told to: another raises none and says
-/// so, whatever else it is asked.
+/// Offered by every hub but one told to leave it out: that one raises none
+/// and says so, whatever else it is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hub_that_does_not_offer_it_raises_none() {
-    for features in [None, Some("-vault_card_save")] {
-        let h = start_hub_saying("vcs-off", features).await;
-        let (project, thread) = h.project_and_thread();
-        h.stocked(&project).await;
-        let mut agent = h.thread(&thread);
-        let refused = raise(&mut agent, save()).unwrap_err();
-        assert!(refused.contains("saves no card on file"), "{refused}");
-        // Nor does a spend's refusal name what is not to be had.
-        let ask = raise(&mut agent, spend(25000)).unwrap();
-        granted(&h, &project, json!({ "mode": "ask_each_time" })).await;
-        yes(&h, &ask, "pay").await;
-        let zero = said(agent.cmd("secret.card_fill", fill(Some(&ask), json!({ "amount_minor": 0, "currency": "EUR" }))));
-        assert!(zero.contains("the spend approved 25000 EUR") && zero.contains("above zero") && !zero.contains("card_save"), "{zero}");
-        h.hub.stop().await;
-    }
+    let h = start_hub_saying("vcs-off", Some("-vault_card_save")).await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let mut agent = h.thread(&thread);
+    let refused = raise(&mut agent, save()).unwrap_err();
+    assert!(refused.contains("saves no card on file"), "{refused}");
+    // Nor does a spend's refusal name what is not to be had.
+    let ask = raise(&mut agent, spend(25000)).unwrap();
+    granted(&h, &project, json!({ "mode": "ask_each_time" })).await;
+    yes(&h, &ask, "pay").await;
+    let zero = said(agent.cmd("secret.card_fill", fill(Some(&ask), json!({ "amount_minor": 0, "currency": "EUR" }))));
+    assert!(zero.contains("the spend approved 25000 EUR") && zero.contains("above zero") && !zero.contains("card_save"), "{zero}");
+    h.hub.stop().await;
 }
 
 /// It names a card its asker reaches, in lines that read as they are, and
