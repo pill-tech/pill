@@ -104,12 +104,9 @@ import { WikiFindBar, WikiFindOpen, useWikiFind } from "./WikiFindBar";
 import { wikiPinOf, wikiPinState } from "../views/model";
 import { toggleWikiPin } from "../views/pins";
 import { lessMotion } from "../appearance/motion";
-import { useWikiPages } from "./pages";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/wiki";
 import { joinFacts, nameGap } from "../i18n/join";
-
-export { useWikiPages };
 
 /** Who wrote a version, by name: never their id; empty when the record names no one. */
 function useWho(actor: () => unknown): () => string {

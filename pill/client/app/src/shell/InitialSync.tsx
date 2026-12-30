@@ -357,8 +357,16 @@ export function SyncChromeHost(props: { sync: Accessor<SyncState> }): JSX.Elemen
       return;
     }
     let frame = 0;
+    /** The page has moved since its headers were last looked for: looked for once, on the frame, however often it moves. */
+    let stirred = false;
     const soon = () => {
-      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), measure()));
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (stirred) watch();
+        stirred = false;
+        measure();
+      });
     };
     measure();
     soon();
@@ -372,7 +380,7 @@ export function SyncChromeHost(props: { sync: Accessor<SyncState> }): JSX.Elemen
     };
     watch();
     const frameEl = document.querySelector(".scr.app");
-    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver((records) => void (records.every(inTerminal) || (watch(), soon())));
+    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver((records) => void (records.every(inTerminal) || ((stirred = true), soon())));
     if (frameEl) mo?.observe(frameEl, { childList: true, subtree: true });
     const vv = window.visualViewport;
     window.addEventListener("resize", soon);

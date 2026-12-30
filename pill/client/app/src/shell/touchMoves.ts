@@ -1,0 +1,32 @@
+// A gesture's own `touchmove` listener, one that may refuse the browser's scroll (`passive: false`). While a page has one,
+// the first moves of every scroll under it wait for this thread to say whether they are refused: with the thread busy, a
+// scroll in Chromium began in 0.59 s with one on the document and 0.15 s with none. So it is there only while its gesture
+// may want it, where the engine lets one added as the finger comes down refuse that same finger's moves.
+//
+// Chromium does (every move of a touch, from the first). WebKit takes the first moves after it as already allowed
+// (https://bugs.webkit.org/show_bug.cgi?id=185656), so on iOS a swipe could begin to scroll the page under it; Gecko has
+// not been tried. There, as ever, it is listened for from the start.
+
+/** Whether a `touchmove` listener added in a finger's `touchstart` can refuse all of that finger's moves. */
+export const refusesLate = (ua: string | undefined): boolean => /\bChrom(e|ium)\//.test(ua ?? "");
+
+export interface TouchMoves {
+  /** The gesture may begin, or is over: listened for, or not. Said twice, it is once. */
+  want(on: boolean): void;
+  /** No more of it, wanted or not. */
+  stop(): void;
+}
+
+/** `late`: listened for only while wanted; else from now until it is stopped. */
+export function touchMoves(target: EventTarget, move: (e: TouchEvent) => void, { late, capture = false }: { late: boolean; capture?: boolean }): TouchMoves {
+  const fn = move as EventListener;
+  let on = false;
+  const set = (next: boolean) => {
+    if (next === on) return;
+    on = next;
+    if (next) target.addEventListener("touchmove", fn, { capture, passive: false });
+    else target.removeEventListener("touchmove", fn, { capture });
+  };
+  if (!late) set(true);
+  return { want: (next) => void (late && set(next)), stop: () => set(false) };
+}

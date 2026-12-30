@@ -19,6 +19,7 @@ import { parseTaskTitle } from "../outcome/title";
 import { saidName } from "./crumbNames";
 import { settingsPageName } from "./settingsPageNames";
 import { viewName } from "../views/model";
+import { heldWikiPages } from "../wiki/pages";
 
 /** Settings names its pages here as it loads (the leaf `settingsPageNames.ts`, which imports nothing of the app). */
 export { nameSettingsPages } from "./settingsPageNames";
@@ -293,6 +294,19 @@ const listedTitle = (kind: string, where: Record<string, string> | undefined, ma
   return row ? titled(row) : "";
 };
 
+/** A Wiki doc's title: from the whole rows while its Wiki is open, else as the sidebar's list of its project's docs has it. */
+const wikiTitle = (slug: string, scope: { project?: string; contact?: string } | undefined): string => {
+  const whole = listedTitle("wiki_page", scope as Record<string, string> | undefined, (r) => r.slug === slug);
+  if (whole) return whole;
+  try {
+    const title = heldWikiPages(scope?.project).find((r) => r.slug === slug)?.title;
+    return typeof title === "string" ? title.trim() : "";
+  } catch {
+    // Not started yet.
+    return "";
+  }
+};
+
 const placed = (screen: Place["screen"]): string => saidName({ project: null, screen });
 /** A row's name in the device's copy, else the one its own screen said this session (`nameCrumb`). */
 const nameOr = (row: (id: string) => string, screen: (id: string) => Place["screen"]) => (id: string): string => row(id) || placed(screen(id));
@@ -331,7 +345,7 @@ export const liveNames: Names = {
   settings: settingsPageName,
   // A View's title as the app shows it (`views/model.ts`): hidden characters dropped, so one of only those is "View".
   view: (slug, project) => viewName(listedTitle("sidebar_page", undefined, (r) => r.slug === slug && ((r.project as string | null | undefined) ?? null) === project)),
-  wiki: (slug, scope) => listedTitle("wiki_page", scope, (r) => r.slug === slug),
+  wiki: wikiTitle,
   assistant: () => {
     try {
       const ws = the().list({ kind: "workspace" })?.[0];

@@ -166,7 +166,7 @@ export function MiniActivityPill(): JSX.Element {
   // it changes no box the resize watch is told of, so the desk is watched for what it holds too.
   let mo: MutationObserver | undefined;
   const watched = new Set<Element>();
-  const desks = new WeakSet<Element>();
+  let desks = new WeakSet<Element>();
   const measure = () => {
     // Not drawn (the keyboard or a sheet up): measured as it shows again, never written down as no room meanwhile.
     if (!el || !el.isConnected || !el.getClientRects().length) return;
@@ -204,6 +204,14 @@ export function MiniActivityPill(): JSX.Element {
       if (frameId) cancelAnimationFrame(frameId);
     });
   }
+  // Put away, it has no place to keep: the feet and the desks are let go of, and found again as it shows (`measure`).
+  createEffect(shown, (on) => {
+    if (on) return;
+    ro?.disconnect();
+    mo?.disconnect();
+    watched.clear();
+    desks = new WeakSet<Element>();
+  });
   // A screen changing brings another composer (or none): measured as it is drawn, and once it has settled.
   createEffect(
     () => [place(), corner(), collapsed(), shown(), cua()] as const,

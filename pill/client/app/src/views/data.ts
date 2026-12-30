@@ -6,6 +6,7 @@
 import { createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
 import { useRows, useRowsLoaded } from "../sync";
+import { useWikiPages, useWikiPagesLoaded } from "../wiki/pages";
 import { go, place, type Place } from "../route";
 import { projectWiki, wikiPlace } from "../wiki/scope";
 import { isWikiPin, viewsOf, type ViewRow, type WikiDocState } from "./model";
@@ -35,11 +36,11 @@ export const viewsPlace = (project: string | null): Place => ({ project, screen:
 export type WikiSlugs = ReadonlyMap<string, string>;
 
 /**
- * A project's Wiki docs' slugs, by id, kept current. The same list the sidebar's Wiki row and the Wiki watch (`where:
- * project`), so it costs no second subscription; none for Home, whose sidebar pins no Wiki doc.
+ * A project's Wiki docs' slugs, by id, kept current. The same list snapshot the sidebar's Wiki row reads
+ * (`useWikiPages`), so it costs no second subscription; none for Home, whose sidebar pins no Wiki doc.
  */
 export function useWikiSlugs(project: () => string | null): Accessor<WikiSlugs> {
-  const rows = useRows("wiki_page", () => (project() ? { kind: "wiki_page", where: { project: project()! } } : null));
+  const rows = useWikiPages(project);
   return createMemo(() => {
     const out = new Map<string, string>();
     const p = project();
@@ -54,7 +55,7 @@ export function useWikiSlugs(project: () => string | null): Accessor<WikiSlugs> 
  * [`wikiDocBlocksPin`], a doc is pinned only once it is known live (#36990): never while the list is still coming.
  */
 export function useWikiDocState(project: () => string | null): Accessor<WikiDocState> {
-  const { rows, loaded } = useRowsLoaded("wiki_page", () => (project() ? { kind: "wiki_page", where: { project: project()! } } : null));
+  const { rows, loaded } = useWikiPagesLoaded(project);
   return createMemo(() => {
     const live = new Set<string>();
     for (const r of rows()) if (typeof r.id === "string" && r.archived !== true) live.add(r.id);

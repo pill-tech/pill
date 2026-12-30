@@ -13,6 +13,7 @@ import { noticeRefOffered } from "./noticeRef";
 import { viewRefOffered } from "./viewRef";
 import { createResolver, inBatches, kindOfId, nextAsk, rowKindOf } from "./entityIds";
 import { setTitles } from "./userText";
+import { heldWikiPage } from "../wiki/pages";
 import type { Entity, EntityKind, Resolver } from "./entityIds";
 import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
 import { iconOf, ownIconOf, titleOf, viewOf, type ViewOwnIcon } from "../views/model";
@@ -51,7 +52,8 @@ function local(kind: EntityKind, id: string): Entity | null | undefined {
   if ((kind === "notice" && !noticeRefOffered()) || (kind === "view" && !viewRefOffered())) return null;
   let row: Row | null | undefined;
   try {
-    row = the().row(rowKindOf(kind), id);
+    // A wiki doc nobody watches whole: as the sidebar's list of this project's docs names it.
+    row = the().row(rowKindOf(kind), id) ?? (kind === "wiki" ? heldWikiPage(place().project, id) : undefined);
   } catch {
     return undefined;
   }

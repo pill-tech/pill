@@ -185,8 +185,9 @@ test("a Wiki doc pin waits until its doc is known live (#36990): fail-closed whi
   // The card and All views both read it, from one hook on the same `wiki_page` list as the slugs (no second watch).
   const data = src("views/data.ts");
   assert.match(data, /export function useWikiDocState\(project: \(\) => string \| null\): Accessor<WikiDocState>/);
-  assert.match(data, /useRowsLoaded\("wiki_page", \(\) => \(project\(\) \? \{ kind: "wiki_page", where: \{ project: project\(\)! \} \} : null\)\)/);
-  assert.match(data, /useRows\("wiki_page", \(\) => \(project\(\) \? \{ kind: "wiki_page", where: \{ project: project\(\)! \} \} : null\)\)/, "the slugs' list, the same spec");
+  assert.match(data, /const \{ rows, loaded \} = useWikiPagesLoaded\(project\);/);
+  assert.match(data, /const rows = useWikiPages\(project\);/, "the slugs' list, the same snapshot");
+  assert.doesNotMatch(data, /useRows(Loaded)?\("wiki_page"/, "never a subscription per doc");
   assert.doesNotMatch(data, /useWikiArchived/, "the archive-only read that took unread docs for live is gone");
   const index = src("views/ViewsIndex.tsx");
   assert.match(index, /const docs = useWikiDocState\(\(\) => props\.project\)/);

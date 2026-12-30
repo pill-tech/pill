@@ -317,19 +317,26 @@ export function SessionChromeHost(): JSX.Element {
     return () => dispose();
   });
   // As the sync's words find their header (`InitialSync.tsx`): any change inside the frame, and its size.
-  let mo: MutationObserver | null = null;
-  let ro: ResizeObserver | null = null;
+  // Only while the pill is in a header: with none, a reply streaming in is not told of here at all.
+  const [frameEl, setFrameEl] = createSignal<Element | null>(null, { ownedWrite: true });
   onSettled(() => {
-    const el = document.querySelector(".scr.app");
-    if (!el) return;
-    mo = new MutationObserver((records) => void (on() && !records.every(inTerminal) && soon()));
-    mo.observe(el, { childList: true, subtree: true });
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => on() && soon());
-      ro.observe(el);
-    }
+    setFrameEl(document.querySelector(".scr.app"));
     soon();
   });
+  createEffect(
+    () => (on() ? frameEl() : null),
+    (el) => {
+      if (!el) return;
+      const mo = new MutationObserver((records) => void (!records.every(inTerminal) && soon()));
+      mo.observe(el, { childList: true, subtree: true });
+      const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
+      ro?.observe(el);
+      return () => {
+        mo.disconnect();
+        ro?.disconnect();
+      };
+    },
+  );
   if (typeof window !== "undefined") {
     window.addEventListener("resize", soon);
     onCleanup(() => {
@@ -337,8 +344,6 @@ export function SessionChromeHost(): JSX.Element {
       window.removeEventListener("resize", soon);
       if (frame) cancelAnimationFrame(frame);
       clearTimeout(later);
-      mo?.disconnect();
-      ro?.disconnect();
       node?.remove();
       node = null;
     });

@@ -103,7 +103,9 @@ test("Home's failing routines: one predicate for the column's Routines mark and 
   assert.match(col, /mark=\{failed\(\)\.length \? "failed" : null\}/, "its mark as before");
   const hook = side.slice(side.indexOf("export function useHomeRoutinesFailed()"), side.indexOf("export type HealthSummary"));
   assert.match(hook, /useRows\("routine", \(\) => \(\{ kind: "routine", where: \{\} as Record<string, Json> \}\)\)/, "every routine, as the column reads at Home");
-  assert.match(hook, /useRows\("run", \(\) => \(\{ kind: "run" \}\)\)/);
+  assert.match(hook, /const runs = useRunMarks\(\);/);
+  assert.match(col, /const runs = useRunMarks\(\);/, "the same runs, one list snapshot (a subscription per run stalled the app)");
+  assert.match(side, /function useRunMarks\(\): Accessor<Row\[\]> \{\s*return usePicksLoaded\(\(\) => \(\{ kind: "run" \}\), RUN_MARK_PICKED\)\.rows;/);
   assert.match(hook, /failingRoutines\(all\(\)\.filter\(\(r\) => listedRoutine\(r, null\)\), runs\(\)\)\.length/, "Home's own (listedRoutine at null), as More's Routines opens Home's screen");
   // The waiting count is the Assistant's own, the sidebar's.
   assert.match(source("assistant/act.ts"), /export function useWaiting\(\): Accessor<number>/);

@@ -485,6 +485,8 @@ export function arriveView(el: Element, from: { x: number; y: number } = { x: 0,
 
 /** The controls that turned to a tick lately: turned back by themselves, they fade rather than jump. */
 const turned = new WeakMap<Element, number>();
+/** When the last of them did: past `TURN_BACK_MS` of it none has a turn back to wait for, whatever changes on the page. */
+let turnedLast = -Infinity;
 const TURN_BACK_MS = 4000;
 
 /** An icon that became another in place (Copy to a tick, an eye to a closed one): it comes up into its place. */
@@ -492,7 +494,8 @@ function swapIcon(svg: Element | null): void {
   const c = svg?.closest(CONTROL);
   if (!svg || !c) return;
   if (handled(1500) && handOn(svg)) {
-    turned.set(c, now());
+    turnedLast = now();
+    turned.set(c, turnedLast);
     play(svg, "swap", [{ scale: 0.6, opacity: 0 }, { opacity: 1, offset: 0.5 }, { scale: 1, opacity: 1 }], { duration: SWAP_MS, easing: spring() });
   } else if (now() - (turned.get(c) ?? -Infinity) < TURN_BACK_MS) {
     turned.delete(c);
@@ -1125,7 +1128,7 @@ export function startMotion(doc: Document = document): () => void {
   const changed = (recs: MutationRecord[]) => {
     if (!handled(1500)) {
       // Nothing of a hand's, but a tick turning back by itself.
-      if (recs.length > 40 || still()) return;
+      if (recs.length > 40 || now() - turnedLast >= TURN_BACK_MS || still()) return;
       for (const r of recs) if (r.attributeName === "href" && (r.target as Element).localName === "use") swapIcon((r.target as Element).closest("svg"));
       return;
     }

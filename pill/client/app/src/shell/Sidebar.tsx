@@ -19,7 +19,7 @@ import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
 import { useWarmTop } from "../hive/warmTop";
-import { cancelWarmIntent, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
+import { cancelWarmIntent, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, usePicksLoaded, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { askReuse, projectTerminalPlace, resolveProjectTerminalTarget } from "../terminal/projectTarget";
@@ -37,7 +37,7 @@ import { carriedLabel } from "../attach/userText";
 import { setSearching } from "../search/state";
 import { useSettings } from "../settings/state";
 import { arrived, arriving, openNewProject } from "../project/newProjectState";
-import { failing, runsOf } from "../runs/model";
+import { RUN_MARK_PICKED, failing, runsOf } from "../runs/model";
 import { listedRoutine } from "../runs/listed";
 import { OUTCOME_PAGE, OUTCOME_STEP, heldFolds } from "./outcomeFolds";
 import { ASSISTANT_NAME, Ic, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
@@ -2838,12 +2838,12 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
   const listed = createMemo(() => allRoutines().filter((r) => listedRoutine(r, projectId() || null)));
   const routines = createMemo(() => listed().map((r) => str(r.id)));
   // A routine that is on and whose last runs failed marks the row (16a: the stuck mark beside the count).
-  const runs = useRows("run", () => ({ kind: "run" }));
+  const runs = useRunMarks();
   const failed = () => failingRoutines(listed(), runs());
   const some = (n: number) => (n > 0 ? n : null);
   // The wiki counts the pages that want a look: stale, or touched since they were last verified.
   const wiki = useWikiPages(projectId);
-  const wikiLook = () => wiki().filter((p) => !p.archived && wantsLook(freshness(p, now()))).length;
+  const wikiLook = createMemo(() => wiki().filter((p) => !p.archived && wantsLook(freshness(p, now()))).length);
   // Senders the Assistant holds for the member's OK.
   const waiting = useWaiting();
   // The two halves (S8): the member's order and folds, the same in every project; while a head is lifted, a preview.
@@ -3213,6 +3213,11 @@ export function useHealthSummary() {
   return { health, sync, line, well, faultText, note, updating, low, memberName };
 }
 
+/** Every run, cut to what says whether its routine is failing: one list snapshot, never a subscription per run. */
+function useRunMarks(): Accessor<Row[]> {
+  return usePicksLoaded(() => ({ kind: "run" }), RUN_MARK_PICKED).rows;
+}
+
 /** The listed routines that are on and whose last runs failed: what marks the Routines row (16a). */
 export function failingRoutines(listed: Row[], runs: Row[]): Row[] {
   return listed.filter((r) => r.state === "on" && failing(runsOf(runs, str(r.id))));
@@ -3224,7 +3229,7 @@ export function failingRoutines(listed: Row[], runs: Row[]): Row[] {
  */
 export function useHomeRoutinesFailed(): Accessor<number> {
   const all = useRows("routine", () => ({ kind: "routine", where: {} as Record<string, Json> }));
-  const runs = useRows("run", () => ({ kind: "run" }));
+  const runs = useRunMarks();
   return createMemo(() => failingRoutines(all().filter((r) => listedRoutine(r, null)), runs()).length);
 }
 

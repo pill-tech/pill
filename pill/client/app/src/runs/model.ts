@@ -24,6 +24,12 @@ export function put(v: unknown, fallback = ""): string {
 const row = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
+/**
+ * What says whether a routine is failing (`runsOf`, `failingRuns`), for a list snapshot of every run: the sidebar's mark
+ * needs only that it is, never the words of the failure (`error`, `summary`), which can be long.
+ */
+export const RUN_MARK_PICKED: string[] = ["routine", "started", "ended", "infra", "result"];
+
 /** A routine's runs, newest first. */
 export function runsOf(runs: Row[], routine: string): Row[] {
   return runs.filter((x) => x.routine === routine).sort((a, b) => Number(b.started) - Number(a.started));

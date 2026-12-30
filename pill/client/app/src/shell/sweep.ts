@@ -23,6 +23,7 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { closeSwiped, edgeStep, within } from "./swipe";
+import { touchMoves } from "./touchMoves";
 import { scrollerOf as scrollerAbove } from "./window";
 
 export type SweepState = { start: string; current: string; touch: boolean };
@@ -182,6 +183,15 @@ export function createSweep(opts: SweepOpts): Sweep {
   let escapedMouse = -1;
   let clickTaken = false;
 
+  // Held, a finger never scrolls the list, opens a callout or selects words.
+  const onTouchMove = (e: TouchEvent) => {
+    if (s?.touch && e.cancelable) e.preventDefault();
+  };
+  // Listened for only while a finger sweeps (there is one of these for every list), on every engine: its sweep only ever
+  // begins on Settle, which the browser never pans from (`touch-action: none`, settle-touch.css), so no pan is under way
+  // that this would come too late to refuse.
+  const moves = touchMoves(document, onTouchMove, { late: true });
+
   const set = (v: SweepState | null) => {
     if (!s && v) markSweep("sweeping", 1);
     else if (s && !v) {
@@ -190,6 +200,7 @@ export function createSweep(opts: SweepOpts): Sweep {
       if (!s.touch) letFocusGo();
     }
     s = v;
+    moves.want(!!v?.touch);
     setState(v);
     opts.onChange?.(v);
     // The head gives way only while the count stands on it.
@@ -466,10 +477,6 @@ export function createSweep(opts: SweepOpts): Sweep {
     if (pending && e.pointerId !== pending.pointer) dropPending();
     if (s?.touch && e.pointerId !== pointer.id) set(null);
   };
-  // Held, a finger never scrolls the list, opens a callout or selects words.
-  const onTouchMove = (e: TouchEvent) => {
-    if (s?.touch && e.cancelable) e.preventDefault();
-  };
   const onMenu = (e: Event) => {
     if (pending || s?.touch) e.preventDefault();
   };
@@ -482,7 +489,6 @@ export function createSweep(opts: SweepOpts): Sweep {
   window.addEventListener("blur", onBlur);
   document.addEventListener("selectstart", onSelectStart, true);
   document.addEventListener("selectionchange", onSelection, true);
-  document.addEventListener("touchmove", onTouchMove, { passive: false });
   document.addEventListener("contextmenu", onMenu, true);
   onCleanup(() => {
     dropPending();
@@ -502,7 +508,7 @@ export function createSweep(opts: SweepOpts): Sweep {
     window.removeEventListener("blur", onBlur);
     document.removeEventListener("selectstart", onSelectStart, true);
     document.removeEventListener("selectionchange", onSelection, true);
-    document.removeEventListener("touchmove", onTouchMove);
+    moves.stop();
     document.removeEventListener("contextmenu", onMenu, true);
   });
 

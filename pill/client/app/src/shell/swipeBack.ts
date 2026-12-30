@@ -33,6 +33,7 @@ import type { PlatformKind } from "../platform/types";
 import { turns } from "../turns";
 import { POP_PARALLAX, cancelSpatialTransitions, clearSwipeBackCommit, lightLeftRow, markSwipeBackCommitted } from "./spatialTransition";
 import { lessMotion } from "../appearance/motion";
+import { refusesLate, touchMoves } from "./touchMoves";
 
 const SVG = "http://www.w3.org/2000/svg";
 /** How near the left edge a swipe may begin. */
@@ -670,6 +671,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     dx = 0;
     samples = [];
     armed = false;
+    moves.want(false);
     undraw();
   };
   /**
@@ -829,6 +831,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     if (goes) cancelSpatialTransitions();
     id = t.identifier;
     mode = "maybe";
+    moves.want(true);
     x0 = t.clientX;
     y0 = t.clientY;
     samples = [{ dx: 0, t: e.timeStamp }];
@@ -899,13 +902,13 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
   };
 
   doc.addEventListener("touchstart", start, { capture: true, passive: true });
-  // Not passive: once a move is the swipe, the page under it must not scroll.
-  doc.addEventListener("touchmove", move, { capture: true, passive: false });
+  // Not passive: once a move is the swipe, the page under it must not scroll. Only while a touch may be one, where that
+  // is soon enough (`touchMoves.ts`), so no other scroll waits for it.
+  const moves = touchMoves(doc, move, { capture: true, late: refusesLate(view?.navigator?.userAgent) });
   doc.addEventListener("touchend", end, { capture: true });
   doc.addEventListener("touchcancel", cancel, { capture: true });
   return () => {
     doc.removeEventListener("touchstart", start, { capture: true });
-    doc.removeEventListener("touchmove", move, { capture: true });
     doc.removeEventListener("touchend", end, { capture: true });
     doc.removeEventListener("touchcancel", cancel, { capture: true });
     unswallow?.();
@@ -916,6 +919,7 @@ export function installSwipeBack(opts: SwipeBackOptions): () => void {
     if (track) dropTrack(track);
     track = null;
     reset();
+    moves.stop();
   };
 }
 
