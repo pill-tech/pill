@@ -38,13 +38,21 @@ const HOOK = `(() => {
 })()`;
 
 const DEVICES = [
-  { name: "desktop", width: 1200, height: 900, touch: false },
-  { name: "tablet", width: 834, height: 1194, touch: true },
-  { name: "phone", width: 390, height: 844, touch: true },
+  { name: "desktop", width: 1200, height: 900, touch: false, line: true },
+  { name: "tablet", width: 834, height: 1194, touch: true, line: true },
+  { name: "phone", width: 390, height: 844, touch: true, line: true },
+  // A hub told to leave the reply line out (`-asks_notices_ux_v2`): the comment is written in a field Comment opens.
+  { name: "desktop, through Comment", width: 1200, height: 900, touch: false, line: false },
 ];
 
 for (const d of DEVICES) {
   test(`${d.name}: a notice arrives with its files, a later pin shows at once, and an open sheet goes on to them`, { timeout: 300_000 }, async (t) => {
+    const had = process.env.PILL_DEMO_HUB_ENV;
+    process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: d.line ? "asks_notices_ux_v2" : "-asks_notices_ux_v2" });
+    t.after(() => {
+      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+      else process.env.PILL_DEMO_HUB_ENV = had;
+    });
     const app = await openApp({ width: d.width, height: d.height, listen: true, signal: t.signal });
     try {
       if (d.touch) {
@@ -135,26 +143,32 @@ for (const d of DEVICES) {
         await app.until(`!!${button(words, within)}`, 10_000);
         await app.run(`(${button(words, within)}.click(), true)`);
       };
-      const INPUT = `${SHEET} .nc-input`;
+      const FIELD = d.line ? ".nc-line textarea" : ".nc-input";
+      const INPUT = `${SHEET} ${FIELD}`;
       const value = (sel) => app.run(`document.querySelector(${J(sel)})?.value ?? null`);
       const type = (words) => app.run(`(() => { const f = document.querySelector(${J(INPUT)}); f.value = ${J(words)}; f.dispatchEvent(new InputEvent("input", { bubbles: true })); return true; })()`);
       const escape = async () => {
         await app.run(`(document.querySelector(${J(INPUT)}).focus(), true)`);
         for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
       };
-      const folded = () => app.until(`!!document.querySelector(${J(SHEET)}) && !document.querySelector(${J(INPUT)})`, 5_000);
+      // The line is there still, left; the field is folded away.
+      const folded = () => app.until(`!!document.querySelector(${J(SHEET)}) && ${d.line ? `document.activeElement !== document.querySelector(${J(INPUT)})` : `!document.querySelector(${J(INPUT)})`}`, 5_000);
+      const write = async (within) => {
+        if (!d.line) await press("Comment", within);
+        await app.until(`!!document.querySelector(${J(`${within ?? SHEET} ${FIELD}`)})`, 5_000);
+      };
+      const leave = () => (d.line ? escape() : press("Cancel"));
       const stays = async (why) => {
         await sleep(500);
         assert.deepEqual(await app.run(`[!!document.querySelector(${J(SHEET)}), !!document.querySelector(${J(FOCUS)})]`), [true, false], why);
       };
-      /** A notice posted and opened in its sheet, with `words` typed in its Comment. */
+      /** A notice posted and opened in its sheet, with `words` typed as its comment. */
       const commenting = async (text, words) => {
         if (phone) await inbox();
         const id = post(text).id;
         await app.until(`!!${face(id)}`, 10_000);
         await app.run(`(${face(id)}.click(), true)`);
-        await press("Comment");
-        await app.until(`!!document.querySelector(${J(INPUT)})`, 5_000);
+        await write();
         await type(words);
         return id;
       };
@@ -163,21 +177,22 @@ for (const d of DEVICES) {
         await app.until(`!!document.querySelector(${J(LIST)}) && !document.querySelector(${J(FOCUS)})`, 10_000);
       };
 
-      // Pinned while its field is open, then folded by Cancel: the words are still there to send.
+      // Pinned while it is written, then left (folded by Cancel): the words are still there to send.
       const written = await commenting(`The figures are in ${tag}`, "Check the Gulf total");
       pin(written, [pack]);
       await app.until(`${line(written)} === "Board pack.md"`, 10_000);
       assert.equal(await value(INPUT), "Check the Gulf total", "the words stay as typed");
-      await press("Cancel");
+      await leave();
       await folded();
-      await stays("folded by Cancel, its words not sent: it stays");
-      await press("Comment");
-      await app.until(`!!document.querySelector(${J(INPUT)})`, 5_000);
+      await stays("left, its words not sent: it stays");
+      await write();
       assert.equal(await value(INPUT), "Check the Gulf total", "and has them");
-      // Emptied, it stays while its field is open, and goes on as it folds.
+      // Emptied, it goes on: at once from the line, and as it folds from a field, which holds it while open.
       await type("");
-      await stays("its field still open");
-      await press("Cancel");
+      if (!d.line) {
+        await stays("its field still open");
+        await leave();
+      }
       await app.until(`!!document.querySelector(${J(FILE)})`, 30_000);
       await back();
 
@@ -188,26 +203,26 @@ for (const d of DEVICES) {
       pin(early, [notes]);
       await app.until(`${line(early)} === "Board notes.md"`, 10_000);
       await stays("a pin landing over folded words: it stays");
-      await press("Comment");
-      await app.until(`!!document.querySelector(${J(INPUT)})`, 5_000);
+      await write();
       assert.equal(await value(INPUT), "Name the source");
       await type("");
-      await escape();
+      if (!d.line) await escape();
       await app.until(`!!document.querySelector(${J(FILE)})`, 30_000);
       await back();
 
-      // Sent as a pin waits: it goes on at once, and the hub's refusal comes after. Its words are in Notice Focus's Comment.
+      // Sent as a pin waits: it goes on at once, and the hub's refusal comes after. Its words are in Notice Focus's own.
       const refused = await commenting(`The minutes are in ${tag}`, "Add who was there");
       pin(refused, [pack]);
       await app.until(`${line(refused)} === "Board pack.md"`, 10_000);
       await app.run("(window.__holdSend = true)");
-      await press("Send");
+      if (d.line) await app.run(`(document.querySelector(${J(`${SHEET} .nc-go`)}).click(), true)`);
+      else await press("Send");
       await app.until(`!!document.querySelector(${J(FILE)}) && !document.querySelector(${J(SHEET)})`, 30_000);
       assert.equal(await app.run("window.__refuse()"), true, "the premise: refused only once it had gone on");
       await app.until(`document.body.textContent.includes("Comment not sent")`, 5_000);
-      await press("Comment", FOCUS);
-      await app.until(`!!document.querySelector(${J(`${FOCUS} .nc-input`)})`, 5_000);
-      assert.equal(await value(`${FOCUS} .nc-input`), "Add who was there", "the words refused, to send again");
+      await write(FOCUS);
+      await app.until(`!!document.querySelector(${J(`${FOCUS} ${FIELD}`)})?.value`, 5_000);
+      assert.equal(await value(`${FOCUS} ${FIELD}`), "Add who was there", "the words refused, to send again");
       assert.equal(await app.run(`document.querySelector(${J(`${FOCUS} .nc-error`)})?.textContent.trim() ?? null`), "the thread was archived");
       await app.run("(window.__holdSend = false, true)");
       assert.equal(await app.run("window.__pageId"), pageId, "no reload");
