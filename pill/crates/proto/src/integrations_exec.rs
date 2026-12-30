@@ -1998,6 +1998,25 @@ pub struct IntegrationRunSpec {
     /// [`INTEGRATION_RUN_FOLDER_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolder>,
+    /// The variables pointed at the folders this run may open files in
+    /// (`runtime.working_folder_envs`: safe-docx's
+    /// `SAFE_DOCX_ALLOWED_ROOTS`), each
+    /// [`working_folder_env_check`] and set by nothing else of the run:
+    /// [`Self::working_folders`] the node finds, then the run's own folder,
+    /// joined the OS's way ([`working_folder_value`]). Left out by an older
+    /// hub, and an older node sets none: the tool keeps its own default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_folder_envs: Vec<String>,
+    /// The calling thread's own working folders on this machine
+    /// ([`working_folder_check`], at most [`WORKING_FOLDERS_MOST`]): the
+    /// one it may write, as its `output_file` is, on a run on the caller's
+    /// own machine alone. Never on a [`Self::proxied`] run (refused on the
+    /// node), and never without [`Self::working_folder_envs`]. The node
+    /// takes each by its real path when it is a folder there it may point a
+    /// tool at (`~/` the person's own home; a thread's own folder in Pill's
+    /// state the one it gave that thread), and leaves out any other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_folders: Vec<String>,
 }
 
 /// The folder an agent's run starts in, where it is not one made for the run
@@ -6067,7 +6086,8 @@ fn says_a_value(name: &str) -> bool {
 /// Whether a leased value may not go in `name` for `run`, in any case: what
 /// the isolation, the baseline or pill itself sets ([`env_reserved`],
 /// `PATH`, `HOME`, `LD_*`, `DYLD_*`, any `PILL_*`), any variable the
-/// run's own profile, defaults, folders, files or kept secrets set, and any
+/// run's own profile, defaults, folders, files or kept secrets set or its
+/// working folders are listed in, and any
 /// other whose name does not say what it holds: only one that says a
 /// credential ([`says_a_credential`]), or, outside the program's own family
 /// ([`of_the_programs_own`]), a value or a sign-in's name
@@ -6080,7 +6100,7 @@ pub fn ephemeral_env_reserved(run: &IntegrationRunSpec, name: &str) -> bool {
     env_reserved(name)
         || ["PATH", "HOME"].contains(&upper.as_str())
         || ["LD_", "DYLD_", "PILL_"].iter().any(|prefix| upper.starts_with(prefix))
-        || run.secret_envs.iter().chain(&run.file_secret_envs).chain(&run.required_secret_envs).any(|said| said.eq_ignore_ascii_case(name))
+        || run.secret_envs.iter().chain(&run.file_secret_envs).chain(&run.required_secret_envs).chain(&run.working_folder_envs).any(|said| said.eq_ignore_ascii_case(name))
         || run.profile_env.keys().chain(run.env_defaults.keys()).chain(run.profile_dirs.keys()).chain(run.profile_files.keys()).any(|said| said.eq_ignore_ascii_case(name))
         || !(says_a_credential(name) || (says_a_value(name) && !of_the_programs_own(run, name)))
 }
@@ -6844,6 +6864,86 @@ pub const EXEC_HELPERS_REFUSED: &[&str] = &[
 
 /// The most helper programs one manifest names (`runtime.exec_helpers`).
 pub const EXEC_HELPERS_MOST: usize = 8;
+
+/// The most variables one manifest points at a run's folders
+/// (`runtime.working_folder_envs`).
+pub const WORKING_FOLDER_ENVS_MOST: usize = 4;
+/// The most working folders the hub names for one run
+/// ([`IntegrationRunSpec::working_folders`]).
+pub const WORKING_FOLDERS_MOST: usize = 8;
+/// The longest one of them, in bytes.
+pub const WORKING_FOLDER_MOST: usize = 4096;
+
+/// Whether `name` may be a `runtime.working_folder_envs` variable: an
+/// upper-case variable name the node never reserves ([`env_reserved`]: the
+/// dangerous list, what pill isolates or forces), nor one of the
+/// temporary or home folders a tool finds its own files by (`TMP`, `TEMP`,
+/// `USERPROFILE`), nor a search path (`*PATH`, which a program reads as
+/// where to load code from).
+pub fn working_folder_env_check(name: &str) -> Result<(), String> {
+    if !env_name_ok(name) {
+        return Err("not an environment variable name (A-Z, 0-9, _)".into());
+    }
+    if env_reserved(name) || ["TMP", "TEMP", "USERPROFILE"].contains(&name) {
+        return Err("it changes what runs or where its files live, or Pill sets it".into());
+    }
+    if name.ends_with("PATH") {
+        return Err("a search path tells a program where to load code from: name the tool's own folder-list variable".into());
+    }
+    Ok(())
+}
+
+/// One working folder the hub names for a run on the caller's own
+/// machine ([`IntegrationRunSpec::working_folders`]): absolute, under the
+/// filesystem's root (never the root itself), or under the home folder
+/// (`~/work`: never `~` itself, nor `~ana/...`), at most
+/// [`WORKING_FOLDER_MOST`] bytes, with no `..` component, NUL, line break
+/// or the OS's list separator (`:` past a drive's own, `;`), which would
+/// split it into folders of its own.
+pub fn working_folder_check(folder: &str) -> Result<(), String> {
+    if folder.len() > WORKING_FOLDER_MOST {
+        return Err(format!("a working folder is at most {WORKING_FOLDER_MOST} bytes"));
+    }
+    if folder.chars().any(|c| c == '\0' || c == '\n' || c == '\r' || c == ';') {
+        return Err("a working folder holds no NUL, line break or `;`".into());
+    }
+    // `C:\work` and `C:/work` keep their drive's own colon; no other may stand.
+    let drive = folder.len() >= 3 && folder.as_bytes()[0].is_ascii_alphabetic() && folder.as_bytes()[1] == b':' && matches!(folder.as_bytes()[2], b'\\' | b'/');
+    // `~/work` is the home folder's, which the node finds by its person's
+    // own home; never `~` itself, nor another person's (`~ana/work`).
+    let home = folder.starts_with("~/") || folder.starts_with("~\\");
+    let rest = if drive || home { &folder[if drive { 2 } else { 1 }..] } else { folder };
+    if rest.contains(':') {
+        return Err("a working folder holds no `:`, which splits a folder list".into());
+    }
+    if !(drive || home || folder.starts_with('/')) {
+        return Err("a working folder is an absolute path, or one under the home folder (`~/`)".into());
+    }
+    let mut parts = rest.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".");
+    let first = parts.next();
+    if first.is_none() {
+        return Err(if home { "a working folder is never the home folder itself".into() } else { "a working folder is never the filesystem's root".into() });
+    }
+    if first.into_iter().chain(parts).any(|part| part == "..") {
+        return Err("a working folder has no `..`".into());
+    }
+    Ok(())
+}
+
+/// What one `runtime.working_folder_envs` variable is set to: `folders`
+/// (the thread's working folders the node found, on a run on the caller's
+/// own machine) then `own` (the run's own folder), each once, joined the
+/// OS's way (`:`, `;` on Windows). Refused for a folder the separator
+/// would split.
+pub fn working_folder_value(folders: &[std::path::PathBuf], own: &std::path::Path) -> Result<std::ffi::OsString, String> {
+    let mut all: Vec<&std::path::Path> = Vec::with_capacity(folders.len() + 1);
+    for folder in folders.iter().map(std::path::PathBuf::as_path).chain(std::iter::once(own)) {
+        if !all.contains(&folder) {
+            all.push(folder);
+        }
+    }
+    std::env::join_paths(all).map_err(|_| "a working folder holds the OS's folder-list separator".to_owned())
+}
 
 /// One helper program a call from elsewhere may run besides its own
 /// ([`IntegrationRunSpec::exec_helpers`]): a bare program name of 1 to 64
@@ -20825,13 +20925,14 @@ mod tests {
             secret_envs: vec!["KEPT_TOKEN".into()],
             file_secret_envs: vec!["FILE_TOKEN".into()],
             required_secret_envs: vec!["NEEDED_TOKEN".into()],
+            working_folder_envs: vec!["FOLDERS_VALUE".into()],
             profile_env: [("PROFILE_X".to_owned(), "1".to_owned())].into(),
             env_defaults: [("DEFAULT_X".to_owned(), "1".to_owned())].into(),
             profile_dirs: [("DIR_X".to_owned(), Default::default())].into(),
             profile_files: [("FILE_X".to_owned(), Default::default())].into(),
             ..IntegrationRunSpec::default()
         };
-        for name in ["KEPT_TOKEN", "kept_token", "FILE_TOKEN", "NEEDED_TOKEN", "PROFILE_X", "DEFAULT_X", "Default_X", "DIR_X", "FILE_X", "PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PILL_ANY"] {
+        for name in ["KEPT_TOKEN", "kept_token", "FILE_TOKEN", "NEEDED_TOKEN", "FOLDERS_VALUE", "folders_value", "PROFILE_X", "DEFAULT_X", "Default_X", "DIR_X", "FILE_X", "PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PILL_ANY"] {
             assert!(ephemeral_env_reserved(&run, name), "{name}");
         }
         assert!(!ephemeral_env_reserved(&run, "CLOUDFLARE_API_TOKEN"));
@@ -21048,5 +21149,42 @@ mod tests {
         assert!(card(&at_most).ends_with(CARD_REDACTED), "{at_most:?}");
         let raw_long = format!("cvc: \x1b[{}m123", "1".repeat(CSI_BODY_MOST + 1));
         assert_eq!(card(&raw_long), raw_long, "a raw sequence past CSI_BODY_MOST stops the gap");
+    }
+
+    /// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: `runtime.working_folder_envs`
+    /// names a tool's own folder-list variable, never one pill reserves,
+    /// isolates or a program loads code by; the hub's working folders are
+    /// absolute, never the root, `..`, or split by a list separator; the
+    /// value lists them then the run's own folder, each once; and an older
+    /// hub's run, naming none, reads as none.
+    #[test]
+    fn working_folder_envs_names_folders_and_their_value() {
+        for name in ["SAFE_DOCX_ALLOWED_ROOTS", "TOOL_ROOTS", "_ROOTS"] {
+            assert!(working_folder_env_check(name).is_ok(), "{name}");
+        }
+        for name in ["", "safe_docx_roots", "1ROOTS", "A-B", "HOME", "TMPDIR", "TMP", "TEMP", "USERPROFILE", "XDG_CONFIG_HOME", "PATH", "NODE_PATH", "PYTHONPATH", "LD_PRELOAD", "DO_NOT_TRACK", "HTTPS_PROXY", "NODE_OPTIONS"] {
+            assert!(working_folder_env_check(name).is_err(), "{name}");
+        }
+        for folder in ["/home/a/work", "/Volumes/Work Drive/Clients", "/a", "C:\\Users\\a\\work", "C:/work", "/home/a/./work", "~/work/contracts", "~\\work", "~/.pill/node/threads/thr_01JD0000000000000000000097/tree"] {
+            assert!(working_folder_check(folder).is_ok(), "{folder}");
+        }
+        for folder in ["", "work", "./work", "/", "//", "/./", "C:\\", "C:", "/a/../b", "/a/..", "/a:/b", "/a;/b", "C:\\a:b", "/a\nb", "/a\0b", "\\\\server\\share", "~", "~/", "~//", "~/.", "~/./", "~\\", "~user/work", "~ana", "~/../x", "~/a/../..", "~/a:b", "~/a;b", "~~/a"] {
+            assert!(working_folder_check(folder).is_err(), "{folder:?}");
+        }
+        assert!(working_folder_check(&format!("/{}", "a".repeat(WORKING_FOLDER_MOST))).is_err());
+        let own = std::path::Path::new("/data/runs/1");
+        let value = working_folder_value(&[std::path::PathBuf::from("/w/a"), std::path::PathBuf::from("/w/b"), std::path::PathBuf::from("/w/a")], own).unwrap();
+        let listed: Vec<std::path::PathBuf> = std::env::split_paths(&value).collect();
+        assert_eq!(listed, ["/w/a", "/w/b", "/data/runs/1"].map(std::path::PathBuf::from), "each once, the run's own last");
+        assert_eq!(working_folder_value(&[], own).unwrap(), std::ffi::OsString::from("/data/runs/1"));
+        #[cfg(unix)]
+        assert!(working_folder_value(&[std::path::PathBuf::from("/a:/b")], own).is_err(), "never split into folders of its own");
+
+        let run = IntegrationRunSpec { working_folder_envs: vec!["SAFE_DOCX_ALLOWED_ROOTS".into()], working_folders: vec!["/w/a".into()], ..IntegrationRunSpec::default() };
+        let wire = serde_json::to_value(&run).unwrap();
+        assert_eq!(wire["working_folder_envs"], serde_json::json!(["SAFE_DOCX_ALLOWED_ROOTS"]));
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), run);
+        let older = serde_json::to_value(IntegrationRunSpec::default()).unwrap();
+        assert!(older.get("working_folder_envs").is_none() && older.get("working_folders").is_none(), "left out when empty");
     }
 }

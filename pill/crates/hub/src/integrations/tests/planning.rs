@@ -196,6 +196,39 @@ fn a_blocked_profile_flag_names_the_argument_only_where_there_are_profiles() {
     }
 }
 
+/// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: a plan carries the manifest's
+/// `runtime.working_folder_envs`, and `exec` hands the node the folder
+/// the thread may write only on a run on its own machine of an
+/// integration that names variables for it: each a sound folder
+/// (absolute or `~/`), once, at most
+/// [`pill_proto::integrations_exec::WORKING_FOLDERS_MOST`]; a thread
+/// with none (a folderless chat) its own in Pill's state.
+#[test]
+fn working_folders_go_only_to_a_local_run_that_names_variables() {
+    let thread = ThreadId::parse("thr_01JD0000000000000000000097").unwrap();
+    let own = format!("~/.pill/node/threads/{thread}");
+    let mut entry = bundled().get("github").unwrap().clone();
+    assert!(plan_run(&entry, "default", &v(&["pr", "list"])).unwrap().working_folder_envs.is_empty(), "none named, none carried");
+    entry.manifest.runtime.working_folder_envs = v(&["TOOL_ROOTS"]);
+    let mut run = plan_run(&entry, "default", &v(&["pr", "list"])).unwrap();
+    assert_eq!(run.working_folder_envs, v(&["TOOL_ROOTS"]));
+    assert!(run.working_folders.is_empty(), "the plan names no thread's folder");
+    let roots = v(&["/Volumes/Work/Clients", "/home/a/work", "/Volumes/Work/Clients", "relative", "/", "/a/../b", "/a:/b"]);
+    assert_eq!(working_folders_for(&run, roots.clone(), &thread), v(&["/Volumes/Work/Clients", "/home/a/work"]), "sound ones, each once");
+    assert_eq!(working_folders_for(&run, v(&["~/work"]), &thread), v(&["~/work"]), "a folder under home kept as written: the node finds it");
+    assert_eq!(working_folders_for(&run, Vec::new(), &thread), vec![own.clone()], "a folderless chat: its own folder in Pill's state");
+    assert_eq!(working_folders_for(&run, v(&["relative", "~"]), &thread), vec![own.clone()], "none sound: its own folder");
+    let many: Vec<String> = (0..20).map(|i| format!("/w/{i}")).collect();
+    assert_eq!(working_folders_for(&run, many, &thread).len(), pill_proto::integrations_exec::WORKING_FOLDERS_MOST);
+    run.proxied = true;
+    assert!(working_folders_for(&run, roots.clone(), &thread).is_empty(), "a call from elsewhere is held to its run's own folder");
+    assert!(working_folders_for(&run, Vec::new(), &thread).is_empty(), "and never given its caller's own folder either");
+    run.proxied = false;
+    run.working_folder_envs.clear();
+    assert!(working_folders_for(&run, roots, &thread).is_empty(), "no variable, no folder");
+    assert!(working_folders_for(&run, Vec::new(), &thread).is_empty(), "no variable, not even its own");
+}
+
 /// `runtime.allow_read_only_stdin` (INT-10 N1): an agent's run at
 /// read-only (or its level unknown, the lowest) is planned to take no
 /// `stdin`, unless its manifest opts in (Betterleaks); a higher level,

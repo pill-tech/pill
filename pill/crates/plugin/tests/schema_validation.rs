@@ -4069,3 +4069,41 @@ fn a_seed_file_names_each_way_in_once_and_a_safe_variable() {
         assert!(matches!(rust_verdict(&manifest), Some(Err(_))), "{name}: the Rust validator");
     }
 }
+
+/// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: `runtime.working_folder_envs` names at
+/// most four upper-case variables, each once, for a CLI alone; never one
+/// a secret may not go in (`secret_env_name`: `HOME`, `LD_*`, `XDG_*`,
+/// `NODE_OPTIONS`, the CA and proxy variables, the zero-telemetry
+/// baseline), one pill isolates (`TMPDIR`, `TMP`, `TEMP`, `USERPROFILE`)
+/// nor a search path ending `PATH`. The schema and `IntegrationManifest::check`
+/// refuse it alike (what else the node reserves is the Rust check's
+/// alone: `integration_manifest.rs`).
+#[test]
+fn working_folder_envs_are_a_clis_own_folder_list_variables() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let names = |names: &[&str]| json!(names);
+    cases.valid("safe-docx's", template(), |m| m["runtime"]["working_folder_envs"] = names(&["SAFE_DOCX_ALLOWED_ROOTS"]));
+    cases.valid("four", template(), |m| m["runtime"]["working_folder_envs"] = names(&["A_ROOTS", "B_ROOTS", "C_ROOTS", "_D_ROOTS"]));
+    cases.refused("five", template(), |m| m["runtime"]["working_folder_envs"] = names(&["A_ROOTS", "B_ROOTS", "C_ROOTS", "D_ROOTS", "E_ROOTS"]), "/runtime/working_folder_envs", "maxItems");
+    cases.refused("one twice", template(), |m| m["runtime"]["working_folder_envs"] = names(&["A_ROOTS", "A_ROOTS"]), "/runtime/working_folder_envs", "uniqueItems");
+    for name in ["HOME", "TMPDIR", "TMP", "TEMP", "USERPROFILE", "PATH", "NODE_PATH", "PYTHONPATH", "LD_PRELOAD", "NODE_OPTIONS", "DO_NOT_TRACK", "XDG_CONFIG_HOME", "SSL_CERT_DIR", "DYLD_INSERT_LIBRARIES", "HTTPS_PROXY"] {
+        cases.refused(name, template(), |m| m["runtime"]["working_folder_envs"] = names(&[name]), "/runtime/working_folder_envs/0", "not");
+    }
+    for name in ["safe_docx_roots", "1ROOTS", "A-B", "A B", ""] {
+        cases.refused(&format!("{name:?}"), template(), |m| m["runtime"]["working_folder_envs"] = names(&[name]), "/runtime/working_folder_envs/0", "pattern");
+    }
+    cases.refused("a string", template(), |m| m["runtime"]["working_folder_envs"] = json!("A_ROOTS"), "/runtime/working_folder_envs", "type");
+    cases.refused("a remote MCP's", remote(), |m| m["runtime"]["working_folder_envs"] = names(&["A_ROOTS"]), "/runtime/working_folder_envs", "false");
+    cases.refused(
+        "a stdio MCP server's",
+        template(),
+        |m| {
+            m["runtime"]["mode"] = json!("stdio_mcp");
+            m.as_object_mut().unwrap().remove("triggers");
+            m["runtime"]["working_folder_envs"] = names(&["A_ROOTS"]);
+        },
+        "/runtime/working_folder_envs",
+        "false",
+    );
+}

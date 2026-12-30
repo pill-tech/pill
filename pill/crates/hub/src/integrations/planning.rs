@@ -475,6 +475,10 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         // tool reads from its working folder can undo every block above.
         disallow_input_files: !manifest.runtime.allow_input_files() || (!setup && tier.is_none_or(|tier| tier == CapabilityTier::ReadOnly)),
         blocked_input_files: manifest.runtime.blocked_input_files.clone(),
+        // The variables pointed at the folders it may open files in: the
+        // run's own folder alone until `exec` names the thread's
+        // ([`working_folders_for`]).
+        working_folder_envs: manifest.runtime.working_folder_envs.clone(),
         ..IntegrationRunSpec::default()
     };
     pin_level(entry, pins, &mut run)?;

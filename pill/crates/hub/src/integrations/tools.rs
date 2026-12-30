@@ -1102,6 +1102,39 @@ enum ExecFor {
     Plan,
 }
 
+/// The thread's working folders a run carries to its machine
+/// ([`IntegrationRunSpec::working_folders`]): the folders it may write
+/// (`roots`, [`crate::file_write::writable_roots`]), on a run of an
+/// integration that names variables for them
+/// (`runtime.working_folder_envs`) on the thread's own machine alone, each
+/// [`pill_proto::integrations_exec::working_folder_check`] (one that is
+/// not is left out, never sent), at most
+/// [`pill_proto::integrations_exec::WORKING_FOLDERS_MOST`]. A call from
+/// elsewhere (a cloud sandbox, an Isolated VM, another machine), or one
+/// given `input_files`, is held to its run's own folder, and gets none. A
+/// thread with no such folder (a chat started with none) gets its own in
+/// Pill's state (`~/.pill/node/threads/<thread>`), where its `output_file`
+/// lands too.
+pub(crate) fn working_folders_for(run: &IntegrationRunSpec, roots: Vec<String>, thread: &ThreadId) -> Vec<String> {
+    if run.proxied || run.working_folder_envs.is_empty() {
+        return Vec::new();
+    }
+    let mut folders: Vec<String> = Vec::new();
+    for root in roots {
+        if pill_proto::integrations_exec::working_folder_check(&root).is_ok() && !folders.contains(&root) {
+            folders.push(root);
+        }
+    }
+    if folders.is_empty() {
+        let own = format!("~/.pill/node/threads/{thread}");
+        if pill_proto::integrations_exec::working_folder_check(&own).is_ok() {
+            folders.push(own);
+        }
+    }
+    folders.truncate(pill_proto::integrations_exec::WORKING_FOLDERS_MOST);
+    folders
+}
+
 /// `integration_exec`: held to the thread's access, then run on the
 /// machine that keeps it. A send as the member through a mail or calendar
 /// integration is refused here before anything else
@@ -1379,6 +1412,16 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // again), saying why a call from elsewhere ran at read-only.
     stdin_check_held(&entry, &run, stdin.as_deref(), access.capability_tier, granted)?;
     run.proxied = confined;
+    // The folder it may write, as its `output_file` is: where a tool that
+    // keeps to the folders a variable lists may open files, on a run of the
+    // thread's own machine that nothing confines (one given files is held to
+    // the folder they are put in). Looked up only for an integration that
+    // names variables for it.
+    if !confined && !run.working_folder_envs.is_empty() {
+        let id = thread.clone();
+        let roots = way.record.read(move |store| store.find::<Thread>(id.as_str())?.map_or(Ok(Err("this thread is gone")), |row| crate::file_write::writable_roots(store, &row).map(Ok))).await.map_err(|err| err.to_string())??;
+        run.working_folders = working_folders_for(&run, roots, thread);
+    }
     let holds_browsers = way.offers_feature(pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
     run.remote_browser = proxied && holds_browsers && drives_held_browser(&entry, profile.as_ref(), &argv);
     let held_browser = run.remote_browser;

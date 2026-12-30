@@ -728,6 +728,113 @@ fn also_left(wiped: IntegrationResult, also: Option<String>) -> IntegrationResul
     }
 }
 
+/// What a run's `runtime.working_folder_envs` variables are set to
+/// ([`pill_proto::integrations_exec::working_folder_value`]): the thread's
+/// working folders the hub named that are folders here
+/// ([`working_folder_here`]), each by its real path, then the run's own
+/// folder `own`. Refused, before anything runs, for what breaks the hub's
+/// side of it: folders without a variable to put them in, any on a call
+/// from elsewhere (whose run is held to its own folder), too many. A
+/// folder that is not one here (not made yet, a file, Pill's own, one
+/// that holds secrets) is left out: the run's own folder stands alone.
+fn working_folders_value(run: &IntegrationRunSpec, proxied: bool, own: &Path, data: &Path, home: &Path) -> Result<String, String> {
+    use pill_proto::integrations_exec::{working_folder_value, WORKING_FOLDERS_MOST};
+    if run.working_folder_envs.is_empty() && !run.working_folders.is_empty() {
+        return Err("working folders were sent with no variable to point at them".into());
+    }
+    if proxied && !run.working_folders.is_empty() {
+        return Err("a call from elsewhere is held to its run's own folder: it is given no working folder of its caller's".into());
+    }
+    if run.working_folders.len() > WORKING_FOLDERS_MOST {
+        return Err(format!("at most {WORKING_FOLDERS_MOST} working folders"));
+    }
+    // Pill's own integration files and its whole state: never a working
+    // folder, nor one that holds them (a member folder with
+    // `PILL_NODE_DATA` inside it).
+    let root = data.join(DIR);
+    let guarded: Vec<PathBuf> = [root.join(PROFILES), root.join(RUNS), root.join(HOST_PROOF), root.join(SECRETS), data.to_path_buf()]
+        .into_iter()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir))
+        .collect();
+    let folders: Vec<PathBuf> = run.working_folders.iter().filter_map(|folder| working_folder_here(folder, data, home, &guarded)).collect();
+    let own = std::fs::canonicalize(own).map(plain_path).unwrap_or_else(|_| own.to_path_buf());
+    working_folder_value(&folders, &own)?.into_string().map_err(|_| "a working folder's path is not UTF-8".to_owned())
+}
+
+/// One working folder the hub named, as a folder here by its real path, or
+/// `None` when it is none to point a tool at. A thread's own folder in
+/// Pill's state (`~/.pill/node/threads/<thread>[/...]`,
+/// [`pill_proto::thread_workspace_of`]) is the one this node gave that
+/// thread (`<data>/threads/<thread>`, by that name, one folder straight
+/// inside `threads`), and a folder inside it there, nothing on the way that
+/// holds secrets. Any other is the person's own (`~/` their real home,
+/// never a run's), sound ([`pill_proto::integrations_exec::working_folder_check`]),
+/// a folder once links are followed, never one that is never read
+/// ([`pill_files::denied`]: secrets, Pill's state), inside `guarded` or
+/// holding one of them; and never one whose real path the OS's folder-list
+/// separator would split.
+fn working_folder_here(folder: &str, data: &Path, home: &Path, guarded: &[PathBuf]) -> Option<PathBuf> {
+    pill_proto::integrations_exec::working_folder_check(folder).ok()?;
+    let real = match pill_proto::thread_workspace_of(folder) {
+        Some(thread) => thread_folder_here(folder, &thread, data)?,
+        None => {
+            let named = pill_proto::normal_path(&folder.replace('\\', "/"))?;
+            if pill_proto::path_is_secret(&named) {
+                return None;
+            }
+            let path = match folder.strip_prefix("~/").or_else(|| folder.strip_prefix("~\\")) {
+                Some(_) if home.as_os_str().is_empty() => return None,
+                Some(rest) => home.join(rest),
+                None => PathBuf::from(folder),
+            };
+            let real = std::fs::canonicalize(path).ok()?;
+            if !real.is_dir() || pill_files::denied(&real) || guarded.iter().any(|kept| real.starts_with(kept) || kept.starts_with(&real)) {
+                return None;
+            }
+            real
+        }
+    };
+    let real = plain_path(real);
+    let split = if cfg!(windows) { ';' } else { ':' };
+    (!real.to_string_lossy().contains(split)).then_some(real)
+}
+
+/// A thread's own folder in Pill's state the hub named
+/// (`~/.pill/node/threads/<thread>[/<inside>]`, written under any home),
+/// as this node keeps it: `<data>/threads/<thread>[/<inside>]`, by its real
+/// path, when that thread's folder is one straight inside `threads` by its
+/// own name (never a link to another's), and what it names lies inside it,
+/// a folder, with nothing on the way that holds secrets.
+fn thread_folder_here(folder: &str, thread: &str, data: &Path) -> Option<PathBuf> {
+    let normal = pill_proto::normal_path(folder)?;
+    let written = pill_proto::thread_workspace_root(&normal)?;
+    let inside = normal.strip_prefix(&written)?.trim_start_matches('/');
+    let threads = std::fs::canonicalize(data.join("threads")).ok()?;
+    let own = std::fs::canonicalize(threads.join(thread)).ok()?;
+    if own.parent() != Some(threads.as_path()) || own.file_name() != Some(std::ffi::OsStr::new(thread)) || !own.is_dir() {
+        return None;
+    }
+    let real = std::fs::canonicalize(if inside.is_empty() { own.clone() } else { own.join(inside) }).ok()?;
+    let rest = real.strip_prefix(&own).ok()?;
+    if !real.is_dir() || pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")) {
+        return None;
+    }
+    Some(real)
+}
+
+/// `path` as a program compares its own resolved paths to it: on Windows
+/// without the `\\?\` a canonical path begins with (Node's `realpath`
+/// gives `C:\...`), a share's `\\?\UNC\` kept as it is.
+fn plain_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        if !rest.starts_with("UNC\\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 /// The integrations whose `--output-file` holds a card's number, written
 /// private (`0600`) to this machine's user.
 const PRIVATE_OUTPUT_FILE_INTEGRATIONS: &[&str] = &["stripe-link"];
@@ -3833,6 +3940,20 @@ impl Runner {
             None if proxied => Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?),
             None => None,
         };
+        // The folders it may open files in (`runtime.working_folder_envs`:
+        // safe-docx's `SAFE_DOCX_ALLOWED_ROOTS`): the thread's own working
+        // folder on a call from here, then the run's own, wherever it
+        // starts (`run_folder`); a call from elsewhere its own alone. Set over nothing else of the run.
+        if !run.working_folder_envs.is_empty() || !run.working_folders.is_empty() {
+            let value = working_folders_value(run, run.proxied || proxied, &scratch.0, &self.data, &crate::harness_tools::real_home())?;
+            for name in &run.working_folder_envs {
+                pill_proto::integrations_exec::working_folder_env_check(name).map_err(|why| format!("{name} may not be pointed at a working folder: {why}"))?;
+                if env.contains_key(name) || run.secret_envs.contains(name) || run.profile_dirs.contains_key(name) || run.profile_files.contains_key(name) || run.profile_env.contains_key(name) {
+                    return Err(format!("{name} is set by the run already and may not be pointed at a working folder"));
+                }
+                env.insert(name.clone(), value.clone());
+            }
+        }
         if let Some(egress) = &egress {
             crate::integration_egress::set_proxy_env(&mut env, egress, &run.integration_id, &run.program);
         }
@@ -9434,6 +9555,178 @@ mod tests {
             let why = refusal(&runner, copied).await;
             assert!(why.contains("--mode") || why.contains("--store"), "{caller:?}: {why}");
         }
+    }
+
+    /// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: a tool that keeps to the folders a
+    /// variable lists (safe-docx's `SAFE_DOCX_ALLOWED_ROOTS`) is pointed at
+    /// the thread's working folder, by its real path, then the run's own;
+    /// with none named, the run's own alone. A folder that is none here
+    /// (gone, a file, Pill's own, holding Pill's state, reached through a
+    /// link into secrets) is left out, the rest kept; folders sent on a call
+    /// from elsewhere or with no variable, too many, and a variable the run
+    /// sets otherwise or pill reserves, are refused before anything runs.
+    #[tokio::test]
+    async fn working_folder_envs_point_at_the_threads_folder_then_the_runs_own() {
+        let dir = scratch("working-folders");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\nprintf 'roots=%s\\nother=%s\\npwd=%s\\n' \"$EX_ALLOWED_ROOTS\" \"$EX_OTHER_ROOTS\" \"$(pwd -P)\"\n");
+        let work = dir.join("member work");
+        std::fs::create_dir_all(work.join("contracts")).unwrap();
+        let real_work = std::fs::canonicalize(&work).unwrap();
+        let mut run = spec("ex-tool", &["read-file", "x.docx"]);
+        run.working_folder_envs = vec!["EX_ALLOWED_ROOTS".into(), "EX_OTHER_ROOTS".into()];
+        run.working_folders = vec![work.to_string_lossy().into_owned()];
+        let listed = |out: &IntegrationRunOutput| -> (Vec<PathBuf>, PathBuf) {
+            assert_eq!(out.exit_code, Some(0), "{out:?}");
+            let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+            assert_eq!(said["other"], said["roots"], "every variable named gets the same list");
+            (std::env::split_paths(said["roots"]).collect(), PathBuf::from(said["pwd"]))
+        };
+        let out = ran(&runner, run.clone()).await;
+        let (roots, pwd) = listed(&out);
+        let runs = std::fs::canonicalize(runner.data.join(DIR).join(RUNS)).unwrap();
+        assert_eq!(roots, vec![real_work.clone(), pwd.clone()], "the thread's folder first, by its real path, then the run's own");
+        assert!(pwd.starts_with(&runs), "{}", pwd.display());
+
+        // None named: the run's own folder alone.
+        let mut own = run.clone();
+        own.working_folders.clear();
+        let (roots, pwd) = listed(&ran(&runner, own).await);
+        assert_eq!(roots, vec![pwd]);
+
+        // A folder through a link is taken by its real path.
+        let link = dir.join("work-link");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        let mut linked = run.clone();
+        linked.working_folders = vec![link.to_string_lossy().into_owned()];
+        assert_eq!(listed(&ran(&runner, linked).await).0[0], real_work);
+
+        // One that starts among the thread's files (`run_folder`) is still
+        // pointed at its own empty folder too, never at where it starts.
+        let mut among = run.clone();
+        among.run_folder = Some(pill_proto::integrations_exec::RunFolder::Thread { thread: "thr_01JD0000000000000000000097".parse().unwrap(), root: Some(work.to_string_lossy().into_owned()), within: Some("contracts".into()) });
+        let (roots, pwd) = listed(&ran(&runner, among).await);
+        assert_eq!(pwd, real_work.join("contracts"));
+        assert!(roots.len() == 2 && roots[0] == real_work && roots[1].starts_with(&runs), "{roots:?}");
+
+        // A folderless chat's own folder in Pill's state, named under the
+        // home folder: the one this node gave it, under its own data.
+        let thread = "thr_01JD0000000000000000000097";
+        let threads = runner.data.join("threads");
+        std::fs::create_dir_all(threads.join(thread).join("tree")).unwrap();
+        let mut folderless = run.clone();
+        folderless.working_folders = vec![format!("~/.pill/node/threads/{thread}")];
+        let (roots, pwd) = listed(&ran(&runner, folderless.clone()).await);
+        assert_eq!(roots, vec![std::fs::canonicalize(threads.join(thread)).unwrap(), pwd], "found under the node's own data, never the home folder's");
+        folderless.working_folders = vec![format!("/home/someone/.pill/node/threads/{thread}/tree")];
+        assert_eq!(listed(&ran(&runner, folderless).await).0[0], std::fs::canonicalize(threads.join(thread).join("tree")).unwrap());
+
+        // Left out, the rest kept: not here, not a folder, not sound, Pill's
+        // own, a folder holding Pill's state, a link into secrets, a
+        // thread's folder that is a link to another's or leads out of it.
+        let file = work.join("contracts/a.docx");
+        std::fs::write(&file, b"x").unwrap();
+        let profiles = runner.data.join(DIR).join(PROFILES);
+        std::fs::create_dir_all(&profiles).unwrap();
+        let keys = dir.join("keys").join(".ssh");
+        std::fs::create_dir_all(&keys).unwrap();
+        let to_keys = dir.join("to-keys");
+        std::os::unix::fs::symlink(&keys, &to_keys).unwrap();
+        let to_profiles = dir.join("to-profiles");
+        std::os::unix::fs::symlink(&profiles, &to_profiles).unwrap();
+        let other = "thr_01JD0000000000000000000096";
+        std::os::unix::fs::symlink(threads.join(thread), threads.join(other)).unwrap();
+        std::os::unix::fs::symlink(&work, threads.join(thread).join("out")).unwrap();
+        let colon = dir.join("a:b");
+        std::fs::create_dir_all(&colon).unwrap();
+        let to_colon = dir.join("to-colon");
+        std::os::unix::fs::symlink(&colon, &to_colon).unwrap();
+        for folder in [
+            dir.join("gone").to_string_lossy().into_owned(),
+            file.to_string_lossy().into_owned(),
+            "relative/work".to_owned(),
+            "/".to_owned(),
+            "~".to_owned(),
+            format!("{}/../x", work.display()),
+            format!("{}:/etc", work.display()),
+            profiles.to_string_lossy().into_owned(),
+            dir.to_string_lossy().into_owned(),
+            runner.data.to_string_lossy().into_owned(),
+            to_keys.to_string_lossy().into_owned(),
+            keys.to_string_lossy().into_owned(),
+            to_profiles.to_string_lossy().into_owned(),
+            to_colon.to_string_lossy().into_owned(),
+            format!("~/.pill/node/threads/{other}"),
+            format!("~/.pill/node/threads/{thread}/out"),
+            format!("~/.pill/node/threads/{thread}/gone"),
+        ] {
+            let mut dropped = run.clone();
+            dropped.working_folders = vec![folder.clone(), work.to_string_lossy().into_owned()];
+            let (roots, pwd) = listed(&ran(&runner, dropped).await);
+            assert_eq!(roots, vec![real_work.clone(), pwd], "{folder} left out, the rest kept");
+        }
+        let mut none_left = run.clone();
+        none_left.working_folders = vec![dir.join("gone").to_string_lossy().into_owned()];
+        let (roots, pwd) = listed(&ran(&runner, none_left).await);
+        assert_eq!(roots, vec![pwd], "none left: the run's own folder alone");
+
+        // Refused before anything runs: what breaks the hub's side of it.
+        for (folders, envs, why) in [
+            (vec![work.to_string_lossy().into_owned()], vec![], "no variable"),
+            ((0..=pill_proto::integrations_exec::WORKING_FOLDERS_MOST).map(|_| work.to_string_lossy().into_owned()).collect(), vec!["EX_ALLOWED_ROOTS"], "at most"),
+            (Vec::new(), vec!["HOME"], "HOME"),
+            (Vec::new(), vec!["NODE_PATH"], "NODE_PATH"),
+            (Vec::new(), vec!["TMP"], "TMP"),
+            (Vec::new(), vec!["bad-name"], "bad-name"),
+        ] {
+            let mut bad = run.clone();
+            bad.working_folders = folders.clone();
+            bad.working_folder_envs = envs.iter().map(|name| (*name).to_owned()).collect();
+            let said = refusal(&runner, bad).await;
+            assert!(said.contains(why), "{folders:?} {envs:?}: {said}");
+        }
+        // A variable the run sets otherwise is never pointed at a folder.
+        let mut taken = run.clone();
+        taken.env_defaults = [("EX_ALLOWED_ROOTS".to_owned(), "1".to_owned())].into();
+        assert!(refusal(&runner, taken).await.contains("set by the run already"));
+        let mut secret = run.clone();
+        secret.secret_envs = vec!["EX_ALLOWED_ROOTS".into()];
+        assert!(refusal(&runner, secret).await.contains("set by the run already"));
+
+        // A call from elsewhere is held to its run's own folder: never given
+        // its caller's, which is refused; with none, its own alone.
+        let own_dir = dir.join("own");
+        std::fs::create_dir_all(&own_dir).unwrap();
+        let mut proxied = run.clone();
+        proxied.proxied = true;
+        assert!(working_folders_value(&proxied, true, &own_dir, &runner.data, Path::new("")).unwrap_err().contains("elsewhere"));
+        proxied.working_folders.clear();
+        assert_eq!(working_folders_value(&proxied, true, &own_dir, &runner.data, Path::new("")).unwrap(), std::fs::canonicalize(&own_dir).unwrap().to_string_lossy());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: a working folder under the home
+    /// folder (`~/work`) is the person's own, by their real home, never a
+    /// run's; with no home known it is left out, and `~` alone never stands.
+    #[test]
+    fn a_working_folder_under_home_is_the_persons_own() {
+        let dir = scratch("working-home");
+        let home = dir.join("home");
+        let data = dir.join("data");
+        std::fs::create_dir_all(home.join("work").join("contracts")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let real = std::fs::canonicalize(home.join("work").join("contracts")).unwrap();
+        assert_eq!(working_folder_here("~/work/contracts", &data, &home, &[]), Some(real));
+        assert_eq!(working_folder_here("~/work/gone", &data, &home, &[]), None, "not made yet");
+        assert_eq!(working_folder_here("~/work", &data, Path::new(""), &[]), None, "no home known");
+        for folder in ["~", "~/", "~user/work", "~/../home"] {
+            assert_eq!(working_folder_here(folder, &data, &home, &[]), None, "{folder}");
+        }
+        // A member folder that holds the node's data, or lies in it, is
+        // never one (`guarded` holds `data`).
+        let guarded = [std::fs::canonicalize(&data).unwrap()];
+        assert_eq!(working_folder_here(&dir.to_string_lossy(), &data, &home, &guarded), None, "holds Pill's data");
+        assert!(working_folder_here(&home.to_string_lossy(), &data, &home, &guarded).is_some(), "beside it: kept");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     const ENV_SCRIPT: &str = "#!/bin/sh\nprintf 'home=%s\\nconfig=%s\\ndata=%s\\ncache=%s\\ntmp=%s\\nbaku=%s\\ndnt=%s\\nprompt=%s\\ntoken=%s\\npwd=%s\\nargs=%s\\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\" \"$XDG_CACHE_HOME\" \"$TMPDIR\" \"$BAKU_RUNTIME_DIR\" \"$DO_NOT_TRACK\" \"$EX_PROMPT\" \"$EX_TOKEN\" \"$(pwd)\" \"$*\"\necho \"err token $EX_TOKEN\" >&2\n";

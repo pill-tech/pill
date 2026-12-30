@@ -1759,6 +1759,19 @@ pub struct IntegrationRuntime {
     /// once ([`EgressPortRule`]). Left out: 443 alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress_ports: Vec<EgressPortRule>,
+    /// Variables pill points at the folders a run may open files in, for a
+    /// `cli` that keeps itself to the folders a variable lists and, without
+    /// it, to `$HOME` and the temporary folder alone (safe-docx's
+    /// `SAFE_DOCX_ALLOWED_ROOTS`): on a call on the hosting machine, the
+    /// thread's own working folder and the run's own folder; on a call
+    /// from elsewhere, the run's own folder alone. Joined the OS's way (`:`,
+    /// `;` on Windows). At most
+    /// [`pill_proto::integrations_exec::WORKING_FOLDER_ENVS_MOST`], each a
+    /// variable no other part of the manifest sets
+    /// ([`pill_proto::integrations_exec::working_folder_env_check`]). Left
+    /// out: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_folder_envs: Vec<String>,
     pub os_support: Vec<OsKind>,
     pub execution_locality: ExecutionLocality,
     /// It reaches a privileged local socket (Docker): gated by policy.
@@ -6913,6 +6926,7 @@ impl IntegrationManifest {
             }
         }
         self.check_egress_ports(wrong);
+        self.check_working_folder_envs(&reserved, wrong);
         for (i, entry) in runtime.blocked_flags.iter().enumerate() {
             if !blocked_flag_token().is_match(&entry.flag) {
                 wrong.push(format!("runtime.blocked_flags[{i}].flag {:?} is not one flag: - or -- then a name, with no = or whitespace (-L, -rc, --webhook)", entry.flag));
@@ -7236,6 +7250,44 @@ impl IntegrationManifest {
             }
             if value.len() > TIER_PIN_VALUE_MAX || !tier_pin_value().is_match(value) {
                 wrong.push(format!("{here}={value:?} is not a plain value (at most {TIER_PIN_VALUE_MAX} letters, digits and . _ , : + -)"));
+            }
+        }
+    }
+
+    /// `runtime.working_folder_envs`: for a `cli` alone, at most
+    /// [`pill_proto::integrations_exec::WORKING_FOLDER_ENVS_MOST`], each a
+    /// variable the node may point at folders
+    /// ([`pill_proto::integrations_exec::working_folder_env_check`]), named
+    /// once, and set by no other part of the manifest: a profile's, a
+    /// secret's, an override's, a way in's or a level's.
+    fn check_working_folder_envs(&self, reserved: &BTreeSet<String>, wrong: &mut Vec<String>) {
+        let runtime = &self.runtime;
+        if runtime.working_folder_envs.is_empty() {
+            return;
+        }
+        if runtime.mode != RuntimeMode::Cli {
+            wrong.push("runtime.working_folder_envs is for runtime.mode cli alone: a program run once per call, in a thread's working folder".into());
+        }
+        let most = pill_proto::integrations_exec::WORKING_FOLDER_ENVS_MOST;
+        if runtime.working_folder_envs.len() > most {
+            wrong.push(format!("runtime.working_folder_envs names {} variables: at most {most}", runtime.working_folder_envs.len()));
+        }
+        let ways = self.auth.ways();
+        let levels: BTreeSet<String> = CapabilityTier::ALL.into_iter().flat_map(|tier| runtime.tier_pins(Some(tier)).env.into_keys()).collect();
+        for (i, name) in runtime.working_folder_envs.iter().enumerate() {
+            let at = format!("runtime.working_folder_envs[{i}] {name}");
+            if let Err(why) = pill_proto::integrations_exec::working_folder_env_check(name) {
+                wrong.push(format!("{at}: {why}"));
+            } else if runtime.working_folder_envs[..i].contains(name) {
+                wrong.push(format!("{at} is named twice"));
+            } else if reserved.contains(name) {
+                wrong.push(format!("{at} is a profile, secret, input or folder variable: Pill points it elsewhere"));
+            } else if runtime.env_overrides.contains_key(name) {
+                wrong.push(format!("{at} is in runtime.env_overrides: a variable is an opt-out or a folder list, never both"));
+            } else if ways.iter().any(|way| way.env_overrides.contains_key(name)) {
+                wrong.push(format!("{at} is in auth.providers[].env_overrides: a variable is a way in's or a folder list, never both"));
+            } else if levels.contains(name) {
+                wrong.push(format!("{at} is pinned by runtime.tier_runtime: a variable is a level's switch or a folder list, never both"));
             }
         }
     }

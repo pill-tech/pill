@@ -619,13 +619,33 @@ keeps the defaults.
   a machine from before `egress_ports` is told to update, never
   sent the call. The tool must honor `HTTPS_PROXY` or `ALL_PROXY` for that
   protocol.
+- `working_folder_envs` (a `cli` only) names variables Pill points at the
+  folders a run may open files in, for a CLI that keeps itself to the
+  folders a variable lists and otherwise to `$HOME` and the temporary
+  folder alone (`["SAFE_DOCX_ALLOWED_ROOTS"]` for safe-docx). Pill gives
+  every run its own `HOME` on Linux and Windows and its own `TMPDIR`
+  everywhere, so without it such a tool refuses the member's files. A call
+  from a thread on the hosting machine gets the thread's own working
+  folder (the one its `output_file` is written in; a chat started with no
+  folder its own in Pill's state), by its real path, and the run's own
+  folder. A folder that is not one on that machine yet, or lies in Pill's
+  own state or a folder that holds secrets, is left out and the run's own
+  stands alone; a call from another machine, a cloud sandbox or an Isolated
+  VM, or one given `input_files`, gets the run's own folder alone. Joined the OS's way (`:`, `;` on
+  Windows). At most 4, each once, never a variable Pill reserves or
+  isolates (none a secret may not go in, `TMPDIR`, `TMP`, `TEMP` or
+  `USERPROFILE`), a search path ending `PATH`, nor one the manifest sets elsewhere
+  (a profile, secret, override, way in or level variable). It widens only the
+  tool's own limit, never Pill's: the run's level still holds what it may
+  do there. A machine from before it sets none, and the tool keeps its own
+  default.
 - `open_source_cli` integrations run as `cli`, `open_source_mcp` as
   `stdio_mcp`, `official_remote_mcp` as `remote_mcp`. `custom` may be any.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
   `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_unquoted_names`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, `deny_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `output_redaction`, `allow_read_only_stdin`, `deny_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, `working_folder_envs`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs

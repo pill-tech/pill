@@ -7595,6 +7595,11 @@ fn every_manifest_variable_is_held_to_the_nodes_backstop_at_check_time() {
             set(&mut m, &["runtime", "tier_runtime"], json!({ "read_only": { "env": { name: "1" } } }));
             m
         }),
+        slot("runtime.working_folder_envs", |name| {
+            let mut m = cli_manifest();
+            set(&mut m, &["runtime", "working_folder_envs"], json!([name]));
+            m
+        }),
         slot("auth.providers env_overrides", |name| {
             let mut m = cli_manifest();
             let way = m["auth"].take();
@@ -11265,4 +11270,43 @@ fn a_profile_flag_is_blocked_for_the_caller_without_being_listed() {
         assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: None, flag, .. } if flag == "--profile"), "{args:?}: {err}");
     }
     assert!(check_blocked_flags(&manifest, &strings(&["events", "list"])).is_ok());
+}
+
+/// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: `runtime.working_folder_envs` is a
+/// CLI's own folder-list variable, never one the node reserves, nor one
+/// the manifest sets elsewhere: a secret's, an override's or a level's.
+#[test]
+fn working_folder_envs_are_set_by_nothing_else() {
+    let with = |names: Value| {
+        let mut m = cli_manifest();
+        set(&mut m, &["runtime", "working_folder_envs"], names);
+        m
+    };
+    let about = |m: Value| parse(m).check(None, true).err().unwrap_or_default().into_iter().filter(|w| w.contains("working_folder_envs")).collect::<Vec<_>>();
+    assert!(about(with(json!(["SAFE_DOCX_ALLOWED_ROOTS"]))).is_empty(), "a CLI's own variable passes");
+    assert_eq!(parse(with(json!(["SAFE_DOCX_ALLOWED_ROOTS"]))).runtime.working_folder_envs, strings(&["SAFE_DOCX_ALLOWED_ROOTS"]));
+    says(&wrong(with(json!(["STRIPE_API_KEY"]))), "runtime.working_folder_envs[0] STRIPE_API_KEY is a profile, secret, input or folder variable");
+    says(&wrong(with(json!(["STRIPE_CLI_TELEMETRY_OPTOUT"]))), "runtime.working_folder_envs[0] STRIPE_CLI_TELEMETRY_OPTOUT is in runtime.env_overrides");
+    for name in ["LD_PRELOAD", "HOME", "XDG_CONFIG_HOME", "TMP", "HTTPS_PROXY", "NODE_OPTIONS", "DO_NOT_TRACK", "USER"] {
+        says(&wrong(with(json!([name]))), &format!("runtime.working_folder_envs[0] {name}: it changes what runs"));
+    }
+    says(&wrong(with(json!(["NODE_PATH"]))), "runtime.working_folder_envs[0] NODE_PATH: ");
+    says(&wrong(with(json!(["A_ROOTS", "A_ROOTS"]))), "runtime.working_folder_envs[1] A_ROOTS is named twice");
+    says(&wrong(with(json!(["A_ROOTS", "B_ROOTS", "C_ROOTS", "D_ROOTS", "E_ROOTS"]))), "runtime.working_folder_envs names 5 variables: at most 4");
+    let mut pinned = with(json!(["TOOL_ROOTS"]));
+    set(&mut pinned, &["runtime", "tier_runtime"], json!({ "read_only": { "env": { "TOOL_ROOTS": "1" } } }));
+    says(&wrong(pinned), "runtime.working_folder_envs[0] TOOL_ROOTS is pinned by runtime.tier_runtime");
+    let mut way = with(json!(["TOOL_ROOTS"]));
+    let one = way["auth"].take();
+    let (mut one, mut two) = (one.clone(), one);
+    for (way, id) in [(&mut one, "one"), (&mut two, "two")] {
+        way["id"] = json!(id);
+        way["name"] = json!(id);
+    }
+    two["env_overrides"] = json!({ "TOOL_ROOTS": "1" });
+    way["auth"] = json!({ "providers": [one, two] });
+    says(&wrong(way), "runtime.working_folder_envs[0] TOOL_ROOTS is in auth.providers[].env_overrides");
+    let mut mcp = with(json!(["TOOL_ROOTS"]));
+    set(&mut mcp, &["runtime", "mode"], json!("stdio_mcp"));
+    says(&wrong(mcp), "runtime.working_folder_envs is for runtime.mode cli alone");
 }

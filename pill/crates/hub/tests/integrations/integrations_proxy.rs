@@ -12190,6 +12190,53 @@ async fn a_machines_own_run_is_held_when_it_is_given_files() {
     let _ = (&w.hub, &w.studio_id);
 }
 
+/// `itm_01MA5SQGX3CNSSV42TQMD6WCFC`: a run on the thread's own machine of an
+/// integration whose manifest names `runtime.working_folder_envs` carries the
+/// thread's folder (its own in Pill's state for one given none); one given
+/// `input_files`, held to the folder they are put in, and one from another
+/// machine carry the variables alone. One that names none carries neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_threads_folder_goes_only_with_its_machines_own_unheld_run() {
+    let names_roots = |hub: &mut HubProcess, root: &Path, _: &str| {
+        let at = root.join("integrations/github/pill-plugin.json");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        manifest["runtime"]["working_folder_envs"] = json!(["EXAMPLE_ROOTS"]);
+        std::fs::write(&at, manifest.to_string()).unwrap();
+        hub.stop();
+        hub.start_again();
+    };
+    let list = |given: bool| match given {
+        true => json!({ "integration": "github", "args": ["pr", "list"], "input_files": ["dist"] }),
+        false => json!({ "integration": "github", "args": ["pr", "list"] }),
+    };
+    let own = Scratch::new("integrations-working-folders-own");
+    common::made_under(&own.dir, &[("dist/app.js", b"x")]);
+
+    let mut w = World::open_with("integrations-working-folders", &inputs_features(), Runs::LaptopHosts, names_roots).await;
+    let laptop = w.laptop_id.clone();
+    w.connect("github", &laptop, Some(("Work", "work")), "standard").unwrap();
+    w.connect("aws", &laptop, Some(("Work", "work")), "standard").unwrap();
+    let threads_own = format!("~/.pill/node/threads/{}", w.thread);
+    for (given, folders) in [(false, vec![threads_own]), (true, Vec::new())] {
+        let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, list(given)).await;
+        assert_eq!(result.error, None, "{result:?}");
+        let Some(IntegrationOp::Exec { run, .. }) = op else { panic!("{op:?}") };
+        assert_eq!((run.proxied, run.working_folder_envs, run.working_folders), (given, words(&["EXAMPLE_ROOTS"]), folders), "given files: {given}");
+    }
+    let (result, _, op) = laptop_runs_its_own(&mut w, &own.dir, json!({ "integration": "aws", "args": ["s3", "ls"] })).await;
+    assert_eq!(result.error, None, "{result:?}");
+    assert!(matches!(&op, Some(IntegrationOp::Exec { run, .. }) if run.working_folder_envs.is_empty() && run.working_folders.is_empty()), "{op:?}");
+    drop(w);
+
+    let mut w = World::open_with("integrations-working-folders-elsewhere", &inputs_features(), Runs::Laptop, names_roots).await;
+    let studio = w.studio_id.clone();
+    w.connect("github", &studio, Some(("Work", "work")), "standard").unwrap();
+    let call = w.call(EXEC_TOOL, list(false)).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.working_folder_envs == words(&["EXAMPLE_ROOTS"]) && run.working_folders.is_empty()), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+}
+
 /// A machine that can hold no run in its OS's sandbox is given no files by
 /// its own threads either, and none is read; without them it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

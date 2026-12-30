@@ -1859,6 +1859,7 @@
           "non_path_positionals",
           "exec_helpers",
           "egress_ports",
+          "working_folder_envs",
           "os_support",
           "execution_locality",
           "requires_socket_gate",
@@ -2542,6 +2543,37 @@
             ]
           }
         },
+        "working_folder_envs": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "description": "For `mode: cli` alone: variables Pill points at the folders a run may open files in, for a CLI that keeps itself to the folders a variable lists and otherwise to `$HOME` and the temporary folder alone (safe-docx's `SAFE_DOCX_ALLOWED_ROOTS`). A call from a thread on the hosting machine gets the thread's own working folder (the one it may write) and the run's own folder; a call from another machine, a cloud sandbox or an Isolated VM, or one given `input_files`, gets the run's own folder alone. Joined the OS's way (`:`, `;` on Windows). Never a variable Pill reserves or isolates (a `secret_env_name` alone: never `HOME`, `LD_*`, `XDG_*`, `NODE_OPTIONS`, the CA and proxy variables or the zero-telemetry baseline; nor `TMPDIR`, `TMP`, `TEMP`, `USERPROFILE`), a search path ending `PATH`, nor one the manifest sets elsewhere (a profile, secret, override, way in or level variable).",
+          "items": {
+            "type": "string",
+            "allOf": [
+              {
+                "$ref": "#/$defs/secret_env_name"
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "pattern": "PATH$"
+                    },
+                    {
+                      "enum": [
+                        "TMPDIR",
+                        "TMP",
+                        "TEMP",
+                        "USERPROFILE"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
         "os_support": {
           "type": "array",
           "minItems": 1,
@@ -2892,7 +2924,8 @@
                   "remote_browser": false,
                   "allow_input_files": false,
                   "blocked_input_files": false,
-                  "deny_stdin": false
+                  "deny_stdin": false,
+                  "working_folder_envs": false
                 }
               }
             ]
@@ -2992,7 +3025,8 @@
               "remote_browser": false,
               "allow_input_files": false,
               "blocked_input_files": false,
-              "deny_stdin": false
+              "deny_stdin": false,
+              "working_folder_envs": false
             }
           }
         },
