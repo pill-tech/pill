@@ -55,7 +55,8 @@ const face = (b) => {
 };
 
 test("the thread's foot: the jump button alone, in a wide gutter or over the words, and a fade that never covers it, a band's words or a Terminal", { timeout: 600_000 }, async (t) => {
-  const app = await onHub(PALS, () => openApp({ long: 1, entries: 600, width: 1440, height: 900, signal: t.signal }));
+  // A thread's own terminal is there only where the hub has no Terminal of its own (`terminal/offered.ts`).
+  const app = await onHub(`${PALS},-terminal`, () => openApp({ long: 1, entries: 600, width: 1440, height: 900, signal: t.signal }));
   const clip = async (b) => (await app.send("Page.captureScreenshot", { format: "png", clip: { x: b.x, y: b.y, width: b.w, height: b.h, scale: 1 } })).data;
   const styled = async (css) => {
     await app.run(`(() => { let s = document.querySelector('#foot-probe'); if (!s) { s = document.createElement('style'); s.id = 'foot-probe'; document.head.append(s); } s.textContent = ${J(css)}; return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))); })()`);

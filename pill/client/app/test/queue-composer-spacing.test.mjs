@@ -10,9 +10,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`): the demo's is
-// told to leave that out.
-process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2" });
+// Roles as it was is drawn only on a hub that does not offer the redesigned one (`roles/RolesScreen.tsx`), and a
+// thread's own terminal only where the hub has no Terminal of its own (`terminal/offered.ts`): the demo's is told to
+// leave both out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-roles_ux_v2,-terminal" });
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");

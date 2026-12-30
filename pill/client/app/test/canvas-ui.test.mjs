@@ -13,6 +13,10 @@ import { reportPdf } from "./pdf-fixture.mjs";
 import { forcedColors } from "./ring.mjs";
 import { outOf } from "./crumbs-up.mjs";
 
+// A thread's own terminal is there only where the hub has no Terminal of its own (`terminal/offered.ts`): the demo's is
+// told to leave that out.
+process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-terminal" });
+
 const CANVAS_ASK = "Show me the canvas";
 const th = `document.querySelector('.th')`;
 const lastAgent = `[...document.querySelectorAll('.th .ag')].at(-1)`;
