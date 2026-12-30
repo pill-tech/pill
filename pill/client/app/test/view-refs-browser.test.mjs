@@ -927,8 +927,8 @@ test("a sealed project's View is refused in plain words, the draft kept; a pinne
   }
 });
 
-test("a hub not told to offer them, which takes a reference to a View and does not offer the part: none in the list, none in a drag, and the rows still put in order", { skip, timeout: 300_000 }, async (t) => {
-  const app = await appOn("composer_ux_v2", { width: 1440, height: 900, hover: true, quiet: true, signal: t.signal });
+test("a hub told to leave them out, which takes a reference to a View and does not offer the part: none in the list, none in a drag, and the rows still put in order", { skip, timeout: 300_000 }, async (t) => {
+  const app = await appOn("-view_references", { width: 1440, height: 900, hover: true, quiet: true, signal: t.signal });
   try {
     const w = seedViews(app.hub);
     const board = rows(app.hub, "sidebar_page").find((v) => v.slug === "release-board" && v.project === w.project);

@@ -353,7 +353,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes a reference to one whatever is said here
     // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
     // the app offers a View only where both are said.
-    redpill("view_references", "A View cited with @, attached, or dragged from the sidebar into a message, and its chip and card"),
+    stable("view_references", "A View cited with @, attached, or dragged from the sidebar into a message, and its chip and card"),
     // The app draws cards in their second design, and agents are offered the
     // `blocks` template (`cards::CardTemplate::Blocks`), only where this is
     // said. A `blocks` card made while it was is kept, and read, as any other.
@@ -566,7 +566,7 @@ mod tests {
             crate::command::CROSS_PROJECT_SETTINGS_FEATURE, crate::composer::SYNCED_SNIPPETS_FEATURE, crate::composer::SYNCED_DRAFTS_FEATURE,
             crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
-            "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active",
+            "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -669,20 +669,6 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
             assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
-        }
-    }
-
-    /// Until it has been lived with on Redpill, a public build offers no View
-    /// as a reference, unless told to. The frames' own word for it, that a hub
-    /// takes one, is said on either (`client::VIEW_REF_FEATURE`).
-    #[test]
-    fn a_view_as_a_reference_is_offered_by_a_redpill_build_and_no_public_one() {
-        const ID: &str = "view_references";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
-        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
 

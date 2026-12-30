@@ -30,10 +30,11 @@ test("a View is named in a message only where the hub both takes a reference to 
   try {
     assert.equal(said(null), false, "before the first welcome");
     assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill"), "view_ref"]), true, "a Redpill hub");
-    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), false, "a Stable hub takes one and offers none");
-    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a Redpill hub from before a View could be named");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), true, "a Stable hub");
+    assert.equal(said([...WIRE, ...saidAt("Stable").filter((f) => f !== "feat:view_references"), "view_ref"]), false, "told to leave it out: it takes one and offers none");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a hub from before a View could be named");
     assert.equal(said([...WIRE, "feat:view_references"]), false, "offered by name, on a hub that takes none");
-    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref", "feat:view_references"]), true, "told to by name");
+    assert.equal(said([...WIRE, "view_ref", "feat:view_references"]), true, "told to offer it alone");
   } finally {
     globalThis.__features.status = null;
   }
@@ -111,7 +112,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "device_last_active", stage: "Stable" },
     { id: "cross_project_settings_propose", stage: "Stable" },
     { id: "i18n_chinese", stage: "Redpill" },
-    { id: "view_references", stage: "Redpill" },
+    { id: "view_references", stage: "Stable" },
     { id: "antigravity_verification", stage: "Stable" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Redpill" },

@@ -43,7 +43,7 @@ async fn welcomed(name: &str, env: &[(&str, &str)], features: &[&str]) -> (Welco
 }
 
 /// Lived with on Redpill, and on every hub since.
-const GRADUATED: [&str; 55] = [
+const GRADUATED: [&str; 56] = [
     "inbox_history", "background_compaction", "view_data_contracts", "capsules", "sent_folder_machines", "macos_native_permissions", "telegram_in_app_login", "media_renders",
     "folder_access_policy", "deliverables_full_list", "vault_lease", "git_forges_pr_card", "composer_superpowers", "onboarding_flow",
     "sandbox_capacity_limits", "views_ux_v2", "vault_password", "integration_dev_clis_native_login", "integration_subscriptions", "routines_ux_v2",
@@ -55,7 +55,7 @@ const GRADUATED: [&str; 55] = [
     "cross_project_settings_propose", "synced_snippets", "synced_drafts", "spotlight_exclusions_ui", "linux_appimage_integration",
     "sidebar_view_badges",
     "outward_email_cal_drafts", "vault_login_anywhere", "integration_mcp_triggers", "integration_remote_browser_calls",
-    "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active",
+    "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
 ];
 
 /// `feat:<id>` for each feature at one of `stages`, in the table's order.
@@ -72,14 +72,14 @@ async fn a_stable_hub_offers_only_what_is_stable_even_to_a_client_that_names_mor
     // The app names the frames' features; one that named a part of the app
     // too gets nothing by it.
     let mut named = CLIENT_FEATURES.to_vec();
-    named.extend(["feat:inbox_history", "feat:view_references"]);
+    named.extend(["feat:inbox_history", "feat:i18n_chinese"]);
     let (welcome, log) = welcomed("gates-stable", &[("PILL_APP_VERSION", "0.1.1+abc123")], &named).await;
     assert_eq!(welcome.app_version.as_deref(), Some("0.1.1+abc123"));
     assert_eq!(offered(&welcome), at(&[FeatureStage::Stable]));
     // The one way in of Google Cloud and Firebase, on every hub.
     assert!(offered(&welcome).contains(&"feat:integration_code_sign_in".to_owned()), "{:?}", welcome.features);
     assert!(!welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "cards are Redpill's alone");
-    assert!(!welcome.features.iter().any(|f| f == "feat:view_references"), "named by the client, and Redpill's alone all the same");
+    assert!(!welcome.features.iter().any(|f| f == "feat:i18n_chinese"), "named by the client, and Redpill's alone all the same");
     assert!(!welcome.features.iter().any(|f| f == "feat:vault_sync_dashlane"), "password manager sync brings no Dashlane");
     assert!(CLIENT_FEATURES.iter().all(|wire| welcome.features.iter().any(|f| f == wire)), "what both have is still said: {:?}", welcome.features);
     assert!(!log.contains("PILL_FEATURES"), "{log}");
@@ -119,7 +119,7 @@ async fn a_redpill_hub_offers_what_is_soaking_and_never_what_is_unfinished() {
         let (welcome, _) = welcomed(name, &env, &[]).await;
         assert_eq!(offered(&welcome), redpill, "{name}");
         assert!(welcome.features.iter().any(|f| f == "feat:pill_link_cards"), "{name}: cards are lived with on Redpill");
-        assert!(welcome.features.iter().any(|f| f == "feat:view_references"), "{name}");
+        assert!(welcome.features.iter().any(|f| f == "feat:i18n_chinese"), "{name}");
         for unfinished in at(&[FeatureStage::Hidden]) {
             assert!(!welcome.features.contains(&unfinished), "{name} offers {unfinished}");
         }

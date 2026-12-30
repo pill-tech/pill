@@ -1124,7 +1124,7 @@ test("on a hub that does not offer it: / is a character, a long paste is words, 
     await typed(app, "@");
     await app.until(listOpen).catch((e) => fail(e, "the @ list"));
     assert.ok((await app.run(groups)).includes("Roles"), J(await app.run(groups)));
-    assert.equal(await app.run(`document.querySelector('[data-slot=trigger-menu-content] [role=listbox]').getAttribute('aria-label')`), "Roles, projects, threads, outcomes and tasks");
+    assert.equal(await app.run(`document.querySelector('[data-slot=trigger-menu-content] [role=listbox]').getAttribute('aria-label')`), "Roles, projects, threads, outcomes, tasks and views");
     await key(app, "Escape");
     await app.until(`!(${listOpen})`);
 
