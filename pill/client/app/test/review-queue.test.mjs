@@ -443,7 +443,7 @@ test("M3: an answer that never landed is no longer counted (a cleared session ru
 
   const v = code(read("asks/AskView.tsx"));
   // M3a (an answer landing after ← or → counts once, in the session it was sent in) is proven in Chrome below.
-  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id, token\);\s*(?:\/\/[^\n]*\n\s*)*if \(token\.over\) return void unsay\(taken, s\.taken\);\s*unrecordQueueAction\(id\);/, "refused or undone: never counted, but by an answer given since");
+  assert.match(v, /if \(s\.ok\) return void landIn\(push, rqSessionId\);\s*endAtOnce\(id, token\);\s*stay\(id, token\);\s*(?:\/\/[^\n]*\n\s*)*if \(token\.over\) \{\s*dropPlace\(from\);\s*return void unsay\(taken, s\.taken\);\s*\}\s*unrecordQueueAction\(id\);/, "refused or undone: never counted, but by an answer given since");
   // M3b: ← and → step over an ask already acted on, and the bar's Previous and Next read the same order (Minor 1).
   assert.match(v, /const rqOrder = \(\) => \(rqOn\(\) \? order\(\)\.filter\(\(id\) => id === props\.id \|\| !isQueueActedOn\(id\)\) : order\(\)\);/);
   assert.match(v, /const step = \(d: number\) => \{\s*const o = rqOrder\(\);\s*const i = o\.indexOf\(props\.id\);/);
