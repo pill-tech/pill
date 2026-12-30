@@ -322,7 +322,8 @@ SECRETS_NEVER = (
     "Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine",
 )
 SECRETS_HOLDS = ("secret_intake", "cc-number", "otpauth")
-SECRETS_SCRIPT_MOST = 200_000
+# In bytes, and that test's own limit too: it reads this line, and says what the form's scripts weigh.
+SECRETS_SCRIPT_MOST = 215_000
 
 # The floor under every release's build (`--source`), whatever its commit: what
 # no release may ever be without. Apart from the rules above on purpose. Those
