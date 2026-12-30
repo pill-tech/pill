@@ -2574,6 +2574,24 @@ impl SandboxLinks {
         self.store.put(b)
     }
 
+    /// Lets `b`'s sandbox go as `way` does: torn down with its thread, its
+    /// binding let go (`expired`), found gone at its provider (`gone`), or left
+    /// part way by a hub that stopped (`left`).
+    #[cfg(test)]
+    pub(crate) async fn let_go_for_tests(&self, b: &Binding, way: &str) {
+        match way {
+            "torn-down" => assert!(self.teardown(&b.thread, None).await, "the premise: it has one"),
+            "expired" => self.forget_expired(b, "the thread's sandbox is let go").await,
+            "gone" => self.expire_gone(b).await,
+            "left" => {
+                let b = Binding { state: BindingState::Destroying, ..b.clone() };
+                self.put_binding_for_tests(&b).unwrap();
+                self.go_on_destroying(&b).await;
+            }
+            _ => panic!("no such way: {way}"),
+        }
+    }
+
     /// [`SandboxLinks::put_binding_for_tests`], its link up and welcomed, so
     /// the thread's turns are handed over it; whoever takes its frames is the
     /// test's to put on it.
@@ -6487,6 +6505,11 @@ impl SandboxLinks {
     /// A helper's turn running over it then (open, or handed and not
     /// begun) ends now, `why` its reason (HC-R2 FU-2 P2-A): nothing else
     /// would, its link gone for good, and its parent hears it ended.
+    ///
+    /// Only once the hub let go of `link` ([`crate::nodes::Nodes::forget_sandbox`]):
+    /// no helper is given leave over it from then on, nor one of a helper's still
+    /// noted there while the others are read (`Runner::link_runs`), and each
+    /// given leave before is bound, so listed here.
     async fn forget_helpers(&self, link: &NodeId, why: &str) {
         for (helper, of) in self.store.helpers() {
             if &of != link {
@@ -6497,6 +6520,8 @@ impl SandboxLinks {
             // machine since.
             let on_link = view.runner().as_ref().is_none_or(|on| on == link);
             let row = self.thread_row(&helper).await;
+            #[cfg(test)]
+            self.outbox.paused("helpers:read").await;
             let running = row.as_ref().is_some_and(|row| row.state == pill_proto::ThreadState::Running);
             if on_link && (view.turn_open || running) {
                 let turn = row.and_then(|row| row.turn);
@@ -6577,8 +6602,8 @@ impl SandboxLinks {
             }
         }
         // What is `b`'s link's alone: it never comes back.
-        self.forget_helpers(&b.link, why).await;
         self.nodes.forget_sandbox(&b.link, why);
+        self.forget_helpers(&b.link, why).await;
         if let Some(grants) = self.nodes.grants() {
             grants.forget_node(&b.link);
         }
@@ -6625,8 +6650,8 @@ impl SandboxLinks {
     /// What the hub kept of a sandbox let go: its helpers, its link, its
     /// grants, its binding and its secret.
     async fn forget_expired(&self, b: &Binding, why: &str) {
-        self.forget_helpers(&b.link, why).await;
         self.nodes.forget_sandbox(&b.link, why);
+        self.forget_helpers(&b.link, why).await;
         // Its link never comes back: nothing of it is kept among the grants.
         if let Some(grants) = self.nodes.grants() {
             grants.forget_node(&b.link);
@@ -6777,6 +6802,9 @@ impl SandboxLinks {
         self.forget_stop_failed(thread);
         self.forget_upgrade_hold(thread);
         self.unlink(thread, &b.link);
+        // Closed above, and never reached again: let go of now, though its
+        // sandbox may take long to be destroyed.
+        self.nodes.forget_sandbox(&b.link, "the thread's sandbox is destroyed");
         self.forget_helpers(&b.link, end_turn.unwrap_or("the thread's sandbox is destroyed")).await;
         let _ = self.keys.drop_secret(&b.secret_key);
         if b.sandbox_id.is_empty() {
@@ -7710,7 +7738,9 @@ impl SandboxLinks {
         match b.state {
             BindingState::Destroying => {
                 // The hub may have stopped before its helpers' turns
-                // were ended ([`SandboxLinks::teardown`]).
+                // were ended ([`SandboxLinks::teardown`]). Its link, known
+                // again since, goes first, as there.
+                self.nodes.forget_sandbox(&b.link, "the thread's sandbox is destroyed");
                 self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
                 self.destroy_now(&b).await
             }

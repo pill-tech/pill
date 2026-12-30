@@ -121,12 +121,18 @@ impl Runner {
     /// A node asks whether a run one thread's agent started in another may
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
-    pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+    ///
+    /// `of_link`: it was asked on a cloud sandbox's link, whose id is no
+    /// machine's, though the hub let go of that link since: then nothing is
+    /// asked of the record, or made.
+    pub(super) async fn on_helper(&mut self, node: NodeId, of_link: bool, frame: HelperFrame) {
+        let (caller_node, caller_in_vm) = self.caller_of(&node, of_link, &frame.parent, frame.in_vm);
         let ask = HelperAsk { caller_node, caller_in_vm, ..HelperAsk::from_frame(&node, &frame) };
-        let refused = if self.held_elsewhere(&node, &frame.thread) {
+        let refused = if of_link && !self.outbox.is_sandbox_link(&node) {
+            Some(LINK_GONE.to_owned())
+        } else if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
-        } else if self.outbox.is_sandbox_link(&node) {
+        } else if of_link {
             let row = self.thread(&frame.thread).await;
             self.link_may_start(&node, &frame.parent, &frame.thread, row.as_ref()).await.err()
         } else {
@@ -186,7 +192,7 @@ impl Runner {
     /// server that refuses the work of either thread is let go of, and that
     /// thread's token with it ([`Self::leave_refusing_server`]).
     pub(super) async fn on_asker_check(&mut self, node: NodeId, frame: wire::AskerCheck) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+        let (caller_node, caller_in_vm) = self.caller_of(&node, self.outbox.is_sandbox_link(&node), &frame.parent, frame.in_vm);
         let ask = HelperAsk {
             node: node.clone(),
             thread: frame.thread.clone(),
@@ -235,9 +241,9 @@ impl Runner {
     /// only from one that says it reads the question
     /// ([`wire::HELPER_IN_VM_FEATURE`]): taken off as it is read on any other's
     /// line (`nodes::Lanes::helper_in_vm`), which may be gone by now. Neither of a
-    /// cloud sandbox's link, whose id is no machine's.
-    fn caller_of(&self, node: &NodeId, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
-        if self.outbox.is_sandbox_link(node) {
+    /// cloud sandbox's link (`of_link`), whose id is no machine's.
+    fn caller_of(&self, node: &NodeId, of_link: bool, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
+        if of_link {
             return (None, None);
         }
         let in_vm = if said == Some(true) || self.sent_to_vm_of(parent, node) { Some(true) } else { said };
@@ -544,13 +550,19 @@ impl Runner {
     /// (`#19755` P2-1). That is read by what the thread runs over
     /// ([`Self::note_begun_on`]), so the link is noted first, and put back as it
     /// was where the record refuses the placing, or `parent` runs over that link
-    /// no more by then ([`Self::link_runs`]): why. A link let go of after that
-    /// finds the helper bound to it, and ends its turn
-    /// (`SandboxLinks::forget_helpers`).
+    /// no more by then ([`Self::link_runs`]): why.
+    ///
+    /// The hub lets go of a link before it lists the helpers bound to it
+    /// (`SandboxLinks::forget_helpers`), and a helper is bound before that last
+    /// look: one that passes it is on that list, and its turn is ended there. One
+    /// that does not is taken off the link here, maybe before it is listed. Where
+    /// it ran over that link already, what it left open there is settled from here
+    /// ([`Self::gone_with_link`]): nothing else might.
     async fn placed_over_link(&self, thread: &ThreadId, link: &NodeId, parent: &ThreadId) -> Result<(), String> {
         self.link_runs(link, parent)?;
         let was = self.transcripts.view(thread).and_then(|view| view.link);
         let bound = self.sandbox_links.as_ref().and_then(|links| links.helper_link(thread));
+        let ran_there = was.as_ref() == Some(link) || bound.as_ref() == Some(link);
         self.transcripts.set(thread, Meta::Link(Some(link.clone())));
         if let Some(links) = &self.sandbox_links {
             links.bind_helper(thread, link);
@@ -564,6 +576,7 @@ impl Runner {
             Ok(()) => (was, bound),
             Err(_) => (was.filter(|was| was != link), bound.filter(|bound| bound != link)),
         };
+        let gone = runs.is_err();
         let placed = placed.and_then(|told| runs.map(|()| told));
         // Where it last ran, only once its leave stands: one refused never ran
         // there.
@@ -578,7 +591,21 @@ impl Runner {
                 links.rebind_helper(thread, bound.as_ref());
             }
         }
+        if gone && ran_there {
+            self.gone_with_link(thread, link).await;
+        }
         placed.map(|_| ())
+    }
+
+    /// `thread`, a helper that ran over the sandbox's `link` before the run now
+    /// refused there, went with it: told as `SandboxLinks::forget_helpers` tells
+    /// it, so that a turn open there never stays open. Said again there, it
+    /// changes nothing. Taken once the refused run is over, it ends no turn but
+    /// that one's.
+    async fn gone_with_link(&self, thread: &ThreadId, link: &NodeId) {
+        let turn = self.thread(thread).await.and_then(|row| row.turn);
+        let _ = self.tx.send(Msg::SandboxGone { thread: thread.clone(), turn, link: link.clone(), why: LINK_GONE.to_owned() });
+        let _ = self.tx.send(Msg::LinkGone { thread: thread.clone() });
     }
 
     /// The record has started a run that waited in the queue: the node that

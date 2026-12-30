@@ -289,9 +289,9 @@ pub struct ThreadView {
     /// one: a turn that node then begins by itself runs there too, though the
     /// thread was set to run elsewhere since (`TurnBegun::in_vm`); one another
     /// node begins does not. Or the one in whose VM the thread it helps gave it
-    /// its last task (`Runner::given_leave`). Kept until a turn is sent
+    /// its last task (`Runner::commit_leave`). Kept until a turn is sent
     /// elsewhere, the thread it helps gives it a task on the bare machine
-    /// (`Runner::given_leave` too) or the thread is removed: one archived or
+    /// (`Runner::commit_leave` too) or the thread is removed: one archived or
     /// parked may go on in its VM. Written before the turn's frame goes, and
     /// kept on disk, so a hub that restarts still knows it. None in a
     /// store from before it was kept, where the record's own word stands

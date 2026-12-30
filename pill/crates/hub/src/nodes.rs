@@ -178,12 +178,15 @@ fn is_another_process(before: Option<&str>, hello: &Hello) -> bool {
 
 /// Whether the record has a thread living anywhere but on the machine `node`:
 /// on another, or in a cloud sandbox of its own (never both,
-/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet.
+/// `Thread::sandbox_provider`). One it names nowhere for lives nowhere yet. One
+/// whose last turn the hub placed on no machine (`Thread::turn_off_machines`)
+/// lives on none until its next is placed, whatever else its row names.
 pub(crate) fn lives_elsewhere(row: &pill_proto::Thread, node: &NodeId) -> bool {
-    match &row.node {
-        Some(named) => named != node,
-        None => row.sandbox_provider.is_some(),
-    }
+    row.turn_off_machines.is_some()
+        || match &row.node {
+            Some(named) => named != node,
+            None => row.sandbox_provider.is_some(),
+        }
 }
 
 /// What a read says of a node's update from its last word on it
@@ -1075,7 +1078,7 @@ impl Lanes {
                     // None of these frames closes the connection. It may
                     // have ended by now: how a source stood on it is then
                     // passed over ([`Msg::SourceState`]).
-                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false).await;
+                    let _ = inner.take_frame(&node, &sent, Some(conn), frame, false, of_link).await;
                     drop(taking);
                 }
             });
@@ -5663,7 +5666,7 @@ impl Inner {
         match lanes.hand(self, node, frame, bytes, until, stop).await {
             Hand::Queued | Hand::LetGo => Ok(None),
             Hand::Late => Err(Late),
-            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted).await),
+            Hand::Take(frame) => Ok(self.take_frame(node, sent, conn, frame, state_noted, lanes.of_link).await),
         }
     }
 
@@ -5850,9 +5853,11 @@ impl Inner {
     /// may have ended by the time a lane takes its frame (a node's state
     /// never goes to one). `state_noted`: what it says of a thread was
     /// taken into the thread's seat already, as it was read
-    /// ([`Inner::note_state_read`]), and is not again. Returns a reason when
-    /// the connection is to be closed.
-    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool) -> Option<String> {
+    /// ([`Inner::note_state_read`]), and is not again. `of_link`: that
+    /// connection was a cloud sandbox's link's ([`Lanes::of_link`]), which the
+    /// hub may have let go of by now. Returns a reason when the connection is to
+    /// be closed.
+    async fn take_frame(&self, node: &NodeId, sent: &SentCatalogs, conn: Option<u64>, frame: NodeFrame, state_noted: bool, of_link: bool) -> Option<String> {
         let mut frame = frame;
         if self.outbox.is_sandbox_link(node) {
             frame = self.said_by_link(node, frame)?;
@@ -5986,7 +5991,7 @@ impl Inner {
                 let _ = self.runner.send(Msg::State { node: node.clone(), conn, frame });
             }
             NodeFrame::Helper(frame) => {
-                let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });
+                let _ = self.runner.send(Msg::Helper { node: node.clone(), of_link, frame });
             }
             NodeFrame::AskerCheck(frame) => {
                 let _ = self.runner.send(Msg::AskerCheck { node: node.clone(), frame });
@@ -8866,7 +8871,7 @@ mod silent_cut_tests {
     async fn link_takes(inner: &Arc<Inner>, link: &NodeId, conn: u64, frame: NodeFrame) -> (Option<String>, mpsc::Receiver<Out>) {
         let (line, rx) = inner.outbox.line();
         inner.outbox.put(link, conn, line);
-        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false).await;
+        let taken = inner.take_frame(link, &SentCatalogs::default(), Some(conn), frame, false, true).await;
         if taken.is_some() && inner.outbox.take(link, conn) {
             inner.link_went_away(link);
         }
@@ -8976,7 +8981,7 @@ mod silent_cut_tests {
             async move {
                 let (line, _rx) = inner.outbox.line();
                 inner.outbox.put(&node, conn, line);
-                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false).await;
+                let taken = inner.take_frame(&node, &SentCatalogs::default(), Some(conn), ahead_of(&thread), false, false).await;
                 if taken.is_some() {
                     assert!(inner.outbox.take(&node, conn));
                 }
@@ -9301,7 +9306,7 @@ mod silent_cut_tests {
         let sent = SentCatalogs::default();
         let end = || failed_end(THREAD, 1, Some(pill_proto::wire::TurnEnd::Failed), BANNER, &grant);
 
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         // At once, on the reader's own task.
         assert_eq!(spoiled_out(&grants, &node), Some(("ag-1".to_owned(), "ya29.one".to_owned(), true)), "let go as the end was read");
         let next = grants.lease_needed(&sibling, "antigravity", &Default::default(), &[], &turn(SIBLING, "s1"), now).expect("another node's turn leases");
@@ -9333,7 +9338,7 @@ mod silent_cut_tests {
         assert_eq!(feedback_told(&router).len(), 1, "no second report");
 
         // Its node sends the end again: taken already.
-        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false).await, None);
+        assert_eq!(world.nodes.inner.take_frame(&node, &sent, None, end(), false, false).await, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(feedback_told(&router).len(), 1, "a repeat is not told");
         world.end().await;
@@ -9370,7 +9375,7 @@ mod silent_cut_tests {
             ("a refused request", failed, REFUSED, &leased, None),
             ("no limit", failed, "the model said something wrong", &leased, None),
         ];
-        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false);
+        let take = |frame: NodeFrame| world.nodes.inner.take_frame(&node, &sent, None, frame, false, false);
         for (n, (what, how, error, grant, meta)) in cases.into_iter().enumerate() {
             let id = format!("thr_01JD000000000000000000001{n}");
             granted_on_lease(&grants, &node, turn(&id, "m1"), now).await;
@@ -10545,7 +10550,7 @@ mod silent_cut_tests {
         assert_eq!(older["flags"][0]["detail"], crate::node_diag::OLDER_NODE);
         // A look still in hand from the connection before is not put back.
         let late = NodeFrame::Diagnostics(NodeDiagnostics { at: 8, ..Default::default() });
-        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false).await, None);
+        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false, false).await, None);
         assert!(held(&nodes).is_none(), "a late look stays cleared");
         drop(socket);
         until_online(false).await;
@@ -11890,13 +11895,13 @@ mod silent_cut_tests {
         let carries = |installed: bool| NodeFrame::Carries(serde_json::from_value(serde_json::json!({ "harnesses": [{ "name": "x", "installed": installed }] })).unwrap());
         let (older, mut older_rx) = inner.outbox.line();
         inner.outbox.put(&node, 1, older);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert_eq!(kinds_sent(&mut older_rx), ["harness"], "ordered what it lacks, on its own connection");
 
         let (newer, mut newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false).await, None);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), carries(true), false, false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), carries(false), false, false).await, None);
         assert!(world.nodes.carries(&node).unwrap().harnesses[0].installed, "what the newer one carries stays");
         assert!(inner.settings.orders(&node).is_empty(), "among the settings too");
         assert!(kinds_sent(&mut newer_rx).is_empty(), "nothing is ordered of it");
@@ -12014,15 +12019,15 @@ mod silent_cut_tests {
         let (newer, _newer_rx) = inner.outbox.line();
         inner.outbox.put(&node, 2, newer);
         let open = || inner.transcripts.may_be_open_on(&node);
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert!(open().is_empty(), "never taken: {:?}", open());
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&thread), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&thread), Some(&1), "said again on the newer one");
 
         assert!(inner.outbox.take(&node, 2));
-        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false).await, None);
+        assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
         world.end().await;
@@ -12080,7 +12085,7 @@ mod silent_cut_tests {
             // Said later on each: the older one's, read late, is passed over.
             let (_, vm, cua) = machine_said("the older one", &old_holder);
             for late in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn - 1), late, false, false).await, None);
             }
 
             // Reports are kept in the order they are said: once another
@@ -12106,7 +12111,7 @@ mod silent_cut_tests {
             // The newer one's own word later is kept.
             let (_, vm, cua) = machine_said("the newer one, later", &new_holder);
             for later in [NodeFrame::Vm(vm), NodeFrame::Cua(cua)] {
-                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false).await, None);
+                assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(conn), later, false, false).await, None);
             }
             let until = Instant::now() + Duration::from_secs(10);
             let (_, vm, cua) = said_by("the newer one, later");

@@ -5597,8 +5597,18 @@ impl Runner {
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
-        let Some(on) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
-        let on_sandbox = self.outbox.is_sandbox_link(&on);
+        let Some(view) = self.transcripts.view(thread) else { return Ok(()) };
+        // What is noted as the thread's link is a sandbox's, let go of since or
+        // not (`SandboxLinks::forget_expired` leaves its thread on it): its id is
+        // never taken for a machine's.
+        let (on, on_sandbox) = match (view.node, view.link) {
+            (Some(node), _) => {
+                let on_sandbox = self.outbox.is_sandbox_link(&node);
+                (node, on_sandbox)
+            }
+            (None, Some(link)) => (link, true),
+            (None, None) => return Ok(()),
+        };
         if self.note_begun_on(thread, &on, on_sandbox).await? {
             self.note_ran_over(thread, &on);
         }

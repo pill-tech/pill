@@ -2529,8 +2529,39 @@ impl World {
 
     /// The link's harness asks to run `helper` for the thread.
     fn asks_over(&self, link: &NodeId, helper: &ThreadId) {
-        let frame = HelperFrame { thread: helper.clone(), parent: self.thread.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at: 7, role: None, in_vm: None };
-        self.hub.runner.send(Msg::Helper { node: link.clone(), frame }).unwrap_or_else(|_| panic!("the runner takes messages"));
+        self.asks_over_for(link, &self.thread, helper, 7);
+    }
+
+    /// The link's harness asks, at `at`, to run `helper` for `parent`.
+    fn asks_over_for(&self, link: &NodeId, parent: &ThreadId, helper: &ThreadId, at: Millis) {
+        let frame = HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Helps".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None };
+        self.hub.runner.send(Msg::Helper { node: link.clone(), of_link: true, frame }).unwrap_or_else(|_| panic!("the runner takes messages"));
+    }
+
+    /// `thread`'s row as the record keeps it, `change` made of its body.
+    fn row_as(&self, thread: &ThreadId, change: &str) {
+        let raw = rusqlite::Connection::open(crate::Config::at(&self.dir).record_path()).unwrap();
+        raw.busy_timeout(SOON).unwrap();
+        assert_eq!(raw.execute(&format!("UPDATE r_thread SET body = {change} WHERE id = ?1"), [thread.as_str()]).unwrap(), 1);
+    }
+
+    /// `thread`'s turn is begun over `link`, its start at piece 1, written: the
+    /// runner is told of it.
+    async fn begun_over(&self, link: &NodeId, thread: &ThreadId) {
+        let turn = Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None });
+        let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1_900_000_000_000, block: 1, open: false, entry: None, detail: None, turn, ask: None, retract: false };
+        assert_eq!(self.hub.transcripts.take_from(link, &piece, true), crate::transcripts::Taken::Next, "the premise: its first piece");
+        self.hub.transcripts.write(link, piece).await;
+        self.hub.transcripts.flush().await;
+        assert!(self.hub.transcripts.view(thread).is_some_and(|view| view.turn_open), "the premise: its turn is open");
+    }
+
+    /// Everything the runner was sent is dealt with, and what it sent itself
+    /// meanwhile.
+    async fn all_settled(&self) {
+        for _ in 0..3 {
+            self.hub.settle().await;
+        }
     }
 }
 
@@ -2591,19 +2622,166 @@ async fn a_run_whose_sandbox_link_goes_as_it_is_given_leave_is_refused_and_noted
 }
 
 /// A run asked for over a sandbox's link the hub let go of before it takes the
-/// question, its thread still noted there, is refused: that link's id is taken for
-/// no machine's, and nothing is made.
+/// question is refused: that link's id is taken for no machine's, and nothing is
+/// made. So where its thread is noted there still, and where it was taken off that
+/// link too and nothing says any more that it ran in a sandbox.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_asked_for_over_a_sandbox_link_already_gone_makes_nothing() {
-    let world = World::start("link-gone-before").await;
-    let (link, _heard) = world.over_a_link().await;
-    let helper: ThreadId = pill_proto::IdGen::new().id(2);
-    world.hub.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
-    world.asks_over(&link, &helper);
-    world.hub.settle().await;
-    let id = helper.clone();
-    let row = world.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap();
-    assert!(row.is_none(), "nothing is made: {row:?}");
-    assert_eq!(helper_noted(&world, &helper), (false, None, None, None, false));
+    for unlinked in [false, true] {
+        let world = World::start(&format!("link-gone-before-{unlinked}")).await;
+        let (link, _heard) = world.over_a_link().await;
+        let helper: ThreadId = pill_proto::IdGen::new().id(2);
+        if unlinked {
+            world.hub.transcripts.set(&world.thread, Meta::Link(None));
+            world.row_as(&world.thread, "json_remove(body, '$.sandbox_provider', '$.turn_off_machines')");
+            let view = world.hub.transcripts.view(&world.thread).unwrap_or_default();
+            assert!(view.runner().is_none() && view.last_host.is_none() && view.last_seq == 0, "the premise: nothing says where it ran: {view:?}");
+            let row = world.row().await;
+            assert!(!crate::nodes::lives_elsewhere(&row, &link), "the premise: nor does its row: {row:?}");
+        }
+        world.hub.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed");
+        world.asks_over(&link, &helper);
+        world.all_settled().await;
+        let id = helper.clone();
+        let row = world.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap();
+        assert!(row.is_none(), "unlinked: {unlinked}: nothing is made: {row:?}");
+        assert_eq!(helper_noted(&world, &helper), (false, None, None, None, false), "unlinked: {unlinked}");
+        world.end().await;
+    }
+}
+
+/// A thread whose last turn the hub placed on no machine lives on none, whatever
+/// its row names: a machine may neither ask in its name nor claim it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_last_placed_on_no_machine_lives_on_none() {
+    let world = World::start("placed-on-none").await;
+    let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(1);
+    let here = Thread { node: Some(world.node.clone()), sandbox_provider: None, turn_off_machines: None, ..world.row().await };
+    let nowhere = Thread { node: None, ..here.clone() };
+    for (row, elsewhere) in [
+        (here.clone(), false),
+        (nowhere.clone(), false),
+        (Thread { turn_off_machines: Some(turn.clone()), ..here }, true),
+        (Thread { turn_off_machines: Some(turn), ..nowhere }, true),
+    ] {
+        assert_eq!(crate::nodes::lives_elsewhere(&row, &world.node), elsewhere, "{:?}, {:?}", row.node, row.turn_off_machines);
+    }
     world.end().await;
+}
+
+/// A turn begun over a sandbox's link the hub let go of before the record was told
+/// where it runs, its thread noted there still, is never told as run on a machine
+/// by that link's id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_begun_over_a_sandbox_link_gone_since_is_told_on_no_machine() {
+    let world = World::start("begun-link-gone").await;
+    let (link, _heard) = world.over_a_link().await;
+    world.row_as(&world.thread, "json_set(body, '$.running_since', 1900000000000, '$.turn_unsaid', json('true'), '$.turn_in_sandbox', json('true'))");
+    let row = world.row().await;
+    assert!(row.running_since.is_some() && row.turn_unsaid && row.turn_in_sandbox && row.node.is_none(), "the premise: where it runs is still to be told: {row:?}");
+    let turn = row.turn.clone();
+    world.hub.nodes.forget_sandbox(&link, "the thread's sandbox is let go");
+    assert_eq!(world.hub.transcripts.view(&world.thread).unwrap().link, Some(link.clone()), "the premise: noted there still");
+    world.begun_over(&link, &world.thread).await;
+    world.all_settled().await;
+    let row = world.row().await;
+    assert!(!row.turn_unsaid, "the record was told: {row:?}");
+    assert_eq!((row.state, row.node), (ThreadState::Running, None), "it runs on, on no machine");
+    assert!(turn.is_some() && row.turn_off_machines == turn, "and is said to be on none: {:?}", row.turn_off_machines);
+    world.end().await;
+}
+
+/// A helper whose turn is open over a sandbox's link, given another task there as
+/// that link goes, before the helpers bound to it are looked at: the task is
+/// refused, the helper is noted there no more, and the turn it had open is over
+/// too, though it is on no list of that link's by then. The token it had stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_running_over_a_sandbox_link_that_goes_as_it_is_given_a_task_leaves_no_turn_open() {
+    for goes in ["forgotten", "taken-off"] {
+        let world = World::start(&format!("link-goes-running-{goes}")).await;
+        let (link, _heard) = world.over_a_link().await;
+        let helper: ThreadId = pill_proto::IdGen::new().id(2);
+        world.asks_over(&link, &helper);
+        world.all_settled().await;
+        assert_eq!(helper_noted(&world, &helper), (true, None, Some(link.clone()), Some(link.clone()), true), "{goes}: the premise: it runs there");
+        world.begun_over(&link, &helper).await;
+
+        let (reached, go) = world.hub.nodes.outbox().pause_at("leave:placed");
+        world.asks_over_for(&link, &world.thread, &helper, 8);
+        tokio::time::timeout(SOON, reached.notified()).await.unwrap_or_else(|_| panic!("{goes}: the runner never came there"));
+        match goes {
+            "forgotten" => world.hub.nodes.forget_sandbox(&link, "the thread's sandbox was destroyed"),
+            _ => world.hub.transcripts.set(&world.thread, Meta::Link(None)),
+        }
+        go.notify_one();
+        world.all_settled().await;
+        assert_eq!(helper_noted(&world, &helper), (true, None, None, None, true), "{goes}: on that link no more");
+        assert!(!world.hub.transcripts.view(&helper).unwrap().turn_open, "{goes}: no turn is left open");
+        let row = world.helper_row(&helper).await;
+        assert!(row.state != ThreadState::Running && row.node.is_none(), "{goes}: over, and on no machine: {row:?}");
+        world.end().await;
+    }
+}
+
+/// A run asked for in the name of a helper over a sandbox's link, while the hub
+/// lets that link go and reads the helpers bound to it, is refused, however the
+/// sandbox goes: none is started there that nothing would end. The link standing,
+/// it is given leave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_asked_for_as_its_sandboxs_helpers_are_let_go_is_never_started() {
+    for way in [None, Some("torn-down"), Some("expired"), Some("gone"), Some("left")] {
+        let name = way.unwrap_or("stands");
+        let world = World::start(&format!("link-swept-{name}")).await;
+        let (link, _heard) = world.over_a_link().await;
+        let mut ids = pill_proto::IdGen::new();
+        let (helper, its_own): (ThreadId, ThreadId) = (ids.id(2), ids.id(3));
+        world.asks_over(&link, &helper);
+        world.all_settled().await;
+        assert_eq!(helper_noted(&world, &helper), (true, None, Some(link.clone()), Some(link.clone()), true), "{name}: the premise: it runs there");
+        world.begun_over(&link, &helper).await;
+
+        let binding = crate::sandbox_links::Binding {
+            thread: world.thread.clone(),
+            provider: ids.id(4),
+            sandbox_id: String::new(),
+            link: link.clone(),
+            state: crate::sandbox_links::BindingState::Running,
+            isolated: false,
+            closed: false,
+            fresh: false,
+            workspace: String::new(),
+            inbound: String::new(),
+            last_active_at: 1,
+            created_at: 1,
+            secret_key: "sandbox-link:test".into(),
+        };
+        let going = way.map(|way| {
+            world.hub.sandbox_links.put_binding_for_tests(&binding).unwrap();
+            let pause = world.hub.nodes.outbox().pause_at("helpers:read");
+            let (links, binding) = (world.hub.sandbox_links.clone(), binding.clone());
+            (pause, tokio::spawn(async move { links.let_go_for_tests(&binding, way).await }))
+        });
+        if let Some(((reached, _), _)) = &going {
+            tokio::time::timeout(SOON, reached.notified()).await.unwrap_or_else(|_| panic!("{name}: its helpers are never read"));
+            assert_eq!(world.hub.transcripts.view(&helper).unwrap().link, Some(link.clone()), "{name}: the premise: noted there still");
+        }
+        world.asks_over_for(&link, &helper, &its_own, 9);
+        world.all_settled().await;
+        if let Some(((_, go), going)) = going {
+            go.notify_one();
+            tokio::time::timeout(SOON, going).await.expect("it is let go").unwrap();
+            world.all_settled().await;
+            let id = its_own.clone();
+            let row = world.hub.record.read(move |store| store.find::<Thread>(id.as_str())).await.unwrap();
+            assert!(row.is_none(), "{name}: nothing is made: {row:?}");
+            assert_eq!(helper_noted(&world, &its_own), (false, None, None, None, false), "{name}");
+            assert_eq!(helper_noted(&world, &helper), (true, None, None, None, true), "{name}: on that link no more");
+            assert!(!world.hub.transcripts.view(&helper).unwrap().turn_open, "{name}: no turn is left open");
+            assert_ne!(world.helper_row(&helper).await.state, ThreadState::Running, "{name}: its turn is over");
+        } else {
+            assert_eq!(world.helper_row(&its_own).await.state, ThreadState::Running, "{name}: as ever");
+            assert_eq!(helper_noted(&world, &its_own), (true, None, Some(link.clone()), Some(link), true), "{name}: as ever");
+        }
+        world.end().await;
+    }
 }

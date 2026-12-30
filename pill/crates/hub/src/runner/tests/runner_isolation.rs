@@ -945,7 +945,7 @@ async fn stopped(hub: crate::Hub, dir: std::path::PathBuf) {
 }
 
 /// Whether a helper may go ahead on its node ([`asks::pool_leave`], all of
-/// the shared record [`Runner::given_leave`] waited on) is answered while
+/// the shared record [`Runner::may_leave`] waited on) is answered while
 /// every shared reader is held and more wait in line: a pool sandbox still
 /// refuses sealed work and lets open work go. A machine is asked nothing of
 /// the thread; on a pool sandbox, a thread that cannot be read is refused.
