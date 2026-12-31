@@ -75,6 +75,57 @@ const VAST = {
   "cells, by a name": over("grid-area:a", "grid-template:[a-start] repeat(500,1px) [a-end]/[a-start] repeat(499,1px) [a-end]", 200),
   "cells, all looked through for each": over("order:1", "grid-auto-flow:dense;grid-template:repeat(1450,1px)/repeat(160,1px)", 1_000).replace("<p>", '<p><i style="grid-area:1/1/1400/161"></i>'),
   "cells, in what has no box": `<style>p{display:grid;grid-template:repeat(500,1px)/repeat(500,1px)}i{display:contents}b{grid-area:1/1/-1/-1}</style><p>${"<i><b></b></i>".repeat(200)}</p>`,
+  // What stands for something else, and holds slashes and tracks of its own.
+  "cells, by what env falls back on": over("grid-area:env(none,1/1/1500/1500)", "", 95),
+  "tracks, by what env falls back on": over("grid-area:1/1/-1/-1", "grid-template:env(none,repeat(1500,1px)/repeat(1500,1px))"),
+  "tracks, by what env falls back on, four hundred times": over("grid-area:1/1/-1/-1", "grid-template:env(none,repeat(1500,1px)/repeat(1500,1px))", 400),
+  "a product in what env falls back on": lined("grid-row:calc(env(none,1000) * 1000)"),
+  // What is escaped is no slash, bracket, `;` or quote.
+  "a line's name with a slash in it": over("grid-area:1/1/-1/-1", "grid-template:repeat(1500,1px) [a\\/b]/repeat(1500,1px)"),
+  "a line's name with a slash in it, four hundred times": over("grid-area:1/1/-1/-1", "grid-template:repeat(1500,1px) [a\\/b]/repeat(1500,1px)", 400),
+  "a line's name with a bracket in it": over("grid-area:1/1/-1/-1", "grid-template:[a\\(] repeat(1500,1px)/repeat(1500,1px)"),
+  "a line's name with a bracket in it, by its number": over("grid-area:1/1/-1/-1", "grid-template:[a\\28 ] repeat(1500,1px)/repeat(1500,1px)"),
+  "a bracket that does not end the sum": `<style>:root{--x:400}p{display:grid}b{grid-area:1/1/calc(var(--x,\\)) * 100)/calc(var(--x,\\)) * 100)}</style><p><b></b></p>`,
+  "a semicolon that does not end the sum": `<style>:root{--x:1000}p{display:grid}b{grid-row:calc(var(--x,\\;) * 1000 * 1000)}</style>${"<p><b></b></p>".repeat(60)}`,
+  "quotes that open no string": over('--y:\\";grid-area:1/1/1500/1500;--z:\\" ""'),
+  "a quote that opens no string, and is never closed": over('--y:\\";grid-area:1/1/1500/1500'),
+  "a quote of the other kind in a string": over(`--y:'"';grid-area:1/1/1500/1500;--z:'"'`),
+  "quotes in the names of variables": over('--y\\":0;grid-area:1/1/1500/1500;--z\\":0'),
+  "semicolons and colons in the name of a variable": `<style>:root{--n\\;\\:x:1000}p{display:grid}b{grid-row:calc(var(--n\\;\\:x) * 1000)}</style>${"<p><b></b></p>".repeat(900)}`,
+  "a variable's name spelt two ways": `<style>p{display:grid}b{grid-row:calc(var(--é) * 1000)}</style>${'<p><b style="--\\e9 :1000"></b></p>'.repeat(900)}`,
+  // Each asks for the other, which it is given by what it stands in: as much more again at each step in.
+  "variables that ask for each other, on their way in": `<style>html{--a:1000}body{--b:calc(var(--a) * 1000)}p{display:grid;--a:var(--b)}b{grid-row:var(--a)}</style>${"<p><b></b></p>".repeat(60)}`,
+  "variables that ask for each other, both ways": `<style>html{--a:400}body{--b:calc(var(--a) * 100)}p{display:grid;--a:var(--b)}b{grid-area:1/1/var(--a)/var(--a)}</style><p><b></b></p>`,
+  "a variable that takes itself from what it stands in": lined("grid-row:var(--a)", "p{--a:1000}b{--a:calc(inherit(--a) * 1000)}"),
+};
+const htmlOf = (inside) => `<!doctype html><title>Made to harm</title><p>Some words on it</p>${inside}`;
+/** What is little to draw, or is not drawn at all, and once took the count of it seconds to minutes, or for ever. */
+const nestMin = (n) => {
+  const v = `var(--x) ${"min(1/1*".repeat(900)}1${")".repeat(900)}`;
+  return `<style>${times(n, (i) => `u${i}{grid-row:${v}}`)}</style>`;
+};
+const drawing = (inside, own = 'viewBox="0 0 760 500"') => `<svg xmlns="http://www.w3.org/2000/svg" ${own}><rect width="300" height="200" fill="#38c"/>${inside}</svg>`;
+const nestBoxless = (deep, more) => drawing(`<style>g{display:contents;grid-row:2}</style>${"<g>".repeat(deep)}${"<g/>".repeat(more)}${"</g>".repeat(deep)}`);
+const COUNTED = {
+  "sums in sums, in twenty rules for nothing": ["html", htmlOf(nestMin(20))],
+  "sums in sums, in two hundred rules for nothing": ["html", htmlOf(nestMin(200))],
+  "sums in sums, for what is there": ["html", htmlOf(nestMin(20).replaceAll(/u\d+\{/g, "p{"))],
+  "two thousand in each other, with no box": ["svg", nestBoxless(2_000, 15_000)],
+  "four thousand five hundred in each other, with no box": ["svg", nestBoxless(4_500, 15_000)],
+  "six hundred in each other, with no box": ["svg", nestBoxless(590, 15_000)],
+  "brackets of every kind in each other, in two hundred rules for nothing": ["html", htmlOf(`<style>${times(200, (i) => `u${i}{--x:${"[(".repeat(900)}${")]".repeat(900)}}`)}</style>`)],
+  "brackets that seem to be closed": ["html", htmlOf(`<style>${times(200, (i) => `u${i}{--x:${"(]".repeat(900)}${")".repeat(900)}}`)}</style>`)],
+  "a quote that opens no string, before many letters": ["html", htmlOf(`<style>p{--y:\\";--z:${"a".repeat(400)}}</style>`)],
+  "an address that ends in no bracket": ["html", htmlOf(`<style>p{background:var(--a) x-url("${"a".repeat(400)}"b)}</style>`)],
+  "numbers of eight thousand figures": ["html", htmlOf(`<style>${times(100, (i) => `u${i}{grid-row:var(--x) ${"1".repeat(8_000)}x}`)}</style>`)],
+  "as many slashes as letters": ["html", htmlOf(`<style>${times(10, (i) => `u${i}{grid-row:var(--x) ${"/ 1".repeat(20_000)}}`)}</style>`)],
+  "a filter of one long name": ["html", htmlOf(`<style>${times(5, (i) => `u${i}{filter:var(--x) ${"a".repeat(60_000)}}`)}</style>`)],
+  "a turn that is never closed": ["svg", drawing(`<g transform="${"scale(".repeat(100_000)}"/>`)],
+  "a drawing whose style is all spaces": ["svg", drawing("", `viewBox="0 0 760 500" style="color:red${" ".repeat(300_000)};top:0"`)],
+  "a drawing whose class is all spaces": ["svg", drawing("", `viewBox="0 0 760 500" class="a${" ".repeat(300_000)}b"`)],
+  "a picture whose address is all spaces": ["html", htmlOf(`<img src='data:image/svg+xml;charset=${" ".repeat(20_000)}x"y,<svg/>'>`)],
+  // Read again for each shape: only that the count has a time of its own ends it.
+  "a drawing as wide as a list of numbers": ["svg", drawing('<rect width="9" height="9"/>'.repeat(5_000), `width="${"1 ".repeat(200_000)}" height="9"`)],
 };
 /** What was refused with them before, or is like it, and draws in no time. */
 const ORDINARY = {
@@ -86,10 +137,11 @@ const ORDINARY = {
   "a picture of points": `<style>.p{display:grid;grid-template:repeat(64,6px)/repeat(64,6px)}.p i{background:#38c}</style><div class="p">${times(4_096, (i) => `<i style="grid-area:${(i >> 6) + 1}/${(i & 63) + 1}"></i>`)}</div>`,
   "pictures put wherever there is room": `<style>.g{display:grid;grid-auto-flow:dense;grid-template-columns:repeat(12,1fr);grid-auto-rows:40px}.g b{background:#38c;grid-column:span 3}.g b:nth-child(5n){grid-area:span 4 / span 6}</style><div class="g">${"<b>Picture</b>".repeat(400)}</div>`,
   "a page laid out by its variables": `<style>:root{--side:240px;--gap:16px;--cols:12}main{display:grid;gap:var(--gap);grid-template-columns:var(--side) calc(100vw - var(--side) - 2 * var(--gap))}section{display:grid;grid-template-columns:[full-start] minmax(var(--gap),1fr) [main-start] minmax(0,calc(1200px - 2 * var(--gap))) [main-end] minmax(var(--gap),1fr) [full-end]}ul{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr))}li{grid-column:span calc(var(--cols) / 4)}.o{grid-area:1/1/-1/-1}</style><main><nav>Menu</nav><section><ul>${"<li>Card</li>".repeat(40)}</ul><div class="o">Over</div></section></main>`,
+  "a bar along the bottom, clear of the screen's edge": `<style>main{display:grid;height:100%;grid-template-rows:auto minmax(0,1fr) calc(56px + env(safe-area-inset-bottom,0px));padding:env(safe-area-inset-top) 9px}nav{display:grid;grid-template-columns:repeat(4,1fr);grid-area:3/1/auto/-1}</style><main><header>Top</header><p>Some words</p><nav><b>One</b><b>Two</b><b>Three</b><b>Four</b></nav></main>`,
+  "names a framework writes with escapes": `<style>.md\\:grid-cols-\\[1fr_2fr\\]{display:grid;grid-template-columns:1fr 2fr}.w-1\\/2{width:50%}.lg\\:col-span-2{grid-column:span 2 / span 2}</style><div class="md:grid-cols-[1fr_2fr]">${'<p class="w-1/2 lg:col-span-2">Some words</p>'.repeat(40)}</div>`,
   "a dashed line down four thousand points": `<style>.t{height:4000px;border-left:3px dashed #38c;padding:9px}</style><div class="t">${"<p>Some words on it</p>".repeat(20)}</div>`,
   "cards in as many columns as there is room for": `<style>.g{display:grid;gap:9px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}.g b{background:#38c;height:90px}</style><div class="g">${"<b>Card</b>".repeat(30)}</div>`,
 };
-const htmlOf = (inside) => `<!doctype html><title>Made to harm</title><p>Some words on it</p>${inside}`;
 const svgOf = (inside) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500"><rect width="300" height="200" fill="#38c"/><foreignObject width="760" height="500"><div xmlns="http://www.w3.org/1999/xhtml">${inside}</div></foreignObject></svg>`;
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="" width="24" height="24"><path d="M4 4h16v16H4z" fill="#38c"/></svg>';
 /** Billions of parts in a few lines: gigabytes, wherever it is drawn. */
@@ -166,7 +218,7 @@ const hosts = [];
 /** Pages of the app on a host with the drawing frame's page, and on one from before it. */
 let now;
 let old;
-/** A page of the app in `b`, on a host where the drawing frame's page and script are as `draws` says: `page` may be a status for that request, `script` how long it is kept waiting. */
+/** A page of the app in `b`, on a host where the drawing frame's page and script are as `draws` says: `page` may be a status for that request, which it is told, `script` how long it is kept waiting. */
 let serve;
 /** The app's page at an address, in `b`. */
 const open = async (url, b = browser) => {
@@ -186,7 +238,7 @@ before(async () => {
       const html = (body, more) => res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...more }).end(body);
       if (path === "/") return html('<!doctype html><title>App</title><body><script type="module" src="/host.js"></script></body>', { "content-security-policy": APP_CSP });
       if (path === "/sandbox/frame.html") return html(page("frame"), { "content-security-policy": FRAME_CSP });
-      const status = path === "/sandbox/draw.html" && draws?.page?.();
+      const status = path === "/sandbox/draw.html" && draws?.page?.(req);
       if (status) return res.writeHead(status).end();
       if (path === "/sandbox/draw.html" && draws) return html(page("draw"), { "content-security-policy": FRAME_CSP, [ISOLATION]: ISOLATED });
       const body = path === "/host.js" ? HOST_JS : files.get(path);
@@ -273,13 +325,26 @@ test("one thing over a great many cells, and words set wide by a drawing's own a
 
 test("a grid of a million lines, or cells, is never drawn on the app's thread, however it is worked out", async () => {
   // One that is no number to this browser is passed over by it: nothing is worked out, and the page is drawn.
-  const divides = await old.evaluate(() => CSS.supports("grid-row", "max(1000px / 0.001px)"));
+  const needs = { "a length over a length": "max(1000px / 0.001px)", "a variable that takes itself from what it stands in": "calc(inherit(--a) * 1000)" };
   for (const [name, inside] of Object.entries(VAST)) {
-    if (name === "a length over a length" && !divides) continue;
-    const got = await draw(old, "html", name, htmlOf(inside));
+    if (needs[name] && !(await old.evaluate((of) => CSS.supports("grid-row", of), needs[name]))) continue;
+    const got = await soon(name, 20_000, draw(old, "html", name, htmlOf(inside)));
+    console.log(`${BROWSER} before html ${name}: held ${got.held} ms`);
     assert.deepEqual([got.k, got.src, got.title], ["site", "", "Made to harm"], `${name}: said in its words`);
     assert.ok(got.held < 500, `${name}: ${got.held} ms`);
   }
+});
+
+test("what a file comes to is counted in no time, whatever it is written as", { timeout: 300_000 }, async () => {
+  const long = [];
+  for (const [name, [kind, text]] of Object.entries(COUNTED)) {
+    const got = await soon(name, 20_000, draw(old, kind, name, text));
+    console.log(`${BROWSER} before ${kind} ${name}: held ${got.held} ms, ${got.took} ms in all, ${got.src ? "drawn" : got.k}`);
+    if (got.held >= HERE_MOST) long.push(`${name}: the app was held up ${got.held} ms`);
+  }
+  assert.deepEqual(long, []);
+  const next = await draw(old, "svg", "After", PLAIN);
+  assert.ok(next.src && next.took < 2_000, `the next is drawn, in ${next.took} ms`);
 });
 
 test("one that comes to billions of parts is refused at once, wherever it is drawn", async () => {
@@ -418,6 +483,28 @@ test("a host that is just starting, or slow, is asked again: only one with no pa
   assert.equal(await p.evaluate(() => window.apart()), true);
   assert.ok((await draw(p, "svg", "After", PLAIN)).src);
   await p.close();
+});
+
+test("a host that has the frame's page but did not send it just then is asked again, and one that never does is not asked for ever", apartOnly, async () => {
+  const told = (p) => soon("where its frames run", 12_000, p.evaluate(() => window.apart().catch((e) => String(e))));
+  // Asked whether it has the page, it says yes; the frame alone is told to come back later.
+  let once = true;
+  const p = await serve({ page: (req) => req.headers["sec-fetch-dest"] === "iframe" && once && ((once = false), 503) });
+  assert.match(String(await told(p)), /did not start/);
+  assert.equal(await told(p), true);
+  await p.close();
+  // The page itself cannot be had, whoever asks, though it is said to be there.
+  let down = true;
+  const q = await serve({ page: (req) => req.method === "GET" && down && 503 });
+  for (let i = 0; i < 4; i++) assert.match(String(await told(q)), /did not start/);
+  down = false;
+  assert.equal(await told(q), true);
+  await q.close();
+  const never = await serve({ page: (req) => req.headers["sec-fetch-dest"] === "iframe" && 503 });
+  assert.match(String([await told(never), await told(never)]), /did not start.*did not start/);
+  assert.equal(await told(never), false, "it is drawn by the app");
+  assert.ok((await draw(never, "svg", "After", PLAIN)).src);
+  await never.close();
 });
 
 test("a tab put away settles nothing of where its frames run", async () => {

@@ -19,7 +19,8 @@ export function drawingIn(address: string): string | null {
   // A browser ends an address at its `#`.
   const u = address.split("#", 1)[0]!;
   for (const said of u.slice(5, u.indexOf(",")).split(";").slice(1)) {
-    const form = /^\s*charset\s*=\s*"?([^"]*?)"?\s*$/i.exec(said)?.[1];
+    // Its spaces and quotes are taken off apart: a pattern that may leave each to the next takes seconds over a line of them.
+    const form = /^\s*charset\s*=([^]*)$/i.exec(said)?.[1]?.trim().replace(/^"|"$/g, "").trim();
     if (form !== undefined && !/^utf-?8$/i.test(form)) return null;
   }
   const bytes = dataHead(u, u.length);
@@ -105,6 +106,13 @@ const FILLED = /^auto-fi(?:ll|t)$/;
  */
 const WORKED = /^(?:-(?:webkit|moz)-)?(?:has|attr|counters|symbols|if|random|sibling-(?:index|count)|pow|sqrt|hypot|log|exp|a?(?:sin|cos|tan)|atan2|mod|rem|round|abs|sign|progress|calc-size)$/;
 
+/**
+ * How deep brackets go, of every kind together, a sheet's rules with them: a page made with care has ten or so. A browser
+ * reads what is in each once more for each it is in, so a thousand in each other take it seconds before a thing is drawn.
+ */
+const NESTED_MOST = 32;
+const CLOSES: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
 /** As many tracks as `auto-fill` comes to in a tile's window, by the first length in the `repeat` it opens: a few, always. */
 const tracks = (after: string): number => {
   const [, n = "", unit] = /^[^);{}]{0,200}?(\d+(?:\.\d+)?|\.\d+)(px|r?em)/i.exec(after) ?? [];
@@ -176,6 +184,14 @@ export function cssInert(css: string, keep: (address: string) => string | null =
   let out = "";
   /** How many brackets deep in something that is being left out. */
   let mute = 0;
+  /** What closes each bracket that is open, the last one last: any other closes nothing. */
+  const open: string[] = [];
+  /** A bracket opened, after its function's `name`; past the most there may be it is left out, and what closes it. */
+  const opens = (c: string, name = "") => {
+    if (mute) return;
+    open.push(CLOSES[c]!);
+    say(spare && open.length > NESTED_MOST ? `${name} ` : name + c);
+  };
   /** The last letter said: reading it off `out` would lay all of it out again each time. */
   let last = "";
   const say = (t: string) => {
@@ -250,12 +266,14 @@ export function cssInert(css: string, keep: (address: string) => string | null =
           say(NOTHING);
           mute++;
         } else if (mute) mute++;
-        else say(`${spare && WORKED.test(low) ? "x-" : ""}${plain}(`);
+        else opens("(", `${spare && WORKED.test(low) ? "x-" : ""}${plain}`);
         i = end + 1;
       }
     } else {
       if (c === "(" && mute) mute++;
       else if (c === ")" && mute) mute--;
+      else if (CLOSES[c]) opens(c);
+      else if (!mute && c === open.at(-1)) say(spare && open.length > NESTED_MOST ? " " : c), open.pop();
       else say(c);
       i++;
     }

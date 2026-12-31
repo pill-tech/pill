@@ -9,7 +9,7 @@
 // Not every browser gives a frame a thread. Chrome and Edge on a computer do (and so the app for Windows); Safari and every
 // WebKit view (the app for the Mac, for Linux, for iPhone and iPad), Firefox, and Chrome on Android run a frame of the
 // app's own site on the app's thread. Which this is is never guessed from its name: each frame is made to keep its thread
-// busy for a moment (`apartFrom`), and is given a file only if the app went on meanwhile. Where it did not, no file is ever
+// busy for a moment (`threadOf`), and is given a file only if the app went on meanwhile. Where it did not, no file is ever
 // drawn in one, and `offstage` says so: the file is drawn here, by the rules for that (`still.ts`, `Where`).
 //
 // That is settled for as long as the page is open, so only by what can't be the moment's: a host with no such page, or a
@@ -52,6 +52,8 @@ const SPINS = [30, 60, 90, 30, 60, 90];
 const SPINS_APART = [30, 60, 90, 300, 600];
 /** So many times the app stood still with it, it is the app's own thread. */
 const TOGETHER = 3;
+/** So many frames that said nothing though the host has their page, it is this browser that will not have them. */
+const MUTE = 3;
 /** How much longer than the frame was busy the app may have stood still, for that to be why. */
 const SLACK_MS = 25;
 
@@ -88,6 +90,10 @@ export function threadOf(ran: readonly number[], from: number, to: number): "apa
 
 /** The host has no page for the frame, and will have none for as long as this one is open: it is from before it. */
 class Missing extends Error {}
+/** What a host answers that is only starting, or has too much to do. */
+const passing = (status: number): boolean => status >= 500 || status === 408 || status === 429;
+/** What the frame's page says, and no other: that it is there. */
+const READY = "pill-frame-ready";
 const gone = () => new DOMException("Aborted", "AbortError");
 
 /** `wait`, for `ms` at the most and only while its tile is there; past either, `drop` lets go of what it waits on, and is told why. */
@@ -172,18 +178,16 @@ function raise(code: string): { made: Frame; up: Promise<void> } {
       started();
     }
   };
-  /** What the host said of the frame's page, asked for by itself: a frame does not tell a page that is not there from a hub just starting. */
-  let said: Promise<number> | undefined;
-  if (!proven) {
-    said = fetch(DRAW_PATH, { method: "HEAD" }).then((r) => r.status, () => 0);
-    void said.then((status) => (status === 404 || status === 410) && made.close(new Missing()));
-  }
-  // Loaded, and not a word of it: it is another page, or none.
+  // Asked of the host by itself: a frame does not tell a page that is not there from a hub just starting.
+  if (!proven) void fetch(DRAW_PATH, { method: "HEAD" }).then(({ status }) => (status === 404 || status === 410) && made.close(new Missing()), () => undefined);
+  // Loaded, and not a word of it: it is another page, or none, or it was not to be had just then. What the host said
+  // of it before may be of another moment, so the page itself is asked for, and read.
   const silent = async () => {
-    if (there) return;
-    const status = await said;
-    const passing = !status || status >= 500 || status === 408 || status === 429;
-    if (!there) made.close(passing ? new Unread("The drawing frame did not start") : new Missing());
+    if (there || shut) return;
+    const page = await fetch(DRAW_PATH, { cache: "no-store" }).then(async (r) => (passing(r.status) ? null : r.ok ? await r.text() : ""), () => null);
+    if (there || shut) return;
+    const its = page?.includes(READY) ?? false;
+    made.close(page === null || (its && ++mute < MUTE) ? new Unread("The drawing frame did not start") : new Missing());
   };
   el.addEventListener("load", () => setTimeout(() => void silent(), READY_MOST_MS), { once: true });
   addEventListener("message", hear);
@@ -229,6 +233,8 @@ let frame: Frame | null = null;
 /** What this browser is known to be, for as long as the page is open: one whose frames run apart, or one that draws files here. */
 let proven = false;
 let here = false;
+/** How many frames have said nothing though their page was there. */
+let mute = 0;
 let line: Promise<unknown> = Promise.resolve();
 let idle: ReturnType<typeof setTimeout> | undefined;
 
