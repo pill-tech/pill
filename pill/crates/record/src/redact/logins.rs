@@ -721,12 +721,16 @@ impl<'a> Scan<'a> {
         // two or three letters may as well be the password's own.
         let cut = self.before_label(value);
         let value = if self.last_word(&value).is_some_and(|(from, to)| to - from > 3) { cut } else { value };
-        let said = self.of(&value);
-        if said == super::VALUE {
+        // Nor does it take one that holds `[redacted]` already, but in quotes:
+        // what they hold goes whole.
+        let left = Some(value).filter(|value| !value.quoted).and_then(|value| self.left(value));
+        if self.of(&value) == super::VALUE || left.as_ref().is_some_and(|left| left.to == left.from) {
             // `User / password: [redacted] / …`, as the rules before version
             // 3 left it, the user name taken for the password.
             return self.login(at, &value).map(|(password, _)| password);
         }
+        let value = left.unwrap_or(value);
+        let said = self.of(&value);
         if self.next_label(&value) || self.login_redacted(at, &value) || said.starts_with("[redacted") || said.chars().count() < 3 || placeholder(said) {
             return None;
         }
@@ -952,7 +956,11 @@ impl<'a> Scan<'a> {
         // A tag is none of the word it is around: with it on, any word would
         // have a password's marks.
         let tagged = inside.from > value.from;
-        let value = self.before_left(inside)?;
+        let value = match self.left(inside) {
+            // Left before that label: a password, or no value at all.
+            Some(before) => Some(before).filter(|before| strict(self.of(before)))?,
+            None => inside,
+        };
         let said = self.of(&value);
         // `<b>Port:</b> …`, `<b>timeout= 30</b>`: its mark in the tag with it,
         // a word is the next field's name.
@@ -967,21 +975,26 @@ impl<'a> Scan<'a> {
         Some(Beside { tight, slashed, below, value })
     }
 
-    /// The word after a user name without a label it runs into that holds
-    /// `[redacted]` already (`(<b>Password:[redacted] …`): that label is read
-    /// after, for what may be left behind it. None where no password is
-    /// before it.
-    fn before_left(&self, value: Value) -> Option<Value> {
+    /// What is before a label that a value runs into, where that label holds
+    /// `[redacted]` already (`(<b>Password:[redacted] …`): the label is read
+    /// after, for what may be left behind it. None where it runs into none.
+    fn left(&self, value: Value) -> Option<Value> {
         let said = self.of(&value);
-        let label = said.rfind(super::VALUE).map(|mark| said[..mark].trim_end_matches([':', '=']).len()).filter(|&len| said[len..].starts_with([':', '=']));
-        let label = label.and_then(|len| self.last_word(&Value { to: value.from + len, ..value })).map(|(from, _)| from);
-        let Some(label) = label.filter(|&from| from >= value.from && self.label(from).is_some()) else { return Some(value) };
+        let mark = said.rfind(super::VALUE)?;
+        let name = said[..mark].trim_end_matches([':', '=']).len();
+        if !said[name..].starts_with([':', '=']) {
+            return None;
+        }
+        let (label, _) = self.last_word(&Value { to: value.from + name, ..value })?;
+        if label < value.from {
+            return None;
+        }
+        self.label(label)?;
         let mut before = &self.text[value.from..label];
         while let Some(tag) = before.rfind('<').filter(|&tag| open_tag(&before[tag..]) == Some(before.len() - tag)) {
             before = &before[..tag];
         }
-        let before = trimmed(before);
-        strict(before).then_some(Value { to: value.from + before.len(), cut: false, ..value })
+        Some(Value { to: value.from + trimmed(before).len(), cut: false, ..value })
     }
 
     /// Whether the word after a user name is the next label, not a password:
