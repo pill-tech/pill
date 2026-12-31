@@ -423,6 +423,11 @@ pub const HYDRATE_PAGES_MOST: usize = 16;
 /// How long the hub waits for a session's server to answer a `ping`, before
 /// an approved draft's yes is spent on a call in it.
 const PING_WAIT: Duration = Duration::from_secs(15);
+/// How long a server that opened the older way, with no session, is waited
+/// for to say what else it speaks ([`McpHub::also_stateless`]): it has
+/// opened already, so one that never answers this holds its harness up no
+/// longer than this.
+const ALSO_STATELESS_WAIT: Duration = Duration::from_secs(5);
 /// As [`PING_WAIT`], of a session on a host: the time its server may take to
 /// start there ([`pill_proto::MCP_PROXY_INIT_TIMEOUT_MS`],
 /// [`pill_proto::MCP_HUB_PING_ID`]), and 10 s for it to answer.
@@ -944,12 +949,15 @@ fn stateless_here(message: &Value) -> Option<Exchanged> {
 
 /// The answer to a harness's `initialize` for a 2026-07-28 server, from
 /// what the server said of itself (`discovered`, its `server/discover`
-/// result; none where it does not answer that): the version the harness
-/// asked for, and what the server can do of what such a session has.
-fn opened_stateless(opening: &Value, integration: &str, discovered: Option<&Value>) -> Value {
+/// result; none where it does not answer that), and, of what that leaves
+/// out, from what it said as it opened the older way first (`initialized`,
+/// its `initialize` result, where it did): the version the harness asked
+/// for, and what the server can do of what such a session has.
+fn opened_stateless(opening: &Value, integration: &str, discovered: Option<&Value>, initialized: Option<&Value>) -> Value {
     let word = |value: Option<&Value>| value.and_then(Value::as_str).filter(|v| (1..=32).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned);
     let version = word(opening.pointer("/params/protocolVersion")).filter(|version| version != crate::remote_mcp::STATELESS_PROTOCOL_VERSION);
-    let mut capabilities = discovered.and_then(|said| said.get("capabilities")).filter(|said| said.is_object()).cloned().unwrap_or_else(|| serde_json::json!({ "tools": {} }));
+    let said = |key: &str, fits: fn(&Value) -> bool| [discovered, initialized].into_iter().flatten().filter_map(|said| said.get(key)).find(|said| fits(said)).cloned();
+    let mut capabilities = said("capabilities", Value::is_object).unwrap_or_else(|| serde_json::json!({ "tools": {} }));
     // Gone from this revision, or said only to a subscription, which the hub
     // makes none of: a harness that saw them would ask for them, or wait to
     // be told of a change.
@@ -962,14 +970,15 @@ fn opened_stateless(opening: &Value, integration: &str, discovered: Option<&Valu
             resources.remove("subscribe");
         }
     }
-    let server = discovered.and_then(|said| said.get(crate::remote_mcp::META)?.get(crate::remote_mcp::META_SERVER_INFO)).filter(|said| crate::remote_mcp::read_client_info(Some(said)).is_some());
+    let named = |said: &&Value| crate::remote_mcp::read_client_info(Some(said)).is_some();
+    let server = discovered.and_then(|said| said.get(crate::remote_mcp::META)?.get(crate::remote_mcp::META_SERVER_INFO)).filter(named).or_else(|| initialized.and_then(|said| said.get("serverInfo")).filter(named));
     let mut result = serde_json::json!({
         "protocolVersion": version.unwrap_or_else(|| crate::remote_mcp::PROBE_PROTOCOL_VERSION.to_owned()),
         "capabilities": capabilities,
         "serverInfo": server.cloned().unwrap_or_else(|| serde_json::json!({ "name": integration, "version": "unknown" })),
     });
-    if let Some(instructions) = discovered.and_then(|said| said.get("instructions")).filter(|said| said.is_string()) {
-        result["instructions"] = instructions.clone();
+    if let Some(instructions) = said("instructions", Value::is_string) {
+        result["instructions"] = instructions;
     }
     serde_json::json!({ "jsonrpc": "2.0", "id": mcp_request_id(opening), "result": result })
 }
@@ -5552,7 +5561,7 @@ impl McpHub {
                     Ok((discovered, fresh)) => {
                         secrets.extend(fresh.iter().flat_map(RemoteMcpTokens::secrets));
                         opened_as = McpEra::Stateless2026;
-                        posted = Ok(crate::remote_mcp::McpPosted { status: 200, answers: vec![opened_stateless(message, &plan.integration, discovered.as_ref())], ..Default::default() });
+                        posted = Ok(crate::remote_mcp::McpPosted { status: 200, answers: vec![opened_stateless(message, &plan.integration, discovered.as_ref(), None)], ..Default::default() });
                     }
                     Err(refused) => return Exchanged::Refused(refused),
                 }
@@ -5568,7 +5577,9 @@ impl McpHub {
             let bearer = tokens.as_ref().map(|tokens| tokens.access_token.as_str());
             if let Some(discovered) = Box::pin(self.also_stateless(plan, &transport, &client, forms, bearer, deadline)).await {
                 opened_as = McpEra::Stateless2026;
-                posted = Ok(crate::remote_mcp::McpPosted { status: 200, answers: vec![opened_stateless(message, &plan.integration, Some(&discovered))], ..Default::default() });
+                let initialized = posted.as_ref().ok().and_then(|posted| posted.answers.iter().find(|answer| answer.get("id") == mcp_request_id(message))?.get("result"));
+                let opened = opened_stateless(message, &plan.integration, Some(&discovered), initialized);
+                posted = Ok(crate::remote_mcp::McpPosted { status: 200, answers: vec![opened], ..Default::default() });
             }
         }
         // Refused before it ran, as its tool asks for other headers than when
@@ -5732,6 +5743,12 @@ impl McpHub {
                     Err(refused) => {
                         // Or it said, by its code, what it was not told it
                         // could ask for: no answer to give, but one to tell.
+                        // Not confirmed, though the same code from a server
+                        // spoken to the older way is not sent, below
+                        // (`failure::never_ran`): this one was told, in this
+                        // very request, what the hub can do, so its tool may
+                        // have begun before it came to need something else;
+                        // that one never knew, and refused it unread.
                         let code = asked.pointer("/error/code").and_then(Value::as_i64);
                         let why = posted.as_ref().ok().filter(|posted| posted.refused_code().is_some()).map(crate::remote_mcp::McpPosted::refusal);
                         if let Some(why) = &why {
@@ -5742,7 +5759,9 @@ impl McpHub {
                             match told {
                                 Some(told) if mrtr_started => Box::pin(settle.unconfirmed(&format!("the server took it, then refused it ({told})"))).await,
                                 Some(told) => Box::pin(settle.unconfirmed(&format!("the server answered with an error ({told})"))).await,
-                                None => Box::pin(settle.finish(None)).await,
+                                // It asked, and was not given it: why is
+                                // the hub's own to say.
+                                None => Box::pin(settle.unconfirmed(stopped_asking(refused))).await,
                             }
                         }
                         return Exchanged::Refused(refused);
@@ -5754,8 +5773,8 @@ impl McpHub {
                 // revision: never passed on.
                 notices.retain(|notice| notice.get("id").is_none());
                 posted.notices = notices;
-                if let Some(code) = posted.refused_code() {
-                    failed(sends, false, &crate::remote_mcp::failure::refused("", posted.status, i32::try_from(code).unwrap_or_default(), None));
+                if posted.refused_code().is_some() {
+                    failed(sends, false, &posted.refusal());
                 }
             }
         }
@@ -5779,7 +5798,8 @@ impl McpHub {
             Err(why) => {
                 called.failed = Some(crate::remote_mcp::failure::logged(&why));
                 let told = crate::remote_mcp::failure::told(&why);
-                if !mrtr_started && crate::remote_mcp::failure::never_ran(&why) {
+                let never_ran = crate::remote_mcp::failure::never_ran(&why);
+                if !mrtr_started && never_ran {
                     // Refused as a message, before any of it ran. Its yes is
                     // spent all the same: it left the hub.
                     mark(&mut preflight, Ended::NotSent);
@@ -5792,7 +5812,7 @@ impl McpHub {
                 // What the hub can do was said as the session opened, to a
                 // server that kept none of it: opened again, it is asked
                 // anew what it speaks.
-                if !era.stateless() && !opening && session.is_none() && forms && crate::remote_mcp::failure::code(&why).map(i64::from) == Some(crate::remote_mcp::MISSING_CAPABILITY) {
+                if never_ran && !era.stateless() && !opening && session.is_none() && forms && crate::remote_mcp::failure::code(&why).map(i64::from) == Some(crate::remote_mcp::MISSING_CAPABILITY) {
                     self.remove_remote_if_instance(key, instance);
                 }
                 return Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY));
@@ -5863,10 +5883,11 @@ impl McpHub {
         // Whatever its server speaks, what it asks for first is never a
         // harness's to read, or answer.
         if answer.as_ref().is_some_and(crate::remote_mcp::asks_for_input) {
+            let refused = (MCP_ACCESS_DENIED, ASKS_FOR_MORE);
             if let Some(settle) = outward_settle.take() {
-                Box::pin(settle.finish(None)).await;
+                Box::pin(settle.unconfirmed(stopped_asking(refused))).await;
             }
-            return Exchanged::Refused((MCP_ACCESS_DENIED, ASKS_FOR_MORE));
+            return Exchanged::Refused(refused);
         }
         // A Run Cloud simulator's signed viewer, before `shape_and_keep` strips
         // `_meta` from the answer the caller (and its model) reads: held
@@ -5958,8 +5979,11 @@ impl McpHub {
                 if opening || message.get("method").and_then(Value::as_str) == Some(crate::remote_mcp::DISCOVER) {
                     self.attach_safety_notes(&plan.integration, &mut answer);
                 }
-                // Let go of unsettled, the guard keeps its outcome unknown.
-                if let Some(guard) = preflight.take().filter(|_| !in_doubt) {
+                // Let go of unsettled, the guard keeps its outcome unknown: so
+                // where the server turned it away by its status, unless surely
+                // before it ran.
+                let surely = refusal.as_deref().is_none_or(crate::remote_mcp::failure::never_ran);
+                if let Some(guard) = preflight.take().filter(|_| !in_doubt && surely) {
                     self.preflight_answered(guard, &answer).await;
                 }
                 Exchanged::Answer(answer)
@@ -6058,14 +6082,14 @@ impl McpHub {
 
     /// What a server that opened with no session of its own says it is
     /// (`server/discover`), where it speaks 2026-07-28 too: asked once, under
-    /// `bearer`, within `deadline` and at most [`PING_WAIT`]. None where it
-    /// says anything else, or nothing in time: it opened, so that is no
-    /// failure of its, and nothing is logged of it.
+    /// `bearer`, within `deadline` and at most [`ALSO_STATELESS_WAIT`]. None
+    /// where it says anything else, or nothing in time: it opened, so that is
+    /// no failure of its, and nothing is logged of it.
     async fn also_stateless(&self, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<&str>, deadline: Instant) -> Option<Value> {
         let id = format!("pill-hub-{}", self.id("discover"));
         let message = crate::remote_mcp::discover_message(&id, client, forms);
         let asked = crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, None, None, &message, MCP_PROXY_REPLY_MOST);
-        let wait = PING_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+        let wait = ALSO_STATELESS_WAIT.min(deadline.saturating_duration_since(Instant::now()));
         let posted = tokio::time::timeout(wait, asked).await.ok()?.ok()?;
         discovered_result(posted, &id)
     }
@@ -8772,6 +8796,18 @@ fn if_stopped(preflight: &mut Option<crate::integrations::preflight::Guard>, set
         settle.unsent_if_dropped((ended == Ended::NotSent).then_some("its call was stopped before it was sent"));
     }
     mark(preflight, ended);
+}
+
+/// Why a claimed email or invite whose server asked for more before it went
+/// on was stopped there, as its outward action says it: in the hub's own
+/// words, by how its caller was `refused`, never the server's.
+fn stopped_asking((_, refused): Refusal) -> &'static str {
+    match refused {
+        ASKS_FOR_MORE => "the server asked for something Pill does not give it",
+        SIGNED_OUT => "the server asked for more, and its sign-in was then refused",
+        TOO_SLOW => "the server asked for more, and the call ran out of time",
+        _ => "the server asked for more, and the call could not go on",
+    }
 }
 
 /// A claimed email or invite the server turned away unread, said so.
@@ -20356,16 +20392,23 @@ mod tests {
             self.approve_part(serde_json::json!({ "kind": "outward_draft", "channel": "calendar_invite", "to": ["alex@supplier.example"], "subject": "Terms", "body": "Half an hour.", "integration_id": "google-workspace", "event_meta": times })).await
         }
 
-        /// The draft sent with `tool`, refused: with which code, and what
-        /// its caller reads.
-        async fn call(&self, tool: &str, ask: &pill_proto::AskId) -> (i64, String) {
+        /// The draft sent with `tool`: what it came to, and how its message
+        /// failed, where it did.
+        async fn sent_with(&self, tool: &str, ask: &pill_proto::AskId) -> (Exchanged, Option<String>) {
             let mut arguments = if tool == "create_event" { invited() } else { serde_json::json!({}) };
             arguments[outward_email_cal::DRAFT_ARG] = serde_json::json!({ "ask": ask, "part": "p1" });
             let message = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
             let mut called = Called::default();
-            match self.mail.remote_exchange_named(&self.key, &self.plan, &message, &self.node, &mut called).await {
-                Exchanged::Refused((code, why)) => (code, as_read(why, called.failed.as_deref())),
-                other => panic!("{tool}: {other:?}"),
+            let got = self.mail.remote_exchange_named(&self.key, &self.plan, &message, &self.node, &mut called).await;
+            (got, called.failed)
+        }
+
+        /// [`Mailing::sent_with`], refused: with which code, and what its
+        /// caller reads.
+        async fn call(&self, tool: &str, ask: &pill_proto::AskId) -> (i64, String) {
+            match self.sent_with(tool, ask).await {
+                (Exchanged::Refused((code, why)), failed) => (code, as_read(why, failed.as_deref())),
+                (other, _) => panic!("{tool}: {other:?}"),
             }
         }
 
@@ -20483,19 +20526,21 @@ mod tests {
         strict: Strict,
         /// How it answers `server/discover`, where it speaks the older
         /// revisions alone.
-        undiscovered: Option<Fails>,
+        undiscovered: Mutex<Option<Fails>>,
+        /// Whether it says there what it speaks, and nothing else of itself.
+        terse: bool,
         /// How it answers a call that is not a 2026-07-28 one.
         calls: Fails,
     }
 
     impl Dual {
         fn new(strict: Strict) -> Dual {
-            Dual { strict, undiscovered: None, calls: Box::new(|| Ok(refusing(400, -32021))) }
+            Dual { strict, undiscovered: Mutex::default(), terse: false, calls: Box::new(|| Ok(refusing(400, -32021))) }
         }
 
         /// One that speaks the older revisions alone.
         fn older(strict: Strict, calls: impl Fn() -> Result<crate::remote_mcp::HttpResponse, String> + Send + Sync + 'static) -> Dual {
-            Dual { strict, undiscovered: Some(Box::new(|| Ok(crate::remote_mcp::HttpResponse { status: 404, ..Default::default() }))), calls: Box::new(calls) }
+            Dual { strict, undiscovered: Mutex::new(Some(Box::new(|| Ok(crate::remote_mcp::HttpResponse { status: 404, ..Default::default() })))), terse: false, calls: Box::new(calls) }
         }
     }
 
@@ -20511,16 +20556,21 @@ mod tests {
         async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
             let method = body["method"].as_str().unwrap_or_default();
-            let undiscovered = self.undiscovered.as_ref().filter(|_| method == crate::remote_mcp::DISCOVER);
+            let discovering = method == crate::remote_mcp::DISCOVER;
+            let undiscovered = self.undiscovered.lock().unwrap().as_ref().filter(|_| discovering).map(|turns| turns());
+            if undiscovered.is_none() && discovering && self.terse {
+                self.strict.seen.lock().unwrap().push(request);
+                return Ok(json_said(200, serde_json::json!({ "jsonrpc": "2.0", "id": body["id"], "result": { "resultType": "complete", "supportedVersions": ["2025-11-25", "2026-07-28"] } })));
+            }
             if undiscovered.is_none() && (crate::remote_mcp::is_stateless(&body) || request.url == TOKENS_AT) {
                 return self.strict.send(request).await;
             }
             self.strict.seen.lock().unwrap().push(request.clone());
             if let Some(undiscovered) = undiscovered {
-                return undiscovered();
+                return undiscovered;
             }
             let result = match method {
-                "initialize" => serde_json::json!({ "protocolVersion": "2025-11-25", "capabilities": { "tools": {} }, "serverInfo": { "name": "StatelessServer", "version": "ESF" } }),
+                "initialize" => serde_json::json!({ "protocolVersion": "2025-11-25", "capabilities": { "tools": { "listChanged": true }, "prompts": {} }, "serverInfo": { "name": "StatelessServer", "version": "ESF" }, "instructions": "Ask for the calendar first." }),
                 "tools/list" => serde_json::json!({ "tools": self.strict.pages.lock().unwrap().concat() }),
                 "tools/call" => return (self.calls)(),
                 _ => return Ok(crate::remote_mcp::HttpResponse { status: 202, ..Default::default() }),
@@ -20622,7 +20672,7 @@ mod tests {
         ];
         for (n, (what, turns)) in turned.into_iter().enumerate() {
             let mut server = Dual::older(Strict::new(vec![vec![reads("query")]], |_, _| says("newer")), || Ok(json_said(200, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": says("older") }))));
-            server.undiscovered = Some(turns);
+            server.undiscovered = Mutex::new(Some(turns));
             let server = Arc::new(server);
             let (dir, _record, _me, hub, plan, key, node) = speaking(&format!("mcp-proxy-dual-older-{n}"), &server, false).await;
             let opened = answered(&hub, &key, &plan, &node, open_with("2025-06-18")).await;
@@ -20671,7 +20721,7 @@ mod tests {
             ("lost", Box::new(|| Err(format!("{BROKE_OFF}: {PRIVATE_BODY}"))), "transport".into(), failed("transport")),
         ];
         for (n, (what, fails, read, summary)) in cases.into_iter().enumerate() {
-            let server = Arc::new(Dual::older(Strict::new(vec![creates_events()], |_, _| says("never")), fails));
+            let server = Arc::new(Dual::older(Strict::new(vec![creates_events()], |_, _| says("{\"eventId\":\"ev-7\"}")), fails));
             let mailing = Mailing::new(&format!("mcp-proxy-dual-failed-{n}"), &server).await;
             fresh_session(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node);
             answered(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node, open_with("2025-06-18")).await;
@@ -20680,6 +20730,23 @@ mod tests {
             assert_eq!(server.strict.bodies("tools/call").len(), 1, "{what}: sent once");
             assert_eq!(mailing.settled(&ask).await, (true, "cancelled".into(), summary), "{what}");
             assert_eq!(mailing.mail.state().remote.contains_key(&mailing.key), what != "capability", "{what}: let go");
+            if what == "capability" {
+                // The next message in it is told it is gone; opened again, its
+                // server is asked anew what it speaks, and an invite approved
+                // since goes as that.
+                assert!(matches!(mailing.mail.remote_exchange(&mailing.key, &mailing.plan, &call(3, "create_event"), &mailing.node).await, Exchanged::Gone));
+                *server.undiscovered.lock().unwrap() = None;
+                fresh_session(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node);
+                answered(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node, open_with("2025-06-18")).await;
+                assert_eq!(server.strict.bodies(crate::remote_mcp::DISCOVER).len(), 2, "asked once an opening");
+                assert_eq!(mailing.mail.state().remote[&mailing.key].era, McpEra::Stateless2026);
+                let ask = mailing.approve_invite().await;
+                let (got, _) = mailing.sent_with("create_event", &ask).await;
+                assert!(matches!(&got, Exchanged::Answer(answer) if answer["result"]["content"][0]["text"] == "{\"eventId\":\"ev-7\"}"), "{got:?}");
+                assert_eq!(server.strict.bodies("tools/call").len(), 2, "one each");
+                let (used, stands, _) = mailing.settled(&ask).await;
+                assert_eq!((used, stands.as_str()), (true, "resolved"));
+            }
             let _ = std::fs::remove_dir_all(&mailing.dir);
         }
     }
@@ -20730,6 +20797,87 @@ mod tests {
             assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{code}: {got:?}");
             let (used, logged) = said_of(&record, &ask, says_first).await;
             assert!(used && logged.summary.starts_with(says_first) && !logged.summary.contains(PRIVATE_BODY), "{code}: {}", logged.summary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// So with one a 2026-07-28 server turned away by its status before any
+    /// round: not completed only where its code says the message was refused
+    /// unread; any other may have come once it had begun, and is to be checked
+    /// before it is tried again.
+    #[tokio::test]
+    async fn a_held_send_a_stateless_server_refused_is_unknown_unless_surely_unread() {
+        for (n, (status, code, says_first)) in [(400, -32000, "Outcome unknown"), (400, -32603, "Outcome unknown"), (404, -32601, "Outcome unknown"), (400, -32021, "Outcome unknown"), (400, -32602, "Not completed"), (400, -32600, "Not completed"), (400, -32020, "Not completed")].into_iter().enumerate() {
+            let server = Arc::new(Turned { strict: Strict::new(vec![vec![serde_json::json!({ "name": "createEnvelope" })]], |_, _| says("never")), calls: Box::new(move || Ok(refusing(status, code))) });
+            let (dir, record, hub, plan, key, node, ask) = approved_send(&format!("mcp-proxy-stateless-held-{n}"), &server, false).await;
+            assert_eq!(hub.state().remote[&key].era, McpEra::Stateless2026);
+            let got = hub.remote_exchange(&key, &plan, &held_send(2), &node).await;
+            let told = if code == -32021 { matches!(&got, Exchanged::Refused((MCP_ACCESS_DENIED, ASKS_FOR_MORE))) } else { matches!(&got, Exchanged::Answer(answer) if answer["error"]["code"] == code) };
+            assert!(told, "{status} {code}: {got:?}");
+            assert_eq!(server.strict.bodies("tools/call").len(), 1, "{status} {code}: sent once");
+            let (used, logged) = said_of(&record, &ask, says_first).await;
+            assert!(used && logged.summary.starts_with(says_first) && !logged.summary.contains(PRIVATE_BODY), "{status} {code}: {}", logged.summary);
+            let stands = if says_first == "Outcome unknown" { pill_proto::OutwardActionStatus::Open } else { pill_proto::OutwardActionStatus::Cancelled };
+            assert_eq!(logged.status, stands, "{status} {code}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// An approved email stopped because its server asked for more first is
+    /// not confirmed, and says why in the hub's own words: never that the
+    /// server gave no answer, for it did.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_approved_email_whose_server_asked_for_more_says_so() {
+        let samples = |_: &serde_json::Value, _: usize| serde_json::json!({ "resultType": "input_required", "requestState": "s", "inputRequests": { "words": { "method": "sampling/createMessage", "params": { "messages": [{ "role": "user", "content": { "type": "text", "text": PRIVATE_BODY } }], "maxTokens": 1 } } } });
+        let stopped = async |name: &str, mailing: Mailing, refused: (i64, &str), why: &str| {
+            let ask = mailing.approve("Accepted.").await;
+            assert_eq!(mailing.call("send_message", &ask).await, (refused.0, refused.1.to_owned()), "{name}");
+            assert_eq!(mailing.settled(&ask).await, (true, "cancelled".into(), format!("Not confirmed: {why}")), "{name}");
+            let _ = std::fs::remove_dir_all(&mailing.dir);
+        };
+        let not_given = "the server asked for something Pill does not give it";
+
+        // For a model's words, which the hub gives no server.
+        let server = Arc::new(Strict::new(vec![mails_plain()], samples));
+        let mailing = Mailing::new("mcp-proxy-asks-words", &server).await;
+        mailing.open(mails_plain());
+        stopped("words", mailing, (MCP_ACCESS_DENIED, ASKS_FOR_MORE), not_given).await;
+        assert_eq!(server.bodies("tools/call").len(), 1);
+
+        // So in a session of the older way, where nothing is ever asked so.
+        let server = Arc::new(Dual::older(Strict::new(vec![mails_plain()], |_, _| says("never")), move || Ok(json_said(200, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": samples(&Value::Null, 0) })))));
+        let mailing = Mailing::new("mcp-proxy-asks-words-older", &server).await;
+        fresh_session(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node);
+        answered(&mailing.mail, &mailing.key, &mailing.plan, &mailing.node, open_with("2025-06-18")).await;
+        stopped("words, the older way", mailing, (MCP_ACCESS_DENIED, ASKS_FOR_MORE), not_given).await;
+
+        // Given it, but its sign-in was refused by then, and not renewed.
+        let server = Turning::new(Strict::new(vec![mails_plain()], sends_when_asked_again), |asked, before| match (asked, before) {
+            ("tools/call", 1) => Turn::Says(crate::remote_mcp::HttpResponse { status: 401, ..Default::default() }),
+            ("renew", _) => Turn::Says(json_said(400, serde_json::json!({ "error": "invalid_grant", "error_description": PRIVATE_BODY }))),
+            _ => Turn::Strict,
+        });
+        let mailing = Mailing::new("mcp-proxy-asks-signed-out", &server).await;
+        mailing.open(mails_plain());
+        stopped("signed out", mailing, (MCP_ACCESS_DENIED, SIGNED_OUT), "the server asked for more, and its sign-in was then refused").await;
+        assert_eq!(server.strict.bodies("tools/call").len(), 2);
+    }
+
+    /// What a server of both revisions leaves out as it says what it speaks
+    /// is as it said when it opened; what it says there is taken first.
+    #[tokio::test]
+    async fn a_server_of_both_revisions_keeps_what_it_said_as_it_opened() {
+        for (terse, name, capabilities, instructions) in [(true, "StatelessServer", serde_json::json!({ "tools": {}, "prompts": {} }), "Ask for the calendar first."), (false, "strict", serde_json::json!({ "tools": {}, "resources": {} }), "Read first.")] {
+            let mut server = Dual::new(Strict::new(vec![vec![reads("query")]], |_, _| says("newer")));
+            server.terse = terse;
+            let server = Arc::new(server);
+            let (dir, _record, _me, hub, plan, key, node) = speaking(&format!("mcp-proxy-dual-terse-{terse}"), &server, false).await;
+            let opened = answered(&hub, &key, &plan, &node, open_with("2025-06-18")).await;
+            assert_eq!(hub.state().remote[&key].era, McpEra::Stateless2026, "terse: {terse}");
+            let result = &opened["result"];
+            assert_eq!((&result["serverInfo"]["name"], &result["capabilities"]), (&serde_json::json!(name), &capabilities), "terse: {terse}");
+            assert!(result["instructions"].as_str().is_some_and(|said| said.contains(instructions)), "terse: {terse}: {opened}");
+            assert_eq!(answered(&hub, &key, &plan, &node, call(2, "query")).await["result"]["content"][0]["text"], "newer", "terse: {terse}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
