@@ -21,9 +21,11 @@
 //!
 //! That is what the node itself spares. Where it runs as a systemd service
 //! (Linux, `KillMode=mixed`), systemd ends all that is left in the unit's
-//! cgroup as the unit stops, restarts or crashes, a job's detached process
-//! with it: there one lives through an update's `exec` in place only.
-//! launchd (macOS) ends no more than the node's own process group.
+//! cgroup as the unit stops, restarts or crashes: what a thread or a job
+//! starts is out of it, in a scope of its own ([`crate::systemd_scope`]),
+//! but where no scope starts, and there what it detached lives through an
+//! update's `exec` in place only. launchd (macOS) ends no more than the
+//! node's own process group.
 
 use std::path::Path;
 use std::time::Duration;
@@ -219,36 +221,49 @@ fn job_in(environ: &[std::ffi::OsString], inherited: Option<&str>) -> Option<Str
     (!job.is_empty() && inherited != Some(job.as_str())).then_some(job)
 }
 
-/// What a job of this node's started that still runs in the session `sid`,
-/// the job's own: what left its process group (`timeout` leads one of its
-/// own) but began no session, as what is detached on purpose does
-/// (`setsid`). By the job's mark, and this node's where it has one.
+/// Every process there was at one moment, for what jobs left in their
+/// sessions: taken once for as many jobs as ask.
 #[cfg(unix)]
-pub(crate) fn job_session_survivors(job: &str, sid: i32) -> Vec<i32> {
-    let ours = std::env::var(MARK).ok();
-    job_session_survivors_with_mark(job, sid, ours.as_deref())
+pub(crate) struct Look {
+    system: sysinfo::System,
+    spared: Vec<u32>,
 }
 
-/// [`job_session_survivors`] of the node whose mark is `mark`; any node's
-/// without one.
 #[cfg(unix)]
-fn job_session_survivors_with_mark(job: &str, sid: i32, mark: Option<&str>) -> Vec<i32> {
-    let ours = mark.map(|mark| format!("{MARK}={mark}"));
-    let inherited = std::env::var(JOB).ok();
-    let system = all_processes();
-    let spared = spared(&system);
-    let mut found: Vec<i32> = system
-        .processes()
-        .iter()
-        .filter(|(pid, process)| process.thread_kind().is_none() && !spared.contains(&pid.as_u32()))
-        .filter(|(_, process)| job_in(process.environ(), inherited.as_deref()).as_deref() == Some(job))
-        .filter(|(_, process)| ours.as_ref().is_none_or(|ours| process.environ().iter().any(|var| var.to_string_lossy() == *ours)))
-        .filter(|(pid, _)| sid_of(pid.as_u32()) == Some(sid))
-        .map(|(pid, _)| pid.as_u32() as i32)
-        .filter(|pid| alive(*pid))
-        .collect();
-    found.sort_unstable();
-    found
+impl Look {
+    pub(crate) fn now() -> Look {
+        let system = all_processes();
+        Look { spared: spared(&system), system }
+    }
+
+    /// What a job of this node's started that still runs in the session
+    /// `sid`, the job's own: what left its process group (`timeout` leads one
+    /// of its own) but began no session, as what is detached on purpose does
+    /// (`setsid`). By the job's mark, and this node's where it has one. Its
+    /// session, and that it runs, are looked at as this is asked.
+    pub(crate) fn in_jobs_session(&self, job: &str, sid: i32) -> Vec<i32> {
+        self.in_jobs_session_with_mark(job, sid, std::env::var(MARK).ok().as_deref())
+    }
+
+    /// [`Look::in_jobs_session`] of the node whose mark is `mark`; any node's
+    /// without one.
+    fn in_jobs_session_with_mark(&self, job: &str, sid: i32, mark: Option<&str>) -> Vec<i32> {
+        let ours = mark.map(|mark| format!("{MARK}={mark}"));
+        let inherited = std::env::var(JOB).ok();
+        let mut found: Vec<i32> = self
+            .system
+            .processes()
+            .iter()
+            .filter(|(pid, process)| process.thread_kind().is_none() && !self.spared.contains(&pid.as_u32()))
+            .filter(|(_, process)| job_in(process.environ(), inherited.as_deref()).as_deref() == Some(job))
+            .filter(|(_, process)| ours.as_ref().is_none_or(|ours| process.environ().iter().any(|var| var.to_string_lossy() == *ours)))
+            .filter(|(pid, _)| sid_of(pid.as_u32()) == Some(sid))
+            .map(|(pid, _)| pid.as_u32() as i32)
+            .filter(|pid| alive(*pid))
+            .collect();
+        found.sort_unstable();
+        found
+    }
 }
 
 /// The processes carrying `mark` that an earlier run of this node left
@@ -1600,9 +1615,10 @@ mod tests {
         assert_eq!(pids(&select_orphans(&mark, &Default::default(), &recorded, &[])), [cut]);
         // By this test's own mark: the run itself may be in a node's job,
         // and carry that node's.
-        assert_eq!(job_session_survivors_with_mark("job_cut", cut, Some(&mark)), [cut]);
-        assert_eq!(job_session_survivors_with_mark("job_cut", other, Some(&mark)), Vec::<i32>::new());
-        assert!(job_session_survivors_with_mark("job_cut", cut, Some("other-mark")).is_empty(), "another node's job is not this one's");
+        let look = Look::now();
+        assert_eq!(look.in_jobs_session_with_mark("job_cut", cut, Some(&mark)), [cut]);
+        assert_eq!(look.in_jobs_session_with_mark("job_cut", other, Some(&mark)), Vec::<i32>::new());
+        assert!(look.in_jobs_session_with_mark("job_cut", cut, Some("other-mark")).is_empty(), "another node's job is not this one's");
         for child in &mut children {
             let _ = child.kill();
             let _ = child.wait();

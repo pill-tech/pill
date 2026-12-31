@@ -456,8 +456,8 @@ fn main() -> anyhow::Result<()> {
     // open-file limit is raised, which its workers and their agents get.
     let coalition = pill_node::coalition::start(&config.data, files.1, sandbox.is_some());
     // Thread scopes (Linux, a node systemd runs as a service): each thread's
-    // run in a scope of its own, so what it leaves running outlives a
-    // restart of the node's unit, as it does on macOS. After the sweep too,
+    // run, and each job, in a scope of its own, so what it leaves running
+    // outlives a restart of the node's unit, as it does on macOS. After the sweep too,
     // and never with the coalition pool, which is macOS's alone.
     let scopes = if coalition.is_active() { pill_node::systemd_scope::ScopesHandle::inactive() } else { pill_node::systemd_scope::start(&config.data, sandbox.is_some()) };
 

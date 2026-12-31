@@ -1,11 +1,12 @@
-//! Thread runs out of the node's own systemd unit (Linux).
+//! Thread runs and jobs out of the node's own systemd unit (Linux).
 //!
 //! A node systemd runs as a service shares one cgroup with everything it
 //! starts, and the unit's stop (`systemctl restart`, `systemctl stop`, the
 //! restart after a crash) ends that whole cgroup (`KillMode=control-group`,
-//! systemd's default). A server a thread's agent left running on purpose
-//! (`nohup`, `setsid`, a dev server; it carries the thread's mark,
-//! [`crate::process::THREAD`]) ended with it, where on macOS (agents started
+//! systemd's default, or `mixed`, the installer's). A server a thread's agent
+//! left running on purpose (`nohup`, `setsid`, a dev server; it carries the
+//! thread's mark, [`crate::process::THREAD`]), or a job's
+//! ([`crate::process::JOB`]), ended with it, where on macOS (agents started
 //! by launchd workers, [`crate::coalition`]) and across an update's `exec`
 //! in place it keeps running. So where the node runs in a service's cgroup
 //! and `systemd-run --scope` works there, a thread's agent is started
@@ -27,9 +28,16 @@
 //!   the agent leaves behind is stopped by the next start's sweep
 //!   ([`crate::process::stop_orphans`]) unless the thread left it running on
 //!   purpose, as on macOS.
-//! - Only a thread's run is scoped (its environment carries
-//!   [`crate::process::THREAD`]); every other spawn the hook takes (a system
-//!   job's run, a probe) is started directly, with the same death signal.
+//! - Of what the hook takes, only a thread's run is scoped (its environment
+//!   carries [`crate::process::THREAD`]); every other spawn (a system job's
+//!   run, a probe) is started directly, with the same death signal.
+//! - A job (`crate::jobs`) is no spawn of the engine's: it asks for its
+//!   scope itself ([`start_job`]), one for each job, by the same
+//!   `systemd-run`, and turned direct with the threads' runs. It has no death
+//!   signal: what a crash leaves of one is stopped by the next start's sweep,
+//!   by the jobs' ledger, wherever its cgroup is. A stop ends what is the
+//!   job's own, never the scope: what the job detached runs on in it, and
+//!   systemd unloads the scope once it is empty.
 //! - Fails open: no service cgroup, no `systemd-run` (at [`SYSTEMD_RUN`],
 //!   never found on the `PATH`), no bus to its manager, or a first scope
 //!   that does not start, and no hook is installed. A scoped run that ends
@@ -50,7 +58,7 @@ use std::path::{Path, PathBuf};
 /// `systemd-run` is looked for here alone, never on the `PATH`.
 pub(crate) const SYSTEMD_RUN: &[&str] = &["/usr/bin/systemd-run", "/bin/systemd-run"];
 
-/// `0` keeps every thread's run in the node's own unit.
+/// `0` keeps every thread's run, and every job, in the node's own unit.
 pub const OFF_VAR: &str = "PILL_THREAD_SCOPES";
 
 /// The systemd manager that runs a unit.
@@ -94,6 +102,21 @@ pub struct Scope {
     /// Variables `systemd-run --user` finds the user's bus by, given to a
     /// run whose own environment lacks them.
     pub(crate) bus: Vec<(String, String)>,
+    /// Whether this `systemd-run` can be told to leave a `$` in the
+    /// program's words alone ([`LITERAL`]).
+    pub(crate) literal: bool,
+}
+
+/// Has `systemd-run` (254 and later) pass the program's words on as they
+/// are. Unsaid it does so too for a scope, but says it will one day replace
+/// `$NAME` in them itself: a job's command is full of those.
+const LITERAL: &str = "--expand-environment=no";
+
+/// Whom a scope is for, as its description names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For<'a> {
+    Thread(&'a str),
+    Job(&'a str),
 }
 
 impl Scope {
@@ -119,30 +142,38 @@ impl Scope {
                 user_bus(runtime, std::env::var("DBUS_SESSION_BUS_ADDRESS").ok())?
             }
         };
-        Some(Scope { run, manager, bus })
+        let literal = linux::takes(&run, LITERAL);
+        Some(Scope { run, manager, bus, literal })
     }
 
     /// `systemd-run`'s own words before the program: a scope of its own
     /// (run in place), under the node's manager, unloaded once it is empty,
-    /// named for `thread` where there is one.
-    pub fn words(&self, thread: Option<&str>) -> Vec<String> {
+    /// named for the thread or job it is for, if any.
+    pub fn words(&self, whose: Option<For<'_>>) -> Vec<String> {
         let mut words = Vec::new();
         if self.manager == Manager::User {
             words.push("--user".to_owned());
         }
         words.extend(["--scope", "--quiet", "--collect"].map(str::to_owned));
-        if let Some(thread) = thread.map(description_of).filter(|thread| !thread.is_empty()) {
-            words.push(format!("--description=Pill thread {thread}"));
+        if self.literal {
+            words.push(LITERAL.to_owned());
+        }
+        let whose = whose.map(|whose| match whose {
+            For::Thread(thread) => ("thread", description_of(thread)),
+            For::Job(job) => ("job", description_of(job)),
+        });
+        if let Some((kind, id)) = whose.filter(|(_, id)| !id.is_empty()) {
+            words.push(format!("--description=Pill {kind} {id}"));
         }
         words.push("--".to_owned());
         words
     }
 }
 
-/// A thread's id as a scope's description shows it: its letters, digits,
-/// `-` and `_` alone, at most 64 of them.
-fn description_of(thread: &str) -> String {
-    thread.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect()
+/// An id as a scope's description shows it: its letters, digits, `-` and
+/// `_` alone, at most 64 of them.
+fn description_of(id: &str) -> String {
+    id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect()
 }
 
 /// The manager a scope is asked of, for a node in a unit of `unit`'s:
@@ -252,8 +283,54 @@ fn startable(program: &OsStr, cwd: Option<&Path>, env: &[(OsString, OsString)]) 
     std::env::split_paths(search).any(|dir| dir.is_absolute() && crate::setup::runnable(&dir.join(path)))
 }
 
+/// Starts a job's shell by `start`: in the scope given it, where one starts
+/// on this machine, else (none given) directly. A scope whose `systemd-run`
+/// does not start is no reason for a job not to run: it is started directly
+/// then. The scope it runs in is given back with it. One whose own
+/// environment, `given`, has what `systemd-run` finds its manager by is
+/// started directly too: it would look for it where the job was told to.
+pub fn start_job<T>(given: &[(String, String)], start: impl Fn(Option<&JobScope>) -> std::io::Result<T>) -> (std::io::Result<T>, Option<JobScope>) {
+    let misleads = given.iter().any(|(name, _)| name == "XDG_RUNTIME_DIR" || name.starts_with("DBUS_") || name.starts_with("SYSTEMD_"));
+    let Some(scope) = for_jobs().filter(|_| !misleads) else { return (start(None), None) };
+    match start(Some(&scope)) {
+        Ok(child) => (Ok(child), Some(scope)),
+        Err(error) => {
+            let direct = start(None);
+            scope.did_not_start(&error, direct.is_ok());
+            (direct, None)
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
-pub use linux::{ScopesHandle, start};
+pub use linux::{JobScope, ScopesHandle, start};
+#[cfg(target_os = "linux")]
+pub(crate) use linux::for_jobs;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::set_test_jobs;
+
+/// Off Linux, no job has a scope.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug)]
+pub enum JobScope {}
+
+#[cfg(not(target_os = "linux"))]
+fn for_jobs() -> Option<JobScope> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+impl JobScope {
+    pub fn command(&self, _job: &str, _program: &str) -> tokio::process::Command {
+        match *self {}
+    }
+    fn did_not_start(&self, _error: &std::io::Error, _direct: bool) {
+        match *self {}
+    }
+    pub fn ended(&self, _code: Option<i32>, _ran: std::time::Duration) {
+        match *self {}
+    }
+}
 
 #[cfg(not(target_os = "linux"))]
 /// No scopes off Linux: nothing to stop.
@@ -286,7 +363,7 @@ mod linux {
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, RwLock, mpsc};
     use std::time::{Duration, Instant};
     use zeron_harness::process::{HookStdio, PooledSpawn, SpawnHook, SpawnHookOutcome, SpawnHookRequest};
 
@@ -298,9 +375,118 @@ mod linux {
     /// A program that does nothing, run in a scope to check one starts.
     const TRUE: &[&str] = &["/usr/bin/true", "/bin/true"];
 
-    /// The hook while the node runs: dropped (or shut down), every spawn is
-    /// direct again; what was started keeps running (and still ends with
-    /// the node: its spawner thread lives as long as the process).
+    /// A scope, and whether one still starts: shared by the threads' runs and
+    /// the jobs, so both turn direct at once.
+    #[derive(Debug)]
+    pub(super) struct Shared {
+        scope: Scope,
+        /// False once a scope stops starting: every run direct from then.
+        healthy: AtomicBool,
+    }
+
+    impl Shared {
+        pub(super) fn new(scope: Scope) -> Arc<Shared> {
+            Arc::new(Shared { scope, healthy: AtomicBool::new(true) })
+        }
+
+        pub(super) fn healthy(&self) -> bool {
+            self.healthy.load(Ordering::Acquire)
+        }
+
+        /// A scoped start failed with `error`, and was tried again directly
+        /// (`direct`: that one started). Turned direct for good only when
+        /// `systemd-run` itself is what failed: gone (removed since, or no
+        /// longer runnable), or the run started without it for no passing
+        /// reason. A run that fails for its own (its folder gone) or the
+        /// system's (out of processes, files or memory) leaves the scope as
+        /// it was.
+        fn did_not_start(&self, error: &std::io::Error, direct: bool) {
+            let passing = matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EMFILE | libc::ENFILE | libc::ENOMEM));
+            if !crate::setup::runnable(&self.scope.run) || (direct && !passing) {
+                self.healthy.store(false, Ordering::Release);
+                tracing::warn!(run = %self.scope.run.display(), %error, "systemd-run did not start: thread runs and jobs start in the node's own unit from now on");
+            }
+        }
+
+        /// Checks the scope again, after a run in one that ended at once, not
+        /// well. Blocks, [`CHECK_WAIT`] at most.
+        fn check_again(&self) {
+            if self.healthy() && !scope_starts(&self.scope) {
+                self.healthy.store(false, Ordering::Release);
+                tracing::warn!(run = %self.scope.run.display(), "a scope no longer starts: thread runs and jobs start in the node's own unit from now on");
+            }
+        }
+    }
+
+    /// The jobs' scope while [`ScopesHandle`] is held.
+    static JOBS: RwLock<Option<Arc<Shared>>> = RwLock::new(None);
+
+    fn set_for_jobs(scope: Option<Arc<Shared>>) {
+        *JOBS.write().unwrap_or_else(std::sync::PoisonError::into_inner) = scope;
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// In tests: the scope of the jobs of this thread's runtime.
+        static TEST_JOBS: std::cell::RefCell<Option<Arc<Shared>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Gives this thread's jobs `scope`, or none.
+    #[cfg(test)]
+    pub(crate) fn set_test_jobs(scope: Option<Scope>) {
+        TEST_JOBS.set(scope.map(Shared::new));
+    }
+
+    /// The scope a job is to start in: none where this node starts none, or
+    /// one no longer starts.
+    pub(crate) fn for_jobs() -> Option<JobScope> {
+        #[cfg(test)]
+        if let Some(scope) = TEST_JOBS.with_borrow(Clone::clone) {
+            return scope.healthy().then_some(JobScope(scope));
+        }
+        JOBS.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().filter(|scope| scope.healthy()).map(JobScope)
+    }
+
+    /// The scope one job runs in.
+    #[derive(Debug)]
+    pub struct JobScope(Arc<Shared>);
+
+    impl JobScope {
+        /// `program`, in a scope of its own named for `job`: `systemd-run`
+        /// becomes it in place, so the arguments, environment, streams and
+        /// process group given the command are the program's, and so is its
+        /// pid. The user's bus is in its environment only where the node's
+        /// own has none.
+        pub fn command(&self, job: &str, program: &str) -> tokio::process::Command {
+            let scope = &self.0.scope;
+            let mut command = tokio::process::Command::new(&scope.run);
+            command.args(scope.words(Some(For::Job(job)))).arg(program);
+            for (name, value) in scope.bus.iter().filter(|(name, _)| std::env::var_os(name).is_none()) {
+                command.env(name, value);
+            }
+            command
+        }
+
+        pub(super) fn did_not_start(&self, error: &std::io::Error, direct: bool) {
+            self.0.did_not_start(error, direct);
+        }
+
+        /// The job's shell ended with `code` once it `ran` so long: where
+        /// that may be `systemd-run` saying it started no scope (it ends
+        /// with 1, the job never run), the scope is checked again, off the
+        /// runtime's threads.
+        pub fn ended(&self, code: Option<i32>, ran: Duration) {
+            if code == Some(1) && ran < EARLY && self.0.healthy() {
+                let shared = self.0.clone();
+                tokio::task::spawn_blocking(move || shared.check_again());
+            }
+        }
+    }
+
+    /// The hook, and the jobs' scope, while the node runs: dropped (or shut
+    /// down), every spawn is direct again; what was started keeps running
+    /// (and an agent still ends with the node: its spawner thread lives as
+    /// long as the process).
     #[derive(Debug, Default)]
     pub struct ScopesHandle {
         installed: bool,
@@ -312,7 +498,7 @@ mod linux {
             Self::default()
         }
 
-        /// Whether a thread's run starts in a scope of its own.
+        /// Whether a thread's run, and a job, starts in a scope of its own.
         pub fn is_active(&self) -> bool {
             self.installed
         }
@@ -326,7 +512,8 @@ mod linux {
         fn drop(&mut self) {
             if std::mem::take(&mut self.installed) {
                 zeron_harness::process::clear_spawn_hook();
-                tracing::info!("thread scopes stopped: runs start in the node's own unit");
+                set_for_jobs(None);
+                tracing::info!("thread scopes stopped: runs and jobs start in the node's own unit");
             }
         }
     }
@@ -339,7 +526,7 @@ mod linux {
     pub fn start(data_dir: &Path, sandbox: bool) -> ScopesHandle {
         let asked = std::env::var(OFF_VAR).ok();
         if asked.as_deref().is_some_and(|value| value.trim() == "0") {
-            tracing::info!(env = OFF_VAR, "thread scopes turned off: runs start in the node's own unit");
+            tracing::info!(env = OFF_VAR, "thread scopes turned off: runs and jobs start in the node's own unit");
             return ScopesHandle::default();
         }
         let Some(unit) = std::fs::read_to_string("/proc/self/cgroup").ok().as_deref().and_then(service_manager) else {
@@ -352,28 +539,30 @@ mod linux {
                 data = %data_dir.display(),
                 exe = ?exe,
                 env = OFF_VAR,
-                "thread scopes not started for a throwaway node in a temp folder (no transient units on the host's manager): runs start in the node's own unit"
+                "thread scopes not started for a throwaway node in a temp folder (no transient units on the host's manager): runs and jobs start in the node's own unit"
             );
             return ScopesHandle::default();
         }
         let Some(scope) = Scope::find(unit) else {
             tracing::warn!(
                 ?unit,
-                "this node runs as a systemd service but systemd-run cannot reach a manager to start scopes under: what a thread leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on"
+                "this node runs as a systemd service but systemd-run cannot reach a manager to start scopes under: what a thread or a job leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on"
             );
             return ScopesHandle::default();
         };
         let manager = scope.manager;
         if !scope_starts(&scope) {
-            tracing::warn!(?unit, ?manager, run = %scope.run.display(), "this node runs as a systemd service but a scope of its own did not start: what a thread leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on");
+            tracing::warn!(?unit, ?manager, run = %scope.run.display(), "this node runs as a systemd service but a scope of its own did not start: what a thread or a job leaves running ends when the unit stops or restarts (KillMode=control-group); set KillMode=process on the unit, turn lingering on for the user it runs as (loginctl enable-linger <user>), or run the node as a user unit (systemctl --user) with lingering on");
             return ScopesHandle::default();
         }
-        let Some(hook) = ScopeHook::new(scope) else {
-            tracing::warn!("no spawner thread for thread scopes: runs start in the node's own unit");
+        let shared = Shared::new(scope);
+        let Some(hook) = ScopeHook::sharing(shared.clone()) else {
+            tracing::warn!("no spawner thread for thread scopes: runs and jobs start in the node's own unit");
             return ScopesHandle::default();
         };
         zeron_harness::process::install_spawn_hook(Arc::new(hook));
-        tracing::info!(?unit, ?manager, sandbox, "thread scopes started: each thread's run starts in a systemd scope of its own, so what it leaves running outlives a restart of the node's unit");
+        set_for_jobs(Some(shared));
+        tracing::info!(?unit, ?manager, sandbox, "thread scopes started: each thread's run and each job starts in a systemd scope of its own, so what it leaves running outlives a restart of the node's unit");
         ScopesHandle { installed: true }
     }
 
@@ -381,12 +570,27 @@ mod linux {
     pub(super) fn scope_starts(scope: &Scope) -> bool {
         let Some(program) = TRUE.iter().map(Path::new).find(|path| crate::setup::runnable(path)) else { return false };
         let mut command = std::process::Command::new(&scope.run);
-        command.args(scope.words(None)).arg(program).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        command.args(scope.words(None)).arg(program);
         for (name, value) in &scope.bus {
             if std::env::var_os(name).is_none() {
                 command.env(name, value);
             }
         }
+        ends_well(command)
+    }
+
+    /// Whether this `systemd-run` knows `option`: one it does not know ends it
+    /// before it says its version, and no manager is asked for either.
+    pub(super) fn takes(run: &Path, option: &str) -> bool {
+        let mut command = std::process::Command::new(run);
+        command.args([option, "--version"]);
+        ends_well(command)
+    }
+
+    /// Whether `command`, run with no streams, ends well within
+    /// [`CHECK_WAIT`].
+    fn ends_well(mut command: std::process::Command) -> bool {
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         let Ok(mut child) = command.spawn() else { return false };
         let deadline = Instant::now() + CHECK_WAIT;
         loop {
@@ -409,7 +613,7 @@ mod linux {
         let mut command = match scope {
             Some(scope) => {
                 let mut command = std::process::Command::new(&scope.run);
-                command.args(scope.words(thread_of(&request.env))).arg(request.program);
+                command.args(scope.words(thread_of(&request.env).map(For::Thread))).arg(request.program);
                 command
             }
             None => std::process::Command::new(request.program),
@@ -472,21 +676,24 @@ mod linux {
 
     /// The engine's spawn hook: a thread's run in a scope, the rest direct.
     pub(super) struct ScopeHook {
-        scope: Scope,
-        /// False once a scope stops starting: every run direct from then.
-        healthy: Arc<AtomicBool>,
+        shared: Arc<Shared>,
         spawner: &'static mpsc::Sender<Job>,
     }
 
     impl ScopeHook {
         /// The hook, spawning on the process's [`spawner`]: none without one.
+        fn sharing(shared: Arc<Shared>) -> Option<ScopeHook> {
+            Some(ScopeHook { shared, spawner: spawner()? })
+        }
+
+        #[cfg(test)]
         pub(super) fn new(scope: Scope) -> Option<ScopeHook> {
-            Some(ScopeHook { scope, healthy: Arc::new(AtomicBool::new(true)), spawner: spawner()? })
+            Self::sharing(Shared::new(scope))
         }
 
         #[cfg(test)]
         pub(super) fn healthy(&self) -> bool {
-            self.healthy.load(Ordering::Acquire)
+            self.shared.healthy()
         }
 
         fn spawn_on_spawner(&self, command: std::process::Command) -> Option<std::io::Result<std::process::Child>> {
@@ -523,22 +730,13 @@ mod linux {
         }
 
         fn spawn(&self, request: &SpawnHookRequest<'_>) -> SpawnHookOutcome {
-            let scoped = thread_of(&request.env).is_some() && self.healthy.load(Ordering::Acquire) && startable(request.program, request.cwd, &request.env);
-            let mut spawned = self.spawn_on_spawner(command_for(request, scoped.then_some(&self.scope)));
+            let scoped = thread_of(&request.env).is_some() && self.shared.healthy() && startable(request.program, request.cwd, &request.env);
+            let mut spawned = self.spawn_on_spawner(command_for(request, scoped.then_some(&self.shared.scope)));
             let mut in_scope = scoped;
             if scoped && let Some(Err(scoped_error)) = &spawned {
-                // Tried again directly. Turned direct for good only when
-                // `systemd-run` itself is what failed: gone (removed since,
-                // or no longer runnable), or the run started without it for
-                // no passing reason. A run that fails for its own (its
-                // folder gone) or the system's (out of processes, files or
-                // memory) leaves the scope as it was.
-                let passing = matches!(scoped_error.raw_os_error(), Some(libc::EAGAIN | libc::EMFILE | libc::ENFILE | libc::ENOMEM));
+                // Tried again directly.
                 let direct = self.spawn_on_spawner(command_for(request, None));
-                if !crate::setup::runnable(&self.scope.run) || (matches!(direct, Some(Ok(_))) && !passing) {
-                    self.healthy.store(false, Ordering::Release);
-                    tracing::warn!(run = %self.scope.run.display(), error = %scoped_error, "systemd-run did not start: thread runs start in the node's own unit from now on");
-                }
+                self.shared.did_not_start(scoped_error, matches!(direct, Some(Ok(_))));
                 spawned = direct;
                 in_scope = false;
             }
@@ -564,7 +762,7 @@ mod linux {
                 exit_watch: Box::new(watch),
             };
             let started = Instant::now();
-            let (scope, healthy) = (self.scope.clone(), self.healthy.clone());
+            let shared = self.shared.clone();
             let reaped = std::thread::Builder::new().name("pill-scope-reaper".into()).spawn(move || {
                 let status = match child.wait() {
                     Ok(status) => status,
@@ -573,9 +771,8 @@ mod linux {
                 };
                 let _ = said.write_all(&status.into_raw().to_ne_bytes());
                 drop(said);
-                if in_scope && !status.success() && started.elapsed() < EARLY && healthy.load(Ordering::Acquire) && !scope_starts(&scope) {
-                    healthy.store(false, Ordering::Release);
-                    tracing::warn!(run = %scope.run.display(), "a scope no longer starts: thread runs start in the node's own unit from now on");
+                if in_scope && !status.success() && started.elapsed() < EARLY {
+                    shared.check_again();
                 }
             });
             if let Err(error) = reaped {
@@ -590,7 +787,7 @@ mod linux {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A folder of a test's own, never shared with another run.
@@ -631,13 +828,17 @@ mod tests {
 
     #[test]
     fn a_scope_is_run_in_place_under_the_nodes_manager() {
-        let user = Scope { run: "/usr/bin/systemd-run".into(), manager: Manager::User, bus: Vec::new() };
-        assert_eq!(user.words(Some("thr_01ABC")), ["--user", "--scope", "--quiet", "--collect", "--description=Pill thread thr_01ABC", "--"]);
+        let user = Scope { run: "/usr/bin/systemd-run".into(), manager: Manager::User, bus: Vec::new(), literal: false };
+        assert_eq!(user.words(Some(For::Thread("thr_01ABC"))), ["--user", "--scope", "--quiet", "--collect", "--description=Pill thread thr_01ABC", "--"]);
         let system = Scope { manager: Manager::System, ..user };
         assert_eq!(system.words(None), ["--scope", "--quiet", "--collect", "--"]);
         // Nothing but letters, digits, `-` and `_` of a thread's id reaches systemd.
-        assert_eq!(system.words(Some("a b;$(x)\n")), ["--scope", "--quiet", "--collect", "--description=Pill thread abx", "--"]);
-        assert_eq!(system.words(Some(" ;")), ["--scope", "--quiet", "--collect", "--"]);
+        assert_eq!(system.words(Some(For::Thread("a b;$(x)\n"))), ["--scope", "--quiet", "--collect", "--description=Pill thread abx", "--"]);
+        assert_eq!(system.words(Some(For::Thread(" ;"))), ["--scope", "--quiet", "--collect", "--"]);
+        assert_eq!(system.words(Some(For::Job("job_01ABC"))), ["--scope", "--quiet", "--collect", "--description=Pill job job_01ABC", "--"]);
+        // One that can be told to leave a `$` alone is.
+        let literal = Scope { literal: true, ..system };
+        assert_eq!(literal.words(None), ["--scope", "--quiet", "--collect", "--expand-environment=no", "--"]);
     }
 
     #[test]
@@ -737,7 +938,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    mod linux {
+    pub(crate) mod linux {
         use super::super::linux::*;
         use super::super::*;
         use super::scratch;
@@ -749,7 +950,7 @@ mod tests {
         /// A stand-in for `systemd-run`: it notes its words in `said`, then
         /// runs the program in place, as `--scope` does; or, `failing`,
         /// says what `systemd-run` says when no scope starts.
-        fn fake_run(dir: &Path, failing: bool) -> PathBuf {
+        pub(crate) fn fake_run(dir: &Path, failing: bool) -> PathBuf {
             let run = dir.join("systemd-run");
             let said = dir.join("said");
             let body = if failing {
@@ -796,7 +997,7 @@ mod tests {
         #[test]
         fn a_threads_run_starts_in_a_scope_in_place() {
             let dir = scratch();
-            let scope = Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: vec![("XDG_RUNTIME_DIR".into(), "/run/user/7".into())] };
+            let scope = Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: vec![("XDG_RUNTIME_DIR".into(), "/run/user/7".into())], literal: false };
             let hook = ScopeHook::new(scope).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("echo \"$$ $PILL_THREAD $XDG_RUNTIME_DIR $(cut -d' ' -f5 /proc/$$/stat)\"; exit 3")];
             let (pid, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
@@ -810,7 +1011,7 @@ mod tests {
         #[test]
         fn a_run_for_no_thread_starts_directly() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new(), literal: false }).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("echo direct")];
             let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(None))));
             assert_eq!((out.trim(), status), ("direct", 0));
@@ -820,7 +1021,7 @@ mod tests {
         #[test]
         fn a_program_that_cannot_start_fails_as_it_would_have() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::System, bus: Vec::new(), literal: false }).unwrap();
             let mut asked = request(&[], thread_env(Some("thr_1")));
             asked.program = OsStr::new("/nonexistent/agent");
             match hook.spawn(&asked) {
@@ -834,7 +1035,7 @@ mod tests {
         fn a_scope_that_stops_starting_turns_runs_direct() {
             let dir = scratch();
             let run = fake_run(dir.as_path(), true);
-            let scope = Scope { run, manager: Manager::User, bus: Vec::new() };
+            let scope = Scope { run, manager: Manager::User, bus: Vec::new(), literal: false };
             assert!(!scope_starts(&scope));
             let hook = ScopeHook::new(scope).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("echo ran")];
@@ -852,7 +1053,7 @@ mod tests {
         #[test]
         fn a_run_that_fails_for_its_own_reasons_keeps_the_scope() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new(), literal: false }).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("echo ran")];
             let gone = dir.as_path().join("gone");
             let mut asked = request(&args, thread_env(Some("thr_1")));
@@ -895,7 +1096,7 @@ mod tests {
         #[test]
         fn a_hooked_child_ends_with_the_node() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new(), literal: false }).unwrap();
             let exe = std::env::current_exe().unwrap();
             // A filter matching no test: were the probe ever gone, the child
             // would end at once, never run this whole suite again.
@@ -915,7 +1116,7 @@ mod tests {
         #[test]
         fn a_hooked_child_outlives_its_hook() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new(), literal: false }).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("exec sleep 30")];
             let outcome = hook.spawn(&request(&args, thread_env(Some("thr_1"))));
             let SpawnHookOutcome::Spawned(spawned) = &outcome else { panic!("not spawned: {outcome:?}") };
@@ -937,13 +1138,13 @@ mod tests {
         #[test]
         fn a_scope_that_starts_is_found_to() {
             let dir = scratch();
-            assert!(scope_starts(&Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new() }));
+            assert!(scope_starts(&Scope { run: fake_run(dir.as_path(), false), manager: Manager::User, bus: Vec::new(), literal: false }));
         }
 
         #[test]
         fn a_missing_systemd_run_turns_runs_direct() {
             let dir = scratch();
-            let hook = ScopeHook::new(Scope { run: dir.as_path().join("gone"), manager: Manager::User, bus: Vec::new() }).unwrap();
+            let hook = ScopeHook::new(Scope { run: dir.as_path().join("gone"), manager: Manager::User, bus: Vec::new(), literal: false }).unwrap();
             let args = [OsStr::new("-c"), OsStr::new("echo ran")];
             let (_, out, status) = ended(hook.spawn(&request(&args, thread_env(Some("thr_1")))));
             assert_eq!((out.trim(), status), ("ran", 0));
