@@ -1739,6 +1739,20 @@ pub(crate) fn turn_frame_id(thread: &ThreadId, turn: Option<&str>, message: &str
     }
 }
 
+/// The id of the frame that makes a thread on its node for a turn's
+/// message, named for the turn as well, as [`turn_frame_id`] is: a node
+/// does a frame id once and answers it again as it did, so a thread whose
+/// making failed in one turn (a repository with no commit yet, a folder not
+/// mounted, git out of time) must be made afresh under a new id in the
+/// next, never handed that turn's failure again. Its thread stays second,
+/// as [`Runner::on_applied`] reads it.
+pub(crate) fn create_frame_id(thread: &ThreadId, turn: Option<&str>, message: &str) -> String {
+    match turn {
+        Some(turn) => format!("create:{thread}:{turn}:{message}"),
+        None => format!("create:{thread}:{message}"),
+    }
+}
+
 /// The record's id for taking a message out of a thread's queue once its
 /// node has it: named for the turn too, so the same message id taken in
 /// another turn is never mistaken for one the record has done.

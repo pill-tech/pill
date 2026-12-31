@@ -4183,7 +4183,10 @@ impl Runner {
             if let Some(quick) = by_model {
                 self.hold_naming(thread, &message, rename, quick);
             }
-            let id = format!("create:{thread}:{}", message.id);
+            // Named for this turn: one whose making failed before is made
+            // afresh, and what was said of that failure is let go with it.
+            let id = create_frame_id(thread, row.turn.as_ref().map(ToString::to_string).as_deref(), &message.id);
+            self.unmade.remove(thread);
             // Readers share the folder it was started in; a thread that
             // edits gets a worktree of its own made from it. A thread is
             // never made from an imported past session: those are Memory

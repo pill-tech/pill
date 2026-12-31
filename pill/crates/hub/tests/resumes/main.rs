@@ -8,6 +8,7 @@
 mod common;
 
 mod content_blocked_resume;
+mod create_thread_retry;
 mod file_decode_resume;
 mod p1_retry_and_ag_feedback;
 mod prompt_persisted_retry;

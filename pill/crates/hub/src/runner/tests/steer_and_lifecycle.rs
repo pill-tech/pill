@@ -1436,6 +1436,30 @@ fn a_stop_while_waiting_to_run_again_never_takes_a_node_ends_id() {
     assert_eq!(crate::discussion_refresh::ended_seq(&by(old.clone()), &thread), None, "{old}");
 }
 
+/// A thread's making is named for its turn as its turn frame is: the same
+/// message made in another turn comes under another id, so a node that has
+/// done the first (and failed it: a repository with no commit yet) makes it
+/// afresh rather than answer the old failure again. With no turn it reads
+/// as it always did, and either way its kind and thread come first, as
+/// `on_applied` reads them.
+#[test]
+fn a_threads_making_is_named_for_its_turn_and_read_back_by_its_thread() {
+    let thread = ThreadId::parse("thr_01M97WCGQX70WNPKFT326MT4J9").unwrap();
+    let (first, second) = ("trn_01M97WB894DPXTHJX8MZNCYCZZ", "trn_01M97WB894DPXTHJX8MZNCYCZY");
+    let message = "01M97WCGQX70WNPKFT326MT4J0";
+    let once = super::super::create_frame_id(&thread, Some(first), message);
+    let again = super::super::create_frame_id(&thread, Some(second), message);
+    assert_eq!(once, format!("create:{thread}:{first}:{message}"));
+    assert_ne!(once, again, "the same message in two turns: two frames");
+    assert_eq!(super::super::create_frame_id(&thread, None, message), format!("create:{thread}:{message}"), "no turn: as before");
+    for id in [&once, &again, &super::super::create_frame_id(&thread, None, message)] {
+        let mut parts = id.splitn(3, ':');
+        assert_eq!((parts.next(), parts.next().map(ThreadId::parse).and_then(Result::ok)), (Some("create"), Some(thread.clone())), "{id}");
+    }
+    // Never mistaken for a turn frame of the same turn and message.
+    assert_ne!(once, super::super::turn_frame_id(&thread, Some(first), message));
+}
+
 /// B67 follow-up (P2-1): what is folded into a running turn goes behind
 /// the message its node was handed for that very turn, open there or not:
 /// a held turn's stop ends it with nothing open and nothing handed, its
