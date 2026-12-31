@@ -47,14 +47,18 @@ const stop = new AbortController();
 let script = null;
 /** A hub's id as a pill.link pairing keeps it: what a device registers for pushes with. */
 const HUB_ID = "abcdefghijklmnopqrstuvwxyz234567";
-/** The page loaded again as the app's on `over`; `kept`: what the device kept from before; `direct`: paired by the hub's own address. */
-async function open(over, { kept = null, direct = false } = {}) {
+/** The app up in a page loaded anew. */
+const LOADED = `!!window.__push && typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col, .main')`;
+/** The member's notifications, on or off on every device, as Settings sets them. */
+const allow = (on) => app.run(`__pill.the().send("member.set_notification_prefs", { enabled: ${on} }).answer.then((a) => a.ok || Promise.reject(new Error(JSON.stringify(a))))`);
+/** The page loaded again as the app's on `over`; `kept`: what the device kept from before; `direct`: paired by the hub's own address; `at`: where it opens. */
+async function open(over, { kept = null, direct = false, at = "#/" } = {}) {
   if (script) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
-  await app.run(`(${kept === null ? `localStorage.removeItem('pill.mobilePushPrompted')` : `localStorage.setItem('pill.mobilePushPrompted', ${J(kept)})`}, location.hash = '#/', true)`);
+  await app.run(`(${kept === null ? `localStorage.removeItem('pill.mobilePushPrompted')` : `localStorage.setItem('pill.mobilePushPrompted', ${J(kept)})`}, location.hash = ${J(at)}, true)`);
   ({ identifier: script } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: SHELL(over) }));
   await app.run(`((c) => (${direct} ? delete c.hubId : (c.hubId = ${J(HUB_ID)}), localStorage.setItem('pill.hub', JSON.stringify(c)), true))(JSON.parse(localStorage.getItem('pill.hub')))`);
   await app.send("Page.reload");
-  await app.until(`!!window.__push && typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col')`, 30_000);
+  await app.until(LOADED, 30_000);
 }
 
 before(async () => {
@@ -75,15 +79,15 @@ test("up by itself once synced, the focus on Not now; put away, it is noted and 
   await app.until(UP, 10_000);
   assert.equal(await app.run(KEPT), null, "shown is not answered");
   const words = await app.run(`document.querySelector('.u-sheet.mpp').innerText`);
-  assert.deepEqual(words.split("\n").map((l) => l.trim()).filter(Boolean).sort(), ["Get notified about approvals, assistant replies, and finished work.", "Not now", "Turn on", "Turn on notifications"]);
+  assert.deepEqual(words.split("\n").map((l) => l.trim()).filter(Boolean).sort(), ["Approvals, assistant replies, and finished work.", "Not now", "Turn on", "Turn on notifications"]);
   await app.until(`document.activeElement?.classList.contains('mpp-no')`, 3_000);
-  assert.equal(await app.run(`document.getElementById(document.querySelector('.u-sheet.mpp').getAttribute('aria-describedby'))?.innerText`), "Get notified about approvals, assistant replies, and finished work.");
+  assert.equal(await app.run(`document.getElementById(document.querySelector('.u-sheet.mpp').getAttribute('aria-describedby'))?.innerText`), "Approvals, assistant replies, and finished work.");
   await app.run(press(".mpp-no"));
   await app.until(`!(${UP})`, 5_000);
   assert.equal(await app.run(KEPT), "1");
   assert.deepEqual(await app.run(`window.__push.calls`), [], "the system was not asked");
   await app.send("Page.reload");
-  await app.until(`!!window.__push && typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col')`, 30_000);
+  await app.until(LOADED, 30_000);
   await wait(NEVER_MS);
   assert.equal(await app.run(UP), false, "not at the next start");
 });
@@ -157,11 +161,141 @@ test("asked before, whatever was said: never offered", async () => {
   }
 });
 
-test("paired by the hub's own address, with no hub id to register with: never offered, and nothing noted", async () => {
+test("paired by the hub's own address: offered once the workspace's row says the hub's id, and registered with it", async () => {
   await open({}, { direct: true });
+  await app.until(UP, 10_000);
+  const hub = await app.run(`__pill.the().row("workspace", "workspace").connection.relay.hub_id`);
+  assert.match(hub, /^[a-z2-7]{32}$/);
+  assert.notEqual(hub, HUB_ID, "the row's own, never the stand-in's");
+  await app.run(press(".mpp-go"));
+  await app.until(`!(${UP})`, 5_000);
+  await app.until(`${calls("register")}.length > 0`, 3_000);
+  assert.equal((await app.run(calls("register")))[0][1], hub);
+});
+
+test("no hub id known: never offered, and nothing noted; offered once it is", async () => {
+  // Held on Settings' own page of it while the copy's workspace row is made one that says no id.
+  await open({}, { direct: true, at: "#/settings/notifications" });
+  await app.run(`(() => { const p = __pill.the(), row = p.row; window.__none = true; p.row = function (kind, key) { const r = row.call(this, kind, key); return kind === "workspace" && window.__none && r ? { ...r, connection: { ...r.connection, relay: { ...r.connection.relay, hub_id: null } } } : r; }; return true; })()`);
+  // The member's row changed, so what the offer waits for is read again.
+  const again = async () => (await allow(false), await allow(true));
+  try {
+    await again();
+    await app.run(`(location.hash = '#/', true)`);
+    await wait(NEVER_MS);
+    assert.equal(await app.run(UP), false);
+    assert.equal(await app.run(KEPT), null, "still to be offered once it can register");
+    await app.run(`(window.__none = false, true)`);
+    await again();
+    await app.until(UP, 10_000);
+  } finally {
+    await allow(true);
+  }
+});
+
+test("notifications off: not offered, and nothing noted; turned on, it comes up", async () => {
+  try {
+    await allow(false);
+    await open({});
+    await wait(NEVER_MS);
+    assert.equal(await app.run(UP), false);
+    assert.equal(await app.run(KEPT), null);
+    await allow(true);
+    await app.until(UP, 10_000);
+    // Off again under it, elsewhere: gone, with no answer given.
+    await allow(false);
+    await app.until(`!(${UP})`, 5_000);
+    assert.equal(await app.run(KEPT), null);
+  } finally {
+    await allow(true);
+  }
+});
+
+test("the first sync's screen, and the setup guide, take it down with no answer given; after either it is back", async () => {
+  await open({});
+  await app.until(UP, 10_000);
+  await app.run(`__pill.showSync({ phase: "first", initial: true }).then(() => true)`);
+  await app.until(`!(${UP})`, 5_000);
+  await app.run(`__pill.showSync(null).then(() => true)`);
+  await app.until(UP, 10_000);
+  await app.run(`(__pill.onboarding.open(), true)`);
+  await app.until(`location.hash.includes('onboarding') && !(${UP})`, 5_000);
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false, "never over the guide");
+  await app.run(`(location.hash = '#/', true)`);
+  await app.until(UP, 10_000);
+  assert.equal(await app.run(KEPT), null);
+});
+
+test("gone elsewhere with it up: as it comes up, nothing; later it goes with no answer noted, and is back at the next start", async () => {
+  await open({});
+  await app.until(UP, 10_000);
+  await app.run(`(location.hash = '#/settings/devices', true)`);
+  await wait(500);
+  assert.equal(await app.run(UP), true, "the app finding its first screen");
+  await wait(3_000);
+  await app.run(`(location.hash = '#/', true)`);
+  await app.until(`!(${UP})`, 5_000);
+  assert.equal(await app.run(KEPT), null, "gone elsewhere is no answer");
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false, "not again on this page");
+  await app.send("Page.reload");
+  await app.until(LOADED, 30_000);
+  await app.until(UP, 10_000);
+});
+
+test("pulled down is Not now", async () => {
+  await open({});
+  await app.until(UP, 10_000);
+  await wait(500);
+  await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  try {
+    const { x, y } = await app.run(`(() => { const r = document.querySelector('.u-sheet.mpp .u-grab').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 2 }; })()`);
+    await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 12; i++) {
+      await app.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + i * 15 }] });
+      await wait(16);
+    }
+    await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await app.until(`!(${UP})`, 5_000);
+    assert.equal(await app.run(KEPT), "1");
+  } finally {
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
+});
+
+test("on Settings' own page of it: never over it; left, it comes up", async () => {
+  await open({}, { at: "#/settings/notifications" });
+  await app.until(`!!document.querySelector('.nt-allow')`, 15_000);
   await wait(NEVER_MS);
   assert.equal(await app.run(UP), false);
-  assert.equal(await app.run(KEPT), null, "still to be offered once it can register");
+  await app.run(`(location.hash = '#/', true)`);
+  await app.until(UP, 10_000);
+});
+
+test("Allow pressed in Settings: the offer never comes up under the system's own ask, nor after the grant", async () => {
+  await open({ answer: null }, { at: "#/settings/notifications" });
+  await app.until(`!!document.querySelector('.nt-allow')`, 15_000);
+  await app.run(press(".nt-allow"));
+  await app.until(`!!window.__push.reply`, 5_000);
+  await app.run(`(location.hash = '#/', true)`);
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false, "the system is asking");
+  await app.run(`(window.__push.reply(), true)`);
+  await app.until(`${calls("register")}.length > 0`, 3_000);
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false, "granted");
+  assert.equal((await app.run(calls("ask"))).length, 1);
+});
+
+test("allowed in the sheet, Settings' page under it says so", async () => {
+  await open({}, { at: "#/settings/notifications" });
+  await app.until(`!!document.querySelector('.nt-allow')`, 15_000);
+  await app.run(`(__pill.showMobilePushPrompt(true), true)`);
+  await app.until(UP, 5_000);
+  await app.run(press(".mpp-go"));
+  await app.until(`!(${UP})`, 5_000);
+  await app.until(`!document.querySelector('.nt-allow')`, 3_000);
 });
 
 test("Settings' Allow registers the device at once too", async () => {

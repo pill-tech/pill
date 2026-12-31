@@ -25,7 +25,6 @@ function launch({ kind = "ios", updates = true, state = "prompt", answer = () =>
     prompted: () => kept.prompted,
     mark: () => (w.log.push("mark"), (kept.prompted = true)),
     held: () => w.held,
-    granted: () => w.log.push("granted"),
     changed: (p) => (w.prompt = p),
     later: (fn, ms) => {
       const id = ++n;
@@ -148,6 +147,51 @@ test("Not now: noted at once, and never offered again, on this page or a later s
   assert.deepEqual(next.log, [], "the device is not even asked");
 });
 
+test("the member gone elsewhere with it up: no answer, so not again on this page, and offered at the next start", async () => {
+  const w = launch();
+  w.p.leave();
+  await w.ready();
+  assert.equal(w.prompt.up, true, "nothing to leave before it is up");
+  w.p.leave();
+  assert.equal(w.prompt.up, false);
+  assert.equal(w.kept.prompted, false);
+  await w.ready(false);
+  await w.ready();
+  assert.equal(w.prompt.up, false, "not again on this page");
+  const next = launch({ kept: w.kept });
+  await next.ready();
+  assert.equal(next.prompt.up, true);
+  // The system asking is an answer under way: going elsewhere takes nothing down.
+  let answer;
+  next.answer = () => new Promise((r) => (answer = r));
+  const asked = next.p.turnOn();
+  await settle();
+  next.p.leave();
+  assert.deepEqual(next.prompt, { up: true, asking: true });
+  answer("granted");
+  await asked;
+  assert.equal(next.prompt.up, false);
+});
+
+test("the host's gates: each one alone keeps it down, and nothing after the first that does is read", () => {
+  const line = { synced: true, gate: false, member: true, signedOut: false };
+  assert.equal(L.connected(line), true);
+  for (const off of [{ synced: false }, { gate: true }, { member: false }, { signedOut: true }]) assert.equal(L.connected({ ...line, ...off }), false, JSON.stringify(off));
+  const open = { settled: true, guideDecided: true, onboarding: false, wanted: true, registers: true };
+  const ask = (over = {}) => {
+    const read = [];
+    const at = { ...open, ...over };
+    return { may: L.mayOffer(Object.fromEntries(Object.keys(at).map((k) => [k, () => (read.push(k), at[k])]))), read };
+  };
+  assert.equal(ask().may, true);
+  // Notifications off (false), and the rows that say so not come yet (null).
+  for (const [k, v] of [["settled", false], ["guideDecided", false], ["onboarding", true], ["wanted", false], ["wanted", null], ["registers", false]]) {
+    const { may, read } = ask({ [k]: v });
+    assert.equal(may, false, `${k}: ${v}`);
+    assert.equal(read.at(-1), k);
+  }
+});
+
 test("Turn on: noted before the system asks, once however often pressed, not put away while it asks, then gone", async () => {
   const w = launch();
   await w.ready();
@@ -163,7 +207,7 @@ test("Turn on: noted before the system asks, once however often pressed, not put
   answer("granted");
   await first;
   assert.deepEqual(w.prompt, { up: false, asking: false });
-  assert.deepEqual(w.log, ["mark", "ask", "granted"]);
+  assert.deepEqual(w.log, ["mark", "ask"]);
 });
 
 test("the app closed while the system asks: the next start does not offer it again", async () => {
@@ -176,13 +220,15 @@ test("the app closed while the system asks: the next start does not offer it aga
   assert.equal(next.prompt.up, false);
 });
 
-test("refused, or the ask failed: gone, and nothing is registered", async () => {
+test("refused, or the ask failed: gone, and never offered again", async () => {
   for (const answer of [() => "denied", () => "prompt", () => Promise.reject(new Error("gone"))]) {
     const w = launch({ answer });
     await w.ready();
     await w.p.turnOn();
     assert.deepEqual(w.prompt, { up: false, asking: false });
-    assert.ok(!w.log.includes("granted"));
+    await w.ready(false);
+    await w.ready();
+    assert.equal(w.prompt.up, false);
   }
 });
 
@@ -204,23 +250,24 @@ test("by hand: up and down whatever the gates say, and stop ends every wait", as
 
 /** `mobilePushPrompt.ts` with the page, the app's plugin and the shell stood in for (`g`). */
 async function wired() {
-  const g = (globalThis.__pushTest = { calls: [], locked: false, dictating: "idle", held: null, staged: null, kept: new Map(), answer: "granted" });
+  const g = (globalThis.__pushTest = { calls: [], locked: false, dictating: "idle", held: null, staged: null, kept: new Map(), answer: "granted", state: "prompt", screen: { kind: "none" } });
   g.platform = {
     kind: "ios",
     otaGetState: async () => ({ enabled: true }),
-    push: { permission: async (request) => (g.calls.push([request ? "ask" : "read", g.kept.get("pill.mobilePushPrompted") ?? null]), request ? g.answer : "prompt") },
+    push: { permission: async (request) => (g.calls.push([request ? "ask" : "read", g.kept.get("pill.mobilePushPrompted") ?? null]), request ? g.answer : g.state) },
   };
   globalThis.localStorage = { getItem: (k) => g.kept.get(k) ?? null, setItem: (k, v) => void g.kept.set(k, v) };
   globalThis.document = { visibilityState: "visible" };
-  const [P] = await loadMany(["shell/mobilePushPrompt"], {
+  const [P, S] = await loadMany(["shell/mobilePushPrompt", "shell/pushPermission"], {
     "../dictation/record": "const dictation = () => globalThis.__pushTest.dictating;",
     "../platform": "const getPlatform = () => globalThis.__pushTest.platform;",
+    "../route": "const place = () => ({ project: null, screen: globalThis.__pushTest.screen });",
     "./appLockState": "const appLocked = () => globalThis.__pushTest.locked;",
     "./mobileOta": "const otaPrompt = () => ({ staged: globalThis.__pushTest.staged });",
     "./pushRegistration": "const refreshPushRegistration = () => globalThis.__pushTest.calls.push(['refresh']);",
     "./whatsNewState": "const whatsNewHeld = () => globalThis.__pushTest.held;",
   });
-  return { g, P };
+  return { g, P, S };
 }
 
 test("on the page: each thing that holds it does, and it comes up within a second of the last", async () => {
@@ -233,7 +280,8 @@ test("on the page: each thing that holds it does, and it comes up within a secon
       ["dictation", () => (g.dictating = "idle"), () => (g.held = "typing")],
       ["typing", () => (g.held = null), () => (g.staged = { version: "1" })],
       ["the app's own update", () => (g.staged = null), () => (document.visibilityState = "hidden")],
-      ["the app put away", () => (document.visibilityState = "visible"), () => {}],
+      ["the app put away", () => (document.visibilityState = "visible"), () => (g.screen = { kind: "settings-page", area: "notifications", path: ["devices", "dev_1"] })],
+      ["Settings' Notifications", () => (g.screen = { kind: "settings-page", area: "devices" }), () => {}],
     ];
     for (const [what, free, next] of holds) {
       await new Promise((r) => setTimeout(r, L.PUSH_PROMPT_RETRY_MS + 100));
@@ -256,6 +304,56 @@ test("on the page: Turn on keeps the note before the system asks, then registers
   await P.turnOnPush();
   assert.deepEqual(g.calls, [["read", null], ["ask", "1"], ["refresh"]]);
   assert.equal(P.pushPrompt().up, false);
+});
+
+test("on the page: while Settings has the system ask, it waits; granted there, it never comes and the device registers once", async () => {
+  const { g, P, S } = await wired();
+  try {
+    let answer;
+    g.answer = new Promise((r) => (answer = r));
+    const asked = S.askPushPermission();
+    P.pushPromptReady(true);
+    await new Promise((r) => setTimeout(r, L.PUSH_PROMPT_RETRY_MS + 100));
+    assert.equal(P.pushPrompt().up, false);
+    assert.deepEqual(g.calls, [["ask", null]], "the permission still reads as never asked: not even read");
+    g.state = "granted";
+    answer("granted");
+    assert.equal(await asked, "granted");
+    await new Promise((r) => setTimeout(r, L.PUSH_PROMPT_RETRY_MS + 100));
+    assert.equal(P.pushPrompt().up, false);
+    assert.deepEqual(g.calls, [["ask", null], ["refresh"], ["read", null]]);
+  } finally {
+    P.stopPushPrompt();
+  }
+});
+
+test("on the page: Settings reads what the sheet's ask was answered, and a read under way across the ask changes nothing", async () => {
+  const { g, P, S } = await wired();
+  assert.equal(S.pushPermission(), null);
+  await S.readPushPermission();
+  assert.equal(S.pushPermission(), "prompt");
+  P.showMobilePushPrompt(true);
+  let late;
+  const read = g.platform.push.permission;
+  g.platform.push.permission = (request) => (request ? read(request) : new Promise((r) => (late = r)));
+  const reading = S.readPushPermission();
+  await P.turnOnPush();
+  assert.equal(S.pushPermission(), "granted");
+  late("prompt");
+  await reading;
+  assert.equal(S.pushPermission(), "granted");
+  assert.equal(S.pushAsking(), false);
+});
+
+test("on the page: refused, or an ask that failed, registers nothing and holds nothing after", async () => {
+  const { g, S } = await wired();
+  g.answer = "denied";
+  assert.equal(await S.askPushPermission(), "denied");
+  g.answer = Promise.reject(new Error("gone"));
+  await assert.rejects(S.askPushPermission());
+  assert.equal(S.pushAsking(), false);
+  assert.equal(S.pushPermission(), "denied");
+  assert.ok(!g.calls.some(([c]) => c === "refresh"));
 });
 
 test("on the page: storage that cannot be read offers nothing, rather than at every start", async () => {

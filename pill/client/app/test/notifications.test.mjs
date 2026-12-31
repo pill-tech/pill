@@ -17,6 +17,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // A screen of Settings is read as the English it says; the shell is read with its keys.
 const source = (path) => ((text) => (path.startsWith("settings/") ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
+const offer = await load("shell/mobilePushPromptLogic");
 const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
 const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
 const [{ shell: SHELL_WORDS }] = await loadMany(["i18n/catalogs/en/shell"]);
@@ -1416,6 +1417,7 @@ function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
     r,
     at,
     off,
+    shell,
     watching: () => watched.has("workspace/workspace"),
     /** The workspace row as the copy says it now (null: not held yet). */
     async come(row) {
@@ -1467,6 +1469,20 @@ test("push: signed out, a device paired directly is let go of though the workspa
   assert.deepEqual([s.said.unregister, s.said.unregisteredDevice, sh.r.registered()], [1, 1, false]);
   await sh.come(workspaceOf(HUB));
   assert.equal(s.said.register.length, 1, "nor registered again by the row");
+});
+
+test("the phone's one offer waits for the hub's id: a workspace row still coming, or one that says none, offers nothing", async () => {
+  const s = standIn("ios");
+  const sh = shellPush(s);
+  const may = () => offer.mayOffer({ settled: () => true, guideDecided: () => true, onboarding: () => false, wanted: sh.shell.pushWanted, registers: () => sh.shell.pushIds() !== null });
+  await settle();
+  assert.deepEqual([sh.shell.pushWanted(), may()], [null, false], "not come yet");
+  await sh.come(workspaceOf(undefined));
+  assert.deepEqual([sh.shell.pushWanted(), may()], [true, false], "come, and it says none");
+  await sh.come(workspaceOf(HUB));
+  assert.equal(may(), true);
+  sh.at.rows["member/mem_1"] = { notification_prefs: { enabled: false } };
+  assert.equal(may(), false, "notifications off");
 });
 
 test("push: a pill.link pairing registers with its own id at once, the workspace row not come", async () => {

@@ -27,15 +27,13 @@ export interface PushPromptDeps {
    * (F-Droid's has neither), which could be granted the permission and never get a push.
    */
   takesUpdates(): Promise<boolean>;
-  /** The system's permission; `request` has it ask. */
+  /** The system's permission; `request` has it ask, and registers the device once granted. */
   permission(request: boolean): Promise<PermissionState>;
   /** Whether it was answered on this device before, and noting that it is. */
   prompted(): boolean;
   mark(): void;
   /** Whether the member is in the middle of something the sheet would interrupt. */
   held(): boolean;
-  /** The permission was just granted. */
-  granted(): void;
   changed(prompt: PushPrompt): void;
   /** Runs `fn` after `ms`; undone by what it returns. */
   later(fn: () => void, ms: number): () => void;
@@ -46,12 +44,29 @@ export interface PushPrompter {
   ready(on: boolean): void;
   /** Not now, however it is said. */
   dismiss(): void;
+  /** The member went elsewhere with it up, and never answered: gone while this page lasts, offered again at the next start. */
+  leave(): void;
   /** Turn on: the system asks. */
   turnOn(): Promise<void>;
   /** Up or down by hand, whatever the gates say (`__pill.showMobilePushPrompt`). */
   put(up: boolean): void;
   stop(): void;
 }
+
+/** What the sheet's host reads of the app, each asked only once those before it hold. */
+export interface PushPromptGates {
+  /** Connected and synced for a moment, a member signed in (`connected`). */
+  settled(): boolean;
+  /** The setup guide has opened by itself, or never will. */
+  guideDecided(): boolean;
+  onboarding(): boolean;
+  /** Whether notifications are on for this device: null until its rows are in the copy. */
+  wanted(): boolean | null;
+  /** Whether the hub's id is known, without which nothing registers. */
+  registers(): boolean;
+}
+export const connected = (s: { synced: boolean; gate: boolean; member: boolean; signedOut: boolean }): boolean => s.synced && !s.gate && s.member && !s.signedOut;
+export const mayOffer = (g: PushPromptGates): boolean => g.settled() && g.guideDecided() && !g.onboarding() && g.wanted() === true && g.registers();
 
 /** Whether this device could be asked at all: a phone's app that gets pushes, whose system was never asked. */
 export async function mayPrompt(deps: Pick<PushPromptDeps, "kind" | "takesUpdates" | "permission">): Promise<boolean> {
@@ -118,18 +133,24 @@ export function makePushPrompter(deps: PushPromptDeps): PushPrompter {
       up = false;
       say();
     },
+    leave() {
+      if (!up || asking) return;
+      rest();
+      over = true;
+      up = false;
+      say();
+    },
     async turnOn() {
       if (!up || asking) return;
       answered();
       asking = true;
       say();
-      const state = await Promise.resolve()
+      await Promise.resolve()
         .then(() => deps.permission(true))
-        .catch((): PermissionState => "denied");
+        .catch(() => undefined);
       up = false;
       asking = false;
       say();
-      if (state === "granted") deps.granted();
     },
     put(on) {
       rest();
