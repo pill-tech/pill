@@ -192,6 +192,13 @@ test("a send in a model's own words is counted as sent; a look or a draft in the
     "Forward the receipt to accounting", "Forwarded the receipt to accounting", "Forward Dana's receipt to accounting", "Forward Dana\u2019s receipt to accounting",
     "Text Dana the address", "Texted Dana the address", "Text them the address", "Notified Dana of the delay", "Notifying Dana of the delay",
     "Remind Dana about dinner", "Told Dana the address", "Responded to Dana", "Resent the invoice", "Email the draft to Dana",
+    // Whom it is for, however they are written.
+    "Email dana@example.com the invoice", "Email dana.reyes+work@mail.example.co.uk about lunch", "Email José the invoice", "Email Jose\u0301 the invoice", "Email Łukasz Żak the invoice",
+    "Email Zoë's receipt to accounting", "Text O'Brien the address", "Email Anne-Marie about lunch", "Email 李雷 the invoice", "Text mom the address", "Text dad about dinner", "Text Mom the address",
+    "Email Dana with the invoice", "Email dana@example.com with the invoice", "Email Dana and Sam the invoice", "Email Dana and Sam Reyes about lunch", "Email Dana and ask about lunch", "Email Dana to confirm lunch",
+    // Mail itself, sent on to someone.
+    "Forwarded emails to Dana", "Forwarded emails from accounting to Dana", "Emailed search results to Dana", "Emailed drafts to Dana", "Forwarded the emails from accounting",
+    "Replied to Dana", "Replied when Dana asked", "Messaged Dana", "Messaged thread 12 about the fix", "Told Dana when lunch is", "Notified the team when the build ended", "Notified support",
   ]) {
     assert.equal(line(text), "Sent a message", text);
     assert.equal(line(text, "failed"), "Tried to send a message", text);
@@ -199,6 +206,13 @@ test("a send in a model's own words is counted as sent; a look or a draft in the
   for (const text of [
     "Email folders", "Email inbox check", "Email search for the invoice", "Email OTP lookup", "Email Search", "Email Triage for Monday", "Email draft to Dana", "Replied draft for Dana", "Messaged search for Dana",
     "Text search in the chat", "Forward rules", "Checked email from Dana", "Searched for texts to Dana", "Drafted a reply to Dana", "Read the forwarded receipt",
+    // A title, whose capitals name no one.
+    "Email Search and Filter", "Email Inbox and Sent folders", "Email Threads about the lease", "Email Triage and the backlog", "Email Unread Messages about the lease", "Email Billing Threads about the lease",
+    "Email Search with the new filters", "Email Search with filters", "Text Extraction and parsing", "Text Extraction with the API", "Email Migration to Gmail", "Email Billing and Invoices", "Email Dana and Inbox about the lease",
+    "Email address lookup", "Email dana@example.com inbox check", "Text mom search", "Email support folders",
+    // One in the past, and a question looked into.
+    "Forwarded emails from accounting", "Emailed search", "Emailed Search and Filter", "Emailed search for flights to Paris", "Texted messages about the lease", "Replied emails from Dana", "Replied draft to Dana", "Messaged text search",
+    "Told whether Dana replied", "Told if Dana replied", "Notified when Dana replies", "Notifying when Dana replies", "Reminded when rent is due",
   ]) assert.equal(line(text), "Ran a step", text);
   // The words alone make no message of another kind of step.
   assert.equal(B.summary([item("Email the invoice to Dana", { category: "run" })]).line, "Ran a command");

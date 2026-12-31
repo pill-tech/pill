@@ -238,19 +238,54 @@ const NOT_SENT: ReadonlyArray<readonly [RegExp, RollupKind]> = [
   [/^Tried to /, "tried"],
   [/^Did not /, "unsent"],
 ];
+/** What mail and chats are kept in, looked through or listed by: after a send's verb it makes a title ("Emailed search"), not a send. */
+const MAIL_NOUNS =
+  "drafts?|search(?:es)?|history|checks?|inbox(?:es)?|outbox|mailbox(?:es)?|folders?|labels?|filters?|rules?|triage|lookups?|emails|messages|texts|threads|chats|conversations";
 /**
  * A line that says something went out to someone, once settled. The rest of the `message` kind looks, drafts or sets up.
  * The node puts "Reply draft for Dana" and "Message search" in the past too ("Replied draft …"): neither sent a thing.
  */
 const SENT =
-  /^(?:Sent|Resent|Emailed|Texted|Forwarded|Responded|Reacted|Notified|Reminded|Told|(?:Messaged|Replied)\b(?!\s+(?:drafts?|search|history|check)\b)|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+  /^(?:Sent|Resent|Emailed|Texted|Forwarded|Responded|Reacted|Notified|Reminded|Told|Messaged|Replied|Edited a (?:sent )?message|Answered an assistant message|Requested someone's location)\b/;
+/**
+ * What opens as `SENT` does and sent nothing: a title ("Forwarded emails from accounting", unless it goes on to say to
+ * whom), or a question looked into ("Told whether Dana replied").
+ */
+const SENT_NOTHING: readonly RegExp[] = [
+  /^(?:Messaged|Replied)\s+(?:drafts?|search|history|check)\b/i,
+  new RegExp(
+    `^(?:Emailed|Texted|Forwarded|Responded|Notified|Reminded|Told|Messaged|Replied)\\s+(?:(?:${MAIL_NOUNS})\\b(?!(?:\\s+(?:results|${MAIL_NOUNS}))*(?:\\s+from\\s+\\S+)?\\s+to\\b)|(?:email|message|text)\\s+(?:${MAIL_NOUNS})\\b)`,
+    "i",
+  ),
+  /^(?:Told|Notified|Reminded)\s+(?:whether|if|when)\b/i,
+];
+/** A name as it is written: "Dana", "José", "O'Brien", "Anne-Marie", or one in a script with no capitals. */
+const NAME = String.raw`(?:(?:\p{Lu}['\u2019])?\p{Lu}\p{M}*\p{Ll}[\p{L}\p{M}]*(?:-\p{Lu}[\p{L}\p{M}]*)?|\p{Lo}[\p{L}\p{M}]*)`;
+/** Whom a send names: a name of one or two words, an address, or family as they are called. */
+const WHOM = String.raw`(?:${NAME}(?:\s${NAME})?|[^\s@]+@[^\s@]+\.[\p{L}\p{N}-]+|(?:mom|mum|mama|dad|papa|grandma|grandpa)\b)`;
+/** What opens the thing sent: "the invoice", "my notes". */
+const THE = "(?:the|an?|this|that|these|those|my|our|your|his|her|their)";
 /**
  * The same in a model's own words for a command, where the node knows no such verb and leaves it as written ("Email the
  * invoice to Dana", "Text Dana the address"). These words are nouns too ("Email folders", "Text search"), so one counts
- * only before what a verb takes: an article or the like, or a name that goes on to say what of it.
+ * only before what a verb takes: an article or the like, or whom it is for (`who`), who goes on to be told something. A
+ * second one named ("Dana and Sam") is held to the same.
  */
-const SEND_ASKED =
-  /^(?:Email|Text|Forward|Remind)\s+(?:(?:the|an?|this|that|these|those|my|our|your|his|her|their|its|him|them|me|us|everyone|all)\b|[A-Z][a-z]+(?:\s[A-Z][a-z]+)?(?:['\u2019]s\b|\s+(?:the|an?|this|that|these|those|my|our|your|his|her|their|about|back|to|and)\b))/;
+const SEND_ASKED = new RegExp(
+  String.raw`^(?:Email|Text|Forward|Remind)\s+(?:(?:${THE}|its|him|them|me|us|everyone|all)\b|(?<who>${WHOM}(?:\s+and\s+${WHOM})?)(?:['\u2019]s\b|\s+(?:${THE}|about|back|to|with\s+${THE}|and\s+(?:ask|tell|let|remind|invite|thank|request|confirm))\b))`,
+  "u",
+);
+/** A capitalised word that names no one: a title's ("Email Search and the filters", "Text Extraction with the API"). */
+const NO_NAME = new RegExp(
+  `^(?:${MAIL_NOUNS}|emails?|messages?|texts?|threads?|chats?|conversations?|mail|unread|recent|latest|sent|received|starred|archived|summary|digest|report|list|status|sync|settings|templates?|signatures?|attachments?|notifications?|parsing|processing|forwarding|formatting|cleanup|.+[ts]ion)$`,
+  "i",
+);
+/** Whether a settled line says a message went out, in the node's words or a model's. */
+function saysSent(text: string): boolean {
+  if (SENT.test(text)) return !SENT_NOTHING.some((said) => said.test(text));
+  const asked = SEND_ASKED.exec(text);
+  return !!asked && !asked.groups?.who?.split(/\s+/).some((word) => NO_NAME.test(word));
+}
 /** The tools that write to someone, for a line in words of its own. */
 const SENDS = /^(?:channel_(?:send|react|edit|location_request)|assistant_a2a_(?:send|reply)|assistant_request_reply_once|send_?message)\b/i;
 /** What sends nobody a message, yet is worth its own words in a run's line. */
@@ -269,7 +304,7 @@ function rollupKind(a: ActionFacts): RollupKind {
   if (held) return held[1];
   const text = settleProgressiveLabel(a.text);
   const failed = a.state === "failed";
-  if (SENT.test(text) || SEND_ASKED.test(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
+  if (saysSent(text) || SENDS.test(bareToolId(a.toolId || a.text))) return failed ? "tried" : "message";
   return (!failed && NO_MESSAGE.find(([said]) => said.test(text))?.[1]) || "other";
 }
 
