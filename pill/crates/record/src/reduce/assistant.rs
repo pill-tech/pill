@@ -2723,7 +2723,8 @@ fn blocked_request(conn: &rusqlite::Connection, line: &str, from: &ChannelAddres
 fn from_preapproval(ctx: &mut Ctx, mut pre: Preapproval, line: &Channel, from: &ChannelAddress, name: Option<String>) -> R<Contact> {
     let before_pre = snap(&pre);
     let id: ContactId = ctx.id();
-    let name = pre.name_hint.clone().or(name).unwrap_or_else(|| from.address.clone());
+    // The owner's own name for them as he wrote it, else theirs made safe.
+    let name = pre.name_hint.clone().or_else(|| contact_name(name.as_deref())).unwrap_or_else(|| name_from_address(&from.address));
     let place = place_of(ctx, &pre.runs_at)?;
     let mut contact = Contact {
         id,
@@ -2799,6 +2800,18 @@ fn unknown_mode(ctx: &Ctx, line: &Channel) -> R<UnknownMode> {
 /// A group's name as the line gave it: trimmed, none when blank.
 fn group_named(name: Option<&str>) -> Option<String> {
     name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)
+}
+
+/// The name a new contact is kept under, made safe and held to a length
+/// ([`untrusted`]): what a sender or a group calls itself is a stranger's
+/// words, and threads read a contact's name. None when nothing of it shows.
+fn contact_name(name: Option<&str>) -> Option<String> {
+    name.map(|n| untrusted(n, SENDER_NAME_MOST)).filter(|n| !n.is_empty())
+}
+
+/// [`contact_name`] for one who gave none: their address.
+fn name_from_address(address: &str) -> String {
+    Some(untrusted(address, SENDER_ADDRESS_MOST)).filter(|a| !a.is_empty()).unwrap_or_else(|| "someone".into())
 }
 
 /// Adds a group's people the line showed to its contact (never the line's
@@ -3243,17 +3256,20 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             c
         }
         None => {
-            let asked = a.name.clone().filter(|n| !n.trim().is_empty());
+            // Made safe whoever gave it: the app offers a group's own name to
+            // start from, so one asked for may be the stranger's still, whole
+            // or edited. The owner's rename later is kept as he writes it.
+            let asked = contact_name(a.name.as_deref());
             let name = match &request.conversation {
                 // A group: its own name, never whoever wrote first.
-                Conversation::Group { name, .. } => asked.or_else(|| group_named(name.as_deref())).unwrap_or_else(|| GROUP_FALLBACK_NAME.to_owned()),
-                Conversation::Direct => asked.or_else(|| request.name.clone()).unwrap_or_else(|| request.from.address.clone()),
+                Conversation::Group { name, .. } => asked.or_else(|| contact_name(name.as_deref())).unwrap_or_else(|| GROUP_FALLBACK_NAME.to_owned()),
+                Conversation::Direct => asked.or_else(|| contact_name(request.name.as_deref())).unwrap_or_else(|| name_from_address(&request.from.address)),
             };
             let runs_at = target(ctx)?;
             let place = place_of(ctx, &runs_at)?;
             Contact {
                 id: ctx.id(),
-                name: name.trim().to_owned(),
+                name,
                 addresses: vec![address],
                 place,
                 projects: Vec::new(),

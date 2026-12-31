@@ -666,6 +666,20 @@ mod sealed_lists {
         assert_eq!(of(&asked, "+15550202")["held"][0]["text_as_data"], "EVIL hello");
         assert_eq!(dana["name"].as_str().unwrap(), name, "a name is made safe either way");
 
+        // Of one request: its words alone, nobody else's.
+        let (dana_id, crew_id) = (dana["id"].clone(), crew["id"].clone());
+        let one = read(&assistant, "assistant.requests.list", json!({ "include_text": true, "request": dana_id })).await.unwrap();
+        assert_eq!(one["requests"], json!([dana]));
+        let one = read(&assistant, "assistant.requests.list", json!({ "request": crew_id })).await.unwrap();
+        assert_eq!(one["requests"], json!([crew]), "no words unasked, still");
+        let one = read(&me, "assistant.requests.list", json!({ "request": crew_id })).await.unwrap();
+        assert!(one["requests"].as_array().unwrap().len() == 1 && one["requests"][0]["held"][0]["text_as_data"] == "EVIL hello", "{one}");
+        // Narrowed by the state too; one that is not there is none, never all.
+        for args in [json!({ "request": dana_id, "state": "blocked", "include_text": true }), json!({ "request": "arq_01JDAS00000000000000000001", "include_text": true })] {
+            assert_eq!(read(&assistant, "assistant.requests.list", args).await.unwrap()["requests"], json!([]));
+        }
+        assert!(read(&assistant, "assistant.requests.list", json!({ "request": "", "include_text": true })).await.is_err(), "a blank one is refused, never every one");
+
         // The member: as it came, whatever he asks.
         for args in [json!({}), json!({ "state": "waiting" }), json!({ "include_text": true })] {
             let whole = read(&me, "assistant.requests.list", args).await.unwrap();
@@ -741,7 +755,23 @@ mod sealed_lists {
         let blocked = change(&list, "Blocked ");
         assert_eq!((&blocked["summary"], &blocked["subject"]["name"]), (&json!(format!("Blocked {long} on iMessage")), &json!(long)));
         let card = read(&me, "assistant.contact.get", json!({ "contact": approved })).await.unwrap();
-        assert_eq!(change(&card, "Approved ")["subject"]["name"], long);
+        assert_eq!((&change(&card, "Approved ")["subject"]["name"], &card["contact"]["name"]), (&json!(safe), &json!(safe)), "let in under its own name, made safe");
+
+        // One kept under a stranger's name whole, from before that: a thread
+        // reads it made safe wherever it is named, the member as it is kept.
+        let rename = |name: &str| Command::AssistantContactUpdate(ContactAssistantUpdate { contact: approved.clone(), name: Some(name.into()), runs_at: None, agent: None, add_addresses: Vec::new(), remove_addresses: Vec::new(), sms: None, member_names: Vec::new() });
+        apply(&hub, "whole", me.clone(), rename(&long)).await;
+        for (reader, name) in [(&assistant, &safe), (&me, &long)] {
+            let card = read(reader, "assistant.contact.get", json!({ "contact": approved })).await.unwrap();
+            let list = read(reader, "assistant.contacts.list", json!({ "group": "read_only" })).await.unwrap();
+            assert_eq!((&card["contact"]["name"], &list["contacts"][0]["name"]), (&json!(name), &json!(name)));
+        }
+        // Found by the thread as it is spelled to it, and as the owner says it.
+        apply(&hub, "oneil", me.clone(), rename("Dana O\u{2019}Neil")).await;
+        for query in ["o'neil", "O\u{2019}Neil"] {
+            let list = read(&assistant, "assistant.contacts.list", json!({ "query": query })).await.unwrap();
+            assert_eq!((list["contacts"].as_array().unwrap().len(), &list["contacts"][0]["name"]), (1, &json!("Dana O'Neil")), "{query}");
+        }
         hub.stop().await;
     }
 

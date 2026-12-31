@@ -2940,7 +2940,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.requests.list",
-            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match (and if its place is gone). A thread is given what they wrote only with `include_text`: ask for it only when the owner wants to know what they said. The owner or their assistant.",
+            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match (and if its place is gone). A thread gets what they wrote only with `include_text`: ask only when the owner wants to know what they said, with `request` for one sender's. The owner or their assistant.",
             args: schema_of::<crate::assistant::RequestsListArgs>(),
         },
         ReadSpec {
