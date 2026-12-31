@@ -153,10 +153,13 @@ const [CELLS_MOST, CELLS] = [250_000, 1_250];
 /** The most elements stand one in the other: past what a browser makes of any web page (512), as only a drawing's words can say. */
 const DEEP_MOST = 600;
 /**
- * The longest all the counting for one file may hold up the app, whatever it is that takes so long: each thing counted
- * has its own bound, and this is for the one that was not thought of. Many times what a page made with care takes.
+ * The longest one file may hold up the app before any of it is drawn, from when it is first read until it is counted,
+ * whatever it is that takes so long: each thing counted has its own bound, and this is for the one that was not thought
+ * of. Many times what a page made with care takes.
  */
 const COUNTED_MOST_MS = 1_000;
+/** The most letters of styles a file has, all together but for the pictures and fonts written in them: as many as its rules may be (`RULES_MOST`), at fifty each. */
+const STYLED_MOST = 1_000_000;
 
 // What is made of a whole layer rather than drawn, in elements that take as long (measured over the whole window, near
 // the slowest of three browsers): one that looks round each point (a blur), one that does not (a colour, a shift), a
@@ -276,14 +279,13 @@ const worked = (of: string, worth: (name: string, by: string) => number): number
 const ofLengths = (of: string): boolean => !STANDS.test(of) && /(?<![\w.#-])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?(?:%|(?!e[-+]?\d)[a-z])/i.test(of);
 /** A value's parts between the slashes it is written with, but for those in its brackets. */
 const slashed = (said: string): string[] => {
-  const got = [""];
-  let deep = 0;
-  for (const c of said) {
-    deep += c === "(" ? 1 : c === ")" ? -1 : 0;
-    if (c === "/" && !deep) got.push("");
-    else got[got.length - 1] += c;
+  const got: string[] = [];
+  let [deep, from] = [0, 0];
+  for (const { 0: c, index } of said.matchAll(/[()/]/g)) {
+    if (c !== "/") deep += c === "(" ? 1 : -1;
+    else if (!deep) got.push(said.slice(from, index)), (from = index + 1);
   }
-  return got;
+  return [...got, said.slice(from)];
 };
 /** How many tracks are written in it, or a few more: a function's as one but for what a variable falls back on, and a `repeat`'s once; or, of a drawing of the grid in strings, its rows. */
 const tracksIn = (said: string): number => {
@@ -390,14 +392,12 @@ function shapeOf(el: Element): { points: number; length: number; far: number; w:
  * filter or a mask as many as take as long. A few lines that use each other ten at a time come to billions, and drawing
  * them would stop the app. More than `most`: too many, or more than can be told: a part that is not there, one drawn
  * within itself, one nested too deep to count; or what is only made to cost (`Untold`): that is refused, never priced.
- * `time`: what is left of the time to count its file in, taken from as it is counted. `inside`: what the drawing in a
- * `data:` address comes to. `asIs`: only at the size it says it is, for drawn any larger
+ * `until`: when the time to count its file in is up. `inside`: what the drawing in a `data:` address comes to. `asIs`: only at the size it says it is, for drawn any larger
  * what is small in it would be too much.
  */
-function drawnCount(root: Element, time: { left: number }, inside: (address: string) => number = () => 0, most = DRAWN_MOST): { drawn: number; asIs: boolean } {
-  const from = performance.now();
+function drawnCount(root: Element, until: number, inside: (address: string) => number = () => 0, most = DRAWN_MOST): { drawn: number; asIs: boolean } {
   const inTime = (): void => {
-    if (performance.now() - from > time.left) throw new Late();
+    if (performance.now() > until) throw new Late();
   };
   const doc = root.ownerDocument;
   const all = [root, ...root.querySelectorAll("*")];
@@ -535,7 +535,8 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
       // What a variable is given costs where it is asked for.
       if (name.startsWith("--")) continue;
       if (/^(?:(?:min-|max-)?height|grid(?:-(?:template|auto).*)?)$/.test(name) && (STANDS.test(words) || (name.startsWith("grid") ? /%|content|auto/ : /%|content/).test(words))) asks.mutual = true;
-      const { size, layers, drawn, graded, most } = weigh(value);
+      const weight = weigh(value);
+      const { size, layers, drawn, graded, most } = weight;
       // Too long once put together, or put together from what is not read here: a function of the page's own, an attribute's words.
       if (size > SPELT_MOST || (name !== "content" && /(?:^|[^\w-])(?:--[\w-]*|attr)\(/.test(words))) throw new Untold();
       asks.price += Math.floor(size / LONG) + drawn;
@@ -550,7 +551,7 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
         if (!(most <= GRID_MOST)) throw new Untold();
         // How many tracks it comes to: no more than are written, each time they are.
         asks.price += Math.floor((most * size) / LONG + most / TRACKS);
-        reaches(asks, name, value, words);
+        reaches(asks, name, value, words, weight);
       }
       if (LAYER.test(name)) {
         for (const [, fn] of words.matchAll(/(?<![\w-])([\w-]+)\(/g)) {
@@ -586,8 +587,8 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
     return asks;
   };
 
-  /** Takes note of how far down and across a grid goes by what `value` says of it: of its tracks, or of where in them something lies. */
-  const reaches = (asks: Asks, name: string, value: string, words: string): void => {
+  /** Takes note of how far down and across a grid goes by what `value`, which comes to `weight`, says of it: of its tracks, or of where in them something lies. */
+  const reaches = (asks: Asks, name: string, value: string, words: string, weight: Weight): void => {
     const [, of = ""] = /^grid(?:-(.*))?$/.exec(name) ?? [];
     if (of === "auto-flow" || !of) asks.dense ||= words.includes("dense") || STANDS.test(words);
     if (/gap|flow/.test(of)) return;
@@ -596,7 +597,7 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
     const parts = slashed(value.replace(STRINGS, '""'));
     // An area has four, and is none with more.
     if (parts.length > 4) throw new Untold();
-    const weighed = parts.map(weigh);
+    const weighed = parts.length > 1 ? parts.map(weigh) : [weight];
     const down = /^(?:row|(?:template|auto)-rows)/.test(of);
     const across = /^(?:column|(?:template|auto)-columns)/.test(of);
     // Rows and columns by turns, but where what stands for something else may hold a slash of its own.
@@ -612,7 +613,7 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
     if (down || across) return;
     // Drawn in strings: as many columns as there are words in one, and in a variable they may be anything.
     for (const [said] of value.matchAll(STRINGS)) asks.cols = Math.max(asks.cols, said.trim().split(/\s+/).length);
-    if (!turns) asks.cols = Math.max(asks.cols, weigh(value).size / 2);
+    if (!turns) asks.cols = Math.max(asks.cols, weight.size / 2);
   };
 
   /** How many dashes a line has for each unit of its length. */
@@ -997,8 +998,6 @@ function drawnCount(root: Element, time: { left: number }, inside: (address: str
     return { drawn: Math.min(most + 1, whole), asIs: whole + spared > most || stretched > 1 };
   } catch {
     return { drawn: most + 1, asIs: true };
-  } finally {
-    time.left -= performance.now() - from;
   }
 }
 
@@ -1050,8 +1049,8 @@ export interface Drawing {
   asIs: boolean;
 }
 
-/** A drawing's words written out again, harmless and counted for `where` it is drawn, in what is left of its file's `time`. Null for what is no drawing, or too much of one. */
-export function drawingStill(text: string, where: Where = "here", time = { left: COUNTED_MOST_MS }): Drawing | null {
+/** A drawing's words written out again, harmless and counted for `where` it is drawn, before `until` where that is here. Null for what is no drawing, or too much of one. */
+export function drawingStill(text: string, where: Where = "here", until = performance.now() + COUNTED_MOST_MS): Drawing | null {
   // Each element opens with one `<` and most close with another: past this it is too many before it is read.
   if (declares(text) || text.split("<", DRAWN_MOST * 3).length >= DRAWN_MOST * 3) return null;
   const root = drawingRoot(text);
@@ -1059,8 +1058,8 @@ export function drawingStill(text: string, where: Where = "here", time = { left:
   const doc = root.ownerDocument;
   // A drawing in a drawing is left out of it: one in another, each time at one more remove, has no end.
   const held = new Held((id) => !!doc.getElementById(id));
-  makeInert(doc, held, where);
-  const { drawn, asIs } = where === "apart" ? { drawn: spreadOf(root), asIs: false } : drawnCount(root, time);
+  if (!makeInert(doc, held, where)) return null;
+  const { drawn, asIs } = where === "apart" ? { drawn: spreadOf(root), asIs: false } : drawnCount(root, until);
   return drawn > MOST[where] ? null : { svg: written(root), drawn, points: held.points, short: held.short, asIs };
 }
 
@@ -1105,10 +1104,15 @@ function groundOf(doc: Document): string {
 
 /**
  * Takes out of a parsed page (never one on screen) all that could run, ask or send, and what is past what `held` may take;
- * and for one drawn `here`, what a little of can take for ever (`cssInert`, `spare`).
+ * and for one drawn `here`, what a little of can take for ever (`cssInert`, `spare`). False for one of more styles than
+ * are read there, which is then not to be drawn.
  */
-export function makeInert(doc: Document, held: Held, where: Where = "here"): void {
-  const css = (said: string) => cssInert(said, (u) => ownAddress(u, held, true), where === "here");
+export function makeInert(doc: Document, held: Held, where: Where = "here"): boolean {
+  let styled = 0;
+  const css = (said: string): string => {
+    if (where === "here" && (styled += said.length > LONG ? said.replace(/data:[^"'(){}]*/gi, "").length : said.length) > STYLED_MOST) return "";
+    return cssInert(said, (u) => ownAddress(u, held, true), where === "here");
+  };
   for (const el of doc.querySelectorAll(GONE)) el.remove();
   const walk = doc.createTreeWalker(doc.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_PROCESSING_INSTRUCTION);
   const drop: ChildNode[] = [];
@@ -1139,6 +1143,7 @@ export function makeInert(doc: Document, held: Held, where: Where = "here"): voi
   }
   for (const n of drop) n instanceof Element ? n.replaceWith(...n.childNodes) : n.remove();
   if (where === "here") fewer(doc);
+  return styled <= STYLED_MOST;
 }
 
 /** Leaves of a page's words what a tile can show some of. */
@@ -1161,6 +1166,7 @@ function fewer(doc: Document): void {
 
 /** A page as an SVG to be drawn as an image, `where` it says. Null for one with nothing in it until its script runs, or too much. */
 export function siteStill(html: string, where: Where = "here"): { svg: string | null; title: string; blurb: string; drawn: number } {
+  const until = performance.now() + COUNTED_MOST_MS;
   const doc = new DOMParser().parseFromString(html, "text/html");
   const said = (sel: string, attr?: string) => clip(((attr ? doc.querySelector(sel)?.getAttribute(attr) : doc.querySelector(sel)?.textContent) ?? "").slice(0, 4_000).replace(/\s+/g, " ").trim(), 220);
   const title = said("title") || said("h1");
@@ -1170,11 +1176,10 @@ export function siteStill(html: string, where: Where = "here"): { svg: string | 
   /** What the drawings written in it come to, by the address each is given. */
   const inside = new Map<string, number>();
   let drawn = 0;
-  const time = { left: COUNTED_MOST_MS };
   const held: Held = new Held(
     (id) => !!doc.getElementById(id),
     (text) => {
-      if (!made.has(text)) made.set(text, drawingStill(text, where, time));
+      if (!made.has(text)) made.set(text, drawingStill(text, where, until));
       const got = made.get(text);
       if (!got || got.short || drawn + got.drawn > MOST[where] || held.points + got.points > PIXELS_MOST) return null;
       drawn += got.drawn;
@@ -1184,7 +1189,7 @@ export function siteStill(html: string, where: Where = "here"): { svg: string | 
       return address;
     },
   );
-  makeInert(doc, held, where);
+  if (!makeInert(doc, held, where)) return { svg: null, title, blurb, drawn: 0 };
   // A page of frames alone has no body once they are gone.
   if (!doc.body) return { svg: null, title, blurb, drawn: 0 };
   if ((doc.body.textContent ?? "").trim().length <= 12 && !doc.body.querySelector("svg,img[src]")) return { svg: null, title, blurb, drawn: 0 };
@@ -1200,6 +1205,6 @@ export function siteStill(html: string, where: Where = "here"): { svg: string | 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SITE_W}" height="${SITE_H}" viewBox="0 0 ${SITE_W} ${SITE_H}"><foreignObject width="${SITE_W}" height="${SITE_H}"><div xmlns="http://www.w3.org/1999/xhtml" style="width:${SITE_W}px;height:${SITE_H}px;overflow:hidden;color-scheme:light;background:#fff">${written(under)}</div></foreignObject></svg>`;
   // Counted as it stands in the picture, where a page's selectors can reach what they did not in the page.
   const root = drawingRoot(svg);
-  const all = !root ? Infinity : drawn + (where === "apart" ? spreadOf(root) : drawnCount(root, time, (u) => inside.get(u) ?? 0).drawn);
+  const all = !root ? Infinity : drawn + (where === "apart" ? spreadOf(root) : drawnCount(root, until, (u) => inside.get(u) ?? 0).drawn);
   return { svg: all <= MOST[where] ? svg : null, title, blurb, drawn: all };
 }

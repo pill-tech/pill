@@ -84,7 +84,9 @@ function ownPicture(u: string, held: Held): string | null {
 }
 
 const HEX = /[0-9a-f]{1,6}/iy;
-const NAME_RUN = /[-\w\u0080-\uffff]+/y;
+/** Whether a name has the letter `code` stands for in it, unescaped. Asked of every letter of a sheet: a pattern is many times slower at it. */
+const NAMED = Uint8Array.from({ length: 128 }, (_, code) => (/[-\w]/.test(String.fromCharCode(code)) ? 1 : 0));
+const inName = (code: number): boolean => code >= 128 || NAMED[code] === 1;
 const SPACE = /[ \t\n]+/y;
 /** A name that needs no escape to be written. */
 const PLAIN = /^(?:--|-?[a-z_])[\w-]*$/i;
@@ -142,15 +144,13 @@ function escape(s: string, i: number): { c: string; end: number } | null {
 function nameAt(s: string, i: number): { name: string; end: number } {
   let name = "";
   for (;;) {
-    const run = at(NAME_RUN, s, i);
-    if (run) (name += run), (i += run.length);
-    else if (s[i] === "\\") {
-      const e = escape(s, i);
-      if (!e) break;
-      (name += e.c), (i = e.end);
-    } else break;
+    const from = i;
+    while (inName(s.charCodeAt(i))) i++;
+    name += s.slice(from, i);
+    const e = s[i] === "\\" ? escape(s, i) : null;
+    if (!e) return { name, end: i };
+    (name += e.c), (i = e.end);
   }
-  return { name, end: i };
 }
 
 /** The string that opens at `i`: what it says, and where it ends (its line's end when it is never closed). */
@@ -173,6 +173,21 @@ function stringAt(s: string, i: number): { said: string; end: number; whole: boo
   return { said, end: i, whole: true };
 }
 
+/** What is to be done with a name, by the lists above. */
+interface Kind {
+  low: string;
+  plain: boolean;
+  pieced: boolean;
+  filled: boolean;
+  repeated: boolean;
+  worked: boolean;
+  asks: boolean;
+}
+const kindOf = (name: string): Kind => {
+  const low = name.toLowerCase();
+  return { low, plain: PLAIN.test(name), pieced: PIECED.test(low), filled: FILLED.test(low), repeated: REPEATED.test(low), worked: WORKED.test(low), asks: ASKS.test(low) };
+};
+
 const quoted = (s: string): string => `"${s.replace(/["\\]/g, "\\$&").replace(/\n/g, "\\a ")}"`;
 
 /**
@@ -182,15 +197,20 @@ const quoted = (s: string): string => `"${s.replace(/["\\]/g, "\\$&").replace(/\
 export function cssInert(css: string, keep: (address: string) => string | null = (u) => ownAddress(u, undefined, true), spare = false): string {
   const s = css.replace(/\r\n?|\f/g, "\n").replace(/\0/g, "\ufffd");
   let out = "";
+  /** The names said so far: a sheet says the same few over and over. */
+  const kinds = new Map<string, Kind>();
   /** How many brackets deep in something that is being left out. */
   let mute = 0;
   /** What closes each bracket that is open, the last one last: any other closes nothing. */
   const open: string[] = [];
+  /** A bracket past the most there may be: a space, unless there is one. */
+  const blank = () => say(last === " " ? "" : " ");
   /** A bracket opened, after its function's `name`; past the most there may be it is left out, and what closes it. */
   const opens = (c: string, name = "") => {
     if (mute) return;
     open.push(CLOSES[c]!);
-    say(spare && open.length > NESTED_MOST ? `${name} ` : name + c);
+    if (spare && open.length > NESTED_MOST) say(name), blank();
+    else say(name + c);
   };
   /** The last letter said: reading it off `out` would lay all of it out again each time. */
   let last = "";
@@ -220,22 +240,24 @@ export function cssInert(css: string, keep: (address: string) => string | null =
       // No browser knows the rule this becomes: it is passed over to its end, with all it says.
       say(/^import$/i.test(name) || (spare && /^counter-style$/i.test(name)) ? `@x-${name.toLowerCase()}` : s.slice(i, end));
       i = end;
-    } else if (/[-\w\\\u0080-\uffff]/.test(c)) {
+    } else if (c === "\\" || inName(s.charCodeAt(i))) {
       const { name, end } = nameAt(s, i);
       if (!name) {
         say(c);
         i++;
         continue;
       }
-      const low = name.toLowerCase();
+      let kind = kinds.get(name);
+      if (!kind) kinds.set(name, (kind = kindOf(name)));
+      const { low } = kind;
       // A name spelt in escapes is written plainly, so whoever reads this for what it draws reads what a browser does.
-      const plain = PLAIN.test(name) ? name : s.slice(i, end);
+      const plain = kind.plain ? name : s.slice(i, end);
       if (s[end] !== "(") {
         // Never a class, an id or an attribute of that name: those are the page's own.
         const own = spare && !".#[=|".includes(last || " ");
-        if (own && PIECED.test(low)) say("solid");
-        else if (own && FILLED.test(low)) say(String(tracks(s.slice(end, end + 240))));
-        else say(own && REPEATED.test(low) ? `x-${low}` : plain);
+        if (own && kind.pieced) say("solid");
+        else if (own && kind.filled) say(String(tracks(s.slice(end, end + 240))));
+        else say(own && kind.repeated ? `x-${low}` : plain);
         i = end;
       } else if (low === "url") {
         i = end + 1;
@@ -262,18 +284,18 @@ export function cssInert(css: string, keep: (address: string) => string | null =
           sayAddress(said);
         }
       } else {
-        if (ASKS.test(low)) {
+        if (kind.asks) {
           say(NOTHING);
           mute++;
         } else if (mute) mute++;
-        else opens("(", `${spare && WORKED.test(low) ? "x-" : ""}${plain}`);
+        else opens("(", `${spare && kind.worked ? "x-" : ""}${plain}`);
         i = end + 1;
       }
     } else {
       if (c === "(" && mute) mute++;
       else if (c === ")" && mute) mute--;
       else if (CLOSES[c]) opens(c);
-      else if (!mute && c === open.at(-1)) say(spare && open.length > NESTED_MOST ? " " : c), open.pop();
+      else if (!mute && c === open.at(-1)) spare && open.length > NESTED_MOST ? blank() : say(c), open.pop();
       else say(c);
       i++;
     }

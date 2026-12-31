@@ -109,11 +109,12 @@ const nestBoxless = (deep, more) => drawing(`<style>g{display:contents;grid-row:
 const COUNTED = {
   "sums in sums, in twenty rules for nothing": ["html", htmlOf(nestMin(20))],
   "sums in sums, in two hundred rules for nothing": ["html", htmlOf(nestMin(200))],
+  "sums in sums, in as many rules for nothing as are read": ["html", htmlOf(nestMin(120))],
   "sums in sums, for what is there": ["html", htmlOf(nestMin(20).replaceAll(/u\d+\{/g, "p{"))],
   "two thousand in each other, with no box": ["svg", nestBoxless(2_000, 15_000)],
   "four thousand five hundred in each other, with no box": ["svg", nestBoxless(4_500, 15_000)],
   "six hundred in each other, with no box": ["svg", nestBoxless(590, 15_000)],
-  "brackets of every kind in each other, in two hundred rules for nothing": ["html", htmlOf(`<style>${times(200, (i) => `u${i}{--x:${"[(".repeat(900)}${")]".repeat(900)}}`)}</style>`)],
+  "brackets of every kind in each other, in as many rules for nothing as are read": ["html", htmlOf(`<style>${times(270, (i) => `u${i}{--x:${"[(".repeat(900)}${")]".repeat(900)}}`)}</style>`)],
   "brackets that seem to be closed": ["html", htmlOf(`<style>${times(200, (i) => `u${i}{--x:${"(]".repeat(900)}${")".repeat(900)}}`)}</style>`)],
   "a quote that opens no string, before many letters": ["html", htmlOf(`<style>p{--y:\\";--z:${"a".repeat(400)}}</style>`)],
   "an address that ends in no bracket": ["html", htmlOf(`<style>p{background:var(--a) x-url("${"a".repeat(400)}"b)}</style>`)],
