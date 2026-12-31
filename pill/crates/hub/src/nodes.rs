@@ -5925,6 +5925,8 @@ impl Inner {
                 };
                 match taken {
                     Taken::Next => {
+                        // Before it is written, so whoever reads it knows.
+                        self.transcripts.note_ahead(&piece.thread, piece.at, self.clock.now());
                         // Taken once, in order: what it wrote is checked
                         // against the wiki's watched paths, never waited on.
                         self.note_written_files(&piece);
@@ -12037,6 +12039,40 @@ mod silent_cut_tests {
         assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(2), begins(&alone), false, false).await, None);
         inner.transcripts.flush().await;
         assert_eq!(open().get(&alone), Some(&1), "its last words are heard");
+        world.end().await;
+    }
+
+    /// `#79111` Minor 1: how far a node's clock is ahead of the hub's is noted
+    /// of a thread as its pieces come, by the hub's clock then. One that came
+    /// late, one sent again and another thread's change nothing of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn how_far_ahead_a_nodes_clock_is_is_noted_as_its_pieces_come() {
+        let world = World::start("piece-ahead").await;
+        let (node, inner) = (world.node.clone(), world.nodes.inner.clone());
+        let mut ids = pill_proto::IdGen::new();
+        let (thread, behind): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let (line, _line_rx) = inner.outbox.line();
+        inner.outbox.put(&node, 1, line);
+        let t0 = world.clock.now();
+        let comes = |thread: &ThreadId, seq: u64, at: Millis| {
+            let NodeFrame::Entry(piece) = ahead_of(thread) else { unreachable!() };
+            let frame = NodeFrame::Entry(pill_proto::wire::EntryFrame { seq, at, block: seq, ..piece });
+            let (inner, node) = (inner.clone(), node.clone());
+            async move { assert_eq!(inner.take_frame(&node, &SentCatalogs::default(), Some(1), frame, false, false).await, None) }
+        };
+        let noted = |thread: &ThreadId| inner.transcripts.ahead(thread);
+        assert_eq!(noted(&thread), 0, "nothing of it yet");
+        comes(&thread, 1, t0 + 180_000).await;
+        assert_eq!(noted(&thread), 180_000);
+        world.clock.set(t0 + 600_000);
+        comes(&thread, 2, t0 + 181_000).await;
+        assert_eq!(noted(&thread), 180_000, "kept on its way, it says less");
+        comes(&thread, 1, t0 + 9_000_000).await;
+        assert_eq!(noted(&thread), 180_000, "sent again: it was taken already");
+        comes(&thread, 3, t0 + 600_000 + 240_000).await;
+        assert_eq!(noted(&thread), 240_000, "the most seen");
+        comes(&behind, 1, t0).await;
+        assert_eq!((noted(&behind), noted(&thread)), (0, 240_000), "each its own");
         world.end().await;
     }
 

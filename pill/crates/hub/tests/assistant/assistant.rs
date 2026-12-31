@@ -1375,6 +1375,15 @@ mod a_conversations_helpers_sends {
         let ahead = page(t + 2_000 - 180_000).await;
         assert_eq!(sent_words(&ahead), ["Three minutes behind", "A minute and more", "Fifty seconds", "Two seconds"]);
         assert_eq!(ahead["sent_from"], json!(t - 240_000));
+        // Read ten minutes on, the hub's clock is past them all, and the page alone no longer says the node's is ahead
+        // (`#79111` Minor 1): noted as its pieces came, it still is, whatever a later one says.
+        let late = page(t + 600_000).await;
+        assert_eq!(sent_words(&late), ["Fifty seconds", "Two seconds"], "the premise");
+        hub.transcripts.note_ahead(&open, t, t - 180_000);
+        hub.transcripts.note_ahead(&open, t + 2_000, t + 1_000);
+        let late = page(t + 600_000).await;
+        assert_eq!(sent_words(&late), ["Three minutes behind", "A minute and more", "Fifty seconds", "Two seconds"]);
+        assert_eq!(late["sent_from"], json!(t - 240_000));
         // Read to its start: every one, and no time said.
         let whole = entry(&read(t + 2_000, only_open.clone()).await, &open);
         assert_eq!((sent_words(&whole).len(), whole.get("sent_from")), (5, None), "{whole}");

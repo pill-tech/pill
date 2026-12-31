@@ -110,6 +110,19 @@ test("a thread read to its start while its earlier messages were on their way is
   assert.deepEqual(texts(page), [...range("a", 90, 103), ...range("b", 298, 303)]);
 });
 
+test("earlier messages read before their thread's transcript was dropped bring none of it back, and another's still go in", () => {
+  const asked = read(thread("a", 301, 303, { more: true }), thread("b", 301, 303, { more: true }));
+  const older = read(thread("a", 101, 300, { more: true, sent: [send(4, 2995, "Sent on a")] }), thread("b", 298, 300, { more: true }));
+  const dropped = L.withLatest(asked, read(thread("a", 1, 0, { oldest_seq: null }), thread("b", 302, 304, { more: true })));
+  assert.deepEqual([texts(dropped), dropped.cursors], [range("b", 301, 304), { b: 301 }], "the premise: nothing of a is left, and it is still theirs");
+  const page = L.withEarlier(dropped, older, asked.cursors);
+  assert.deepEqual(texts(page), range("b", 298, 304));
+  assert.deepEqual([page.more, page.cursors, page.threads.map((t) => t.id)], [true, { b: 298 }, ["a", "b"]]);
+  // Written in again since, and read to its new start: what is new alone.
+  const again = L.withLatest(dropped, read(thread("a", 1, 2)));
+  assert.deepEqual(texts(L.withEarlier(again, older, asked.cursors)).filter((t) => t.startsWith("a") || t.startsWith("Sent")), range("a", 1, 2));
+});
+
 test("a flat list (no threads named) is put in too, and says nothing of where it stands", () => {
   const flat = (...seqs) => ({ messages: seqs.map((seq) => ({ seq, at: seq, from: "them", text: `m${seq}` })), more: true });
   const page = L.withLatest({ ...flat(1, 2), more: false }, flat(2, 3));
