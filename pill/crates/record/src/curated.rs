@@ -4520,7 +4520,7 @@ mod tests {
     /// what it makes now.
     #[test]
     fn what_a_row_is_indexed_as_changes_only_with_its_version() {
-        const MADE_AT: (u32, u32) = (2, 2);
+        const MADE_AT: (u32, u32) = (2, 3);
         const MADE: &[&str] = &[
             "rule|project|-|-|Count at dawn|at=5|by=-||Count at dawn. Never at dusk.|",
             "role|workspace|-|-|Ruff counter|at=9|by=-||Hand every tally here.|",

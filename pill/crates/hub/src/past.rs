@@ -259,7 +259,7 @@ const REDACTED_WHOLE: &str = "redacted_of = CASE WHEN redacted_of IS -version - 
 /// are now: raised when [`pill_record::redact`] learns to find more, it has
 /// every session looked at again.
 const REDACT_RULES: &str = "redact_rules";
-const REDACT_RULES_NOW: &str = "1";
+const REDACT_RULES_NOW: &str = "2";
 
 /// A session from a node that sends no entries: it holds nothing back.
 const NO_BODY: i64 = -1;
@@ -4461,6 +4461,33 @@ mod tests {
         }
         assert!(!kept(&past).contains(PASTED_PASSWORD));
         assert_eq!(integrity(&past), "ok");
+        drop(past);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A store redacted whole by the rules before these, which left a label
+    /// in two kinds of emphasis its password: looked at again, once.
+    #[test]
+    fn passwords_the_rules_before_left_are_redacted_once_they_change() {
+        const LEFT: &str = "Proxmox heron rack **_Password:_** Kestrel77";
+        let dir = scratch("redact-rules");
+        let path = dir.join("sessions.db");
+        let node: NodeId = IdGen::new().id(1);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        past.take(&node, &frame("s", vec![row("a", 1, "t", "f", 1)], vec![body("a", 1, 0, &[LEFT], true)])).unwrap();
+        while !past.redact_batch(64).unwrap() {}
+        as_an_older_hub_kept(&past, LEFT);
+        past.conn().execute(&format!("UPDATE session SET redacted_of = {REDACTED}"), []).unwrap();
+        past.conn().execute("INSERT INTO past_meta (k, v) VALUES (?1, '1')", [REDACT_RULES]).unwrap();
+        drop(past);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        assert_eq!(found(&past, PASTED_PASSWORD), 1, "the premise: said redacted, by rules that left it");
+        while !past.redact_batch(64).unwrap() {}
+        assert!(!kept(&past).contains(PASTED_PASSWORD), "{}", kept(&past));
+        assert_eq!((found(&past, PASTED_PASSWORD), found(&past, "heron rack")), (0, 1));
+        drop(past);
+        let past = Past::open_without_background_migration(&path).unwrap();
+        assert!(!past.unredacted.load(Ordering::Acquire), "and only once");
         drop(past);
         let _ = std::fs::remove_dir_all(dir);
     }

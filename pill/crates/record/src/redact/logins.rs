@@ -17,7 +17,12 @@
 //! (`root dragonfly`), or after `pass:` with no user, host or quote
 //! (`pass: dragonfly`, as `pass: the salt`); a word that reads as a whole
 //! call after a label alone (`pass: Kes(trel77)`); a value set in columns
-//! with no `|` (CSV, tabs).
+//! with no `|` (CSV, tabs); a password that starts the line after its user
+//! name with anything but the next label after it (`root⏎Kestrel77! and
+//! more`); one after a label in backticks with its mark (`` `password:` …
+//! ``, as docs name a field); and after a label in brackets, what reads as
+//! a link's address or a function's type (`[password]: docs/x.md`,
+//! `(password): boolean => …`).
 //!
 //! Every look ahead is bounded, so a text takes time as it is long.
 
@@ -316,7 +321,7 @@ impl<'a> Scan<'a> {
             let raw = self.word(at);
             let end = at + raw.len();
             let name = raw.trim_matches(['_', '-']);
-            let paired = user_end.is_some_and(|to| to <= at && at - to <= 8 && self.text[to..at].chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ';' | '/' | '|' | '-' | '*' | '`' | '"' | '\'' | '\\')));
+            let paired = user_end.is_some_and(|to| to <= at && at - to <= 8 && self.text[to..at].chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ',' | ';' | '/' | '|' | '-' | '*' | '_' | '~' | '[' | '(' | '`' | '"' | '\'' | '\\')));
             let value = if name == "sshpass" {
                 self.flag(end, "-p")
             } else if let Some(named) = names_password(name) {
@@ -402,6 +407,13 @@ impl<'a> Scan<'a> {
                 }
             }
         }
+        // What closes around the label before its mark: `_**Password**_:`,
+        // `<b>Password</b>:`, `[Password]:`.
+        let bracket = self.bracket(at);
+        let shut = self.closing(p, bracket);
+        if shut > p && self.text[shut..].starts_with([':', '=']) && !self.text[shut..].starts_with("::") {
+            p = shut;
+        }
         let rest = &self.text[p..];
         let (by, mut from) = if rest.starts_with([':', '=']) {
             if rest.starts_with("==") {
@@ -412,10 +424,9 @@ impl<'a> Scan<'a> {
             while matches!(self.byte(after), Some(b'=' | b'>')) && after == p + 1 {
                 after += 1;
             }
-            if self.byte(after) == Some(b'_') && self.text[after + 1..].starts_with(blank) {
-                // `_Password:_ …`.
-                after += 1;
-            }
+            // Or after it: `_Password:_ …`, `**_Password:_** …`,
+            // `<b>Password:</b> …`, `[Password:] …`.
+            after = self.closing(after, bracket);
             let bare = self.text[after..].trim_start_matches('*').len();
             let bare = self.text.len() - bare;
             (By::Mark { spaced: self.text[bare..].starts_with(char::is_whitespace) }, after)
@@ -454,10 +465,58 @@ impl<'a> Scan<'a> {
                 _ => break,
             }
         }
+        let bracketed = bracket.filter(|&close| matches!(by, By::Mark { .. }) && self.text[end..from].contains(close));
         if matches!(by, By::Mark { .. }) && matches!(self.byte(from), Some(b'\n' | b'\r')) {
-            return self.next_line(from).map(|value| (By::Said, value));
+            // `if (password):` opens a block.
+            return bracketed.is_none().then(|| self.next_line(from)).flatten().map(|value| (By::Said, value));
         }
-        self.value(from, by).map(|value| (by, value))
+        let value = self.value(from, by)?;
+        (!bracketed.is_some_and(|close| self.bracketed_code(close, &value))).then_some((by, value))
+    }
+
+    /// The bracket that closes the one a label at `at` is alone in
+    /// (`[Password]`, `(**Password**)`); none for a call's or an index's
+    /// (`check(password)`, `row[password]`) or a link's address.
+    fn bracket(&self, at: usize) -> Option<char> {
+        let before = self.text[..at].trim_end_matches(['*', '_', '~', '`']);
+        let (before, close) = before.strip_suffix('[').map(|before| (before, ']')).or_else(|| before.strip_suffix('(').map(|before| (before, ')')))?;
+        (!before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ']' | ')' | '>' | '!' | '$'))).then_some(close)
+    }
+
+    /// Past what closes around a label at `at`, no space between: emphasis
+    /// of any kinds nested (`_**`), HTML tags, and its `bracket`. Emphasis
+    /// right before a word opens there instead, and stays.
+    fn closing(&self, at: usize, bracket: Option<char>) -> usize {
+        let mut at = at;
+        loop {
+            let rest = &self.text[at..];
+            let after = rest.trim_start_matches(['*', '_', '~']);
+            let run = &rest[..rest.len() - after.len()];
+            let shuts = |rest: &str| bracket.is_some_and(|close| rest.starts_with(close)) || end_tag(rest).is_some();
+            // One `~` alone is an operator's (`[data-pw~="x"]`).
+            let emphasis = !run.is_empty() && (!run.contains('~') || run.contains("~~"));
+            if emphasis && (after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '=')) || shuts(after)) {
+                at += run.len();
+            } else if let Some(tag) = end_tag(rest) {
+                at += tag.len();
+            } else if shuts(rest) {
+                at += 1;
+            } else {
+                return at;
+            }
+        }
+    }
+
+    /// Whether what follows a label in brackets is no value: a Markdown
+    /// link's address (`[password]: docs/password.md`), or the type a
+    /// function gives (`(password): boolean => …`).
+    fn bracketed_code(&self, close: char, value: &Value) -> bool {
+        let said = self.of(value);
+        if close == ']' {
+            return path_like(said) || said.starts_with('#') || said.rsplit_once('/').is_some_and(|(_, file)| file.contains('.'));
+        }
+        let after = &self.text[self.blanks(value.to)..];
+        after.starts_with("=>") || after.starts_with('{')
     }
 
     /// Past what wraps a label: spaces, emphasis, quotes and backticks.
@@ -493,14 +552,26 @@ impl<'a> Scan<'a> {
         None
     }
 
-    /// A value alone on the line after its label's.
+    /// A value on the line after its label's: alone there, or with only the
+    /// next label after it (`…,host: …`, `… | user: …`).
     fn next_line(&self, at: usize) -> Option<Value> {
         let rest = &self.text[at..];
         let from = at + if rest.starts_with("\r\n") { 2 } else { rest.starts_with('\n').then_some(1)? };
         let value = self.value(self.blanks(from), By::Mark { spaced: true })?;
         let to = self.wrapping(value.to);
-        let to = self.blanks(self.token(to, &[]));
-        matches!(self.byte(to), None | Some(b'\n' | b'\r')).then_some(value)
+        let rest = self.blanks(self.token(to, &[]));
+        if matches!(self.byte(rest), None | Some(b'\n' | b'\r')) {
+            return Some(value);
+        }
+        let cut = self.before_label(value);
+        if cut.to < value.to {
+            return Some(cut);
+        }
+        if !matches!(self.byte(to), Some(b',' | b';' | b'|')) {
+            return None;
+        }
+        let next = self.wrapping(to + 1);
+        self.label(next).is_some_and(|end| self.marked(end)).then_some(value)
     }
 
     /// The value at `from`: to its closing quote, or a token without the
@@ -680,9 +751,9 @@ impl<'a> Scan<'a> {
     /// `**password** is`).
     fn labelled(&self, value: &Value) -> bool {
         let said = self.of(value);
-        let first = said.find(super::name_char).unwrap_or(0);
+        let first = said.find(|c: char| c.is_ascii_alphanumeric()).unwrap_or(0);
         let Some(end) = self.label(value.from + first) else { return false };
-        let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'~' | b'`'));
+        let emphasis = |text: &str| text.bytes().all(|b| matches!(b, b'*' | b'_' | b'~' | b'`'));
         first == 0 || self.marked(end) || (end <= value.to && emphasis(&said[..first]) && emphasis(&self.text[end..value.to]))
     }
 
@@ -707,7 +778,7 @@ impl<'a> Scan<'a> {
 
     /// Whether a `:` or `=` follows what wraps a label that ends at `end`.
     fn marked(&self, end: usize) -> bool {
-        matches!(self.byte(self.wrapping(end)), Some(b':' | b'='))
+        matches!(self.byte(self.wrapping(self.closing(self.wrapping(end), None))), Some(b':' | b'='))
     }
 
     /// The password right after an account's name (`root …`, `root@pam …`)
@@ -823,11 +894,34 @@ fn tables(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// The HTML tags that close what is written before them.
+const END_TAGS: &[&str] = &["</td>", "</th>", "</tr>", "</li>", "</p>", "</b>", "</i>", "</em>", "</strong>", "</code>", "</pre>", "</span>", "</div>", "</a>", "</u>", "</s>", "</del>", "</mark>", "</label>", "</dt>"];
+
+/// The closing tag `text` starts with, in either case.
+fn end_tag(text: &str) -> Option<&'static str> {
+    END_TAGS.iter().find(|tag| super::starts_with_ci(text, tag)).copied()
+}
+
+/// Whether all of `value`, right after a label's mark, closes the label and
+/// gives nothing: `_**`, `</b>`, `]**`.
+pub(super) fn closes_label(value: &str) -> bool {
+    let mut rest = value;
+    while !rest.is_empty() {
+        rest = match end_tag(rest) {
+            Some(tag) => &rest[tag.len()..],
+            None => match rest.strip_prefix(['*', '_', '~', ']', ')']) {
+                Some(rest) => rest,
+                None => return false,
+            },
+        };
+    }
+    true
+}
+
 /// Whether `text`, the end of a word, starts with an HTML tag that closes
 /// what is before it, and only tags follow.
 fn closes_tag(text: &str) -> bool {
-    const TAGS: &[&str] = &["</td>", "</th>", "</tr>", "</li>", "</p>", "</b>", "</i>", "</em>", "</strong>", "</code>", "</pre>", "</span>", "</div>", "</a>", "<br>", "<br/>"];
-    TAGS.iter().filter_map(|tag| text.strip_prefix(tag)).any(|rest| rest.is_empty() || rest.starts_with('<') || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
+    END_TAGS.iter().chain(&["<br>", "<br/>"]).filter_map(|tag| text.strip_prefix(tag)).any(|rest| rest.is_empty() || rest.starts_with('<') || rest.bytes().all(|b| b.is_ascii_punctuation() && b != b'<'))
 }
 
 /// A value without the marks that end a sentence, a list or a quote after
