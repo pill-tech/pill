@@ -77,7 +77,7 @@ pub mod sessions;
 pub mod sockets;
 mod translate;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -403,7 +403,8 @@ pub struct VmManager {
     /// out: one here again is not. Taken before any other lock here (`vms`, `known_out`,
     /// `unread`, `undecided`, and those in `unremoved` and `owed`), and never with one of them
     /// held: the node's own start, which holds `vms`, keeps threads in without it
-    /// ([`VmManager::keep_in_existing`]).
+    /// ([`VmManager::keep_in_existing`]). A turn waits for it as it starts, so nothing that may
+    /// take long is done with it held: no process is waited for, and no VM's folder removed.
     settling: Mutex<()>,
     /// The VMs that are no more whose sockets' folders would not go as the node started:
     /// those alone go later, never what is kept of a VM ([`sockets::Sockets::sweep`]).
@@ -2828,6 +2829,13 @@ impl VmManager {
     /// Thread `key` runs on its machine from now on: nothing it ran in its VM
     /// is left, its harness sessions there and its shell go too.
     pub fn let_out(&self, key: &str) -> std::io::Result<()> {
+        self.let_out_but(key, |id| self.remove_now_or_later(id))
+    }
+
+    /// As [`VmManager::let_out`], with `remove` called for each VM whose folder is to go with
+    /// it, once it is kept that the thread was let out of that one
+    /// ([`VmManager::keep_let_out`]): it may leave the folder for later.
+    fn let_out_but(&self, key: &str, remove: impl Fn(&str)) -> std::io::Result<()> {
         // Under an id none is kept under, there is nothing to take back.
         let Ok(at) = self.isolated_at(key) else { return Ok(()) };
         let vm = self.data.join("vm");
@@ -2858,7 +2866,8 @@ impl VmManager {
             match self.kept_meta(id) {
                 Ok(meta) if meta.key == key => {
                     tracing::info!(vm = id, thread = key, "a VM that could not be read as the node started goes with its thread let out");
-                    self.remove_let_out(id, key);
+                    self.keep_let_out(id, key);
+                    remove(id);
                     settled.insert(id);
                 }
                 // Nobody's by now: no thread's to go with, and the next start removes it.
@@ -2956,72 +2965,116 @@ impl VmManager {
     /// Lets out thread `key`, which was removed, if it is not here again. Its VMs go too:
     /// those this node never loaded, for it started with the disk away. Whatever an earlier run
     /// of the node left running in one is ended before anything stops saying that a VM may
-    /// write where the thread worked. Where that cannot be told of each VM that may be its,
-    /// all is left as it is, until it can be.
+    /// write where the thread worked. Where that cannot be told of each VM that may be its, or
+    /// a process outlives its kill, all is left as it is, until it can be or that has ended.
+    ///
+    /// Their folders are left to the caller ([`VmManager::remove_leftover`]). It may wait, but
+    /// never with `settling` held: what is to be ended is looked for with it, ended without,
+    /// and looked for again, for the thread may be here again by then.
     fn settle_removed(&self, key: &str) {
+        let mut ended = BTreeSet::new();
+        loop {
+            let its = self.settle_ended(key, &ended);
+            if its.is_empty() {
+                return;
+            }
+            // (Each is a VM of an earlier run, or one that was stopped, and none is loaded
+            // again while the node runs: though the thread is here again by now, its VM is
+            // another.)
+            for id in its {
+                if linux::reap_stale(&image::instances_dir(&self.data).join(&id)).left > 0 {
+                    return tracing::warn!(vm = id, thread = key, "a process of a removed thread's VM has not ended yet: the thread is let out once it has");
+                }
+                ended.insert(id);
+            }
+        }
+    }
+
+    /// As [`VmManager::settle_removed`], where nothing runs any more in any VM of the thread's
+    /// but those `ended`. Else nothing is done, and these are the others.
+    fn settle_ended(&self, key: &str, ended: &BTreeSet<String>) -> BTreeSet<String> {
+        let none = BTreeSet::new();
         let _one = self.settling.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.owed.has_thread(key) {
-            return;
+            return none;
         }
         let vm = self.data.join("vm");
         if untold(&vm).is_some() {
-            return;
+            return none;
         }
-        let (Ok(mark), Ok(shell)) = (self.of_thread(KEPT_IN, key), self.of_thread(SHIMS, key)) else { return };
+        let (Ok(mark), Ok(shell)) = (self.of_thread(KEPT_IN, key), self.of_thread(SHIMS, key)) else { return none };
         // It may run: whoever stops it has yet to.
         if self.by_key(key).is_some() {
-            return tracing::warn!(thread = key, "a removed thread has a VM still: it is let out once that is stopped");
+            tracing::warn!(thread = key, "a removed thread has a VM still: it is let out once that is stopped");
+            return none;
         }
         let ids = match image::kept_ids(&self.data) {
             Ok(ids) => ids,
-            Err(err) => return tracing::warn!(thread = key, error = %err, "the VMs of a removed thread could not be looked for yet"),
+            Err(err) => {
+                tracing::warn!(thread = key, error = %err, "the VMs of a removed thread could not be looked for yet");
+                return none;
+            }
         };
-        let goes = |id: String| {
-            linux::reap_stale(&image::instances_dir(&self.data).join(&id));
-            self.owed.owe_vm(&id, key, false);
-            self.unremoved.leave([id]);
-        };
-        // (Those that are to go were ended before that was said of them.)
-        let loaded_or_goes = |id: &str| self.by_id(id).is_some() || self.unremoved.contains(id);
+        // (Those that are to go already too: a process may have outlived that.)
+        let mut its: BTreeSet<String> = self.owed.vms_of(key).into_iter().collect();
         let mut unread = None;
         for id in ids {
-            if loaded_or_goes(&id) {
-                continue;
-            }
             match self.kept_meta(&id) {
-                Ok(meta) if meta.key == key => goes(id),
-                Err(NoMeta::Unread(err)) => {
+                Ok(meta) if meta.key == key => {
+                    its.insert(id);
+                }
+                // It may be the thread's, and is no VM any more whosever it was.
+                Err(NoMeta::Unread(_)) if self.unremoved.contains(&id) => {
+                    its.insert(id);
+                }
+                Err(NoMeta::Unread(err)) if self.by_id(&id).is_none() => {
                     self.keep_let_out(&id, key);
                     unread = Some(err);
                 }
-                Ok(_) | Err(NoMeta::Nobodys(_)) => {}
+                Ok(_) | Err(_) => {}
             }
         }
         // One of which nothing is kept any more, that its shell alone says was its.
         match self.shell_names(key) {
-            Ok(Some(id)) if !loaded_or_goes(&id) && may_be_there(&image::instances_dir(&self.data).join(&id)) => match self.kept_meta(&id) {
-                Err(NoMeta::Nobodys(_)) => goes(id),
-                Err(NoMeta::Unread(err)) => unread = Some(err),
-                Ok(_) => {}
+            Ok(Some(id)) if may_be_there(&image::instances_dir(&self.data).join(&id)) => match self.kept_meta(&id) {
+                Err(NoMeta::Nobodys(_)) => {
+                    its.insert(id);
+                }
+                Err(NoMeta::Unread(_)) if self.unremoved.contains(&id) => {
+                    its.insert(id);
+                }
+                Err(NoMeta::Unread(err)) if self.by_id(&id).is_none() => unread = Some(err),
+                Ok(_) | Err(_) => {}
             },
             Ok(_) => {}
             Err(err) => unread = Some(err),
         }
+        its.retain(|id| self.by_id(id).is_none());
+        if !its.is_subset(ended) {
+            return &its - ended;
+        }
+        for id in its.into_iter().filter(|id| !self.unremoved.contains(id)) {
+            self.owed.owe_vm(&id, key, false);
+            self.unremoved.leave([id]);
+        }
         // (Of a thread that nothing says is isolated there is nothing to hold back.)
         let said_so = || may_be_there(&mark) || may_be_there(&shell);
         if let Some(err) = unread.filter(|_| said_so()) {
-            return tracing::warn!(thread = key, error = %err, "a VM that may be a removed thread's could not be read: the thread is let out once it can be");
+            tracing::warn!(thread = key, error = %err, "a VM that may be a removed thread's could not be read: the thread is let out once it can be");
+            return none;
         }
-        if let Err(err) = self.let_out(key) {
-            return tracing::warn!(thread = key, error = %err, "that a removed thread is isolated could not be taken back yet");
+        if let Err(err) = self.let_out_but(key, |id| self.unremoved.leave([id.to_owned()])) {
+            tracing::warn!(thread = key, error = %err, "that a removed thread is isolated could not be taken back yet");
+            return none;
         }
         // (Gone again meanwhile, it may say so still; and so may a shell that would not go.)
         if untold(&vm).is_some() || said_so() {
-            return;
+            return none;
         }
         if let Err(err) = self.owed.settle_thread(key) {
             tracing::warn!(thread = key, error = %err, "that a removed thread was let out could not be kept: done again later");
         }
+        none
     }
 
     /// Whether nothing is left of the folder of VM `id`. Not where the VMs' folders are not
@@ -4139,11 +4192,22 @@ impl VmManager {
         driver::aside(|| image::remove_instance(&self.data, id).and(self.sockets.remove_for(id)))
     }
 
-    /// As [`VmManager::remove_folders`], of a VM that is nobody's: what will not go
+    /// As [`VmManager::remove_folders`], of a VM in which a process may have outlived whoever
+    /// stopped it, or an earlier run of the node: ended first. An error where one has not
+    /// ended, and then nothing goes: its pidfile, there, is all that says it may still write
+    /// where the VM's thread worked ([`VmManager::settle_removed`]).
+    fn remove_ended(&self, id: &str) -> std::io::Result<()> {
+        if driver::aside(|| linux::reap_stale(&image::instances_dir(&self.data).join(id))).left > 0 {
+            return Err(std::io::Error::other("a process of the VM's has not ended yet"));
+        }
+        self.remove_folders(id)
+    }
+
+    /// As [`VmManager::remove_ended`], of a VM that is nobody's: what will not go
     /// now goes later ([`VmManager::remove_leftovers`]). Left to whoever removes it already.
     fn remove_now_or_later(&self, id: &str) {
         let Some(removing) = self.unremoved.removing(id) else { return };
-        match self.remove_folders(id) {
+        match self.remove_ended(id) {
             Ok(()) => self.went(removing),
             Err(err) => tracing::warn!(vm = id, error = %err, "a VM's folder could not all be removed yet"),
         }
@@ -4181,7 +4245,7 @@ impl VmManager {
         {
             return true;
         }
-        if self.remove_folders(id).is_err() {
+        if self.remove_ended(id).is_err() {
             return true;
         }
         self.went(removing);
@@ -5290,20 +5354,26 @@ mod share_tests {
     fn a_folder_that_is_long_to_go_holds_up_nobody_who_asks_after_the_others() {
         let w = World::new();
         let node = manager(&w);
-        for let_out in [false, true] {
+        // The loop after a stop, a thread let out by its turn, and one that was removed: no
+        // turn that starts meanwhile waits for that either (`settling`).
+        for how in ["left", "let out", "removed"] {
             left(&w, "vm-1", "thr_a", 1);
             let folder = image::instances_dir(&w.data).join("vm-1");
             for n in 0..20_000 {
                 std::fs::File::create(folder.join(n.to_string())).unwrap();
             }
-            if let_out {
+            if how != "left" {
                 node.unread.lock().unwrap().push("vm-1".into());
             } else {
                 node.unremoved.leave(["vm-1".to_owned()]);
             }
             let going = std::thread::spawn({
                 let node = node.clone();
-                move || if let_out { node.let_out("thr_a").unwrap() } else { node.remove_leftovers() }
+                move || match how {
+                    "left" => node.remove_leftovers(),
+                    "let out" => node.let_out("thr_a").unwrap(),
+                    _ => node.removed("thr_a"),
+                }
             });
             // What says whose it is goes first, then the rest.
             while image::meta_path(&w.data, "vm-1").exists() {
@@ -5311,10 +5381,10 @@ mod share_tests {
             }
             let mut asked = false;
             while !asked && folder.exists() {
-                asked = (if let_out { node.unread.try_lock().is_ok() } else { node.unremoved.0.try_lock().is_ok() }) && folder.exists();
+                asked = node.settling.try_lock().is_ok() && node.unread.try_lock().is_ok() && node.unremoved.0.try_lock().is_ok() && folder.exists();
             }
             going.join().unwrap();
-            assert!(asked, "let out: {let_out}");
+            assert!(asked, "{how}");
             assert!(!folder.exists() && node.unread.lock().unwrap().is_empty() && node.unremoved.ids().is_empty());
         }
     }
@@ -6602,6 +6672,100 @@ mod share_tests {
             kept_in(&w, "thr_a");
             node.remove_leftovers();
             assert!(!node.has_mark("thr_a") && !w.data.join("vm-owed.json").exists(), "{by_shell}");
+        }
+    }
+
+    /// Nor is a removed thread let out while a process of its VM's outlives its kill, nor does
+    /// that VM's folder go, which alone says so: though the node starts again meanwhile, though
+    /// the VM was to go already, and though the thread's shell alone says whose it is. Once
+    /// the process has ended all of it goes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_removed_thread_is_held_back_by_a_process_that_outlives_its_kill() {
+        let Some(python) = linux::tests::python() else {
+            eprintln!("SKIPPED: python3 is not here");
+            return;
+        };
+        let held_back = &|how: &str, restarted: bool| {
+            let w = World::new();
+            let node = manager(&w);
+            let dir = image::instances_dir(&w.data).join("vm-a");
+            if how == "by its shell" {
+                left_by_an_older_node(&w, "vm-a", "thr_a");
+                shell_of(&w, "thr_a", "vm-a");
+                kept_in(&w, "thr_a");
+            } else {
+                left(&w, "vm-a", "thr_a", 1);
+            }
+            if how == "owed" {
+                node.owed.owe_vm("vm-a", "thr_a", false);
+                node.unremoved.leave(["vm-a".to_owned()]);
+            }
+            let mut vmm = linux::tests::one_that_is_ending(&python, &dir);
+            std::fs::write(dir.join(linux::VMM_PID), format!("{}\n", vmm.id())).unwrap();
+            node.removed("thr_a");
+            let node = if restarted { manager(&w) } else { node };
+            node.remove_leftovers();
+            let held = (node.has_mark("thr_a"), node.owed.threads(), owed::Owed::load(&w.data).threads(), dir.join(linux::VMM_PID).exists(), node.id_for("thr_a"));
+            let runs = vmm.try_wait().unwrap().is_none();
+            let _ = vmm.kill();
+            let _ = vmm.wait();
+            assert!(runs, "the premise");
+            assert_eq!(held, (true, vec!["thr_a".to_owned()], vec!["thr_a".to_owned()], true, None), "{how} {restarted}");
+            node.remove_leftovers();
+            assert!(!node.has_mark("thr_a") && !dir.exists() && !image::meta_path(&w.data, "vm-a").exists(), "{how} {restarted}");
+            assert!(!w.data.join("vm-owed.json").exists() && node.unremoved.ids().is_empty(), "{how} {restarted}");
+        };
+        // (At once: each waits for seconds, and does little else.)
+        std::thread::scope(|all| {
+            for how in ["its", "owed", "by its shell"] {
+                for restarted in [false, true] {
+                    all.spawn(move || held_back(how, restarted));
+                }
+            }
+        });
+    }
+
+    /// While what is left in a removed thread's VM is waited for, no turn that starts is: a
+    /// thread is kept in at once. The removed one too, and it is not let out then, though all
+    /// in its VM ended meanwhile.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_turn_that_starts_waits_for_no_removed_threads_vm_to_end() {
+        let Some(python) = linux::tests::python() else {
+            eprintln!("SKIPPED: python3 is not here");
+            return;
+        };
+        for key in ["thr_b", "thr_a"] {
+            let w = World::new();
+            let node = manager(&w);
+            left(&w, "vm-a", "thr_a", 1);
+            let dir = image::instances_dir(&w.data).join("vm-a");
+            // One that ends as it is killed, which says that this has begun, and one that is
+            // waited for.
+            let mut killed = std::process::Command::new("sh").arg("-c").arg("sleep 60; :").arg(dir.join("api.sock")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            let mut ending = linux::tests::one_that_is_ending(&python, &dir);
+            let began = std::time::Instant::now();
+            while !std::fs::read(format!("/proc/{}/cmdline", killed.id())).is_ok_and(|line| String::from_utf8_lossy(&line).contains("api.sock")) {
+                assert!(began.elapsed() < std::time::Duration::from_secs(10));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::fs::write(dir.join(linux::VMM_PID), format!("{}\n{}\n", killed.id(), ending.id())).unwrap();
+            let removing = std::thread::spawn({
+                let node = node.clone();
+                move || node.removed("thr_a")
+            });
+            killed.wait().unwrap();
+            let free = node.settling.try_lock().is_ok();
+            let kept = node.keep_in(key);
+            let waited = !removing.is_finished();
+            let _ = ending.kill();
+            let _ = ending.wait();
+            removing.join().unwrap();
+            assert!(free && waited, "{key}: a turn would have waited");
+            kept.unwrap();
+            assert!(node.has_mark(key), "{key}");
+            assert_eq!((node.has_mark("thr_a"), node.owed.threads().is_empty()), (key == "thr_a", true), "{key}");
         }
     }
 
