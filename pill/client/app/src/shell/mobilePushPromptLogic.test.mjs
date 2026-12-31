@@ -11,7 +11,7 @@ const L = await load("shell/mobilePushPromptLogic");
 const settle = () => new Promise((r) => setImmediate(r));
 
 /** One launch of the app on a device (`kept`: what it kept from the launches before). `log`: what was done, in order. */
-function launch({ kind = "ios", updates = true, state = "prompt", answer = "granted", kept = { prompted: false } } = {}) {
+function launch({ kind = "ios", updates = true, state = "prompt", answer = () => "granted", kept = { prompted: false } } = {}) {
   const timers = new Map();
   let n = 0;
   const w = { log: [], prompt: L.NO_PUSH_PROMPT, held: false, state, answer, updates, kept, timers };
@@ -20,7 +20,7 @@ function launch({ kind = "ios", updates = true, state = "prompt", answer = "gran
     takesUpdates: async () => (w.log.push("updates?"), w.updates),
     permission: async (request) => {
       w.log.push(request ? "ask" : "read");
-      return request ? w.answer : w.state;
+      return request ? w.answer() : w.state;
     },
     prompted: () => kept.prompted,
     mark: () => (w.log.push("mark"), (kept.prompted = true)),
@@ -153,7 +153,7 @@ test("Turn on: noted before the system asks, once however often pressed, not put
   await w.ready();
   w.log.length = 0;
   let answer;
-  w.answer = new Promise((r) => (answer = r));
+  w.answer = () => new Promise((r) => (answer = r));
   const first = w.p.turnOn();
   void w.p.turnOn();
   await settle();
@@ -169,7 +169,7 @@ test("Turn on: noted before the system asks, once however often pressed, not put
 test("the app closed while the system asks: the next start does not offer it again", async () => {
   const w = launch();
   await w.ready();
-  w.answer = new Promise(() => {});
+  w.answer = () => new Promise(() => {});
   void w.p.turnOn();
   const next = launch({ kept: w.kept });
   await next.ready();
@@ -177,7 +177,7 @@ test("the app closed while the system asks: the next start does not offer it aga
 });
 
 test("refused, or the ask failed: gone, and nothing is registered", async () => {
-  for (const answer of ["denied", "prompt", Promise.reject(new Error("gone"))]) {
+  for (const answer of [() => "denied", () => "prompt", () => Promise.reject(new Error("gone"))]) {
     const w = launch({ answer });
     await w.ready();
     await w.p.turnOn();
