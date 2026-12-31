@@ -44,7 +44,7 @@ export const DRAFT = "Draft.";
 export const CLOSING = "Signed for the finance team.";
 
 /** A 576 × 288 PNG: ink bars on a paper ground. */
-function chartPng(w = 576, h = 288) {
+export function chartPng(w = 576, h = 288) {
   const raw = Buffer.alloc((w * 3 + 1) * h);
   const bars = [0.42, 0.66, 0.51, 0.83, 0.9];
   for (let y = 0; y < h; y++)

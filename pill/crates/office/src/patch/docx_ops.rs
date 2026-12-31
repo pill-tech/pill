@@ -145,6 +145,11 @@ impl Piece<'_> {
     pub fn end(&self) -> usize {
         self.start + self.text.len()
     }
+
+    /// A link with words in it, no part of a field's result.
+    pub fn is_link(&self) -> bool {
+        self.el.local_name() == "hyperlink" && !self.opened && !self.text.is_empty()
+    }
 }
 
 /// A paragraph's children with their character spans in its text (as
@@ -575,8 +580,11 @@ impl Patcher {
         else {
             return Ok(());
         };
-        let bytes = doc.splice(vec![edit])?;
+        let bytes = doc.splice(edit.splices)?;
         self.set_part(&loaded.main, bytes)?;
+        if let Some(rid) = edit.unlinked {
+            self.prune_hyperlink_relationship(&loaded.main, &rid)?;
+        }
         self.mark_block(k);
         Ok(())
     }
@@ -1167,8 +1175,11 @@ impl Patcher {
         else {
             return Ok(());
         };
-        let bytes = doc.splice(vec![edit])?;
+        let bytes = doc.splice(edit.splices)?;
         self.set_part(&loaded.main, bytes)?;
+        if let Some(rid) = edit.unlinked {
+            self.prune_hyperlink_relationship(&loaded.main, &rid)?;
+        }
         self.mark_block(k);
         Ok(())
     }
@@ -1353,10 +1364,90 @@ pub(super) fn check_range(
     Ok(total)
 }
 
+/// A letter or digit, or a mark on one (an accent, an Indic vowel sign or
+/// virama, a joiner), of a script that puts spaces between its words.
+fn in_word(c: char) -> bool {
+    let mark = matches!(c, '\u{0300}'..='\u{036F}' | '\u{0900}'..='\u{0DFF}' | '\u{200C}' | '\u{200D}')
+        && !matches!(c, '\u{0964}' | '\u{0965}');
+    let unspaced = matches!(c, '\u{0E00}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' | '\u{2E80}'..);
+    mark || (c.is_alphanumeric() && !unspaced)
+}
+
+/// The link among `ps` that an edit of `start..end` is made in: the one
+/// that holds the whole range, or the place new text goes in. New text at a
+/// link's edge stands beside it, unless it is at its end and carries on the
+/// link's own word there ("site" made "sites"). Never at its start: a word
+/// put before the link cannot be told from letters put before its first.
+pub(super) fn link_holding<'a, 'd>(
+    ps: &'a [Piece<'d>],
+    (start, end): (usize, usize),
+    new_text: &str,
+) -> Option<&'a Piece<'d>> {
+    ps.iter().filter(|x| x.is_link()).find(|x| {
+        if start < end {
+            x.start <= start && end <= x.end()
+        } else if start == x.end() {
+            x.text.last().copied().is_some_and(in_word) && new_text.starts_with(in_word)
+        } else {
+            x.start < start && start < x.end()
+        }
+    })
+}
+
+/// The formatting of the words of link `h`, less what makes them look like
+/// a link: for text put beside it.
+fn look_beside(h: &Element, src: &str) -> String {
+    let runs = h.descendants();
+    let Some(rpr) = runs
+        .into_iter()
+        .rfind(|e| e.local_name() == "r")
+        .and_then(|r| r.child("rPr"))
+    else {
+        return String::new();
+    };
+    let of_link = |e: &Element| match e.local_name() {
+        "color" | "u" | "rPrChange" => true,
+        "rStyle" => e
+            .attr_prefixed("val")
+            .is_some_and(|v| LINK_STYLES.contains(&v)),
+        _ => false,
+    };
+    if rpr.elements().all(of_link) {
+        return String::new();
+    }
+    let drop: Vec<&str> = rpr
+        .elements()
+        .filter(|e| of_link(e))
+        .map(|e| e.local_name())
+        .collect();
+    super::outer_without(rpr, src, &drop)
+}
+
+/// What [`range_splice`] writes.
+struct RangeEdit {
+    splices: Vec<Splice>,
+    /// The relationship of a link taken out with the last of its words.
+    unlinked: Option<String>,
+}
+
+impl From<Splice> for RangeEdit {
+    fn from(splice: Splice) -> Self {
+        RangeEdit {
+            splices: vec![splice],
+            unlinked: None,
+        }
+    }
+}
+
 /// The edit replacing the characters `start..end` of paragraph `p` (what
 /// error messages call `what`) with `new_text`, keeping every other run,
 /// its formatting and the markers between them; `None` when it changes
 /// nothing. The new text takes the formatting of the run it starts in.
+///
+/// `p` may be a link in a paragraph: an edit within one link is made there,
+/// and a link left with nothing in it goes with its words. Of new text at a
+/// link's end only what carries on its last word is the link's. A range across
+/// a link's edge is refused, as one across a picture or a note's mark is.
 fn range_splice(
     i: usize,
     what: &str,
@@ -1365,7 +1456,7 @@ fn range_splice(
     (start, end): (usize, usize),
     expect_text: &str,
     new_text: &str,
-) -> Result<Option<Splice>, PatchError> {
+) -> Result<Option<RangeEdit>, PatchError> {
     let w = w_prefix(i, p)?;
     let ps = pieces(p, field_depth_before(doc, p));
     let total = check_range(i, what, &ps, (start, end), expect_text)?;
@@ -1382,14 +1473,55 @@ fn range_splice(
             .map(|r| super::outer_without(r, src, &["rPrChange"]))
             .unwrap_or_default();
         let run = format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, "t", new_text));
-        return Ok(Some(insert_into_paragraph(p, run)));
+        return Ok(Some(insert_into_paragraph(p, run).into()));
     }
-    let affected = affected_range(&ps, start, end).ok_or_else(|| {
-        unsupported(
-            i,
-            format!("{what} has no plain run at {start}; edit it in the full editor"),
-        )
-    })?;
+    if let Some(x) = link_holding(&ps, (start, end), new_text) {
+        let inner = pieces(x.el, field_depth_before(doc, x.el));
+        let emptied = new_text.is_empty() && (start, end) == (x.start, x.end());
+        if emptied && inner.iter().all(|y| y.kind != PieceKind::Other) {
+            let markers: String = inner
+                .iter()
+                .filter(|y| y.kind == PieceKind::Marker)
+                .map(|y| y.el.outer(src))
+                .collect();
+            return Ok(Some(RangeEdit {
+                splices: vec![Splice::replace(x.el.start, x.el.end, markers)],
+                unlinked: x.el.attr_prefixed("id").map(str::to_string),
+            }));
+        }
+        let range = (start - x.start, end - x.start);
+        if start < x.end() {
+            return range_splice(i, what, doc, x.el, range, expect_text, new_text);
+        }
+        // At its end, where it ends in a plain run (else all goes beside it).
+        if affected_range(&inner, range.0, range.1).is_some() {
+            let word = new_text.find(|c| !in_word(c)).unwrap_or(new_text.len());
+            let (word, rest) = new_text.split_at(word);
+            let mut edit = range_splice(i, what, doc, x.el, range, "", word)?;
+            let beside = range_splice(i, what, doc, p, (start, end), "", rest)?;
+            if let (Some(edit), Some(beside)) = (&mut edit, beside) {
+                edit.splices.extend(beside.splices);
+            }
+            return Ok(edit);
+        }
+    }
+    let Some(affected) = affected_range(&ps, start, end) else {
+        // No plain run to continue: beside the link that ends or starts there.
+        let links = || ps.iter().filter(|x| start == end && x.is_link());
+        let at = links()
+            .find(|x| x.end() == start)
+            .map(|x| (x, x.el.end))
+            .or_else(|| links().find(|x| x.start == start).map(|x| (x, x.el.start)));
+        let (x, at) = at.ok_or_else(|| {
+            unsupported(
+                i,
+                format!("{what} has no plain run at {start}; edit it in the full editor"),
+            )
+        })?;
+        let rpr = look_beside(x.el, src);
+        let run = format!("<{w}:r>{rpr}{}</{w}:r>", run_content(&w, "t", new_text));
+        return Ok(Some(Splice::insert(at, run).into()));
+    };
     let (first, last) = (&ps[affected.0], &ps[affected.1]);
     let mut markers = String::new();
     for x in &ps[affected.0..=affected.1] {
@@ -1439,7 +1571,9 @@ fn range_splice(
             run_xml(last.el, &w, "t", &rpr(last), &suffix)
         )
     };
-    Ok(Some(Splice::replace(first.el.start, last.el.end, out)))
+    Ok(Some(
+        Splice::replace(first.el.start, last.el.end, out).into(),
+    ))
 }
 
 /// Table `k`'s cell `row`/`col`, as `(table, cell)`, checked against the

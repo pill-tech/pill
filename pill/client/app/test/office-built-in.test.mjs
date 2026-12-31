@@ -2659,6 +2659,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
       edit: (at, text = "") => Object.assign(env, { editNow: at, draftNow: text }),
       editCell: (at, text = "") => Object.assign(env, { cellNow: at, cellDraftNow: text }),
       paragraphTextOps: (_i, was, now) => (was === now ? [] : [setOp(now)]),
+      ownFormat: () => null,
       tableCellOps: (_i, _r, _c, was, now) => (was === now ? [] : [setOp(now)]),
       writeCell: (_at, was, now) => ({ ops: env.tableCellOps(0, 0, 0, was, now), inPlace: null, left: null }),
       cellUnsaved: (_at, was, now) => was !== now,
@@ -3165,7 +3166,7 @@ describe("one Undo everywhere: the bar's, the menus' and the keys' (itm_01MAHTT2
             const ops = v.docs[opsOf];
             v.docs[opsOf] = (...a) => {
               const made = ops(...a);
-              if (made.length) made[0].was = a.at(-2);
+              if (made.length) made[0].was = a.find((x) => typeof x === "string");
               return made;
             };
             const { stage } = v.docs.props.api;

@@ -379,7 +379,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       const who = untrack(redline) ? stamp() : null;
       const whole = ops[0]?.op === "docx_set_table_cell_text";
       const planned = (list: OfficePatch[], write?: CellWrite | null) => who && planRedline(list, s.view.inspection.document, who, write);
-      const plan = planned(ops, whole ? null : cell);
+      const plan = planned(ops, cell);
       // Words of the member's own withdrawn and typed again: looked at before they stand, so nothing else goes with them.
       const kept = (p: RedlinePlan) => async (was: SessionView, now: SessionView) => {
         const [a, b] = await Promise.all([documentXml(was.bytes), documentXml(now.bytes)]);
