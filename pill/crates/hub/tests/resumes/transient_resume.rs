@@ -1249,6 +1249,42 @@ async fn a_run_again_whose_message_is_cancelled_while_it_waits_ends_when_its_wai
     no_turn(&mut node).await;
 }
 
+/// The same with a wait longer than the hub's watch for turns nothing runs,
+/// as the last wait of a provider's outage is by default: the watch leaves
+/// the turn be, and it ends as empty when its wait is over, never failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_again_whose_message_is_cancelled_is_never_failed_by_the_ghost_watch_while_it_waits() {
+    let scratch = Scratch::new("transient-wait-cancelled-ghost");
+    let env = [("PILL_HUB_RETRY_LEAST_MS", "50"), ("PILL_HUB_TRANSIENT_RESUME_MS", "9000"), ("PILL_HUB_GHOST_TURN_MS", "3000")];
+    let (hub, mut client, mut node, thread, tid, _, _) = a_thread_with(&scratch, &env).await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    shown(&mut node, &tid, 1, failed(CCPA_RESET)).await;
+    let again = a_turn(&mut node).await;
+    node.applied(&again.id).await;
+    let faulted = Instant::now();
+    shown(&mut node, &tid, 3, failed(CCPA_RESET)).await;
+    let row = wait("put back while it waits", QUICK, || {
+        let row = client.thread(&thread).0;
+        (queued_texts(&row) == ["Build the release"]).then_some(row)
+    });
+    let head = row["queued"][0]["id"].as_str().expect("the put-back message's id").to_owned();
+    client.done("thread.queued_cancel", json!({ "thread": thread, "message": head }));
+    assert_eq!(client.thread(&thread).0["state"], "running", "it waits its moment still");
+
+    let row = wait("the turn's end", QUICK * 2, || {
+        let (row, _) = client.thread(&thread);
+        (row["state"] != "running").then_some(row)
+    });
+    let waited = faulted.elapsed();
+    assert_eq!(row["last_turn"]["how"], "completed", "ended as empty, never failed as a turn nothing runs: {row}");
+    assert!(waited >= Duration::from_millis(9_000), "once its wait was over: {waited:?}");
+    assert!(!hub.log_text().contains("its node shows no turn for it"), "{}", hub.log_text());
+    assert!(queued_texts(&row).is_empty(), "{row}");
+    no_turn(&mut node).await;
+}
+
 /// B69 follow-up 2 (N2): a run again the record could not start at once
 /// (its machine's place full, the cut answered as its place in the queue),
 /// and a stop meanwhile. The record ends the turn before it started; the

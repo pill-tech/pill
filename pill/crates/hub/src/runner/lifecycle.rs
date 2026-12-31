@@ -3623,10 +3623,10 @@ impl Runner {
     /// is watched as that message ([`Runner::watch_taken`]); one its node,
     /// connected and caught up, shows no turn of, silent past the
     /// ghost-turn wait, is watched as a stale turn, so it ends rather than
-    /// hold its room for good. One already watched, waiting for a lease or
-    /// a node, or held after a limit, is left be. One running thread of the
-    /// stale sweep's first part ([`Runner::stale_sweep_step`]), its row
-    /// read fresh for it.
+    /// hold its room for good. One already watched, waiting for a lease, a
+    /// node or the moment of its run again, or held after a limit, is left
+    /// be. One running thread of the stale sweep's first part
+    /// ([`Runner::stale_sweep_step`]), its row read fresh for it.
     pub(super) async fn sweep_stale_thread(&mut self, row: Thread) {
         if self.retrying.get(&row.id).is_some_and(|r| r.held) {
             return;
@@ -3639,9 +3639,11 @@ impl Runner {
         }
         let view = self.transcripts.view(&row.id).unwrap_or_default();
         let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id);
-        // A pickup not handed waits, unless a turn its node began by itself
-        // overtook it and its end was never told: that end is settled.
-        let again = self.again.contains_key(&row.id) && !(view.ended_seq > view.told_seq && self.overtaken(&row.id, row.turn.as_ref(), &view));
+        // A pickup not handed waits (a carry-on, or a run again whose moment
+        // has not come, its message put back cancelled or not), unless a turn
+        // its node began by itself overtook it and its end was never told:
+        // that end is settled.
+        let again = (self.again.contains_key(&row.id) || self.resume_after.contains_key(&row.id)) && !(view.ended_seq > view.told_seq && self.overtaken(&row.id, row.turn.as_ref(), &view));
         if view.turn_open || waits || again || self.handed_over.contains_key(&row.id) {
             return;
         }
@@ -3946,11 +3948,12 @@ impl Runner {
             return;
         }
         // Something still comes from it, it says the thread is running, or
-        // the turn waits out a limit: looked at again after a whole wait.
-        // Only still catching up on what its node wrote: looked at again
-        // after what is left of the wait, never a whole one anew.
+        // the turn waits out a limit or the moment of its run again: looked
+        // at again after a whole wait. Only still catching up on what its
+        // node wrote: looked at again after what is left of the wait, never
+        // a whole one anew.
         let live = view.live == Some(pill_proto::wire::LiveState::Running);
-        let held = self.retrying.get(&thread).is_some_and(|retry| retry.held);
+        let held = self.retrying.get(&thread).is_some_and(|retry| retry.held) || self.resume_after.contains_key(&thread);
         let moved = live || view.last_seq != handed.last_seq || held;
         if moved || !self.holds_all(&thread, &view) {
             let wait = match row.as_ref().filter(|_| !moved) {
@@ -5063,7 +5066,7 @@ impl Runner {
                 // An end its node wrote that the record was never told
                 // of: held, run again, picked up or ended as it would
                 // have been ([`Runner::settle_untold_end`]).
-                let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id);
+                let waits = self.lease_held.contains_key(&row.id) || self.signin_held.contains_key(&row.id) || self.waiting.contains_key(&row.id) || self.resume_after.contains_key(&row.id);
                 if self.settle_untold_end(&row, &view, own).await {
                     return None;
                 }

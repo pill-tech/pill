@@ -2011,7 +2011,9 @@ impl Runner {
     ///   watch does not hold (that watch's periodic look keeps those).
     /// - A turn run again after a passing fault that waits to be handed over
     ///   ([`Runner::resume_epochs`]), minutes in a provider's outage: its
-    ///   claims as it faulted, or one lapsing meanwhile would fence it.
+    ///   claims as it faulted, or one lapsing meanwhile would fence it. Also
+    ///   where a usage-limit watch still names it, held at a limit before it
+    ///   ran again: that watch's look lets it go, and renews nothing for it.
     /// - A thread waiting on a job queued or running now whose end wakes it
     ///   (`notify_on_end`), until the job ends. An archived thread, which no
     ///   job's end wakes, is left be.
@@ -2041,9 +2043,7 @@ impl Runner {
             }
         }
         for (thread, epoch) in &self.resume_epochs {
-            if !watched(thread) {
-                self.queue_parked_claim_renewals(claimed, thread, Some(epoch.claims.as_slice()), now, margin, lease);
-            }
+            self.queue_parked_claim_renewals(claimed, thread, Some(epoch.claims.as_slice()), now, margin, lease);
         }
         let retried = |thread: &ThreadId| self.retrying.get(thread).is_some_and(|held| held.held);
         let waiting: HashSet<&ThreadId> = self.lease_held.keys().chain(self.signin_held.keys()).collect();

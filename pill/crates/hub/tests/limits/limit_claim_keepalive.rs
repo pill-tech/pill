@@ -215,6 +215,50 @@ async fn a_claim_is_kept_alive_while_a_run_again_waits_out_a_provider_fault() {
     node.close().await;
 }
 
+/// (b3) The same for a turn held at a usage limit first, that then ran
+/// again: its limit watch names it until its next look, minutes off here,
+/// and that look only lets it go. The sweep renews its claim all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claim_is_kept_alive_while_a_run_again_waits_on_a_thread_its_limit_watch_still_names() {
+    const RESET: &str = r#"harness protocol error: session/new: Internal error (code -32603): {"details":"Network connection failed to CCPA API: [Errno 104] Connection reset by peer"}"#;
+    let scratch = Scratch::new("keepalive-run-again-watched");
+    let hub = HubProcess::start(
+        &scratch.dir,
+        &[
+            ("PILL_HUB_RETRY_MS", "500"),
+            ("PILL_HUB_RETRY_LEAST_MS", "50"),
+            ("PILL_HUB_TRANSIENT_RESUME_MS", "60000"),
+            ("PILL_HUB_LIMIT_WATCH_MS", "600000"),
+            ("PILL_ORPHAN_CLAIM_SWEEP_MS", "1500"),
+        ],
+    );
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (node_id, key) = hub.pair("the laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &node_id, &key).await;
+    let worker = client.created("thread.create", json!({ "title": "Worker", "harness": "a-harness" }));
+    let wid = thread_id(&worker);
+    client.done("thread.send", json!({ "thread": worker, "text": "Count the files" }));
+    let turn = turn_of(&mut node, &wid).await;
+    run(&mut node, &wid, &turn, 1, failed(LIMITED)).await;
+    // Held at the limit, then run again: the watch still names it.
+    let held = turn_of(&mut node, &wid).await;
+    assert!(held.message.id.starts_with("again-"), "the premise: the held turn run again: {}", held.message.id);
+    assert!(hub.log_text().contains("started the usage-limit watch of a-harness"), "the premise: its limit watch held it: {}", hub.log_text());
+    run(&mut node, &wid, &held, 3, failed(RESET)).await;
+    // The first run again goes at once; the second waits a minute.
+    let again = turn_of(&mut node, &wid).await;
+    let item = claimed_by(&mut client, &worker, "Count the files", DUE_SOON_LEASE);
+    let first = claim_of(&mut client, &item);
+    let asked = now_ms();
+    run(&mut node, &wid, &again, 5, failed(RESET)).await;
+    wait("the run again waiting", QUICK, || hub.log_text().contains("(2 of ").then_some(()));
+    assert_eq!(client.thread(&worker).0["state"], "running", "the premise: it waits to run again");
+    let parked = claim_of(&mut client, &item);
+    renewed(&mut client, &item, &first, &parked, asked, "the sweep");
+    node.close().await;
+}
+
 /// A limit naming a wait past the hub's long-wait handoff (5 minutes):
 /// the turn is not held, its harness's watch resumes it once it passes.
 const LIMITED_LONG: &str = "429 Too Many Requests: rate limit reached. Retry-After: 900";
