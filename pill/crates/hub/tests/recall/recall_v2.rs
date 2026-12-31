@@ -1983,6 +1983,8 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
     wiki_page(&mut member, &pill, "layout", "Layout", "The record is `crates/record/src/store.rs`; its lantern is elsewhere.");
     wiki_page(&mut member, &pill, "ending", "Ending", "The kestrel guard is in guard.py.");
     wiki_page(&mut member, &pill, "hosting", "Hosting", "Read https://kite.dev/docs and https://kite.ai/start; it opens http://localhost:5173/inbox.");
+    wiki_page(&mut member, &pill, "apart", "Apart", "The heron: localhost, then 5173.5 or 5173 and 8080 there.");
+    wiki_page(&mut member, &pill, "relay", "Relay", "Up at https://wave.dev:8080/health, once the relay and everything behind it has started.");
     wiki_page(&mut member, &pill, "others", "Others", "Kept in datastore.rs, store.rst and guard.pyc, by mykite.dev.");
 
     let me = Actor::Member { member: owner.clone() };
@@ -2020,7 +2022,10 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
         ("kite.dev", vec!["hosting"]),
         ("https://kite.dev/docs", vec!["hosting"]),
         ("kite.ai", vec!["hosting"]),
-        ("localhost:5173", vec!["hosting"]),
+        ("localhost:5173", vec!["hosting", "apart"]),
+        ("http://localhost:5173", vec!["hosting", "apart"]),
+        ("wave.dev:8080", vec!["relay"]),
+        ("heron, e.g. 5173", vec!["apart"]),
         ("index.ts", vec!["queries"]),
         ("app.js", vec!["queries"]),
         ("store.rs index.ts", vec!["queries", "layout"]),

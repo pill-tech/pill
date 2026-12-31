@@ -632,6 +632,56 @@ fn memorys_wiki_search_finds_files_by_their_paths_and_hosts_by_their_addresses()
     }
     let found = w.store.wiki_recall_search(&me, &p, "osprey store.rs", 20, w.now).unwrap();
     assert_eq!((found["pages"][0]["slug"].as_str(), found["pages"][0]["every_word"].as_bool()), (Some("path"), Some(true)), "a path counts as the file's name: {found}");
+    // A word no file could have, too long for the index's own `LIKE`.
+    assert_eq!(finds(&format!("osprey {}.rs", "x".repeat(60_000))), ["path"]);
+}
+
+/// A host's port is found in a web address, with a path after it, at a
+/// sentence's end or bare, before a page that says the two apart; one that
+/// says another port, or only the host, comes last.
+#[test]
+fn memorys_wiki_search_ranks_a_host_with_its_port_above_the_two_apart() {
+    let mut w = World::new();
+    let p = w.project("Engineering");
+    let me = w.member();
+    let filler = "The rest of this page is about something else entirely. ".repeat(20);
+    for (slug, body) in [
+        ("apart", "On localhost and boat.dev: 5173 or 8080.5 or 8080, 5173.".to_owned()),
+        ("inbox", format!("Open http://localhost:5173/inbox to see it. {filler}")),
+        ("health", format!("Up: https://boat.dev:8080/health when it is. {filler}")),
+        ("ending", format!("{filler} It listens on localhost:5173.")),
+        ("bare", format!("{filler} It runs on `boat.dev:8080` now.")),
+        ("near", format!("{filler} http://localhost:51730/inbox and https://boat.dev:80801/health")),
+        ("others", "Lunch at noon, 5173/inbox and 8080/health.".to_owned()),
+    ] {
+        w.ok(me.clone(), Command::WikiWrite(write(&p, slug, "A page", &body, None)));
+    }
+    let finds = |query: &str| -> Vec<(String, bool)> {
+        let found = w.store.wiki_recall_search(&me, &p, query, 20, w.now).unwrap();
+        found["pages"].as_array().unwrap().iter().map(|page| (page["slug"].as_str().unwrap().to_owned(), page["every_word"].as_bool().unwrap())).collect()
+    };
+    for (query, together) in [
+        ("localhost:5173", ["ending", "inbox"]),
+        ("LOCALHOST:5173/", ["ending", "inbox"]),
+        ("boat.dev:8080", ["bare", "health"]),
+        ("(`boat.dev:8080`)", ["bare", "health"]),
+    ] {
+        let found = finds(query);
+        let mut first: Vec<&str> = found[..2].iter().map(|(slug, _)| slug.as_str()).collect();
+        first.sort();
+        assert_eq!(first, together, "{query}: {found:?}");
+        assert_eq!(found[2].0, "apart", "{query}: {found:?}");
+        assert!(found[..3].iter().all(|(_, every)| *every) && found[3..].iter().all(|(_, every)| !every), "{query}: {found:?}");
+        assert!(found[3..].iter().any(|(slug, _)| slug == "near"), "{query}: the host alone, last: {found:?}");
+    }
+    // With its scheme, as the hub gives it too.
+    for query in ["http://localhost:5173", "http localhost:5173"] {
+        assert_eq!(finds(query)[0], ("inbox".to_owned(), true), "{query}");
+    }
+    assert_eq!(finds("http://localhost:5173/inbox")[0], ("inbox".to_owned(), true));
+    // Few asked for: the two together still come before the two apart.
+    let one = w.store.wiki_recall_search(&me, &p, "localhost:5173", 1, w.now).unwrap();
+    assert_ne!(one["pages"][0]["slug"], "apart", "{one}");
 }
 
 #[test]
