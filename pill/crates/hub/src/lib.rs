@@ -1503,6 +1503,7 @@ impl Hub {
             compacted_in: Default::default(),
             idle_compact: Default::default(),
             pre_expiry_tried_at: Default::default(),
+            pre_expiry_again_at: Default::default(),
             wiki_compact_asked: Default::default(),
             pre_expiry_due: Default::default(),
             standalone_compacted: Default::default(),

@@ -982,8 +982,12 @@ pub(crate) struct Runner {
     /// The last turn's end (`last_turn.at`) each thread was sent a
     /// pre-expiry compaction after, however it then went (completed,
     /// refused, failed, past its deadline, its node lost, parked): never
-    /// tried twice for one turn.
+    /// tried twice for one turn, but for one a passing fault failed
+    /// ([`Runner::pre_expiry_again`]).
     pub pre_expiry_tried_at: HashMap<ThreadId, Millis>,
+    /// The last turn's end each thread's pre-expiry compaction is run once
+    /// more after, or was: never a third time for one turn.
+    pub pre_expiry_again_at: HashMap<ThreadId, Millis>,
     /// The last turn's end each wiki review's discussion was asked to be
     /// compacted after ([`Runner::wiki_compact_after_turn`]): once a turn.
     pub wiki_compact_asked: HashMap<ThreadId, Millis>,

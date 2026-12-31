@@ -8676,7 +8676,7 @@ impl Runner {
         self.handed.insert(thread.clone(), (node.clone(), connection, message.clone(), turn_key));
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
-        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask, pre_expiry: false });
         // Its start may name the turn it goes ahead of, and come once that is
         // given up and another runs: never said to be of the files sent for
         // that turn before.
