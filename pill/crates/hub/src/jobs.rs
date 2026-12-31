@@ -2610,6 +2610,14 @@ impl SandboxSetup {
         self.made.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Every sandbox at `provider` this hub made or the ledger notes. None:
+    /// the ledger could not be read.
+    fn known_at(&self, provider: &str) -> Option<HashSet<String>> {
+        let mut known: HashSet<String> = self.made().iter().filter(|(on, _)| on == provider).map(|(_, sandbox)| sandbox.clone()).collect();
+        known.extend(self.ledger.try_all().ok()?.into_iter().filter(|l| l.provider == provider).map(|l| l.sandbox));
+        Some(known)
+    }
+
     /// `f` done with [`SandboxSetup::rollbacks`], a file, off the hub's
     /// async threads, and waited on: what is told after it comes after it.
     /// None: it was cut off.
@@ -5933,12 +5941,14 @@ impl Jobs {
     /// destroys it; one whose destroy fails is noted doomed in the ledger,
     /// destroyed again until it is gone. No provider is asked anything
     /// while none is noted. Never touched: one in `skip`, one this hub made
-    /// or the ledger notes, a thread's own, one the record or the rollback
-    /// journal says a job keeps, or any of a job this hub is asking that
-    /// provider for a sandbox for now. One destroyed settles nothing: its `create` may still run, and
-    /// make another. A job's is let go once its provider's whole list shows
-    /// none left, long enough after it was last asked
-    /// ([`CreatesPace::settle_after`]), and at the latest past
+    /// or the ledger notes (now, or as the list was asked for: one let go
+    /// of since is gone, whatever that list says, and the next one tells),
+    /// a thread's own, one the record or the rollback journal says a job
+    /// keeps, or any of a job this hub is asking that provider for a sandbox
+    /// for now, or has asked for one since. One destroyed settles nothing:
+    /// its `create` may still run, and make another. A job's is let go once
+    /// its provider's whole list shows none left, long enough after it was
+    /// last asked ([`CreatesPace::settle_after`]), and at the latest past
     /// [`CreatesPace::give_up`]. One still listed after it was destroyed
     /// [`ORPHAN_DESTROY_MOST`] times (`destroyed`, kept from one look to the
     /// next) is given up, and counts as none left. `since`: when this hub
@@ -5965,6 +5975,9 @@ impl Jobs {
                 pending.iter().for_each(|p| setup.creating.settle(p));
                 continue;
             };
+            // Before the list is asked for: one destroyed while it is read
+            // may be in it still, and is known of no more by then.
+            let known = setup.known_at(&id);
             setup.sandboxes.forget_lists(provider);
             // A list cut at its most says nothing of what it does not hold.
             let (items, whole) = match setup.sandboxes.member_items(provider).await {
@@ -5977,14 +5990,21 @@ impl Jobs {
             if whole {
                 destroyed.retain(|(on, sandbox), _| *on != id || items.iter().any(|i| i["id"].as_str() == Some(sandbox)));
             }
-            for p in pending {
+            // Its job asked again since (noted anew before it is): what that
+            // made may be listed and destroyed by now, never known of here.
+            // The next look is for the newer note.
+            let noted = setup.creating.unanswered();
+            for p in pending.into_iter().filter(|p| noted.contains(p)) {
                 let mut found = false;
                 let mut unsure = false;
                 for sandbox in items.iter().filter(|i| i["job"].as_str() == Some(p.job.as_str())).filter_map(|i| i["id"].as_str()) {
                     match self.left_being_made(setup, provider, &p.job, sandbox, skip).await {
-                        Some(true) => {}
+                        Some(true) if known.as_ref().is_some_and(|known| !known.contains(sandbox)) => {}
                         Some(false) => continue,
-                        None => {
+                        // Known of as the list was asked for and let go of
+                        // since, or the ledger could not be read then: the
+                        // next list tells whether it is there still.
+                        Some(true) | None => {
                             unsure = true;
                             continue;
                         }
@@ -12223,8 +12243,10 @@ mod tests {
     /// number has the first that many it made stay `starting` for good.
     /// `list` names each with
     /// the job it was made for (`--job`), or fails with `list-fails` beside
-    /// it; `create-held` holds every `create` once its sandbox is made, and
-    /// `create-lost` fails the next one then, with the code it holds.
+    /// it; one asked with `list-held` there notes what it read in
+    /// `list-read`, and answers it once `list-held` is removed; `create-held` holds every `create`
+    /// once its sandbox is made, and `create-lost` fails the next one then,
+    /// with the code it holds.
     const MOCK: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -12235,7 +12257,8 @@ create) echo "$*" >> "$here/created-with"; if [ -f "$here/create-fails" ]; then 
   while [ -f "$here/create-held" ]; do sleep 0.05; done; if [ -f "$here/create-lost" ]; then code=$(cat "$here/create-lost"); rm "$here/create-lost"; echo "{\"error\":{\"code\":\"$code\",\"message\":\"lost\"}}"; exit 1; fi
   if [ -f "$here/image" ]; then echo "{\"id\":\"$n\",\"state\":\"starting\",\"image\":\"$(cat "$here/image")\"}"; else echo "{\"id\":\"$n\",\"state\":\"starting\"}"; fi ;;
 list) if [ -f "$here/list-fails" ]; then echo '{"error":{"code":"busy","message":"try later"}}'; exit 1; fi
-  s=""; for b in "$root"/*; do if [ -d "$b" ]; then n=$(basename "$b"); j=""; if [ -f "$here/job-$n" ]; then j=",\"kind\":\"job\",\"job\":\"$(cat "$here/job-$n")\""; fi; s="$s${s:+,}{\"id\":\"$n\"$j}"; fi; done; echo "{\"sandboxes\":[$s],\"next\":null}" ;;
+  held=""; if [ -f "$here/list-held" ]; then held=1; fi; s=""; for b in "$root"/*; do if [ -d "$b" ]; then n=$(basename "$b"); j=""; if [ -f "$here/job-$n" ]; then j=",\"kind\":\"job\",\"job\":\"$(cat "$here/job-$n")\""; fi; s="$s${s:+,}{\"id\":\"$n\"$j}"; fi; done
+  if [ -n "$held" ]; then echo "$s" > "$here/list-read"; while [ -f "$here/list-held" ]; do sleep 0.05; done; fi; echo "{\"sandboxes\":[$s],\"next\":null}" ;;
 status) shift; if [ -f "$here/stopped" ]; then echo "{\"id\":\"$1\",\"state\":\"stopped\"}"; elif [ -f "$here/never-running" ] && head -n "$(cat "$here/never-running")" "$here/made" | grep -qxF "$1"; then echo "{\"id\":\"$1\",\"state\":\"starting\"}"; elif [ -d "$root/$1" ]; then echo "{\"id\":\"$1\",\"state\":\"running\"}"; else echo '{"error":{"code":"not_found"}}'; exit 1; fi ;;
 exec) shift; id="$1"; shift; cd "$root/$id" || exit 1
   case "$*" in *"mv -f"*) if [ -f "$here/upload-refused" ]; then echo '{"error":{"code":"invalid_input","message":"refused for good"}}'; exit 1; fi
@@ -13466,12 +13489,125 @@ esac
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(ledger.all().is_empty(), "{:?}", ledger.all());
-        // Once or twice: a look at what was left being made that listed it
-        // before it was gone finds it noted no more, and destroys it again.
-        let mut destroyed = lines(&plugin.join("destroyed"));
-        destroyed.dedup();
-        assert_eq!(destroyed, lines(&plugin.join("made")));
+        // Once: a look at what was left being made that listed it before it
+        // was gone, and finds it noted no more, leaves it alone.
+        assert_eq!(lines(&plugin.join("destroyed")), lines(&plugin.join("made")));
         assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
+    }
+
+    /// Holds the plugin's next list once it is read, until `list-held` is
+    /// removed: what it read.
+    #[cfg(target_os = "linux")]
+    async fn list_held(plugin: &std::path::Path) -> String {
+        std::fs::write(plugin.join("list-held"), "").unwrap();
+        let read = lines_of(&plugin.join("list-read"), 1).await;
+        read.first().cloned().expect("a list was read")
+    }
+
+    #[cfg(unix)]
+    /// A doomed sandbox destroyed, and let go of in the ledger, while its
+    /// provider's list is read is not destroyed again by the look that
+    /// listed it before it was gone. Nor does that look settle what its job
+    /// was asked for: the next one, which lists it no more, does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_doomed_orphan_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-doomed-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        for held in ["create-lost", "fail-destroy"] {
+            std::fs::write(plugin.join(held), "create_failed").unwrap();
+        }
+        let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
+        let job = w.sandbox_job("true", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Failed);
+        let made = lines(&plugin.join("made"));
+        for _ in 0..400 {
+            if ledger.all().iter().any(|l| l.doomed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(ledger.all().iter().any(|l| l.doomed && l.sandbox == made[0]), "{:?}", ledger.all());
+        assert!(list_held(&plugin).await.contains(&made[0]), "listed while it is there");
+        std::fs::remove_file(plugin.join("fail-destroy")).unwrap();
+        assert!(emptied(|| ledger.all()).await.is_empty());
+        assert_eq!(lines(&plugin.join("destroyed")), made);
+        // Long enough after it was asked for a look that finds none left to
+        // let it go: this one listed it, so the next does.
+        w.settles();
+        let looked = lists(&plugin);
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        assert!(emptied(|| left_creating(&w)).await.is_empty(), "let go once it is listed no more");
+        assert_eq!(lists(&plugin), looked + 1, "by the look after the one that listed it");
+        assert_eq!(lines(&plugin.join("destroyed")), made, "destroyed once");
+    }
+
+    #[cfg(unix)]
+    /// Nor is a sandbox a job ran in that is destroyed as its job ends while
+    /// the list is read, though the disk noted nothing of it: this hub held
+    /// it as made when the list was asked for.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_jobs_sandbox_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-made-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        let gate = w.dir.join("gate");
+        std::fs::write(&gate, "").unwrap();
+        let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        let noted = noted_running(&w, &jobs, &job, "up").await;
+        let setup = jobs.sandboxes.get().unwrap().clone();
+        // As a full disk would leave it.
+        std::fs::remove_file(w.dir.join("data/sandbox-jobs.json")).unwrap();
+        crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json")).add(crate::sandboxes::PendingCreate { provider: noted.provider_id.clone(), job: job.to_string(), thread: w.row(&job).await.thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None });
+        assert!(list_held(&plugin).await.contains(&noted.sandbox_id), "listed while its job runs");
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&job).await.state, JobState::Done);
+        assert!(emptied(|| setup.made().iter().cloned().collect()).await.is_empty(), "held no longer");
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, std::slice::from_ref(&noted.sandbox_id), "destroyed as its job ended");
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        listed_again(&plugin, 2).await;
+        assert_eq!(lines(&plugin.join("destroyed")), [noted.sandbox_id], "and once");
+    }
+
+    #[cfg(unix)]
+    /// Nor is one made and destroyed all while the list is read, for a job
+    /// that asked again since what it asked before was looked for: neither
+    /// known of when the list was asked for, nor once it is read.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sandbox_made_and_destroyed_as_it_is_listed_is_not_destroyed_again() {
+        let mut w = World::new("sandbox-create-again-listed").await;
+        let (jobs, plugin, _) = w.sandboxed_listing().await;
+        jobs.sweep().await;
+        std::fs::write(plugin.join("create-lost"), "create_failed").unwrap();
+        let job = w.sandbox_job("true", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        assert_eq!(w.ended(&job).await.state, JobState::Failed);
+        let first = lines(&plugin.join("made"));
+        assert_eq!(lines_of(&plugin.join("destroyed"), 1).await, first);
+        // Another of its, there before the list that is held is asked for:
+        // no look starts for its job while it is asking.
+        let asked = left_creating(&w).remove(0);
+        let creating = jobs.creating_for_tests();
+        let asking = creating.note(asked.clone());
+        std::fs::write(plugin.join("job-sb-second"), job.to_string()).unwrap();
+        std::fs::create_dir_all(plugin.join("boxes/sb-second")).unwrap();
+        std::fs::write(plugin.join("list-held"), "").unwrap();
+        asking.unanswered();
+        assert!(list_held(&plugin).await.contains("sb-second"));
+        // As its job asking again would leave it, what it made destroyed.
+        creating.note(asked).answered();
+        std::fs::remove_dir_all(plugin.join("boxes/sb-second")).unwrap();
+        std::fs::remove_file(plugin.join("list-held")).unwrap();
+        listed_again(&plugin, 2).await;
+        assert_eq!(lines(&plugin.join("destroyed")), first, "the second is not destroyed again");
+        assert_eq!(left_creating(&w).len(), 1, "looked for still, by its newer note");
+        w.settles();
+        assert!(emptied(|| left_creating(&w)).await.is_empty());
     }
 
     #[cfg(unix)]
