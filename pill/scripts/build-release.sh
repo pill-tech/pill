@@ -85,7 +85,8 @@
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
 # checkout, CARGO_HOME and RUSTUP_HOME paths are remapped out of the
 # binaries (rustc's, for the host's proc macros too, and the C and C++
-# compilers'), cargo builds through a link at one fixed path
+# compilers'), std's files are named as rustc names them whether or not the
+# rust-src component is installed, cargo builds through a link at one fixed path
 # (/tmp/pill-release-src), one codegen unit, no incremental state. The same for
 # every os, Windows' desktop app too; its installer is packed by Tauri, whose
 # bytes differ from one run to the next around the same files.
@@ -285,6 +286,25 @@ trim_slash() { local p="$1"; while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
 repo="$(trim_slash "$repo")"
 cargo_home="$(trim_slash "${CARGO_HOME:-$HOME/.cargo}")"
 rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
+# std's files are /rustc/<commit>/... to rustc, but where they are on disk
+# when the optional rust-src component is installed (rust-analyzer's), which
+# rustup's map would then name /rustup/toolchains/...: named the first way
+# again, so a machine with it makes the bytes of one without. rustc takes the
+# last map that matches, so this one goes after rustup's, here and in the
+# wrapper below. Asked in $pill, as cargo is run, for the same toolchain; and
+# not at all to join parts, which needs no Rust. A plan has rustup install none.
+rust_src="" rust_src_as=""
+if [ "$mac_part" != join ]; then
+  [ "${PILL_RELEASE_PLAN_ONLY:-0}" != 1 ] || export RUSTUP_AUTO_INSTALL=0
+  sysroot="$(cd "$pill" && rustc --print sysroot || true)"
+  sysroot="$(trim_slash "$sysroot")"
+  rustc_commit="$(cd "$pill" && rustc -vV | sed -n 's/^commit-hash: //p' || true)"
+  if [ -z "$sysroot" ] || [ -z "$rustc_commit" ]; then
+    echo "build-release.sh: rustc does not say its sysroot ('$sysroot') and commit-hash ('$rustc_commit')" >&2
+    exit 1
+  fi
+  rust_src="$sysroot/lib/rustlib/src/rust" rust_src_as="/rustc/$rustc_commit"
+fi
 # Cargo hashes a path dependency (its -C metadata, so every symbol name it
 # has) by its path relative to the workspace root when the crate is under
 # that root, and by its absolute path when it is not. pill-node's workspace
@@ -307,7 +327,7 @@ if [ "$os" = macos ]; then
   export ZERO_AR_DATE=1
   macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
 fi
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
+RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup${rust_src:+ --remap-path-prefix=$(native "$rust_src")=$rust_src_as} ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
 export RUSTFLAGS
 
 case "$os" in
@@ -611,7 +631,7 @@ fi
 # then hashes differently at each path, its hash goes into the metadata of
 # every crate that uses it, and pill-node (thin LTO) came out laid out
 # differently from one checkout to another. So every rustc that cargo runs,
-# the host's and the targets' alike, is given the three maps by a wrapper,
+# the host's and the targets' alike, is given the same maps by a wrapper,
 # which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
 # set (sccache). Joining parts runs no rustc.
 if [ "$mac_part" != join ]; then
@@ -710,14 +730,16 @@ if [ "$mac_part" != join ]; then
 #!/bin/sh
 # build-release.sh's RUSTC_WRAPPER: "$1" is rustc. Every run that names a
 # crate (--crate-name: each compile, and cargo's --print query) gets the
-# checkout (and the link cargo runs through), Cargo home and rustup home
-# remapped; rustc -vV goes through as it is.
+# checkout (and the link cargo runs through), Cargo home, rustup home and
+# rust-src remapped, rust-src last as it is inside rustup's; rustc -vV goes
+# through as it is.
 case " $* " in
   *" --crate-name "*)
     set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
       "--remap-path-prefix=$PILL_REMAP_SRC=/build" \
       "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
-      "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
+      "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup" \
+      "--remap-path-prefix=$PILL_REMAP_RUST_SRC=$PILL_REMAP_RUST_SRC_AS"
     ;;
 esac
 if [ -n "${PILL_REMAP_INNER_WRAPPER:-}" ]; then exec "$PILL_REMAP_INNER_WRAPPER" "$@"; fi
@@ -725,6 +747,7 @@ exec "$@"
 RUSTC_REMAP
   chmod +x "$remap_dir/rustc-remap"
   export PILL_REMAP_REPO="$repo" PILL_REMAP_SRC="$src_link" PILL_REMAP_CARGO_HOME="$cargo_home" PILL_REMAP_RUSTUP_HOME="$rustup_home"
+  export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"
   export PILL_REMAP_INNER_WRAPPER="${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-}}"
   export RUSTC_WRAPPER="$remap_dir/rustc-remap" CARGO_BUILD_RUSTC_WRAPPER="$remap_dir/rustc-remap"
   take_src_link || exit 1

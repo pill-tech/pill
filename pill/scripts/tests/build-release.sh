@@ -11,7 +11,8 @@
 # checkout, Cargo home and rustup home are remapped for rustc and for the
 # C and C++ cc-rs compiles alike (CFLAGS_<target>, CXXFLAGS_<target>,
 # after any already set), and for the host's rustc (proc macros, build
-# scripts) through the RUSTC_WRAPPER it writes, tested here on its own, and
+# scripts) through the RUSTC_WRAPPER it writes, tested here on its own, that
+# std's files keep rustc's own name for them where rust-src is installed, and
 # that cargo is run through the link at one fixed path, under a lock that
 # lets one release build at a time through and stops a build that lost it
 # before it packs. And the Redpill speedup's two: a prebuilt web app
@@ -71,6 +72,18 @@ check() { # <name> <command...>: passes when the command succeeds
 mkdir -p "$tmp/app"
 printf '<!doctype html>' >"$tmp/app/index.html"
 
+# A rustc that says the sysroot and commit it is told to: no Rust needed.
+mkdir -p "$tmp/rustbin"
+cat >"$tmp/rustbin/rustc" <<'RUSTC'
+#!/bin/sh
+case "$*" in
+  "--print sysroot") echo "$STUB_SYSROOT" ;;
+  -vV) echo "rustc 1.2.3"; [ -z "$STUB_COMMIT" ] || echo "commit-hash: $STUB_COMMIT"; echo "host: x" ;;
+  *) echo "stub rustc: $*" >&2; exit 1 ;;
+esac
+RUSTC
+chmod +x "$tmp/rustbin/rustc"
+
 # The plan alone, with nothing inherited that would change it.
 plan() { # [VAR=value...] -- version os
   local -a vars=()
@@ -83,7 +96,8 @@ plan() { # [VAR=value...] -- version os
     -u CFLAGS_x86_64_unknown_linux_musl -u CXXFLAGS_x86_64_unknown_linux_musl -u CFLAGS_aarch64_unknown_linux_musl -u CXXFLAGS_aarch64_unknown_linux_musl \
     -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS -u PILL_EXTRA_RUSTFLAGS \
     -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR -u CL_FLAGS -u PILL_XWIN_CACHE \
-    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 PILL_MUSL_CACHE_DIR="$tmp/musl-cache" ${vars[@]+"${vars[@]}"} \
+    SOURCE_DATE_EPOCH=1700000000 PILL_RELEASE_PLAN_ONLY=1 PILL_MUSL_CACHE_DIR="$tmp/musl-cache" \
+    PATH="$tmp/rustbin:$PATH" STUB_SYSROOT=/rh/toolchains/t/ STUB_COMMIT=c0ffee ${vars[@]+"${vars[@]}"} \
     bash "$script" "$1" "$2" "$tmp/app" "$tmp/out-dir"
 }
 
@@ -205,6 +219,7 @@ says_text "  ... rustc's link to it" "$tmp/out" "--remap-path-prefix=/tmp/pill-r
 says "  ... cargo through the link at one fixed path" "$tmp/out" "cargo runs through: /tmp/pill-release-src (a link to the checkout)"
 says_text "  ... rustc's Cargo home" "$tmp/out" "--remap-path-prefix=/ch=/cargo"
 says_text "  ... rustc's rustup home" "$tmp/out" "--remap-path-prefix=/rh=/rustup"
+says_text "  ... and rust-src, inside it, after it" "$tmp/out" "--remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee "
 for t in aarch64_apple_darwin x86_64_apple_darwin; do
   says "  ... CFLAGS_$t" "$tmp/out" "CFLAGS_$t=$maps"
   says "  ... CXXFLAGS_$t" "$tmp/out" "CXXFLAGS_$t=$maps"
@@ -228,7 +243,7 @@ says "  ... the other target's untouched" "$tmp/out" "CFLAGS_x86_64_apple_darwin
 # that is set, and reads CL_FLAGS, clang-cl's.
 cl_maps="/clang:-ffile-prefix-map=$repo=/build /clang:-ffile-prefix-map=/tmp/pill-release-src=/build /clang:-ffile-prefix-map=/ch=/cargo /clang:-ffile-prefix-map=/rh=/rustup /clang:-ffile-prefix-map=/xw=/xwin"
 exits "windows (MSVC), the paths remapped" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh PILL_XWIN_CACHE=/xw/ -- 0.1.1 windows
-says "  ... rustc's, in the target's own flags" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup"
+says "  ... rustc's, in the target's own flags" "$tmp/out" "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C link-arg=/DEBUG:NONE --remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee"
 says "  ... clang-cl's, and Microsoft's headers" "$tmp/out" "CL_FLAGS=$cl_maps"
 if grep -q '^C\(XX\)\{0,1\}FLAGS_' "$tmp/out"; then bad "  ... none where cargo-xwin would write over them"; else ok "  ... none where cargo-xwin would write over them"; fi
 says "  ... the host's rustc, through the wrapper" "$tmp/out" "host rustc: the same maps, through RUSTC_WRAPPER (then rustc itself)"
@@ -256,6 +271,11 @@ says_text "  ... rustc's maps without it" "$tmp/out" "--remap-path-prefix=/ch=/c
 says "  ... the C maps too" "$tmp/out" "CFLAGS_$lg=$maps"
 exits "a home that is / itself" 0 plan CARGO_HOME=/ RUSTUP_HOME=/rh -- 0.1.1 linux
 says_text "  ... stays /" "$tmp/out" "--remap-path-prefix=/=/cargo"
+# A rustc that does not say where rust-src would be, or its own name for it.
+exits "no sysroot stops the build" 1 plan STUB_SYSROOT= -- 0.1.1 linux
+says_text "  ... and says so" "$tmp/err" "rustc does not say its sysroot ('') and commit-hash ('c0ffee')"
+exits "no commit-hash stops the build" 1 plan STUB_COMMIT= -- 0.1.1 linux
+says_text "  ... and says so" "$tmp/err" "rustc does not say its sysroot ('/rh/toolchains/t') and commit-hash ('')"
 
 # ----------------------------------------------- the rustc wrapper itself
 # Taken out of build-release.sh as it writes it, and run with a stand-in for
@@ -264,7 +284,7 @@ sed -n "/<<'RUSTC_REMAP'\$/,/^RUSTC_REMAP\$/p" "$script" | sed '1d;$d' >"$tmp/ru
 printf '#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n' >"$tmp/rustc"
 printf '#!/bin/sh\necho inner; exec "$@"\n' >"$tmp/inner"
 chmod +x "$tmp/rustc-remap" "$tmp/rustc" "$tmp/inner"
-wrap() { env PILL_REMAP_REPO=/r/repo PILL_REMAP_SRC=/tmp/pill-release-src PILL_REMAP_CARGO_HOME="/c h" PILL_REMAP_RUSTUP_HOME=/u "$@"; }
+wrap() { env PILL_REMAP_REPO=/r/repo PILL_REMAP_SRC=/tmp/pill-release-src PILL_REMAP_CARGO_HOME="/c h" PILL_REMAP_RUSTUP_HOME=/u PILL_REMAP_RUST_SRC=/u/t/src/rust PILL_REMAP_RUST_SRC_AS=/rustc/c0ffee "$@"; }
 exits "the wrapper is a shell script" 0 sh -n "$tmp/rustc-remap"
 exits "a compile through the wrapper" 0 wrap "$tmp/rustc-remap" "$tmp/rustc" --crate-name serde_derive --edition=2021 src/lib.rs
 says "  ... keeps rustc's arguments" "$tmp/out" "src/lib.rs"
@@ -272,7 +292,8 @@ says "  ... the checkout" "$tmp/out" "--remap-path-prefix=/r/repo=/build"
 says "  ... the link cargo runs through" "$tmp/out" "--remap-path-prefix=/tmp/pill-release-src=/build"
 says "  ... the Cargo home, a space and all" "$tmp/out" "--remap-path-prefix=/c h=/cargo"
 says "  ... the rustup home" "$tmp/out" "--remap-path-prefix=/u=/rustup"
-says "  ... after rustc's own arguments" <(tail -n 1 "$tmp/out") "--remap-path-prefix=/u=/rustup"
+says "  ... after rustc's own arguments, rust-src after the rustup home it is in" <(tail -n 2 "$tmp/out" | tr '\n' ' ' | sed 's/ $//') "--remap-path-prefix=/u=/rustup --remap-path-prefix=/u/t/src/rust=/rustc/c0ffee"
+check "build-release.sh gives the wrapper both" grep -qF 'export PILL_REMAP_RUST_SRC="$rust_src" PILL_REMAP_RUST_SRC_AS="$rust_src_as"' "$script"
 exits "rustc -vV through the wrapper" 0 wrap "$tmp/rustc-remap" "$tmp/rustc" -vV
 if grep -q remap-path-prefix "$tmp/out"; then bad "  ... as it is"; else ok "  ... as it is"; fi
 exits "an inner RUSTC_WRAPPER" 0 wrap PILL_REMAP_INNER_WRAPPER="$tmp/inner" "$tmp/rustc-remap" "$tmp/rustc" --crate-name t lib.rs
@@ -650,7 +671,7 @@ if grep -q -- '--cache-dir' "$tmp/out"; then bad "  ... and no cache"; else ok "
 
 # ------------------------------------------- Linux: static musl programs
 LT="$(printf '%s' "$lt" | tr '[:lower:]' '[:upper:]')"
-rmaps="--remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup"
+rmaps="--remap-path-prefix=$repo=/build --remap-path-prefix=/tmp/pill-release-src=/build --remap-path-prefix=/ch=/cargo --remap-path-prefix=/rh=/rustup --remap-path-prefix=/rh/toolchains/t/lib/rustlib/src/rust=/rustc/c0ffee"
 rm -rf "$tmp/musl-cache"
 exits "linux, static" 0 plan CARGO_HOME=/ch RUSTUP_HOME=/rh -- 0.1.1 linux
 says "  ... +crt-static in the musl target's own rustflags, with the maps" "$tmp/out" "CARGO_TARGET_${LT}_RUSTFLAGS=$rmaps -C target-feature=+crt-static -C link-self-contained=no"

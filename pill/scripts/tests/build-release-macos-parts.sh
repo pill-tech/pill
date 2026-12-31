@@ -161,7 +161,11 @@ for b in $bins; do
   macho "$where/target/$t/release/$b" "$b for $t, cgu $CARGO_PROFILE_RELEASE_CODEGEN_UNITS, ${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-none} ${PILL_TELEGRAM_API_ID-none}"
 done
 FAKE
-printf '#!/bin/bash\necho "rustc $*" >>"$CALLS"\necho "rustc 0.0.0"\n' >"$fake/rustc"
+cat >"$fake/rustc" <<'FAKE'
+#!/bin/bash
+echo "rustc $*" >>"$CALLS"
+if [ "$*" = "--print sysroot" ]; then echo /rh/toolchains/t; else echo "rustc 0.0.0"; echo "commit-hash: c0ffee"; fi
+FAKE
 printf '#!/bin/bash\nexit 0\n' >"$fake/rustup"
 # This Mac's archs; FAKE_NO_ARCH names one it cannot run.
 printf '#!/bin/bash\n[ "${FAKE_NO_ARCH:-}" != "$1" ] || exit 1\nshift; exec "$@"\n' >"$fake/arch"
@@ -392,11 +396,13 @@ is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id
 
 # What the check would refuse at the end stops the build at the start.
 early() { # <name> <text> [VAR=value...]
-  local name="$1" text="$2"; shift 2
+  local name="$1" text="$2" calls; shift 2
   rm -rf "$tmp/o-early"
   exits "$name" 2 br whole "${secrets[@]}" "$@" -- "$version" macos "$tmp/app" "$tmp/o-early"
   has "  ... saying why" "$tmp/err" "$text"
-  if [ -s "$CALLS" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $(cat "$CALLS")"; else ok "  ... before anything is built"; fi
+  # Asking rustc which it is (for the path maps) builds nothing.
+  calls="$(grep -vxE 'rustc (--print sysroot|-vV)' "$CALLS" || true)"
+  if [ -n "$calls" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $calls"; else ok "  ... before anything is built"; fi
 }
 early "another identity for the VM's helpers" "PILL_VM_SIGN_IDENTITY ($other) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY="$other"
 early "the VM's helpers ad hoc beside a Developer ID" "PILL_VM_SIGN_IDENTITY (-) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY=-
