@@ -373,6 +373,10 @@ const SLOW_READ = 150;
  */
 export const WORKER_CLOSE_GRACE_MS = 20_000;
 export const WORKER_CLOSE_GRACE_MAX = 24;
+
+/** The commands that take a task out of the open ones: what a read of the closed ones waits for (`Engine.taking`). */
+const TAKES_TASK: ReadonlySet<string> = new Set(["item.close", "item.drop"]);
+
 /** How long a list nothing watches goes on taking its rows' changes, and how many: watched again, it is sorted already. */
 export const WORKER_LIST_GRACE_MS = 20_000;
 export const WORKER_LIST_GRACE_MAX = 32;
@@ -970,8 +974,11 @@ export class Engine {
   /** What the page is to be told of the counts may have moved; and what it was last told. */
   private otherCountsOwed = false;
   private otherCountsTold: Record<string, number> | null = null;
-  /** The waiting commands that draw a task gone ahead of the hub (closed or dropped here): by id, the task's project (`rebuildOverlay`). */
-  private taking = new Map<string, string>();
+  /**
+   * The waiting commands that draw a task gone ahead of the hub (closed or dropped here): by id, the task's project, or
+   * null for a task the copy does not hold, whose project is not known (`rebuildOverlay`).
+   */
+  private taking = new Map<string, string | null>();
   /** Reads of a project's closed tasks not sent yet (`askClosedItems`): the page's number, and the commands each waits on. */
   private closedReads: Array<{ page: number; project: string; after: Set<string> }> = [];
 
@@ -3041,7 +3048,7 @@ export class Engine {
   private rebuildOverlay() {
     const old = this.overlay;
     const next = new Map<Place, Row | null>();
-    const taking = new Map<string, string>();
+    const taking = new Map<string, string | null>();
     const get = (kind: string, key: string): Row | undefined => {
       const place = placeOf(kind, key);
       if (next.has(place)) return next.get(place) ?? undefined;
@@ -3074,6 +3081,12 @@ export class Engine {
       // Read before it is drawn gone. A task in no project is in no project's closed list.
       const project = gone && get("item", gone.key)?.project;
       if (typeof project === "string") taking.set(w.id, project);
+      else if (w.doneAt === undefined && TAKES_TASK.has(w.name)) {
+        // Its task is neither held nor drawn gone by a command before: a relaunch has the outbox before the tasks
+        // (`readRest`), and a copy too large waits for the hub to send them.
+        const item = (w.args as { item?: unknown } | null)?.item;
+        if (typeof item === "string" && !next.has(placeOf("item", item)) && !this.copy.get("item", item)) taking.set(w.id, null);
+      }
       for (const e of edits) next.set(placeOf(e.kind, e.key), e.row);
     }
     this.overlay = next;
@@ -3758,12 +3771,13 @@ export class Engine {
 
   /**
    * Reads a project's closed tasks, once every task of it drawn gone here is answered for (another project's hold
-   * nothing up). A task closed here leaves the copy before the hub has the close, and that is when its screen asks for
-   * this list; the hub reads beside a line's commands, not after them, so asked at once the list could come back
-   * without the task, in neither place from then on.
+   * nothing up; one whose project is not known yet may be of any, and holds them all). A task closed here leaves the
+   * copy before the hub has the close, and that is when its screen asks for this list; the hub reads beside a line's
+   * commands, not after them, so asked at once the list could come back without the task, in neither place from then on.
    */
   private askClosedItems(page: number, project: string): void {
-    const after = new Set(this.waiting.filter((w) => w.doneAt === undefined && this.taking.get(w.id) === project).map((w) => w.id));
+    const takes = (id: string) => this.taking.get(id) === project || this.taking.get(id) === null;
+    const after = new Set(this.waiting.filter((w) => w.doneAt === undefined && takes(w.id)).map((w) => w.id));
     if (this.line.open && after.size) this.closedReads.push({ page, project, after });
     else this.sendClosedItems(page, project);
   }
