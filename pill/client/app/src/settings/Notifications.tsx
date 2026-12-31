@@ -17,6 +17,7 @@ import { send, status, the, useRow, useRows } from "../sync";
 import { ASSISTANT_NAME, str } from "../ui";
 import { getPlatform } from "../platform";
 import type { PermissionState } from "../platform";
+import { refreshPushRegistration } from "../shell/pushRegistration";
 import { plainWords } from "../shell/refusals";
 import { toast } from "../kit/Toast";
 import { Btn } from "../kit/Button";
@@ -208,7 +209,11 @@ function usePermission() {
   void getPlatform()
     .push.permission(false)
     .then(setState, () => setState("denied"));
-  const ask = async () => setState(await getPlatform().push.permission(true));
+  const ask = async () => {
+    const now = await getPlatform().push.permission(true);
+    setState(now);
+    if (now === "granted") refreshPushRegistration();
+  };
   return { state, ask };
 }
 

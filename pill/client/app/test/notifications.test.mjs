@@ -1389,11 +1389,10 @@ test("push ids: waited for only by a pairing without one, until the workspace ro
   assert.equal(rt.pushIdsPending(RELAY_PAIRED, undefined), false);
 });
 
-/** The shell's own `ids`, `pushWanted` and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
+/** The shell's own `pushIds` and `pushWanted` (`shell/pushRegistration.ts`) and its watch of the workspace row (`shell/BridgeRuntime.tsx`), over the pairing and rows here. */
 function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
-  const src = source("shell/BridgeRuntime.tsx");
-  const reads = src.match(/\n(const workspaceRow = [^]*?\nfunction pushWanted\(\)[^]*?\n\}\n)/)?.[1];
-  const watch = src.match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
+  const reads = source("shell/pushRegistration.ts").match(/\n(const workspaceRow = [^]*?\nexport function pushWanted\(\)[^]*?\n\}\n)/)?.[1]?.replace(/^export /gm, "");
+  const watch = source("shell/BridgeRuntime.tsx").match(/\n( {4}let offWorkspace = [^]*?\n {4}\}\n)/)?.[1];
   assert.ok(reads && watch, "the shell's lines are found");
   const watched = new Map();
   const at = { held, rows: { "member/mem_1": {}, "device/dev_1": {}, ...rows }, heldReads: 0 };
@@ -1409,8 +1408,8 @@ function shellPush(s, { held = DIRECT_PAIRED, rows = {} } = {}) {
   };
   const js = ts.transpileModule(`${reads}\nfunction follow(platform, p, runtime) {\n${watch}\nreturn () => offWorkspace();\n}`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
   const names = { the: () => p, heldHub: () => (at.heldReads++, at.held), selfDevice: () => "dev_1", status: () => ({ member: "mem_1" }), mobileKind: (k) => k === "ios" || k === "android", pushIdsFrom: rt.pushIdsFrom, pushIdsPending: rt.pushIdsPending, pushWantedFrom: rt.pushWantedFrom };
-  const shell = new Function(...Object.keys(names), `${js}\nreturn { ids, pushWanted, follow };`)(...Object.values(names));
-  Object.assign(s.deps, { ids: shell.ids, pushWanted: shell.pushWanted });
+  const shell = new Function(...Object.keys(names), `${js}\nreturn { pushIds, pushWanted, follow };`)(...Object.values(names));
+  Object.assign(s.deps, { ids: shell.pushIds, pushWanted: shell.pushWanted });
   const r = rt.startBridgeRuntime(s.deps);
   const off = shell.follow(s.deps.platform, p, r);
   return {
