@@ -221,6 +221,7 @@ test("5: no ring round any composer's box (thread, ask note, task note) in any s
   assert.doesNotMatch(noComments(source("design/board9c.css")), /\.comp:has\(textarea:focus-visible\)/, "board9c's duplicate ring gone");
   // No focus ring anywhere (no-focus-outline.css, loaded last): a chip's ring in inline-composer.css is outweighed too.
   assert.match(source("design/no-focus-outline.css"), /:focus-visible,[^{]*\{outline:none !important\}/, "no focus ring on the focused element");
+  const main = source("main.tsx");
   assert.ok(main.lastIndexOf('import "./design/') === main.indexOf('import "./design/no-focus-outline.css"'), "no-focus-outline.css loads last");
 });
 
