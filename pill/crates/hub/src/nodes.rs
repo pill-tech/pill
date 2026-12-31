@@ -1062,8 +1062,9 @@ impl Lanes {
             let task = tokio::spawn(async move {
                 let _open = open;
                 while let Some((frame, taking)) = rx.recv().await {
-                    // A link's was cut to its own threads' as it was read:
-                    // theirs still, though its sandbox was let go since.
+                    // A link's was cut to its own threads' as it was handed
+                    // to its lane: theirs still, though its sandbox was let
+                    // go since.
                     let frame = match frame {
                         NodeFrame::Usage(usage) if of_link => {
                             inner.take_usage(&node, usage, true).await;
@@ -5630,8 +5631,8 @@ impl Inner {
 
     /// What [`Inner::take_within`] does with a frame once parsed, `bytes`
     /// long as read. A sandbox link's is cut to what a link may say here, as
-    /// it is read, before a lane has it: its sandbox may be let go while it
-    /// waits there, and [`Inner::take_frame`] would then take it as a
+    /// it is handed to its lane, not as it is read: its sandbox may be let go
+    /// while it waits there, and [`Inner::take_frame`] would then take it as a
     /// machine's. Its usage is not cut again as its lane takes it
     /// ([`Inner::take_usage`]): a thread let go in between still used it.
     #[allow(clippy::too_many_arguments)]
@@ -5816,8 +5817,8 @@ impl Inner {
 
     /// Keeps the usage a node said, and tells it the last batch held.
     /// `of_link`: it is a sandbox's link's, cut to the threads the link ran as
-    /// it was read ([`Inner::said_by_link`]). They are not looked at again:
-    /// the link may have let them go while it waited in its lane.
+    /// it was handed to its lane ([`Inner::said_by_link`]). They are not
+    /// looked at again: the link may have let them go while it waited there.
     async fn take_usage(&self, node: &NodeId, frame: pill_proto::wire::UsageFrame, of_link: bool) {
         // The prompt cache lifetimes each thread's harness was seen
         // writing: what its pre-expiry compaction is timed against
@@ -13829,8 +13830,8 @@ mod silent_cut_tests {
         }
     }
 
-    /// What a sandbox's link may say is settled as it is read, before a
-    /// lane has it: its sandbox let go meanwhile, nothing only a machine
+    /// What a sandbox's link may say is settled as it is handed to its
+    /// lane: its sandbox let go meanwhile, nothing only a machine
     /// says waits there, nor usage of a thread it does not run, to be taken
     /// as a machine's.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
