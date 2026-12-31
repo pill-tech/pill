@@ -134,8 +134,8 @@ const fit = () => {
   // By a figure and what holds it: how far its line runs past the sides, and over itself; and which of them are let be.
   const first = new Map<string, number>();
   const letBe = new Set<string>();
-  // Those made smaller as they run past what holds them.
-  const tight = new Set<PillFigure>();
+  // Those made smaller as they run past what holds them, and all they stand in.
+  const tight = new Set<Element>();
   size(all, "");
   const { body } = document;
   const places = new Map<Element, [number, number]>();
@@ -143,6 +143,7 @@ const fit = () => {
   // What is asked of the room it has, from a thing outward: to the box it scrolls in; and nothing in one that scrolls
   // sideways, as what is in that may be as wide as it likes.
   const flat = (e: Element) => /^(inline|contents)$/.test(getComputedStyle(e).display);
+  const placed = (e: Element) => /absolute|fixed/.test(getComputedStyle(e).position);
   const holders = once((a): Element[] | null => {
     if (a === root) return [];
     const own = getComputedStyle(a);
@@ -161,15 +162,19 @@ const fit = () => {
       const box = a.getBoundingClientRect();
       // Its sides go with what is in it, where that is scrolled sideways: one that cuts off its sides may be, by its page.
       const gone = a.scrollLeft;
+      const l = box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - gone;
+      const r = box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight) - gone;
       const all = inside(a).filter((e) => e.localName !== "pill-chart").map(drawn).sort((x, y) => x.l - y.l);
       return {
         all,
-        l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - gone,
-        r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight) - gone,
-        held: all.filter((s) => !/absolute|fixed/.test(getComputedStyle(s.e).position)),
+        l,
+        r,
+        held: all.filter((s) => !placed(s.e)),
+        // What its page has placed from the room at its sides (a button to scroll by, a rail): over what runs past, as is meant.
+        aside: all.filter((s) => placed(s.e) && ((s.l > r - 1 && s.l < box.right - gone - 1) || (s.r < l + 1 && s.r > box.left - gone + 1))),
       };
     });
-    all.forEach((f, n) => {
+    const look = (f: PillFigure, n: number) => {
       const at = drawn(f);
       const mid = (at.t + at.b) / 2;
       const beside = (s: typeof at) => s.r > s.l && s.t < mid && s.b > mid;
@@ -187,18 +192,20 @@ const fit = () => {
         let over = 0;
         // Whether what runs past may be scrolled to: in a box that scrolls, and nothing stands on that side of it on the
         // way out to that box (a column's), which it would be drawn over; nor one beside it, on either side, that is made
-        // smaller, as the last of some columns is one of them. By all that is as high as it, a short word at its top too.
+        // smaller, as the last of some columns is one of them. By all that is as high as it, a short word at its top too; in
+        // each thing round it, one of no box of its own as well (columns in a `<span>`).
         const free = () =>
           !within.includes(body) &&
           within.slice(up).every((b) => {
-            let out = b.parentElement!;
-            while (flat(out)) out = out.parentElement!;
-            const { all, held } = room(out);
             const [at, high] = [drawn(b), drawn(a)];
-            // How far to the right of it a thing stands: from its edge; or where its page lays both out, and they are drawn
-            // over one another as their columns are too narrow for their own padding, from its middle.
-            const off = (s: typeof at) => (s.l > at.r - 1 ? 1 : s.r < at.l + 1 ? -1 : held.includes(s) ? Math.sign(Math.round(s.l + s.r - at.l - at.r)) : 0);
-            return !all.some((s) => s.r > s.l && s.t + 1 < high.b && s.b - 1 > high.t && !s.e.contains(a) && ((end > 0.5 && off(s) > 0) || (near > 0.5 && off(s) < 0) || [...tight].some((t) => s.e.contains(t))));
+            for (let out = b.parentElement!; ; out = out.parentElement!) {
+              const { all, held, aside } = room(out);
+              // How far to the right of it a thing stands: from its edge; or where its page lays both out, and they are drawn
+              // over one another as their columns are too narrow for their own padding, from its middle.
+              const off = (s: typeof at) => (s.l > at.r - 1 ? 1 : s.r < at.l + 1 ? -1 : held.includes(s) ? Math.sign(Math.round(s.l + s.r - at.l - at.r)) : 0);
+              if (all.some((s) => s.r > s.l && s.t + 1 < high.b && s.b - 1 > high.t && !ask(s.e, "contains").call(s.e, a) && (placed(b) || !aside.includes(s)) && ((end > 0.5 && off(s) > 0) || (near > 0.5 && off(s) < 0) || tight.has(s.e)))) return false;
+              if (!flat(out)) return true;
+            }
           });
         [near + end, laps].forEach((far, i) => {
           const which = `${n} ${up} ${i}`;
@@ -206,8 +213,9 @@ const fit = () => {
           // At their least: still over one another at all; or past a side by most of what it was. Or past one at all where it
           // may be scrolled to, as it would still have to be, only smaller.
           if (turn === 1) {
-            if (far > Math.max(0.5, i || free() ? 0 : first.get(which)! / 2)) letBe.add(which);
-            else if (!i && first.get(which)! > 0.5) tight.add(f);
+            const was = first.get(which)!;
+            if (far > 0.5 && (i || far > was / 2 || free())) letBe.add(which);
+            else if (!i && was > 0.5) for (let e: Element | null = f; e && !tight.has(e); e = e.parentElement) tight.add(e);
           }
           if (!letBe.has(which)) over += far;
         });
@@ -217,7 +225,15 @@ const fit = () => {
           for (const o of those) by(o, part);
         }
       });
-    });
+    };
+    // At their least, over again until no more are to be made smaller: one looked at before those beside it (a row laid out
+    // from its end) is not scrolled to once they are.
+    let found: number;
+    do {
+      found = tight.size;
+      if (turn === 1) letBe.clear();
+      all.forEach(look);
+    } while (tight.size > found);
     if (turn === 1) {
       size(all, "");
       root.style.minHeight = tall;
