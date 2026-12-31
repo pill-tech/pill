@@ -18,11 +18,14 @@
 //! WebKit's network process has macOS quarantine what it writes, so a download
 //! is never without a mark there. Pill's own (`0081;…;Pill;`) goes over it: it
 //! says which app saved the file, and stands should WebKit's not be there. A
-//! window that closes takes its handler with it, and macOS may finish its
-//! downloads all the same, telling nobody. So what a closed window (or Pill,
-//! quitting) leaves on its way gets Pill's mark as soon as it is on disk
-//! (`window_closed`, `quitting`, `finish_quitting`): WebKit writes a download
-//! in its own place from the start, so the mark stays on the whole file.
+//! window that closes takes its handler with it (WebKit holds wry's download
+//! delegate weakly, and it goes with the web view), and macOS may finish its
+//! downloads all the same, telling nobody. WebKit writes a download in its own
+//! place from the start, and puts its own mark (`0081;…;;`, no app) on the file
+//! again as it ends, over any there. So what a closed window (or Pill,
+//! quitting) leaves on its way gets Pill's mark as soon as it is on disk, and
+//! that one file is watched until it is still, and marked again whenever the
+//! mark is no longer Pill's (`window_closed`, `quitting`, `finish_quitting`).
 //! Windows has nothing to mark, and lets go of it at once.
 //!
 //! Linux is given no handler through wry. Its windows share one
@@ -38,13 +41,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tauri::webview::DownloadEvent;
 use tauri::{Manager, Runtime, Url, WebviewWindowBuilder};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::files_native::{is_hub_stream_url, quarantine, sanitize_filename};
+use crate::files_native::{is_hub_stream_url, marked_by_pill, quarantine, sanitize_filename};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -60,6 +63,13 @@ const WATCH_CLOSED: bool = cfg!(target_os = "macos");
 const LEFT_WAIT: Duration = Duration::from_secs(5);
 const LEFT_EVERY: Duration = Duration::from_millis(250);
 
+/// Once on disk it is watched until nothing about it has changed for `STILL_FOR` (one that waits on a slow machine
+/// stands still too), or for `ENDED_FOR` once WebKit has put its own mark over Pill's, as it does when a download
+/// ends. Never longer than `WATCH_MOST`: something else may write to the file for good.
+const STILL_FOR: Duration = Duration::from_secs(60);
+const ENDED_FOR: Duration = Duration::from_secs(5);
+const WATCH_MOST: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// A download on its way.
 #[derive(Debug)]
 struct Download {
@@ -71,6 +81,61 @@ struct Download {
     to: PathBuf,
     /// When its window closed: nothing says how it ends any more.
     left: Option<Instant>,
+    /// Its file as last looked at since then; None until it is on disk.
+    seen: Option<Seen>,
+}
+
+/// The file of a download left, as it was when last looked at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    /// Which file it is (`identity`): another put in its place is not the download.
+    file: (u64, u64),
+    size: u64,
+    modified: Option<SystemTime>,
+    /// When it was first seen, and when anything about it last changed.
+    first: Instant,
+    changed: Instant,
+    /// Whether it had Pill's mark, and whether another has gone over that one since the file last changed.
+    ours: bool,
+    ended: bool,
+}
+
+impl Seen {
+    /// Whether it needs no more watching.
+    fn is_done(&self, now: Instant) -> bool {
+        let still = if self.ended { ENDED_FOR } else { STILL_FOR };
+        now.saturating_duration_since(self.changed) >= still || now.saturating_duration_since(self.first) >= WATCH_MOST
+    }
+}
+
+/// What is where a download left goes.
+enum Look {
+    /// Nothing yet.
+    NotYet,
+    /// Its file, which has Pill's mark now.
+    There(Seen),
+    /// Its file no longer, or something that is not a file: not the download, and never marked.
+    NotIt,
+}
+
+/// The mark a file has: the system's (`Quarantine`), or a test's.
+trait Marks {
+    /// Whether it is Pill's; None with none, or none that can be read.
+    fn by_pill(&self, file: &Path) -> Option<bool>;
+    /// Puts Pill's on it.
+    fn mark(&self, file: &Path);
+}
+
+struct Quarantine;
+
+impl Marks for Quarantine {
+    fn by_pill(&self, file: &Path) -> Option<bool> {
+        marked_by_pill(file)
+    }
+
+    fn mark(&self, file: &Path) {
+        quarantine(file);
+    }
 }
 
 /// The downloads on their way, in any window. A web view makes a file only a
@@ -144,12 +209,12 @@ pub fn hold<R: Runtime>(window: &tauri::WebviewWindow<R>, port: Option<u16>) {
     let _ = (window, port);
 }
 
-/// A window closed (every window, `main.rs`): on macOS what it left on its way is watched for until it is on disk and
-/// marked; elsewhere it is forgotten, its names free again. Runs on the main thread, so the disk is never asked here.
+/// A window closed (every window, `main.rs`): on macOS what it left on its way is watched until it is whole and has
+/// Pill's mark; elsewhere it is forgotten, its names free again. Runs on the main thread, so the disk is never asked here.
 pub fn window_closed(label: &str) {
     let_go(&ACTIVE, Some(label), WATCH_CLOSED, Instant::now());
     if starts_watch(&ACTIVE, &WATCHING, &QUITTING) {
-        let watcher = std::thread::Builder::new().name("pill-downloads".to_owned()).spawn(|| watch(&ACTIVE, &WATCHING, &QUITTING, LEFT_EVERY, quarantine));
+        let watcher = std::thread::Builder::new().name("pill-downloads".to_owned()).spawn(|| watch(&ACTIVE, &WATCHING, &QUITTING, LEFT_EVERY, Instant::now, &Quarantine));
         if watcher.is_err() {
             watch_failed(&ACTIVE, &WATCHING);
         }
@@ -161,13 +226,14 @@ pub fn window_closed(label: &str) {
 pub fn quitting() {
     QUITTING.store(true, Ordering::SeqCst);
     let_go(&ACTIVE, None, WATCH_CLOSED, Instant::now());
-    settle(&ACTIVE, Instant::now(), quarantine);
+    settle(&ACTIVE, &QUITTING, Instant::now(), &Quarantine);
 }
 
-/// The hub has stopped, the last wait before Pill ends: what came on disk meanwhile is marked too. That wait may be
-/// longer than `LEFT_WAIT` (`hub::DRAIN_FOR`), so nothing is too late here. With nothing left, the disk is not asked.
+/// The hub has stopped, the last wait before Pill ends: what came on disk or ended meanwhile is marked too. That wait
+/// may be longer than `LEFT_WAIT` (`hub::DRAIN_FOR`), so nothing is too late here. With nothing left, the disk is not
+/// asked.
 pub fn finish_quitting() {
-    mark_left(&ACTIVE, quarantine);
+    look_at_left(&ACTIVE, Instant::now(), &Quarantine, |_| false);
 }
 
 /// Whether the page may save what is at `url`: the hub's own stream, or a `blob:` its page made.
@@ -197,7 +263,7 @@ fn begin(active: &Mutex<Vec<Download>>, window: &str, url: &Url, port: u16, dir:
         return None;
     }
     let path = free_path(dir, &name, |p| active.iter().any(|d| caseless(&d.to) == caseless(p)) || on_disk(p))?;
-    active.push(Download { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), window: window.to_owned(), from: url.to_string(), to: path.clone(), left: None });
+    active.push(Download { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), window: window.to_owned(), from: url.to_string(), to: path.clone(), left: None, seen: None });
     Some(path)
 }
 
@@ -235,31 +301,85 @@ fn leave(active: &Mutex<Vec<Download>>, window: Option<&str>, now: Instant) {
     }
 }
 
-/// Forgets each download left `LEFT_WAIT` ago or more: it never came.
+/// Forgets each download left `LEFT_WAIT` ago or more and still not on disk: it never came.
 fn forget_late(active: &mut Vec<Download>, now: Instant) {
-    active.retain(|d| d.left.is_none_or(|since| now.saturating_duration_since(since) < LEFT_WAIT));
+    active.retain(|d| d.seen.is_some() || d.left.is_none_or(|since| now.saturating_duration_since(since) < LEFT_WAIT));
 }
 
-/// Forgets the late ones, then marks what is on disk of the rest (`mark_left`).
-fn settle(active: &Mutex<Vec<Download>>, now: Instant, mark: impl Fn(&Path)) {
-    forget_late(&mut held(active), now);
-    mark_left(active, mark);
-}
-
-/// Marks each download left that is on disk now and forgets it. A slow disk (a Downloads folder in a cloud or on a
-/// server) holds up nobody else: it is asked, and the mark made, with `active` let go.
-fn mark_left(active: &Mutex<Vec<Download>>, mark: impl Fn(&Path)) {
-    let left: Vec<(u64, PathBuf)> = held(active).iter().filter(|d| d.left.is_some()).map(|d| (d.id, d.to.clone())).collect();
-    let mut marked = Vec::new();
-    for (id, to) in left {
-        if on_disk(&to) {
-            mark(&to);
-            marked.push(id);
+/// Forgets the late ones, then looks at the rest and forgets those that need no more watching. Once Pill is quitting
+/// nothing is too late or done any more: it is kept for `finish_quitting`. Whether it is, is asked with the list held:
+/// `quitting` says so before it takes the list.
+fn settle(active: &Mutex<Vec<Download>>, quitting: &AtomicBool, now: Instant, marks: &impl Marks) {
+    {
+        let mut active = held(active);
+        if !quitting.load(Ordering::SeqCst) {
+            forget_late(&mut active, now);
         }
     }
-    if !marked.is_empty() {
-        held(active).retain(|d| !marked.contains(&d.id));
+    look_at_left(active, now, marks, |seen| quitting.load(Ordering::SeqCst) || !seen.is_done(now));
+}
+
+/// Looks at the file of each download left (`look`), and forgets each that is not its own any more or that `keep`,
+/// asked with the list held, does not keep. A slow disk (a Downloads folder in a cloud or on a server) holds up nobody
+/// else: it is asked, and the mark made, with `active` let go.
+fn look_at_left(active: &Mutex<Vec<Download>>, now: Instant, marks: &impl Marks, keep: impl Fn(&Seen) -> bool) {
+    let left: Vec<(u64, PathBuf, Option<Seen>)> = held(active).iter().filter(|d| d.left.is_some()).map(|d| (d.id, d.to.clone(), d.seen)).collect();
+    let looks: Vec<(u64, Look)> = left.into_iter().map(|(id, to, before)| (id, look(&to, before, now, marks))).collect();
+    held(active).retain_mut(|d| match looks.iter().find(|(id, _)| *id == d.id) {
+        None | Some((_, Look::NotYet)) => true,
+        Some((_, Look::NotIt)) => false,
+        Some((_, Look::There(seen))) => {
+            d.seen = Some(*seen);
+            keep(seen)
+        }
+    });
+}
+
+/// Looks at what is at `to`, where a download left goes, and sees to it that its file has Pill's mark. `before`: that
+/// file when last looked at. The first file seen there is taken for the download's; a link never is, nor followed.
+fn look(to: &Path, before: Option<Seen>, now: Instant, marks: &impl Marks) -> Look {
+    let meta = match std::fs::symlink_metadata(to) {
+        Ok(meta) => meta,
+        Err(e) => {
+            return match before {
+                None => Look::NotYet,
+                Some(_) if e.kind() == std::io::ErrorKind::NotFound => Look::NotIt,
+                // A disk that does not answer just now: as it was.
+                Some(seen) => Look::There(seen),
+            };
+        }
+    };
+    let (file, size, modified) = (identity(&meta), meta.len(), meta.modified().ok());
+    if !meta.file_type().is_file() || before.is_some_and(|seen| seen.file != file) {
+        return Look::NotIt;
     }
+    let mut seen = match before {
+        Some(seen) if (seen.size, seen.modified) == (size, modified) => seen,
+        Some(seen) => Seen { size, modified, changed: now, ended: false, ..seen },
+        None => Seen { file, size, modified, first: now, changed: now, ours: false, ended: false },
+    };
+    let mark = marks.by_pill(to);
+    if seen.ours && mark == Some(false) {
+        (seen.changed, seen.ended) = (now, true);
+    }
+    seen.ours = mark == Some(true);
+    if !seen.ours {
+        marks.mark(to);
+    }
+    Look::There(seen)
+}
+
+/// Which file it is, whatever it is called: its disk and its number there.
+#[cfg(unix)]
+fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+/// Nothing is watched here (`WATCH_CLOSED`).
+#[cfg(not(unix))]
+fn identity(_meta: &std::fs::Metadata) -> (u64, u64) {
+    (0, 0)
 }
 
 /// Whether the caller is to start the one thread that watches (`watch`): something is left, nobody watches yet, and
@@ -277,15 +397,10 @@ fn watch_failed(active: &Mutex<Vec<Download>>, watching: &AtomicBool) {
 }
 
 /// Settles what is left, again and again until nothing is. It says it has ended while it still holds the list it found
-/// empty: what a window leaves is seen here, or starts another thread. Once Pill is quitting nothing is too late any
-/// more: it is kept for `finish_quitting`.
-fn watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, quitting: &AtomicBool, every: Duration, mark: impl Fn(&Path)) {
+/// empty: what a window leaves is seen here, or starts another thread. `clock` says what time it is.
+fn watch(active: &Mutex<Vec<Download>>, watching: &AtomicBool, quitting: &AtomicBool, every: Duration, clock: impl Fn() -> Instant, marks: &impl Marks) {
     loop {
-        if quitting.load(Ordering::SeqCst) {
-            mark_left(active, &mark);
-        } else {
-            settle(active, Instant::now(), &mark);
-        }
+        settle(active, quitting, clock(), marks);
         {
             let active = held(active);
             if active.iter().all(|d| d.left.is_none()) {
@@ -317,8 +432,71 @@ fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> Option<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files_native::{names_pill, quarantine_value};
+    use std::collections::HashMap;
 
     const PORT: u16 = 7420;
+
+    /// Marks kept beside the disk, so that a system with none is tested too: what each file has, and each time Pill's
+    /// was put on one.
+    #[derive(Default)]
+    struct Shelf {
+        on: Mutex<HashMap<PathBuf, Vec<u8>>>,
+        made: Mutex<Vec<PathBuf>>,
+    }
+
+    impl Marks for Shelf {
+        fn by_pill(&self, file: &Path) -> Option<bool> {
+            self.on.lock().unwrap().get(file).map(|value| names_pill(value))
+        }
+
+        fn mark(&self, file: &Path) {
+            self.on.lock().unwrap().insert(file.to_owned(), quarantine_value(1).into_bytes());
+            self.made.lock().unwrap().push(file.to_owned());
+        }
+    }
+
+    impl Shelf {
+        /// Another's mark over what the file has: WebKit's as a download ends (`0081;…;;`).
+        fn put(&self, file: &Path, value: &str) {
+            self.on.lock().unwrap().insert(file.to_owned(), value.as_bytes().to_vec());
+        }
+
+        fn made(&self) -> Vec<PathBuf> {
+            self.made.lock().unwrap().clone()
+        }
+    }
+
+    const WEBKITS: &str = "0081;6b2fe6fe;;";
+
+    /// Marks that are read and made as a test says.
+    struct With<R, M>(R, M);
+
+    impl<R: Fn(&Path) -> Option<bool>, M: Fn(&Path)> Marks for With<R, M> {
+        fn by_pill(&self, file: &Path) -> Option<bool> {
+            self.0(file)
+        }
+
+        fn mark(&self, file: &Path) {
+            self.1(file);
+        }
+    }
+
+    /// Pill is not quitting.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+
+    fn grow(file: &Path) {
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(file).unwrap().write_all(b"more").unwrap();
+    }
+
+    /// One download on its way in a window that has closed at `now`.
+    fn left_one(dir: &Path, now: Instant) -> (Mutex<Vec<Download>>, PathBuf) {
+        let active = Mutex::new(Vec::new());
+        let to = begun(&active, "popout-1", dir, 0..1).remove(0);
+        leave(&active, Some("popout-1"), now);
+        (active, to)
+    }
 
     fn url(text: &str) -> Url {
         Url::parse(text).expect(text)
@@ -484,8 +662,7 @@ mod tests {
     fn what_a_closed_window_leaves_on_its_way_is_marked_once_on_disk() {
         let dir = scratch("closed");
         let active = Mutex::new(Vec::new());
-        let marked = Mutex::new(Vec::new());
-        let mark = |p: &Path| marked.lock().unwrap().push(p.to_owned());
+        let shelf = Shelf::default();
         let blob = |n: u8| url(&format!("blob:http://127.0.0.1:7420/0f6a1c2e-1111-4a3b-9c2d-12345678900{n}"));
         let start = |window: &str, n: u8, name: &str| begin(&active, window, &blob(n), PORT, &dir, Path::new(name));
         let begun = start("popout-1", 1, "begun.html").unwrap();
@@ -495,32 +672,261 @@ mod tests {
         std::fs::write(&begun, b"<ht").unwrap();
         std::fs::write(&open, b"<ht").unwrap();
         let now = Instant::now();
-        let waiting = || held(&active).iter().filter(|d| d.left.is_some()).count();
-        settle(&active, now, mark);
-        assert_eq!(waiting(), 0, "no window has closed");
-        assert!(marked.lock().unwrap().is_empty());
+        // Those left, and of them those on disk.
+        let waiting = || {
+            let active = held(&active);
+            (active.iter().filter(|d| d.left.is_some()).count(), active.iter().filter(|d| d.seen.is_some()).count())
+        };
+        settle(&active, &RUNNING, now, &shelf);
+        assert_eq!(waiting(), (0, 0), "no window has closed");
+        assert!(shelf.made().is_empty());
 
         leave(&active, Some("popout-1"), now);
-        settle(&active, now, mark);
-        assert_eq!(waiting(), 2, "two are not on disk yet");
-        assert_eq!(*marked.lock().unwrap(), std::slice::from_ref(&begun), "at once, though not whole; another window's is not touched");
+        settle(&active, &RUNNING, now, &shelf);
+        assert_eq!(waiting(), (3, 1), "two are not on disk yet");
+        assert_eq!(shelf.made(), std::slice::from_ref(&begun), "at once, though not whole; another window's is not touched");
         // Its address is free again, its name is not; and no end is taken for the one left.
         assert_eq!(end(&active, &blob(2), None), None);
         assert_eq!(start("main", 2, "later.html").unwrap(), dir.join("later (1).html"));
         assert_eq!(end(&active, &blob(2), None), Some(dir.join("later (1).html")));
 
         std::fs::write(&later, b"x").unwrap();
-        settle(&active, now + LEFT_WAIT / 2, mark);
-        assert_eq!(waiting(), 1);
-        assert_eq!(*marked.lock().unwrap(), [begun.clone(), later.clone()], "each once");
-        settle(&active, now + LEFT_WAIT, mark);
-        assert_eq!(waiting(), 0, "one that never comes is let go of");
+        let seen = now + LEFT_WAIT / 2;
+        settle(&active, &RUNNING, seen, &shelf);
+        assert_eq!(waiting(), (3, 2));
+        assert_eq!(shelf.made(), [begun.clone(), later.clone()], "each once");
+        settle(&active, &RUNNING, now + LEFT_WAIT, &shelf);
+        assert_eq!(waiting(), (2, 2), "one that never comes is let go of, one on disk is not");
         assert_eq!(start("main", 3, "never.html"), Some(never));
+        settle(&active, &RUNNING, now + STILL_FOR, &shelf);
+        assert_eq!(waiting(), (1, 1), "each in its own time");
+        settle(&active, &RUNNING, seen + STILL_FOR, &shelf);
+        assert_eq!(waiting(), (0, 0));
 
         // Quitting: every window's, what is on disk of it.
         leave(&active, None, now);
-        settle(&active, now, mark);
-        assert_eq!(*marked.lock().unwrap(), [begun, later, open]);
+        settle(&active, &AtomicBool::new(true), now, &shelf);
+        assert_eq!(shelf.made(), [begun, later, open]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A large download (real-app QA: 200 MB, closed at a third): on disk as its window closes, written for longer than
+    /// `LEFT_WAIT`, and marked by WebKit as it ends. The clock is what writes it, a second a look.
+    #[test]
+    fn a_download_that_ends_long_after_its_window_closed_has_pills_mark() {
+        let dir = scratch("overwritten");
+        let base = Instant::now();
+        let (active, to) = left_one(&dir, base);
+        let shelf = Shelf::default();
+        grow(&to);
+        shelf.put(&to, WEBKITS);
+        const ENDS: u64 = 90;
+        assert!(ENDS > STILL_FOR.as_secs() && STILL_FOR > LEFT_WAIT);
+        let (watching, looks) = (AtomicBool::new(true), AtomicU64::new(0));
+        let clock = || {
+            let second = looks.fetch_add(1, Ordering::SeqCst);
+            assert!(second <= ENDS + STILL_FOR.as_secs(), "it goes on for good");
+            if second > 0 && second <= ENDS {
+                assert_eq!(shelf.by_pill(&to), Some(true), "marked while it is written ({second})");
+                assert!(on_disk(&to) && held(&active).len() == 1, "watched while it is written ({second})");
+                grow(&to);
+            }
+            if second == ENDS {
+                shelf.put(&to, WEBKITS);
+            }
+            base + Duration::from_secs(second)
+        };
+        watch(&active, &watching, &RUNNING, Duration::ZERO, clock, &shelf);
+        assert_eq!(shelf.by_pill(&to), Some(true), "Pill's is the last");
+        assert_eq!(shelf.made(), [to.clone(), to.clone()], "as it was first seen and as it ended, and never between");
+        assert!(held(&active).is_empty() && !watching.load(Ordering::SeqCst));
+        assert_eq!(looks.load(Ordering::SeqCst), ENDS + ENDED_FOR.as_secs() + 1, "let go of soon after its end");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_download_whole_before_its_window_closed_is_marked_once_and_let_go_of() {
+        let dir = scratch("whole");
+        let now = Instant::now();
+        let (active, to) = left_one(&dir, now);
+        let shelf = Shelf::default();
+        std::fs::write(&to, b"whole").unwrap();
+        shelf.put(&to, WEBKITS);
+        for second in 0..STILL_FOR.as_secs() {
+            settle(&active, &RUNNING, now + Duration::from_secs(second), &shelf);
+            assert_eq!(held(&active).len(), 1, "{second}");
+        }
+        settle(&active, &RUNNING, now + STILL_FOR, &shelf);
+        assert!(held(&active).is_empty());
+        assert_eq!(shelf.made(), [to]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One that stands still for less than `STILL_FOR`, or whose time alone changes, is still being written; WebKit's
+    /// mark on one written again after it was not its end; and what never stands still is let go of at last.
+    #[test]
+    fn a_download_is_watched_for_as_long_as_it_changes_and_no_longer_than_that() {
+        let dir = scratch("still");
+        let base = Instant::now();
+        let (active, to) = left_one(&dir, base);
+        let shelf = Shelf::default();
+        let second = Duration::from_secs(1);
+        let kept = |now: Instant| {
+            settle(&active, &RUNNING, now, &shelf);
+            held(&active).len() == 1
+        };
+        grow(&to);
+        assert!(kept(base));
+        let mut now = base + STILL_FOR - second;
+        assert!(kept(now));
+        grow(&to);
+        assert!(kept(now), "it goes on");
+        now += STILL_FOR - second;
+        assert!(kept(now));
+        std::fs::OpenOptions::new().write(true).open(&to).unwrap().set_modified(SystemTime::now() + Duration::from_secs(100)).unwrap();
+        assert!(kept(now), "written over in place");
+        now += STILL_FOR - second;
+        assert!(kept(now));
+        shelf.put(&to, WEBKITS);
+        assert!(kept(now), "its end");
+        grow(&to);
+        assert!(kept(now + second), "or not");
+        assert!(kept(now + second + ENDED_FOR));
+        assert!(!kept(now + second + STILL_FOR));
+        assert_eq!(shelf.by_pill(&to), Some(true));
+
+        std::fs::remove_file(&to).unwrap();
+        let (active, to) = left_one(&dir, base);
+        let mut now = base;
+        while now < base + WATCH_MOST {
+            grow(&to);
+            settle(&active, &RUNNING, now, &shelf);
+            assert_eq!(held(&active).len(), 1);
+            now += STILL_FOR;
+        }
+        grow(&to);
+        settle(&active, &RUNNING, now, &shelf);
+        assert!(held(&active).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the person did with the file meanwhile: macOS changes the mark's flags as it is opened, which is no other
+    /// mark; one taken off is put on again. And a disk that keeps no marks is not watched for good.
+    #[test]
+    fn only_a_mark_that_is_not_pills_is_marked_over() {
+        let dir = scratch("marks");
+        let now = Instant::now();
+        let (active, to) = left_one(&dir, now);
+        let shelf = Shelf::default();
+        grow(&to);
+        settle(&active, &RUNNING, now, &shelf);
+        let opened = "01c1;00000001;Pill;0F6A1C2E-1111-4A3B-9C2D-123456789ABC";
+        shelf.put(&to, opened);
+        settle(&active, &RUNNING, now, &shelf);
+        assert_eq!(shelf.on.lock().unwrap()[&to], opened.as_bytes());
+        assert_eq!(shelf.made().len(), 1);
+        shelf.on.lock().unwrap().clear();
+        settle(&active, &RUNNING, now, &shelf);
+        assert_eq!(shelf.by_pill(&to), Some(true));
+
+        // Nothing is read, or another's is read and Pill's does not stay.
+        for read in [None, Some(false)] {
+            let _ = std::fs::remove_file(&to);
+            let (active, to) = left_one(&dir, now);
+            grow(&to);
+            let none_kept = With(|_: &Path| read, |_: &Path| {});
+            settle(&active, &RUNNING, now, &none_kept);
+            settle(&active, &RUNNING, now + STILL_FOR / 2, &none_kept);
+            assert_eq!(held(&active).len(), 1, "{read:?}");
+            settle(&active, &RUNNING, now + STILL_FOR, &none_kept);
+            assert!(held(&active).is_empty(), "{read:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_deleted_or_replaced_while_watched_is_let_go_of_and_another_never_marked() {
+        let dir = scratch("replaced");
+        let now = Instant::now();
+        for replaced in [false, true] {
+            let (active, to) = left_one(&dir, now);
+            let shelf = Shelf::default();
+            grow(&to);
+            settle(&active, &RUNNING, now, &shelf);
+            assert_eq!(shelf.made(), std::slice::from_ref(&to));
+            if replaced {
+                // Made while the first is there, so that it cannot be given its number.
+                let other = dir.join("mine.html");
+                std::fs::write(&other, b"more").unwrap();
+                std::fs::rename(&other, &to).unwrap();
+            } else {
+                std::fs::remove_file(&to).unwrap();
+            }
+            shelf.on.lock().unwrap().clear();
+            settle(&active, &RUNNING, now, &shelf);
+            assert!(held(&active).is_empty(), "at once ({replaced})");
+            assert_eq!((shelf.by_pill(&to), shelf.made().len()), (None, 1), "the person's own is not marked ({replaced})");
+            // Its name is taken no longer than the file is there.
+            let _ = std::fs::remove_file(&to);
+            assert_eq!(begun(&active, "main", &dir, 0..1), [to]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_or_a_folder_where_a_download_goes_is_not_the_download() {
+        let dir = scratch("links");
+        let now = Instant::now();
+        let theirs = dir.join("theirs.txt");
+        std::fs::write(&theirs, b"x").unwrap();
+        let marks = With(|p: &Path| panic!("{}", p.display()), |p: &Path| panic!("{}", p.display()));
+        for (n, target) in [Some(theirs.clone()), Some(dir.join("nowhere")), None].into_iter().enumerate() {
+            let (active, to) = left_one(&dir, now);
+            match &target {
+                Some(target) => std::os::unix::fs::symlink(target, &to).unwrap(),
+                None => std::fs::create_dir(&to).unwrap(),
+            }
+            settle(&active, &RUNNING, now, &marks);
+            assert!(held(&active).is_empty(), "{n}");
+            let _ = std::fs::remove_file(&to);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&theirs, b"x").unwrap();
+        // One put in the place of the file watched.
+        let (active, to) = left_one(&dir, now);
+        grow(&to);
+        settle(&active, &RUNNING, now, &Shelf::default());
+        std::fs::remove_file(&to).unwrap();
+        std::os::unix::fs::symlink(&theirs, &to).unwrap();
+        settle(&active, &RUNNING, now, &marks);
+        assert!(held(&active).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn once_quitting_nothing_late_is_forgotten_however_the_two_meet() {
+        let dir = scratch("quitting-held");
+        let now = Instant::now();
+        let (active, _) = left_one(&dir, now);
+        let late = now + LEFT_WAIT;
+        settle(&active, &AtomicBool::new(true), late, &Shelf::default());
+        assert_eq!(held(&active).len(), 1);
+        // Pill quits while a watch waits for the list: whether it does is asked once the list is had, not before.
+        let quitting = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let list = held(&active);
+            let settles = threads.spawn(|| settle(&active, &quitting, late, &Shelf::default()));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!settles.is_finished(), "it waits for the list");
+            quitting.store(true, Ordering::SeqCst);
+            drop(list);
+        });
+        assert_eq!(held(&active).len(), 1, "kept for the last look");
+        settle(&active, &RUNNING, late, &Shelf::default());
+        assert!(held(&active).is_empty(), "forgotten where Pill goes on");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -558,9 +964,9 @@ mod tests {
             assert!(held(&active).iter().all(|d| d.left.is_some()));
             assert_eq!(held(&active).len(), if watch_closed { 4 } else { 0 });
             std::fs::write(&open, b"x").unwrap();
-            let marked = Mutex::new(Vec::new());
-            settle(&active, Instant::now(), |p| marked.lock().unwrap().push(p.to_owned()));
-            assert_eq!(*marked.lock().unwrap(), if watch_closed { vec![open] } else { vec![] });
+            let shelf = Shelf::default();
+            settle(&active, &quitting, Instant::now(), &shelf);
+            assert_eq!(shelf.made(), if watch_closed { vec![open] } else { vec![] });
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -590,31 +996,39 @@ mod tests {
         let dir = scratch("drain");
         let active = Mutex::new(Vec::new());
         let (watching, quitting) = (AtomicBool::new(true), AtomicBool::new(true));
-        let marked = Mutex::new(Vec::new());
-        let mark = |p: &Path| marked.lock().unwrap().push(p.to_owned());
+        let shelf = Shelf::default();
+        let finish = |marks: &Shelf| look_at_left(&active, Instant::now(), marks, |_| false);
         let to = begun(&active, "main", &dir, 0..3);
         leave(&active, None, Instant::now());
         make_late(&active);
-        mark_left(&active, mark);
+        finish(&shelf);
         assert_eq!(held(&active).len(), 3, "none is on disk, none is forgotten");
         // With no watch: the last pass alone.
         std::fs::write(&to[0], b"x").unwrap();
-        mark_left(&active, mark);
-        assert_eq!(*marked.lock().unwrap(), to[..1]);
-        // With one that runs: it forgets none meanwhile.
+        finish(&shelf);
+        assert_eq!(shelf.made(), to[..1]);
+        assert_eq!(held(&active).len(), 2);
+        // On disk as Pill began to quit, and ended by WebKit since: marked again, however long it stood still.
+        std::fs::write(&to[1], b"x").unwrap();
+        settle(&active, &quitting, Instant::now(), &shelf);
+        settle(&active, &quitting, Instant::now() + STILL_FOR, &shelf);
+        assert_eq!(held(&active).len(), 2, "kept until the last look");
+        shelf.put(&to[1], WEBKITS);
+        // With a watch that runs: it forgets none meanwhile, and ends with the last look.
         std::thread::scope(|threads| {
-            threads.spawn(|| watch(&active, &watching, &quitting, Duration::from_millis(1), mark));
+            threads.spawn(|| watch(&active, &watching, &quitting, Duration::from_millis(1), Instant::now, &shelf));
             std::thread::sleep(Duration::from_millis(20));
-            std::fs::write(&to[1], b"x").unwrap();
             std::fs::write(&to[2], b"x").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(held(&active).len(), 2);
+            finish(&shelf);
         });
-        let mut marked = marked.into_inner().unwrap();
-        marked.sort();
-        assert_eq!(marked, to);
+        assert!(held(&active).is_empty());
+        assert!(to.iter().all(|to| shelf.by_pill(to) == Some(true)));
         // Nothing left: nothing asked, nothing marked. One whose window is open is nobody's to mark.
         begun(&active, "main", &dir, 3..4);
         std::fs::write(dir.join("3.html"), b"x").unwrap();
-        mark_left(&active, |p| panic!("{}", p.display()));
+        look_at_left(&active, Instant::now(), &With(|p: &Path| panic!("{}", p.display()), |p: &Path| panic!("{}", p.display())), |_| false);
         assert_eq!(held(&active).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -647,17 +1061,22 @@ mod tests {
         std::fs::write(&to, b"x").unwrap();
         leave(&active, Some("popout-1"), Instant::now());
         let asked = std::cell::Cell::new(0);
-        settle(&active, Instant::now(), |path| {
+        let read = |_: &Path| {
+            assert_eq!(active.try_lock().expect("the list is let go while a mark is read").len(), 1);
+            None
+        };
+        let mark = |path: &Path| {
             // Held here, this would be refused (and `lock` would never return).
             let mut list = active.try_lock().expect("the list is let go while a file is marked");
-            assert_eq!(list.len(), 1, "forgotten once it is marked, not before");
+            assert_eq!(list.len(), 1, "not forgotten before it is marked");
             // Meanwhile its own end is told, and another download takes its name and address: that one is not forgotten.
             let old = list.remove(0);
-            list.push(Download { id: old.id + 1_000_000, window: "main".to_owned(), from: old.from, to: path.to_owned(), left: old.left });
+            list.push(Download { id: old.id + 1_000_000, window: "main".to_owned(), from: old.from, to: path.to_owned(), left: old.left, seen: None });
             asked.set(asked.get() + 1);
-        });
+        };
+        look_at_left(&active, Instant::now(), &With(read, mark), |_| false);
         assert_eq!(asked.get(), 1);
-        assert_eq!(held(&active).iter().map(|d| d.window.as_str()).collect::<Vec<_>>(), ["main"]);
+        assert_eq!(held(&active).iter().map(|d| (d.window.as_str(), d.seen)).collect::<Vec<_>>(), [("main", None)], "nor taken for the first");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -678,7 +1097,8 @@ mod tests {
         // It ends once nothing is left, and says so: the next window's starts another.
         std::fs::write(&to, b"x").unwrap();
         std::fs::write(dir.join("1.html"), b"x").unwrap();
-        watch(&active, &watching, &quitting, Duration::ZERO, |_| {});
+        let (base, looks) = (Instant::now(), AtomicU64::new(0));
+        watch(&active, &watching, &quitting, Duration::ZERO, || base + Duration::from_secs(looks.fetch_add(1, Ordering::SeqCst)), &Shelf::default());
         assert!(held(&active).is_empty() && !watching.load(Ordering::SeqCst));
         begun(&active, "popout-4", &dir, 2..4);
         assert!(close("popout-4"));
@@ -710,11 +1130,14 @@ mod tests {
                         leave(active, Some(&window), Instant::now());
                         if starts_watch(active, watching, quitting) {
                             threads.spawn(move || {
-                                watch(active, watching, quitting, Duration::ZERO, |path| {
+                                // Gone once marked: let go of at the next look.
+                                let mark = |path: &Path| {
                                     assert_eq!(now_watching.fetch_add(1, Ordering::SeqCst), 0, "one watch at a time");
                                     marked.lock().unwrap().push(path.to_owned());
+                                    std::fs::remove_file(path).unwrap();
                                     now_watching.fetch_sub(1, Ordering::SeqCst);
-                                });
+                                };
+                                watch(active, watching, quitting, Duration::ZERO, Instant::now, &With(|_: &Path| None, mark));
                             });
                         }
                     }
@@ -742,13 +1165,15 @@ mod tests {
         assert_eq!(WATCHING.load(Ordering::SeqCst), cfg!(target_os = "macos"));
         std::fs::write(&to[0], b"x").unwrap();
         quitting();
-        assert!(held(&ACTIVE).iter().all(|d| d.to != to[0]), "marked and forgotten");
+        assert!(held(&ACTIVE).iter().all(|d| d.to != to[0] || d.seen.is_some()), "looked at, and kept for the last look");
         assert!(QUITTING.load(Ordering::SeqCst));
         assert!(!starts_watch(&ACTIVE, &AtomicBool::new(false), &QUITTING), "none is started, one still left or not");
         // The other comes while the hub stops.
         std::fs::write(&to[1], b"x").unwrap();
         finish_quitting();
         assert!(held(&ACTIVE).is_empty());
+        let mark = if cfg!(target_os = "macos") { Some(true) } else { None };
+        assert_eq!((marked_by_pill(&to[0]), marked_by_pill(&to[1])), (mark, mark));
         let _ = std::fs::remove_dir_all(dir);
     }
 
