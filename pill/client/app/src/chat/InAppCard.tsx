@@ -502,7 +502,9 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
       <Show when={made()} keyed>
         {(m) => <iframe ref={(el) => mount(el, m)} name={name()} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
-      <Show when={cut()}>
+      {/* The second design's alone: in the first, Expand is a word right under the card, and a button here lay over the
+          page's own last control. */}
+      <Show when={cut() && cards2()}>
         <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip={t("assistant.expand")} aria-label={t("assistant.card.expandWhat", { title: props.title })}>
           <Ic i="i-full" class="ic xs" />
         </button>
