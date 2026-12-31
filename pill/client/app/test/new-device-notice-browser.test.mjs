@@ -105,9 +105,10 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
         await press(OPEN, "Sign out device");
         await app.until(`document.querySelector('${CONFIRM}')?.textContent.includes(${J(`Sign out ${name}?`)})`, 10_000);
         assert.equal(rows(app.hub, "device").find((d) => d.id === device).revoked, false, "asked first");
-        // The question at the kit's own width, from the wide sheet too; a phone's is the screen's.
-        const wide = await app.run(`document.querySelector('${CONFIRM}').getBoundingClientRect().width`);
-        assert.equal(Math.round(wide), size.phone ? size.width : 480, `${as}: the question's width`);
+        // The question at the kit's own width, from the wide sheet too; a phone's is the screen's. Its laid-out width: the
+        // one drawn is a little less while it opens.
+        const wide = await app.run(`document.querySelector('${CONFIRM}').offsetWidth`);
+        assert.equal(wide, size.phone ? size.width : 480, `${as}: the question's width`);
         await shot(`${as}-3-confirm`);
         await press(CONFIRM, "Sign out");
         await app.until(`!document.querySelector(${J(OPEN)}) && !document.querySelector('${CONFIRM}') && !${face}`, 15_000);
