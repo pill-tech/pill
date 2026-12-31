@@ -1051,6 +1051,10 @@ impl Runner {
         }
         if detail["queued"].as_bool().unwrap_or(true) {
             self.unrefuse(&thread);
+            // Something new for it, as any message queued is: no longer at
+            // rest on purpose, and the sweep may ask for it again.
+            self.sweep_rested.remove(&thread);
+            self.swept_idle.remove(&thread);
             self.want(&thread).await;
             return;
         }
@@ -1150,6 +1154,9 @@ impl Runner {
             if answered || !self.fence_holds(&thread) {
                 self.unrefuse(&thread);
             }
+            // Something new for it, as a question queued is (`peer_asked`).
+            self.sweep_rested.remove(&thread);
+            self.swept_idle.remove(&thread);
             self.want(&thread).await;
             return;
         }

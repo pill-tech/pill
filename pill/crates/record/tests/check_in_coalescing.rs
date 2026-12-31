@@ -2988,3 +2988,34 @@ fn what_a_hive_thread_lets_go_of_is_started_before_anyone_is_woken_for_it() {
         }
     }
 }
+
+/// What a thread is told as it rests on a cancelled wait, or a stopped one,
+/// joins what waits there and is said as a message queued, once, so the hub
+/// hears something new came for it. Joined where a turn is coming anyway, it
+/// is not said.
+#[test]
+fn what_joins_a_notice_at_rest_is_said_as_queued() {
+    for (what, rest) in &RESTS[2..] {
+        let mut l = Launch::new();
+        let asker = l.coordinator();
+        l.rest(&asker);
+        let ask = asks(&mut l.w, &asker, json!({}));
+        rest(&mut l, &asker);
+        let waiting = thread_row(&l.w, &asker).queued[0].id.clone();
+        l.w.pass(SECOND);
+        let answered = answers(&mut l.w, &ask);
+        let row = thread_row(&l.w, &asker);
+        assert_eq!((row.queued.len(), &row.queued[0].id), (1, &waiting), "{what}: the premise: joined");
+        let said: Vec<_> = events_of(&answered.events, EventKind::ThreadMessageQueued).into_iter().filter(|e| e.row.id == asker.as_str()).collect();
+        assert_eq!(said.len(), 1, "{what}: {:?}", answered.events);
+        assert_eq!((&said[0].detail["message"], &said[0].detail["coalesced"]), (&json!(waiting), &json!(true)), "{what}");
+    }
+    let mut l = Launch::new();
+    let asker = l.coordinator();
+    l.rest(&asker);
+    let (first, then) = (asks(&mut l.w, &asker, json!({ "title": "Which size?" })), asks(&mut l.w, &asker, json!({})));
+    answers(&mut l.w, &first);
+    let answered = answers(&mut l.w, &then);
+    assert_eq!(told(&l.w, &asker).len(), 1, "the premise: joined");
+    assert!(!events_of(&answered.events, EventKind::ThreadMessageQueued).iter().any(|e| e.row.id == asker.as_str()), "{:?}", answered.events);
+}

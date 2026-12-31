@@ -9845,6 +9845,7 @@ fn tell_owner(ctx: &mut Ctx, owner: &Thread, item: &ItemId, lines: &[&str]) -> R
                 row.queued[at].text.push_str(line);
             }
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+            crate::reduce::run::joined_at_rest(ctx, &row, at, json!({}));
         }
         None => push_told(ctx, &mut row, format!("{TOLD_HEAD}\n{}\n- {OWNER_REACT_LINE}", fresh.join("\n")), &[], None, None)?,
     }
@@ -11068,6 +11069,7 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
             }
             message.directed_by = if message.from_routine.is_none() { crate::reduce::direct::joined([message.directed_by.as_ref(), directed.as_ref()].into_iter()) } else { None };
             crate::reduce::run::put_queue_changed(ctx, &mut row)?;
+            crate::reduce::run::joined_at_rest(ctx, &row, at, json!({}));
         }
         None => push_told(ctx, &mut row, text, attachments, directed, mark)?,
     }

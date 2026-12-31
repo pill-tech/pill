@@ -1639,6 +1639,45 @@ fn a_burst_of_matches_is_one_coalesced_wake_and_own_posts_wake_nobody() {
     assert_eq!(w.store.board_watches(&p, Some(&reviewer)).unwrap()[0].matched, 500);
 }
 
+/// A board wake left in the queue as its thread's wait was cancelled: the
+/// next match folds into it, and the same message asks for the thread again
+/// (`wake=`), each said as a message queued, so the hub hears something new
+/// came for a thread at rest. While it does not rest, neither says so.
+#[test]
+fn a_match_folded_into_a_wake_at_rest_is_said_as_queued() {
+    for by_label in [false, true] {
+        let mut w = World::new();
+        w.place("The machine", 1);
+        let p = w.project("Spring launch");
+        let (busy, reviewer, chatty) = (w.thread(Some(&p), "Busy"), w.thread(Some(&p), "Reviewer"), w.thread(Some(&p), "Chatty"));
+        let wants = |w: &mut World, thread: &ThreadId| w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap().output;
+        assert_eq!(wants(&mut w, &busy), Output::Started, "the premise: the machine is taken");
+        let handle = handle_of(&w, &reviewer);
+        let seq = seq_of(&w.ok(World::agent(&chatty), post_in("dev/hub", "Look at this")));
+        if !by_label {
+            w.ok(World::agent(&reviewer), Command::BoardWatch(BoardWatchArgs { scope: Some("dev/".into()), on: vec![WatchOn::Post], ..BoardWatchArgs::default() }));
+        }
+        let again = |w: &mut World| {
+            let command = match by_label {
+                true => serde_json::from_value(json!({ "name": "board.label", "args": { "seq": seq, "set": { "wake": handle } } })).unwrap(),
+                false => post_in("dev/hub", "One more"),
+            };
+            let done = w.ok(World::agent(&chatty), command);
+            events_of(&done.events, EventKind::ThreadMessageQueued).into_iter().filter(|e| e.row.id == reviewer.as_str()).map(|e| e.detail.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(again(&mut w).len(), 1, "{by_label}: the premise: a wake queued");
+        assert!(again(&mut w).is_empty(), "{by_label}: it stands for the next, as ever");
+        assert!(matches!(wants(&mut w, &reviewer), Output::Queued { .. }), "the premise: it waits");
+        w.ok(w.member(), Command::QueueCancel(OnQueued { who: Runner::Thread { thread: reviewer.clone() } }));
+        w.pass(1_000);
+        let said = again(&mut w);
+        let queued = queued_board(&w, &reviewer);
+        assert_eq!(queued.len(), 1, "{by_label}: one wake still");
+        assert_eq!(said.len(), 1, "{by_label}: {said:?}");
+        assert_eq!((&said[0]["message"], &said[0]["coalesced"], &said[0]["board"]), (&json!(queued[0].id), &json!(true), &json!(true)), "{by_label}");
+    }
+}
+
 #[test]
 fn a_watch_sees_a_message_enter_and_leave_its_filter() {
     let mut w = World::new();

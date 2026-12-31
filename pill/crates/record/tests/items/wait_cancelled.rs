@@ -122,3 +122,48 @@ fn a_row_from_before_it_was_kept_reads_with_none() {
     assert!(json.as_object_mut().unwrap().remove("wait_cancelled_at").is_some());
     assert_eq!(serde_json::from_value::<Thread>(json).unwrap().wait_cancelled_at, None);
 }
+
+/// A channel's message says its provider's time, which may be ahead of the
+/// hub's clock: it was queued before the cancel all the same, so the row
+/// says so, by the hub's clock; and one that comes after it is not one the
+/// cancel speaks of.
+#[test]
+fn a_channel_message_ahead_of_the_hubs_clock_is_one_from_before_the_cancel() {
+    const AHEAD: Millis = 10 * MINUTE;
+    let mut w = World::new();
+    w.place("The machine", 1);
+    let plugin = PluginInstall {
+        id: "dev.pill.sendblue".into(),
+        name: "iMessage".into(),
+        version: "1.0.0".into(),
+        kind: "channel".into(),
+        manifest_hash: "sha256:1".into(),
+        source: PluginSource::BuiltIn,
+        package: "/hub/plugins/dev.pill.sendblue".into(),
+        permissions: PluginPermissions::default(),
+        offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into(), "email".into(), "group_id".into()], voices: false, ..PluginOffers::default() },
+    };
+    w.hub(Command::HubPluginBuiltIn(plugin)).unwrap();
+    let owner = ChannelAddress { kind: "phone".into(), address: "+15550100".into() };
+    w.ok(w.member(), Command::ChannelAdd(ChannelAdd { name: "imessage".into(), plugin: Some("dev.pill.sendblue".into()), assistant: true, member_address: Some(owner.clone()), ..ChannelAdd::default() }));
+    let busy = w.thread(None, "Busy");
+    says(&mut w, &busy, "Keep going");
+    assert_eq!(wants(&mut w, &busy), Output::Started, "the premise: the machine is taken");
+    let sent = w.now + AHEAD;
+    w.hub(Command::HubChannelReceived(ChannelReceived::text("imessage", owner.clone(), "What is on today?", sent))).unwrap();
+    let thread = w.store.all::<Thread>().unwrap().into_iter().find(|t| t.queued.iter().any(|m| m.via.is_some())).expect("the owner's conversation").id;
+    assert_eq!(row(&w, &thread).queued[0].at, sent, "the premise: the provider's time");
+    assert!(matches!(wants(&mut w, &thread), Output::Queued { .. }), "the premise: it waits");
+    w.pass(1_000);
+    cancels(&mut w, &thread);
+    let r = row(&w, &thread);
+    assert_eq!((r.state, r.queued.len(), r.wait_cancelled_at), (ThreadState::Asleep, 1, Some(w.now)));
+    assert!(r.queued[0].at <= w.now, "one from before it: {}", r.queued[0].at);
+
+    // The next joins it, ahead of the hub's clock again: something new.
+    w.pass(1_000);
+    let sent = w.now + AHEAD;
+    let came = w.hub(Command::HubChannelReceived(ChannelReceived::text("imessage", owner, "And tomorrow?", sent))).unwrap();
+    assert_eq!(events_of(&came.events, EventKind::ThreadMessageQueued).len(), 1);
+    assert_eq!(row(&w, &thread).wait_cancelled_at, None, "nothing rests there");
+}

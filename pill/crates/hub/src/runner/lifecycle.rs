@@ -4798,26 +4798,11 @@ impl Runner {
     /// Puts back to rest (`sweep_rested`) each thread whose wait for a turn
     /// was cancelled before the hub stopped, with nothing new for it since
     /// ([`rests_since_cancel`]): as the hub starts, before anything is
-    /// reconciled, so neither that nor its node's return starts what
-    /// someone took out of the queue. Where the record does not answer,
-    /// none is: each is looked at as any other.
+    /// watched for its limit or reconciled, so neither of those nor its
+    /// node's return starts what someone took out of the queue. Where the
+    /// record does not answer, none is: each is looked at as any other.
     pub(super) async fn rebuild_rests(&mut self) {
-        let read = self
-            .record
-            .read(|store| {
-                let mut resting = Vec::new();
-                for row in store.threads_with_queued()? {
-                    let Some(cancelled_at) = row.wait_cancelled_at else { continue };
-                    let entry = RowRef::new(RowKind::QueueEntry, pill_proto::Runner::Thread { thread: row.id.clone() }.key());
-                    let cancels = store.events_of_kinds(&entry, &[EventKind::QueueCancelled])?;
-                    let since = store.events_of_kinds(&RowRef::new(RowKind::Thread, row.id.as_str()), &[EventKind::ThreadMessageQueued, EventKind::ThreadQueued, EventKind::TurnEnded])?;
-                    if rests_since_cancel(cancelled_at, &cancels, &since) {
-                        resting.push(row.id);
-                    }
-                }
-                Ok(resting)
-            })
-            .await;
+        let read = self.record.read(rests_of).await;
         match read {
             Ok(resting) => self.sweep_rested.extend(resting.into_iter().map(|thread| (thread, false))),
             Err(why) => eprintln!("pill-hub: the threads whose wait was cancelled were not read as the hub started: {why}"),
@@ -6798,6 +6783,31 @@ pub(super) fn handed_to(node: &NodeId, handed: Option<(&NodeId, Option<&str>)>, 
     head || this_turn
 }
 
+/// The threads whose wait for a turn was cancelled and that rest still, as
+/// the record says ([`Runner::rebuild_rests`]). A cancelled wait leaves its
+/// thread asleep, and its project stopping parks it: in any other state
+/// what it waited with is a stop's kept notice, or a turn is coming
+/// already, or none may.
+pub(super) fn rests_of(store: &SqliteStore) -> Result<Vec<ThreadId>, StoreError> {
+    let mut resting = Vec::new();
+    for row in store.threads_with_queued()? {
+        if !matches!(row.state, ThreadState::Asleep | ThreadState::Parked) {
+            continue;
+        }
+        let Some(cancelled_at) = row.wait_cancelled_at else { continue };
+        let entry = RowRef::new(RowKind::QueueEntry, pill_proto::Runner::Thread { thread: row.id.clone() }.key());
+        let cancels = store.events_of_kinds(&entry, &[EventKind::QueueCancelled])?;
+        let since = store.events_of_kinds(&RowRef::new(RowKind::Thread, row.id.as_str()), &RESTS_SINCE)?;
+        if rests_since_cancel(cancelled_at, &cancels, &since) {
+            resting.push(row.id);
+        }
+    }
+    Ok(resting)
+}
+
+/// The events of a thread [`rests_since_cancel`] judges by.
+const RESTS_SINCE: [EventKind; 6] = [EventKind::ThreadMessageQueued, EventKind::ThreadPeerAsked, EventKind::ThreadPeerAnswered, EventKind::ThreadPeerUnanswered, EventKind::ThreadQueued, EventKind::TurnEnded];
+
 /// Whether a thread whose wait was cancelled at `cancelled_at`
 /// (`Thread::wait_cancelled_at`) is at rest still: nothing new was queued
 /// for it since, and it was not put back in the queue, as the runner lets
@@ -6825,6 +6835,10 @@ pub(super) fn rests_since_cancel(cancelled_at: Millis, cancels: &[Event], since:
                 // One the hub put back itself after its turn failed is
                 // nothing new.
                 EventKind::ThreadMessageQueued => !matches!(&event.cause, Cause::Command { id } if id.starts_with(REQUEUE_FAILED)),
+                // Another thread's question, or what came back for one of
+                // its own, queued for a turn of it says so itself: never
+                // one put into a turn, or withdrawn.
+                EventKind::ThreadPeerAsked | EventKind::ThreadPeerAnswered | EventKind::ThreadPeerUnanswered => event.detail["queued"] == true,
                 _ => false,
             }
     })

@@ -1595,7 +1595,10 @@ impl Runner {
     /// hub restarted mid-outage never sends every such thread into it at
     /// once (the watch sends one first). A hidden hub thread that a newer
     /// one of its scope stands in for is not watched again, nor one with
-    /// nothing queued and nothing in its session to carry on with.
+    /// nothing queued and nothing in its session to carry on with. Nor one
+    /// someone took out of the queue since it stopped, whether it left
+    /// anything queued ([`Runner::rebuild_rests`], run before this) or not
+    /// ([`Runner::wait_cancelled_since`]).
     pub(super) async fn rebuild_limit_watch(&mut self) {
         let now = self.clock.now();
         let rows = self.record.read(|store| store.all::<Thread>()).await.unwrap_or_default();
@@ -1631,6 +1634,11 @@ impl Runner {
                 if let Some(head) = failed_head(row) {
                     self.refused.insert(row.id.clone(), head);
                 }
+                continue;
+            }
+            // Taken out of the queue by someone, it rests until something
+            // new comes for it.
+            if self.sweep_rested.contains_key(&row.id) {
                 continue;
             }
             let Some(last) = row.last_turn.as_ref().filter(|last| last.how == HowEnded::Failed) else { continue };
@@ -1674,6 +1682,12 @@ impl Runner {
                 }
                 continue;
             }
+            // So does one whose cancelled wait left nothing queued, the
+            // message it waited with taken back: never told to carry on.
+            if self.wait_cancelled_since(row, last.at).await {
+                self.sweep_rested.insert(row.id.clone(), false);
+                continue;
+            }
             // A hidden hub thread with nothing queued is resumed only to
             // carry on with what its session holds. Asked of such a thread
             // alone (any other is resumed whatever the answer), as it reads
@@ -1705,6 +1719,20 @@ impl Runner {
         if outages > 0 {
             eprintln!("pill-hub: {outages} threads stopped by a provider outage before the restart are watched again");
         }
+    }
+
+    /// Whether someone took `row`'s thread out of the queue after its last
+    /// turn ended at `ended`, and nothing is queued on it now, so its row no
+    /// longer says so (`Thread::wait_cancelled_at`): told by the event of
+    /// its place there. Never a place the record took for a reason of its
+    /// own (`why`). Where the record does not answer, none did.
+    async fn wait_cancelled_since(&self, row: &Thread, ended: Millis) -> bool {
+        if !row.queued.is_empty() || !matches!(row.state, ThreadState::Asleep | ThreadState::Parked) {
+            return false;
+        }
+        let entry = pill_proto::RowRef::new(RowKind::QueueEntry, pill_proto::Runner::Thread { thread: row.id.clone() }.key());
+        let cancels = self.record.read(move |store| store.events_of_kinds(&entry, &[EventKind::QueueCancelled])).await.unwrap_or_default();
+        cancels.iter().any(|event| event.at >= ended && event.detail.get("why").is_none())
     }
 
     /// `thread` leaves its harness's watch without a person acting (it runs
@@ -2929,6 +2957,15 @@ impl Runner {
     pub(super) async fn resume_stopped(&mut self, thread: &ThreadId, epoch: &crate::limit_watch::ResumeEpoch) {
         let Some(row) = self.thread(thread).await else { return };
         if matches!(row.state, ThreadState::Running | ThreadState::Archived) {
+            return;
+        }
+        // Taken out of the queue by someone since it was sent on (a probe of
+        // an outage that waited for room, say): never put back in it. Not
+        // one whose running turn's wait for a resource was cancelled, which
+        // rests the sweep too, before that turn stopped at its limit.
+        let ended = row.last_turn.as_ref().map_or(0, |last| last.at);
+        if self.sweep_rested.contains_key(thread) && (row.wait_cancelled_at.is_some() || self.wait_cancelled_since(&row, ended).await) {
+            self.watch_forget(thread, "it was taken out of the queue, and rests until something new comes for it");
             return;
         }
         if resume_stale(epoch, &row) {

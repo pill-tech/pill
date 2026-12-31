@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_proto::wire::{HubFrame, JobOut, JobOutKind, NodeFrame, StartTurn, TurnOutcome};
+use pill_proto::wire::{HubFrame, JobOut, JobOutKind, NodeFrame, StartTurn, ToolCallFrame, TurnOutcome};
 use pill_hub::{Config, Hub, SystemClock};
 use pill_proto::{JobId, ThreadId};
 use serde_json::{json, Value};
@@ -431,7 +431,27 @@ async fn a_thread_at_rest_stays_at_rest_as_its_node_comes_back() {
 /// took out. Something new queued for it ends the rest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_taken_out_of_the_queue_stays_at_rest_through_a_hub_restart() {
-    let scratch = Scratch::new("job-wakes-rest-restart");
+    rests_through_a_restart("job-wakes-rest-restart", 0, false).await;
+}
+
+/// Nor where what it waited with says a time ahead of the hub's clock, as a
+/// channel's message may: it was queued before the cancel all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_ahead_of_the_hubs_clock_rests_through_a_hub_restart() {
+    rests_through_a_restart("job-wakes-rest-ahead", 600_000, false).await;
+}
+
+/// Another thread's question is something new for it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peers_question_ends_the_rest_after_a_hub_restart() {
+    rests_through_a_restart("job-wakes-rest-peer", 0, true).await;
+}
+
+/// A thread waits for room with a message `ahead` ms ahead of the hub's
+/// clock, is taken out of the queue and rests through a hub restart, until
+/// it is sent a message, or `asked` something by another thread.
+async fn rests_through_a_restart(name: &str, ahead: i64, asked: bool) {
+    let scratch = Scratch::new(name);
     let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_GHOST_TURN_MS", "2000")]);
     let mut client = hub.client();
     client.harness("a-harness");
@@ -447,6 +467,12 @@ async fn a_thread_taken_out_of_the_queue_stays_at_rest_through_a_hub_restart() {
     node.until("the start, acknowledged", |frame| acked(frame, &holder_id, 1)).await;
 
     let (cancelled, cancelled_id) = waiting_for_room(&mut client, "Plan the week", json!({}));
+    if ahead > 0 {
+        let db = rusqlite::Connection::open(hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let changed = db.execute("UPDATE r_thread SET body = json_set(body, '$.queued[0].at', ?1) WHERE id = ?2", rusqlite::params![now_ms() + ahead, cancelled]).unwrap();
+        assert_eq!(changed, 1, "{cancelled}");
+    }
     client.done("queue.cancel", json!({ "who": { "kind": "thread", "thread": cancelled } }));
     at_rest(&mut client, &cancelled, "asleep", 1);
     free_the_room(&mut client, &mut node, &holder_id).await;
@@ -463,7 +489,24 @@ async fn a_thread_taken_out_of_the_queue_stays_at_rest_through_a_hub_restart() {
     assert_eq!(rescued(&hub.log_text(), &cancelled), 0, "{}", hub.log_tail());
 
     // Something new for it ends the rest: it runs.
-    client.done("thread.send", json!({ "thread": cancelled, "text": "Go on now" }));
+    if asked {
+        client.done("thread.send", json!({ "thread": holder, "text": "Ask them the day" }));
+        let asks = turn_of(&mut node, &holder_id).await;
+        node.applied(&asks.id).await;
+        node.send(&NodeFrame::Entry(mark_piece(&holder_id, 3, started()))).await;
+        node.until("the start, acknowledged", |frame| acked(frame, &holder_id, 3)).await;
+        let call = ToolCallFrame { call: "ask".into(), thread: holder_id.clone(), tool: "thread_ask_peer".into(), arguments: json!({ "thread": cancelled, "text": "Which day?" }), at: now_ms() };
+        node.send(&NodeFrame::ToolCall(call)).await;
+        let error = node.until("the question, asked", |frame| match frame {
+            HubFrame::ToolResult(result) if result.call == "ask" => Some(result.error.clone()),
+            _ => None,
+        });
+        assert_eq!(error.await, None);
+        wait("it to wait for the asker's room", QUICK, || (client.thread(&cancelled).0["state"] == "queued").then_some(()));
+        node.send(&NodeFrame::Entry(mark_piece(&holder_id, 4, ended(TurnOutcome::Completed)))).await;
+    } else {
+        client.done("thread.send", json!({ "thread": cancelled, "text": "Go on now" }));
+    }
     turn_of(&mut node, &cancelled_id).await;
 }
 

@@ -5909,6 +5909,36 @@ pub(crate) fn queue_move(ctx: &mut Ctx, a: &QueueMove) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// All that waits in `row`'s queue rests from `now`
+/// (`Thread::wait_cancelled_at`), as its wait for a turn is over. Each was
+/// queued by then, whatever its own time says: a channel's message says its
+/// provider's (`channel_received`), whose clock may be ahead of the hub's.
+/// Such a time comes back to `now`, so the message is one from before the
+/// cancel to all that compare the two (`ctx.rs`, `hub::wakes_by_its_queue`,
+/// a device), and one queued later is not.
+fn rests_from(row: &mut Thread, now: Millis) {
+    for message in &mut row.queued {
+        message.at = message.at.min(now);
+    }
+    row.wait_cancelled_at = Some(now);
+}
+
+/// Says that more came for the message at `at` of `row`'s queue, joined to
+/// it in place, where that queue rests (`Thread::wait_cancelled_at`): a new
+/// message would end the rest, and so does this. Nothing where a turn takes
+/// the queue anyway, or none may (an archived thread's).
+pub(crate) fn joined_at_rest(ctx: &mut Ctx, row: &Thread, at: usize, extra: serde_json::Value) {
+    if row.wait_cancelled_at.is_none() || !matches!(row.state, ThreadState::Asleep | ThreadState::Warm | ThreadState::Parked) {
+        return;
+    }
+    let Some(message) = row.queued.get(at) else { return };
+    let mut said = json!({ "message": message.id, "waiting": row.queued.len(), "coalesced": true });
+    if let (Some(said), serde_json::Value::Object(extra)) = (said.as_object_mut(), extra) {
+        said.extend(extra);
+    }
+    ctx.emit(EventKind::ThreadMessageQueued, ctx::row_ref(row), said);
+}
+
 pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
     // A job not started yet, taken out of its line, never starts: its
     // stop before its start, as `job.stop` (and with that stop's own
@@ -5936,7 +5966,7 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
         ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, key), turn_routine_detail(row.turn_routine.as_ref(), json!({ "who": a.who, "stranded": true })));
         end_turn(ctx, &mut row, HowEnded::Interrupted, Some("its place in the queue was cancelled".into()))?;
         let mut row: Thread = ctx.need(thread.as_str())?;
-        row.wait_cancelled_at = Some(ctx.now);
+        rests_from(&mut row, ctx.now);
         row.state = ThreadState::Asleep;
         ctx.put(&mut row)?;
         helper_cancelled(ctx, &row, CancelNotice::Silent)?;
@@ -5954,7 +5984,7 @@ pub(crate) fn queue_cancel(ctx: &mut Ctx, a: &OnQueued) -> R<Output> {
                 turn_gone(&mut row, ctx.now, "its place in the queue was cancelled");
                 // What it waited with stays queued and rests: the row says so
                 // (kept only while any of it is there, `ctx.rs`).
-                row.wait_cancelled_at = Some(ctx.now);
+                rests_from(&mut row, ctx.now);
                 row.state = ThreadState::Asleep;
                 ctx.put(&mut row)?;
                 cancelled_helper = Some(row);
@@ -11307,7 +11337,7 @@ pub(crate) fn thread_interrupt(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     // ([`queue_cancel`]), and the row says so: whoever asks whether a turn of
     // this thread is coming (`hub::wakes_by_its_queue`) hears it is not.
     if kept_notice.is_some() {
-        row.wait_cancelled_at = Some(ctx.now);
+        rests_from(&mut row, ctx.now);
     }
     ctx.put(&mut row)?;
     // A routine's turn that never started still ended as that run's.

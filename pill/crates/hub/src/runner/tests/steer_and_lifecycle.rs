@@ -659,6 +659,15 @@ fn a_cancelled_wait_is_at_rest_until_something_new_is_queued() {
     let ended = event(6, at, "thread.turn_ended", "cmd-cancel", none());
     assert!(rests_since_cancel(at, &cancels, &[ended]), "the end of a turn let in already, cancelled as it waited");
 
+    // Another thread's question, or what came back for one of its own: new
+    // where it was queued for a turn of it, not put into one or withdrawn.
+    for kind in ["thread.peer_asked", "thread.peer_answered", "thread.peer_unanswered"] {
+        let peer = |seq, queued: bool| event(seq, at, kind, "cmd-peer", serde_json::json!({ "queued": queued }));
+        assert!(!rests_since_cancel(at, &cancels, &[peer(6, true)]), "{kind}");
+        assert!(rests_since_cancel(at, &cancels, &[peer(6, false)]), "{kind}, not queued");
+        assert!(rests_since_cancel(at, &cancels, &[peer(4, true)]), "{kind}, before it");
+    }
+
     // Its event let go of with its place in the queue: by their times.
     assert!(rests_since_cancel(at, &[], &[queued(4, at)]));
     assert!(!rests_since_cancel(at, &[], &[queued(9, at + 1)]));
@@ -669,6 +678,114 @@ fn a_cancelled_wait_is_at_rest_until_something_new_is_queued() {
     // A stop that kept the hub's notice: its hold on disk keeps that one.
     let kept = event(6, at, "thread.turn_ended", "cmd-stop", serde_json::json!({ "kept_notice": "told:1" }));
     assert!(!rests_since_cancel(at, &[], &[kept]));
+}
+
+/// A record with one room, taken, for [`crate::runner::lifecycle::rests_of`]:
+/// commands applied to it as the hub's own reducer takes them.
+struct Resting {
+    store: pill_record::SqliteStore,
+    me: Actor,
+    now: Millis,
+    sent: u64,
+}
+
+impl Resting {
+    fn new(mut store: pill_record::SqliteStore) -> Resting {
+        let now: Millis = 1_800_000_000_000;
+        let member = store.init("A workspace", "The owner", now).unwrap();
+        let mut resting = Resting { store, me: Actor::Member { member }, now, sent: 0 };
+        let me = resting.me.clone();
+        resting.done(&me, "place.add", serde_json::json!({ "name": "The machine", "where": "here", "at_once": 1, "when_full": { "then": "queue" } }));
+        let busy = resting.thread("Busy");
+        resting.says(&busy, "Keep going");
+        assert_eq!(resting.wants(&busy), pill_proto::Output::Started, "the premise: the machine is taken");
+        resting
+    }
+
+    fn done(&mut self, actor: &Actor, name: &str, args: serde_json::Value) -> pill_proto::Output {
+        use pill_record::RecordStore as _;
+        self.sent += 1;
+        self.now += 10;
+        let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+        self.store.apply(&pill_proto::Envelope::new(format!("c{}", self.sent), actor.clone(), command), self.now).unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+    }
+
+    fn thread(&mut self, title: &str) -> ThreadId {
+        let me = self.me.clone();
+        match self.done(&me, "thread.create", serde_json::json!({ "title": title })) {
+            pill_proto::Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn says(&mut self, thread: &ThreadId, text: &str) {
+        let me = self.me.clone();
+        self.done(&me, "thread.send", serde_json::json!({ "thread": thread, "text": text }));
+    }
+
+    fn wants(&mut self, thread: &ThreadId) -> pill_proto::Output {
+        self.done(&Actor::Hub, "hub.turn_wanted", serde_json::json!({ "thread": thread }))
+    }
+
+    /// `thread` waits for the room with a message, and is taken out of the
+    /// queue.
+    fn cancelled(&mut self, thread: &ThreadId) {
+        self.says(thread, "Plan the week");
+        assert!(matches!(self.wants(thread), pill_proto::Output::Queued { .. }), "the premise: it waits");
+        let me = self.me.clone();
+        self.done(&me, "queue.cancel", serde_json::json!({ "who": { "kind": "thread", "thread": thread } }));
+        assert_eq!(self.rests(), std::slice::from_ref(thread), "the premise: it rests");
+    }
+
+    fn rests(&self) -> Vec<ThreadId> {
+        crate::runner::lifecycle::rests_of(&self.store).unwrap()
+    }
+}
+
+/// A question another thread asked a thread at rest, and the answer to one
+/// it asked, end the rest for a hub that starts again before a turn is
+/// asked for: neither says it queued a message (`thread.message_queued`).
+#[test]
+fn a_peers_question_or_answer_ends_a_cancelled_wait_across_a_restart() {
+    let mut w = Resting::new(pill_record::SqliteStore::in_memory().unwrap());
+    let (asked, peer) = (w.thread("Asked"), w.thread("Peer"));
+    w.cancelled(&asked);
+    w.done(&Actor::Thread { thread: peer.clone() }, "thread.ask_peer", serde_json::json!({ "thread": asked, "text": "Which day?" }));
+    assert_eq!(w.rests(), [], "asked something new");
+
+    let mut w = Resting::new(pill_record::SqliteStore::in_memory().unwrap());
+    let (asker, peer) = (w.thread("Asker"), w.thread("Peer"));
+    let question = match w.done(&Actor::Thread { thread: asker.clone() }, "thread.ask_peer", serde_json::json!({ "thread": peer, "text": "Which day?" })) {
+        pill_proto::Output::PeerAsked { question } => question,
+        other => panic!("{other:?}"),
+    };
+    w.cancelled(&asker);
+    w.done(&Actor::Thread { thread: peer }, "thread.answer_peer", serde_json::json!({ "question": question, "text": "Tuesday" }));
+    assert_eq!(w.rests(), [], "answered");
+}
+
+/// Only a thread asleep, or parked since, rests on a cancelled wait. One
+/// warm (a stop that kept a notice), waiting for room again or archived
+/// does not, though its row says when its wait was cancelled, and even once
+/// the events that would tell are let go of.
+#[test]
+fn only_a_thread_asleep_or_parked_is_read_back_to_rest() {
+    let dir = std::env::temp_dir().join(format!("pill-hub-rests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("record.db");
+    let mut w = Resting::new(pill_record::SqliteStore::open(&file).unwrap());
+    let thread = w.thread("Plan the week");
+    w.cancelled(&thread);
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    assert!(db.execute("DELETE FROM events WHERE kind IN ('queue.cancelled', 'thread.queued', 'thread.turn_ended')", []).unwrap() > 0, "the premise: let go of");
+    for (state, rests) in [("asleep", true), ("parked", true), ("warm", false), ("queued", false), ("archived", false)] {
+        assert_eq!(db.execute("UPDATE r_thread SET body = json_set(body, '$.state', ?1) WHERE id = ?2", rusqlite::params![state, thread.as_str()]).unwrap(), 1);
+        assert_eq!(w.rests().contains(&thread), rests, "{state}");
+    }
+    drop((w, db));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The stale sweep's choice for an idle thread with messages queued
