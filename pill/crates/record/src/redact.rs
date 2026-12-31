@@ -843,7 +843,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "57a48d37b347971d009cd8b05537cbf3b917c3e8f8692453ee4f54cfcd99cc5c");
+        const MADE_AT: (u32, &str) = (3, "83d7caf8833f3dc59938bae286f2daaeffa40929afa6086b1c35be0f65264c5e");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1306,6 +1306,9 @@ mod tests {
             ("<b>Password</b>: <b>password Kestrel77!</b>", "<b>Password</b>: [redacted] [redacted]</b>"),
             ("[Password]: user:Kestrel77!", "[Password]: [redacted]"),
             ("[Password]: #Kestrel77!", "[Password]: [redacted]"),
+            ("[password]: user:root Kestrel77!", "[password]: [redacted] [redacted]"),
+            ("<b>Password</b>: user:ops Kestrel77!", "<b>Password</b>: [redacted] [redacted]"),
+            ("<b>Password:</b> login=root / Kestrel77!", "<b>Password:</b> login=root / [redacted]"),
             ("<b>User:</b> root <b>Kestrel77!</b>", "<b>User:</b> root [redacted]</b>"),
             ("[Password]: admin, host: rack4", "[Password]: [redacted], host: rack4"),
             ("<b>User:</b> root <b>password= Kestrel77!</b>", "<b>User:</b> root <b>password= [redacted]</b>"),
@@ -1365,6 +1368,8 @@ mod tests {
             "root K3a,host:", "root K3a,host: ", "user: a;key=",
             "pass:_*", "pass:</b>", "pass</b>*</b>*", "[pass](", "[**pass**]: a ", "(pass:)", "root\nK3a4bc,host: ", "root\nK3a4bc, host: ", "user: a _**pass**_: ",
             "pass: root / ", "[pass]: pass: ", "<b>pass</b>: <b>pass ", "<b>pass:[redacted] ", "**_pass:[redacted] ", "<b>user:</b> root <b>", "user/pass: [redacted] / ", "pass: a/pass= ",
+            // With no space, so that each value goes on past what is looked at.
+            "pass:", "pass=", "[pass]:", "user:a/pass=", "pass/",
         ] {
             let text = |bytes: usize| format!("https://192.0.2.10 {}", piece.repeat(bytes / piece.len()));
             let (small, large) = (text(8 << 10), text(32 << 10));

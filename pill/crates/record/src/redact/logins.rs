@@ -160,7 +160,7 @@ struct Beside {
 struct SignsIn {
     /// An account's, or no password by its looks.
     surely: bool,
-    /// After a label of a user name and a password both.
+    /// After a label of a user name and a password both, or its own.
     both: bool,
 }
 
@@ -369,8 +369,9 @@ impl<'a> Scan<'a> {
             let login = label.then(|| self.login(at, &value)).flatten();
             let user = login.as_ref().is_some_and(|(_, user)| *user);
             // One that ends in the next label (`<b>password …`) hides what that
-            // label gives: it is read as well.
-            let next = self.last_word(&value).filter(|&(from, _)| self.label(from).is_some());
+            // label gives: it is read as well. Never one that goes on past what
+            // was looked at: its end would be looked for again from each.
+            let next = self.last_word(&value).filter(|&(from, _)| !value.cut && self.label(from).is_some());
             at = end;
             for value in (!user).then_some(value).into_iter().chain(login.map(|(password, _)| password)) {
                 let value = self.whole(value, matches!(self.byte(value.from - 1), Some(b'=' | b':')));
@@ -808,15 +809,19 @@ impl<'a> Scan<'a> {
     }
 
     /// Whether the value of a password's label at `at` may be a user name:
-    /// an account's, or any after a label of both (`User / password`).
+    /// an account's, or any after a label of both (`User / password`) or a
+    /// label of its own (`Password: user:root …`).
     fn may_sign_in(&self, at: usize, value: &Value) -> Option<SignsIn> {
-        let who = &self.lower[value.from..value.to];
+        let who = &self.lower[self.past_tags(value)..value.to];
+        let own = who.split_once([':', '=']).filter(|(label, who)| USERS.contains(&label.trim_matches(['*', '_', '~', '`', '[', '('])) && !who.is_empty());
+        let who = own.map_or(who, |(_, who)| who);
         let account = !who.contains(['/', ':', ',', ';', '|']) && ACCOUNTS.contains(&who.split('@').next().unwrap_or(who));
         let before = self.lower[self.back(at, PAREN_MOST)..at].trim_end_matches(blank);
         let both = ["/", "&", "+", "|", " and", " or"].iter().find_map(|join| before.strip_suffix(join)).is_some_and(|before| {
             let before = before.trim_end_matches(blank);
             USERS.contains(&&before[before.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + 1)..])
         });
+        let both = both || own.is_some();
         (!value.quoted && !value.cut && (account || both)).then_some(SignsIn { surely: account || !loose(who), both })
     }
 
