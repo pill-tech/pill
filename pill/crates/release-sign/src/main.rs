@@ -4,6 +4,10 @@
 //!     [--pill-release <program>] [--gh <program>] [--curl <program>]
 //! ```
 //!
+//! A program is a path, taken from the folder this is started in, or a name
+//! looked up in the absolute folders on PATH alone (`pill-release`, `gh` and
+//! `curl` when not given). One that is in none of them stops it here.
+//!
 //! `gh` must be signed in to the repository (GH_TOKEN), and publishing needs
 //! what `pill-release publish` does (R2_ENDPOINT and `aws`'s keys):
 //! pill/packaging/release-sign holds a service and a proxy to run it with.
@@ -13,6 +17,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use pill_release::root::Root;
+use pill_release_sign::tools::find;
 use pill_release_sign::{check_bind, check_releases_url, router, App, Config};
 
 fn config() -> Result<(SocketAddr, Config), String> {
@@ -63,6 +68,9 @@ fn config() -> Result<(SocketAddr, Config), String> {
         config.root_file = Some(path);
     }
     config.work = std::fs::canonicalize(&config.work).map_err(|err| format!("--work {}: {err}", config.work.display()))?;
+    for (option, program) in [("--pill-release", &mut config.pill_release), ("--gh", &mut config.gh), ("--curl", &mut config.curl)] {
+        *program = find(program).map_err(|err| format!("{option}: {err}"))?;
+    }
     Ok((addr, config))
 }
 

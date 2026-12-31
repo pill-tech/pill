@@ -1,22 +1,52 @@
 //! Where the programs a release is made with are: `gh`, `git`, `curl`, `aws`
-//! and `ssh-keygen` ([`crate::keygen`]).
+//! and `ssh-keygen` ([`crate::keygen`]), for `pill-release` and
+//! `pill-release-sign` alike.
 //!
 //! Each is looked up here, in the absolute folders on `PATH`, and run by the
 //! path found. Left to the system, an empty or relative entry would run one
-//! from the folder `pill-release` was started in: a `gh` there that only
-//! exits 0 would pass for every build's provenance.
+//! from the folder it is started in: a `gh` there that only exits 0 would
+//! pass for every build's provenance.
+//!
+//! Each is started with [`command`], whose `PATH` is those same folders: a
+//! `gh` that is a script (`#!/usr/bin/env bash`, as asdf's are) has its
+//! `bash` looked up by `env`, and would find one in that folder too.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// The program `name` on this machine: run it by this very path. What to say
-/// instead when `PATH` has none.
-pub fn find(name: &str) -> Result<PathBuf, String> {
-    find_on(name, std::env::var_os("PATH").as_deref(), runs)
+/// The `PATH` of a program started where `PATH` has no absolute folder: what
+/// a Unix system looks in with none set. Never empty there, which is the
+/// folder it is started in; on Windows, empty is no folder.
+const NO_PATH: &str = if cfg!(windows) { "" } else { "/usr/bin:/bin" };
+
+/// The program `name` on this machine, or the one at the path it is: run it
+/// by this very path, with [`command`]. What to say instead when `PATH` has
+/// none.
+pub fn find(name: impl AsRef<Path>) -> Result<PathBuf, String> {
+    find_on(name.as_ref(), std::env::var_os("PATH").as_deref(), runs)
 }
 
-fn find_on(name: &str, path: Option<&OsStr>, runs: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
-    located(Path::new(name), path, runs).ok_or_else(|| format!("no {name} to run in the absolute folders on PATH: install it, or add its folder's full path to PATH"))
+fn find_on(name: &Path, path: Option<&OsStr>, runs: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    located(name, path, runs).ok_or_else(|| format!("no {} to run in the absolute folders on PATH: install it, or add its folder's full path to PATH", name.display()))
+}
+
+/// `program`, to be started with the absolute folders on `PATH` alone, in
+/// their order: what it runs by name is never one of the folder it is in.
+pub fn command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("PATH", absolute(std::env::var_os("PATH").as_deref()));
+    command
+}
+
+/// The absolute folders on `path` (a `PATH` value).
+fn folders(path: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
+    std::env::split_paths(path).filter(|dir| dir.is_absolute())
+}
+
+/// `path` with its absolute folders alone, or [`NO_PATH`] when it has none.
+fn absolute(path: Option<&OsStr>) -> OsString {
+    path.and_then(|path| std::env::join_paths(folders(path)).ok()).filter(|path| !path.is_empty()).unwrap_or_else(|| NO_PATH.into())
 }
 
 /// Whether `path` is a file someone may run: on Unix, one with any of its
@@ -41,7 +71,7 @@ pub fn located(program: &Path, path: Option<&OsStr>, runs: impl Fn(&Path) -> boo
         return Some(program.to_path_buf());
     }
     let names = file_names(program, cfg!(windows));
-    std::env::split_paths(path?).filter(|dir| dir.is_absolute()).flat_map(|dir| names.iter().map(move |name| dir.join(name)).collect::<Vec<_>>()).find(|p| runs(p))
+    folders(path?).flat_map(|dir| names.iter().map(move |name| dir.join(name)).collect::<Vec<_>>()).find(|p| runs(p))
 }
 
 /// The files the bare name `program` may be, in the order they are looked
@@ -83,14 +113,33 @@ mod tests {
             let ((empty, _), (good, program)) = (folder("a", name), folder("b", name));
             let runs = |p: &Path| !p.starts_with(&empty);
             let path = std::env::join_paths(relative().iter().chain([&empty, &good])).unwrap();
-            assert_eq!(find_on(name, Some(&path), runs), Ok(program));
+            assert_eq!(find_on(Path::new(name), Some(&path), runs), Ok(program));
             // With none in an absolute folder it is refused, never left to the system.
             let path = std::env::join_paths(relative()).unwrap();
             for path in [Some(path.as_os_str()), Some(OsStr::new("")), None] {
-                let none = find_on(name, path, |_| true).unwrap_err();
+                let none = find_on(Path::new(name), path, |_| true).unwrap_err();
                 assert!(none.starts_with(&format!("no {name} ")) && none.contains("absolute folders on PATH"), "{none}");
             }
         }
+    }
+
+    #[test]
+    fn a_program_is_started_with_the_absolute_folders_on_path_alone() {
+        let ((a, _), (b, _)) = (folder("a", "gh"), folder("b", "gh"));
+        let [empty, dot, bin, dot_bin] = relative();
+        // From a drive's own folder, and on whichever drive it is started.
+        let drives = if cfg!(windows) { [r"C:bin", r"\bin"] } else { ["", "."] }.map(PathBuf::from);
+        let mixed = std::env::join_paths([&empty, &b, &dot, &bin, &drives[0], &a, &drives[1], &dot_bin]).unwrap();
+        assert_eq!(absolute(Some(&mixed)), std::env::join_paths([&b, &a]).unwrap());
+        // None is never an empty `PATH`, which a Unix system reads as the folder it is in.
+        let none = std::env::join_paths(relative()).unwrap();
+        for path in [Some(none.as_os_str()), Some(OsStr::new("")), None] {
+            assert_eq!(absolute(path), OsStr::new(NO_PATH), "{path:?}");
+        }
+        assert!(cfg!(windows) || std::env::split_paths(NO_PATH).all(|dir| dir.is_absolute()));
+        let started = command(Path::new("gh"));
+        let given = started.get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value).unwrap();
+        assert_eq!(given, absolute(std::env::var_os("PATH").as_deref()));
     }
 
     #[test]

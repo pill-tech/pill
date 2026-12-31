@@ -1,12 +1,14 @@
 //! The programs a release is checked and published with: `gh`, `curl` and
 //! `pill-release`, each run with its arguments as they are (no shell), for
-//! no longer than it is given.
+//! no longer than it is given, and with the absolute folders on `PATH` alone
+//! ([`pill_release::programs`]).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use pill_release::programs;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
 /// How much of what a program said is shown when it fails.
@@ -27,10 +29,19 @@ fn name_of(program: &Path) -> String {
     program.file_name().unwrap_or(program.as_os_str()).to_string_lossy().into_owned()
 }
 
+/// Where `program` runs from: the path it names, from the folder the console
+/// was started in, else the first of its name in the absolute folders on
+/// `PATH`. Always absolute: each is run in a folder a release is downloaded
+/// to, where any other would be looked for among its files.
+pub fn find(program: &Path) -> Result<PathBuf, String> {
+    let found = programs::find(program)?;
+    std::path::absolute(&found).map_err(|err| format!("{}: {err}", found.display()))
+}
+
 /// Starts a program. Dropped before its end (its release is started again,
 /// or the console stops), it is killed.
 fn start(program: &Path, args: &[&str], stdin: Stdio, dir: &Path) -> Result<tokio::process::Child, String> {
-    tokio::process::Command::new(program)
+    tokio::process::Command::from(programs::command(program))
         .args(args)
         .current_dir(dir)
         .env("GH_PROMPT_DISABLED", "1")
@@ -152,6 +163,7 @@ impl WorkDir {
     /// Makes a new folder under `base`: never one that is there already.
     pub fn new(base: &Path, name: &str) -> Result<WorkDir, String> {
         let path = base.join(name);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut make = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
@@ -189,6 +201,18 @@ mod tests {
     }
 
     const LIMIT: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_program_is_found_by_its_whole_path_or_not_at_all() {
+        let here = std::env::current_dir().unwrap();
+        for (given, at) in [("/opt/custom/gh", PathBuf::from("/opt/custom/gh")), ("./gh", here.join("gh")), ("bin/gh", here.join("bin/gh"))] {
+            assert_eq!(find(Path::new(given)), Ok(at));
+        }
+        let sh = find(Path::new("sh")).unwrap();
+        assert!(sh.is_absolute() && sh.ends_with("sh"), "{}", sh.display());
+        let none = find(Path::new("no-such-program")).unwrap_err();
+        assert!(none.starts_with("no no-such-program ") && none.contains("absolute folders on PATH"), "{none}");
+    }
 
     #[tokio::test]
     async fn progress_is_said_as_it_comes_and_is_no_part_of_a_failure() {
