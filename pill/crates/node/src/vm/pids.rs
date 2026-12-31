@@ -300,13 +300,13 @@ impl Record {
     }
 
     /// The processes it names.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn named(&self) -> (Vec<Proc>, Vec<Proc>) {
         (self.kept.vmm.clone(), self.kept.servers.clone())
     }
 
     /// For tests: a record of these.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn naming(at: &Path, vmm: &[Proc], servers: &[Proc]) -> Self {
         let mut record = Self::begin(at).unwrap();
         record.kept.vmm.extend(vmm);
