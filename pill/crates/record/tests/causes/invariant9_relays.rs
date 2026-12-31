@@ -499,6 +499,9 @@ fn told_with(w: &World, events: &[Event], words: &str) -> (ThreadId, QueuedMessa
     found.remove(0)
 }
 
+/// How Hive is told of what a Hive turn ended with, unplaced.
+const LEFT: &str = "A Hive turn ended leaving";
+
 /// Parks an item of the member's, held for nobody, for ten days.
 fn parked_for_nobody(w: &mut World, outcome: &OutcomeId, title: &str) -> ItemId {
     let item = filed_item(&w.ok(w.member(), Command::ItemFile(item_under(outcome, title))));
@@ -1333,6 +1336,73 @@ fn hm9_r3_a_routines_hive_turn_never_marks_a_persons_item_an_earlier_turn_left_u
         }
     }
     assert_eq!(w.item(&theirs).from_routine, None, "still nobody's");
+}
+
+/// A long-lived Hive thread's later turn never brings up what it filed in an
+/// earlier one: two items a routine's Hive turn filed and parked wake with a
+/// third (not its own) and go to the outcome's worker. While that worker is
+/// mid-turn, the filer ends another turn, of nothing to do with them: nobody
+/// is told, and nothing waits behind the worker's turn. The worker has the
+/// three wait on a hold and ends its turn: no other turn comes for them.
+#[test]
+fn hm9_a_hive_threads_later_turn_never_tells_the_outcomes_worker_of_what_it_filed_before() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let outcome = w.outcome(&ops, "Triage");
+    let hive = w.hive(&ops);
+    let third = parked_for_nobody(&mut w, &outcome, "Rotate the token");
+    let maker = hive_on_a_routines_turn(&mut w, &ops, &hive);
+    let own: Vec<ItemId> = ["Raise the quota", "Fix the alert"]
+        .into_iter()
+        .map(|title| {
+            let item = filed_item(&w.ok(World::agent(&hive), Command::ItemFile(item_under(&outcome, title))));
+            let until = w.now + HOUR;
+            w.ok(World::agent(&hive), Command::ItemPark(ItemPark { item: item.clone(), until: Some(until), event: None, epoch: None }));
+            item
+        })
+        .collect();
+    wake_in_an_hour(&mut w, World::agent(&hive), &third);
+    let first = turn_over(&mut w, &hive);
+    assert!(told_why(&first, LEFT).is_empty(), "parked, not left: {first:?}");
+    drain(&mut w, &ops);
+
+    // They wake together: the outcome's worker is told, as the run's.
+    w.pass(HOUR + MINUTE);
+    let ticked = w.tick();
+    let (worker, message) = told_with(&w, &ticked, "Woken: Raise the quota");
+    assert_eq!(thread_row(&w, &worker).origin.hub_scope(), Some(&ReactionScope::Outcome { outcome: outcome.clone() }), "the premise: the outcome's worker");
+    let all = [&own[0], &own[1], &third];
+    for item in all {
+        let row = w.item(item);
+        assert!(message.text.contains(&row.title), "told of all three: {}", message.text);
+        assert_eq!((row.state, row.from_routine.as_ref(), row.placing.as_ref()), (ItemState::Open, Some(&maker), None), "the premise: ready, the run's, reserved for nobody");
+    }
+    turn_taking(&mut w, &worker, &message.id);
+    w.hub(Command::HubQueuedSent(QueuedOne { thread: worker.clone(), message: message.id.clone() })).unwrap();
+    assert!(thread_row(&w, &worker).queued.is_empty(), "the premise: its turn took all it was told");
+
+    // The filer's next run, meanwhile, touches none of them.
+    w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: maker.clone() }));
+    its_turn(&mut w, &hive);
+    assert_eq!(thread_row(&w, &hive).state, ThreadState::Running, "the premise");
+    let later = turn_over(&mut w, &hive);
+    assert!(events_of(&later, EventKind::HiveTold).is_empty(), "nobody is told: {later:?}");
+    assert!(thread_row(&w, &worker).queued.is_empty(), "nothing waits behind the worker's turn: {:?}", thread_row(&w, &worker).queued);
+
+    // The worker has them wait, and its turn's end is the last of it.
+    let hold = HoldSet { retention_sources: Default::default(), id: None, reason: "Until the vendor replies".into(), releases: Releases::Go { member: None }, items: Vec::new() };
+    let hold: HoldId = made(&w.ok(w.member(), Command::HoldSet(hold)));
+    for item in all {
+        let on = vec![NewWait { on: WaitOn::Hold { hold: hold.clone() }, stuck_after: None, when: None, on_skip: Default::default() }];
+        w.ok(World::agent(&worker), Command::ItemWait(ItemWait { item: item.clone(), on, replace: false }));
+        let row = w.item(item);
+        assert_eq!((row.state, row.open_waits().count()), (ItemState::Open, 1), "open still, and waiting");
+    }
+    let ended = turn_over(&mut w, &worker);
+    assert!(events_of(&ended, EventKind::HiveTold).is_empty(), "{ended:?}");
+    assert!(events_of(&ended, EventKind::ThreadCreated).is_empty(), "{ended:?}");
+    let row = thread_row(&w, &worker);
+    assert!(row.queued.is_empty() && !matches!(row.state, ThreadState::Running | ThreadState::Queued), "no second turn: {row:?}");
 }
 
 /// Step 3 m4: the worker the hub started for a routine's run fails holding

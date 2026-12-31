@@ -1489,6 +1489,108 @@ fn filing_wakes_hive_unless_hive_filed_it_mid_turn() {
     assert!(opened(&events).is_empty());
 }
 
+/// What a Hive turn filed and left is told once, as that turn ends: a later
+/// turn of the same thread that never touched it says nothing of it, though
+/// it is still open and the check-in told of it is at work.
+#[test]
+fn a_later_turn_of_a_hive_thread_never_tells_again_of_what_an_earlier_one_left() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let hive = w.hive(&launch);
+
+    run(&mut w, &hive);
+    let (left, _) = filed(&mut w, World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
+    assert_eq!(w.item(&left).placing.as_ref(), Some(&hive), "reserved for the turn that filed it");
+    let ended = end(&mut w, &hive, HowEnded::Completed);
+    let told = opened(&ended.events);
+    assert_eq!(told.len(), 1, "{:?}", ended.events);
+    assert_eq!(told[0].detail["why"], "A Hive turn ended leaving 1 item it filed unplaced");
+    let check_in = check_in_thread(&w, &launch).unwrap().id;
+    run(&mut w, &check_in);
+    let pending = project_row(&w, &launch).dispatch_pending;
+
+    for turn in 2..5 {
+        w.pass(EVENT_COALESCE_MS);
+        run(&mut w, &hive);
+        let ended = end(&mut w, &hive, HowEnded::Completed);
+        assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "turn {turn}: {:?}", ended.events);
+        assert_eq!(project_row(&w, &launch).dispatch_pending, pending, "turn {turn}: no check-in is asked for");
+        assert!(thread_row(&w, &check_in).queued.is_empty(), "turn {turn}: nothing waits behind the check-in");
+        assert!(w.item(&left).claim.is_none(), "turn {turn}: the premise: still unplaced");
+    }
+
+    // Touched again, it is that turn's to answer for once more.
+    end(&mut w, &check_in, HowEnded::Interrupted);
+    drain(&mut w, &launch);
+    w.pass(EVENT_COALESCE_MS);
+    run(&mut w, &hive);
+    w.ok(World::agent(&hive), Command::ItemHold(ItemHold { retention_sources: Default::default(), item: left.clone(), holder: Holder::Agent { role: Some(workhorse.clone()) }, note: None, epoch: None, auto_dispatch: Some(false), target: None, clear_target: false, handoff: None, handoff_post: None }));
+    let ended = end(&mut w, &hive, HowEnded::Completed);
+    let told = events_of(&ended.events, EventKind::HiveTold);
+    assert_eq!(told.len(), 1, "{:?}", ended.events);
+    assert_eq!(told[0].detail["why"], "A Hive turn ended leaving 1 item it filed unplaced");
+}
+
+/// A Hive turn whose filing joins an open item (the same ask about the same
+/// thing) answers for that item as for one it filed: left unplaced, Hive is
+/// woken as the turn ends, and not again at the next.
+#[test]
+fn a_hive_turn_that_joins_an_open_item_and_leaves_it_wakes_hive_once() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let hive = w.hive(&launch);
+    let mut file = held_for(&outcome, "Draft the release notes", &workhorse);
+    file.things = vec![about("press-kit")];
+    let (item, _) = member_files(&mut w, file.clone());
+    drain(&mut w, &launch);
+    w.pass(EVENT_COALESCE_MS);
+
+    run(&mut w, &hive);
+    let joined = w.ok(World::agent(&hive), Command::ItemFile(file));
+    assert!(matches!(&joined.output, Output::Filed { item: into, how: FiledAs::Merged, .. } if *into == item), "the premise: {:?}", joined.output);
+    assert_eq!(w.item(&item).placing.as_ref(), Some(&hive), "reserved for the turn that joined it");
+    let ended = end(&mut w, &hive, HowEnded::Completed);
+    let told = events_of(&ended.events, EventKind::HiveTold);
+    assert_eq!(told.len(), 1, "{:?}", ended.events);
+    assert_eq!(told[0].detail["why"], "A Hive turn ended leaving 1 item it filed unplaced");
+
+    drain(&mut w, &launch);
+    w.pass(EVENT_COALESCE_MS);
+    run(&mut w, &hive);
+    let ended = end(&mut w, &hive, HowEnded::Completed);
+    assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{:?}", ended.events);
+}
+
+/// What a Hive turn files for a role with no room is no news as that turn
+/// ends, as it is none when anyone else files it: nobody could start it. The
+/// slot that frees in the role wakes Hive for it.
+#[test]
+fn a_hive_turn_leaving_an_item_for_a_full_role_wakes_hive_as_room_opens() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    let workhorse = w.project_role(&launch, ProjectRole::Workhorse);
+    let hive = w.hive(&launch);
+    w.ok(w.member(), set_at_once(&workhorse, Some(1)));
+    let worker = w.thread_in(&launch, &workhorse, "Worker");
+    run(&mut w, &worker);
+
+    run(&mut w, &hive);
+    let (item, _) = filed(&mut w, World::agent(&hive), held_for(&outcome, "Draft the release notes", &workhorse));
+    let ended = end(&mut w, &hive, HowEnded::Completed);
+    assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{:?}", ended.events);
+    assert_eq!(w.item(&item).placing, None, "the filer's no more");
+
+    let ended = end(&mut w, &worker, HowEnded::Completed);
+    let told = opened(&ended.events);
+    assert_eq!(told.len(), 1, "{:?}", ended.events);
+    assert!(told[0].detail["why"].as_str().unwrap().contains("1 ready, unclaimed item for it"), "{:?}", told[0]);
+}
+
 /// A claim let go of leaves the item ready: Hive is woken to place it
 /// again, in that task's worker. Distinct tasks are never held behind it nor
 /// behind a cooldown (HM-2): each filed just after opens its own, told where

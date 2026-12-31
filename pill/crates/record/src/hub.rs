@@ -7945,8 +7945,9 @@ fn admit_in(ctx: &mut Ctx, kept: Option<&ThreadId>) -> R<()> {
 
 fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
     use EventKind as E;
-    // What a Hive thread files, hands on, lets go of, sends back, re-waits,
-    // readies or moves mid-turn is reserved for it before anything sweeps.
+    // What a Hive thread files (or its filing joins), hands on, lets go of,
+    // sends back, re-waits, readies or moves mid-turn is reserved for it
+    // before anything sweeps.
     // Not what it wakes that someone outside holds ([`item_woken`]).
     let woken_outside = event.kind == E::ItemWoken
         && ctx
@@ -7957,6 +7958,7 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         && matches!(
             event.kind,
             E::ItemFiled
+                | E::ItemJoined
                 | E::ItemHeld
                 | E::ItemReleased
                 | E::ItemClaimReclaimed
@@ -15183,10 +15185,12 @@ fn is_hive_thread_of(ctx: &Ctx, thread: &ThreadId, project: &ProjectId, hive: &R
     Ok(ctx.get::<Thread>(thread.as_str())?.is_some_and(|t| t.project.as_ref() == Some(project) && t.role.as_ref() == Some(hive)))
 }
 
-/// An open, unclaimed item a Hive thread of its project just filed, handed
-/// on, let go of, sent back, re-waited, readied or woke mid-turn is that
-/// thread's to place ([`Item::placing`]): no pass started by anyone else
-/// starts it while that thread runs ([`placing_active`]). One exception:
+/// An open, unclaimed item a Hive thread of its project just filed (or
+/// joined by filing it again), handed on, let go of, sent back, re-waited,
+/// readied or woke mid-turn is that thread's to place ([`Item::placing`]):
+/// no pass started by anyone else starts it while that thread runs
+/// ([`placing_active`]), and only what it reserved so is it told to have
+/// left as its turn ends ([`hive_turn_left_unplaced`]). One exception:
 /// an item a wait readied that the hub may not start itself wakes a
 /// check-in once the change's events rest ([`flush_unblock_wakes`]), and
 /// the reservation is handed to that check-in when it is told of the item,
@@ -16025,7 +16029,8 @@ fn outcome_resumed(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// A turn ended, or a thread was archived or parked: a slot may be free.
 /// A worker's role with room and ungated ready items for it (held for it,
 /// for any agent or for no one) wakes Hive to fill it; an interactive Hive
-/// turn that ended leaving items it filed or had reserved unplaced wakes a
+/// turn that ended leaving items it had reserved (what it filed or touched
+/// in that turn, never what an earlier one left) unplaced wakes a
 /// check-in to place them (parked or archived instead, those it had
 /// reserved, [`wake_released`]; never a hidden worker's), a routine's run's own items told to Hive as that run's
 /// instead ([`hive_turn_left_unplaced`]). A check-in's own end never wakes another, but for a
@@ -16101,6 +16106,13 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     let Some(hive) = hive else {
         return Ok(());
     };
+    let hive_turn_ended = role == hive.id && event.kind == EventKind::TurnEnded;
+    // A Hive turn's end answers only for what that turn had reserved: with
+    // nothing freed, nothing is read. What an earlier turn of it filed and
+    // left was told as that turn ended.
+    if role == hive.id && (!hive_turn_ended || freed.is_empty()) {
+        return Ok(());
+    }
     // A check-in not yet taken up, told what to do with what waits in a
     // message of no routine's run ([`clean_instructed`]), reads the board
     // when it runs: nothing to add. Any other waiting (with a routine's
@@ -16112,24 +16124,15 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     // the turn was that run's) are never handed to it: that check-in is
     // nobody's run's ([`hive_turn_left_unplaced`]).
     let clean_waits = matches!(active_check_in_with(ctx, &project)?, Some((why, ref t)) if why != "running" && clean_instructed(t));
-    let hive_turn_ended = role == hive.id && event.kind == EventKind::TurnEnded;
-    if clean_waits && !hive_turn_ended {
-        return Ok(());
+    if hive_turn_ended {
+        let left = still_to_place(ctx, &project, &freed, &swept)?;
+        return hive_turn_left_unplaced(ctx, &project, &thread, left, clean_waits);
     }
-    // With nobody's check-in waiting, only a routine's run's unplaced items
-    // are news: none open in the project at all, nothing more to read.
-    if clean_waits
-        && ctx.count(
-            RowKind::Item,
-            "project = ? AND state = 'open' AND claim_thread IS NULL AND json_extract(body, '$.from_routine') IS NOT NULL",
-            &[Sql::Text(project.to_string())],
-        )? == 0
-    {
+    if clean_waits {
         return Ok(());
     }
     let id = |thread: &Thread| Sql::Text(thread.id.to_string());
-    if role != hive.id
-        && event.kind == EventKind::TurnEnded
+    if event.kind == EventKind::TurnEnded
         && event.detail["how"] == "failed"
         && ctx.count(RowKind::Item, "claim_thread = ? AND state = 'open'", &[id(&thread)])? == 0
     {
@@ -16150,56 +16153,26 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
         true => ("", None),
         false => (" AND id NOT IN (SELECT value FROM json_each(?))", Some(Sql::Text(json!(on_purpose).to_string()))),
     };
-    const PLACEABLE: &str = "project = ? AND state = 'open' AND claim_thread IS NULL \
-         AND IFNULL(waits_open, 0) = 0 AND IFNULL(said_stuck, 0) = 0 \
-         AND (json_extract(body, '$.gate') IS NULL OR json_extract(body, '$.gate') = '[]')";
-    let (which, mut args) = if role != hive.id {
-        if !role_has_room(ctx, &role)? {
-            return Ok(());
-        }
-        // Ungated already (`PLACEABLE`): only a blocking ask, or a parked
-        // outcome above it, holds one back. Read only once the role has
-        // room.
-        let (not_parked, parked_ids) = not_parked_outcome(ctx, &project)?;
-        let (not_asked, asked_ids) = not_ask_blocked(ctx, &project, false)?;
-        let mut args = vec![Sql::Text(project.to_string()), Sql::Text(role.to_string())];
-        args.extend(deferred);
-        args.extend(placing);
-        args.extend(unseen_ids);
-        args.extend(parked_ids);
-        args.extend(asked_ids);
-        (
-            format!(
-                "{PLACEABLE} AND (holder_kind = 'none' OR (holder_kind = 'agent' AND (holder_ref = ? OR holder_ref IS NULL))){not_deferred}{not_placing}{not_unseen}{not_parked}{not_asked}"
-            ),
-            args,
-        )
-    } else if event.kind == EventKind::TurnEnded {
-        let (not_parked, parked_ids) = not_parked_outcome(ctx, &project)?;
-        let (not_asked, asked_ids) = not_ask_blocked(ctx, &project, false)?;
-        let mut args = vec![Sql::Text(project.to_string()), id(&thread)];
-        args.extend(deferred);
-        args.extend(placing);
-        args.extend(unseen_ids);
-        args.extend(parked_ids);
-        args.extend(asked_ids);
-        (
-            format!(
-                "{PLACEABLE} AND holder_kind IN ('agent', 'none') AND EXISTS (SELECT 1 FROM json_each(body, '$.sources') \
-                 WHERE json_extract(value, '$.from.kind') = 'thread' AND json_extract(value, '$.from.thread') = ?){not_deferred}{not_placing}{not_unseen}{not_parked}{not_asked}"
-            ),
-            args,
-        )
-    } else {
+    if !role_has_room(ctx, &role)? {
         return Ok(());
-    };
-    let which = format!("{which}{not_held}");
-    args.extend(held_ids);
-    if hive_turn_ended {
-        let mut left = still_to_place(ctx, &project, &freed, &swept)?;
-        left.retain(|item| !on_purpose.contains(&item.id));
-        return hive_turn_left_unplaced(ctx, &project, &thread, &which, &args, left, clean_waits);
     }
+    // Ungated already: only a blocking ask, or a parked outcome above it,
+    // holds one back. Read only once the role has room.
+    let (not_parked, parked_ids) = not_parked_outcome(ctx, &project)?;
+    let (not_asked, asked_ids) = not_ask_blocked(ctx, &project, false)?;
+    let mut args = vec![Sql::Text(project.to_string()), Sql::Text(role.to_string())];
+    args.extend(deferred);
+    args.extend(placing);
+    args.extend(unseen_ids);
+    args.extend(parked_ids);
+    args.extend(asked_ids);
+    args.extend(held_ids);
+    let which = format!(
+        "project = ? AND state = 'open' AND claim_thread IS NULL \
+         AND IFNULL(waits_open, 0) = 0 AND IFNULL(said_stuck, 0) = 0 \
+         AND (json_extract(body, '$.gate') IS NULL OR json_extract(body, '$.gate') = '[]') \
+         AND (holder_kind = 'none' OR (holder_kind = 'agent' AND (holder_ref = ? OR holder_ref IS NULL))){not_deferred}{not_placing}{not_unseen}{not_parked}{not_asked}{not_held}"
+    );
     let ready = ctx.count(RowKind::Item, &which, &args)?;
     if ready == 0 {
         return Ok(());
@@ -16261,26 +16234,36 @@ fn slot_freed(ctx: &mut Ctx, event: &Event) -> R<()> {
     Ok(())
 }
 
-/// [`slot_freed`] for a Hive turn that ended leaving items it filed
-/// (`which` and `args` read them) or had reserved (`left`) unplaced: a
-/// check-in places them. Each
-/// routine's run's own items (filed, handed on or woken by that run:
-/// `Item::from_routine`) are told apart, on that run's behalf (invariant
-/// 9); the turn's own mark never makes anyone else's that run's, so a
-/// person's item an earlier turn left stays nobody's whatever turn ends
-/// next. Nobody's wake a check-in as before, held back while one waits to
-/// be taken up told to place ready work (`clean_waits`,
-/// [`clean_instructed`]) and coalesced as a dispatch is; a run's
-/// are told as Hive is told ([`tell_hive_lines`]), never in the waiting
-/// check-in's unmarked message (a turn of that run's apart, at most),
-/// named up to [`MAX_FOLDED_LINES`] lines, and what was summed up or left
-/// out marks the project for its own check-in. A group every item of which
-/// the project's last check-in was shown and left ([`shown_and_seen`]) is
-/// no news.
-fn hive_turn_left_unplaced(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, which: &str, args: &[Sql], left: Vec<Item>, clean_waits: bool) -> R<()> {
-    let mut unplaced = ctx.list::<Item>(which, args)?;
-    let filed: BTreeSet<ItemId> = unplaced.iter().map(|item| item.id.clone()).collect();
-    unplaced.extend(left.into_iter().filter(|item| !filed.contains(&item.id)));
+/// Whether `thread` filed `item`, or joined it by filing the same.
+fn filed_by(item: &Item, thread: &ThreadId) -> bool {
+    item.sources.iter().any(|source| matches!(&source.from, SourceOf::Thread { thread: by } if by == thread))
+}
+
+/// [`slot_freed`] for a Hive turn that ended leaving items it had reserved
+/// unplaced (`left`, [`still_to_place`]: what it filed or touched in that
+/// turn, [`reserve_for_hive`]): a check-in places them. Never what the
+/// thread filed in an earlier turn: that was told as that turn ended, and
+/// may be another thread's to place by now, so a long-lived Hive thread
+/// never brings its old items up again at each turn's end. Nor one Hive
+/// holds back on purpose ([`held_on_purpose`]). Each routine's run's own
+/// items (filed, handed on or woken by that run: `Item::from_routine`) are
+/// told apart, on that run's behalf (invariant 9); the turn's own mark never
+/// makes anyone else's that run's, so a person's item left to it stays
+/// nobody's. Nobody's wake a check-in, held back while one waits to be taken
+/// up told to place ready work (`clean_waits`, [`clean_instructed`]) and
+/// coalesced as a dispatch is; a run's are told as Hive is told
+/// ([`tell_hive_lines`]), never in the waiting check-in's unmarked message
+/// (a turn of that run's apart, at most), named up to [`MAX_FOLDED_LINES`]
+/// lines, and what was summed up or left out marks the project for its own
+/// check-in. A group every item of which the project's last check-in was
+/// shown and left ([`shown_and_seen`]) is no news.
+fn hive_turn_left_unplaced(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, left: Vec<Item>, clean_waits: bool) -> R<()> {
+    if left.is_empty() {
+        return Ok(());
+    }
+    let on_purpose = held_on_purpose(ctx, &ctx.need(project.as_str())?)?;
+    let mut unplaced = left;
+    unplaced.retain(|item| !on_purpose.contains(&item.id));
     if unplaced.is_empty() {
         return Ok(());
     }
@@ -16295,7 +16278,7 @@ fn hive_turn_left_unplaced(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, 
             continue;
         }
         let plural = if group.len() == 1 { "" } else { "s" };
-        let whose = if group.iter().all(|it| filed.contains(&it.id)) { "it filed" } else { "left to it" };
+        let whose = if group.iter().all(|it| filed_by(it, &thread.id)) { "it filed" } else { "left to it" };
         let why = format!("A Hive turn ended leaving {} item{plural} {whose} unplaced", group.len());
         let Some(routine) = mark else {
             if !clean_waits {
