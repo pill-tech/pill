@@ -818,8 +818,7 @@ impl<'a> Scan<'a> {
         let account = !who.contains(['/', ':', ',', ';', '|']) && ACCOUNTS.contains(&who.split('@').next().unwrap_or(who));
         let before = self.lower[self.back(at, PAREN_MOST)..at].trim_end_matches(blank);
         let both = ["/", "&", "+", "|", " and", " or"].iter().find_map(|join| before.strip_suffix(join)).is_some_and(|before| {
-            let before = before.trim_end_matches(blank);
-            USERS.contains(&&before[before.rfind(|c: char| !super::name_char(c)).map_or(0, |n| n + 1)..])
+            before.trim_end_matches(blank).rsplit(|c| !super::name_char(c)).next().is_some_and(|word| USERS.contains(&word))
         });
         let both = both || own.is_some();
         (!value.quoted && !value.cut && (account || both)).then_some(SignsIn { surely: account || !loose(who), both })

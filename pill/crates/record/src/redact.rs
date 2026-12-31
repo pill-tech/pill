@@ -843,7 +843,7 @@ mod tests {
     /// Comments, blank lines, indents and tests are not in the hash.
     #[test]
     fn the_rules_change_only_with_their_version() {
-        const MADE_AT: (u32, &str) = (3, "83d7caf8833f3dc59938bae286f2daaeffa40929afa6086b1c35be0f65264c5e");
+        const MADE_AT: (u32, &str) = (3, "a1534d110e29563e56a31181cb3eb1a99189500fa7344d2b6011d1812a1bcc1d");
         let files = [include_str!("redact.rs"), include_str!("redact/logins.rs")];
         let code = |file: &'static str| {
             let rules = file.lines().map(str::trim).take_while(|line| *line != "mod tests {");
@@ -1315,6 +1315,35 @@ mod tests {
         ] {
             assert_eq!(secrets(text), kept, "{text}");
             assert_eq!(secrets(kept), kept, "once redacted, left as it is");
+        }
+    }
+
+    /// A character of more than one byte anywhere in a login is read past
+    /// whole: no text stops the redactor.
+    #[test]
+    fn a_login_is_read_with_any_character_anywhere_in_it() {
+        for (text, kept) in [
+            ("“User / password: root / Kestrel77!", "“User / password: [redacted] / [redacted]"),
+            ("“login / password: Kestrel77!", "“login / password: [redacted]"),
+            ("日本/password: Kestrel77!", "日本/password: [redacted]"),
+            ("é and **Password:** Kestrel77!", "é and **Password:** [redacted]"),
+        ] {
+            assert_eq!(secrets(text), kept, "{text}");
+        }
+        for text in [
+            "user / password: root / Kestrel77!",
+            "**_Login and password:_** user:root Kestrel77!",
+            "<b>Creds:</b> root / Kestrel77! <b>Host:</b> rack4",
+            "**_Root password:[redacted] Kestrel77 **_Host:_** rack",
+            "<b>Password:[redacted] Kestrel77 <b>Host:</b> rack",
+            "https://192.0.2.10 [Password]: root@pam Kestrel77!\n(Token): docs/x.md#a",
+        ] {
+            for at in 0..=text.len() {
+                for other in ["é", "“", "日本", "👍", "\u{a0}", "İ"] {
+                    // It panics where a slice starts inside a character.
+                    let _ = secrets(&format!("{}{other}{}", &text[..at], &text[at..]));
+                }
+            }
         }
     }
 
