@@ -17,7 +17,7 @@ import { ScreenTrail } from "./shell/ScreenTrail";
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Place, Screen } from "./route";
-import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
+import { Column, Foot, Header, HealthPanel, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
 import { Dock, MoreSheet, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
@@ -133,7 +133,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, DesktopCountdownHost, WhatsNewHost, MobileOtaHost, MobilePushPromptHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, DesktopCountdownHost, WhatsNewHost, MobileOtaHost, MobilePushPromptHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, HealthPanel, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.

@@ -125,7 +125,7 @@ test("a file's start: 4 KiB and no more of a large one, and all of a small one, 
 });
 
 test("the words are the spec's, and none of the line's own ever reach the screen", () => {
-  const drawn = ["settings/DeviceConnections.tsx", "md/PictureTile.tsx", "md/LocalImage.tsx", "asks/ReviewBlocks.tsx", "shell/link.ts", "shell/Sidebar.tsx"].map((f) => asEnglish(src(f))).join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  const drawn = ["settings/DeviceConnections.tsx", "md/PictureTile.tsx", "md/LocalImage.tsx", "asks/ReviewBlocks.tsx", "shell/link.ts", "shell/Sidebar.tsx", "shell/HealthPanel.tsx"].map((f) => asEnglish(src(f))).join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
   for (const w of ['"Low-bandwidth mode"', '"Active" : "Inactive"', '"Low bandwidth"', "Change low-bandwidth mode", '"Load"', '"Loading"', '"Auto" : "On"']) assert.ok(drawn.includes(w), w);
   const words = [...drawn.matchAll(/"([^"\n]*)"|>\s*([A-Z][^<>{}\n]*)</g)].map((m) => m[1] ?? m[2]);
   for (const bad of [/\bRTT\b/, /slow link/i, /throttl/i, /\bdeferred\b/i, /Load image/]) assert.deepEqual(words.filter((w) => bad.test(w)), [], String(bad));

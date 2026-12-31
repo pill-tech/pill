@@ -769,7 +769,7 @@ test("low-bandwidth mode is said by no hub of its own accord, and everything tha
   assert.equal(away(), null, "and it is no answer yet: open, it waits for the welcome as any other");
   globalThis.__low.status = { line: "open", slowLink: true, features: said };
   assert.equal(away(), true);
-  for (const path of ["settings/DeviceConnections.tsx", "shell/Sidebar.tsx", "md/LocalImage.tsx", "chat/InAppChat.tsx", "asks/ReviewBlocks.tsx", "asks/AskAttached.tsx", "asks/NoticeView.tsx", "thread/DeliverableCard.tsx", "deliverables/DeliverablesIndex.tsx", "thread/LiveSessionPreview.tsx"]) {
+  for (const path of ["settings/DeviceConnections.tsx", "shell/Sidebar.tsx", "shell/HealthPanel.tsx", "md/LocalImage.tsx", "chat/InAppChat.tsx", "asks/ReviewBlocks.tsx", "asks/AskAttached.tsx", "asks/NoticeView.tsx", "thread/DeliverableCard.tsx", "deliverables/DeliverablesIndex.tsx", "thread/LiveSessionPreview.tsx"]) {
     const src = source(path);
     assert.match(src, /from "\.\.\/lowBandwidth"/, path);
     assert.doesNotMatch(src, /slowLink|low_bandwidth_mode/, `${path} reads neither the line nor the hub's word itself`);

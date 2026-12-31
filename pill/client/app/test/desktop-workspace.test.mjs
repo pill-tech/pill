@@ -94,7 +94,7 @@ test("a window that signs itself in again: the desktop app's, never a browser at
   assert.deepEqual([signs(win()), signs(win({ mode: "connected" })), signs(win({ mode: "choosing" }))], [true, false, false]);
   assert.equal(signs({}, { url: "wss://studio.example/" }), false);
   for (const at of ["http://localhost:7640", "http://[::1]:7640", "https://localhost", "https://app.pill.link"]) assert.equal(signs({}, null, at), false, at);
-  for (const file of ["shell/Sidebar.tsx", "shell/InitialSync.tsx"]) {
+  for (const file of ["shell/HealthPanel.tsx", "shell/InitialSync.tsx"]) {
     const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
     assert.ok(src.includes("signsItselfIn()") && !src.includes("hubIsThisComputer"), file);
   }

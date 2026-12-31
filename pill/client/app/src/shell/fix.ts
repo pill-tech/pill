@@ -1,4 +1,4 @@
-// What Status's Fix opens (`Sidebar.tsx`, `HealthPanel`): a brief for an agent, from the hub's own diagnostic or, where it
+// What Status's Fix opens (`HealthPanel.tsx`): a brief for an agent, from the hub's own diagnostic or, where it
 // gives none, from the row. All of it that is sent is in English whatever the app speaks, as the hub's own prompt is: the
 // member never wrote it, and an agent answers in the language it is written to. The chip and the field are in the app's.
 

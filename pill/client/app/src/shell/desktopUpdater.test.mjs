@@ -10,6 +10,7 @@ import { load } from "../../test/ts.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const U = await load("shell/desktopUpdater");
 const S = await load("shell/desktopStanding");
+const C = await load("shell/desktopCountdownClock");
 const rust = readFileSync(resolve(here, "../../../../desktop/src/update.rs"), "utf8");
 const script = readFileSync(resolve(here, "../../../../desktop/src/script.rs"), "utf8");
 
@@ -180,24 +181,24 @@ test("a restart that comes by itself is told from one that waits, wherever its w
   for (const s of [null, S.readStanding(said()), S.readStanding(said({ restart_at: null })), S.readStanding(said({ restart_at: "soon" })), S.readStanding(said({ phase: "restarting", restart_at: at }))]) assert.equal(S.countsDown(s), false);
   assert.equal(S.standingLine(S.readStanding(said({ restart_at: at }))), "1.0.3 · Pending restart", "the lists do not tick");
   // The app's own count is as long.
-  assert.equal(S.COUNTDOWN_MS, Number(rust.match(/pub const AUTO_RESTART_DELAY_MS: u64 = ([\d_]+);/)[1].replaceAll("_", "")));
+  assert.equal(C.COUNTDOWN_MS, Number(rust.match(/pub const AUTO_RESTART_DELAY_MS: u64 = ([\d_]+);/)[1].replaceAll("_", "")));
 });
 
 test("when it comes, by a clock that is not that computer's", () => {
   const began = 1_800_000_000_000;
   const s = S.readStanding(said({ restart_at: began + 30_000, updated_at_ms: began }));
-  assert.equal(S.comesAt(s, began + 40, true), began + 30_040, "the clocks agree");
-  assert.equal(S.comesAt(s, began + 12_000, false), began + 30_000, "opened while it counts");
-  assert.equal(S.comesAt(s, began - 90_000, true), began - 60_000, "behind: never longer than it is");
-  assert.equal(S.comesAt(s, began + 90_000, true), began + 120_000, "ahead, and seen to begin: all of it is to come");
+  assert.equal(C.comesAt(s, began + 40, true), began + 30_040, "the clocks agree");
+  assert.equal(C.comesAt(s, began + 12_000, false), began + 30_000, "opened while it counts");
+  assert.equal(C.comesAt(s, began - 90_000, true), began - 60_000, "behind: never longer than it is");
+  assert.equal(C.comesAt(s, began + 90_000, true), began + 120_000, "ahead, and seen to begin: all of it is to come");
   // Ahead by less than it is long: the moment said still looks like one to come, and is as wrong.
-  for (const ahead of [1_000, 12_000, 29_000]) assert.equal(S.comesAt(s, began + ahead, true), began + ahead + 30_000, `ahead by ${ahead} ms`);
+  for (const ahead of [1_000, 12_000, 29_000]) assert.equal(C.comesAt(s, began + ahead, true), began + ahead + 30_000, `ahead by ${ahead} ms`);
   // Opened while it counts, a clock ahead cannot be told from time gone by: it reads short, or as due, and Restart now
   // stays (`DesktopCountdown.tsx`).
-  assert.equal(S.comesAt(s, began + 10_000 + 12_000, false), began + 30_000, "12 s ahead, 10 s in: 8 s, where 20 are left");
-  assert.equal(S.comesAt(s, began + 90_000, false), began + 30_000, "ahead, and not: any moment");
+  assert.equal(C.comesAt(s, began + 10_000 + 12_000, false), began + 30_000, "12 s ahead, 10 s in: 8 s, where 20 are left");
+  assert.equal(C.comesAt(s, began + 90_000, false), began + 30_000, "ahead, and not: any moment");
   const own = S.standingOf(shell({ restart_at: began + 30_000 }), true, null);
-  assert.equal(S.comesAt(own, began + 5_000, true), began + 30_000, "the app's own clock is this one");
+  assert.equal(C.comesAt(own, began + 5_000, true), began + 30_000, "the app's own clock is this one");
 });
 
 test("the countdown's buttons go by the app's word, never by this device's clock", () => {
@@ -215,17 +216,17 @@ test("a Restart being decided is the same press again for that app alone, never 
 
 test("a countdown was seen to begin only by a screen that heard, without a break and on this very line, that there was none", () => {
   const t0 = 1_800_000_000_000;
-  const long = S.HEARD_FOR_MS;
+  const long = C.HEARD_FOR_MS;
   /** Hears so from `from` to `to`, as the screen does. */
   const hears = (q, from, to) => {
-    for (let at = from; at <= to; at += S.HEARD_EVERY_MS) q.hears(at);
+    for (let at = from; at <= to; at += C.HEARD_EVERY_MS) q.hears(at);
   };
   const heard = (upTo = long) => {
-    const q = S.quietWatch();
+    const q = C.quietWatch();
     hears(q, t0, t0 + upTo);
     return q;
   };
-  assert.equal(S.quietWatch().begins(t0, 0), false, "opened while it counts");
+  assert.equal(C.quietWatch().begins(t0, 0), false, "opened while it counts");
   assert.equal(heard().begins(t0 + long, t0 - 60_000), true);
   assert.equal(heard(4_000).begins(t0 + 4_000, t0 - 60_000), false, "too short to tell");
   // Back from another app, its line dead for 6 s before the return's own ping found it so, with the page told of none

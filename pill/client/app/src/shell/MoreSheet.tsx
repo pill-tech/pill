@@ -22,7 +22,8 @@ import { Sheet } from "../kit/Sheet";
 import { Ic } from "../ui";
 import { morePlaces, moreRowSignal } from "./dock";
 import type { MorePlace, MoreSignals } from "./dock";
-import { HealthPanel, faultEnd, openFix } from "./Sidebar";
+import { HealthPanel } from "./HealthPanel";
+import { faultEnd } from "./Sidebar";
 import type { HealthSummary } from "./Sidebar";
 
 /**
@@ -123,11 +124,7 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
             h={health()}
             line={line()}
             sync={sync().progress}
-            onFix={(d) => {
-              props.onClose();
-              openFix(d);
-            }}
-            onReview={props.onClose}
+            onLeave={props.onClose}
           />
         </div>
       </Show>
