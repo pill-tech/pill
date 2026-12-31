@@ -196,7 +196,7 @@ fn the_embedded_catalog_is_the_bundled_one() {
 }
 
 /// The built-ins held back: exactly two, sorted, each one carried
-/// (so one connected before still runs), told by its catalog id or its
+/// (so one connected before stays callable), told by its catalog id or its
 /// manifest's in any case, and never one whose name only begins alike.
 #[test]
 fn the_hidden_built_ins_are_two_shipped_ones_known_by_either_id() {

@@ -371,9 +371,10 @@ pub const FOLDER: &str = "integrations";
 /// ([`client_catalog`], `integration_catalog`, `integration_suggest`, a
 /// View's integrations to connect) and refused a new connection
 /// ([`check_member_command`]). Their manifests stay in the catalog, so one
-/// connected before still runs, and `integration_catalog` lists it while
-/// its connection is on. To offer one again, take its line out here
-/// and in the client's `HIDDEN_CATALOG_IDS`
+/// connected before stays callable, and runs where its server or CLI does
+/// (Microsoft Sentinel's does not start in the sandbox), and
+/// `integration_catalog` lists it while its connection is on. To offer one
+/// again, take its line out here and in the client's `HIDDEN_CATALOG_IDS`
 /// (`client/app/src/settings/integrations/catalog.ts`), held 1:1 by
 /// `the_hidden_built_ins_are_the_clients`.
 pub const HIDDEN_BUILT_IN_INTEGRATIONS: &[&str] = &[

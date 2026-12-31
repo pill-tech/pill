@@ -13485,7 +13485,7 @@ async fn a_built_in_held_back_is_offered_to_no_one_and_refused_a_connection() {
         assert!(!ids_in(&listed["integrations"]).iter().any(|i| is_hidden_built_in(i)), "{id}: {listed}");
         for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
             let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-            assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{said}: {why}");
+            assert!(why.contains(&format!("{said} is not offered yet")), "{said}: {why}");
         }
     }
     for task in ["search Linear issues", "run Postgres migrations on Supabase", "refund a customer payment and check subscription invoices", "triage the top crash errors in Sentry"] {
@@ -13625,7 +13625,7 @@ async fn calendar_and_contacts_is_offered_only_by_a_hub_that_says_so() {
                 continue;
             }
             let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-            assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+            assert!(why.contains(&format!("{said} is not offered yet")), "{name}: {said}: {why}");
         }
         if offered {
             w.client.done("integration.connect", json!({ "integration_id": "vdirsyncer", "default_node": studio }));
@@ -13682,7 +13682,7 @@ async fn the_hosting_clis_are_offered_only_by_a_hub_that_says_so() {
             } else {
                 for said in [id.to_string(), format!("dev.pill.{id}"), id.to_uppercase()] {
                     let why = refusal(w.client.cmd("integration.connect", json!({ "integration_id": said, "default_node": studio })).unwrap_err());
-                    assert!(why.contains(&format!("{said} is temporarily disabled while its sign-in flow is being upgraded")), "{name}: {said}: {why}");
+                    assert!(why.contains(&format!("{said} is not offered yet")), "{name}: {said}: {why}");
                 }
             }
         }

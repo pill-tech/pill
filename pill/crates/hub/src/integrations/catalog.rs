@@ -673,7 +673,7 @@ impl ToldOf for AgentsCatalog {
 /// nobody can connect now.
 pub(super) fn not_connected(id: &str, withheld: bool) -> String {
     if withheld {
-        format!("{id} is not connected, and cannot be now: it is temporarily disabled while its sign-in flow is being upgraded. Do the task another way")
+        format!("{id} is not connected, and cannot be now: it is not offered yet. Do the task another way")
     } else {
         format!("{id} is not connected: suggest it to the owner (`integration_suggest`)")
     }
