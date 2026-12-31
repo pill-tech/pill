@@ -45,11 +45,14 @@ const NEVER_MS = 3_000;
 let app;
 const stop = new AbortController();
 let script = null;
-/** The page loaded again as the app's on `over`; `kept`: what the device kept from before. */
-async function open(over, { kept = null } = {}) {
+/** A hub's id as a pill.link pairing keeps it: what a device registers for pushes with. */
+const HUB_ID = "abcdefghijklmnopqrstuvwxyz234567";
+/** The page loaded again as the app's on `over`; `kept`: what the device kept from before; `direct`: paired by the hub's own address. */
+async function open(over, { kept = null, direct = false } = {}) {
   if (script) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
   await app.run(`(${kept === null ? `localStorage.removeItem('pill.mobilePushPrompted')` : `localStorage.setItem('pill.mobilePushPrompted', ${J(kept)})`}, location.hash = '#/', true)`);
   ({ identifier: script } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: SHELL(over) }));
+  await app.run(`((c) => (${direct} ? delete c.hubId : (c.hubId = ${J(HUB_ID)}), localStorage.setItem('pill.hub', JSON.stringify(c)), true))(JSON.parse(localStorage.getItem('pill.hub')))`);
   await app.send("Page.reload");
   await app.until(`!!window.__push && typeof __pill !== 'undefined' && __pill.whole !== false && !!document.querySelector('.col')`, 30_000);
 }
@@ -102,6 +105,7 @@ test("Turn on: noted, then the system asks once with the sheet held; granted, it
   await app.run(`(window.__push.reply(), true)`);
   await app.until(`!(${UP})`, 5_000);
   await app.until(`${calls("register")}.length > 0`, 3_000);
+  assert.equal((await app.run(calls("register")))[0][1], HUB_ID);
 });
 
 test("refused: it goes, and nothing registers", async () => {
@@ -153,6 +157,13 @@ test("asked before, whatever was said: never offered", async () => {
   }
 });
 
+test("paired by the hub's own address, with no hub id to register with: never offered, and nothing noted", async () => {
+  await open({}, { direct: true });
+  await wait(NEVER_MS);
+  assert.equal(await app.run(UP), false);
+  assert.equal(await app.run(KEPT), null, "still to be offered once it can register");
+});
+
 test("Settings' Allow registers the device at once too", async () => {
   await open({}, { kept: "1" });
   await app.run(`(location.hash = '#/settings/notifications', true)`);
@@ -160,4 +171,5 @@ test("Settings' Allow registers the device at once too", async () => {
   assert.equal((await app.run(calls("register"))).length, 0);
   await app.run(press(".nt-allow"));
   await app.until(`${calls("register")}.length > 0`, 3_000);
+  assert.equal((await app.run(calls("register")))[0][1], HUB_ID);
 });

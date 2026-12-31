@@ -15,7 +15,7 @@ import { status, useRow } from "../sync";
 import { syncSettled, useSteady, useSync } from "./hub";
 import { selfDevice } from "./leave";
 import { dismissPushPrompt, pushPrompt, pushPromptReady, stopPushPrompt, turnOnPush } from "./mobilePushPrompt";
-import { pushWanted } from "./pushRegistration";
+import { pushIds, pushWanted } from "./pushRegistration";
 import "./MobilePushPrompt.css";
 
 /** An address that changes, or a press beside the sheet, this soon after it came up was meant for what it came up over. */
@@ -30,10 +30,13 @@ export function MobilePushPromptHost(): JSX.Element {
   // Watched, so `pushWanted` is read again as either comes or changes.
   const me = useRow("member", () => (phoneApp ? member() : null));
   const device = useRow("device", () => (phoneApp ? selfDevice() : null));
+  // The workspace's says the hub's id to a phone paired directly, and may come last (`pushIds`).
+  const workspace = useRow("workspace", () => (phoneApp ? "workspace" : null));
   const ready = createMemo(() => {
     me();
     device();
-    return settled() && guideDecided() && place().screen.kind !== "onboarding" && pushWanted() === true;
+    workspace();
+    return settled() && guideDecided() && place().screen.kind !== "onboarding" && pushWanted() === true && pushIds() !== null;
   });
   createEffect(ready, (on) => pushPromptReady(on));
   onSettled(() => stopPushPrompt);
