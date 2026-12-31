@@ -10,24 +10,26 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
-/// A stand-in `libsherpa-onnx-c-api`: counts the samples it is given, and
-/// needs a symbol of the ONNX Runtime beside it.
+/// A stand-in `libsherpa-onnx-c-api`: says how many samples it is given and
+/// the option set for them, and needs a symbol of the ONNX Runtime beside it.
 const LIBRARY: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
 extern int ort_here(void);
 typedef struct { const char *text; } Result;
 static int recognizer, heard;
+static char option[32];
 const char *SherpaOnnxGetVersionStr(void) { printf("a library prints\n"); fflush(stdout); return ort_here() ? "2.0.3" : "none"; }
 const void *SherpaOnnxCreateOfflineRecognizer(const void *c) { return &recognizer; }
 void SherpaOnnxDestroyOfflineRecognizer(const void *r) {}
 const void *SherpaOnnxCreateOfflineStream(const void *r) { return &heard; }
 void SherpaOnnxDestroyOfflineStream(const void *s) {}
+void SherpaOnnxOfflineStreamSetOption(const void *s, const char *key, const char *value) { snprintf(option, sizeof option, "%s=%s", key, value); }
 void SherpaOnnxAcceptWaveformOffline(const void *s, int rate, const float *f, int n) { heard = n; }
 void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {}
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
-  static char text[32]; Result *r = malloc(sizeof *r);
-  snprintf(text, sizeof text, "heard %d", heard); r->text = text; return r;
+  static char text[64]; Result *r = malloc(sizeof *r);
+  snprintf(text, sizeof text, "heard %d, %s", heard, option); r->text = text; return r;
 }
 void SherpaOnnxDestroyOfflineRecognizerResult(const Result *r) { free((void *)r); }
 "#;
@@ -99,7 +101,7 @@ fn it_checks_and_serves_a_library_started_either_way() {
         assert_eq!(answers(&out), [json!({ "ok": true, "version": "2.0.3" })]);
         let out = ran(&[first, &["--lib"]].concat(), Some(&lib), &input);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(answers(&out), [json!({ "ok": true }), json!({ "ok": true, "id": 9, "text": "heard 5" })]);
+        assert_eq!(answers(&out), [json!({ "ok": true }), json!({ "ok": true, "id": 9, "text": "heard 5, length_reward=0.3" })]);
         assert!(String::from_utf8_lossy(&out.stderr).contains("a library prints"));
     }
     let _ = std::fs::remove_dir_all(&dir);

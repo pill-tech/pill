@@ -196,10 +196,15 @@ pub struct RunnerFile {
 /// `runner.json` says this platform, and every file it names is there at
 /// its size, the runner executable. Its path.
 pub fn installed_runner(data: &Path, runtime: LocalRuntime) -> Option<PathBuf> {
+    installed_runner_version(data, runtime).map(|(binary, _)| binary)
+}
+
+/// [`installed_runner`], and the version its `runner.json` says it is.
+pub fn installed_runner_version(data: &Path, runtime: LocalRuntime) -> Option<(PathBuf, String)> {
     let dir = runner_dir(data, runtime);
     let manifest = whole_manifest(&dir, Some(runtime))?;
     let binary = dir.join(&manifest.binary);
-    executable(&binary).then_some(binary)
+    executable(&binary).then_some((binary, manifest.version))
 }
 
 /// The manifest in `dir`, if the runner there is whole: for this runtime

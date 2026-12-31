@@ -3469,7 +3469,7 @@ typedef struct {
   Hr hr; Fst ctc_fst_decoder_config;
 } Config;
 typedef struct { const char *text; float *timestamps; int32_t count; } Result;
-typedef struct { int n, rate; } Stream;
+typedef struct { int n, rate, rewarded; } Stream;
 #if UINTPTR_MAX == 0xffffffffffffffff
 _Static_assert(sizeof(Config) == 624, "c-api.h v2.0.3's SherpaOnnxOfflineRecognizerConfig");
 #endif
@@ -3486,7 +3486,7 @@ const void *SherpaOnnxCreateOfflineRecognizer(const Config *c) {
     && m->transducer.encoder && strstr(m->transducer.encoder, "encoder.int8.onnx")
     && m->transducer.decoder && strstr(m->transducer.decoder, "decoder.int8.onnx")
     && m->transducer.joiner && strstr(m->transducer.joiner, "joiner.int8.onnx")
-    && same(m->provider, "cpu") && same(m->model_type, "nemo_transducer") && same(c->decoding_method, "greedy_search")
+    && same(m->provider, "cpu") && same(m->model_type, "nemo_transducer") && same(c->decoding_method, "modified_beam_search") && c->max_active_paths == 3
     && !m->paraformer.model && !m->whisper.encoder && !m->bpe_vocab && !m->sense_voice.model && !m->canary.encoder
     && !m->funasr_nano.b && !m->qwen3_asr.b && !m->cohere_transcribe.encoder && !c->lm_config.model
     && !c->hotwords_file && !c->rule_fsts && !c->hr.dict_dir && !c->ctc_fst_decoder_config.graph;
@@ -3498,13 +3498,14 @@ const void *SherpaOnnxCreateOfflineRecognizer(const Config *c) {
 void SherpaOnnxDestroyOfflineRecognizer(const void *r) { (void)r; note("destroy"); }
 const void *SherpaOnnxCreateOfflineStream(const void *r) { (void)r; return calloc(1, sizeof(Stream)); }
 void SherpaOnnxDestroyOfflineStream(const void *s) { free((void *)s); }
+void SherpaOnnxOfflineStreamSetOption(const void *s, const char *key, const char *value) { ((Stream *)s)->rewarded = same(key, "length_reward") && same(value, "0.3"); }
 void SherpaOnnxAcceptWaveformOffline(const void *s, int32_t rate, const float *samples, int32_t n) { Stream *st = (Stream *)s; st->n = n; st->rate = rate; (void)samples; }
 void SherpaOnnxDecodeOfflineStream(const void *r, const void *s) {
   const Stream *st = s; (void)r;
   printf("more stdout pollution\n"); fflush(stdout);
   if (st->n == 1234) abort();
   if (st->n == 4321) sleep(5);
-  note("decode");
+  note(st->rewarded ? "decode" : "decode-unrewarded");
 }
 const Result *SherpaOnnxGetOfflineStreamResult(const void *s) {
   const Stream *st = s;

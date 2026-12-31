@@ -59,6 +59,24 @@ pub const SUBCOMMAND: &str = "dictation-worker";
 /// The only `SherpaOnnxGetVersionStr()` the structures here match.
 pub const ABI_VERSION: &str = "2.0.3";
 
+/// How the model's output is searched for words, by the library's own name
+/// for it. Its `greedy_search` now and then passes over the first words of a
+/// recording, or those after a pause, and then writes nothing down for a
+/// minute or to the end: clear speech comes back as no words, and no error.
+/// The full model does it as the int8 one does.
+pub const SEARCH: &str = "modified_beam_search";
+/// How many readings [`SEARCH`] keeps at once. With this and [`TOKEN_REWARD`],
+/// of 42 cuts of LibriSpeech's recordings, 27 of which `greedy_search` lost a
+/// tenth or more of, the int8 model lost none (the full one, 3 for 16). Two
+/// readings lost some at a reward a tenth either side of the best; four
+/// take longer and do little better.
+pub const SEARCH_PATHS: i32 = 3;
+/// The stream option for what each piece of a word adds to a reading's
+/// score: with none, one that leaves a sentence out can win.
+pub const TOKEN_REWARD_OPTION: &str = "length_reward";
+/// Its value. More of it adds mistakes to short recordings.
+pub const TOKEN_REWARD: &str = "0.3";
+
 /// The most samples one recording may hold: ten minutes at 16 kHz. The hub
 /// hands a longer one over in segments of about five
 /// (`pill_hub::dictation::SEGMENT_SECS`), so the worker never holds hours.
@@ -293,10 +311,11 @@ struct Api {
     decode: unsafe extern "C" fn(Handle, Handle),
     result: unsafe extern "C" fn(Handle) -> *const RecognizerResult,
     destroy_result: unsafe extern "C" fn(*const RecognizerResult),
+    set_option: unsafe extern "C" fn(Handle, CStrPtr, CStrPtr),
 }
 
 /// The symbols the worker resolves, all of them before any is called.
-pub const SYMBOLS: [&str; 9] = [
+pub const SYMBOLS: [&str; 10] = [
     "SherpaOnnxGetVersionStr",
     "SherpaOnnxCreateOfflineRecognizer",
     "SherpaOnnxDestroyOfflineRecognizer",
@@ -306,6 +325,7 @@ pub const SYMBOLS: [&str; 9] = [
     "SherpaOnnxDecodeOfflineStream",
     "SherpaOnnxGetOfflineStreamResult",
     "SherpaOnnxDestroyOfflineRecognizerResult",
+    "SherpaOnnxOfflineStreamSetOption",
 ];
 
 #[cfg(unix)]
@@ -385,6 +405,7 @@ fn load(lib: &Path, libraries: Libraries) -> Result<Api, String> {
             decode: dl_sym(handle, SYMBOLS[6])?,
             result: dl_sym(handle, SYMBOLS[7])?,
             destroy_result: dl_sym(handle, SYMBOLS[8])?,
+            set_option: dl_sym(handle, SYMBOLS[9])?,
         }
     };
     // SAFETY: resolved above; it takes nothing and returns a static string.
@@ -453,7 +474,7 @@ impl Engine for Sherpa {
         let text = |s: &str| CString::new(s).map_err(|_| "a path holds a NUL".to_owned());
         let (encoder, decoder, joiner, tokens) = (text(&init.encoder)?, text(&init.decoder)?, text(&init.joiner)?, text(&init.tokens)?);
         let (model_type, provider) = (text(&init.model_type)?, text(&init.provider)?);
-        let greedy = text("greedy_search")?;
+        let search = text(SEARCH)?;
         // SAFETY: every field is a pointer, an integer or a float, for which
         // all zeros is valid (null, 0): the library's defaults.
         let mut config: OfflineRecognizerConfig = unsafe { std::mem::zeroed() };
@@ -464,7 +485,8 @@ impl Engine for Sherpa {
         config.model_config.debug = 0;
         config.model_config.provider = provider.as_ptr();
         config.model_config.model_type = model_type.as_ptr();
-        config.decoding_method = greedy.as_ptr();
+        config.decoding_method = search.as_ptr();
+        config.max_active_paths = SEARCH_PATHS;
         // SAFETY: a whole v2.0.3 config whose strings outlive the call (the
         // library copies them).
         let recognizer = unsafe { (self.api.create)(&config) };
@@ -481,13 +503,16 @@ impl Engine for Sherpa {
         }
         let n = i32::try_from(samples.len()).map_err(|_| "too many samples".to_owned())?;
         let rate = i32::try_from(rate).map_err(|_| "a rate out of range".to_owned())?;
+        let text = |s: &str| CString::new(s).map_err(|_| "an option holds a NUL".to_owned());
+        let (option, reward) = (text(TOKEN_REWARD_OPTION)?, text(TOKEN_REWARD)?);
         // SAFETY: the recognizer made above; the stream and result are the
-        // library's, destroyed here before the next.
+        // library's, destroyed here before the next; it copies the option.
         unsafe {
             let stream = (self.api.create_stream)(self.recognizer);
             if stream.is_null() {
                 return Err("sherpa-onnx could not make a stream".into());
             }
+            (self.api.set_option)(stream, option.as_ptr(), reward.as_ptr());
             (self.api.accept)(stream, rate, samples.as_ptr(), n);
             (self.api.decode)(self.recognizer, stream);
             let result = (self.api.result)(stream);
