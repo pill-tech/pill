@@ -437,7 +437,7 @@ test("a sweep down the Inbox: the document listens only while a finger is on a t
   });
 });
 
-test("a file pulled away: its moves are listened for from the start on every engine, on the file alone, until it closes", async () => {
+test("a file pulled away: its moves are listened for from the start on every engine, on the document, until it closes", async () => {
   const P = await load("kit/pullAway");
   class El {}
   const root = Object.assign(new El(), target(), { scrollTop: 0, matches: () => false });
@@ -448,14 +448,21 @@ test("a file pulled away: its moves are listened for from the start on every eng
     await withGlobals({ Element: El, document: page, getSelection: () => null, navigator: { userAgent }, window: { matchMedia: () => ({ matches: false }), innerHeight: 800, innerWidth: 390 } }, () => {
       const stop = P.pullAway(root, { held: () => null, leave: () => true });
       // One added as the finger lands comes too late on a busy page, and a pull begins only on a move it can refuse.
-      assert.equal(root.refusing(), 1, "before any finger");
+      // On the document, never the file: the toasts' host, once opened over it, has Chromium pass a file's own by.
+      assert.equal(page.refusing(), 1, "before any finger");
+      assert.equal(root.refusing(), 0, "the file has none of its own");
       root.fire("touchstart", ev("touchstart", 100));
-      root.fire("touchmove", ev("touchmove", 60));
+      page.fire("touchmove", ev("touchmove", 60));
       root.fire("touchend", ev("touchend"));
-      assert.equal(root.refusing(), 1, "the one, kept");
-      assert.equal(page.refusing(), 0, "the page has none");
+      assert.equal(page.refusing(), 1, "the one, kept");
+      // A finger that came down off the file: heard, and left to scroll what it is on.
+      let refused = 0;
+      page.fire("touchmove", { ...ev("touchmove", 300), preventDefault: () => refused++ });
+      assert.equal(refused, 0, "never refused");
       stop();
-      assert.deepEqual(root.on, [], "closed, it listens to nothing");
+      assert.deepEqual([root.on, page.on], [[], []], "closed, it listens to nothing, on the file or the document");
+      stop();
+      assert.deepEqual(page.on, [], "stopped twice, the same");
     });
   }
 });

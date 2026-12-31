@@ -13,6 +13,7 @@
 
 import { hapticDetent } from "../platform/haptics";
 import { EASE_ARRIVE, EASE_NAV, reducedMotion, springEase } from "../shell/spatialTransition";
+import { touchMoves } from "../shell/touchMoves";
 import { plays } from "./pieces";
 
 export const PULL_ID = "n9e";
@@ -476,14 +477,17 @@ export function pullAway(root: HTMLElement, o: Pulled): Puller {
   };
   root.addEventListener("touchstart", down, { passive: true });
   // From the start, never only once a finger is down (`shell/touchMoves.ts`): a pull begins only on a move it can refuse,
-  // and with the page busy as the finger lands, the first ones after a listener added then are past refusing.
-  root.addEventListener("touchmove", move, { passive: false });
+  // and with the page busy as the finger lands, the first ones after a listener added then are past refusing. On the
+  // document, not the file: with the toasts' host open over the window (`kit/Toast.tsx`, open from the first toast on,
+  // whether one shows or not) Chromium lets a finger's first moves go past a listener on the file under it. A finger
+  // that came down anywhere else is nobody's here (`touch`), and the document has none once the file is closed.
+  const moves = touchMoves(document, move, { late: false });
   root.addEventListener("touchend", up, { passive: true });
   root.addEventListener("touchcancel", up, { passive: true });
   const stop = () => {
     stopped = true;
     root.removeEventListener("touchstart", down);
-    root.removeEventListener("touchmove", move);
+    moves.stop();
     root.removeEventListener("touchend", up);
     root.removeEventListener("touchcancel", up);
     if (pull) clean(pull);

@@ -2183,9 +2183,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       };
       el.addEventListener("touchend", letGo, { passive: true });
       el.addEventListener("touchcancel", letGo, { passive: true });
+      const isSheet = () => getComputedStyle(el).position === "absolute";
       const stop = sheetDrag(el, {
         onDismiss: () => setNotesBy(false),
-        canDismiss: () => getComputedStyle(el).position === "absolute",
+        canDismiss: isSheet,
+        standing: isSheet,
         scrim: () => null,
         // Its room from where it rests, never from its height now (surfaceModel.ts `sheetStops`): taken while a press
         // eases it or a short lift springs back, it is measured mid-way, and the drag then ends that motion.

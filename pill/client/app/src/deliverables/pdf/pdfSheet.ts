@@ -24,5 +24,5 @@ export function pdfSheetIgnores(target: unknown, head: string, isSheet: boolean)
 /** Lets `sheet` be pulled closed from its `.pdfe-grab` and `head`. Returns the remover. */
 export function pullToClose(sheet: HTMLElement, head: string, close: () => void): () => void {
   const isSheet = () => (sheet.querySelector(".pdfe-grab")?.getClientRects().length ?? 0) > 0;
-  return sheetDrag(sheet as unknown as SheetEl, { onDismiss: close, ignore: (t) => pdfSheetIgnores(t, head, isSheet()) });
+  return sheetDrag(sheet as unknown as SheetEl, { onDismiss: close, standing: isSheet, ignore: (t) => pdfSheetIgnores(t, head, isSheet()) });
 }

@@ -25,7 +25,7 @@
 //   finger's tap on it (still, or wandering a pixel or two) has its end cancelled and one click sent to the scrim, the
 //   library's outside press; a drag past the slop, a second finger, a cancelled touch, an end that cannot be cancelled,
 //   a touch in the sheet or on a host with no such sheet shuts nothing; each popover holding such a sheet is listened
-//   to (start, move and end non-passive where they cancel) from its opening or its sheet's coming until it closes,
+//   to (its moves on the document, the rest on it; move and end non-passive, as they cancel) from its opening or its sheet's coming until it closes,
 //   loses its sheet, leaves the page (itself or what holds it), or the wiring stops; one with no such sheet never is.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -1131,7 +1131,18 @@ test("each popover open with a library sheet is listened to for its scrim, from 
       return [];
     }
   }
-  const listened = (el) => SCRIM_TYPES.filter((t) => el.listeners.has(t));
+  /** The moves are heard on the document (a toast shown, Chromium lets them go past the host): whose, by what they refuse. */
+  const moves = new Map();
+  const refuses = (el) => {
+    let no = false;
+    const one = { identifier: 1, clientX: 5, clientY: 5 };
+    for (const fn of moves.keys()) fn({ type: "touchmove", target: el, currentTarget: doc, cancelable: true, touches: [one], changedTouches: [one], preventDefault: () => (no = true) });
+    return no;
+  };
+  const listened = (el) => {
+    assert.ok(!el.listeners.has("touchmove"), "its moves never on the host");
+    return SCRIM_TYPES.filter((t) => (t === "touchmove" ? refuses(el) : el.listeners.has(t)));
+  };
   let observed, observing;
   globalThis.HTMLElement = El;
   globalThis.Element = El;
@@ -1151,16 +1162,16 @@ test("each popover open with a library sheet is listened to for its scrim, from 
   const doc = {
     body: {},
     querySelectorAll: (sel) => (sel === ":popover-open" ? [up, popover] : []),
-    addEventListener: (type, fn) => heard.set(type, fn),
-    removeEventListener: (type) => heard.delete(type),
+    addEventListener: (type, fn, opts) => (type === "touchmove" ? moves.set(fn, opts) : heard.set(type, fn)),
+    removeEventListener: (type, fn) => (type === "touchmove" ? moves.delete(fn) : heard.delete(type)),
   };
   try {
     const off = wireSheetDrags(doc);
     assert.deepEqual(listened(up), SCRIM_TYPES, "one up already as a first touch wires the page: start, move, end and cancel");
-    assert.equal(up.listeners.get("touchmove").opts?.passive, false, "its moves can be cancelled");
+    assert.deepEqual([...moves.values()].map((o) => o.passive), [false], "its moves can be cancelled, on the document from its opening");
     assert.equal(up.listeners.get("touchend").opts?.passive, false, "its end can be cancelled (a tap finished by the page)");
-    const on = up.listeners.get("touchmove").fn;
-    assert.ok(SCRIM_TYPES.every((t) => up.listeners.get(t).fn === on), "one listener, one finger kept, per host");
+    const on = [...moves.keys()][0];
+    assert.ok(SCRIM_TYPES.every((t) => t === "touchmove" || up.listeners.get(t).fn === on), "one listener, one finger kept, per host");
     assert.deepEqual(listened(popover), [], "an open popover with no library sheet (an iPad's, the desktop's): never listened to");
     const nonSheet = new El(true, { sheet: false });
     heard.get("toggle")({ target: nonSheet, newState: "open" });
@@ -1214,6 +1225,7 @@ test("each popover open with a library sheet is listened to for its scrim, from 
     assert.deepEqual(listened(inner), [], "taken out with what holds it: let go of");
     off();
     assert.deepEqual(listened(up), [], "the wiring's stop lets go of every one");
+    assert.equal(moves.size, 0, "and leaves none on the document");
     // A web view with no popovers (no `:popover-open`): wired all the same, nothing held.
     const old = { ...doc, querySelectorAll: (sel) => { if (sel === ":popover-open") throw new SyntaxError(sel); return []; } };
     const off2 = wireSheetDrags(old);
@@ -1230,5 +1242,70 @@ test("each popover open with a library sheet is listened to for its scrim, from 
       if (v === undefined) delete globalThis[k];
       else globalThis[k] = v;
     }
+  }
+});
+
+test("a sheet's moves are heard on the document, and only while it is drawn as a sheet; a finger elsewhere is nobody's", () => {
+  const had = globalThis.ResizeObserver;
+  const seen = new Set();
+  globalThis.ResizeObserver = class {
+    constructor(fn) {
+      this.fn = fn;
+    }
+    observe(el) {
+      this.el = el;
+      seen.add(this);
+    }
+    disconnect() {
+      seen.delete(this);
+    }
+  };
+  const sized = () => [...seen].forEach((o) => o.fn([]));
+  const on = new Map();
+  const moves = new Map();
+  let boxes = 1;
+  let sheet = true;
+  const doc = { addEventListener: (type, fn, opts) => (assert.equal(type, "touchmove"), moves.set(fn, opts)), removeEventListener: (type, fn) => (assert.equal(type, "touchmove"), moves.delete(fn)) };
+  const el = { ownerDocument: doc, dataset: {}, style: style(), addEventListener: (t, fn) => on.set(t, fn), removeEventListener: (t) => on.delete(t), getBoundingClientRect: () => ({ top: 444, height: 400 }), getClientRects: () => ({ length: boxes }), closest: () => null };
+  const at = (type, y) => {
+    let prevented = false;
+    const one = { clientX: 100, clientY: y, identifier: 0 };
+    const e = { type, touches: type === "touchend" ? [] : [one], changedTouches: [one], target: {}, cancelable: true, preventDefault: () => (prevented = true) };
+    if (type === "touchmove") for (const fn of moves.keys()) fn(e);
+    else on.get(type)(e);
+    return prevented;
+  };
+  const drag = () => sheetDrag(el, { onDismiss: () => undefined, standing: () => sheet, scrim: () => null, scroller: () => null, ignore: () => false, selecting: () => false, reduced: () => true, now: () => 0, timer: () => 0, clearTimer: () => undefined });
+  try {
+    const stop = drag();
+    assert.deepEqual([...moves.values()].map((o) => o.passive), [false], "drawn: one that can refuse, before any finger");
+    assert.ok(!on.has("touchmove"), "and none on the sheet");
+    assert.equal(at("touchmove", 500), false, "a finger that came down elsewhere is never refused");
+    at("touchstart", 460);
+    assert.equal(at("touchmove", 500), true, "its own is");
+    assert.equal(el.style.props.get("translate"), "0 0px");
+    assert.equal(at("touchmove", 540), true);
+    assert.equal(el.style.props.get("translate"), "0 40px", "and it follows");
+    at("touchend", 540);
+    boxes = 0;
+    sized();
+    assert.equal(moves.size, 0, "closed and kept in the page: none");
+    boxes = 1;
+    sized();
+    assert.equal(moves.size, 1, "opened again");
+    sheet = false;
+    sized();
+    assert.equal(moves.size, 0, "a rail beside the file: none");
+    sheet = true;
+    at("touchstart", 460);
+    assert.equal(moves.size, 1, "a sheet again, its box as it was: from the finger's press");
+    at("touchend", 460);
+    stop();
+    assert.deepEqual([moves.size, on.size, seen.size], [0, 0, 0], "stopped: nothing left on the document or the sheet, nor watched");
+    sized();
+    assert.equal(moves.size, 0);
+  } finally {
+    if (had === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = had;
   }
 });

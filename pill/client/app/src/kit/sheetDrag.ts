@@ -26,6 +26,7 @@
 
 import { hapticDetent } from "../platform/haptics";
 import { lessMotion } from "../appearance/motion";
+import { touchMoves, type TouchMoves } from "../shell/touchMoves";
 import { inTerminal } from "./terminalRows";
 
 /** How far down, at most, a sheet let go is dismissed from: `min(DISMISS_PX, DISMISS_PART × height)`. */
@@ -93,9 +94,10 @@ const clickAt = (host: Element, x: number, y: number) => {
  * pass the slop here and fail it there; at the press point it is 0px from it. A second finger, a finger that wandered past the slop (a drag), a
  * touch the browser cancelled, or an end it will not let be cancelled shuts nothing.
  *
- * One per host (it keeps that host's finger); `click` is for the tests.
+ * One per host (it keeps that host's finger). `of`: the host, where what hears it is not the host itself (its moves, heard
+ * on the document: `wireSheetDrags`); `click` is for the tests.
  */
-export function scrimTouches(click: (host: Element, x: number, y: number) => void = clickAt): (e: ScrimTouch) => void {
+export function scrimTouches(click: (host: Element, x: number, y: number) => void = clickAt, of?: Element): (e: ScrimTouch) => void {
   let tap: { id: number; x: number; y: number } | null = null;
   const find = (list: ArrayLike<ScrimPoint>, id: number) => {
     for (let i = 0; i < list.length; i++) {
@@ -106,7 +108,7 @@ export function scrimTouches(click: (host: Element, x: number, y: number) => voi
   };
   const wandered = (from: { x: number; y: number }, t: ScrimPoint) => Math.hypot(t.clientX - from.x, t.clientY - from.y) > TAP_SLOP;
   return (e) => {
-    const host = e.currentTarget as Element | null;
+    const host = of ?? (e.currentTarget as Element | null);
     if (!host || !host.querySelector(SCRIM_OF)) return void (tap = null);
     if (e.type === "touchstart") {
       const t = e.touches.length === 1 && e.target === host ? e.touches[0] : undefined;
@@ -167,12 +169,19 @@ export interface SheetEl {
   style: StyleLike;
   dataset: Record<string, string | undefined>;
   closest?(sel: string): unknown;
+  getClientRects?(): { length: number };
+  ownerDocument?: Document | null;
 }
 export interface SheetDragOptions {
   /** Takes the sheet down as Close does: called once it has left the screen. */
   onDismiss(): void;
   /** Whether it may be taken down now (a Confirm whose action is out may not): read as a drag starts and as it is let go. */
   canDismiss?: () => boolean;
+  /**
+   * Whether it stands as a sheet now, for one that is a rail or a box at another width: its moves are listened for only
+   * while it is drawn and does (`sheetDrag`). Read as its box changes and as a finger comes down. Left out, always.
+   */
+  standing?: () => boolean;
   /** The scrim under it, cleared as it is pulled. */
   scrim?: () => { style: StyleLike } | null;
   /** The list a press at `target` would scroll, if any, and how far it is scrolled. */
@@ -373,7 +382,17 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     }, ms);
   };
 
+  // Its moves are heard on the document, not the sheet: with the toasts' host open over the window (`kit/Toast.tsx`, open
+  // from the first toast on, whether one shows or not) Chromium lets a finger's first moves go past a listener on what
+  // is under it, and the browser then scrolls and takes the finger from the drag. Listened for only while the sheet is
+  // drawn as one (never one closed and kept in the page, nor a rail), so the page has none while nothing can be pulled;
+  // and from then on, not only once a finger is down (`shell/touchMoves.ts`). A finger down elsewhere is not its own.
+  const heard: TouchMoves = touchMoves((el.ownerDocument ?? el) as EventTarget, (e) => move(e), { late: true });
+  const look = () => heard.want(el.getClientRects?.().length !== 0 && !el.closest?.(LIBRARY_DRIVEN) && (o.standing?.() ?? true));
+  const sized = el.ownerDocument && typeof ResizeObserver === "function" ? new ResizeObserver(look) : null;
+
   const start = (e: TouchEventLike) => {
+    look();
     if (state === "drag") {
       if (e.touches.length !== 1) return;
       stuck = true;
@@ -521,15 +540,16 @@ export function sheetDrag(el: SheetEl, o: SheetDragOptions): SheetDrag {
     back();
   };
   const passive = { passive: true } as const;
-  const active = { passive: false } as const;
   el.addEventListener("touchstart", start, passive);
-  el.addEventListener("touchmove", move, active);
+  look();
+  sized?.observe(el as unknown as Element);
   el.addEventListener("touchend", end, passive);
   el.addEventListener("touchcancel", end, passive);
   const stop = () => {
     // Taken off by type and listener alone: `passive` is not part of what names a listener.
     el.removeEventListener("touchstart", start);
-    el.removeEventListener("touchmove", move);
+    sized?.disconnect();
+    heard.stop();
     el.removeEventListener("touchend", end);
     el.removeEventListener("touchcancel", end);
     reset();
@@ -566,8 +586,8 @@ function defaultScroller(sheet: SheetEl): (target: unknown) => { scrollTop: numb
 /**
  * The sheets the kit does not draw (Dismiss ask's, the boards' picker sheets, a workbook's filter list in the
  * Deliverable Surface), dragged from their grab (their top 48px) and dismissed as Escape dismisses them. Each is wired
- * as it is put in the page or opened (a `MutationObserver` on the body, and the popovers' `toggle`), so its own
- * non-passive `touchmove` is there before the first finger lands and that first drag can keep the page from scrolling;
+ * as it is put in the page or opened (a `MutationObserver` on the body, and the popovers' `toggle`), so its non-passive
+ * `touchmove` is there before the first finger lands and that first drag can keep the page from scrolling;
  * a press on one not wired yet wires it too.
  *
  * Let go past the threshold, it carries on down and Escape is sent. Where the library takes the sheet away it is left
@@ -635,11 +655,12 @@ export function wireSheetDrags(doc: Document): () => void {
     wired.delete(sheet);
   };
   // The open popovers that hold one of the library's own phone sheets, their scrims held still under a finger and
-  // tapped shut (`scrimTouches`): listened to on the host from its opening (or from its sheet's coming, whichever is
-  // last), so the first move of a finger is already one the page can cancel. A popover with no such sheet (an iPad's,
-  // the desktop's, a kit sheet's) is never listened to. (A web view with no popovers has no `:popover-open` either,
+  // tapped shut (`scrimTouches`): listened to from its opening (or from its sheet's coming, whichever is last), so the
+  // first move of a finger is already one the page can cancel, once a toast has shown too: the moves on the document
+  // (`sheetDrag`), the rest on the host. A popover with no such sheet (an iPad's, the desktop's, a kit sheet's) is never
+  // listened to. (A web view with no popovers has no `:popover-open` either,
   // nor any library sheet to hold: never a throw that would leave the kit's own sheets unwired.)
-  const hosts = new Map<HTMLElement, EventListener>();
+  const hosts = new Map<HTMLElement, { on: EventListener; moves: TouchMoves }>();
   const opened = (t: HTMLElement) => {
     try {
       return t.matches(":popover-open");
@@ -649,17 +670,18 @@ export function wireSheetDrags(doc: Document): () => void {
   };
   const host = (t: HTMLElement) => {
     if (hosts.has(t) || !opened(t) || !t.querySelector(SCRIM_OF)) return;
-    const on = scrimTouches() as unknown as EventListener;
+    const touched = scrimTouches(clickAt, t);
+    const on = touched as unknown as EventListener;
     t.addEventListener("touchstart", on, { passive: true });
-    t.addEventListener("touchmove", on, { passive: false });
     t.addEventListener("touchend", on, { passive: false });
     t.addEventListener("touchcancel", on, { passive: true });
-    hosts.set(t, on);
+    hosts.set(t, { on, moves: touchMoves(doc, touched, { late: false }) });
   };
   const unhost = (t: HTMLElement) => {
-    const on = hosts.get(t);
-    if (!on) return;
-    for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) t.removeEventListener(type, on);
+    const h = hosts.get(t);
+    if (!h) return;
+    h.moves.stop();
+    for (const type of ["touchstart", "touchend", "touchcancel"]) t.removeEventListener(type, h.on);
     hosts.delete(t);
   };
   // A library sheet come into (or gone from) a host: the host listened to while it is open and holds one.

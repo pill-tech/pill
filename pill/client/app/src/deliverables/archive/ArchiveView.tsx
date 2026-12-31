@@ -20,6 +20,7 @@ import { sizeWords } from "../../files/progress";
 import { getPlatform } from "../../platform";
 import { composing } from "../../shell/inlineRename";
 import { EDGE_PX, goesBack, holdSystemBack, readMove, swipeBackWanted } from "../../shell/swipeBack";
+import { touchMoves } from "../../shell/touchMoves";
 import { LIMIT_LINE, After, Bars, Card, Figures } from "./cards";
 import type { Figure } from "./cards";
 import { EntryPane, wholeAct } from "./EntryPane";
@@ -530,12 +531,14 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
     };
     const cancel = () => void (from = null);
     el.addEventListener("touchstart", start, { passive: true });
-    el.addEventListener("touchmove", move, { passive: false });
+    // On the document: once a toast has shown, Chromium lets the first moves go past a listener on the archive under the
+    // toasts' host (`kit/Toast.tsx`), and the page scrolls under the swipe. A finger begun elsewhere is not its own (`from`).
+    const moves = touchMoves(document, move, { late: false });
     el.addEventListener("touchend", end);
     el.addEventListener("touchcancel", cancel);
     return () => {
       el.removeEventListener("touchstart", start);
-      el.removeEventListener("touchmove", move);
+      moves.stop();
       el.removeEventListener("touchend", end);
       el.removeEventListener("touchcancel", cancel);
     };
@@ -567,7 +570,9 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
     };
   });
   // On the archive, not the file's pane: a swipe begun as the file still slides in is the archive's too.
-  createEffect(rootEl, (el) => (el ? swipes(el) : undefined));
+  // Only while a file covers the list: with nothing to go back from, the page has no listener of its own.
+  const swiped = createMemo(() => (covers() ? rootEl() : null));
+  createEffect(swiped, (el) => (el ? swipes(el) : undefined));
 
   // ------------------------------------------------------------------------------------------------------- drawn
   const factsLine = () => (

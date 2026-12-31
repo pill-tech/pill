@@ -230,7 +230,8 @@ test("no pull begins while the browser shows something full screen, by either na
     contains = (n) => n === this;
   }
   const was = Object.fromEntries(["Element", "document", "getSelection"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const doc = {};
+  // The moves are listened for on the document (test/after-toast-touch-browser.test.mjs), the finger's down and up on the file.
+  const doc = new EventTarget();
   Object.assign(globalThis, { Element: El, document: doc, getSelection: () => null });
   try {
     const root = new El();
@@ -239,7 +240,7 @@ test("no pull begins while the browser shows something full screen, by either na
     const stop = P.pullAway(root, { held: () => (begun++, null), leave: () => true });
     const touch = (type, y) => {
       const e = Object.assign(new Event(type, { cancelable: true }), { touches: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }] });
-      root.dispatchEvent(e);
+      (type === "touchmove" ? doc : root).dispatchEvent(e);
       return e.defaultPrevented;
     };
     const pull = () => {

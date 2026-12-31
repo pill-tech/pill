@@ -196,7 +196,11 @@ export default function RedlineRail(props: RedlineRailProps): JSX.Element {
   createEffect(chips, (el) => (el ? watchScrollEnds(el) : undefined));
 
   // A sheet from the foot follows a finger, as the kit's do, and is put away pulled down.
-  createEffect(rail, (el) => (el ? sheetDrag(el, { onDismiss: () => props.onClose(), canDismiss: () => el.querySelector(".dlv-rl-grab")?.getClientRects().length === 1, scrim: () => null }) : undefined));
+  createEffect(rail, (el) => {
+    if (!el) return;
+    const isSheet = () => el.querySelector(".dlv-rl-grab")?.getClientRects().length === 1;
+    return sheetDrag(el, { onDismiss: () => props.onClose(), canDismiss: isSheet, standing: isSheet, scrim: () => null });
+  });
 
   // The change or comment chosen on the page is brought into sight here; only the rail's own list ever scrolls.
   createEffect(
