@@ -28,17 +28,14 @@
 .bd .akn .ng>.rq-done.aclr[data-alone]{margin-bottom:-8px}
 /* The answer's toast stands in the window's top right corner. In a pane too narrow to be clear of it sideways, the tick
    stands below it, there whether the toast is up or not, so nothing moves as it goes: at the list's head by its own room,
-   under the notices by a little more than it has elsewhere, for when they are folded away. Beside an open ask the list is
-   at the far side from the toast, but for a page read right to left. */
-.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr,
-html[dir="rtl"] .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr{--_aclr-t:64px;padding-top:var(--_aclr-t)}
+   under the notices by a little more than it has elsewhere, for when they are folded away. Beside an open ask the toast is
+   at that ask's foot (kit/toastFoot.ts), so the list has no room to make for it. */
+.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr{--_aclr-t:64px;padding-top:var(--_aclr-t)}
 /* One that stays moves the whole list under it (toast-clear.css), so at the head it needs no room of its own then. */
-html:not([data-u-toast-persistent="1"]) .bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr:first-child,
-html[dir="rtl"]:not([data-u-toast-persistent="1"]) .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr:first-child{--_aclr-t:112px}
+html:not([data-u-toast-persistent="1"]) .bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr:first-child{--_aclr-t:112px}
 /* Alone it is in the middle, below the toast already but in a short window: as much more room under it as over it, so it
    stays in the middle, and never goes higher than that. */
-.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr[data-alone],
-html[dir="rtl"] .bd .app.r27.ib-on:not(.phn)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr[data-alone]{padding-bottom:calc(var(--_aclr-t) - 8px)}
+.bd .app.r27:not(.phn,.ib-on)>.main.akn[data-pw~="le899.98"]>.akn-l>.ng>.rq-done.aclr[data-alone]{padding-bottom:calc(var(--_aclr-t) - 8px)}
 /* That room eases as the list does, once it is in (`data-in`, asks/AllClear.tsx): never as it comes. */
 .bd .rq-done.aclr[data-in]{transition:padding var(--u-move) var(--u-ease)}
 .bd .phn .rq-done.aclr{margin:0;padding:40px 16px 32px;transition:padding var(--u-move) var(--u-ease)}

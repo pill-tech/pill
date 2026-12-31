@@ -109,7 +109,7 @@ let told: (() => void) | null = null;
 let at: HTMLElement | null = null;
 let foot: HTMLElement | null = null;
 const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(() => told?.()) : null;
-/** Its bar drawn a moment after it, or a pinned file taken over the window and back. */
+/** Its bar drawn a moment after it, a pinned file taken over the window and back, or the page turned to read the other way. */
 const drawn = typeof MutationObserver === "function" ? new MutationObserver(() => told?.()) : null;
 
 function watch(p: HTMLElement | null, b: HTMLElement | null): void {
@@ -124,6 +124,8 @@ function watch(p: HTMLElement | null, b: HTMLElement | null): void {
   const article = p.querySelector(":scope>.akv-a");
   if (article) drawn?.observe(article, { childList: true });
   drawn?.observe(p, { subtree: true, attributes: true, attributeFilter: ["data-placement"] });
+  // The pane changes sides, its size as it was.
+  drawn?.observe(document.documentElement, { attributes: true, attributeFilter: ["dir"] });
 }
 
 function follow(moved: () => void): () => void {
