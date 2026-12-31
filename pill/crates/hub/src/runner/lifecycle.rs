@@ -422,7 +422,9 @@ pub(super) mod begun_gate {
         open: Notify,
     }
 
-    static GATES: LazyLock<Mutex<HashMap<(ThreadId, At), Arc<Gate>>>> = LazyLock::new(Default::default);
+    type Gates = HashMap<(ThreadId, At), Arc<Gate>>;
+
+    static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Default::default);
 
     /// The next start of `thread` waits at `at` until it is let by.
     pub(in crate::runner) fn hold(thread: &ThreadId, at: At) -> Arc<Gate> {

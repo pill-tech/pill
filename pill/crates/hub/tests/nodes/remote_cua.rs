@@ -683,7 +683,7 @@ async fn a_stop_outlasts_its_thread_being_held_before_its_start_is_written() {
     let_go(&mut s.mac, &t).await;
     s.client.done("project.resume", json!({ "project": project }));
     s.studio.send(&call("r2", &t, None)).await;
-    let r = reply(&mut s.studio, "r2").await;
+    let r = tokio::time::timeout(Duration::from_secs(3), reply(&mut s.studio, "r2")).await.expect("a call after the stop is refused at once, never sent on");
     assert!(r.error.as_deref().unwrap().contains("stopped this thread's computer use"), "{r:?}");
     assert_eq!(written(&store, &t), 2, "the premise: its start is not written");
     assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");

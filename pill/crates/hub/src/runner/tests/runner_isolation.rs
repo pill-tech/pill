@@ -6630,7 +6630,10 @@ async fn a_start_the_record_moved_on_from_opens_no_turn_again() {
         }
         let mut next = None;
         if moves.ends_with("another") {
+            // Wanted of the record here: the runner, held, asks for none.
             say(&hub, &owner, &thread, "Third").await;
+            let wanted = pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false };
+            hub.record.hub(format!("third-{thread}"), Command::HubTurnWanted(wanted)).await.unwrap();
             next = Some(within("another turn begins", || async { row_of(&hub, &thread).await.turn.filter(|turn| Some(turn) != was.as_ref()) }).await);
         }
         assert_eq!(row_of(&hub, &thread).await.state == ThreadState::Running, next.is_some(), "the premise: {title}");
