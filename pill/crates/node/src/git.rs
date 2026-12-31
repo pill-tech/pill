@@ -2077,7 +2077,10 @@ mod tests {
                 eprintln!("SKIPPED: this user may read any file ({name})");
             } else {
                 let why = told(&at, name).await;
-                assert!(why.contains("Permission denied"), "{name}: {why}");
+                // (Linux opens a folder this user may not look into, and finds
+                // no repository in it: the error names it, not why.)
+                let named = name == "the repository" && why.contains("not a git repository: ") && why.contains("volume/repo");
+                assert!(named || why.contains("Permission denied"), "{name}: {why}");
             }
             std::fs::set_permissions(&shut, was).unwrap();
         }
