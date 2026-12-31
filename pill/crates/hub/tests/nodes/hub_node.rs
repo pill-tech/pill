@@ -1447,6 +1447,496 @@ async fn a_late_stopped_answer_for_an_earlier_turn_leaves_the_running_turn_alone
     assert_eq!(could_not_start(&mut client), 0, "nothing was refused");
 }
 
+/// Review 2 residual 1: a start answered as failed (not stopped) for an
+/// earlier turn, after a later turn has begun (sent again on a new line,
+/// or answered late): the turn running now is neither ended nor refused,
+/// and no notice says it could not start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_failed_answer_for_an_earlier_turn_leaves_the_running_turn_alone() {
+    let scratch = Scratch::new("failed-late-earlier-turn");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Two turns", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+    row_once(&mut node, &mut client, &thread, "the first turn's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "completed").await;
+    client.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    let second = a_turn(&mut node).await;
+    assert_eq!(second.message.text, "Second");
+    node.applied(&second.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, started()))).await;
+    let running = row_once(&mut node, &mut client, &thread, "the second turn, running", |row| row["state"] == "running" && row["turn"].is_string()).await;
+    // The first's start answered again, as failed.
+    node.send(&failed_start(&first)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "running", "the second turn runs on: {row}");
+    assert_eq!(row["turn"], running["turn"], "the same turn: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "nothing was refused");
+    // It ends as its own node says.
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 4, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+    let row = row_once(&mut node, &mut client, &thread, "the second turn's end", |row| row["state"] != "running").await;
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+}
+
+/// Step 3 P2-1: Stop is pressed while the node copying a turn's files is
+/// away, with nothing queued behind it. The node comes back without the
+/// turn: the stop settles it there and then and the thread runs nothing.
+/// A late failure answered for the stopped start (the old process's, cut
+/// off with the line) fails nothing: the turn stays ended interrupted, no
+/// notice says it could not start, and the next message runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_failure_for_a_start_stopped_as_its_node_came_back_says_nothing_could_not_start() {
+    let scratch = Scratch::new("stopped-away-late-failure");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let first = a_turn(&mut node).await;
+    // Cut off while the files copy; Stop is pressed meanwhile.
+    node.close().await;
+    node_away(&mut client);
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    // A fresh process dials back, holding no turn: the stop goes once more.
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let stop = a_stop(&mut node, &thread, "").await;
+    node.send(&stop_done(&stop)).await;
+    let settled = row_once(&mut node, &mut client, &thread, "the stopped turn's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "interrupted").await;
+    assert!(settled["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{settled}");
+    no_turn(&mut node, Duration::from_secs(2)).await;
+
+    // The old process's late answer: its start failed, not stopped.
+    node.send(&failed_start(&first)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_ne!(row["state"], "running", "{row}");
+    assert_eq!(row["last_turn"]["how"], "interrupted", "still ended as the member stopped it: {row}");
+    assert_eq!(row["last_turn"]["turn"], settled["last_turn"]["turn"], "no other turn ended: {row}");
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{row}");
+    assert_eq!(could_not_start(&mut client), 0, "no notice says the stopped turn could not start");
+    // A new message runs, refused for nothing.
+    client.done("thread.send", json!({ "thread": thread, "text": "Never mind, look at this" }));
+    let next = a_turn(&mut node).await;
+    assert_eq!(next.message.text, "Never mind, look at this");
+    run_well(&mut node, &tid, &next, 1).await;
+    let row = row_once(&mut node, &mut client, &thread, "the next turn's end", |row| row["state"] != "running").await;
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// The same late failure once the later turn is over too, and the thread
+/// runs nothing: the stopped start's message waits nowhere, and the last
+/// turn is another. Nothing fails: the last turn stays as it ended, no
+/// notice says anything could not start, and the next message runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_failure_for_a_stopped_start_after_a_later_turn_ended_says_nothing_could_not_start() {
+    let scratch = Scratch::new("stopped-late-failure-idle");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let first = a_turn(&mut node).await;
+    node.close().await;
+    node_away(&mut client);
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let stop = a_stop(&mut node, &thread, "").await;
+    node.send(&stop_done(&stop)).await;
+    row_once(&mut node, &mut client, &thread, "the stopped turn's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "interrupted").await;
+    // A later message runs to its end.
+    client.done("thread.send", json!({ "thread": thread, "text": "Then the photos" }));
+    let second = a_turn(&mut node).await;
+    assert_eq!(second.message.text, "Then the photos");
+    run_well(&mut node, &tid, &second, 1).await;
+    let over = row_once(&mut node, &mut client, &thread, "the second turn's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "completed").await;
+
+    // Only now the stopped start's answer: failed, not stopped.
+    node.send(&failed_start(&first)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_ne!(row["state"], "running", "{row}");
+    assert_eq!(row["last_turn"], over["last_turn"], "the last turn stays as it ended: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "no notice says the stopped turn could not start");
+    client.done("thread.send", json!({ "thread": thread, "text": "And the sound" }));
+    let next = a_turn(&mut node).await;
+    assert_eq!(next.message.text, "And the sound");
+}
+
+/// Step 3 Minor #2: a late failure (not stopped) answered on a run again's
+/// frame for an earlier turn, while a later held turn's run again is
+/// handed and its turn runs. That run again (in flight, held) is left as
+/// it is: it is neither put back nor ended, no notice says it could not
+/// start, and it runs to its end once its node takes it, run once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_failure_on_an_earlier_run_agains_frame_leaves_the_running_run_again_alone() {
+    let scratch = Scratch::new("failed-late-earlier-run-again");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_MS", "400"), ("PILL_HUB_RETRY_LEAST_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    // Held at a limit, run again, and run to its end.
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
+    let first = a_turn(&mut node).await;
+    run_to(&mut node, &tid, &first, 1, failed_with("429 Too Many Requests")).await;
+    let earlier = a_turn(&mut node).await;
+    assert_eq!(earlier.message.text, "Count the files");
+    assert_ne!(earlier.message.id, first.message.id, "a run again of its own");
+    run_well(&mut node, &tid, &earlier, 3).await;
+    row_once(&mut node, &mut client, &thread, "the run again's end", |row| row["state"] != "running" && row["last_turn"]["how"] == "completed").await;
+    // A second message, held at a limit too: its run again is handed.
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the folders" }));
+    let second = a_turn(&mut node).await;
+    assert_eq!(second.message.text, "Count the folders");
+    run_to(&mut node, &tid, &second, 5, failed_with("429 Too Many Requests")).await;
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, "Count the folders");
+    assert_ne!(again.id, earlier.id);
+    let running = row_once(&mut node, &mut client, &thread, "the second run again's turn, running", |row| row["state"] == "running" && row["turn"].is_string()).await;
+    assert!(!earlier.id.contains(running["turn"].as_str().unwrap()), "the earlier frame names an earlier turn: {} / {running}", earlier.id);
+
+    // The earlier run again's start answered late, as failed.
+    node.send(&failed_start(&earlier)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "running", "the run again's turn runs on: {row}");
+    assert_eq!(row["turn"], running["turn"], "the same turn: {row}");
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "nothing put back: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "nothing was refused");
+    // Its node takes the run again handed: it runs to its end, once.
+    run_well(&mut node, &tid, &again, 7).await;
+    let row = row_once(&mut node, &mut client, &thread, "the second run again's end", |row| row["state"] != "running").await;
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "run once, never left queued: {row}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// Answers `turn`'s start as failed (refused by the node), not stopped.
+fn failed_start(turn: &StartTurn) -> NodeFrame {
+    NodeFrame::Applied(Applied { id: turn.id.clone(), ok: false, error: Some("the node refused it".into()), stopped: false, rotated: false })
+}
+
+/// Welcomed as a node that says it speaks `features`.
+async fn welcomed_speaking(address: &str, node: &str, key: &str, features: &[&str]) -> StandIn {
+    match StandIn::hello_full(address, node, key, None, false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    }
+}
+
+/// Waits until the hub holds its only node as away.
+fn node_away(client: &mut Client) {
+    wait("the node, away", QUICK, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
+}
+
+/// Runs `turn` of `thread` on the node to its end, from `seq`: taken,
+/// begun, and ended well.
+async fn run_well(node: &mut StandIn, thread: &pill_proto::ThreadId, turn: &StartTurn, seq: u64) {
+    run_to(node, thread, turn, seq, ended(pill_proto::wire::TurnOutcome::Completed)).await;
+}
+
+/// Runs `turn` of `thread` on the node from `seq` to `end`, written
+/// nothing of its own.
+async fn run_to(node: &mut StandIn, thread: &pill_proto::ThreadId, turn: &StartTurn, seq: u64, end: pill_proto::wire::TurnMark) {
+    node.applied(&turn.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(thread, seq, started()))).await;
+    node.send(&NodeFrame::Entry(mark_piece(thread, seq + 1, end))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, thread, seq + 1)).await;
+}
+
+/// Review 2 residual 2 (c): Stop is pressed while the node copying a
+/// turn's files is away, and a second message waits behind it. The node
+/// comes back without the turn: the stop settles it there and then, the
+/// second message runs next, and a late failure answered for the stopped
+/// turn's start leaves that second turn running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_settled_as_its_node_comes_back_runs_the_next_message_and_a_late_failure_leaves_it_alone() {
+    let scratch = Scratch::new("stopped-away-next-message");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let first = a_turn(&mut node).await;
+    // Cut off while the files copy; a second message, then Stop.
+    node.close().await;
+    node_away(&mut client);
+    client.done("thread.send", json!({ "thread": thread, "text": "Then the photos" }));
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    // A fresh process dials back, holding no turn: the stop goes once
+    // more, and the second message runs next.
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let mut stop = None;
+    let second = loop {
+        match node.next(QUICK).await {
+            Ok(HubFrame::Interrupt(order)) if order.thread.as_str() == thread => {
+                node.send(&stop_done(&order)).await;
+                stop = Some(order);
+            }
+            Ok(HubFrame::StartTurn(turn)) if turn.message.text == "Then the photos" => break turn,
+            Ok(HubFrame::StartTurn(turn)) => panic!("a turn was sent where none may go: {} ({})", turn.message.text, turn.id),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) => panic!("the stop and the next message: {why}"),
+        }
+    };
+    assert!(stop.is_some(), "the stop went once more before the next turn");
+    assert_ne!(second.id, first.id);
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["last_turn"]["how"], "interrupted", "the stopped turn ended interrupted: {row}");
+    node.applied(&second.id).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    let running = row_once(&mut node, &mut client, &thread, "the second turn, running", |row| row["state"] == "running" && row["turn"].is_string()).await;
+    assert!(running["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{running}");
+
+    // The old process's late answer: its start failed.
+    node.send(&failed_start(&first)).await;
+    no_turn(&mut node, Duration::from_secs(2)).await;
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["state"], "running", "the second turn runs on: {row}");
+    assert_eq!(row["turn"], running["turn"], "the same turn: {row}");
+    assert_eq!(could_not_start(&mut client), 0, "nothing was refused");
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+    let row = row_once(&mut node, &mut client, &thread, "the second turn's end", |row| row["state"] != "running").await;
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+}
+
+/// Review 2 residual 2 (b), steers kept unsent: Stop is pressed while the
+/// node copying a turn's files is away, with a steer kept beside it. Back,
+/// the stop settles the turn first, and the steer is folded into the
+/// thread's next message (never into the stopped one), which runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_kept_beside_a_stop_settled_as_its_node_comes_back_runs_next() {
+    let scratch = Scratch::new("stopped-away-steer-unsent");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let first = a_turn(&mut node).await;
+    node.close().await;
+    node_away(&mut client);
+    client.done("thread.steer", json!({ "thread": thread, "text": "And the subtitles" }));
+    client.done("thread.interrupt", json!({ "thread": thread }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let mut stop = None;
+    let next = loop {
+        match node.next(QUICK).await {
+            Ok(HubFrame::Interrupt(order)) if order.thread.as_str() == thread => {
+                node.send(&stop_done(&order)).await;
+                stop = Some(order);
+            }
+            Ok(HubFrame::Steer(steer)) if steer.thread.as_str() == thread => panic!("a steer kept unsent was sent to no running turn: {}", steer.message.text),
+            Ok(HubFrame::StartTurn(turn)) if turn.thread.as_str() == thread => break turn,
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) => panic!("the stop and the next turn: {why}"),
+        }
+    };
+    assert!(stop.is_some(), "the stop went once more before the next turn");
+    assert_ne!(next.id, first.id);
+    assert!(next.message.text.contains("And the subtitles"), "the steer, folded into the next message: {}", next.message.text);
+    assert!(!next.message.text.contains("Look at this video"), "never joined to the stopped message: {}", next.message.text);
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// Review 2 residual 2 (b), durable steers sent: a member's steer went out
+/// into a turn whose files were still copying, the node was cut off, and a
+/// second was kept unsent behind it with the stop. Back on a node that
+/// reads `only_running`, both go again only for a running turn, the stop
+/// settles the stopped turn, and both, handed back once it ended, are
+/// folded into the thread's next messages and run: none lost, and neither
+/// joined to the stopped message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn durable_steers_sent_again_beside_a_stop_settled_as_its_node_comes_back_are_folded_after_it() {
+    const SENT_AGAIN: &[&str] = &["durable_steer", pill_proto::wire::STEER_ONLY_RUNNING_FEATURE];
+    let scratch = Scratch::new("stopped-away-steer-durable");
+    let hub = HubProcess::start(&scratch.dir, &[]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let mut node = welcomed_speaking(&hub.address(), &laptop, &key, SENT_AGAIN).await;
+    let thread = client.created("thread.create", json!({ "title": "The video", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Look at this video" }));
+    let first = a_turn(&mut node).await;
+    // Steered into the turn handed, never answered.
+    client.done("thread.steer", json!({ "thread": thread, "text": "Also the audio" }));
+    let sent = tokio::time::timeout(
+        QUICK,
+        node.until("the first steer", |frame| match frame {
+            HubFrame::Steer(steer) if steer.thread.as_str() == thread => Some(steer.clone()),
+            _ => None,
+        }),
+    )
+    .await
+    .expect("the first steer in time");
+    assert!(sent.message.text.contains("Also the audio"), "{}", sent.message.text);
+    node.close().await;
+    node_away(&mut client);
+    client.done("thread.steer", json!({ "thread": thread, "text": "And the subtitles" }));
+    client.done("thread.interrupt", json!({ "thread": thread }));
+
+    let mut node = welcomed_speaking(&hub.address(), &laptop, &key, SENT_AGAIN).await;
+    let mut stop = None;
+    let mut again = Vec::new();
+    while stop.is_none() || again.len() < 2 {
+        match node.next(QUICK).await {
+            Ok(HubFrame::Interrupt(order)) if order.thread.as_str() == thread => {
+                node.send(&stop_done(&order)).await;
+                stop = Some(order);
+            }
+            Ok(HubFrame::Steer(steer)) if steer.thread.as_str() == thread => {
+                assert!(steer.only_running, "sent again only for a running turn: {}", steer.message.text);
+                again.push(steer);
+            }
+            Ok(HubFrame::StartTurn(turn)) => panic!("a turn was sent before the steers were handed back: {} ({})", turn.message.text, turn.id),
+            Ok(HubFrame::Settings(settings)) => node.applied(&settings.id).await,
+            Ok(HubFrame::CreateThread(create)) => node.applied(&create.id).await,
+            Ok(HubFrame::Tools(tools)) => node.applied(&tools.id).await,
+            Ok(_) => {}
+            Err(why) => panic!("the stop and both steers, sent again: stop {stop:?}, steers {again:?}: {why}"),
+        }
+    }
+    assert_eq!(again[0].id, sent.id, "the steer sent before, again under its frame id, first");
+    assert!(again[1].message.text.contains("And the subtitles"), "the one kept unsent, right behind it: {}", again[1].message.text);
+    // The stopped turn settled as the node came back.
+    let (row, _) = client.thread(&thread);
+    assert_eq!(row["last_turn"]["how"], "interrupted", "{row}");
+    // No turn runs on the node: both are handed back, in order.
+    for steer in &again {
+        node.send(&NodeFrame::Applied(Applied { id: steer.id.clone(), ok: false, error: Some("the turn it was sent into ended before it could be given".into()), stopped: false, rotated: false })).await;
+    }
+    // Each runs: none lost, never the stopped message.
+    let mut said = String::new();
+    let mut seq = 1;
+    while !(said.contains("Also the audio") && said.contains("And the subtitles")) {
+        let turn = a_turn(&mut node).await;
+        assert_ne!(turn.id, first.id);
+        assert!(!turn.message.text.contains("Look at this video"), "the stopped message never runs: {}", turn.message.text);
+        said.push_str(&turn.message.text);
+        said.push('\n');
+        run_well(&mut node, &tid, &turn, seq).await;
+        seq += 2;
+        assert!(seq < 10, "the steers ran in time: {said}");
+    }
+    assert!(said.find("Also the audio") <= said.find("And the subtitles"), "in the order they were sent: {said}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+/// Review 2 residual 2 (a): a turn held at a limit is run again, and the
+/// hub's own stop (none asked by a member or an agent) cuts that run
+/// again's start short. Its message goes back at the head of the queue,
+/// not refused and with no notice: it runs again at once, with no new
+/// message sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_turns_run_again_cut_short_by_the_hubs_own_stop_runs_again_unrefused() {
+    let scratch = Scratch::new("held-run-again-quiet");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_MS", "400"), ("PILL_HUB_RETRY_LEAST_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
+    let first = a_turn(&mut node).await;
+    run_to(&mut node, &tid, &first, 1, failed_with("429 Too Many Requests")).await;
+    // Held, then run again with its own message.
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, "Count the files");
+    assert_ne!(again.message.id, first.message.id);
+    // Cut short by a stop of the hub's own.
+    node.send(&stopped_start(&again)).await;
+    let next = a_turn(&mut node).await;
+    assert_eq!(next.message.text, "Count the files", "its message, back at the head");
+    assert_ne!(next.id, again.id, "a turn of its own");
+    assert_eq!(could_not_start(&mut client), 0, "nothing failed");
+    run_well(&mut node, &tid, &next, 3).await;
+    let row = row_once(&mut node, &mut client, &thread, "the turn's end", |row| row["state"] != "running").await;
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "run once, never left queued: {row}");
+}
+
+/// Review 2 residual 2 (a), with a count: a message put back once already
+/// after a failed turn (`failed-`, counted) is held at a limit and its run
+/// again cut short by the hub's own stop. Put back at the head, it keeps
+/// its count: it runs again at once (not refused, no notice), and failing
+/// again it is let go as one put back already, so the message behind it
+/// runs next. Put back with no count, it would be kept and refused again,
+/// holding up the message behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_run_again_cut_short_by_the_hubs_own_stop_keeps_its_put_back_count() {
+    let scratch = Scratch::new("held-run-again-quiet-count");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_RETRY_MS", "400"), ("PILL_HUB_RETRY_LEAST_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (laptop, key) = hub.pair("My laptop");
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &laptop, &key).await;
+    let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
+    let tid = thread_id(&thread);
+    let broken = || failed_with("invalid configuration: an unknown option was given");
+    client.done("thread.send", json!({ "thread": thread, "text": "Count the files" }));
+    // Fails before its harness wrote anything: put back, counted, refused.
+    let first = a_turn(&mut node).await;
+    run_to(&mut node, &tid, &first, 1, broken()).await;
+    let refused = row_once(&mut node, &mut client, &thread, "the failed turn's end", |row| row["state"] != "running").await;
+    assert!(refused["queued"][0]["id"].as_str().is_some_and(|id| id.starts_with("failed-")), "{refused}");
+    // Something changes (a new message): the one put back runs first.
+    client.done("thread.send", json!({ "thread": thread, "text": "And the folders" }));
+    let second = a_turn(&mut node).await;
+    assert_eq!(second.message.text, "Count the files");
+    run_to(&mut node, &tid, &second, 3, failed_with("429 Too Many Requests")).await;
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, "Count the files", "run again with its own message");
+    // Cut short by a stop of the hub's own: back at the head, not refused.
+    node.send(&stopped_start(&again)).await;
+    let third = a_turn(&mut node).await;
+    assert_eq!(third.message.text, "Count the files", "back at the head, ahead of the message behind it");
+    assert_eq!(could_not_start(&mut client), 0, "nothing said it could not start");
+    // Failing again: let go as one put back already.
+    run_to(&mut node, &tid, &third, 5, broken()).await;
+    let fourth = a_turn(&mut node).await;
+    assert_eq!(fourth.message.text, "And the folders", "the message behind it runs next");
+    let notices = client.get("rows", json!({ "kind": "notice" })).to_string();
+    assert!(notices.contains("a message failed before the harness could answer it"), "let go with its count kept: {notices}");
+    assert_eq!(could_not_start(&mut client), 0);
+}
+
+fn failed_with(error: &str) -> pill_proto::wire::TurnMark {
+    pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Failed, error: Some(error.into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
+}
+
 /// A harness and an account serving `everyday`, a node welcomed, and a
 /// default model that runs nowhere yet (its harness is only offered): no
 /// other is put in its place, so what a thread made now names neither model

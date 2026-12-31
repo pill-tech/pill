@@ -7384,13 +7384,46 @@ impl Runner {
         true
     }
 
-    /// Whether a node's answer for a turn's frame (`frame_turn`) is of a
-    /// turn other than the one `thread` runs now: that one was cut, or
-    /// ended, before its node answered. A frame that names no turn (from
-    /// before they did), or a thread that runs none, is never said to be.
-    async fn answers_an_older_turn(&self, thread: &ThreadId, frame_turn: Option<&str>) -> bool {
-        let Some(answered) = frame_turn else { return false };
-        self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).is_some_and(|running| running.as_str() != answered)
+    /// Whether a node's refusal of a turn's frame (`message`, handed for
+    /// `frame_turn`) is of a turn over before its node answered, so it fails
+    /// nothing now:
+    /// - The thread runs another turn: the one refused was cut, or ended,
+    ///   and the next began. A frame that names no turn (from before they
+    ///   did) is never said to be of an older one here.
+    /// - The thread runs none, the hub no longer holds the frame as handed
+    ///   (what was last handed names another, or nothing), and its message
+    ///   waits nowhere (neither queued, nor the hub's run again): say a stop
+    ///   settled as its node came back, and what ran after it over too. A
+    ///   held turn's run again still in flight is never so: its message left
+    ///   the queue on its first try, and its failure puts it back.
+    async fn answers_an_older_turn(&self, thread: &ThreadId, frame_turn: Option<&str>, message: &str) -> bool {
+        let row = self.thread(thread).await;
+        if let Some(row) = row.as_ref().filter(|row| row.state == ThreadState::Running) {
+            return frame_turn.is_some_and(|answered| row.turn.as_ref().is_some_and(|running| running.as_str() != answered));
+        }
+        let held = self.in_flight.get(thread).is_some_and(|flight| flight.held && message.starts_with(AGAIN));
+        // One that names no turn, the frame or what is kept of it, is taken
+        // as still handed.
+        let still_handed = self.transcripts.view(thread).is_some_and(|view| {
+            let (turn, sent) = sent_parts(&view.sent);
+            sent == message && (turn.is_none() || frame_turn.is_none() || turn == frame_turn)
+        });
+        let waits = row.is_some_and(|row| row.queued.iter().any(|queued| queued.id == message)) || self.again.get(thread).is_some_and(|again| again.id == message);
+        !held && !still_handed && !waits
+    }
+
+    /// Lets go of what was kept for the start of a turn that is over
+    /// ([`Runner::answers_an_older_turn`]), unless its message was handed
+    /// since for another turn: that one's own answer settles it.
+    fn forget_older_start(&mut self, thread: &ThreadId, frame_turn: Option<&str>, message: &str) {
+        let handed_since = self.transcripts.view(thread).is_some_and(|view| {
+            let (turn, sent) = sent_parts(&view.sent);
+            sent == message && turn != frame_turn
+        });
+        if !handed_since {
+            self.openings.remove(message);
+            self.project_pulses_pending.remove(message);
+        }
     }
 
     /// `node`'s answer to an order the hub sent it.
@@ -7460,10 +7493,12 @@ impl Runner {
                 }
             }
             // A refusal of a turn over since, come late: the turn that runs
-            // now is not the one refused, so nothing of it is let go, failed
-            // or ended ([`Runner::answers_an_older_turn`]).
-            "turn" if !applied.ok && !stopped && self.answers_an_older_turn(&thread, frame_turn).await => {
-                eprintln!("pill-hub: a node refused a turn of thread {thread} that is over ({}); the one running now is left as it is", applied.error.as_deref().unwrap_or("no reason given"));
+            // now, if any, is not the one refused, so nothing of it is let
+            // go, failed or ended, and no notice says it could not start
+            // ([`Runner::answers_an_older_turn`]).
+            "turn" if !applied.ok && !stopped && Box::pin(self.answers_an_older_turn(&thread, frame_turn, rest)).await => {
+                self.forget_older_start(&thread, frame_turn, rest);
+                eprintln!("pill-hub: a node refused a turn of thread {thread} that is over ({}); the thread is left as it is", applied.error.as_deref().unwrap_or("no reason given"));
             }
             "turn" if rest.starts_with(AGAIN) => {
                 self.rotation_answered(&thread, frame_turn, rest, applied.ok, applied.rotated).await;
