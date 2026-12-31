@@ -1278,14 +1278,14 @@ fn a_turns_skills_land_in_its_own_folder_whenever_its_working_folder_is_shared()
 
     // Its own folder: laid out there.
     let own = row(parent, &parent_folder, None, "mock");
-    assert!(lay_out_on_disk(&given("parents"), false, &own, &settings, &paths, false, false, &cache, Some(&[][..])).changed);
+    assert!(lay_out_on_disk(&given("parents"), false, &own, &settings, &paths, false, false, &cache, Some(&[][..]), None).changed);
     assert!(parent_folder.join(&active).join("parents/SKILL.md").is_file());
 
     // A helper in its parent's folder: in its own folder of them, read only;
     // the parent's are never taken away.
     let help = row(helper, &parent_folder, Some(parent), "mock");
     assert!(shares_folder(&paths, &help, false));
-    lay_out_on_disk(&given("helpers"), false, &help, &settings, &paths, false, false, &cache, Some(&[][..]));
+    lay_out_on_disk(&given("helpers"), false, &help, &settings, &paths, false, false, &cache, Some(&[][..]), None);
     let helper_own = crate::harness_tools::hub_skills_own(&paths, helper);
     assert!(helper_own.join(&active).join("helpers/SKILL.md").is_file());
     assert_eq!(mode(&helper_own.join(&active).join("helpers/SKILL.md")), 0o444);
@@ -1296,7 +1296,7 @@ fn a_turns_skills_land_in_its_own_folder_whenever_its_working_folder_is_shared()
     let members = dir.join("members-checkout");
     std::fs::create_dir_all(&members).unwrap();
     let reader = row("thr_01JD0000000000000000000003", &members, None, "mock");
-    lay_out_on_disk(&given("readers"), false, &reader, &settings, &paths, false, false, &cache, Some(&[][..]));
+    lay_out_on_disk(&given("readers"), false, &reader, &settings, &paths, false, false, &cache, Some(&[][..]), None);
     assert!(std::fs::read_dir(&members).unwrap().next().is_none(), "the member's checkout untouched");
     assert!(crate::harness_tools::hub_skills_own(&paths, "thr_01JD0000000000000000000003").join(&active).join("readers/SKILL.md").is_file());
 
@@ -1305,12 +1305,12 @@ fn a_turns_skills_land_in_its_own_folder_whenever_its_working_folder_is_shared()
     let workspace = dir.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let boxed = row("thr_01JD0000000000000000000004", &workspace, None, "mock");
-    lay_out_on_disk(&given("boxed"), false, &boxed, &settings, &paths, true, false, &cache, Some(&[][..]));
+    lay_out_on_disk(&given("boxed"), false, &boxed, &settings, &paths, true, false, &cache, Some(&[][..]), None);
     assert!(workspace.join(&active).join("boxed/SKILL.md").is_file());
     let boxed_helper = row("thr_01JD0000000000000000000005", &workspace, Some("thr_01JD0000000000000000000004"), "mock");
-    lay_out_on_disk(&[], false, &boxed_helper, &settings, &paths, true, false, &cache, Some(&[][..]));
+    lay_out_on_disk(&[], false, &boxed_helper, &settings, &paths, true, false, &cache, Some(&[][..]), None);
     assert!(workspace.join(&active).join("boxed/SKILL.md").is_file(), "a helper given none never prunes the workspace");
-    let changed = lay_out_on_disk(&[], false, &boxed, &settings, &paths, true, false, &cache, Some(&[][..]));
+    let changed = lay_out_on_disk(&[], false, &boxed, &settings, &paths, true, false, &cache, Some(&[][..]), None);
     assert!(changed.changed && !workspace.join(&active).join("boxed").exists(), "its own thread's next turn, given none, does");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1339,7 +1339,7 @@ fn a_turn_given_no_skill_is_passed_over_only_where_none_is_left() {
     std::fs::create_dir_all(&folder).unwrap();
     let own = row(thread, &folder, None, "mock");
     let passed = |row: &crate::store::ThreadRow| nothing_to_lay_out(row, &settings, &paths, false, true);
-    let lay = |skills: &[(ResolvedSkill, Option<PathBuf>)]| lay_out_on_disk(skills, false, &own, &settings, &paths, false, true, &cache, Some(&[][..]));
+    let lay = |skills: &[(ResolvedSkill, Option<PathBuf>)]| lay_out_on_disk(skills, false, &own, &settings, &paths, false, true, &cache, Some(&[][..]), None);
 
     // Made a moment ago: nothing there, nothing to do, and doing it anyway
     // changes nothing.
