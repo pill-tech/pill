@@ -332,6 +332,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       if (!allowRemint || !readRanOut(status) || !host?.remintFileUrl || !isTicketAddress(url) || !guard.take(untrack(shownView))) throw e;
       const again = await host.remintFileUrl();
       if (!again) throw e;
+      // The file may be read over pill.link by now: its fresh address is then held on this device, and never fetched.
+      const moved = await readHeldPdfBytes(again, wholeReads.signal);
+      if (moved) return moved;
+      if (!isTicketAddress(again)) throw e;
       return sharedPdfBytes.read(again, () => fetchWhole(again));
     }
   };
@@ -358,9 +362,10 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     fileUrl,
     (url) => {
       // The address this document's own reader just minted again (a ticket that ran out mid-document): the document
-      // stays open, its page where it was, and reads on from the fresh address.
+      // stays open, its page where it was, and reads on from the fresh address. One held on this device instead (the file
+      // is read over pill.link by now) is no address to fetch: the document is opened again from there, on the same page.
       const r = reader;
-      if (url && r && untrack(doc) && untrack(shownView) === opened && (r.url === url || r.isReminting)) {
+      if (isTicketAddress(url) && r && untrack(doc) && untrack(shownView) === opened && (r.url === url || r.isReminting)) {
         r.adopt(url);
         return;
       }
