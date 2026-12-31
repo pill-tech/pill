@@ -165,6 +165,8 @@ const lines = (size) => `(() => {
     tall: [...new Set([...rows, all].map((el) => Math.round(box(el).height)))],
   };
 })()`;
+/** The notice at rest: a sheet opens a little small (unified.css, `u-in-c`), and all on it measures so until it is in. */
+const STILL = `document.querySelector(${J(OPEN)})?.getAnimations().every((a) => a.playState !== "running")`;
 const inLine = (size, rows) => ({ starts: Array(rows).fill(0), ends: Array(rows).fill(0), tall: [size.finger ? 44 : 36] });
 const WHEN = /^\d{1,2} \w{3} \d{4}, \d\d:\d\d$/;
 
@@ -201,6 +203,10 @@ function hands(app) {
       await new Promise((r) => setTimeout(r, 700));
       await app.shot(join(SHOTS, `${name}.png`));
     },
+    drawn: async (size) => {
+      await app.until(STILL, 5_000);
+      return app.run(lines(size));
+    },
     // Whole on the screen, its sheet come to rest: nothing the notice draws is cut or runs the page sideways.
     fits: async (what) => {
       const spilt = () => app.run(`(() => {
@@ -220,7 +226,7 @@ function hands(app) {
 test("a new device is signed out from its notice, at every size", { timeout: 480_000 }, async (t) => {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
-  const { press, shot, fits } = hands(app);
+  const { press, shot, fits, drawn } = hands(app);
   try {
     for (const size of SIZES) {
       for (const mode of MODES) {
@@ -244,7 +250,7 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
         assert.match(facts["Signed in as"], /^SSam$/, "its member, with their letter");
         assert.match(facts["First signed in"], WHEN);
         assert.equal(devices, `Devices${rows(app.hub, "device").filter((d) => !d.revoked).length} signed in`);
-        assert.deepEqual(await app.run(lines(size)), inLine(size, 3), `${as}: one line down its start, one down its end`);
+        assert.deepEqual(await drawn(size), inLine(size, 3), `${as}: one line down its start, one down its end`);
         assert.deepEqual(await app.run(LOOK), { radius: "16px", border: "0px", shadow: "none", stands: true, capsule: true, told: ["ink", "paper"] }, `${as}: a soft card, its state told from it`);
         const text = await app.run(`document.querySelector(${J(OPEN)}).textContent`);
         assert.match(text, /A new device signed in/);
@@ -288,7 +294,7 @@ test("a new device is signed out from its notice, at every size", { timeout: 480
 test("a new device that signed itself out is still told of, with nothing left but Dismiss, at every size", { timeout: 480_000 }, async (t) => {
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
-  const { press, shot, fits } = hands(app);
+  const { press, shot, fits, drawn } = hands(app);
   try {
     for (const size of SIZES) {
       for (const mode of MODES) {
@@ -309,7 +315,7 @@ test("a new device that signed itself out is still told of, with nothing left bu
         const { facts, devices: _, ...card } = await app.run(CARD);
         assert.deepEqual(card, { name, runs: `${said.os}, ${said.client}`, state: "Signed out", icon }, `${as}: the device`);
         assert.deepEqual(Object.keys(facts), ["Signed in as", "First signed in", "Last active"], `${as}: when it was last on the line`);
-        assert.deepEqual(await app.run(lines(size)), inLine(size, 4), `${as}: its state's bare words end where the values do`);
+        assert.deepEqual(await drawn(size), inLine(size, 4), `${as}: its state's bare words end where the values do`);
         assert.equal(await app.run(`!!${button(OPEN, "Sign out device")} || !!document.querySelector(${J(`${OPEN} ${NOTE}`)})`), false, "nothing left to sign out, and no reason it cannot be dismissed");
         await fits(`${as}: the notice of a device signed out`);
         await shot(`${as}-9-signed-out-notice`);
@@ -400,7 +406,7 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
   t.after(() => void (hubEnv === undefined ? delete process.env.PILL_DEMO_HUB_ENV : (process.env.PILL_DEMO_HUB_ENV = hubEnv)));
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "i18n_chinese" });
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
-  const { press, shot, fits } = hands(app);
+  const { press, shot, fits, drawn } = hands(app);
   const open = async (size, mode, notice) => {
     await at(app, size, mode);
     const face = faceOf(size, notice);
@@ -435,7 +441,7 @@ test("whatever a device says of itself, or nothing, its card holds it", { timeou
       assert.equal(card.name, "Sam's MacBook");
       assert.deepEqual([Object.keys(card.facts)[0], card.facts["Original name"]], ["Original name", "Unknown phone"], `${size.name}: the name it came in by`);
       assert.equal(await app.run(`document.querySelector(${J(`${OPEN} ${NOTE}`)}).textContent.trim()`), UNKNOWN);
-      assert.deepEqual(await app.run(lines(size)), inLine(size, 4), `${size.name}: a line of its own among the others`);
+      assert.deepEqual(await drawn(size), inLine(size, 4), `${size.name}: a line of its own among the others`);
       await fits(`${size.name}: a device renamed since`);
       await shot(`${size.name}-dark-12-renamed-notice`);
     }
