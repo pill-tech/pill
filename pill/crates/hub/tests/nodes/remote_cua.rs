@@ -169,6 +169,35 @@ fn pip(thread: &ThreadId, seq: u64) -> NodeFrame {
     })
 }
 
+/// Sends `thread` a message, and returns the turn `node` is handed for it,
+/// taken there or not as `takes` says: its start is still to be written.
+async fn handed(client: &mut Client, node: &mut StandIn, thread: &str, takes: bool) -> StartTurn {
+    let id = thread_id(thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Use the desktop" }));
+    let turn = node.until("a turn", |f| turn_of(f).filter(|t| t.thread == id)).await;
+    if takes {
+        node.applied(&turn.id).await;
+    }
+    turn
+}
+
+/// Writes a mark of `thread`'s turns, and waits until the hub has it.
+async fn marks(node: &mut StandIn, thread: &ThreadId, seq: u64, mark: pill_proto::wire::TurnMark) {
+    node.send(&NodeFrame::Entry(mark_piece(thread, seq, mark))).await;
+    let id = thread.clone();
+    node.until("a mark, acknowledged", move |frame| acked(frame, &id, seq)).await;
+}
+
+/// Waits until `mac` is told that `thread`'s turn is over.
+async fn let_go(mac: &mut StandIn, thread: &ThreadId) {
+    let id = thread.clone();
+    mac.until("the end of the thread's turn", move |f| match f {
+        HubFrame::CuaRemoteTurnEnded(e) if e.thread == id => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
 /// Starts a turn of a new thread on `node`, and returns the thread.
 async fn running(client: &mut Client, node: &mut StandIn, node_id: &str, title: &str, extra: Value) -> (String, ThreadId) {
     let mut args = json!({ "title": title, "harness": "a-harness", "target": format!("node:{node_id}") });
@@ -442,6 +471,111 @@ async fn a_thread_drives_another_machine_through_the_hub_and_only_as_the_hub_all
     })
     .await;
     drop(lab);
+}
+
+/// `itm_01MB648Z3NA4H0A7NSRJQ7TSFP`: a node sends what its harness asks
+/// ahead of the pieces of its list, so a turn's first calls may be read long
+/// before its start is written. They are passed on, in one turn from the
+/// first of them to its end: under one mark, held to the member's stop past
+/// its start, let go of as it ends, and never taken for the next one's. The
+/// studio takes none of the hub's MCP servers: a turn given none is known as
+/// well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_read_before_its_turns_start_is_written_is_passed_on_in_that_turn() {
+    let mut s = stops("remote-cua-ahead").await;
+    let thread = s.client.created("thread.create", json!({ "title": "Calls at once", "harness": "a-harness", "target": format!("node:{}", s.studio_id) }));
+    let t = thread_id(&thread);
+
+    // No turn of it was ever sent: nothing to call in.
+    s.studio.send(&call("r0", &t, None)).await;
+    assert!(!reply(&mut s.studio, "r0").await.ok, "a thread with no turn drives nothing");
+
+    handed(&mut s.client, &mut s.studio, &thread, true).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    let first = req.turn_mark.expect("the hub's turn");
+    assert!(first < 0 && req.thread == t, "no piece's number, nor the caller's: {req:?}");
+    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+    assert!(reply(&mut s.studio, "r1").await.ok);
+
+    // Its start is written: the same turn to the machine.
+    marks(&mut s.studio, &t, 1, started()).await;
+    s.studio.send(&call("r2", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    assert_eq!(req.turn_mark, Some(first), "one turn, before its start and after");
+    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+    assert!(reply(&mut s.studio, "r2").await.ok);
+
+    // It ends: the machine lets go, and no call goes until the next.
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    let_go(&mut s.mac, &t).await;
+    s.studio.send(&call("r3", &t, None)).await;
+    assert!(reply(&mut s.studio, "r3").await.error.as_deref().unwrap().contains("turn has ended"));
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    // The next is stopped by the member ahead of its start: held to it once
+    // that is written too.
+    handed(&mut s.client, &mut s.studio, &thread, true).await;
+    s.studio.send(&call("r4", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    let second = req.turn_mark.expect("the hub's turn");
+    assert!(second < 0 && second != first, "another turn, another mark: {second} after {first}");
+    s.client.done("thread.cua_stop", json!({ "thread": thread }));
+    assert!(reply(&mut s.studio, "r4").await.error.as_deref().unwrap().contains("stopped"));
+    cut_and_stopped(&mut s.mac, &req.req_id, &t).await;
+    s.studio.send(&call("r5", &t, None)).await;
+    assert!(reply(&mut s.studio, "r5").await.error.as_deref().unwrap().contains("stopped this thread's computer use"));
+    marks(&mut s.studio, &t, 3, started()).await;
+    s.studio.send(&call("r6", &t, None)).await;
+    assert!(reply(&mut s.studio, "r6").await.error.as_deref().unwrap().contains("stopped this thread's computer use"), "stopped for all of the turn");
+    marks(&mut s.studio, &t, 4, ended(TurnOutcome::Completed)).await;
+    let_go(&mut s.mac, &t).await;
+    wait("its second turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    // The stop was that turn's alone.
+    handed(&mut s.client, &mut s.studio, &thread, true).await;
+    s.studio.send(&call("r7", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    assert!(req.turn_mark.is_some_and(|mark| mark < 0 && mark != first && mark != second), "{req:?}");
+}
+
+/// A turn whose call went ahead of its start, and that is stopped before it
+/// ever begins, has no piece to say it is over: the record does. The call
+/// under way ends, the machine lets go, and no call goes after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_that_never_began_lets_go_of_the_machine_it_drove() {
+    let mut s = stops("remote-cua-never-began").await;
+    let thread = s.client.created("thread.create", json!({ "title": "Never begins", "harness": "a-harness", "target": format!("node:{}", s.studio_id) }));
+    let t = thread_id(&thread);
+    let turn = handed(&mut s.client, &mut s.studio, &thread, false).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+
+    s.client.done("thread.interrupt", json!({ "thread": thread }));
+    let id = t.clone();
+    let stop = s
+        .studio
+        .until("the stop", move |f| match f {
+            HubFrame::Interrupt(order) if order.thread == id => Some(order.id.clone()),
+            _ => None,
+        })
+        .await;
+    s.studio.send(&NodeFrame::Applied(pill_proto::wire::Applied { id: turn.id.clone(), ok: false, error: Some("stopped before it began".into()), stopped: true, rotated: false })).await;
+    s.studio.applied(&stop).await;
+    wait("its turn over in the record", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    let r = reply(&mut s.studio, "r1").await;
+    assert!(!r.ok && r.error.as_deref().unwrap().contains("turn has ended"), "{r:?}");
+    let hub_id = req.req_id.clone();
+    s.mac
+        .until("the cancel of the call under way", move |f| match f {
+            HubFrame::CuaRpcCancel(c) if c.req_id == hub_id => Some(()),
+            _ => None,
+        })
+        .await;
+    let_go(&mut s.mac, &t).await;
+    s.studio.send(&call("r2", &t, None)).await;
+    assert!(reply(&mut s.studio, "r2").await.error.as_deref().unwrap().contains("turn has ended"));
 }
 
 // --- a real cloud sandbox's link -------------------------------------------
@@ -877,20 +1011,32 @@ async fn a_cloud_sandboxs_thread_drives_a_machine_over_its_own_link() {
     let (first_targets, first_turn) = (seen.iter().position(|f| f == "cua_targets").unwrap(), seen.iter().position(|f| f == "start_turn").unwrap());
     assert!(first_targets < first_turn, "{seen:?}");
     conn.send(&NodeFrame::Applied(pill_proto::wire::Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+    // Its first call is read before its turn's start: passed on all the same.
+    let mut waited = Vec::new();
+    conn.send(&call("s0", &t, None)).await;
+    let req = tokio::select! {
+        req = asked(&mut mac) => req,
+        early = conn.until("an early answer", &mut waited, |f| if let HubFrame::CuaRpcReply(r) = f { (r.req_id == "s0").then(|| r.clone()) } else { None }) => panic!("answered before the machine was asked: {early:?}"),
+    };
+    let mark = req.turn_mark.expect("the hub's turn");
+    assert!(mark < 0 && req.thread == t, "{req:?}");
+    mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+    let r = conn.until("its answer", &mut waited, |f| if let HubFrame::CuaRpcReply(r) = f { (r.req_id == "s0").then(|| r.clone()) } else { None }).await;
+    assert!(r.ok, "{r:?}");
     let first = conn.have.iter().find(|a| a.thread == t).map_or(0, |a| a.seq) + 1;
     conn.send(&NodeFrame::Entry(mark_piece(&t, first, started()))).await;
     let mut acked_seen = Vec::new();
     let tt = t.clone();
     conn.until("its turn's start, taken", &mut acked_seen, move |f| acked(f, &tt, first)).await;
 
-    // Its call goes to the MacBook, the only machine it may drive.
-    let mut waited = Vec::new();
+    // Its call goes to the MacBook, the only machine it may drive, in the
+    // same turn as the one before its start.
     conn.send(&call("s1", &t, None)).await;
     let req = tokio::select! {
         req = asked(&mut mac) => req,
         early = conn.until("an early answer", &mut waited, |f| if let HubFrame::CuaRpcReply(r) = f { (r.req_id == "s1").then(|| r.clone()) } else { None }) => panic!("answered before the machine was asked: {early:?}"),
     };
-    assert_eq!((req.thread.clone(), req.turn_mark), (t.clone(), Some(first as i64)));
+    assert_eq!((req.thread.clone(), req.turn_mark), (t.clone(), Some(mark)));
     mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [{ "type": "text", "text": "done" }] })))).await;
     let r = conn.until("its answer", &mut waited, |f| if let HubFrame::CuaRpcReply(r) = f { (r.req_id == "s1").then(|| r.clone()) } else { None }).await;
     assert!(r.ok, "{r:?}");

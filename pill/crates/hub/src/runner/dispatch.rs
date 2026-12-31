@@ -2577,7 +2577,7 @@ impl Runner {
     /// since. A record that cannot be read gives none.
     pub(super) async fn turn_mcp_servers(&self, row: &Thread, judged: Judged, node: &NodeId, in_sandbox: bool, provider: Option<pill_proto::SandboxProviderId>, vm: bool) -> Vec<pill_proto::ResolvedMcpServer> {
         if !self.mcp_hub.speaks(node) {
-            self.mcp_hub.give(node, &row.id, None, None, &[]);
+            self.mcp_hub.give(node, &row.id, row.turn.as_ref().map(|turn| (turn, judged)), None, &[]);
             return Vec::new();
         }
         let provider = provider.filter(|_| in_sandbox);

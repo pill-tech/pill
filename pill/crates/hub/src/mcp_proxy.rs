@@ -678,6 +678,59 @@ impl TurnHeld {
     }
 }
 
+/// A thread's turn as the place that runs it holds it, from when it was
+/// dispatched there to its end ([`McpHub::turn_held`]), for what the hub
+/// passes on in that turn beside MCP calls (`remote_cua`). A node sends what
+/// its harness asks ahead of the pieces of its list, so a turn's first calls
+/// may be read well before its start is.
+#[derive(Clone, Debug)]
+pub struct HeldTurn {
+    caller: NodeId,
+    held: TurnHeld,
+    /// The turn dispatched there that it is, where that is known: none for
+    /// one its node began by itself.
+    id: Option<TurnId>,
+}
+
+impl HeldTurn {
+    /// The turn `view` shows open at `caller`, if one is.
+    pub fn open(view: &ThreadView, caller: &NodeId) -> Option<HeldTurn> {
+        let mark = CallMark::of(Some(view), caller);
+        matches!(mark, CallMark::Open(_)).then(|| HeldTurn { caller: caller.clone(), held: TurnHeld { mark, turn: None }, id: None })
+    }
+
+    /// Brings it up to `view`: false once it is over there. Open, its start
+    /// alone says so, whatever its place's link does meanwhile.
+    pub fn stands(&mut self, view: Option<&ThreadView>) -> bool {
+        match self.held.mark {
+            CallMark::Open(seq) => view.is_some_and(|view| view.turn_open && view.started_seq as i64 == seq),
+            CallMark::Before { .. } => self.held.stands(view, &self.caller),
+        }
+    }
+
+    /// The piece that started it, once that is written.
+    pub fn started(&self) -> Option<i64> {
+        match self.held.mark {
+            CallMark::Open(seq) => Some(seq),
+            CallMark::Before { .. } => None,
+        }
+    }
+
+    /// The turn it is, while its start is not written: the transcript alone
+    /// cannot say then that it was ended or stopped before it began, so the
+    /// record is asked whether it runs that very turn.
+    pub fn ahead(&self) -> Option<&TurnId> {
+        self.id.as_ref().filter(|_| self.started().is_none())
+    }
+
+    /// Whether `other` is the same turn, both brought up to the same view.
+    pub fn is(&self, other: &HeldTurn) -> bool {
+        let named_apart = matches!((&self.id, &other.id), (Some(one), Some(other)) if one != other);
+        let elsewhere = self.started().is_none() && self.caller != other.caller;
+        self.started() == other.started() && !named_apart && !elsewhere
+    }
+}
+
 /// A server a turn was given, by the name it was given it as: what its
 /// harness calls it by until the turn ends, whatever the record would name
 /// it by since (its profile renamed, a sibling signed in or out).
@@ -1175,6 +1228,10 @@ struct State {
     /// forgotten only past [`GIVEN_MOST`] or as it is given anew.
     given: HashMap<(NodeId, ThreadId), Given>,
     order: VecDeque<(NodeId, ThreadId)>,
+    /// The last turn of each thread sent to a node or link, given servers or
+    /// none ([`McpHub::turn_held`]): kept and bounded as `given` is.
+    dispatched: HashMap<(NodeId, ThreadId), GivenTurn>,
+    dispatched_order: VecDeque<(NodeId, ThreadId)>,
     /// How many times a thread was given nothing in place of what it was
     /// ([`State::note_nothing_given`]), and at which of them each last was:
     /// at most [`GIVEN_MOST`] are kept, and `nothing_given_before` stands for
@@ -1499,6 +1556,22 @@ impl State {
             if let Some(oldest) = self.order.pop_front() {
                 self.given.remove(&oldest);
                 self.opened.remove(&oldest);
+            }
+        }
+    }
+
+    /// Notes the turn sent to `key`, in place of the last one there; none as
+    /// its thread left. Past [`GIVEN_MOST`] the oldest go.
+    fn note_dispatched(&mut self, key: &(NodeId, ThreadId), turn: Option<GivenTurn>) {
+        if self.dispatched.remove(key).is_some() {
+            self.dispatched_order.retain(|held| held != key);
+        }
+        let Some(turn) = turn else { return };
+        self.dispatched.insert(key.clone(), turn);
+        self.dispatched_order.push_back(key.clone());
+        while self.dispatched_order.len() > GIVEN_MOST {
+            if let Some(oldest) = self.dispatched_order.pop_front() {
+                self.dispatched.remove(&oldest);
             }
         }
     }
@@ -2942,18 +3015,38 @@ impl McpHub {
 
     /// Notes what a turn of `thread` sent to `node` was given, and the turn
     /// it was dispatched for, as that was judged to be sent, in place of what
-    /// its last turn there was.
+    /// its last turn there was. The turn is noted given nothing too
+    /// ([`McpHub::turn_held`]).
     pub fn give(&self, node: &NodeId, thread: &ThreadId, turn: Option<(&TurnId, Judged)>, runtime: Option<&EffectiveRuntime>, servers: &[ResolvedMcpServer]) {
         let mark = CallMark::dispatched(self.transcripts.view(thread).as_ref());
         let mut state = self.state();
         let key = (node.clone(), thread.clone());
+        let turn = turn.map(|(id, judged)| GivenTurn { id: id.clone(), mark, ended_seq: judged.ended_seq, cut: judged.cut && state.may_have_run(thread, id), noted: 0 });
+        state.note_dispatched(&key, turn.clone());
         let Some(runtime) = runtime.filter(|_| !servers.is_empty()) else {
             state.note_nothing_given(key);
             return;
         };
-        let turn = turn.map(|(id, judged)| GivenTurn { id: id.clone(), mark, ended_seq: judged.ended_seq, cut: judged.cut && state.may_have_run(thread, id), noted: 0 });
         let given = Given::of(runtime.clone(), servers, turn);
         state.note_given(key, given);
+    }
+
+    /// The turn of `thread` that `caller` runs, by `view`: the one open there,
+    /// or the one sent there whose start is not written yet (as a message of
+    /// its harness for a server is let through, [`McpHub::forward`]). None
+    /// between turns, for a place that does not run it, or for a turn the hub
+    /// forgot it sent (a restart) until its start is written.
+    pub fn turn_held(&self, view: &ThreadView, caller: &NodeId, thread: &ThreadId) -> Option<HeldTurn> {
+        if !view.held_by(caller) {
+            return None;
+        }
+        let sent = self.state().dispatched.get(&(caller.clone(), thread.clone())).filter(|turn| turn.may_start(Some(view), caller)).cloned();
+        let id = sent.as_ref().map(|turn| turn.id.clone());
+        if let Some(open) = HeldTurn::open(view, caller) {
+            return Some(HeldTurn { id, ..open });
+        }
+        let turn = sent?;
+        Some(HeldTurn { caller: caller.clone(), held: TurnHeld { mark: CallMark::dispatched(Some(view)), turn: Some(turn) }, id })
     }
 
     /// What the last turn of `thread` sent to `node` was given.
@@ -21392,6 +21485,65 @@ mod tests {
                 assert_eq!(method, Some("tools/list"), "its tools are asked for first");
             }
         }
+    }
+
+    /// `itm_01MB648Z3NA4H0A7NSRJQ7TSFP`: a turn is held at the place it was
+    /// sent to from then, given servers or none, to its end, as one turn
+    /// before its start is written and after; never by another place, nor
+    /// between turns, and the next sent there is another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_is_held_where_it_was_sent_from_then_to_its_end() {
+        let at = AwayHost::new("turn-held").await;
+        let view = || at.hub.transcripts.view(&at.thread).unwrap();
+        let held = |by: &NodeId| at.hub.turn_held(&view(), by, &at.thread);
+        assert!(held(&at.caller).is_none(), "none was sent there");
+        let (turn, runtime, _) = at.run_a_turn().await;
+        at.give(at.judged(), &turn, &runtime, &[]);
+        let mut first = held(&at.caller).expect("sent there, given nothing");
+        assert_eq!((first.ahead(), first.started()), (Some(&turn), None));
+        assert!(held(&at.host).is_none(), "another place's");
+
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
+        assert!(first.stands(Some(&view())) && first.is(&held(&at.caller).unwrap()), "its start is that turn's");
+        assert_eq!((first.ahead(), first.started()), (None, Some(1)), "the transcript's to say from then on");
+
+        written(&at.hub, &at.caller, &at.thread, 2, vec![turn_ended_of(&turn)]).await;
+        assert!(!first.stands(Some(&view())) && held(&at.caller).is_none(), "over");
+
+        // The next, sent and not begun, then another in its place: apart by
+        // name alone.
+        let next: TurnId = id("trn_", 8);
+        at.give(at.judged(), &next, &runtime, &[]);
+        let mut second = held(&at.caller).expect("the next, sent there");
+        let other: TurnId = id("trn_", 9);
+        at.give(at.judged(), &other, &runtime, &[]);
+        written(&at.hub, &at.caller, &at.thread, 3, vec![turn_started()]).await;
+        assert!(second.stands(Some(&view())), "the premise: the transcript names no turn begun");
+        assert!(!second.is(&held(&at.caller).unwrap()), "the one begun is the one sent last");
+
+        // Its thread left: nothing is held of a turn sent there.
+        written(&at.hub, &at.caller, &at.thread, 4, vec![turn_ended()]).await;
+        at.give(at.judged(), &turn, &runtime, &[]);
+        assert!(held(&at.caller).is_some(), "the premise");
+        at.hub.give(&at.caller, &at.thread, None, None, &[]);
+        assert!(held(&at.caller).is_none());
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// The turns sent are kept to [`GIVEN_MOST`] too, the oldest going first.
+    #[test]
+    fn the_turns_sent_are_bounded() {
+        let node: NodeId = id("nod_", 1);
+        let key = |n: usize| -> (NodeId, ThreadId) { (node.clone(), format!("thr_01ARZ3NDEKTSV4RRFF{n:08}").parse().unwrap()) };
+        let turn = || Some(GivenTurn { id: id("trn_", 1), mark: CallMark::dispatched(None), ended_seq: 0, cut: false, noted: 0 });
+        let mut state = State::default();
+        for n in (0..GIVEN_MOST).chain([0, GIVEN_MOST]) {
+            state.note_dispatched(&key(n), turn());
+        }
+        assert_eq!((state.dispatched.len(), state.dispatched_order.len()), (GIVEN_MOST, GIVEN_MOST));
+        assert!(state.dispatched.contains_key(&key(0)) && !state.dispatched.contains_key(&key(1)), "sent again: the newest");
+        state.note_dispatched(&key(0), None);
+        assert_eq!((state.dispatched.len(), state.dispatched_order.len()), (GIVEN_MOST - 1, GIVEN_MOST - 1), "its thread left");
     }
 
     /// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: a call taken for a turn, waiting for

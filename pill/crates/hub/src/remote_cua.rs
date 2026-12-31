@@ -7,8 +7,11 @@
 //! link that runs its thread (a sandbox's link may name only its own:
 //! `link_scope`), only for a live thread that may write (never one whose
 //! role only reads, or whose role cannot be read), never for a thread in an
-//! Isolated VM or a contact's conversation, only during its open turn (the
-//! hub's own turn mark is put on the call, whatever the caller said), never
+//! Isolated VM or a contact's conversation, only during its turn (open in
+//! its transcript, or sent to that link and running by the record while its
+//! start is still on the way: a node sends calls ahead of the pieces of its
+//! list; the hub's own turn mark is put on the call, whatever the caller
+//! said, and stays the same to that turn's end), never
 //! in a turn whose computer use the member stopped, and only to a machine
 //! whose place reaches the thread (R4), that is online, has computer use on,
 //! allows calls from other places and has its driver.
@@ -34,9 +37,11 @@ use pill_proto::remote_cua::{CuaEntryFrame, CuaRemoteTurnEnded, CuaRpcCancel, Cu
 use pill_proto::targets::{node_reach, Places};
 use pill_proto::transcript::EntryBody;
 use pill_proto::wire::HubFrame;
-use pill_proto::{Node, NodeId, Place, Reaching, Thread, ThreadId, ThreadState, Tier};
+use pill_proto::{Millis, Node, NodeId, Place, Reaching, Thread, ThreadId, ThreadState, Tier, TurnId};
 
 use super::Inner;
+use crate::mcp_proxy::HeldTurn;
+use crate::transcripts::ThreadView;
 
 /// How long a call of a driver's tool may take on the machine, and a little
 /// more for the way there and back.
@@ -59,6 +64,8 @@ const MOST_IN_FLIGHT: usize = 8;
 pub(crate) const STOPPED: &str = "The person stopped this thread's computer use for this turn: don't try again until they ask.";
 /// What a caller is told of a turn that ended.
 pub(crate) const TURN_ENDED: &str = "this thread's turn has ended: it can call nothing until its next turn";
+/// What a place is told of a thread it does not run.
+const NOT_HERE: &str = "this thread does not run at this place";
 
 /// One call under way, by the hub's own id.
 #[derive(Clone, Debug)]
@@ -75,7 +82,7 @@ struct Pending {
 struct Hosted {
     /// The link that runs it, as of its last call.
     caller: Option<NodeId>,
-    /// The turn its calls are of, while it is open.
+    /// The turn its calls are of ([`KeptTurn::mark`]), until it is over.
     mark: Option<i64>,
     /// The machines it drove this turn: only these say entries of its, or
     /// send live frames of it, and each is told when its turn ends. The
@@ -85,6 +92,17 @@ struct Hosted {
     /// When its turn ended: the machines may say they let go until
     /// [`DRAIN`] after, and then it is forgotten.
     ended_at: Option<Instant>,
+}
+
+/// A thread's turn that drove a desktop, or was stopped from it.
+#[derive(Clone, Debug)]
+struct KeptTurn {
+    held: HeldTurn,
+    /// What the hub calls the turn from its first call to its end: the piece
+    /// that started it, or, first met before that was written, a number of
+    /// the hub's own below zero. The machine driven tells turns apart by it,
+    /// so it never changes as the start is written.
+    mark: i64,
 }
 
 /// A link that speaks remote computer use.
@@ -105,13 +123,38 @@ struct State {
     reported: HashMap<NodeId, ComputerUseStatus>,
     pending: HashMap<String, Pending>,
     hosted: HashMap<ThreadId, Hosted>,
+    /// The turns `hosted` and `stopped` name by their marks, until each is
+    /// over.
+    turns: HashMap<ThreadId, KeptTurn>,
+    /// The last mark given to a turn whose start was not written.
+    last_ahead: i64,
     /// Threads whose computer use the member stopped, by the turn: kept
-    /// only while that turn is open.
+    /// only until that turn is over.
     stopped: HashMap<ThreadId, i64>,
     /// What each link was last told it may drive.
     sent: HashMap<NodeId, CuaTargets>,
     /// Machines' names, for the entries said in a calling thread's list.
     names: HashMap<NodeId, String>,
+}
+
+impl State {
+    /// `held`, `thread`'s turn by `view`, under the mark it has already or a
+    /// new one: below zero while its start is not written, and never one
+    /// given before, by a hub run earlier included (`now`).
+    fn keep(&mut self, thread: &ThreadId, held: HeldTurn, view: &ThreadView, now: Millis) -> KeptTurn {
+        if let Some(kept) = self.turns.get_mut(thread) {
+            if kept.held.stands(Some(view)) && kept.held.is(&held) {
+                return kept.clone();
+            }
+        }
+        let mark = held.started().unwrap_or_else(|| {
+            self.last_ahead = (self.last_ahead - 1).min(-now);
+            self.last_ahead
+        });
+        let kept = KeptTurn { held, mark };
+        self.turns.insert(thread.clone(), kept.clone());
+        kept
+    }
 }
 
 /// The hub's router of remote computer use, kept in `Inner`.
@@ -134,7 +177,9 @@ impl Router {
         self.me.get().and_then(Weak::upgrade)
     }
 
-    /// Held, only the outbox's own lock is taken ([`crate::outbox::Outbox`]).
+    /// Held, only locks that are never held while this one is waited for are
+    /// taken: the outbox's ([`crate::outbox::Outbox`]), the transcripts' and
+    /// the MCP servers' ([`crate::mcp_proxy::McpHub::turn_held`]).
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -172,6 +217,7 @@ impl Router {
                 };
                 let Some(inner) = weak.upgrade() else { break };
                 inner.remote_cua_sweep();
+                inner.remote_cua_settle_ahead().await;
                 if kicked || last.is_none_or(|at| at.elapsed() >= RECOMPUTE_EVERY) {
                     last = Some(Instant::now());
                     inner.remote_cua_recompute(None).await;
@@ -185,6 +231,21 @@ impl Router {
 struct ThreadFacts {
     refused: Option<String>,
     reaching: Option<Reaching>,
+    /// The turn the record runs now.
+    runs: Option<TurnId>,
+}
+
+impl ThreadFacts {
+    /// Whether `turn`, met before its start was written, is the one the
+    /// record runs. One whose start is written is the transcript's to say.
+    fn lets(&self, turn: &KeptTurn) -> bool {
+        turn.held.ahead().is_none_or(|id| self.runs.as_ref() == Some(id))
+    }
+}
+
+/// The turn `row` runs now.
+fn turn_run(row: &Thread) -> Option<TurnId> {
+    row.turn.clone().filter(|_| row.state == ThreadState::Running)
 }
 
 /// Why a thread may drive no machine's desktop, if it may not: archived; a
@@ -217,11 +278,11 @@ pub(crate) fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> 
 
 fn thread_facts(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result<ThreadFacts, pill_record::StoreError> {
     let Some(row) = store.find::<Thread>(thread.as_str())? else {
-        return Ok(ThreadFacts { refused: Some("this thread is gone".into()), reaching: None });
+        return Ok(ThreadFacts { refused: Some("this thread is gone".into()), reaching: None, runs: None });
     };
     let refused = thread_refusal(store, &row)?;
     let reaching = crate::reach::reaching(store, &row)?;
-    Ok(ThreadFacts { refused, reaching: Some(reaching) })
+    Ok(ThreadFacts { refused, reaching: Some(reaching), runs: turn_run(&row) })
 }
 
 /// A machine as a target is shown.
@@ -509,20 +570,34 @@ impl Inner {
         out
     }
 
-    /// The member stopped `thread`'s computer use: for the rest of its open
-    /// turn no call of it is passed on, and each under way is cancelled now.
-    /// A thread with no open turn has nothing to stop here.
+    /// `thread`'s turn at `caller` now, kept under its mark
+    /// ([`State::keep`]): the one its transcript shows open there, or the one
+    /// sent there whose start is not written yet
+    /// ([`crate::mcp_proxy::McpHub::turn_held`]), which the record is still
+    /// to be asked of ([`ThreadFacts::lets`]). None between turns.
+    fn remote_cua_turn(&self, state: &mut State, caller: &NodeId, thread: &ThreadId) -> Option<KeptTurn> {
+        let view = self.transcripts.view(thread)?;
+        let held = match self.mcp.get() {
+            Some(mcp) => mcp.turn_held(&view, caller, thread),
+            None => HeldTurn::open(&view, caller),
+        }?;
+        Some(state.keep(thread, held, &view, self.clock.now()))
+    }
+
+    /// The member stopped `thread`'s computer use: for the rest of its turn
+    /// no call of it is passed on, and each under way is cancelled now. A
+    /// thread between turns has nothing to stop here.
     pub(super) fn remote_cua_stop_thread(&self, thread: &ThreadId) {
         // Nor is a picture of its desktop held back for anyone, whenever the
         // machine lets go of it.
         if let Some(lines) = self.lines.get() {
             lines.cua_ended(thread);
         }
-        let mark = self.transcripts.view(thread).filter(|v| v.turn_open).map(|v| v.started_seq as i64);
+        let runner = self.transcripts.view(thread).and_then(|v| v.runner());
         let (to_caller, to_target) = {
             let mut state = self.remote_cua.state();
-            if let Some(mark) = mark {
-                state.stopped.insert(thread.clone(), mark);
+            if let Some(turn) = runner.and_then(|runner| self.remote_cua_turn(&mut state, &runner, thread)) {
+                state.stopped.insert(thread.clone(), turn.mark);
             }
             let ids: Vec<String> = state.pending.iter().filter(|(_, p)| &p.thread == thread).map(|(id, _)| id.clone()).collect();
             let mut to_caller = Vec::new();
@@ -555,32 +630,37 @@ impl Inner {
         });
     }
 
-    /// Whether `caller` runs `thread` in the turn `mark` (a call), or runs it
-    /// at all (a list of tools): why not, if it does not.
-    fn remote_cua_turn_check(&self, caller: &NodeId, thread: &ThreadId, call: bool, mark: Option<i64>) -> Result<(), String> {
-        let Some(view) = self.transcripts.view(thread).filter(|v| v.held_by(caller)) else {
-            return Err("this thread does not run at this place".into());
+    /// The turn a call of `thread` from `caller` is taken in; why not, when
+    /// it has none or the member stopped its computer use in it. The
+    /// machines an earlier turn drove are let go of first, where its end was
+    /// not seen yet.
+    fn remote_cua_taken(&self, caller: &NodeId, thread: &ThreadId) -> Result<KeptTurn, String> {
+        let (turn, stopped, another) = {
+            let mut state = self.remote_cua.state();
+            let turn = self.remote_cua_turn(&mut state, caller, thread).ok_or(TURN_ENDED)?;
+            let another = state.hosted.get(thread).and_then(|h| h.mark).is_some_and(|mark| mark != turn.mark);
+            let stopped = state.stopped.get(thread) == Some(&turn.mark);
+            (turn, stopped, another)
         };
-        let now = view.turn_open.then_some(view.started_seq as i64);
-        if call && (now.is_none() || now != mark) {
-            return Err(TURN_ENDED.into());
+        if stopped {
+            return Err(STOPPED.into());
         }
-        Ok(())
+        if another {
+            self.remote_cua_sweep();
+        }
+        Ok(turn)
     }
 
     async fn remote_cua_forward(&self, caller: &NodeId, mut req: CuaRpcReq) -> Result<(), String> {
         // Only the place that runs the thread calls for it.
-        let Some(view) = self.transcripts.view(&req.thread).filter(|v| v.held_by(caller)) else {
-            return Err("this thread does not run at this place".into());
-        };
+        let runs_here = || self.transcripts.view(&req.thread).is_some_and(|v| v.held_by(caller));
+        if !runs_here() {
+            return Err(NOT_HERE.into());
+        }
+        // The turn a call is of. A list of tools is of none.
         let call = matches!(req.op, CuaRpcOp::Call { .. });
-        let mark = view.turn_open.then_some(view.started_seq as i64);
-        if call && mark.is_none() {
-            return Err(TURN_ENDED.into());
-        }
-        if call && mark.is_some_and(|m| self.remote_cua.state().stopped.get(&req.thread) == Some(&m)) {
-            return Err(STOPPED.into());
-        }
+        let turn = if call { Some(self.remote_cua_taken(caller, &req.thread)?) } else { None };
+        let mark = turn.as_ref().map(|turn| turn.mark);
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
         let thread = req.thread.clone();
         let (facts, nodes, places) = record
@@ -589,6 +669,9 @@ impl Inner {
             .map_err(|err| format!("the hub could not check this thread just now: {err}"))?;
         if let Some(why) = facts.refused {
             return Err(why);
+        }
+        if turn.as_ref().is_some_and(|turn| !facts.lets(turn)) {
+            return Err(TURN_ENDED.into());
         }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
@@ -603,7 +686,12 @@ impl Inner {
             let mut state = self.remote_cua.state();
             // Its turn as it stands now, after the record was read: one that
             // ended or moved on meanwhile is never passed on.
-            self.remote_cua_turn_check(caller, &req.thread, call, mark)?;
+            if !runs_here() {
+                return Err(NOT_HERE.into());
+            }
+            if call && self.remote_cua_turn(&mut state, caller, &req.thread).map(|turn| turn.mark) != mark {
+                return Err(TURN_ENDED.into());
+            }
             // Stopped meanwhile: never passed on.
             if call && mark.is_some_and(|m| state.stopped.get(&req.thread) == Some(&m)) {
                 return Err(STOPPED.into());
@@ -644,11 +732,12 @@ impl Inner {
     /// that machine's own to weigh; on another, only one whose place reaches
     /// it and that takes computer use from other places. That machine is then
     /// one its turn drives: what it says of the step is taken, and it is told
-    /// as the turn ends. Only in the thread's open turn, as its calls are, and
+    /// as the turn ends. Only in the thread's turn, as its calls are, and
     /// never in one the person stopped.
     async fn remote_cua_types(&self, thread: &ThreadId, target: &NodeId) -> Result<(), String> {
-        let turn = || self.transcripts.view(thread).filter(|view| view.turn_open);
-        let mark = turn().ok_or(TURN_ENDED)?.started_seq as i64;
+        let runner = self.transcripts.view(thread).and_then(|view| view.runner()).ok_or(TURN_ENDED)?;
+        let turn = self.remote_cua_taken(&runner, thread)?;
+        let mark = turn.mark;
         let Some(record) = self.record.get().cloned() else { return Err("the hub is not ready".into()) };
         let of = thread.clone();
         let (facts, nodes, places) = record
@@ -658,9 +747,19 @@ impl Inner {
         if let Some(why) = facts.refused {
             return Err(why);
         }
-        if turn().is_some_and(|view| view.started_seq as i64 == mark && view.held_by(target)) {
-            let stopped = self.remote_cua.state().stopped.get(thread) == Some(&mark);
-            return if stopped { Err(STOPPED.into()) } else { Ok(()) };
+        if !facts.lets(&turn) {
+            return Err(TURN_ENDED.into());
+        }
+        // Its turn as it stands now, after the record was read: one that ended
+        // or moved on meanwhile, or was stopped, drives nothing.
+        let still = |state: &mut State| {
+            if self.remote_cua_turn(state, &runner, thread).map(|turn| turn.mark) != Some(mark) {
+                return Err(TURN_ENDED);
+            }
+            if state.stopped.get(thread) == Some(&mark) { Err(STOPPED) } else { Ok(()) }
+        };
+        if self.transcripts.view(thread).is_some_and(|view| view.held_by(target)) {
+            return still(&mut self.remote_cua.state()).map_err(Into::into);
         }
         let Some(reaching) = facts.reaching else { return Err("this thread is gone".into()) };
         let nodes = self.remote_cua_fresh(nodes);
@@ -670,12 +769,7 @@ impl Inner {
             return Err(why);
         }
         let mut state = self.remote_cua.state();
-        // Its turn as it stands now, after the record was read: one that ended
-        // or moved on meanwhile drives nothing.
-        let runner = turn().filter(|view| view.started_seq as i64 == mark).and_then(|view| view.runner()).ok_or(TURN_ENDED)?;
-        if state.stopped.get(thread) == Some(&mark) {
-            return Err(STOPPED.into());
-        }
+        still(&mut state)?;
         state.names.insert(target.clone(), machine.name.clone());
         let hosted = state.hosted.entry(thread.clone()).or_default();
         if hosted.mark != Some(mark) {
@@ -774,7 +868,7 @@ impl Inner {
     pub(super) fn remote_cua_turn_closed(&self, thread: &ThreadId) {
         let known = {
             let state = self.remote_cua.state();
-            state.hosted.contains_key(thread) || state.stopped.contains_key(thread)
+            state.turns.contains_key(thread) || state.hosted.contains_key(thread)
         };
         if known {
             self.remote_cua_sweep();
@@ -791,17 +885,20 @@ impl Inner {
         let mut ended = Vec::new();
         {
             let mut state = self.remote_cua.state();
+            let state = &mut *state;
             let late: Vec<String> = state.pending.iter().filter(|(_, p)| p.deadline <= now).map(|(id, _)| id.clone()).collect();
             for id in late {
                 let Some(p) = state.pending.remove(&id) else { continue };
                 to_caller.push((p.caller.clone(), CuaRpcReply::failed(p.caller_req.clone(), "the machine took too long to answer")));
                 to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
             }
-            let open = |thread: &ThreadId, mark: i64| self.transcripts.view(thread).is_some_and(|v| v.turn_open && v.started_seq as i64 == mark);
+            state.turns.retain(|thread, turn| turn.held.stands(self.transcripts.view(thread).as_ref()));
+            let turns = &state.turns;
+            let runs = |thread: &ThreadId, mark: i64| turns.get(thread).is_some_and(|turn| turn.mark == mark);
             let mut over = Vec::new();
             for (thread, hosted) in state.hosted.iter_mut() {
                 let Some(mark) = hosted.mark else { continue };
-                if !open(thread, mark) {
+                if !runs(thread, mark) {
                     hosted.mark = None;
                     hosted.ended_at = Some(now);
                     over.push((thread.clone(), hosted.targets.iter().cloned().collect::<Vec<_>>()));
@@ -818,7 +915,7 @@ impl Inner {
                     to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
                 }
             }
-            state.stopped.retain(|thread, mark| open(thread, *mark));
+            state.stopped.retain(|thread, mark| runs(thread, *mark));
             state.hosted.retain(|_, hosted| hosted.mark.is_some() || hosted.ended_at.is_none_or(|at| at.elapsed() < DRAIN));
         }
         for (caller, reply) in to_caller {
@@ -830,6 +927,42 @@ impl Inner {
         for (target, thread) in ended {
             self.outbox.send(&target, &HubFrame::CuaRemoteTurnEnded(CuaRemoteTurnEnded { thread }));
         }
+    }
+
+    /// Turns met before their starts were written that the record runs no
+    /// more (ended, stopped or given up before they began) are over: no piece
+    /// may ever say so. One the record cannot be read for is left to the next
+    /// look.
+    async fn remote_cua_settle_ahead(&self) {
+        let ahead: Vec<(ThreadId, TurnId)> = self.remote_cua.state().turns.iter().filter_map(|(thread, turn)| Some((thread.clone(), turn.held.ahead()?.clone()))).collect();
+        if ahead.is_empty() {
+            return;
+        }
+        let Some(record) = self.record.get().cloned() else { return };
+        let read = record
+            .read(move |store| {
+                let mut over = Vec::new();
+                for (thread, turn) in ahead {
+                    if store.find::<Thread>(thread.as_str())?.as_ref().and_then(turn_run).as_ref() != Some(&turn) {
+                        over.push((thread, turn));
+                    }
+                }
+                Ok(over)
+            })
+            .await;
+        let Ok(over) = read else { return };
+        if over.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.remote_cua.state();
+            for (thread, turn) in over {
+                if state.turns.get(&thread).is_some_and(|kept| kept.held.ahead() == Some(&turn)) {
+                    state.turns.remove(&thread);
+                }
+            }
+        }
+        self.remote_cua_sweep();
     }
 
     /// Works out again the machines each link (or `only` that one) may
