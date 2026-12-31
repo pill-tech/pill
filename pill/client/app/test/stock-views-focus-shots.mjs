@@ -12,7 +12,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession, throwDescribed } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { packages } from "./stock-views-shots.mjs";
 
@@ -137,11 +137,7 @@ async function main() {
       const { targetInfos } = await app.cdp("Target.getTargets", {});
       for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
         const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-        const run = async (expression) => {
-          const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-          if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-          return r.result?.value;
-        };
+        const run = (expression) => evalInSession(app.cdp, sessionId, expression).catch(throwDescribed);
         if (await run(`!!document.querySelector('main') && !!document.documentElement.dataset.pointer`).catch(() => false)) {
           await run(TOOLS);
           return { run, close: () => app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {}) };

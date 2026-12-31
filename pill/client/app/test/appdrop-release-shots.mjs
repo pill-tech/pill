@@ -25,7 +25,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, HOVER_FLAGS } from "./browser.mjs";
+import { freePort, HOVER_FLAGS, evalInSession, throwDescribed } from "./browser.mjs";
 import { LAB_PATH, labServer } from "./fixtures/appdrop-release-lab/lab.mjs";
 
 const J = JSON.stringify;
@@ -153,11 +153,9 @@ export async function browser(chrome, finger) {
   const send = (method, params = {}) => raw(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
-  const run = async (expr) => {
-    const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true, userGesture: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result?.value;
-  };
+  // The page's own exception said as its description (its details kept); a promise is held by the page till it
+  // settles (evalInSession).
+  const run = (expr) => evalInSession(send, sessionId, expr, { userGesture: true }).catch(throwDescribed);
   /** Sizes the page as a frame says, with a finger's touch where it has one. */
   const frame = async (f, dpr = 1) => {
     await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: dpr, mobile: f.finger });

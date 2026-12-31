@@ -1,6 +1,8 @@
 // What the browser tests ask of a view's own page: Chrome draws each sandboxed view (`/sandbox/frame`) in a process of
 // its own, a devtools target apart from the app's page.
 
+import { evalInSession } from "./eval-in-session.mjs";
+
 /** How long a view's frame has to answer before it counts as gone. */
 export const FRAME_ANSWERS_MS = 10_000;
 
@@ -20,20 +22,22 @@ export async function inViewFrames(app, expression, sessions = shared, ms = FRAM
   const out = [];
   const { targetInfos } = await app.cdp("Target.getTargets", {});
   for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
+    const givenUp = new AbortController();
     const asked = (async () => {
       let session = sessions.get(t.targetId);
       if (!session) {
         ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
         sessions.set(t.targetId, session);
       }
-      const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      return { said: r.result?.value };
+      // The page's own exception reads as no value; a promise is held by the page till it settles (evalInSession).
+      return { said: await evalInSession(app.cdp, session, expression, { signal: givenUp.signal }).catch((e) => (e?.exceptionDetails ? undefined : Promise.reject(e))) };
     })();
     let timer;
     try {
       const answer = await Promise.race([asked, new Promise((r) => (timer = setTimeout(r, ms, null)))]);
       if (answer) out.push(answer.said);
       else {
+        givenUp.abort();
         sessions.delete(t.targetId);
         console.log(`a view's frame did not answer in ${ms} ms, taken as gone: ${expression.slice(0, 80)}`);
       }

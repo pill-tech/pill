@@ -1632,7 +1632,7 @@ export async function landed(app, want, view, findings, { ms = want?.ms ?? 10_00
   const end = Date.now() + ms;
   let got = null;
   for (;;) {
-    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).slice(0, 200) }));
+    got = await app.run(expr).catch((e) => (e?.exceptionDetails ? { threw: threwWords(e.exceptionDetails) } : { error: String(e?.message ?? e).split("\n")[0].slice(0, 200) }));
     if (got?.route && got?.landmark) return true;
     if (Date.now() >= end) break;
     await sleep(every);

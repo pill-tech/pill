@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openAppWithRoom as openApp, synced } from "./browser.mjs";
+import { openAppWithRoom as openApp, synced, evalInSession } from "./browser.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
 import { outOf } from "./crumbs-up.mjs";
 
@@ -39,9 +39,7 @@ async function inFrame(app, expression) {
     ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: view.targetId, flatten: true }));
     frameSessions.set(view.targetId, session);
   }
-  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 800));
-  return r.result.value;
+  return evalInSession(app.cdp, session, expression);
 }
 
 /**
@@ -60,10 +58,15 @@ async function inSomeFrame(app, expression, done) {
           ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: view.targetId, flatten: true }));
           frameSessions.set(view.targetId, session);
         }
-        const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
+        // The page's own exception is this page not taking it (tried, then the next); any other failure is caught below.
+        let threw = null;
+        await evalInSession(app.cdp, session, expression).catch((e) => {
+          if (!e?.exceptionDetails) throw e;
+          threw = e.exceptionDetails;
+        });
         const info = await app.cdp("Runtime.evaluate", { expression: `({ pill: typeof window.pill, resize: typeof window.pill?.resize, href: location.href, len: document.documentElement.outerHTML.length, h: document.documentElement.scrollHeight })`, returnByValue: true }, session).catch((e) => ({ result: { value: String(e) } }));
-        if (round === 0) tried.push({ id: view.targetId.slice(0, 6), ok: !r.exceptionDetails, err: r.exceptionDetails?.exception?.description?.slice(0, 160), info: info.result?.value });
-        if (r.exceptionDetails) continue;
+        if (round === 0) tried.push({ id: view.targetId.slice(0, 6), ok: !threw, err: threw?.exception?.description?.slice(0, 160), info: info.result?.value });
+        if (threw) continue;
       } catch (e) {
         if (round === 0) tried.push({ id: view.targetId.slice(0, 6), thrown: String(e).slice(0, 160) });
         continue;

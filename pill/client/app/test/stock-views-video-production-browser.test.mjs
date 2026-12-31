@@ -17,6 +17,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packages } from "./stock-views-shots.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -49,9 +50,7 @@ test("in Chrome: at 880 and 960 px the shots keep their words, Delivery its sear
       assert.ok(t, "the View's frame");
       const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
       try {
-        const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
-        assert.ok(!r.exceptionDetails, J(r.exceptionDetails));
-        return r.result.value;
+        return await evalInSession(app.cdp, sessionId, expression);
       } finally {
         await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
       }

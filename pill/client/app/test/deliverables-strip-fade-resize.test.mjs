@@ -19,6 +19,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadMany } from "./ts.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const [tools] = await loadMany(["deliverables/ChromeTools"], {
   "solid-js": "const Show = () => null;",
@@ -267,11 +268,8 @@ async function openChrome() {
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Runtime.enable", {}, sessionId);
   await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
-  const run = async (expression) => {
-    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const close = async () => {
     ws.close();
     proc.kill("SIGKILL");

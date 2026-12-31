@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openApp, evalInSession } from "./browser.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -43,11 +43,8 @@ async function device(app) {
   await app.cdp("Page.enable", {}, sessionId);
   await app.cdp("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
   await app.cdp("Page.navigate", { url: `http://127.0.0.1:${app.port}/` }, sessionId);
-  const run = async (expression) => {
-    const got = await app.cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (got.exceptionDetails) throw new Error(J(got.exceptionDetails).slice(0, 1500));
-    return got.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(app.cdp, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

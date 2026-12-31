@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
-import { openApp, ownThread } from "./browser.mjs";
+import { openApp, ownThread, evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -1668,11 +1668,8 @@ async function sameDevice(app) {
   await app.cdp("Page.enable", {}, sessionId);
   await app.cdp("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_TEST__ = true;" }, sessionId);
   await app.cdp("Page.navigate", { url: `http://127.0.0.1:${app.port}/` }, sessionId);
-  const run = async (expression) => {
-    const r = await app.cdp("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
-    if (r.exceptionDetails) throw new Error(J(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(app.cdp, sessionId, expression);
   const until = async (expression, ms = 15_000) => {
     const end = Date.now() + ms;
     for (;;) {

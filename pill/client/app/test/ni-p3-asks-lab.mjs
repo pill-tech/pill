@@ -21,6 +21,7 @@ import { createServer } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { appSheetImports } from "./app-sheets.mjs";
+import { evalInSession, throwDescribed } from "./eval-in-session.mjs";
 
 export const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SRC = resolve(APP, "src");
@@ -276,11 +277,8 @@ export async function labPage(ws, { timeoutMs } = {}) {
   const send = (method, params = {}, opts = {}) => line.send(method, params, { ...opts, sessionId });
   for (const domain of ["Page", "Runtime", "Network", "Log", "Inspector"]) await send(`${domain}.enable`);
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  const run = async (expression, opts) => {
-    const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, opts);
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result?.value;
-  };
+  // Each call to the browser, and the wait for a promise the page holds (evalInSession), has `opts.timeoutMs`, else the line's.
+  const run = (expression, opts) => evalInSession((method, params) => send(method, params, opts), undefined, expression, { timeoutMs: opts?.timeoutMs ?? timeoutMs ?? CDP_TIMEOUT_MS }).catch(throwDescribed);
   return { send, run, watch, said: watch.said, pending: line.pending, gone: () => watch.ended ?? line.gone() };
 }
 
@@ -302,12 +300,15 @@ export function probe(url, ms = 2_000) {
   });
 }
 
+/** Why a look at the page failed, on one line of what is said: evalInSession names the expression after it. */
+const firstLine = (e) => e.message.split("\n")[0];
+
 /** What the page, its requests, its server and its browser are doing, a line each. The looks of its own take `ms` at most. */
 async function whyNotDrawn(page, url, ms) {
   const { watch } = page;
   const look = `({ readyState: document.readyState, href: location.href, root: document.getElementById("root")?.childElementCount ?? "missing" })`;
   const [at, server] = await Promise.all([
-    (page.gone() ? Promise.reject(new Error(page.gone())) : page.run(look, { timeoutMs: ms })).then((d) => `document.readyState ${d.readyState}, children of #root ${d.root}, at ${d.href}`, (e) => `document.readyState not read: ${e.message}`),
+    (page.gone() ? Promise.reject(new Error(page.gone())) : page.run(look, { timeoutMs: ms })).then((d) => `document.readyState ${d.readyState}, children of #root ${d.root}, at ${d.href}`, (e) => `document.readyState not read: ${firstLine(e)}`),
     probe(url, ms),
   ]);
   // The first `most` of them, then how many are not shown, and how many came past the most kept (`watch.over`).
@@ -346,7 +347,7 @@ export async function openLab(page, url, { what = url, ms = 30_000, askMs = 5_00
   for (;;) {
     // A look gets `askMs`, so one lost answer is asked again rather than being the whole wait; the last one, half a second.
     unseen = "";
-    const drawn = await page.run("!!window.__nipLab", { timeoutMs: Math.min(askMs, Math.max(500, left())) }).catch((e) => void (unseen = e.message));
+    const drawn = await page.run("!!window.__nipLab", { timeoutMs: Math.min(askMs, Math.max(500, left())) }).catch((e) => void (unseen = firstLine(e)));
     if (drawn) return;
     if (page.gone() || left() <= 0 || enough()) break;
     await new Promise((r) => setTimeout(r, Math.min(100, left())));

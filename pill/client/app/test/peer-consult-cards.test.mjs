@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 import { appSheetImports } from "./app-sheets.mjs";
+import { evalInSession } from "./browser.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -665,11 +666,8 @@ async function drive(url, browser, setWs, close) {
   await s("Runtime.enable");
   await s("Log.enable");
   await s("Page.navigate", { url });
-  const run = async (expression) => {
-    const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 1500));
-    return r.result.value;
-  };
+  // The page's own exception keeps its details; a promise is held by the page till it settles (evalInSession).
+  const run = (expression) => evalInSession(send, sessionId, expression);
   const until = async (expression, ms = 10_000) => {
     const end = Date.now() + ms;
     for (;;) {

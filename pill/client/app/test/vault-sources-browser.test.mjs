@@ -40,7 +40,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOVER_FLAGS, freePort } from "./browser.mjs";
+import { HOVER_FLAGS, freePort, evalInSession, throwDescribed } from "./browser.mjs";
 import { vaultLabServer } from "./vault-lab.mjs";
 
 const chrome = process.env.CHROME;
@@ -56,11 +56,8 @@ let send;
 /** What the page being drawn threw, or asked for and did not get. */
 const wrong = [];
 
-const run = async (expression) => {
-  const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-  return r.result.value;
-};
+// `send` is the page's session's own.
+const run = (expression) => evalInSession(send, undefined, expression).catch(throwDescribed);
 /** What `expression` says once it is true-ish, or as it stands after 5 s. */
 const until = async (expression, ms = 5000) => {
   const t0 = Date.now();

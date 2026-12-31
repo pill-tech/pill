@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROTOTYPE, SHOWN } from "./html-file-fixture.mjs";
 import { outOf } from "./crumbs-up.mjs";
+import { evalInSession, throwDescribed } from "./browser.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const J = JSON.stringify;
@@ -47,12 +48,13 @@ async function inPage(app, expression) {
   for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
     try {
       const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-      const r = await app.cdp("Runtime.evaluate", { expression: `document.getElementById('feed')?.getClientRects().length ? (${expression}) : undefined`, returnByValue: true, awaitPromise: true }, sessionId);
-      await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-      if (r.result?.value !== undefined) return r.result.value;
+      const value = await evalInSession(app.cdp, sessionId, `document.getElementById('feed')?.getClientRects().length ? (${expression}) : undefined`)
+        .catch(throwDescribed)
+        .finally(() => app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {}));
+      if (value !== undefined) return value;
     } catch (e) {
-      if (!/No (target|session)|Session with given id|closed/i.test(e.message)) throw e;
+      // Its first line: evalInSession says the expression it was running after it, which may name any of these itself.
+      if (!/No (target|session)|Session with given id|closed/i.test(e.message.split("\n")[0])) throw e;
     }
   }
   return undefined;
