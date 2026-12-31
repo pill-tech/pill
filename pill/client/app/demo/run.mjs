@@ -1475,13 +1475,14 @@ const server = createServer(async (req, res) => {
   // not yet kept by the hub: a test still waits for it in the transcript. `every_ms` and `chunk`: its pace, for a test
   // that needs a reply slower than 8 characters every 20 ms. `turn`: the hub's turn it is for, by the id the node knows
   // it by (its `turn` op's, not the thread row's `trn_…`); one that has ended is not told, and that is a failure (500),
-  // never a quiet `ok`.
+  // never a quiet `ok`. So is a `turn` that is no id (empty, or no string): never read as none given.
   if (path === "/__demo/say" && req.method === "POST") {
     const raw = await new Promise((done) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => done(b)); });
     try {
       // A body that is no JSON is refused as any other failure, never an unhandled rejection of the demo server.
       const body = JSON.parse(raw || "{}");
-      const out = await ask("say", { thread: body.thread, ...(body.turn ? { turn: body.turn } : {}), entries: body.entries, every_ms: body.every_ms ?? 20, chunk: body.chunk ?? 8, join: true, wait: true });
+      if (body.turn !== undefined && !(typeof body.turn === "string" && body.turn.length > 0)) throw new Error(`not said: \`turn\` is no turn's id: ${JSON.stringify(body.turn)}`);
+      const out = await ask("say", { thread: body.thread, turn: body.turn, entries: body.entries, every_ms: body.every_ms ?? 20, chunk: body.chunk ?? 8, join: true, wait: true });
       if (!out?.started) throw new Error(`not said: the turn ${body.turn} is not open in ${body.thread}`);
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ ok: true }));

@@ -37,8 +37,10 @@
 //!   with no start or end of its own (`joined` says which it was). `wait`:
 //!   answered once all of it is sent, "not in time" after `within_ms` (60000
 //!   by default; what was joining is then cut off, a turn of its own goes on);
-//!   sent, not yet acknowledged: `streamed` waits for the hub. Answers
-//!   `{"started": …, "joined": …}`.
+//!   sent, not yet acknowledged. To wait for the hub: `streamed` after a turn
+//!   of its own; after what joined, `last` until its `acked` reaches the
+//!   `sent` it first gave (`streamed` would wait for the end of the turn it
+//!   joined). Answers `{"started": …, "joined": …}`.
 //! - `play`: a turn played piece by piece as a harness's node sends it: its
 //!   start, then each of `steps` (`{"block": <name>, "open": …, "entry": …,
 //!   "detail": …, "wait_ms": …}`; the pieces of one named block share its
@@ -56,13 +58,6 @@
 //!   acknowledged every piece sent into every thread; then `totals`.
 //! - `taken`: the messages of the turns taken whose text starts with
 //!   `prefix`, each once.
-//!
-//! `stream`, `say` and `play` take the hub's turn they tell as `turn`: the id
-//! the op `turn` answered (the hub's order to start it, not the shorter
-//! `trn_…` of the thread's row). One that has ended since (stopped before it
-//! was told), or is no longer the last the hub started in the thread, is not
-//! told: `{"started": false}`. With no `turn` they always tell.
-//!
 //! - `cua_call`: a remote computer-use call of `thread`'s (its turn open
 //!   here) through the hub, to `target` (a machine's name or id) or the one
 //!   machine the thread may drive: the hub's answer.
@@ -72,6 +67,12 @@
 //!   while it holds it. `thread` may run on another place: the hub routes
 //!   remote computer use (`pill_proto::remote_cua`). With no `thread`, it
 //!   lets go.
+//!
+//! `stream`, `say` and `play` take the hub's turn they tell as `turn`: the id
+//! the op `turn` answered (the hub's order to start it, not the shorter
+//! `trn_…` of the thread's row). One that has ended since (stopped before it
+//! was told), or is no longer the last the hub started in the thread, is not
+//! told: `{"started": false}`. With no `turn` they always tell.
 //!
 //! `PILL_STAND_IN_CUA=1`: it says it runs computer use and takes it from
 //! other places (`computer_use`, `remote_computer_use`), its driver
@@ -1106,7 +1107,10 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             // the hub has acknowledged or applied it. A turn of its own is let
             // go of (`told_end`) just before its end mark is sent, so this may
             // answer a moment before that mark leaves. To wait for the hub,
-            // ask `streamed`, or read the hub or a client.
+            // read it or a client, or ask here: `streamed` after a turn of its
+            // own; after what joined, `last` until its `acked` reaches the
+            // `sent` it first gave. `streamed` would wait for the whole turn it
+            // joined, and in vain (120 s) for one no one tells.
             let thread = thread_arg(request)?;
             let entries: Vec<EntryBody> = serde_json::from_value(request["entries"].clone()).map_err(|e| format!("`entries`: {e}"))?;
             let every = Duration::from_millis(num("every_ms", 30));
@@ -1128,20 +1132,31 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
                         Ok(done) => done.map_err(|e| e.to_string())?,
                         Err(_) => {
                             // Cut with the line held, as an interrupt cuts: never
-                            // between taking a piece's number and sending it.
-                            let _line = node.sink.lock().await;
-                            task.abort();
-                            let _ = task.await;
+                            // between taking a piece's number and sending it. A
+                            // piece stuck on a line the hub no longer reads holds
+                            // it for as long as that lasts, so the cut is a task of
+                            // its own, waited for a second at most. Past that it is
+                            // let go of, not aborted: it still cuts, line in hand,
+                            // if the line ever moves again.
+                            let node = node.clone();
+                            let cut = tokio::spawn(async move {
+                                let _line = node.sink.lock().await;
+                                task.abort();
+                                let _ = task.await;
+                            });
+                            let _ = tokio::time::timeout(Duration::from_secs(1), cut).await;
                             return Err("not in time".into());
                         }
                     }
                 }
                 return Ok(json!({ "started": true, "joined": true }));
             }
-            // A turn the hub starts here while this one is told (none was open
-            // at the look above) would be ended by this one's end. Only for a
-            // caller that sends to the thread meanwhile: with `wait`, one that
-            // does one thing after another never does.
+            // A turn the hub starts here while this one is told would be ended
+            // by this one's end. With `join`, none was open at the look above;
+            // without it, no one looked. Only for a caller that sends to the
+            // thread meanwhile: with `wait`, one that does one thing after
+            // another does not, unless it was answered "not in time": this turn
+            // is then still told, and what it sends next can meet it.
             let Some(told) = node.tell(&thread, of, |told| say(node.clone(), thread.clone(), told, entries, every, chunk)) else {
                 return Ok(json!({ "started": false, "joined": false }));
             };

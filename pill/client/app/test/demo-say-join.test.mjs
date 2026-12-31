@@ -27,7 +27,7 @@ test("a line's message that comes in mid-turn joins it: the turn runs to its own
       throw new Error(`${e.message}: ${await where()}`);
     });
 
-    // Answered once written: its words are in the transcript by then.
+    // Answered once it is sent on the node's line; the hub keeps it a moment later, so it is waited for below.
     const line = "On the line: the photo from this morning";
     const said2 = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, {
       method: "POST",
@@ -84,6 +84,53 @@ test("a turn stopped before the demo tells it is never told: the thread stays st
       }
     }
     assert.ok(early > 0, "the premise: one at least stopped before it was told");
+  } finally {
+    await app.close();
+  }
+});
+
+test("the demo says nothing for a turn that is over, or for one named by no id: a failure each time, and nothing of it in the transcript", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    const { id } = await ownThread(app, "Said for a turn that is over");
+    const row = `__pill.the().row('thread', ${J(id)})`;
+    /** What is written after piece `after`: each piece's mark, or its words. */
+    const written = (after) => app.run(`(__pill.the().thread(${J(id)})?.pieces ?? []).filter((p) => p.seq > ${after}).map((p) => p.turn?.mark ?? p.entry?.text ?? p.entry?.kind)`);
+    const say = async (text, turn) => {
+      const answer = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, {
+        method: "POST",
+        // `turn` left out of the JSON where it is undefined: none named.
+        body: J({ thread: id, turn, entries: [{ kind: "message", from: { kind: "contact", contact: "ctc_01ARZ3NDEKTSV4RRFFQ69G5FAV" }, text }] }),
+      });
+      return { status: answer.status, ...(await answer.json()) };
+    };
+
+    // A turn told to its end, and the id the node knew it by: `turn:<thread>:<turn>:<message>`.
+    const sent = await app.run(`(async () => {
+      const p = __pill.the(), row = () => p.row('thread', ${J(id)});
+      const sent = await p.send("thread.send", { thread: ${J(id)}, text: "A turn of its own" }).answer;
+      for (const end = Date.now() + 30_000; !row()?.turn && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
+      return { ok: sent.ok, message: sent.output?.message ?? null, turn: row()?.turn ?? null };
+    })()`);
+    assert.ok(sent.ok && sent.message && sent.turn, J(sent));
+    await app.until(`(() => { const r = ${row}, w = __pill.the().thread(${J(id)}); return !!r && r.state !== 'running' && !r.turn && w?.pieces.at(-1)?.turn?.mark === 'ended'; })()`, 60_000);
+    const before = await app.run(`__pill.the().thread(${J(id)}).last`);
+
+    const over = `turn:${id}:${sent.turn}:${sent.message}`;
+    for (const [turn, why] of [[over, /is not open in/], ["turn:none", /is not open in/], [123, /no turn's id/], ["", /no turn's id/], [{}, /no turn's id/], [null, /no turn's id/]]) {
+      const got = await say(`Refused: ${J(turn)}`, turn);
+      assert.equal(got.status, 500, J({ turn, got }));
+      assert.equal(got.ok, false, J({ turn, got }));
+      assert.match(got.error, why, J({ turn, got }));
+    }
+
+    // With no `turn` it is said, in a turn of its own here. It comes after all that was refused, so once its end is in the
+    // transcript anything written for those would be there before it.
+    const line = "Said for no turn in particular";
+    const said = await say(line);
+    assert.ok(said.status === 200 && said.ok === true, J(said));
+    await app.until(`(() => { const all = __pill.the().thread(${J(id)})?.pieces ?? [], at = all.findIndex((p) => p.entry?.text === ${J(line)}); return at >= 0 && all.slice(at).some((p) => p.turn?.mark === 'ended'); })()`, 10_000);
+    assert.deepEqual(await written(before), ["started", line, "ended"], "that line's own turn, and nothing else");
   } finally {
     await app.close();
   }
