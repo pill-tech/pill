@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::sandboxes::{self, Called, Described, Group, TarUpload, OUTPUT_MOST, TIMEOUT_VAR, TTL_VAR};
+use crate::sandboxes::{self, BulkUploadLimiter, Called, Described, Group, TarUpload, OUTPUT_MOST, TIMEOUT_VAR, TTL_VAR};
 
 /// The longest line either side writes, its line break left out: 4 MiB of
 /// stdout and of stderr in base64, with room to spare. The same number as
@@ -179,6 +179,9 @@ pub(crate) struct DaemonPool {
     /// The providers whose `upload_tar` hung, and none came whole since.
     hung: Mutex<HashMap<Key, Hung>>,
     times: Times,
+    /// Its hub's bound on bulk uploads, for the jobs of its providers
+    /// ([`bulk_uploads`]); none but a hub's own pool has one.
+    bulk: Option<Arc<BulkUploadLimiter>>,
 }
 
 /// A provider's `upload_tar` that ran out of its time: what would be sent so
@@ -196,6 +199,11 @@ struct Hung {
 }
 
 impl DaemonPool {
+    /// That of a hub whose bulk uploads `bulk` bounds.
+    pub(crate) fn with_bulk_uploads(bulk: Arc<BulkUploadLimiter>) -> DaemonPool {
+        DaemonPool { bulk: Some(bulk), ..DaemonPool::default() }
+    }
+
     #[cfg(all(test, target_os = "linux"))] // as the tests that use it
     pub(crate) fn with_times(times: Times) -> DaemonPool {
         DaemonPool { times, ..DaemonPool::default() }
@@ -271,6 +279,14 @@ pub(crate) fn takes(provider: &str, program: &Path, secrets: &[(String, String)]
     let Some((pool, mut takes)) = route_of(&key) else { return Takes::default() };
     takes.upload_tar &= !pool.tar_passed_over(&key);
     takes
+}
+
+/// The bound on the bulk uploads of the hub a provider's plugin was last
+/// noted by ([`DaemonPool::note`]), whether it keeps a daemon or not: a job
+/// knows its provider's program and secret, never its hub. None where none
+/// noted it so.
+pub(crate) fn bulk_uploads(provider: &str, program: &Path, secrets: &[(String, String)]) -> Option<Arc<BulkUploadLimiter>> {
+    route_of(&Key::of(provider, program, secrets)).and_then(|(pool, _)| pool.bulk.clone())
 }
 
 /// Whose daemons a provider's are, and what its plugin takes, as last noted.
@@ -1305,6 +1321,8 @@ async fn call_holding(provider: &str, program: &Path, args: &[&str], secrets: &[
 /// the provider keeps one. The daemon reads a file of its own ([`Staged`]),
 /// there until it answers whatever becomes of the caller, or of `tar`'s. One
 /// that hangs has the provider's next passed over for a while ([`takes`]).
+/// Takes no place among the hub's bulk uploads: whoever calls it holds one
+/// ([`BulkUploadLimiter`]).
 pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
     let mut call = TarCall::begin(provider, program, secrets, tar.archive, within);
     let keep = match takes(provider, program, secrets).daemon {

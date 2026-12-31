@@ -3286,17 +3286,24 @@ async fn discard(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &st
 /// Sends `packed` in one call (v1.7 `upload_tar`), as [`STAGED`] in the folder
 /// `dest` of the sandbox: an archive of that one file, as it is, so nothing of
 /// a repository (its links, its names) is the plugin's to unpack, but
-/// [`CHECKOUT`]'s, as it is for one sent in pieces. Given half of what is left
-/// until `until` at most: the rest is for the pieces, should it fail.
+/// [`CHECKOUT`]'s, as it is for one sent in pieces. One of the hub's bulk
+/// uploads ([`crate::sandboxes::BulkUploadLimiter`]) while it is sent, its
+/// place waited for until `until`, then given half of what is left until then
+/// at most: the rest is for the pieces, should it fail.
 async fn send_whole(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, packed: &Path, dest: &str, until: tokio::time::Instant) -> Result<(), PluginError> {
     let failed = |why: String| PluginError::transport(format!("its clone could not be made an archive: {why}"));
     // In its clone's own folder, removed with it whatever becomes of this.
     let archive = packed.with_file_name(format!("whole-{}", crate::keys::random_hex(6).map_err(failed)?));
     let (from, to) = (packed.to_path_buf(), archive.clone());
     let made = tokio::task::spawn_blocking(move || pack_alone(&from, &to)).await.unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    // A place only for what there is to send.
+    let bulk = match &made {
+        Ok(_) => tokio::time::timeout_at(until, sandboxes.bulk_uploads().acquire()).await.ok(),
+        Err(_) => None,
+    };
     let sent = match made {
-        // Packed too late to be sent.
-        Ok(_) if until <= tokio::time::Instant::now() => Err(PluginError::transport(SEEDING_TIMED_OUT.into())),
+        // Packed too late to be sent, or no place came in time.
+        Ok(_) if bulk.is_none() || until <= tokio::time::Instant::now() => Err(PluginError::transport(SEEDING_TIMED_OUT.into())),
         Ok(len) => {
             let within = (until.saturating_duration_since(tokio::time::Instant::now()) / 2).min(crate::sandboxes::upload_budget(len));
             let tar = TarUpload { archive: &archive, dest, compression: TarCompression::None, sha256: None };
@@ -3308,6 +3315,7 @@ async fn send_whole(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: 
         }
         Err(e) => Err(failed(e.to_string())),
     };
+    drop(bulk);
     let _ = tokio::fs::remove_file(&archive).await;
     sent
 }
@@ -3404,11 +3412,17 @@ impl Aborted {
 /// fails for good no other is begun or tried again, and the calls on their
 /// way are waited for (each by its own time), so nothing lands after what
 /// was sent is removed.
+///
+/// One of the hub's bulk uploads ([`crate::sandboxes::BulkUploadLimiter`])
+/// from its first piece to its last, its place waited for until `until`.
 #[allow(clippy::too_many_arguments)]
 async fn send_in_pieces(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, seed: &Seed, packed: &Path, name: &str, until: tokio::time::Instant, most: usize, piece_backoffs: &[Duration]) -> Result<(), SeedError> {
     use futures_util::StreamExt;
     let mut file = tokio::fs::File::open(packed).await.map_err(unread)?;
     let whole = file.metadata().await.map_err(unread)?.len() <= most as u64;
+    let Ok(_bulk) = tokio::time::timeout_at(until, sandboxes.bulk_uploads().acquire()).await else {
+        return Err(SeedError::sandbox(SEEDING_TIMED_OUT.into()));
+    };
     let mut piece = vec![0u8; most];
     let mut sending = futures_util::stream::FuturesUnordered::new();
     let mut n = 0usize;
@@ -6365,6 +6379,11 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
 
     impl Seeding {
         fn new(name: &str) -> Seeding {
+            Seeding::bounded(name, crate::sandboxes::HUB_MAX_BULK_UPLOADS)
+        }
+
+        /// [`Seeding::new`], of a hub that has `bulk` bulk uploads at once.
+        fn bounded(name: &str, bulk: usize) -> Seeding {
             let forge = Remote::new(name);
             let here = forge.root.join("plugin");
             std::fs::create_dir_all(&here).unwrap();
@@ -6372,7 +6391,7 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
             exec_ready_script(&program, SEEDING_PLUGIN);
             let keys = std::sync::Arc::new(Keys::open(&forge.root.join("keys.db"), &forge.root.join("local.key")).unwrap());
             let provider = mock_provider(&program);
-            Seeding { forge, here, sandboxes: Sandboxes::new(keys), provider, looks: LOOKS.into() }
+            Seeding { forge, here, sandboxes: Sandboxes::with_bulk_uploads(keys, crate::sandboxes::BulkUploadLimiter::new(bulk)), provider, looks: LOOKS.into() }
         }
 
         fn fail(&self, kind: &str, times: u32) {
@@ -8601,6 +8620,53 @@ PATH="$CUT_PATH" exec rm "$@"
         assert_eq!(why.message, SEEDING_TIMED_OUT);
         assert!(!s.here.join("tars").exists());
         assert!(files_in(&s.forge.root).iter().all(|path| !path.file_name().unwrap().to_string_lossy().starts_with("whole-")), "its archive removed");
+    }
+
+    /// A clone is sent, whole or in pieces, only with a place among the hub's
+    /// bulk uploads: with none by its deadline it is out of time, nothing sent
+    /// nor left behind; with one, the only one the hub has, it goes, falls
+    /// back to pieces too, and gives it back each time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_is_sent_with_a_place_among_the_hubs_bulk_uploads() {
+        let s = Seeding::bounded("seed-bulk", 1);
+        std::fs::write(s.here.join("tar.takes"), "").unwrap();
+        let packed = s.forge.root.join("packed");
+        std::fs::write(&packed, noise(200 * 5)).unwrap();
+        let any = seed_of(None);
+        let bulk = s.sandboxes.bulk_uploads();
+        let tars = || std::fs::read_to_string(s.here.join("tars")).unwrap_or_default().lines().count();
+        let dest = s.here.join("whole").to_string_lossy().into_owned();
+        let soon = |ms| tokio::time::Instant::now() + Duration::from_millis(ms);
+        let whole = |until| send_whole(&s.sandboxes, &s.provider, "sb-1", &packed, &dest, until);
+        let pieces = |name: &'static str, until| send_in_pieces(&s.sandboxes, &s.provider, "sb-1", &any, &packed, name, until, 200, &[]);
+
+        let held = bulk.try_acquire().unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(whole(soon(300)).await.unwrap_err().message, SEEDING_TIMED_OUT);
+        assert_eq!(pieces("x.tar", soon(300)).await.unwrap_err(), SeedError::sandbox(SEEDING_TIMED_OUT.into()));
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+        assert_eq!((tars(), s.execs("receive")), (0, 0), "nothing sent");
+        assert!(files_in(&s.forge.root).iter().all(|path| !path.file_name().unwrap().to_string_lossy().starts_with("whole-")), "its archive removed");
+
+        // Its place comes while it waits: sent then, and not before.
+        let within = Duration::from_secs(60);
+        let freed = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!((tars(), s.execs("receive")), (0, 0), "not without its place");
+            drop(held);
+        };
+        let (sent, ()) = tokio::join!(tokio::time::timeout(within, whole(soon(60_000))), freed);
+        sent.expect("never waits for itself").unwrap();
+        assert_eq!((tars(), bulk.available()), (1, 1));
+        tokio::time::timeout(within, pieces("y.tar", soon(60_000))).await.expect("never waits for itself").unwrap();
+        assert_eq!((s.execs("receive"), bulk.available()), (5, 1));
+
+        // Not taken whole: in pieces, the place of the one let go of first.
+        std::fs::write(s.here.join("tar.says"), "unsupported").unwrap();
+        let home = s.here.join("boxes/sb-1/home/.pill").to_string_lossy().into_owned();
+        let sent = send(&s.sandboxes, &s.provider, "sb-1", &any, &packed, 0, ".tar", Some(&home), soon(60_000), &[]);
+        assert!(tokio::time::timeout(within, sent).await.expect("never waits for itself").is_ok());
+        assert_eq!((tars(), s.execs("receive"), bulk.available()), (2, 6, 1), "asked whole, then one piece");
     }
 
     /// A checkout made, or brought forward, is not failed by what it was sent

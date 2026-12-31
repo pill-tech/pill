@@ -3236,8 +3236,9 @@ impl SandboxLinks {
         let hub = crate::sandbox_bin::hub_release();
         let keeps = had.is_some_and(|had| node_release(had, &hub) == NodeRelease::Newer);
         // Its wait for its turn to be sent one too; not where it takes a
-        // turn free now alone and none is, as it is served as it is then.
-        let _updating = (push.turn != PushTurn::Now || self.sandboxes().push_limiter().available(&provider.id) > 0).then(|| self.mark_updating(&b.thread));
+        // turn free now alone and would have none, as it is served as it is
+        // then.
+        let _updating = (push.turn != PushTurn::Now || self.sandboxes().push_limiter().can_try_now(&provider.id)).then(|| self.mark_updating(&b.thread));
         match crate::sandbox_bin::ensure_in_sandbox_by(&self.places, provider, &b.sandbox_id, release, !keeps, push).await {
             Err(why) if keeps && why.is_refusal() && crate::sandbox_bin::release_of(release) != hub => {
                 crate::sandbox_bin::note_refused(&self.places, &provider.id, release, &why);
@@ -12135,6 +12136,30 @@ esac
             assert_eq!(w.serves(&thread), crate::config::VERSION);
             assert_eq!((w.noted("created").len(), w.noted("destroyed").len()), (1, 0), "one sandbox all along");
             assert!(begun.elapsed() < crate::sandbox_bin::PUSH_PERMIT_WAIT, "no push waited for");
+        }
+
+        /// With the hub's bulk uploads busy elsewhere but for the last one, a
+        /// sandbox on an older `pill-node` is served as it is, though its
+        /// provider's own turns are all free, and is upgraded once they are
+        /// not.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn an_older_server_serves_while_the_hubs_bulk_uploads_are_busy_elsewhere() {
+            let mut w = World::start("bulk-busy").await;
+            let at = [w.provider.clone()];
+            w.tell("version", "0.0.1");
+            let bulk = Arc::clone(w.links().sandboxes().bulk_uploads());
+            let elsewhere: Vec<_> = (1..bulk.limit()).map(|_| bulk.try_acquire().unwrap()).collect();
+            let limiter = w.links().sandboxes().push_limiter();
+            assert!(limiter.available(&at[0].id) == limiter.limit() && !limiter.can_try_now(&at[0].id));
+            let thread = w.thread("Build").await;
+            let link = w.ready(&thread, &at).await.expect("served as it is");
+            assert_eq!((w.serves(&thread).as_str(), w.noted("pushes").len()), ("0.0.1", 0));
+            assert_eq!(bulk.available(), 1, "the last left alone");
+
+            drop(elsewhere);
+            assert_eq!(w.ready(&thread, &at).await.as_ref(), Ok(&link));
+            assert_eq!((w.serves(&thread).as_str(), w.noted("pushes").len()), (crate::config::VERSION, 1));
+            assert_eq!(bulk.available(), bulk.limit());
         }
 
         /// What begins over a live link while the push that upgrades it runs

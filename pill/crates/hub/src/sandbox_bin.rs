@@ -59,7 +59,7 @@ use std::time::{Duration, Instant, SystemTime};
 use pill_proto::{SandboxProvider, SandboxProviderId};
 use sha2::{Digest, Sha256};
 
-use crate::sandboxes::{PluginError, TarCompression, TarUpload, TarUploaded};
+use crate::sandboxes::{BulkUploadLimiter, BulkUploadPermit, PluginError, TarCompression, TarUpload, TarUploaded};
 
 /// The largest `pill-node` taken out of a release or sent into a sandbox.
 pub const MAX_BIN_BYTES: u64 = 256 * 1024 * 1024;
@@ -74,7 +74,7 @@ pub const UPLOAD_CONCURRENCY: usize = 8;
 /// How many parts are on their way at once into all of one provider's
 /// sandboxes, shared by its pushes ([`PushLimiter`]): its threads'
 /// ([`MAX_CONCURRENT_PUSHES_PER_PROVIDER`]) and its warm base's one beside
-/// them. Without it those five would send 40 at once, each part with only
+/// them. Without it those three would send 24 at once, each part with only
 /// [`STEP_WITHIN`] to arrive over the hub's one way out. Not counted: what a
 /// push asks before and after its parts, one `exec` at a time.
 pub const PROVIDER_UPLOAD_PARTS: usize = 12;
@@ -91,7 +91,10 @@ const TAR_WITHIN: Duration = Duration::from_secs(120);
 
 /// How many pushes of `pill-node` run at once into one provider's
 /// sandboxes ([`PushLimiter`]): probe, parts and putting in place alike.
-pub const MAX_CONCURRENT_PUSHES_PER_PROVIDER: usize = 4;
+/// Fewer than the hub's bulk uploads at once
+/// ([`crate::sandboxes::HUB_MAX_BULK_UPLOADS`]), so one provider's alone,
+/// its warm base's beside them, leave a place for another's.
+pub const MAX_CONCURRENT_PUSHES_PER_PROVIDER: usize = 2;
 
 /// How long letting go of the parts of a send that failed may take.
 const CLEAN_WITHIN: Duration = Duration::from_secs(10);
@@ -1490,7 +1493,12 @@ impl Lane {
 /// Beside that bound, one push at a time into a warm base's staging sandbox
 /// ([`PushLimiter::acquire_warm`]), under the same breaker. The parts all
 /// of them have on their way share [`PROVIDER_UPLOAD_PARTS`] slots.
+///
+/// A hub's own ([`PushLimiter::with_bulk_uploads`]) counts each push among
+/// the hub's bulk uploads too, over all of its providers: that place is taken
+/// after its turn at its provider, within the same wait, and held as long.
 pub struct PushLimiter {
+    bulk: Option<Arc<BulkUploadLimiter>>,
     limit: AtomicUsize,
     threshold: AtomicUsize,
     cooldown_ms: AtomicU64,
@@ -1517,6 +1525,7 @@ impl PushLimiter {
     /// At most `limit` pushes at once per provider (one at the least).
     pub fn new(limit: usize) -> PushLimiter {
         PushLimiter {
+            bulk: None,
             limit: AtomicUsize::new(limit.max(1)),
             threshold: AtomicUsize::new(PUSH_BREAKER_THRESHOLD),
             cooldown_ms: AtomicU64::new(millis(PUSH_BREAKER_COOLDOWN)),
@@ -1535,6 +1544,12 @@ impl PushLimiter {
     /// [`PushLimiter::new`], a push waiting `wait` at most for its turn.
     pub fn with_permit_wait(self, wait: Duration) -> PushLimiter {
         self.set_permit_wait(wait);
+        self
+    }
+
+    /// [`PushLimiter::new`], each push one of the uploads `bulk` bounds.
+    pub fn with_bulk_uploads(mut self, bulk: Arc<BulkUploadLimiter>) -> PushLimiter {
+        self.bulk = Some(bulk);
         self
     }
 
@@ -1611,17 +1626,31 @@ impl PushLimiter {
     }
 
     /// [`PushLimiter::acquire`], never waiting: a permit free now, else
-    /// refused at once ([`PUSH_NO_TURN`]), as while the breaker is open.
+    /// refused at once ([`PUSH_NO_TURN`]), as while the breaker is open. Never
+    /// the last place among the hub's bulk uploads
+    /// ([`BulkUploadLimiter::try_acquire_opportunistic`]): what is there
+    /// already serves meanwhile.
     pub fn try_acquire(&self, provider: &SandboxProviderId) -> Result<PushPermit, EnsureError> {
         let lane = self.lane(provider);
         if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
             return Err(refused);
         }
         let permit = lane.sem.clone().try_acquire_owned().map_err(|why| match why {
-            tokio::sync::TryAcquireError::NoPermits => EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} right now ({} at once already)", self.limit())),
+            tokio::sync::TryAcquireError::NoPermits => Self::no_turn(format!("right now ({} at once already)", self.limit())),
             tokio::sync::TryAcquireError::Closed => Self::closed(),
         })?;
-        self.begin(&lane, permit)
+        let bulk = match &self.bulk {
+            Some(bulk) => Some(bulk.try_acquire_opportunistic().ok_or_else(|| Self::no_turn(format!("right now (hub bulk upload limit of {} busy)", bulk.limit())))?),
+            None => None,
+        };
+        self.begin(&lane, permit, bulk)
+    }
+
+    /// Whether [`PushLimiter::try_acquire`] would have a turn now.
+    pub fn can_try_now(&self, provider: &SandboxProviderId) -> bool {
+        let lane = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(provider).cloned();
+        let turn = lane.is_none_or(|lane| lane.sem.available_permits() > 0 && Self::refused(&lane.breaker(), tokio::time::Instant::now()).is_none());
+        turn && self.bulk.as_ref().is_none_or(|bulk| bulk.has_opportunistic_slot())
     }
 
     /// A push's permit by its `turn`.
@@ -1637,11 +1666,33 @@ impl PushLimiter {
         EnsureError::transport(None, false, "the hub sends no more pill-node into sandboxes".into())
     }
 
-    /// [`PushLimiter::acquire`], of `sem`'s permits, `at_once` in all.
+    /// No turn came ([`PUSH_NO_TURN`]): `when`, and what has them all.
+    fn no_turn(when: String) -> EnsureError {
+        EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} {when}"))
+    }
+
+    /// [`PushLimiter::acquire`], of `sem`'s permits, `at_once` in all: then
+    /// its place among the hub's bulk uploads, within the one wait. Let go
+    /// before it has both, it was never begun: nothing is counted against
+    /// the provider.
     async fn acquire_in(&self, lane: &Arc<Lane>, sem: &Arc<tokio::sync::Semaphore>, at_once: usize) -> Result<PushPermit, EnsureError> {
         let wait = self.permit_wait();
         let deadline = tokio::time::Instant::now() + wait;
-        let permit = loop {
+        let late = |of: String| Self::no_turn(format!("came within {} s ({of})", secs(wait)));
+        let permit = Self::unless_tripped(lane, deadline, sem.clone().acquire_owned(), || late(format!("{at_once} at once already"))).await?.map_err(|_| Self::closed())?;
+        let bulk = match &self.bulk {
+            Some(bulk) => Some(Self::unless_tripped(lane, deadline, bulk.acquire(), || late(format!("hub bulk upload limit of {} busy", bulk.limit()))).await?),
+            None => None,
+        };
+        self.begin(lane, permit, bulk)
+    }
+
+    /// Waits for `turn` until `deadline`, past which it is `late`: refused at
+    /// once while the provider's breaker is open, and the moment it trips.
+    /// `turn` is waited for all along, so it keeps its place in the queue.
+    async fn unless_tripped<T>(lane: &Lane, deadline: tokio::time::Instant, turn: impl Future<Output = T>, late: impl FnOnce() -> EnsureError) -> Result<T, EnsureError> {
+        tokio::pin!(turn);
+        loop {
             // Waited on before the breaker is read, so no trip is missed.
             let tripped = lane.tripped.notified();
             tokio::pin!(tripped);
@@ -1650,26 +1701,21 @@ impl PushLimiter {
                 return Err(refused);
             }
             tokio::select! {
-                permit = sem.clone().acquire_owned() => break permit.map_err(|_| Self::closed())?,
-                () = &mut tripped => {
-                    if let Some(refused) = Self::refused(&lane.breaker(), tokio::time::Instant::now()) {
-                        return Err(refused);
-                    }
-                    // Closed again (or its pause over) before this one
-                    // woke: back to waiting its turn, within the same wait.
-                }
-                () = tokio::time::sleep_until(deadline) => {
-                    return Err(EnsureError::transport(Some("timeout".into()), true, format!("{PUSH_NO_TURN} came within {} s ({at_once} at once already)", secs(wait))));
-                }
+                biased;
+                had = &mut turn => return Ok(had),
+                // Refused above; or closed again (or its pause over) before
+                // this one woke: back to waiting its turn, within the same
+                // wait.
+                () = &mut tripped => {}
+                () = tokio::time::sleep_until(deadline) => return Err(late()),
             }
-        };
-        self.begin(lane, permit)
+        }
     }
 
     /// A push with its permit in hand: refused if the breaker opened (or a
     /// push began trying the way again) before it had it; the one trying
     /// the way again, where the breaker is half-open.
-    fn begin(&self, lane: &Arc<Lane>, permit: tokio::sync::OwnedSemaphorePermit) -> Result<PushPermit, EnsureError> {
+    fn begin(&self, lane: &Arc<Lane>, permit: tokio::sync::OwnedSemaphorePermit, bulk: Option<BulkUploadPermit>) -> Result<PushPermit, EnsureError> {
         let probe = {
             let mut breaker = lane.breaker();
             if let Some(refused) = Self::refused(&breaker, tokio::time::Instant::now()) {
@@ -1680,7 +1726,7 @@ impl PushLimiter {
                 breaker.epoch
             })
         };
-        Ok(PushPermit { _permit: permit, lane: Arc::clone(lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
+        Ok(PushPermit { _permit: permit, _bulk: bulk, lane: Arc::clone(lane), probe, threshold: self.threshold.load(Ordering::Relaxed).max(1), cooldown: self.cooldown() })
     }
 
     /// The permits free now for `provider`'s threads' sandboxes.
@@ -1696,6 +1742,8 @@ impl PushLimiter {
 /// the provider.
 pub struct PushPermit {
     _permit: tokio::sync::OwnedSemaphorePermit,
+    /// Its place among the hub's bulk uploads, where they are bounded.
+    _bulk: Option<BulkUploadPermit>,
     lane: Arc<Lane>,
     probe: Option<u64>,
     threshold: usize,
@@ -3762,6 +3810,202 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A limiter of a hub that has `limit` bulk uploads at once.
+    fn hub_wide(limiter: PushLimiter, limit: usize) -> (PushLimiter, Arc<BulkUploadLimiter>) {
+        let bulk = Arc::new(BulkUploadLimiter::new(limit));
+        (limiter.with_bulk_uploads(Arc::clone(&bulk)), bulk)
+    }
+
+    /// However many providers are pushed to at once, no more pushes run than
+    /// the hub has bulk uploads, each provider with turns of its own to spare;
+    /// all get through, their places given back.
+    #[tokio::test]
+    async fn pushes_into_every_providers_sandboxes_share_the_hubs_bulk_uploads() {
+        let dir = scratch("hub-wide");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        fake_node(&bin, true, 4_000);
+        let (limiter, bulk) = hub_wide(PushLimiter::default(), 2);
+        let providers = [provider_id(1), provider_id(2), provider_id(3)];
+        let counts = Counts::default();
+        let exec = Counted { provider: 0, delay: Duration::from_millis(30), counts: &counts };
+        let pushed = futures_util::future::join_all((0..9).map(|i| push(&exec, Some((&limiter, &providers[i % 3])), &data, NO_WAIT, |_| async { Ok(bin.clone()) }))).await;
+        assert!(pushed.iter().all(Result::is_ok), "{pushed:?}");
+        assert_eq!(counts.runs.load(Ordering::SeqCst), 9 * 3, "a probe, a part and its putting in place each");
+        assert_eq!(counts.all_most.load(Ordering::SeqCst), 2, "never more than the hub's bound over them all");
+        assert_eq!(bulk.available(), 2, "every place back");
+        assert!(providers.iter().all(|p| limiter.available(p) == limiter.limit()), "and every turn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A push that never waits leaves the hub's last bulk upload to those
+    /// something waits on: refused at once in words that pass, its turn at
+    /// its provider given back and its breaker none the wiser. A push that
+    /// waits, and a warm base's, may have that last one.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_that_never_waits_leaves_the_hubs_last_bulk_upload() {
+        let (limiter, bulk) = hub_wide(PushLimiter::default().with_breaker(1, Duration::from_secs(30)), 3);
+        let (a, b) = (provider_id(1), provider_id(2));
+        let one = limiter.try_acquire(&a).unwrap();
+        let two = limiter.try_acquire(&b).unwrap();
+        assert_eq!((bulk.available(), limiter.available(&a)), (1, limiter.limit() - 1));
+        let begun = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let none = limiter.try_acquire(&a).err().expect("the last is left");
+            assert_eq!((none.kind, none.code.as_deref(), none.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{none}");
+            assert!(none.message.starts_with(PUSH_NO_TURN) && none.message.contains("hub bulk upload limit of 3 busy") && is_push_limiter_wait(&none.message), "{none}");
+            assert!(crate::runner::sandbox_says_transient(&none.message.to_lowercase()), "{none}");
+        }
+        assert_eq!(begun.elapsed(), Duration::ZERO, "never waited");
+        assert_eq!((bulk.available(), limiter.available(&a)), (1, limiter.limit() - 1), "nothing kept by what was refused");
+
+        let last = limiter.acquire(&a).await.expect("the breaker closed, the last place one that waits may have");
+        assert!(!last.is_probe() && bulk.available() == 0);
+        drop(last);
+        let warm = limiter.acquire_warm(&a).await.expect("as a warm base's may");
+        assert_eq!(bulk.available(), 0);
+        drop((warm, one));
+        assert!(limiter.try_acquire(&a).is_ok(), "two free: one of them");
+        drop(two);
+        assert_eq!(bulk.available(), 3);
+    }
+
+    /// A push that has its turn at its provider and waits for its place among
+    /// the hub's bulk uploads does so within the one wait, and fails at once
+    /// as the breaker trips. Either way its turn goes back, and it is counted
+    /// for nothing: the breaker is not tripped by it, nor left half-open with
+    /// a push that never began.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_waits_for_the_hubs_bulk_uploads_within_its_wait_and_minds_the_breaker() {
+        for warm in [false, true] {
+            let (limiter, bulk) = hub_wide(PushLimiter::new(2).with_breaker(1, Duration::from_secs(30)).with_permit_wait(Duration::from_secs(5)), 1);
+            let a = provider_id(1);
+            let turn = || async { if warm { limiter.acquire_warm(&a).await } else { limiter.acquire(&a).await } };
+            let turns_back = || limiter.available(&a) == 2 && limiter.lane(&a).warm_sem.available_permits() == 1;
+
+            // Its wait is one: part of it spent on its turn at its provider,
+            // the rest on the hub's.
+            let lane = limiter.lane(&a);
+            let theirs = if warm { lane.warm_sem.clone().acquire_owned().await } else { lane.sem.clone().acquire_many_owned(2).await }.unwrap();
+            let elsewhere = bulk.try_acquire().unwrap();
+            let begun = tokio::time::Instant::now();
+            let (late, ()) = tokio::join!(turn(), async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                drop(theirs);
+            });
+            let late = late.err().expect("no place came");
+            assert!((Duration::from_secs(5)..Duration::from_secs(6)).contains(&begun.elapsed()), "warm {warm}: {:?}", begun.elapsed());
+            assert_eq!((late.kind, late.code.as_deref(), late.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{late}");
+            assert!(late.message.starts_with(PUSH_NO_TURN) && late.message.contains("within 5 s (hub bulk upload limit of 1 busy)") && is_push_limiter_wait(&late.message), "{late}");
+            assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "{late}");
+            let counted = {
+                let breaker = lane.breaker();
+                (breaker.open_until, breaker.failures)
+            };
+            assert!(turns_back() && counted == (None, 0), "warm {warm}: counted for nothing: {counted:?}");
+
+            // The breaker trips as it waits: at once.
+            let begun = tokio::time::Instant::now();
+            let (refused, ()) = tokio::join!(turn(), async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                lane.breaker().trip(tokio::time::Instant::now() + Duration::from_secs(30));
+                lane.tripped.notify_waiters();
+            });
+            let refused = refused.err().expect("woken by the trip");
+            assert_eq!(refused.code.as_deref(), Some("circuit_open"), "{refused}");
+            assert!((Duration::from_secs(1)..Duration::from_secs(2)).contains(&begun.elapsed()), "warm {warm}: {:?}", begun.elapsed());
+            assert!(turns_back(), "warm {warm}");
+
+            // Half-open, the one that would try the way again waits: until it
+            // has its place it is not that one, and leaves no mark.
+            tokio::time::advance(Duration::from_secs(30)).await;
+            assert_eq!(turn().await.err().expect("no place came").code.as_deref(), Some("timeout"));
+            assert!(turns_back() && !lane.breaker().probing, "warm {warm}");
+            drop(elsewhere);
+            let probe = turn().await.expect("its place, and its turn");
+            assert!(probe.is_probe() && bulk.available() == 0);
+            probe.settle(None);
+            assert!(turns_back() && bulk.available() == 1);
+        }
+    }
+
+    /// Whether a push would have a turn now is what taking one says: not
+    /// while its provider's are all taken, its breaker is open or tried
+    /// again, or the hub has but one bulk upload left.
+    #[tokio::test(start_paused = true)]
+    async fn whether_a_push_would_have_a_turn_now_is_told_without_taking_one() {
+        let (limiter, bulk) = hub_wide(PushLimiter::new(1).with_breaker(1, Duration::from_secs(30)), 4);
+        let (a, b) = (provider_id(1), provider_id(2));
+        let agrees = |provider: &SandboxProviderId| {
+            let can = limiter.can_try_now(provider);
+            assert_eq!(limiter.try_acquire(provider).is_ok(), can);
+            can
+        };
+        assert!(limiter.can_try_now(&a) && limiter.per.lock().unwrap().is_empty(), "never pushed to, and none taken");
+        assert!(agrees(&a) && agrees(&b));
+
+        let held = limiter.acquire(&a).await.unwrap();
+        assert!(!agrees(&a) && agrees(&b), "its provider's one is taken");
+        held.settle(Some(&transient("connect timeout 350ms")));
+        assert!(!agrees(&a) && agrees(&b), "paused");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(limiter.can_try_now(&a), "one may try the way again");
+        let probe = limiter.try_acquire(&a).unwrap();
+        assert!(!agrees(&a));
+        probe.settle(None);
+        assert!(agrees(&a));
+
+        let mut elsewhere: Vec<_> = (0..3).map(|_| bulk.try_acquire().unwrap()).collect();
+        assert!(!agrees(&a) && !agrees(&b), "one left, for those that wait");
+        elsewhere.pop();
+        assert!(agrees(&a) && agrees(&b));
+
+        // Bounded by no hub: its provider's alone.
+        let alone = PushLimiter::new(1);
+        let _held = alone.try_acquire(&a).unwrap();
+        assert!(!alone.can_try_now(&a) && alone.can_try_now(&b));
+    }
+
+    /// A provider's plugin that takes archives whole, its one sandbox a
+    /// folder beside it, each archive noted in `tars`.
+    #[cfg(target_os = "linux")]
+    const TAKES_TARS: &str = r#"#!/bin/sh
+here=$(dirname "$0"); box="$here/box"; mkdir -p "$box"
+case "$1" in
+describe) echo '{"api":1,"name":"Mock","fields":{},"capabilities":{"upload_tar":true}}' ;;
+exec) shift 3; cd "$box" && HOME="$box" PILL_SANDBOX_HOME= exec "$@" ;;
+upload-tar) echo "$5" >> "$here/tars"; mkdir -p "$5" && tar -xzof "$9" -C "$5" || exit 1
+  echo "{\"bytes_uploaded\":$(($(wc -c < "$9")))}" ;;
+*) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
+esac
+"#;
+
+    /// Where the hub has one bulk upload in all, a push that holds it sends
+    /// its program whole through the hub's own [`crate::sandboxes::Sandboxes`]:
+    /// the call takes no place of its own, which would never come.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_program_sent_whole_takes_one_bulk_upload_never_two() {
+        let dir = scratch("one-bulk");
+        let (data, bin, plugin) = (dir.join("hub"), dir.join("pill-node-src"), dir.join("pill-sandbox-mock"));
+        fake_node(&bin, true, 4_000);
+        crate::sandbox_git::tests::exec_ready_script(&plugin, TAKES_TARS);
+        let keys = Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let sandboxes = crate::sandboxes::Sandboxes::with_bulk_uploads(keys, BulkUploadLimiter::new(1));
+        let provider = crate::sandbox_git::tests::mock_provider(&plugin);
+        let exec = InSandbox { sandboxes: &sandboxes, provider: &provider, sandbox: "sb-1" };
+        for turn in [PushTurn::Wait, PushTurn::WarmBase, PushTurn::Now] {
+            let _ = std::fs::remove_dir_all(dir.join("box"));
+            let _ = std::fs::remove_file(dir.join("tars"));
+            let none: Option<NoFallBack> = None;
+            let sent = push_or_fall_back(&exec, Some((sandboxes.push_limiter(), &provider.id)), turn.into(), &data, NO_WAIT, |_| async { Ok(bin.clone()) }, none);
+            tokio::time::timeout(Duration::from_secs(60), sent).await.expect("never waits for itself").unwrap();
+            assert_eq!(std::fs::read_to_string(dir.join("tars")).unwrap().lines().count(), 1, "{turn:?}: whole");
+            assert_eq!(std::fs::read(dir.join("box/.pill/bin/pill-node")).unwrap(), std::fs::read(&bin).unwrap());
+            assert_eq!(sandboxes.bulk_uploads().available(), 1, "{turn:?}: given back");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stand-in sandbox that takes every part after a second, or refuses
     /// the one numbered `fails`; how many are on their way at once is noted.
     #[derive(Default)]
@@ -4334,8 +4578,8 @@ mod tests {
         assert_eq!(limiter.available(&a), 1);
     }
 
-    /// #itm_01MAER5D4ZNHG3211Q43J1M577: as a release rolls out, a fifth
-    /// sandbox's push into a provider whose four at once each take longer
+    /// #itm_01MAER5D4ZNHG3211Q43J1M577: as a release rolls out, one more
+    /// sandbox's push into a provider whose pushes at once each take longer
     /// than a minute (put in, one after another) waits its turn by default
     /// and gets it, never failing at 60 s; past [`PUSH_PERMIT_WAIT`] it
     /// says so in words a turn reads as passing.
@@ -4348,18 +4592,18 @@ mod tests {
             held.push(limiter.acquire(&a).await.unwrap());
         }
         let begun = tokio::time::Instant::now();
-        let (fifth, ()) = tokio::join!(limiter.acquire(&a), async {
+        let (next, ()) = tokio::join!(limiter.acquire(&a), async {
             tokio::time::sleep(Duration::from_secs(90)).await;
-            held.pop().expect("one of four").settle(None);
+            held.pop().expect("one of them").settle(None);
         });
-        let fifth = fifth.expect("its turn came within its wait");
+        let next = next.expect("its turn came within its wait");
         assert!((Duration::from_secs(90)..Duration::from_secs(91)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
-        held.push(fifth);
+        held.push(next);
         let begun = tokio::time::Instant::now();
         let late = limiter.acquire(&a).await.err().expect("none freed within its wait");
         assert!((PUSH_PERMIT_WAIT..PUSH_PERMIT_WAIT + Duration::from_secs(1)).contains(&begun.elapsed()), "{:?}", begun.elapsed());
         assert_eq!((late.kind, late.code.as_deref(), late.transient), (EnsureErrorKind::Transport, Some("timeout"), true), "{late}");
-        assert!(late.message.contains("within 180 s (4 at once already)"), "{late}");
+        assert!(late.message.contains(&format!("within 180 s ({MAX_CONCURRENT_PUSHES_PER_PROVIDER} at once already)")), "{late}");
         assert!(crate::runner::sandbox_says_transient(&late.message.to_lowercase()), "a turn waits it out: {late}");
         drop(held);
         assert_eq!(limiter.available(&a), MAX_CONCURRENT_PUSHES_PER_PROVIDER);
