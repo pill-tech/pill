@@ -25,6 +25,7 @@ import { onPark, useParked, whileShown } from "../thread/parked";
 import { afterPolicy, sansFont } from "../views/fonts";
 import { palette, shadeFor } from "../appearance/active";
 import { mode } from "../theme";
+import { oneScheme } from "./frameScheme";
 import { afterKit, kitTheme, themeMessage } from "./kitTheme";
 import { lineDown } from "../sync";
 import { Menu } from "../kit/Menu";
@@ -472,8 +473,9 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
     hears = false;
     let css = "";
     // A page dressed by the card kit has the app's typeface too, which it cannot fetch: given with it, after its policy.
+    // Any page is held to the one scheme its frame is, where it names both.
     const face = props.kit ? sansFont() : null;
-    const page = face ? () => face.then((rule) => afterPolicy(afterKit(m.page, (css = untrack(theme))), rule)) : m.page;
+    const page = face ? () => face.then((rule) => oneScheme(afterPolicy(afterKit(m.page, (css = untrack(theme))), rule))) : oneScheme(m.page);
     // Held from when its page starts, not from when its frame is made: one out of view (`loading="lazy"`) starts only once
     // it is scrolled to.
     unhand = handDoc(el, m.channel, page, window, () => {
