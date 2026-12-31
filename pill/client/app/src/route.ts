@@ -2143,7 +2143,8 @@ export function replacePlace(to: Place): void {
   const next = moved(to);
   // The latest wins, one that says the address shown again included.
   picked = null;
-  if (write(next) === shown) return;
+  // The address shown again changes nothing, unless a move still waits on the way back: it may be an earlier one's address.
+  if (write(next) === shown && !(returning() && restoring!.then.length > 0)) return;
   if (asking && norm(location.hash) !== shown) return void (picked = () => replacePlace(to));
   if (returning()) {
     const r = restoring!;

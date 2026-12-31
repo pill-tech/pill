@@ -1823,6 +1823,25 @@ test("#57752 m2: a queued replacePlace never writes over the entry a queued go o
   }
 });
 
+test("#54367 n1: the address shown picked again on the way back takes back a Compare picked before it", async () => {
+  const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
+  const R = await routeAt("#/");
+  for (const kind of ENGINES) for (let seed = 1; seed <= 6; seed++) {
+    let file;
+    await onTheWayBack(R, kind, seed, () => true, (D) => (R.replacePlace(compare), R.replacePlace(D)), ({ D, urls, asked, said }) => {
+      assert.equal(asked.length, 1, `${said}: asked once`);
+      assert.deepEqual(R.place(), D, `${said}: the file as it was, the latest pick`);
+      agrees(R, urls, said);
+    });
+    // The second of the two while another Back is asked about.
+    await onTheWayBack(R, kind, seed, () => (R.replacePlace(file), false), (D) => ((file = D), R.replacePlace(compare), history.back()), ({ D, urls, asked, said }) => {
+      assert.equal(asked.length, 2, `${said}: each Back asked once`);
+      assert.deepEqual(R.place(), D, `${said}: taken back while asked, the file as it was`);
+      agrees(R, urls, said);
+    });
+  }
+});
+
 test("#57752 m3: a go queued behind one that steps back is not asked about the file already let go", async () => {
   const N = thread("new");
   const R = await routeAt("#/");
