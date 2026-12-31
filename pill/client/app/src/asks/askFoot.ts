@@ -9,8 +9,9 @@
 // with neither on screen there is no foot to stand at, and the app's first screen waits on none of it (boot-budget.test.mjs).
 
 import "../kit/toast-foot.css";
-import { FOOT_GAP, setToastFoot } from "../kit/toastFoot";
+import { setToastFoot } from "../kit/toastFoot";
 import type { FootHost, FootPage } from "../kit/toastFoot";
+import { FOOT_GAP, footPlace, lineRanks } from "../kit/toastFootPlace";
 
 /** The ask, or the notice, on screen: never one kept or made ready out of sight. */
 const PANE = ".main.akv:is([data-ask],[data-notice]):not([data-parked])";
@@ -152,5 +153,22 @@ function follow(moved: () => void): () => void {
   };
 }
 
-export const ASK_FOOT: FootHost = { up: () => !!pane(), ready, read, room, follow };
+function stand(page: FootPage, el: HTMLElement, tall: () => number, card: boolean): void {
+  const place = () => footPlace(page, tall(), { card, rtl: document.documentElement.dir === "rtl" });
+  let at = place();
+  // A pill is taller than the line in the bar it was: measured as what it is now.
+  if (at.on === "page" && el.dataset.dock !== "page") {
+    el.dataset.dock = "page";
+    at = place();
+  }
+  room(at.room);
+  el.dataset.dock = at.on;
+  if (at.bare) el.dataset.bare = "";
+  else delete el.dataset.bare;
+  el.style.setProperty("--u-toast-fx", `${Math.round(at.left)}px`);
+  el.style.setProperty("--u-toast-fy", `${Math.round(at.top)}px`);
+  el.style.setProperty("--u-toast-fw", `${Math.round(at.width)}px`);
+}
+
+export const ASK_FOOT: FootHost = { up: () => !!pane(), ready, read, room, follow, stand, ranks: lineRanks };
 setToastFoot(ASK_FOOT);

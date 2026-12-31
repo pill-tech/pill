@@ -1,4 +1,4 @@
-// Where a toast about an answer stands while an ask is open (`kit/toastFoot.ts`), with no page: in the answer bar's own
+// Where a toast about an answer stands while an ask is open (`kit/toastFootPlace.ts`), with no page: in the answer bar's own
 // room, or a pill over the page clear of what is pressed there; and which of its actions give way as it narrows.
 
 import { test } from "node:test";
@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
-const { footPlace, lineRanks, FOOT_GAP, FOOT_OFF, FOOT_PILL, FOOT_CARD } = await load("kit/toastFoot");
+const { footPlace, lineRanks, FOOT_GAP, FOOT_OFF, FOOT_PILL, FOOT_CARD } = await load("kit/toastFootPlace");
 
 const box = (left, top, right, bottom) => ({ left, top, right, bottom });
 /** The reading pane beside the Inbox's list at 1440 x 900, its bar docked on its foot. */

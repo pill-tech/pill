@@ -32,7 +32,7 @@ import { isTypingActive } from "../shell/typing";
 import { AFTER_MS } from "./say";
 import { alignOf, boxesMeet, createToastModel, detailsShown, liveActions, partsShown } from "./toastModel";
 import { holdScrolled } from "./toastScrollHold";
-import { footPlace, lineRanks, toastFoot } from "./toastFoot";
+import { toastFoot } from "./toastFoot";
 import { wireSwipe } from "./toastSwipe";
 import type { SwipeEl } from "./toastSwipe";
 import type { Box, ToastAction, ToastDetailItem, ToastDetails, ToastItem, ToastOptions, ToastPart, ToastRing, ToastTone } from "./toastModel";
@@ -229,20 +229,7 @@ function layoutFoot(): void {
     const el = els.get(t.key);
     if (!el) return;
     if (i === 0) {
-      const place = () => footPlace(page, naturalHeight(t.key, el), { card: t.open, rtl: document.documentElement.dir === "rtl" });
-      let at = place();
-      // A pill is taller than the line in the bar it was: measured as what it is now.
-      if (at.on === "page" && el.dataset.dock !== "page") {
-        el.dataset.dock = "page";
-        at = place();
-      }
-      foot.room(at.room);
-      el.dataset.dock = at.on;
-      if (at.bare) el.dataset.bare = "";
-      else delete el.dataset.bare;
-      el.style.setProperty("--u-toast-fx", `${Math.round(at.left)}px`);
-      el.style.setProperty("--u-toast-fy", `${Math.round(at.top)}px`);
-      el.style.setProperty("--u-toast-fw", `${Math.round(at.width)}px`);
+      foot.stand(page, el, () => naturalHeight(t.key, el), t.open);
       delete el.dataset.tucked;
     } else {
       el.dataset.dock = "page";
@@ -845,8 +832,8 @@ function Line(props: { t: Accessor<ToastItem> }): JSX.Element {
   const t = props.t;
   const acts = () => {
     const all = liveActions(t());
-    const ranks = lineRanks(all);
-    return all.map((a, i) => ({ a, i, rank: ranks[i]! }));
+    const ranks = toastFoot()?.ranks(all);
+    return all.map((a, i) => ({ a, i, rank: ranks?.[i] ?? 1 }));
   };
   return (
     <div class="u-toast-line">
