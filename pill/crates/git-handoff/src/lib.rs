@@ -2936,13 +2936,15 @@ impl Git {
         if req.checkout {
             let not_out = |why: String| format!("the handoff was fetched onto `{}` but could not be checked out: {why}", req.target_ref);
             let linked = self.within.as_deref().map_or(Ok(None), |within| Linked::at(root, within)).map_err(not_out)?;
+            // (No submodule is gone into, whatever any config asks for: the git
+            // started there would run what that one's own config names.)
             let ran = match req.target_ref.strip_prefix("refs/heads/") {
                 Some(short) => {
                     // The short name is a branch, never an option.
                     check_git_ref_name(short)?;
-                    self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", short, "--"])?
+                    self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", short, "--"])?
                 }
-                None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--detach", req.expected_commit, "--"])?,
+                None => self.git(root, &["-c", NO_HOOKS, "checkout", "--quiet", "--no-recurse-submodules", "--detach", req.expected_commit, "--"])?,
             };
             if !ran.ok {
                 return Err(not_out(said(&ran.stderr)));
@@ -7141,6 +7143,86 @@ mod tests {
             let info = git.export(&ExportRequest { folder: root, branch: Some("other"), commit: None, base: Some(&base), max_bytes: 1 << 20, skip_dirty: false, out: &out }).unwrap();
             assert_eq!(info.commit, hostile.commit);
             assert_eq!(hostile.ran(), Default::default(), "own hooks: {own_hooks}");
+        }
+    }
+
+    /// Nor by a handoff's whole way in: what is held of its base, the fetch,
+    /// and the checkout, of files its filters are for and of a submodule its
+    /// config asks to have gone into.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_a_hostile_repositorys_config_names_is_run_as_a_handoff_lands() {
+        use pill_git_confine::testing::{good, Hostile};
+        let handoff_ref = format!("{GIT_HANDOFF_REF_PREFIX}feat/n");
+        for (own_hooks, kept, target_ref) in [(false, true, &*handoff_ref), (true, true, "refs/heads/landed"), (false, false, "refs/heads/landed"), (true, false, &*handoff_ref)] {
+            let case = format!("own hooks: {own_hooks}, kept: {kept}, onto {target_ref}");
+            let dir = std::env::temp_dir().join(unique_name("pill-gho-hostile-"));
+            private_dir(&dir).unwrap();
+            let scratch = Scratch(dir);
+            let hostile = Hostile::make(&scratch.0, own_hooks);
+            let (root, base, nested) = (&hostile.root, &hostile.commit, hostile.root.join("nested"));
+
+            // The submodule's next commit, which it is not at.
+            let was = good(&nested, &["rev-parse", "HEAD"]);
+            good(&nested, &["-c", "core.fsmonitor=false", "add", "n.txt"]);
+            let tree = good(&nested, &["write-tree"]);
+            let next = good(&nested, &["commit-tree", tree.trim(), "-p", was.trim(), "-m", "next"]);
+            good(&nested, &["-c", "core.fsmonitor=false", "reset", "-q", "--hard"]);
+            let run = scratch.0.join("run.sh");
+            for (at, more) in [
+                (root, "[submodule]\n\trecurse = true\n\tactive = .\n[submodule \"nested\"]\n\turl = ./nested\n".to_owned()),
+                (&nested, format!("[filter \"nested\"]\n\tsmudge = {} nested-smudge\n", run.display())),
+            ] {
+                let config = at.join(".git/config");
+                let text = std::fs::read_to_string(&config).unwrap();
+                std::fs::write(&config, text + &more).unwrap();
+            }
+
+            // Published from a clone, whose config names nothing.
+            let publisher = scratch.0.join("publisher");
+            sh(&scratch.0, &["clone", "-q", "--no-local", "--no-recurse-submodules", "--branch", "main", root.to_str().unwrap(), publisher.to_str().unwrap()]);
+            sh(&publisher, &["checkout", "-q", "-b", "feat/n"]);
+            sh(&publisher, &["update-index", "--cacheinfo", &format!("160000,{},nested", next.trim())]);
+            let changed = ["a.txt", "c.proc", "d.inc"];
+            for name in changed {
+                std::fs::write(publisher.join(name), "three\n").unwrap();
+            }
+            sh(&publisher, &[&["add", "--"][..], &changed].concat());
+            sh(&publisher, &["commit", "-q", "-m", "three"]);
+            let bundle = scratch.0.join("bundle");
+            let info = Git::new("git").export(&ExportRequest { folder: &publisher, branch: Some("feat/n"), commit: None, base: Some(base), max_bytes: 1 << 20, skip_dirty: false, out: &bundle }).unwrap();
+
+            hostile.plain(&["-c", "filter.evil_process.process=", "-c", "submodule.recurse=false", "checkout", "--quiet", "-f", "main"]);
+            hostile.forget();
+            let git = if kept { Git::new("git").within(root) } else { Git::new("git") };
+            for git in [&git, &Git::new("git").reading_within(root)] {
+                let held = git.check_base(root, base).unwrap();
+                assert!(held.has_base && held.head_commit.as_ref() == Some(base), "{case}: {held:?}");
+                assert_eq!(hostile.ran(), Default::default(), "what is held, {case}");
+            }
+            let req = ApplyRequest { folder: root, branch: "feat/n", bundle: &bundle, bundle_sha256: &sha256_file(&bundle).unwrap(), bridge: None, target_ref, expected_commit: &info.commit, checkout: true, reads_only: false };
+            let applied = git.apply(&req).unwrap_or_else(|why| panic!("{case}: {why}"));
+            assert_eq!(hostile.ran(), Default::default(), "the landing, {case}");
+            assert!(applied.checked_out && applied.commit == info.commit, "{case}: {applied:?}");
+            for name in changed {
+                assert_eq!(std::fs::read_to_string(root.join(name)).unwrap(), "three\n", "{name}, {case}");
+            }
+            assert_eq!(good(&nested, &["rev-parse", "HEAD"]), was, "the submodule is left as it was, {case}");
+            assert_eq!(std::fs::read_to_string(nested.join("n.txt")).unwrap(), "one\n", "{case}");
+
+            // Plain git runs them all for that same checkout: the `process`,
+            // which ends it there, in one of its own.
+            let no_process = ["-c", "filter.evil_process.process="];
+            for (but, all) in [(&no_process[..], &["fsmonitor", "hook", "smudge", "nested-smudge"][..]), (&[], &["process"])] {
+                let back = hostile.plain(&[&no_process[..], &["-c", "submodule.recurse=false", "checkout", "--quiet", "-f", "main"]].concat());
+                assert!(back.status.success(), "{case}: {}", String::from_utf8_lossy(&back.stderr));
+                hostile.forget();
+                let out = hostile.plain(&[but, &["checkout", "--quiet", "--detach", &info.commit, "--"]].concat());
+                let ran = hostile.ran();
+                for would in all {
+                    assert!(ran.contains(*would), "plain git runs {would}, {case}: {ran:?}, {}", String::from_utf8_lossy(&out.stderr));
+                }
+            }
         }
     }
 

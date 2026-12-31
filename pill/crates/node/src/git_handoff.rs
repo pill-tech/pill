@@ -3270,8 +3270,15 @@ mod tests {
             bads.push(name);
         }
         // A file a fetch writes in as it is, a log or `FETCH_HEAD`, that is one
-        // outside too, by a hard link.
-        for (name, inside) in [("hard-log", "logs/refs/pill/handoffs/feat/n"), ("hard-head-log", "logs/HEAD"), ("hard-fetch-head", "FETCH_HEAD")] {
+        // outside too, by a hard link. (A ref may be named `objects`, as the
+        // folder is whose files may be another's.)
+        for (name, inside) in [
+            ("hard-log", "logs/refs/pill/handoffs/feat/n"),
+            ("hard-objects-log", "logs/refs/pill/handoffs/objects"),
+            ("hard-objects", "refs/heads/objects"),
+            ("hard-head-log", "logs/HEAD"),
+            ("hard-fetch-head", "FETCH_HEAD"),
+        ] {
             repo_with_origin(&own.join(name), None);
             let at = git_of(name).join(inside);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
