@@ -233,6 +233,34 @@ test("⌘Z presses the first action of the newest toast up that asks for it, and
   assert.deepEqual(runs, ["newer", "older"]);
 });
 
+test("⌘Z passes over a toast that is not seen, and presses its Undo once it is", () => {
+  const { m } = setup();
+  const runs = [];
+  const undo = (what) => [{ label: "Undo", undo: true, run: () => runs.push(what) }];
+  m.show({ id: "grant", foot: true, text: "GitHub granted", actions: undo("grant") });
+  m.show({ id: "denial", foot: true, text: "GitHub access denied" });
+  // As `Toast.tsx` says it: the newest at the ask's foot is drawn there, any under it is not.
+  const seen = (t) => m.items().find((x) => x.on && x.foot) === t;
+  assert.equal(m.undo(seen), false, "the denial has none, and the grant's is under it");
+  assert.deepEqual([runs, m.isOpen("grant")], [[], true]);
+  m.dismiss("denial", true);
+  assert.equal(m.undo(seen), true);
+  assert.deepEqual(runs, ["grant"]);
+});
+
+test("Clear all takes the cards it is asked to, and runs onDismiss for those alone", () => {
+  const { m, up } = setup();
+  const said = [];
+  const mk = (id, foot) => m.show({ id, foot, text: id, onDismiss: () => said.push(id) });
+  mk("line", true);
+  mk("one");
+  mk("two");
+  m.dismissAll(true, (t) => !t.foot);
+  assert.deepEqual([said, up().map((t) => t.id)], [["two", "one"], ["line"]]);
+  m.dismissAll();
+  assert.deepEqual([said, up().length], [["two", "one"], 0]);
+});
+
 test("a press something else took is not the toast's, but for ⌘Z in words that took the focus on their own, untouched (#61502)", () => {
   // `onKey` and `inUntouched` as Toast.tsx has them, on a stand-in page.
   const src = read("kit/Toast.tsx");
@@ -304,7 +332,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(src, /offsetHeight/, "unscaled heights");
   assert.match(src, /new ResizeObserver\(/, "a card that grows (Details, a morph) lays the deck out again");
   assert.match(src, /const rawTy = front - h \* scale \+ n \* PEEK;/, "each card's foot 10px under the one in front");
-  assert.match(src, /\{`Clear all \(\$\{live\(\)\.length\}\)`\}/);
+  assert.match(src, /\{`Clear all \(\$\{cards\(\)\.length\}\)`\}/, "the corner's cards alone, never the line at an ask's foot");
   assert.match(src, /role="region"\s+aria-label="Notifications"/);
   assert.match(src, /aria-label="Dismiss"/);
   assert.match(src, /if \(e\.key === "Escape" && !e\.isComposing\) \{\s*if \(!host\?\.contains\(document\.activeElement\)\) return;/, "Escape only from inside the toasts: the page keeps its own (P2-1)");

@@ -11,6 +11,9 @@
 // - An answer no Undo takes back waits longer under a run of quick presses, and offers none.
 // - Request changes on a pinned file, refused: the focus is back on it before any key can be, so Enter never sends a yes;
 //   sent with words, What changes? opens again and says why, and no toast says it too.
+// - An answer refused once the member is two asks on is said in the corner, with the thread it was asked in, never in the
+//   next ask's own bar; an Undo that fails is said there too, and no card crosses the page to it.
+// - Ctrl+Z never takes back a grant whose line is under a newer one; that one closed, it does. Clear all is the corner's.
 // - A wide window's Inbox opens the first thing that waits, once a visit.
 // - An ask drawn ahead says what its asker says now, and is never taken as read.
 //
@@ -513,6 +516,176 @@ test("Request changes on a pinned file, refused: Enter pressed again never sends
       await L.clickAt(app, `[...${v}.querySelectorAll('.akp-req-acts > button')].find((b) => b.textContent.trim() === 'Cancel' && b.getClientRects().length)`);
       await app.until(`!(${field})`, 5_000);
     }
+    assert.deepEqual(L.pageErrors(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+/** The toasts up, newest first: what each says, where it stands, and whether it can be seen and pressed. */
+const UP = `[...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving])')].map((i) => {
+  const r = i.getBoundingClientRect(), q = (s) => i.querySelector(s)?.textContent.trim() ?? null;
+  return { text: q('.u-toast-t'), sub: q('.u-toast-s'), dock: i.dataset.dock ?? null, line: i.dataset.line === '1', seen: !i.inert && Number(getComputedStyle(i).opacity) > 0.9, undo: !!i.querySelector('.u-toast-a[data-undo]'), left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) };
+})`;
+/** Until `window.__seen` is read: each place a toast with `text` in it was drawn at, frame by frame, however faint. */
+const FOLLOW = (text) => `(() => {
+  window.__seen = []; window.__following = true;
+  const look = () => {
+    if (!window.__following) return;
+    for (const i of document.querySelectorAll('.u-toasts .u-toast-item')) if (i.textContent.includes(${J(text)})) { const r = i.getBoundingClientRect(); window.__seen.push({ dock: i.dataset.dock ?? null, line: i.dataset.line ?? null, left: Math.round(r.left), top: Math.round(r.top) }); }
+    requestAnimationFrame(look);
+  };
+  look();
+  return true;
+})()`;
+/** The corner's place at 1440: 356 wide and 16 in, 14 down, and the little a card moves as it comes in. */
+const inCorner = (f) => f.dock === null && f.line === null && f.left >= 1440 - 16 - 356 - 1 && f.left <= 1440 - 16 - 356 + 40 && f.top >= 0 && f.top <= 24;
+
+test("an answer refused two asks on is said in the corner with its thread, never in the open ask's bar; so is an Undo that fails", { skip, timeout: 300_000 }, async (t) => {
+  const app = await open(t);
+  try {
+    const { project, thread } = world(app, "Late");
+    const ledger = L.makeThread(app.hub, project, "Ledger import");
+    const last = L.raise(app.hub, thread, "After all", L.APPROVE("the rest"));
+    const c = L.raise(app.hub, thread, "Third", L.APPROVE("the third"));
+    const b = L.raise(app.hub, thread, "Second", L.APPROVE("the second"));
+    const a = L.raise(app.hub, ledger, "First", L.APPROVE("the first"));
+    const WHY = "too many answers at once";
+    // The first ask's answer waits for the test, then is refused; so is each take-back, at once.
+    await app.run(`(() => {
+      const p = __pill.the(), send = p.send.bind(p);
+      p.send = (n, x, ...r) => {
+        if (n.startsWith('ask.answer') && x.ask === ${J(a)}) return { id: 'x', answer: new Promise((ok) => (window.__refuse = () => ok({ ok: false, reason: ${J(WHY)} }))) };
+        if (n === 'ask.take_back') return { id: 'y', answer: Promise.resolve({ ok: false, reason: 'gone' }) };
+        return send(n, x, ...r);
+      };
+      return true;
+    })()`);
+    /** The open ask's own bar: its words, the room made in it, and where its filled button stands. */
+    const bar = `(() => { const b = document.querySelector('.main.akv[data-ask] .akb'); return { text: b.innerText, room: b.dataset.said ?? null, pri: Math.round(${PRIMARY}.getBoundingClientRect().bottom) }; })()`;
+    await L.openFromList(app, project, a);
+    const empty = await app.run(bar);
+
+    step("the first two answered, the screen on the third; the first is refused under the second's Undo");
+    await L.clickAt(app, PRIMARY);
+    await takes(app, b);
+    await L.clickAt(app, PRIMARY);
+    await takes(app, c);
+    await app.until(`!!window.__refuse && ${UP}.some((x) => x.undo && x.dock === 'bar' && x.seen)`, 5_000);
+    // The pointer on the line holds its time, however slow the machine.
+    const over = (await app.run(UP))[0];
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.left + 60, y: (over.top + over.bottom) / 2 });
+    await app.run(`(window.__refuse(), true)`);
+    await sleep(600);
+    const waits = await app.run(UP);
+    assert.ok(waits.length === 1 && waits[0].undo && /Second|the second/.test(waits[0].text), `the second's Undo is never taken away by it: ${J(waits)}`);
+
+    step("its line closed: the failure is a card in the corner that names the first's thread");
+    await app.run(FOLLOW("answer"));
+    await app.run(`(${TOAST}.querySelector('.u-toast-x').click(), true)`);
+    await app.until(`${UP}.length === 1 && !${UP}[0].undo && ${UP}[0].seen`, 5_000);
+    await sleep(700);
+    const [said] = await app.run(UP);
+    const frames = await app.run(`(window.__following = false, window.__seen)`);
+    console.log(`  ${J({ said, places: [...new Set(frames.map(J))].length })}`);
+    assert.ok(said.sub?.includes("Ledger import"), `the ask it means is told by its thread: ${J(said)}`);
+    assert.deepEqual([said.dock, said.line], [null, false], J(said));
+    assert.ok(inCorner({ ...said, dock: null, line: null }), J(said));
+    assert.deepEqual(frames.filter((f) => !inCorner(f)), [], "in no frame anywhere else");
+    const open3 = await app.run(bar);
+    assert.ok(!open3.text.includes(said.text), `the third's bar says nothing of it: ${J(open3)}`);
+    assert.deepEqual([open3.room, open3.pri], [null, empty.pri], "and has no room made in it");
+    assert.deepEqual([await app.run(SHOWN), L.stateOf(app, c), L.stateOf(app, a)], [c, "open", "open"]);
+
+    step("the third answered, and its Undo refused: said in the corner, and the line goes from where it is");
+    await takes(app, c);
+    await L.clickAt(app, PRIMARY);
+    await takes(app, last);
+    await app.until(`${UP}.some((x) => x.undo && x.dock === 'bar' && x.seen)`, 5_000);
+    assert.equal((await app.run(UP)).length, 1, "one toast for the asks: the failure before it has gone");
+    const line = (await app.run(UP))[0];
+    await app.run(`(() => { window.__line = ${TOAST}; window.__went = []; const look = () => { if (!window.__line.isConnected) return; const r = window.__line.getBoundingClientRect(); window.__went.push([Math.round(r.left), window.__line.dataset.dock ?? null]); requestAnimationFrame(look); }; look(); return true; })()`);
+    await app.run(FOLLOW("undo"));
+    await app.run(`(${TOAST}.querySelector('.u-toast-a[data-undo]').click(), true)`);
+    await app.until(`${UP}.length === 1 && !${UP}[0].undo && ${UP}[0].seen && ${UP}[0].dock === null`, 10_000);
+    await sleep(700);
+    const failed = (await app.run(UP))[0];
+    const went = await app.run(`window.__went`);
+    const card = await app.run(`(window.__following = false, window.__seen.filter((f) => f.dock === null))`);
+    console.log(`  ${J({ failed, line: [...new Set(went.map(J))], card: [...new Set(card.map(J))].length })}`);
+    assert.ok(failed.sub?.includes("Late asks"), J(failed));
+    assert.ok(card.length > 0 && card.every(inCorner), `the card is in the corner from its first frame: ${J(card.filter((f) => !inCorner(f)).slice(0, 5))}`);
+    assert.ok(went.every(([x, dock]) => dock === "bar" && x === line.left), `the line never leaves the bar: ${J([...new Set(went.map(J))])}`);
+    assert.equal(await app.run(SHOWN), last);
+    assert.deepEqual(L.pageErrors(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Ctrl+Z never takes back a grant whose line is under a newer one; that one closed, it does. Clear all is the corner's alone", { skip, timeout: 420_000 }, async (t) => {
+  const app = await open(t);
+  try {
+    const { project, thread } = world(app, "Hidden");
+    const plain = L.raise(app.hub, thread, "After all", L.APPROVE("the rest"));
+    L.connectGithub(app.hub, project);
+    const denied = await L.requestAccess(app.hub, project, "Checkout errors");
+    const granted = await L.requestAccess(app.hub, project, "Release notes");
+    const settled = (id) => app.until(`${SHOWN} === ${J(id)} && __pillFocus.pressSettled(${J(`ask:${id}`)}, performance.now())`, 10_000);
+    /** What the project may do with GitHub's account, as the hub has it. */
+    const tier = () => J(L.rows(app.hub, "integration_access").filter((r) => r.integration_id === "github" && r.place?.project === project).flatMap((r) => (r.profiles ?? []).map((p) => p.max_capability_tier)));
+    const undo = async () => {
+      for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", modifiers: 2, windowsVirtualKeyCode: 90 });
+    };
+    const before = tier();
+    assert.equal(before, J(["read_only"]));
+    await L.openFromList(app, project, granted);
+
+    step("granted, then the next denied: one line, the denial's, with the grant's held under it");
+    await L.clickAt(app, PRIMARY);
+    await takes(app, denied);
+    await app.until(`${UP}.some((x) => x.undo && x.dock === 'bar' && x.seen)`, 5_000);
+    // The pointer on the line holds the time of both, however slow the machine: the denial is by the keys and the page.
+    const over = (await app.run(UP))[0];
+    await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: over.left + 60, y: (over.top + over.bottom) / 2 });
+    await L.waitState(app, granted, "answered");
+    const given = tier();
+    console.log(`  ${J({ before, given })}`);
+    assert.notEqual(given, before, "the grant is in the record");
+    await L.key(app, "3");
+    await app.until(`/Deny/.test((${PRIMARY}).textContent)`, 3_000);
+    await settled(denied);
+    await app.run(`(${PRIMARY}.click(), true)`);
+    await app.until(`${SHOWN} === ${J(plain)}`, 5_000);
+    await L.waitState(app, denied, "answered");
+    await app.until(`${UP}.length === 2 && ${UP}[0].seen && !${UP}[1].seen`, 5_000);
+    const two = await app.run(UP);
+    assert.ok(/denied/i.test(two[0].text) && !two[0].undo && two[1].undo, J(two));
+
+    step("Ctrl+Z: nothing");
+    await undo();
+    await sleep(1200);
+    assert.equal(tier(), given, "the grant stands");
+    assert.deepEqual((await app.run(UP)).map((x) => [x.text, x.seen]), two.map((x) => [x.text, x.seen]), "and both lines are as they were");
+
+    step("Clear all, over the line: the corner's two cards are counted, and they alone go");
+    await app.run(`(__pill.toast({ id: "one", text: "Thread ID copied", duration: 600000 }), __pill.toast({ id: "two", text: "Link copied", duration: 600000 }), true)`);
+    const clear = `document.querySelector('.u-toasts .u-toast-clear .u-toast-a')`;
+    await app.until(`${UP}.length === 4 && !!${clear}`, 5_000);
+    assert.equal(await app.run(`${clear}.textContent.trim()`), "Clear all (2)");
+    await app.run(`(${clear}.click(), true)`);
+    await app.until(`${UP}.length === 2`, 5_000);
+    assert.deepEqual((await app.run(UP)).map((x) => [x.text, x.seen]), two.map((x) => [x.text, x.seen]), "the lines at the ask's foot stay");
+
+    step("the denial closed: the grant's line is back, and Ctrl+Z takes the grant back");
+    await app.run(`([...document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving], [data-tucked])')].find((i) => /denied/i.test(i.textContent)).querySelector('.u-toast-x').click(), true)`);
+    await app.until(`${UP}.length === 1 && ${UP}[0].seen && ${UP}[0].undo && ${UP}[0].dock === 'bar'`, 5_000);
+    assert.equal(tier(), given);
+    await undo();
+    for (const end = Date.now() + 15_000; Date.now() < end && tier() !== before; ) await sleep(150);
+    assert.equal(tier(), before, "what the project had before the grant");
+    await app.until(`${UP}.length === 0`, 5_000);
+    assert.equal(await app.run(SHOWN), plain);
     assert.deepEqual(L.pageErrors(app), []);
   } finally {
     await app.close();

@@ -7,7 +7,9 @@
 // `App`; it draws nothing of its own.
 //
 // While an ask is open it is one line at that ask's foot, in the answer bar's own room, never over the head of the ask it
-// brought (`askFoot.ts`, kit/toastFoot.ts); anywhere else it is a card in the stack's corner.
+// brought (`askFoot.ts`, kit/toastFoot.ts); anywhere else it is a card in the stack's corner. A failure is always the
+// card: it may be about an ask answered before the one open, whose bar is no place for it, and a line has no room to say
+// which ask it means.
 //
 // What the card says and which buttons it offers is planned in `askToast.ts` (Option C, #19748): Open thread, a quiet
 // View and Undo at the right for one ask; the arc and checklist of a multi-part ask answered in part, with Continue;
@@ -110,7 +112,7 @@ export function UndoToast(): JSX.Element {
     const rows = plan.rows?.map((r) => ({ label: r.label, actions: r.actions.map((a) => ({ label: a.label, primary: a.primary, run: actionOf(t, a).run as () => void })) }));
     toast({
       id: ASKS_TOAST,
-      foot: true,
+      foot: t.tone !== "fault",
       text: plan.text,
       subtitle: plan.subtitle,
       tone: plan.tone,

@@ -11,7 +11,8 @@
 //
 // A toast about an answer (`foot`) stands at the open ask's foot instead while one is on screen, one line in the answer
 // bar's own room (`toastFoot.ts`): the corner is that ask's head, which the next answer is read from. It is no card of the
-// deck then: the newest alone is drawn there, and one under it is seen once that goes.
+// deck then: the newest alone is drawn there, and one under it is seen, and its Undo ⌘Z's, once that goes. Clear all
+// leaves it be.
 //
 // One host for the whole app, put on the page the first time a toast is shown, so no screen mounts its own.
 
@@ -88,6 +89,8 @@ const live = () => items().filter((t) => t.on);
 /** The toasts at the ask's foot now, newest first; every other is the deck's. */
 const atFoot = (t: ToastItem): boolean => t.foot && (t.on ? standsAtFoot : els.get(t.key)?.dataset.dock !== undefined);
 const deck = () => live().filter((t) => !atFoot(t));
+/** Held unseen at the ask's foot, under a newer one there. */
+const underFoot = (t: ToastItem): boolean => atFoot(t) && model.items().find((x) => x.on && x.foot) !== t;
 const expanded = () => live().length > 0 && (hover() || focused() || live().some((t) => t.open));
 
 let host: HTMLElement | null = null;
@@ -612,7 +615,10 @@ export function toast(a: string | ToastOptions, action?: ToastAction): string {
   const o: ToastOptions = typeof a === "string" ? { text: a, ...(action ? { action } : {}) } : a;
   // Drawn as the line it will be from its first frame, not as a card first.
   if (o.foot && !standsAtFoot && toastFoot()?.up()) setFoot(true);
-  const before = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id)?.text;
+  const was = o.id === undefined ? undefined : model.items().find((t) => t.on && t.id === o.id);
+  const before = was?.text;
+  // From the ask's foot to the corner (an answer, then its failure) or back: another card, never one that crosses the page.
+  if (was && standsAtFoot && was.foot !== !!o.foot) model.dismiss(was.id);
   const id = model.show(o);
   if (!o.silent && o.text !== before) announce(o.heard ?? o.text);
   raiseSoon();
@@ -694,7 +700,8 @@ function inUntouched(e: KeyboardEvent): boolean {
  * press (a held key repeats nothing), never while the member types in a field or a select has the keys
  * (`isTypingActive`, `includeSelect`): a read-only or disabled field, a disabled select, and words that took the focus
  * on their own and are still untouched (`data-autofocused`) hold no keys from it. A press something else took is not
- * the toast's, but for ⌘Z in those untouched words (`inUntouched`).
+ * the toast's, but for ⌘Z in those untouched words (`inUntouched`). An Undo that is not seen is not ⌘Z's: a deck
+ * stepped aside for a menu, a line under a newer one at the ask's foot.
  */
 function onKey(e: KeyboardEvent): void {
   if (!live().length) return;
@@ -706,9 +713,8 @@ function onKey(e: KeyboardEvent): void {
     return;
   }
   if (undoChord) {
-    // Stepped aside for a menu: the toast's Undo is not seen, so ⌘Z is not its.
     if (e.repeat || yielding || isTypingActive(document, { includeSelect: true })) return;
-    if (model.undo()) e.preventDefault();
+    if (model.undo((t) => !underFoot(t))) e.preventDefault();
   }
 }
 
@@ -1135,6 +1141,8 @@ function Card(props: { t: Accessor<ToastItem> }): JSX.Element {
 }
 
 function ToastHost(): JSX.Element {
+  /** The corner's cards, which Clear all counts and clears: never the line at the ask's foot, nor its Undo. */
+  const cards = () => live().filter((t) => !(t.foot && footUp()));
   // Taken off the page: no page is left making room for a toast that is gone, and no relayout queued after (a card's
   // cleanup, a resize) finds the stack to mark the page again.
   // Taken off the page while stepped aside for a menu: the toasts' time is let go of again.
@@ -1197,10 +1205,10 @@ function ToastHost(): JSX.Element {
         <For each={items()} keyed={(t) => t.key}>
           {(t) => <Card t={t} />}
         </For>
-        <Show when={expanded() && live().filter((t) => !(t.foot && footUp())).length >= 2}>
+        <Show when={expanded() && cards().length >= 2}>
           <div class="u-toast-clear">
-            <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true)}>
-              {say("common.kit.toast.clearAll", { n: String(live().length) })}
+            <button type="button" class="u-toast-a" onClick={() => model.dismissAll(true, (t) => !atFoot(t))}>
+              {say("common.kit.toast.clearAll", { n: String(cards().length) })}
             </button>
           </div>
         </Show>

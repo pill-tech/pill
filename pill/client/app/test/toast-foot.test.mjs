@@ -17,7 +17,7 @@ test("in the bar: on the column, in the room the bar makes at its top, its foot 
   assert.deepEqual(at, { on: "bar", left: 738, top: 846 - 40 + 10, width: 686, room: 32 + FOOT_GAP, bare: false });
   // The room made: the bar's top is 40 higher, and the toast has not moved.
   assert.deepEqual(footPlace(beside({ bar: box(722, 806, 1440, 900), had: 40 }), 32), at);
-  // A taller one (a fault on two lines) takes more room, upward.
+  // A taller one takes more room, upward.
   const two = footPlace(beside({ bar: box(722, 806, 1440, 900), had: 40 }), 44);
   assert.equal(two.room, 52);
   assert.equal(two.top, 846 - 52 + 10);
@@ -64,7 +64,7 @@ test("Undo keeps its place at every width; then a quiet link, then the rest", ()
   assert.deepEqual(lineRanks([{}, { quiet: true }, { undo: true }]), [3, 2, 1]);
   assert.deepEqual(lineRanks([{ undo: true }]), [1]);
   assert.deepEqual(lineRanks([{}, { undo: true }]), [2, 1]);
-  // Nothing to take back (dismissed, a fault): what it offers first is what it is for.
+  // Nothing to take back (dismissed, denied): what it offers first is what it is for.
   assert.deepEqual(lineRanks([{}, { quiet: true }]), [1, 2]);
   assert.deepEqual(lineRanks([]), []);
 });

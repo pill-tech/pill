@@ -98,12 +98,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* What went wrong is read whole, on a second line where it needs one. */
-.u-toasts .u-toast-card[data-tone="fault"] .u-toast-line > .u-toast-t {
-  display: -webkit-box;
-  padding-block: 4px;
-  white-space: normal;
-}
 .u-toasts .u-toast-line > .u-toast-frac {
   margin-inline-end: 8px;
 }
