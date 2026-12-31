@@ -7,7 +7,7 @@
 //   1c-offer-zoho          Zoho Cliq not connected, its steps open
 //   2a-sheet-nextcloud     Nextcloud Talk's sheet, two fields and a secret: the guide over them, folded as it opens
 //   2b-sheet-nextcloud-steps  the same, the steps open
-//   2d-sheet-zotero        Zotero's sheet: a note alone (the form links to its keys page itself)
+//   2d-sheet-exa           Exa's sheet: a note alone (the form links to its keys page itself)
 //   2e-sheet-telegram      Telegram's sheet, a pasted session string, open: a step with a command to copy
 //   2f-sheet-zoho          Zoho Cliq's sheet: a sign-in with the member's own app, its steps left to its body (#57526)
 //   3a-health-ok           GitHub: two profiles, all well, their levels apart
@@ -121,7 +121,7 @@ for (const [view, width, height, finger] of VIEWS) {
     const own = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
     const node = (own.find((n) => /studio/i.test(String(n.name))) ?? own[0])?.id;
     const add = (args) => createdId(must(`${args.integration_id}/${args.name}`, cmd(hub, "integration.profile_add", args)));
-    for (const id of ["github", "bitwarden", "notion", "google-workspace", "zoho-cliq", "zotero", "nextcloud-talk", "telegram"]) {
+    for (const id of ["github", "bitwarden", "notion", "google-workspace", "zoho-cliq", "exa", "nextcloud-talk", "telegram"]) {
       const k = rows(hub, "integration_connection").find((c) => c.integration_id === id);
       if (k) cmd(hub, "integration.disconnect", { connection: k.id });
     }
@@ -171,7 +171,7 @@ for (const [view, width, height, finger] of VIEWS) {
       ["2a-sheet-nextcloud", async (t) => (await page(app, ["nextcloud-talk"], SETUP), await openSheet(app, "nextcloud-talk", node), await snap(t, ".u-sheet"))],
       ["2b-sheet-nextcloud-steps", async (t) => (await openAll(app, `.u-sheet ${steps}`), await snap(t, ".u-sheet"), await closeSheet(app))],
       ["2e-sheet-telegram", async (t) => (await page(app, ["telegram"], SETUP), await openSheet(app, "telegram", node, true, "session_string"), await openAll(app, `.u-sheet ${steps}`), await snap(t, ".u-sheet"), await closeSheet(app))],
-      ["2d-sheet-zotero", async (t) => (await page(app, ["zotero"], SETUP), await openSheet(app, "zotero", node), await snap(t, ".u-sheet"), await closeSheet(app))],
+      ["2d-sheet-exa", async (t) => (await page(app, ["exa"], SETUP), await openSheet(app, "exa", node), await snap(t, ".u-sheet"), await closeSheet(app))],
       ["3a-health-ok", async (t) => (await page(app, ["github"], HEALTH), await snap(t, HEALTH))],
       ["4a-profile-ok", async (t) => (await page(app, ["github", "work"], SIGN), await snap(t, SIGN))],
       ["4c-profile-vault", async (t) => (await page(app, ["bitwarden", "family"], SIGN), await snap(t, SIGN))],

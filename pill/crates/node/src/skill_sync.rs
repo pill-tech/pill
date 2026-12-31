@@ -1175,8 +1175,9 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
     } else {
         Some(Vec::new())
     };
+    let made = node.shared.made_worktree(&row.thread);
     let (row, cache) = (row.clone(), node.clone());
-    let laid = tokio::task::spawn_blocking(move || lay_out_on_disk(&fetched, fetched_any, &row, &settings, &paths, sandbox_server, hub_skills, &cache.skill_cache, sessions.as_deref())).await;
+    let laid = tokio::task::spawn_blocking(move || lay_out_on_disk(&fetched, fetched_any, &row, &settings, &paths, sandbox_server, hub_skills, &cache.skill_cache, sessions.as_deref(), made.as_ref())).await;
     match laid {
         Ok(result) => result,
         Err(err) => {
@@ -1221,12 +1222,13 @@ fn lay_out_on_disk(
     hub_skills: bool,
     cache: &Cache,
     sessions: Option<&[String]>,
+    made: Option<&crate::harness_tools::MadeWorktree>,
 ) -> LayOutResult {
     use crate::harness_tools::{clear_overlays, hub_skill_dir, hub_skill_dir_apart, hub_skill_dirs, hub_skill_dirs_apart, put_hub_skills, shared_gemini_home, thread_own, HubLayout};
     let thread = row.thread.as_str();
     let folder = Path::new(&row.folder);
     if let Some(table) = crate::settings::for_harness(settings, &row.harness)
-        && let Err(why) = crate::harness_tools::clear_legacy_skills(settings, table, Some((folder, std::slice::from_ref(&thread))), paths, hub_skills)
+        && let Err(why) = crate::harness_tools::clear_legacy_skills(settings, table, Some((folder, std::slice::from_ref(&thread))), paths, made, hub_skills)
     {
         tracing::warn!(thread = %row.thread, "the node's own skills linked before could not all be taken away: {why}");
     }
@@ -1240,18 +1242,18 @@ fn lay_out_on_disk(
         if let Err(err) = std::fs::create_dir_all(own.join(crate::harness_tools::HUB_SKILLS_OWN)) {
             tracing::warn!(thread = %row.thread, at = %own.display(), "the thread's own folder of skills could not be made: {err}");
         }
-        let laid = put_hub_skills(&HubLayout { skills: fetched, active: &apart, known: &apart_known, read_only: true, exclude: false }, &own, &[thread], false, paths);
+        let laid = put_hub_skills(&HubLayout { skills: fetched, active: &apart, known: &apart_known, read_only: true, exclude: false, made: None }, &own, &[thread], false, paths);
         // Another harness's overlay, the thread having switched: taken away.
         clear_overlays(paths, thread, Some(row.harness.as_str()), shared_gemini_home(settings, paths).as_deref(), sessions);
         laid
     } else {
         // Its own folder of them, from when it shared one: emptied, and its
         // overlays taken away.
-        let pruned = put_hub_skills(&HubLayout { skills: &[], active: &apart, known: &apart_known, read_only: true, exclude: false }, &own, &[thread], false, paths);
+        let pruned = put_hub_skills(&HubLayout { skills: &[], active: &apart, known: &apart_known, read_only: true, exclude: false, made: None }, &own, &[thread], false, paths);
         result.changed |= pruned.is_ok_and(|pruned| pruned.changed);
         clear_overlays(paths, thread, None, shared_gemini_home(settings, paths).as_deref(), sessions);
         let (active, known) = (hub_skill_dir(settings, &row.harness), hub_skill_dirs(settings));
-        put_hub_skills(&HubLayout { skills: fetched, active: &active, known: &known, read_only: false, exclude: true }, folder, &[thread], sandbox_server, paths)
+        put_hub_skills(&HubLayout { skills: fetched, active: &active, known: &known, read_only: false, exclude: true, made }, folder, &[thread], sandbox_server, paths)
     };
     match laid {
         Ok(laid) => result.changed |= laid.changed,

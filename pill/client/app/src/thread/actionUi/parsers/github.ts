@@ -9,7 +9,7 @@ import type { ActionPresentation, Fact, Hue, RecordRow, Section, Subject } from 
 import { counted, say } from "../words";
 import { bagsAt, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, linkFact, msAt, namesAt, numAt, oneLine, othersOf, ranFor, rowsIn, stateWord, tabled, textAt, wholeJson, without } from "./records";
 import type { Column, View } from "./records";
-import { answerOf, bag, flagFacts, flagOf, httpsHref, isCut, isSecret, jqColumns, jsonOf, labelOf, listOf, scopeOf, shellLine, tabRows, timeOf, word } from "./universal";
+import { alike, answerOf, bag, flagFacts, flagOf, httpsHref, isCut, isSecret, jqColumns, jsonOf, labelOf, listOf, scopeOf, shellLine, tabRows, timeOf, word } from "./universal";
 import type { Bag, CliCall, Kept } from "./universal";
 
 type State = "open" | "draft" | "merged" | "closed";
@@ -180,7 +180,8 @@ interface Ran {
   at?: number;
   branch?: string;
 }
-const ranRow = (r: Ran): RecordRow => ({ glyph: WENT[r.went][0], hue: WENT[r.went][1], id: ranFor(r.ms), title: r.title, state: say(`thread.native.int.went.${r.went}`), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.href ? { href: r.href } : {}) });
+/** One that is not over, or was never begun, says no time: a dash before `Running` is nothing to read. */
+const ranRow = (r: Ran): RecordRow => ({ glyph: WENT[r.went][0], hue: WENT[r.went][1], id: r.ms === undefined ? "" : ranFor(r.ms), title: r.title, state: say(`thread.native.int.went.${r.went}`), ...(r.at !== undefined ? { at: r.at } : {}), ...(r.href ? { href: r.href } : {}) });
 /** `2m6s`, `1h2m0s`, `44s`, `0`, as gh writes how long a thing ran. */
 function spanOf(said: string): number | undefined {
   const m = /^(?:(\d{1,4})h)?(?:(\d{1,4})m)?(?:(\d{1,4})(?:\.\d{1,9})?s)?$/.exec(said);
@@ -463,10 +464,8 @@ function diffView(output: string, how: Kept): View | null {
   return {
     tally: [counted("file", files.length), `+${total("added")} −${total("removed")}`],
     sections: [
-      ...drawn.flatMap((f): Section[] => [
-        ...(one ? [] : factsSection([{ k: col("file"), v: f.path, mono: true }, { k: col("changes"), v: lines(f) }])),
-        { kind: "diff", path: f.path, patch: f.patch, numbered: true, lines: parsePatch(f.patch).reduce((n, h) => n + h.lines.length, 0) },
-      ]),
+      // Each under its own name, as a patch of several files is; a repository's, so nothing here is opened by it.
+      ...drawn.map((f): Section => ({ kind: "diff", path: f.path, patch: f.patch, numbered: true, lines: parsePatch(f.patch).reduce((n, h) => n + h.lines.length, 0), ...(one ? {} : { head: { added: f.added, removed: f.removed, gone: true } }) })),
       ...tabled(table),
     ],
     ...(one ? { facts: [{ k: col("file"), v: files[0]!.path, mono: true }] } : {}),
@@ -560,7 +559,7 @@ function api(c: CliCall, output: string, how: Kept): View | null {
     const name = v.slice(0, eq);
     const said = v.slice(eq + 1);
     // A whole text (a body, a query) is Raw's.
-    return isSecret(name) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
+    return isSecret(name, said) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
   });
   const answer = answerOf(output, jqColumns(jqOf(c)), how);
   const of = endpoint.split("?")[0]!.split("/").at(-1)!.toLowerCase();
@@ -568,7 +567,7 @@ function api(c: CliCall, output: string, how: Kept): View | null {
   return {
     subject: { text: `${/^[A-Z]{3,7}$/.test(method) ? method : "GET"} ${endpoint}`, mono: true },
     facts: [...fields, ...rest],
-    tally: answer.count ? [countOfWords(["list", of], answer.count), ...answer.same.map((f) => `${f.k} ${f.v}`)] : [],
+    tally: answer.count ? [countOfWords(["list", of], answer.count), ...answer.same.map(alike)] : [],
     sections: answer.sections,
   };
 }

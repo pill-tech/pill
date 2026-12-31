@@ -318,8 +318,11 @@ pub struct Unclean {
     pub said: String,
 }
 
-/// The most findings an error names.
+/// The most findings an error names in full.
 const UNCLEAN_SHOWN: usize = 10;
+/// The most findings past those an error names by commit and kind alone:
+/// only the commits it names are marked in the rewrite it advises.
+const UNCLEAN_LISTED: usize = 100;
 /// The most characters of one finding an error says.
 const SAID_MOST: usize = 200;
 
@@ -413,9 +416,6 @@ struct Start {
     at: String,
     /// What of origin's the branch left there, as a refusal names it.
     left: String,
-    /// Whether commits after it are on origin's non-wip branches too: not
-    /// the caller's to re-author.
-    others: bool,
 }
 
 impl Git {
@@ -544,11 +544,12 @@ impl Git {
     /// the nearest of origin's non-wip branches and its base (at `bases`,
     /// left at `lefts`) that holds none of the named commits (`first`: those
     /// with no other named one under them). Not the base alone: the commits
-    /// of a branch it was cut from (`develop`) are other people's, and would
-    /// be re-authored with its own; nor merely the nearest, which may hold a
-    /// named commit, left unwritten. Where it left several (cut from
-    /// `develop`, `main` merged in since), the one fewest commits are
-    /// replayed from. None when it left none.
+    /// of a branch it was cut from (`develop`) are other people's, and no
+    /// part of the rewrite; nor merely the nearest, which may hold a named
+    /// commit, left unwritten. Where it left several (cut from `develop`,
+    /// `main` merged in since), the one fewest commits are listed from: the
+    /// other's among them stay as they are under `--rebase-merges`. None
+    /// when it left none.
     fn rewrite_start(&self, cache: &Path, commit: &str, base: Option<&Base>, bases: &[String], lefts: &[String], first: &[String]) -> Result<Option<Start>, String> {
         let mut without: Vec<&str> = Vec::new();
         for sha in first {
@@ -562,10 +563,10 @@ impl Git {
         }
         let shas: Vec<&str> = std::iter::once(commit).chain(tips).collect();
         let met = self.merge_bases(cache, &shas, false)?;
-        let others = met.len() > 1;
+        let several = met.len() > 1;
         let mut nearest: Option<((u64, bool), String)> = None;
         for at in met {
-            let replayed = if others { self.count_since(cache, commit, &at)? } else { 0 };
+            let replayed = if several { self.count_since(cache, commit, &at)? } else { 0 };
             let rank = (replayed, !lefts.contains(&at));
             if nearest.as_ref().is_none_or(|(least, _)| rank < *least) {
                 nearest = Some((rank, at));
@@ -579,7 +580,7 @@ impl Git {
                 self.non_wip_branches(cache, &holding)?.into_iter().next().map_or_else(|| "origin".to_owned(), |(_, name)| name)
             }
         };
-        Ok(Some(Start { at, left, others }))
+        Ok(Some(Start { at, left }))
     }
 
     /// How many commits of `commit`'s history are not in `since`'s.
@@ -630,12 +631,13 @@ impl Git {
     /// hub's cache, not on origin's `main` as last fetched (or, when origin
     /// has no `main`, on what [`Git::attribution_base`] takes for it), nor
     /// on origin's `branch` itself, which is already up; with neither, all
-    /// of the branch's history. Says which, and how to rewrite them: from the
+    /// of the branch's history. Says which, and how to rewrite them, them
+    /// alone, in one pass (`git rebase -i`, each marked `edit`): from the
     /// oldest on a straight run, so the push can stay a fast-forward; with a
-    /// merge in it, from where the branch left its base, or a nearer branch
-    /// of origin's that holds none of them ([`Git::rewrite_start`], by its
-    /// id), or its root; always from a real revision in the branch's own
-    /// history. A branch that shares no history with its base is told so,
+    /// merge in it, by `--rebase-merges` from where the branch left its base,
+    /// or a nearer branch of origin's that holds none of them
+    /// ([`Git::rewrite_start`], by its id), or its root; always from a real
+    /// revision in the branch's own history. A branch that shares no history with its base is told so,
     /// and to replay its own changes onto it instead.
     /// Nothing is changed: the caller rewrites and pushes again.
     pub fn no_ai_attribution(&self, cache: &Path, commit: &str, branch: &str) -> Result<(), String> {
@@ -675,7 +677,10 @@ impl Git {
         let short = |sha: &str| sha.get(..12).unwrap_or(sha).to_owned();
         let mut shown: Vec<String> = found.iter().take(UNCLEAN_SHOWN).map(|u| format!("  {} {}: {}", short(&u.commit), u.what, cut(&u.said))).collect();
         if found.len() > UNCLEAN_SHOWN {
-            shown.push(format!("  (and {} more)", found.len() - UNCLEAN_SHOWN));
+            let rest = &found[UNCLEAN_SHOWN..];
+            let listed: Vec<String> = rest.iter().take(UNCLEAN_LISTED).map(|u| format!("{} {}", short(&u.commit), u.what)).collect();
+            let unlisted = if rest.len() > UNCLEAN_LISTED { ", and others the next push names" } else { "" };
+            shown.push(format!("  (and {} more: {}{unlisted})", rest.len(), listed.join(", ")));
         }
         let commits: BTreeSet<&str> = found.iter().map(|u| u.commit.as_str()).collect();
         // Where the branch left its base: a real commit, the nearest it
@@ -718,36 +723,54 @@ impl Git {
         // it are kept as they are (the push can stay a fast-forward); from
         // the root when it has none. Only on a straight run: where a named
         // commit is not under the oldest, or a merge sits from the oldest up
-        // (a merged main, which `git rebase <oldest>^` would flatten and
-        // replay as the re-author's own), from where the branch left origin's
-        // branches: a commit in its own history, never `origin/main` by name
-        // (stale or missing in the follower's checkout, as in a sandbox, it
-        // would replay main's commits or fail); from the root when it left
-        // none. Never from a name that is not a revision.
+        // (a merged main), from where the branch left origin's branches: a
+        // commit in its own history, never `origin/main` by name (stale or
+        // missing in the follower's checkout, as in a sandbox, it would list
+        // main's commits or fail); from the root when it left none. Never
+        // from a name that is not a revision. Merges are kept there
+        // (`--rebase-merges`): flattened, a merged-in commit is copied under
+        // a new id, which is on origin no more, and one with AI attribution
+        // is then refused as the branch's own.
         let first = self.first_of(cache, commit, &bases, &commits)?;
         let parent = self.resolve(cache, &format!("{oldest}^"));
         let straight = first == [oldest.as_str()] && !self.merges_since(cache, commit, parent.as_deref())?;
         let start = if straight { None } else { self.rewrite_start(cache, commit, base.as_ref(), &bases[..own_bases], &lefts, &first)? };
-        let others = start.as_ref().is_some_and(|start| start.others);
         let (from, whence) = match start {
-            Some(Start { at, left, .. }) => (short(&at), format!("from {}, where the branch left {left}", short(&at))),
+            Some(Start { at, left }) => (short(&at), format!("from {}, where the branch left {left}", short(&at))),
             None if straight => (
                 if parent.is_some() { format!("{}^", short(&oldest)) } else { "--root".to_owned() },
                 format!("from the oldest of them, {}, keeping the commits before it as they are", short(&oldest)),
             ),
             None => ("--root".to_owned(), "from the branch's root commit".to_owned()),
         };
-        let mut steps = vec!["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned()];
-        if found.iter().any(|u| u.what == "trailer") {
-            steps.push(format!("`git rebase -i {from}` and `reword` each named commit to delete its AI trailer lines (Co-authored-by: <AI tool>, \"Generated with ...\")"));
+        // One pass, one stop for each named commit, whatever is at fault on
+        // it: a second pass would name commits by the ids the first changed.
+        // Any other commit keeps its author, being only replayed. An amend
+        // alone makes the committer the caller; the author, `--reset-author`,
+        // for an AI's and no one else's.
+        let authored: BTreeSet<&str> = found.iter().filter(|u| u.what == "author").map(|u| u.commit.as_str()).collect();
+        let trailers = found.iter().any(|u| u.what == "trailer");
+        let mut amend = "git commit --amend".to_owned();
+        if !trailers {
+            amend.push_str(" --no-edit");
         }
-        if found.iter().any(|u| u.what != "trailer") {
-            steps.push(if others {
-                format!("`git rebase -i {from}`, mark each named commit `edit`, and at each stop run `git commit --amend --no-edit --reset-author`, then `git rebase --continue`: them alone, as others after {from} are on origin's branches already and keep their authors")
-            } else {
-                format!("re-author them with `git rebase {from} --exec 'git commit --amend --no-edit --reset-author'`")
-            });
+        if authored == commits {
+            amend.push_str(" --reset-author");
         }
+        let mut stop = format!("at each stop run `{amend}`");
+        if !authored.is_empty() && authored != commits {
+            stop.push_str(" (adding `--reset-author` where an AI author is named)");
+        }
+        if trailers {
+            stop.push_str(", deleting its AI trailer lines (Co-authored-by: <AI tool>, \"Generated with ...\")");
+        }
+        stop.push_str(", then `git rebase --continue`");
+        let mark = if straight {
+            format!("`git rebase -i {from}` and mark each named commit `edit`, them alone: every other commit keeps its author")
+        } else {
+            format!("`git rebase -i --rebase-merges {from}` and mark each named commit `edit` (for a merge, add a `break` line after its `merge` line), them alone: every other commit keeps its author, and commits merged in from origin stay as they are")
+        };
+        let steps = ["set your own (a person's) identity (git config user.name / user.email), not an AI tool's".to_owned(), mark, stop];
         let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("  {}. {step}", n + 1)).collect();
         let then = match going {
             Going::Onto(branch) | Going::Over(branch) => format!("Then publish the branch again and push it. branch_push only fast-forwards unless told to replace: if origin's {branch} already holds a commit you rewrote, pass `force_with_lease` (origin's commit there; never a protected or default branch), or push the rewritten commits to a new wip/<slug> branch instead."),

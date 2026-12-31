@@ -585,17 +585,18 @@ fn pick_cli_token(account: &GitAccount, node_name: &str, program: &str, items: &
 }
 
 /// What one ask of a CLI account's tool for its token came to (`None`: no
-/// answer in time): the token, a refusal said at once (its node away, not
-/// signed in, another login, too old, a bad token), or a failure for a
-/// while (slow, the forge or the network down a moment) worth another
-/// ask. No reason names a token.
+/// answer in time): the token, a refusal said at once (not signed in,
+/// another login, too old, a bad token), or a failure for a while (its node
+/// away, as one reconnecting is, or slow, the forge or the network down a
+/// moment) worth another ask. No reason names a token.
 fn judge_cli_answer(account: &GitAccount, node_name: &str, cli: &str, answer: Option<Result<pill_proto::wire::ForgeFrame, String>>) -> TokenStep {
     let host = account.host.trim();
     let slow = || format!("{cli} on {node_name} timed out while retrieving a token");
     match answer {
         None => TokenStep::Again(slow()),
-        Some(Err(why)) if why == "the machine went away" => TokenStep::Done(Err(format!("{cli} on {node_name} is offline; connect {node_name} or switch this Git account to an app/token sign-in"))),
-        Some(Err(why)) if why == "the machine did not answer" => TokenStep::Again(slow()),
+        // Said at once each time, so one that stays away costs the pauses alone.
+        Some(Err(why)) if why == crate::files::MACHINE_WENT_AWAY => TokenStep::Again(format!("{cli} on {node_name} is offline; connect {node_name} or switch this Git account to an app/token sign-in")),
+        Some(Err(why)) if why == crate::files::MACHINE_DID_NOT_ANSWER => TokenStep::Again(slow()),
         Some(Err(why)) => {
             let said = hidden(&format!("{cli} on {node_name} could not give a token for {host}: {why}"), &[]);
             if is_transient_cli_error(&why) {
@@ -1217,8 +1218,8 @@ impl Forges {
     /// (and never past [`TOKEN_WAIT`], but for a moment to hear its ask's
     /// last reason). A node revoked, away or slow, a tool with no
     /// `token` call, or one signed in as someone else is a reason that
-    /// says what to do, naming no token. An ask that fails for a while (no
-    /// answer in time, the forge or network down a moment) is asked again,
+    /// says what to do, naming no token. An ask that fails for a while (its
+    /// node away or not answering, the forge or network down a moment) is asked again,
     /// as [`TokenRetry::PROD`] says, within the same wait; a refusal never
     /// is. Callers asking for the same account's token at once share one
     /// ask, each waiting for at most its own `within` (the caller whose wait
@@ -1872,6 +1873,7 @@ mod tests {
         let first_fails = [
             Said::Hang,
             Said::Answer(Err("the machine did not answer".into())),
+            Said::Answer(Err("the machine went away".into())),
             Said::Answer(Err("HTTP 502: Bad Gateway (https://api.github.com/user)".into())),
             Said::Answer(Err("Get \"https://api.github.com/\": dial tcp: lookup api.github.com: no such host".into())),
             frame(Vec::new(), Some("error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com")),
@@ -1917,12 +1919,34 @@ mod tests {
         assert!(!why.contains("gho_leakyStderr1"), "{why}");
     }
 
-    /// A refusal is said at once, never asked again: the node away, not
-    /// signed in, another login, a tool too old, a bad or refused token.
+    /// A node away is asked again after each of the shipped retry's pauses,
+    /// and its token taken once it is back; one that stays away is said to
+    /// be offline as those end, never waited on for the whole wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_ask_of_a_node_away_is_asked_again_and_soon_given_up() {
+        let ms = Duration::from_millis;
+        let away = || Said::Answer(Err(crate::files::MACHINE_WENT_AWAY.into()));
+        let offline = "gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in";
+        for (script, taken) in [(vec![away(), signed_in()], ms(250)), (vec![away(), away(), signed_in()], ms(1_000))] {
+            let (begun, most) = (tokio::time::Instant::now(), script.len());
+            let (got, asks) = ask_scripted(TokenRetry::PROD, TOKEN_WAIT, script).await;
+            assert_eq!((got.as_deref(), asks.len(), begun.elapsed()), (Ok("gho_retried1"), most, taken));
+        }
+        let begun = tokio::time::Instant::now();
+        let (got, asks) = ask_scripted(TokenRetry::PROD, TOKEN_WAIT, (0..5).map(|_| away()).collect()).await;
+        assert_eq!((got.unwrap_err().as_str(), asks.len()), (offline, 1 + TokenRetry::PROD.backoffs.len()));
+        assert_eq!(begun.elapsed(), ms(1_000), "the pauses alone");
+        // No room for a pause: said at once.
+        let begun = tokio::time::Instant::now();
+        let (got, asks) = ask_scripted(TokenRetry::PROD, ms(200), vec![away(), signed_in()]).await;
+        assert_eq!((got.unwrap_err().as_str(), asks.len(), begun.elapsed()), (offline, 1, Duration::ZERO));
+    }
+
+    /// A refusal is said at once, never asked again: not signed in, another
+    /// login, a tool too old, a bad or refused token.
     #[tokio::test(start_paused = true)]
     async fn a_refused_token_ask_is_never_asked_again() {
         let cases = [
-            (Said::Answer(Err("the machine went away".into())), "gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in"),
             (frame(hosts(json!([])), None), "gh on the laptop is not signed in to github.com"),
             (frame(Vec::new(), None), "gh on the laptop is not signed in to github.com"),
             (frame(hosts(json!([{ "state": "success", "active": true, "login": "mallory", "token": "gho_notMine1" }])), None), "gh on the laptop is signed in to github.com as mallory, not octo"),
@@ -2298,6 +2322,32 @@ mod tests {
         let (got, asked) = tokio::join!(w.forges.cli_token(&w.gh, "the laptop", TOKEN_WAIT), restarts);
         assert_eq!(got.as_deref(), Ok("gho_overTheWire1"));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "asked once more, of the machine as it came back");
+    }
+
+    /// Over the hub's own way to a node: one not connected as it is asked is
+    /// asked again once it is, and one that stays away is said to be offline
+    /// a second later.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_ask_of_a_machine_reconnecting_is_asked_again_once_it_is_back() {
+        let ms = Duration::from_millis;
+        let (w, _sent) = Wired::new("cli-reconnecting");
+        w.outbox.drop_node(&w.node, "the hub restarted");
+        assert!(!w.files.node_online(&w.node));
+        let begun = tokio::time::Instant::now();
+        let why = w.forges.cli_token(&w.gh, "the laptop", TOKEN_WAIT).await.unwrap_err();
+        assert_eq!(why, "gh on the laptop is offline; connect the laptop or switch this Git account to an app/token sign-in");
+        assert_eq!((begun.elapsed(), w.under_way()), (ms(1_000), 0));
+
+        let (line, back) = w.outbox.line();
+        let reconnects = async {
+            tokio::time::sleep(ms(500)).await;
+            w.outbox.put(&w.node, 2, line);
+            answering(w.files.clone(), w.node.clone(), back, Arc::new(std::sync::Mutex::new(Some(ms(10)))))
+        };
+        let begun = tokio::time::Instant::now();
+        let (got, asked) = tokio::join!(w.forges.cli_token(&w.gh, "the laptop", TOKEN_WAIT), reconnects);
+        assert_eq!((got.as_deref(), begun.elapsed()), (Ok("gho_overTheWire1"), ms(1_010)));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// Callers asking for one account's token at once share one ask of its

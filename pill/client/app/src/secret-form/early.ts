@@ -32,12 +32,13 @@ export const PREVIEW_WORD = read({ website: "card.website", video: "card.video",
 export const TEMPLATE_WORD = read({ price: "card.price", stat: "card.stat", compare: "card.compare", list: "card.list", timeline: "card.timeline", breakdown: "card.breakdown" });
 
 /**
- * Why an unlock was refused, from the hub's own words (`vault_unlock.rs`, `secret_intake.rs`):
+ * Why an unlock was refused, from the hub's own words (`vault_unlock.rs`, `secret_intake.rs`; `feed.rs` for a line not served):
  * - `wrong`: not the password, or not the recovery key; another try may be right;
  * - `wait`: too many wrong ones, for the seconds said; or too many tries from here with links that are good no more, which
  *   says nothing of this one;
- * - `unread`: the hub could not read what it was asked about just then, and nothing was tried: a link is as good as it was,
- *   and the same again may be taken. Said in its place's own words;
+ * - `unread`: the hub could not read what it was asked about just then, had too many forms open to take one more, or did
+ *   not have the form's first frame in time, and nothing was tried: a link is as good as it was, and the same again may be
+ *   taken. Said in its place's own words;
  * - `spent`: a link's last try is used;
  * - `app`: the owner unlocks in the app alone;
  * - `changed`: what was asked was answered, withdrawn or rewritten since;
@@ -54,7 +55,7 @@ export function vaultRefusal(reason: unknown): Refusal {
   const wait = /try again in (\d+) seconds?/i.exec(r);
   if (wait) return { why: "wait", words: sayVault("refusal.waitSeconds", { n: wait[1]! }) };
   if (/too many tries with links/i.test(r)) return { why: "wait", words: sayVault("refusal.waitMinute") };
-  if (/could not read this request/i.test(r)) return { why: "unread", words: "" };
+  if (/could not read this request|too many secret forms|no hello came in time/i.test(r)) return { why: "unread", words: "" };
   if (/inbox alone/i.test(r)) return { why: "app", words: sayVault("refusal.inApp") };
   if (/no vault password is on/i.test(r)) return { why: "off", words: sayVault("refusal.off") };
   if (/changed since|no open (ask|part)|answered, withdrawn/i.test(r)) return { why: "changed", words: sayVault("refusal.changed") };

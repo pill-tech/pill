@@ -167,8 +167,11 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The ) on a line of its own is for bash 5.2: see interrupts in pill/scripts/install.sh.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
 
 # Used bytes (KiB) and percent of the target folder's disk.
 disk() { df -Pk "$target" | awk 'NR == 2 { sub(/%/, "", $5); print $3, $5 }'; }
@@ -185,7 +188,8 @@ mem > "$work/mem"
 # whoever reads this script's output sees it end when the script does, and
 # stopped, it stops its own sleep too: none is left behind.
 (
-  trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+  trap 'kill "$nap" 2>/dev/null; exit 0
+)' TERM
   nap=
   while :; do
     sleep "$every" &

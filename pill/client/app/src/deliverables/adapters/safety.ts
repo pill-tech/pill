@@ -115,19 +115,27 @@ export function previewDoc(html: string): string {
  * ends at the next `import` or `export`, so many never closed are read once, not once each, and at 20,000 characters:
  * each one read takes room on the engine's stack, and a clause of millions would throw.
  */
-const IMPORTS = /(?:^|[;}\n])[^\S\n]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)[^"';=/]){0,20000}\bfrom\s*)["']/;
+const IMPORTS = /(?:^|[;}\n\r\u2028\u2029])[^\S\n\r\u2028\u2029]*(?:import\b\s*|(?:import\b|export\s*[*{])(?:(?!\b(?:im|ex)port\b)[^"';=/]){0,20000}\bfrom\s*)["']/;
 /** The same asked for as it runs: `import("react")`, its name in any quotes (`codeOf` writes them all as `""`). */
 const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*"/;
-/** What stands before a `/` that opens a regular expression; after anything else, it divides. */
-const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<![.\w$])(?:return|typeof|case|in|of|do|else|void|delete|throw|yield|await))$/;
+/**
+ * What stands before a `/` that opens a regular expression; after anything else, it divides. `+` and `-` are here, `++` and
+ * `--` are not (`n++ / 2`), nor is `of`: minified code has variables of that name (`of/2`). A `.` is not, a spread's `...` is.
+ */
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<!\+)\+|(?<!-)-|\.{3}|(?<![.\w$])(?:return|default|typeof|case|in|do|else|void|delete|throw|yield|await))$/;
+/** What ends a line of a script, and so a `//` comment. */
+const LINE_END = /[\n\r\u2028\u2029]/g;
 
-/** Where the string or regular expression that `mark` opened before `at` ends: past its own `mark`, or with its line. */
+/**
+ * Where the string or regular expression that `mark` opened before `at` ends: past its own `mark`, or with its line. U+2028
+ * and U+2029 end a regular expression's line, but may stand in a string.
+ */
 function literalEnd(js: string, at: number, mark: string): number {
   let set = false; // In a regular expression's `[…]`, where a `/` is only itself.
   for (let i = at; i < js.length; i++) {
     const c = js[i]!;
     if (c === "\\") i += js.startsWith("\r\n", i + 1) ? 2 : 1;
-    else if (c === "\n") return i;
+    else if (c === "\n" || c === "\r" || (mark === "/" && (c === "\u2028" || c === "\u2029"))) return i;
     else if (c === mark && !set) return i + 1;
     else if (mark === "/" && (c === "[" || c === "]")) set = c === "[";
   }
@@ -149,7 +157,8 @@ function templateEnd(js: string, at: number): number {
  * A script's code alone, for `IMPORTS` and `IMPORT_CALL` to read: its comments taken out, and each string, template and
  * regular expression written `""`. So an import with a comment among its names is seen whole, and the words of one in a
  * comment, a JSDoc type or a string are not taken for one. Read once, end to end. Not a parser: a regular expression right
- * after a `)` or `}` is read as a division.
+ * after a `)`, a `}` or a loop's `of` is read as a division. A quote or backtick in it then opens a string that is not there:
+ * an import after it can be missed, or words in a string taken for one.
  */
 function codeOf(js: string): string {
   const marks = /\/[/*]?|["'`{}]/g;
@@ -164,7 +173,8 @@ function codeOf(js: string): string {
     let end = marks.lastIndex;
     let as = '""';
     if (mark === "//" || mark === "/*") {
-      const shut = js.indexOf(mark === "//" ? "\n" : "*/", end);
+      LINE_END.lastIndex = end;
+      const shut = mark === "//" ? (LINE_END.exec(js)?.index ?? -1) : js.indexOf("*/", end);
       end = shut < 0 ? js.length : mark === "//" ? shut : shut + 2;
       as = "\n";
     } else if (mark === "{") {

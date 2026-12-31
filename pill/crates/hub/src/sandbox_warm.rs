@@ -1107,7 +1107,7 @@ impl Warm {
         let bases = match sandboxes.warm_list(provider).await {
             Ok(bases) => bases,
             Err(why) => {
-                self.quiet_for(&provider.id);
+                self.quiet_for(&provider.id, &target);
                 eprintln!("pill-hub: {}'s warm bases could not be listed: {why}", provider.name);
                 return None;
             }
@@ -1134,7 +1134,7 @@ impl Warm {
             // never made twice, and not asked again for a while.
             Some(base) if base.saving() => {
                 self.find_fallback(&provider.id, &target, &bases);
-                self.quiet_for(&provider.id);
+                self.quiet_for(&provider.id, &target);
                 None
             }
             _ => {
@@ -1225,8 +1225,14 @@ impl Warm {
         self.retire_repos_in(&mut state, old);
     }
 
-    fn quiet_for(&self, provider: &SandboxProviderId) {
-        self.state().quiet.insert(provider.clone(), Instant::now() + self.config.miss_quiet);
+    /// `provider` is not asked again for a while, as a look for `target`'s
+    /// base found: only while that is the one followed still. A look answered
+    /// after another release was followed never holds that one's make back.
+    fn quiet_for(&self, provider: &SandboxProviderId, target: &Target) {
+        let mut state = self.state();
+        if self.target_in(&state, provider) == *target {
+            state.quiet.insert(provider.clone(), Instant::now() + self.config.miss_quiet);
+        }
     }
 
     /// The base `base` turned out to be gone from the provider: forgotten,
@@ -2342,9 +2348,10 @@ mod tests {
     }
 
     /// A provider's plugin in `dir` that keeps warm bases: each a file under
-    /// `bases`, each sandbox made noted in `made`. With `list-gate` there,
-    /// its first listing is held (`listing` there meanwhile) and answers what
-    /// it saw before, once that is gone.
+    /// `bases` (being saved where it holds `saving`), each sandbox made noted
+    /// in `made`. With `list-gate` there, its first listing is held (`listing`
+    /// there meanwhile) and answers what it saw before, once that is gone; or
+    /// fails, with `held-list-fails` there by then.
     #[cfg(unix)]
     fn keeps_bases(dir: &std::path::Path) -> PathBuf {
         std::fs::create_dir_all(dir.join("bases")).unwrap();
@@ -2363,8 +2370,11 @@ destroy) echo '{"id":"sb-1","state":"destroyed"}' ;;
 warm) sub="$1"; shift
   name=""; prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
   case "$sub" in
-  list) items=""; for b in "$here"/bases/*; do [ -e "$b" ] || continue; items="$items${items:+,}{\"name\":\"${b##*/}\",\"state\":\"ready\"}"; done
-    if [ -e "$here/list-gate" ] && mkdir "$here/listing" 2>/dev/null; then while [ -e "$here/list-gate" ]; do sleep 0.05; done; fi
+  list) items=""; for b in "$here"/bases/*; do [ -e "$b" ] || continue; s=ready; [ "$(cat "$b")" = saving ] && s=saving; items="$items${items:+,}{\"name\":\"${b##*/}\",\"state\":\"$s\"}"; done
+    if [ -e "$here/list-gate" ] && mkdir "$here/listing" 2>/dev/null; then
+      while [ -e "$here/list-gate" ]; do sleep 0.05; done
+      if [ -e "$here/held-list-fails" ]; then echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; fi
+    fi
     echo "{\"bases\":[$items],\"next\":null}" ;;
   save) if [ -e "$here/save-lost" ]; then echo "$name" > "$here/late"; echo '{"error":{"code":"timeout","message":"no answer in time"}}'; exit 1; fi
     : > "$here/bases/$name"; echo "{\"name\":\"$name\",\"state\":\"ready\"}" ;;
@@ -2578,7 +2588,7 @@ esac
         assert_eq!(made_at(&here), 1, "the one that failed alone");
 
         let (here, provider, warm, asked) = held_look(&dir, &places, "14", staged("exit 0")).await;
-        warm.quiet_for(&provider.id);
+        warm.quiet_for(&provider.id, &warm.target(&provider.id));
         std::fs::remove_file(here.join("list-gate")).unwrap();
         assert_eq!(asked.await.unwrap(), None);
         assert!(!warm.making_now(&provider.id) && made_at(&here) == 0, "one may be being saved there");
@@ -2587,6 +2597,43 @@ esac
         assert_eq!(warm.ready_base(&places, &provider).await, None);
         until("made after", || warm.state().ready.contains_key(&provider.id)).await;
         assert_eq!(made_at(&here), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's look finds the base being saved, or cannot list the
+    /// provider's: it is not asked again for a while. Where the release
+    /// followed moved on while that look was out, the new one's base is made
+    /// at the next ask all the same.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_answered_after_the_release_moved_on_never_quiets_the_new_one() {
+        let dir = crate::sandbox_git::tests::scratch("warm-raced-quiet");
+        let (places, _held) = places_at(&dir);
+        let config = WarmConfig { base_name: base_name_for("0.1.0", "exit 0"), staging: Some("exit 0".into()), ..follow_config() };
+        for (at, saving, moved) in [("15", true, true), ("16", false, true), ("17", true, false), ("18", false, false)] {
+            let here = dir.join(at);
+            if saving {
+                std::fs::create_dir_all(here.join("bases")).unwrap();
+                std::fs::write(here.join("bases").join(&config.base_name), "saving").unwrap();
+            } else {
+                std::fs::create_dir_all(&here).unwrap();
+                std::fs::write(here.join("held-list-fails"), "").unwrap();
+            }
+            let (here, provider, warm, asked) = held_look(&dir, &places, at, config.clone()).await;
+            if moved {
+                warm.follow(&provider.id, "0.2.0");
+            }
+            std::fs::remove_file(here.join("list-gate")).unwrap();
+            assert_eq!(asked.await.unwrap(), None, "{at}");
+            assert_eq!(warm.state().quiet.contains_key(&provider.id), !moved, "{at}: only for the release it looked for");
+            assert_eq!(warm.ready_base(&places, &provider).await, None, "{at}");
+            if moved {
+                let new = warm.target(&provider.id).base;
+                until("the new one ready", || warm.state().ready.get(&provider.id) == Some(&new)).await;
+            }
+            assert!(!warm.making_now(&provider.id), "{at}");
+            assert_eq!(made_at(&here), usize::from(moved), "{at}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

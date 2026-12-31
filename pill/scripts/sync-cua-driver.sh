@@ -857,8 +857,11 @@ done
 command -v jq >/dev/null 2>&1 || fail "jq is needed"
 command -v curl >/dev/null 2>&1 || fail "curl is needed"
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The ) on a line of its own is for bash 5.2: see interrupts in pill/scripts/install.sh.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
 
 case "$mode" in
   check)

@@ -1667,7 +1667,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// ([`bind_waiting`]).
 const LOCK_LOOK: std::time::Duration = std::time::Duration::from_millis(40);
 
-/// The most of [`holder_at`]'s file that is read.
+/// The most of [`HOLDER`] that is read.
 const HOLDER_MOST: u64 = 1024;
 
 /// Which run holds a VM's proxy: said to one refused for it, and nothing
@@ -1686,12 +1686,12 @@ impl LockHolder {
         Self { harness: harness.to_owned(), pid: std::process::id(), started_at_ms: now_ms() }
     }
 
-    /// Who holds the proxy at `path`, as it said itself: none where that is
+    /// Who holds the proxy at `at`, as it said itself: none where that is
     /// missing or does not read. On Unix the VM's VMM may write this folder,
     /// so nothing there is followed, waited on or repeated as it came.
-    fn read(path: &std::path::Path) -> Option<Self> {
+    fn read(at: &SocketAt) -> Option<Self> {
         use std::io::Read;
-        let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &holder_at(path), true).ok()?;
+        let file = at.open_holder().ok()?;
         if !file.metadata().ok()?.is_file() {
             return None;
         }
@@ -1702,23 +1702,20 @@ impl LockHolder {
         (!holder.harness.is_empty()).then_some(holder)
     }
 
-    /// Says so beside the proxy at `path`, for the lock's holder alone to
+    /// Says so beside the proxy at `at`, for the lock's holder alone to
     /// call. A run goes on without it: what a refusal says is all it is for.
-    fn write(&self, path: &std::path::Path) {
-        use pill_platform::storage::{OsStorage, PrivateStorage};
+    fn write(&self, at: &SocketAt) {
         use std::io::Write;
         let Ok(said) = serde_json::to_vec(self) else { return };
-        if let Ok(mut file) = OsStorage.create_file_private(&holder_at(path)) {
+        if let Ok(mut file) = at.make_holder() {
             let _ = file.write_all(&said);
         }
     }
 }
 
-/// Where the run that holds the proxy at `path` says which it is. Not in the
-/// lock file: on Windows nobody else reads one that is locked.
-fn holder_at(path: &std::path::Path) -> std::path::PathBuf {
-    path.with_file_name("proxy.holder")
-}
+/// The file beside a proxy's socket where the run that holds it says which it
+/// is. Not the lock's: on Windows nobody else reads one that is locked.
+const HOLDER: &str = "proxy.holder";
 
 /// A run's hold on its VM's proxy socket: the lock file beside it, held
 /// until this is dropped. Dropped, it removes the socket it bound (only
@@ -1727,43 +1724,172 @@ fn holder_at(path: &std::path::Path) -> std::path::PathBuf {
 /// ([`LockHolder`]), then lets go of the lock, so a second run never removes
 /// the first one's.
 pub struct SocketHold {
-    path: std::path::PathBuf,
+    at: SocketAt,
     bound: Option<FileIdentity>,
     lock: std::fs::File,
 }
 
-/// Which file the socket at `path` is: the name's own, never what a link
-/// there points at.
-fn socket_identity(path: &std::path::Path) -> std::io::Result<FileIdentity> {
-    #[cfg(unix)]
-    {
-        // A socket cannot be opened: asked by its name.
-        FileIdentity::of_path_unless_link(path)?.ok_or_else(|| std::io::Error::other("a link is in the socket's place"))
+/// Where a proxy's socket is. On Unix its folder is in one a VM's VMM may write
+/// while a run's proxy starts and ends: it is held open, and the lock, the
+/// socket and [`HOLDER`] are named in it alone, whatever is put in its place
+/// meanwhile.
+#[cfg(unix)]
+struct SocketAt {
+    dir: pill_platform::sealed_root::at::Dir,
+    name: std::ffi::OsString,
+}
+
+#[cfg(unix)]
+impl SocketAt {
+    /// `path`'s folder made, owner only, and held; never through a link.
+    fn make(path: &std::path::Path) -> anyhow::Result<Self> {
+        let Some(dir) = path.parent() else { anyhow::bail!("the proxy's socket has no folder") };
+        super::af_unix::private_dir(dir)?;
+        Self::hold(path)
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // A socket's file is a reparse point (as a link's is): opened as
-        // itself, for its attributes alone, so nobody is kept from it.
-        const FILE_READ_ATTRIBUTES: u32 = 0x80;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        FileIdentity::of(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?)
+
+    /// `path`'s folder, made, held.
+    fn hold(path: &std::path::Path) -> anyhow::Result<Self> {
+        use pill_platform::sealed_root::at;
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { anyhow::bail!("the proxy's socket has no folder") };
+        let (Some(above), Some(own)) = (dir.parent(), dir.file_name()) else { anyhow::bail!("the proxy's socket has no folder of its own") };
+        let held = std::fs::File::from(at::open_dir(&at::open_path(above)?, own)?);
+        // The one held, should it be another than was made so: never another user's,
+        // which a node run as root could change as well.
+        // SAFETY: takes nothing and cannot fail.
+        if std::os::unix::fs::MetadataExt::uid(&held.metadata()?) != unsafe { libc::geteuid() } {
+            anyhow::bail!("the folder of the proxy's socket at {} is another user's", path.display());
+        }
+        at::chmod(&held, 0o700)?;
+        Ok(Self { dir: held.into(), name: name.to_owned() })
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
+
+    fn lock(&self, _first: bool) -> std::io::Result<std::fs::File> {
+        pill_platform::sealed_root::at::open_or_make(&self.dir, "proxy.lock".as_ref(), 0o600)
+    }
+
+    /// [`HOLDER`], to read: never through a link, and one that is a pipe is not
+    /// waited on.
+    fn open_holder(&self) -> std::io::Result<std::fs::File> {
+        use pill_platform::sealed_root::at::{self, OpenFile};
+        at::open_file(&self.dir, HOLDER.as_ref(), OpenFile::read().nonblocking())
+    }
+
+    /// [`HOLDER`], made new to write: this user's alone.
+    fn make_holder(&self) -> std::io::Result<std::fs::File> {
+        use pill_platform::sealed_root::at::{self, OpenFile};
+        at::open_file(&self.dir, HOLDER.as_ref(), OpenFile::create_new(0o600))
+    }
+
+    fn remove_holder(&self) {
+        let _ = pill_platform::sealed_root::at::remove_tree_in(&self.dir, HOLDER.as_ref());
+    }
+
+    /// Takes away what a run that ended left there, and listens: this user's alone.
+    fn bind(&self) -> std::io::Result<super::af_unix::Listener> {
+        use pill_platform::sealed_root::at;
+        at::remove_tree_in(&self.dir, &self.name)?;
+        let listener = super::af_unix::listening(at::bind_in(&self.dir, &self.name)?)?;
+        at::chmod_in(&self.dir, &self.name, 0o600)?;
+        Ok(listener)
+    }
+
+    /// Which file the socket is: the name's own, never what a link there points at.
+    fn identity(&self) -> std::io::Result<FileIdentity> {
+        use pill_platform::sealed_root::at::{self, Kind};
+        let there = at::stat(&self.dir, &self.name)?;
+        if there.kind != Kind::Other {
+            return Err(std::io::Error::other("something else is in the socket's place"));
+        }
+        Ok(there.identity)
+    }
+
+    fn remove(&self) -> std::io::Result<()> {
+        pill_platform::sealed_root::at::remove_file(&self.dir, &self.name)
+    }
+}
+
+/// Elsewhere a folder held open could not be taken away, and who may write it is
+/// this user alone: by its path.
+#[cfg(not(unix))]
+struct SocketAt {
+    path: std::path::PathBuf,
+}
+
+#[cfg(not(unix))]
+impl SocketAt {
+    fn make(path: &std::path::Path) -> anyhow::Result<Self> {
+        let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
+        super::af_unix::private_dir(dir)?;
+        Ok(Self { path: path.to_owned() })
+    }
+
+    /// Who may write the folder is who may connect there: its files, the
+    /// lock and the socket, take its access list.
+    /// (One from before the folder was this user's alone keeps the list it
+    /// had: it is given its own. A link there is no run's, and goes.)
+    fn lock(&self, first: bool) -> std::io::Result<std::fs::File> {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let lock = self.path.with_file_name("proxy.lock");
+        if first {
+            match std::fs::symlink_metadata(&lock) {
+                Ok(meta) if meta.is_file() => OsStorage.make_file_private(&lock)?,
+                Ok(_) => std::fs::remove_file(&lock)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock)
+    }
+
+    /// [`HOLDER`], to read: never through a link.
+    fn open_holder(&self) -> std::io::Result<std::fs::File> {
+        pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &self.path.with_file_name(HOLDER), true)
+    }
+
+    /// [`HOLDER`], made to write: this user's alone.
+    fn make_holder(&self) -> std::io::Result<std::fs::File> {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        OsStorage.create_file_private(&self.path.with_file_name(HOLDER))
+    }
+
+    fn remove_holder(&self) {
+        let _ = super::af_unix::remove_stale(&self.path.with_file_name(HOLDER));
+    }
+
+    fn bind(&self) -> std::io::Result<super::af_unix::Listener> {
+        let _ = super::af_unix::remove_stale(&self.path);
+        super::af_unix::bind(&self.path)
+    }
+
+    /// Which file the socket is: the name's own, never what a link there points at.
+    fn identity(&self) -> std::io::Result<FileIdentity> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // A socket's file is a reparse point (as a link's is): opened as
+            // itself, for its attributes alone, so nobody is kept from it.
+            const FILE_READ_ATTRIBUTES: u32 = 0x80;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            FileIdentity::of(&std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&self.path)?)
+        }
+        #[cfg(not(windows))]
         Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn remove(&self) -> std::io::Result<()> {
+        std::fs::remove_file(&self.path)
     }
 }
 
 impl Drop for SocketHold {
     fn drop(&mut self) {
         if let Some(bound) = self.bound
-            && socket_identity(&self.path).is_ok_and(|there| there == bound)
+            && self.at.identity().is_ok_and(|there| there == bound)
         {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = self.at.remove();
         }
-        let _ = super::af_unix::remove_stale(&holder_at(&self.path));
+        self.at.remove_holder();
         // Let go of the lock itself, not only this descriptor: a process
         // the node forked that has not yet exec'd holds a copy of it (close
         // on exec closes that copy only at its exec), and a flock lives as
@@ -1779,8 +1905,8 @@ impl Drop for SocketHold {
 /// same VM is refused here, never given or taking the first one's socket.
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     match take_lock(path, true)? {
-        Some(lock) => bind_held(path, lock, None),
-        None => Err(taken(path)),
+        (at, Some(lock)) => bind_held(at, lock, None),
+        (at, None) => Err(taken(&at, path)),
     }
 }
 
@@ -1796,89 +1922,58 @@ pub async fn bind_waiting(path: &std::path::Path, holder: &LockHolder, wait: std
         if stopped() {
             anyhow::bail!("it was stopped before the VM's proxy was its own");
         }
-        // Its file opened again each time: one held since would lock nothing
-        // once the folder was made anew.
-        if let Some(lock) = take_lock(path, first)? {
-            return bind_held(path, lock, Some(holder));
+        // Its folder and file opened again each time: one held since would lock
+        // nothing once the folder was made anew.
+        let (at, lock) = take_lock(path, first)?;
+        if let Some(lock) = lock {
+            return bind_held(at, lock, Some(holder));
         }
         first = false;
         let left = until.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
-            return Err(taken(path));
+            return Err(taken(&at, path));
         }
         tokio::time::sleep(left.min(LOCK_LOOK)).await;
     }
 }
 
-/// Why a run does not get the proxy at `path`: another has it, and which, as
+/// Why a run does not get the proxy at `path`, which is `at`: another has it, and which, as
 /// far as that one said.
-fn taken(path: &std::path::Path) -> anyhow::Error {
-    let who = LockHolder::read(path).map_or_else(String::new, |LockHolder { harness, pid, started_at_ms }| format!(" ({harness}, pid {pid}, started {} s ago)", now_ms().saturating_sub(started_at_ms).max(0) / 1000));
+fn taken(at: &SocketAt, path: &std::path::Path) -> anyhow::Error {
+    let who = LockHolder::read(at).map_or_else(String::new, |LockHolder { harness, pid, started_at_ms }| format!(" ({harness}, pid {pid}, started {} s ago)", now_ms().saturating_sub(started_at_ms).max(0) / 1000));
     anyhow::anyhow!("another harness runs in this VM{who}, with its proxy at {}", path.display())
 }
 
-/// The lock on the proxy at `path`, its folder made: none while another run
-/// holds it. `first`: the run's first try, which on Windows sees to the lock
+/// Where the proxy at `path` is, its folder made, and the lock on it: none while
+/// another run holds it. `first`: the run's first try, which on Windows sees to the lock
 /// file's access list too. A later one leaves it: one made since then has its
 /// folder's.
-fn take_lock(path: &std::path::Path, first: bool) -> anyhow::Result<Option<std::fs::File>> {
+fn take_lock(path: &std::path::Path, first: bool) -> anyhow::Result<(SocketAt, Option<std::fs::File>)> {
     super::driver::socket_fits(path)?;
-    let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
-    // Never through a link: on Unix it is in a folder the VM's VMM may write.
-    super::af_unix::private_dir(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Nor the lock, and one that is a pipe is not waited on.
-        options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let _ = first;
-    }
-    // Who may write the folder is who may connect there: its files, the
-    // lock and the socket, take its access list.
-    // (One from before the folder was this user's alone keeps the list it
-    // had: it is given its own. A link there is no run's, and goes.)
-    #[cfg(not(unix))]
-    if first {
-        use pill_platform::storage::{OsStorage, PrivateStorage};
-        let lock = dir.join("proxy.lock");
-        match std::fs::symlink_metadata(&lock) {
-            Ok(meta) if meta.is_file() => OsStorage.make_file_private(&lock)?,
-            Ok(_) => std::fs::remove_file(&lock)?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
-    }
-    let lock = options.open(dir.join("proxy.lock"))?;
+    let at = SocketAt::make(path)?;
+    let lock = at.lock(first)?;
     if !lock.metadata()?.is_file() {
         anyhow::bail!("the lock of the proxy at {} is no plain file", path.display());
     }
     // Exclusive, never waited for here (`File::try_lock` is flock(2) `LOCK_EX
     // | LOCK_NB` on Unix, `LockFileEx` on Windows).
     match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Ok(()) => Ok((at, Some(lock))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok((at, None)),
         Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
     }
 }
 
-/// Binds the proxy's socket at `path` for the run that has its `lock`.
-fn bind_held(path: &std::path::Path, lock: std::fs::File, holder: Option<&LockHolder>) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
-    let mut hold = SocketHold { path: path.to_owned(), bound: None, lock };
+/// Binds the proxy's socket, which is `at`, for the run that has its `lock`.
+fn bind_held(at: SocketAt, lock: std::fs::File, holder: Option<&LockHolder>) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
+    let mut hold = SocketHold { at, bound: None, lock };
     // Held: what is there was left by a run that ended.
-    let _ = super::af_unix::remove_stale(&holder_at(path));
+    hold.at.remove_holder();
     if let Some(holder) = holder {
-        holder.write(path);
+        holder.write(&hold.at);
     }
-    let _ = super::af_unix::remove_stale(path);
-    let listener = super::af_unix::bind(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    hold.bound = Some(socket_identity(path)?);
+    let listener = hold.at.bind()?;
+    hold.bound = Some(hold.at.identity()?);
     Ok((listener, hold))
 }
 
@@ -2510,7 +2605,83 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         assert!(bind(&path).is_err(), "a pipe for the lock");
         std::fs::remove_file(&lock).unwrap();
-        bind(&path).unwrap();
+        // A link in the socket's own place goes, and what it led to stays as it was.
+        let kept = outside.join("kept");
+        std::fs::write(&kept, "kept").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(&kept, &path).unwrap();
+        let (listener, hold) = bind(&path).unwrap();
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o644);
+        // Its folder swapped for a link once it listens: the run's own socket goes
+        // as it ends, and nothing of that name where the link leads.
+        let aside = dir.join("aside");
+        std::fs::rename(&egress, &aside).unwrap();
+        symlink(&outside, &egress).unwrap();
+        let _other = super::super::af_unix::bind(&outside.join("proxy.sock")).unwrap();
+        std::fs::write(outside.join(HOLDER), "kept").unwrap();
+        drop(listener);
+        drop(hold);
+        assert_eq!(std::fs::read_to_string(outside.join(HOLDER)).unwrap(), "kept");
+        assert!(std::fs::symlink_metadata(aside.join("proxy.sock")).is_err());
+        assert!(std::fs::symlink_metadata(outside.join("proxy.sock")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder of the socket is never another user's, though root could use it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_proxys_folder_that_is_another_users_is_refused() {
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("SKIPPED: only root can give a folder away");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-owner-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("own").join("proxy.sock");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::chown(path.parent().unwrap(), Some(65534), Some(65534)).unwrap();
+        std::fs::set_permissions(path.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+        assert!(bind(&path).is_err());
+        // Nor one put in its place once it was made: not held, and left as it is.
+        let refused = SocketAt::hold(&path).err().expect("it is refused").to_string();
+        assert!(refused.contains("another user's"), "{refused}");
+        let left = std::fs::metadata(path.parent().unwrap()).unwrap();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&left.permissions()) & 0o777, 0o750);
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "nothing was made there");
+        std::os::unix::fs::chown(path.parent().unwrap(), Some(0), Some(0)).unwrap();
+        assert!(bind(&path).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder swapped for a link between its being held and the socket's being
+    /// bound: it listens in the one held, with a mode of its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_proxys_folder_swapped_as_it_binds_leads_it_nowhere_else() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("pill-egress-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (egress, aside, outside) = (dir.join("egress"), dir.join("aside"), dir.join("outside"));
+        std::fs::create_dir_all(&outside).unwrap();
+        let path = egress.join("proxy.sock");
+        let at = SocketAt::make(&path).unwrap();
+        std::fs::rename(&egress, &aside).unwrap();
+        symlink(&outside, &egress).unwrap();
+        at.lock(true).unwrap();
+        // Nor is who holds it said, read or taken away where the link leads.
+        run_of("claude").write(&at);
+        assert_eq!(std::fs::metadata(aside.join(HOLDER)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!outside.join(HOLDER).exists());
+        std::fs::write(outside.join(HOLDER), "{\"harness\":\"linked\",\"pid\":1,\"started_at_ms\":0}").unwrap();
+        assert_eq!(LockHolder::read(&at).unwrap().harness, "claude");
+        at.remove_holder();
+        assert!(!aside.join(HOLDER).exists() && outside.join(HOLDER).exists());
+        std::fs::remove_file(outside.join(HOLDER)).unwrap();
+        let _listener = at.bind().unwrap();
+        assert_eq!(std::fs::symlink_metadata(aside.join("proxy.sock")).unwrap().permissions().mode() & 0o777, 0o600);
+        super::super::af_unix::connect(&aside.join("proxy.sock")).await.expect("it listens there");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was made where the link leads");
+        assert!(aside.join("proxy.lock").exists() && !outside.join("proxy.lock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2589,7 +2760,7 @@ mod tests {
         assert!(looked.get() > 0 && super::super::af_unix::connect(&path).await.is_ok(), "the first one's socket still answers");
         drop((listener, hold));
         let (_listener, _hold) = next.await.unwrap();
-        assert_eq!(LockHolder::read(&path).unwrap().harness, "claude", "the one that has it now");
+        assert_eq!(LockHolder::read(&SocketAt::make(&path).unwrap()).unwrap().harness, "claude", "the one that has it now");
         assert!(super::super::af_unix::connect(&path).await.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2599,7 +2770,7 @@ mod tests {
         use pill_platform::storage::{OsStorage, PrivateStorage};
         let dir = std::env::temp_dir().join(format!("pill-egress-holder-{}", uuid::Uuid::new_v4().simple()));
         let path = dir.join("egress").join("proxy.sock");
-        let at = holder_at(&path);
+        let at = path.with_file_name(HOLDER);
         let refused = async || {
             let wait = std::time::Duration::from_millis(100);
             let begun = std::time::Instant::now();

@@ -49,7 +49,7 @@ With the pins, `tools/list` returns exactly one tool:
 
 - `get_figma_data` (`fileKey`, optional `nodeId` and `depth`), annotated `readOnlyHint: true`. It calls `GET https://api.figma.com/v1/files/{fileKey}` (or `/nodes`) with the token in `X-Figma-Token`, and returns a simplified layout, styles, text and component tree.
 
-`capability_tiers` is `["read_only"]`: nothing it can do changes a Figma file or writes a local file. The token itself should carry read scopes only; the key's `permissions` ask for **File content: Read only** and **Dev resources: Read only**, the two scopes upstream's own error text names.
+`capability_tiers` is `["read_only"]`: nothing it can do changes a Figma file or writes a local file. The token itself should carry read scopes only; the key's `permissions` ask for **File content: Read** and **Dev resources: Read** (worded as Figma's Code Connect quickstart words a scope, read 2026-12-29), the two scopes upstream's own error text names.
 
 ## Network and credentials
 

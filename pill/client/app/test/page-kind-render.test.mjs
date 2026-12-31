@@ -488,6 +488,8 @@ test("the Deliverable Surface runs a web page's own script in Preview, a hub pag
   assert.match(css, /\.dla-page-tools\{display:flex;flex:1 1 auto;align-items:center;gap:8px;min-width:0\}/);
   assert.match(css, /\.dla-page-tools>\.dla-page-full\{margin-inline-start:auto\}/);
   assert.match(css, /\.dlv-tool-row:has\(\.dla-page-tools\),\.dlv-bottom:has\(\.dla-page-tools\)\{padding-inline:var\(--u-gutter\)\}/);
+  // A phone's bar under a finger ends 8px from the edge (deliverables.css); the line under it ends where the bar does.
+  assert.match(css, /@media \(pointer:coarse\)\{\s*@container dlv \(max-width:440px\)\{\s*\.dlv\[data-placement=mobile\]:not\(:has\(>\.dlv-bar \.dlv-sig-btn\)\)>\.dlv-bottom:has\(\.dla-page-tools\)\{padding-inline-end:8px\}/);
   assert.match(css, /\.dlv-tool-row \.dlv-tools:has\(>\.dla-page-tools\),\.dlv-bottom>\.dlv-tools:has\(>\.dla-page-tools\)\{flex:1 1 auto;margin:0\}/);
   for (const w of ["495", "567"]) assert.match(css, new RegExp(`@container dlv \\(max-width:${w}\\.98px\\)`));
   assert.match(css, /@container dlv \(max-width:495\.98px\)\{\s*\.dla-page-tools>\.vsg\.vsg-w>\[data-slot=segmented-control-item\]\{padding:0\}\s*\.dla-page-tools>\.vsg\.vsg-w \.ic\{display:block\}/);

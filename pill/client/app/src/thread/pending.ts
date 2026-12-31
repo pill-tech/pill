@@ -1701,8 +1701,13 @@ function aheadOf(q: Row): Ahead | undefined {
 /** How the ids of the hub's told messages start (`hub.rs::TOLD`). */
 const TOLD_ID = "told:";
 
-/** Whether a queued message is one the hub joins what it tells the thread into (`hub.rs::told_open_for`): one it told, in the app. */
-const joinable = (q: Row) => q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group;
+/**
+ * Whether a queued message is one the hub joins a wake drawn ahead into (`hub.rs::told_open_for`): one it told, in the
+ * app, and on no routine's run's doing (`from_routine`): the wake is for what the member did, and waits apart from a
+ * run's word on every thread (`hub.rs::same_mark`).
+ */
+const joinable = (q: Row) =>
+  q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group && !q.from_routine;
 
 /**
  * The wakes drawn ahead (`aheads`, by id) that the turn the sync layer woke the thread for (`woke`) takes: those the hub

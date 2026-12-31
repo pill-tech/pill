@@ -4727,6 +4727,8 @@ async function waveBWalk(findings) {
  *
  * What the hub holds (every open ask, the project's pins and settled threads, its outcomes' keepers) is read from the
  * hub before anything changes and again once all is put back; any difference is a finding, and both counts are said.
+ * The hub's own hidden discussions are left out: it opens a Hive check-in in the project every ten minutes and settles
+ * it as its turn ends, so one that ended between the two reads is the hub's doing, never the lint's.
  * Under --url (another hub's data) nothing is changed: the folds already there are opened, audited and closed.
  */
 const SETTLED_FOLDS = `[...document.querySelectorAll('.col .tfl')].filter((f) => f.getClientRects().length && (f.querySelector('.fh')?.textContent ?? '').trim().startsWith('Settled'))`;
@@ -4754,22 +4756,24 @@ const PICKS_FN = `(spec, fields, ready) => new Promise((done) => {
 const SOME = `(p) => p.keys.length > 0 && p.keys.every((k) => p.picked[k])`;
 const HAS = (need) => `(p) => ${JSON.stringify(need)}.every((k) => p.picked[k])`;
 // What the hub holds that settling could change: every open ask, and the project's threads' pins and settled states and
-// its outcomes' keepers. Read live from the hub before and after (`PICKS_FN`).
-const HELD_SNAPSHOT = (project) => `(async () => {
+// its outcomes' keepers. Read live from the hub before and after (`PICKS_FN`). Not its hidden discussions
+// (`origin.hidden`, a Hive check-in), which the hub opens and settles on its own clock.
+export const HELD_SNAPSHOT = (project) => `(async () => {
   const picks = ${PICKS_FN};
   const asks = await picks({ kind: 'ask', where: { state: 'open' } }, ['thread'], ${SOME});
-  const threads = await picks({ kind: 'thread', where: { project: ${JSON.stringify(project)} } }, ['state', 'pinned'], ${SOME});
+  const threads = await picks({ kind: 'thread', where: { project: ${JSON.stringify(project)} } }, ['state', 'pinned', 'origin.hidden'], ${SOME});
   const outcomes = await picks({ kind: 'outcome', where: { project: ${JSON.stringify(project)} } }, ['keeper'], ${SOME});
   if (!asks || !threads || !outcomes) return { unread: [!asks && 'asks', !threads && 'threads', !outcomes && 'outcomes'].filter(Boolean) };
   const sorted = (a) => [...a].map(String).sort();
+  const shown = threads.keys.filter((k) => threads.picked[k]?.['origin.hidden'] !== true);
   return {
     asks: sorted(asks.keys),
-    pinned: sorted(threads.keys.filter((k) => threads.picked[k]?.pinned === true)),
-    archived: sorted(threads.keys.filter((k) => threads.picked[k]?.state === 'archived')),
+    pinned: sorted(shown.filter((k) => threads.picked[k]?.pinned === true)),
+    archived: sorted(shown.filter((k) => threads.picked[k]?.state === 'archived')),
     keepers: sorted(outcomes.keys.filter((k) => outcomes.picked[k]?.keeper).map((k) => k + '>' + outcomes.picked[k].keeper)),
   };
 })()`;
-const heldDiff = (a, b) => {
+export const heldDiff = (a, b) => {
   const out = [];
   for (const part of ["asks", "pinned", "archived", "keepers"]) {
     const was = new Set(a[part]), now = new Set(b[part]);

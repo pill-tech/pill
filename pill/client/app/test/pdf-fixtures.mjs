@@ -1,8 +1,8 @@
 // PDFs written by hand for the PDF editor's tests (`pdf-editor.test.mjs`, `pdf-editor-browser.test.mjs`,
 // `surface-move-unsaved-browser.test.mjs`, `pdf-words-browser.test.mjs`).
 
-/** A one-page PDF with words and a text field, written by hand. */
-export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = true } = {}) {
+/** A one-page PDF with words and a text field (`limits`: more of its entries), written by hand. */
+export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = true, limits = "" } = {}) {
   const text = `BT /F1 18 Tf 72 700 Td (${words}) Tj ET`;
   const objs = [
     `<</Type/Catalog/Pages 2 0 R${field ? "/AcroForm<</Fields[6 0 R]/DA(/Helv 12 Tf 0 g)/DR<</Font<</Helv 3 0 R>>>>>>" : ""}>>`,
@@ -10,7 +10,7 @@ export function samplePdf({ words = "Invoice 2026 SECRET-42 total due", field = 
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
     `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 5 0 R${field ? "/Annots[6 0 R]" : ""}>>`,
     `<</Length ${text.length}>>stream\n${text}\nendstream`,
-    "<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/Rect[72 600 300 620]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>",
+    `<</Type/Annot/Subtype/Widget/FT/Tx/T(name)${limits}/Rect[72 600 300 620]/P 4 0 R/DA(/Helv 12 Tf 0 g)/F 4>>`,
   ];
   let body = "%PDF-1.7\n";
   const at = [];

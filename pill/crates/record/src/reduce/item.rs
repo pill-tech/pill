@@ -1988,8 +1988,9 @@ fn claim_core(
     // Its lease lapsed before the hub's own sweep ended it: it ran out of
     // time all the same.
     if let Some(from) = &took_over {
-        if item.claim.is_some() {
-            hub::note_past_claim(ctx, &mut item, from, ClaimEndReason::TimedOut);
+        if let Some(old) = &item.claim {
+            let claimed_at = old.claimed_at;
+            hub::note_past_claim(ctx, &mut item, from, claimed_at, ClaimEndReason::TimedOut);
         }
     }
     if item.fenced.as_ref().is_some_and(|f| f.thread == *thread) {

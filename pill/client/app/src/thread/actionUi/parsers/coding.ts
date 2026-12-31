@@ -179,13 +179,13 @@ function unifiedForm(lines: readonly string[]): FilePart[] | null {
   return oldLeft > 0 || newLeft > 0 ? null : parts;
 }
 
-/** A patch file by file: each its path and its own lines over its change. One file alone is the drawer's subject. */
-function filesChanged(parts: readonly FilePart[]): Shown {
+/** A patch file by file: each its path and its own lines over its change. One file alone is the drawer's subject. `elsewhere`: another server changed them, and none is this machine's to open. */
+function filesChanged(parts: readonly FilePart[], elsewhere: boolean): Shown {
   const several = parts.length > 1;
   const noteOf = (p: FilePart) => (p.from ? say("thread.native.tool.movedFrom", { path: p.from }) : p.note ? say(p.note === "new" ? "thread.native.tool.new" : "thread.native.tool.deleted") : "");
   const sections = parts.flatMap((p, nth): Section[] => {
     const note = noteOf(p);
-    const head = several || note ? { added: p.added, removed: p.removed, ...(note ? { note } : {}), ...(p.note === "deleted" ? { gone: true } : {}) } : undefined;
+    const head = several || note ? { added: p.added, removed: p.removed, ...(note ? { note } : {}), ...(elsewhere || p.note === "deleted" ? { gone: true } : {}) } : undefined;
     // Hunks that say no line of the file have no order to be put in: each is a change of its own.
     const drawn = nth >= CHANGES_MOST ? [] : p.numbered && p.hunks.length ? [p.hunks.join("\n")] : p.hunks;
     const all = drawn.map((patch): Section => ({ kind: "diff", path: p.path, patch, numbered: p.numbered, lines: parsePatch(patch).reduce((n, h) => n + h.lines.length, 0) }));
@@ -215,7 +215,7 @@ export function fileChange(call: ToolCall, kept = false, delta?: { added: number
   // Several files in one patch, or one in `apply_patch`'s own form: each its own change. Cut, it is left to its words.
   if (!path || /^\*\*\* /m.test(given) || (given.match(/^\+\+\+ /gm)?.length ?? 0) > 1) {
     const parts = given && !short ? patchParts(given) : null;
-    return parts && filesChanged(parts);
+    return parts && filesChanged(parts, !isOwn(call));
   }
   const numbered = /^@@ -\d/m.test(given);
   const old = word(a.old_string);
@@ -331,12 +331,29 @@ const PATH_MOST = 1024;
 /** Whether a line is a path and no sentence: one with a space in it has a folder's mark too, and a `:` is a drive's alone (`src/a.rs:7` is what a search counted). */
 const isPath = (l: string): boolean => l.length <= PATH_MOST && l === l.trim() && !/[\p{Cc}":]/u.test(l.replace(/^[a-z]:(?=[\\/])/i, "")) && (/[\\/]/.test(l) || !/\s/.test(l));
 
+/** What a search finds, as it says so itself: never in capitals, as a folder's own name may have it (`No Files in Trash`). */
+const FOUND = "(?:match(?:es)?|results?|files?|hits?|lines?|occurrences?|entries|items?|paths?|folders?|director(?:y|ies))";
+/** The ways a tool says what it found, or did not, before it names where. */
+const SAYINGS = [
+  /^(?:[Ss]earch(?:ed|ing)|[Ss]cann(?:ed|ing)|[Bb]inary file|[Nn]o such)\s/,
+  /^(?:[Ss]kipp(?:ed|ing)|[Ii]gnor(?:ed|ing)|[Nn]othing (?:in|under|within|for))\s(?!\p{Lu})/u,
+  /^(?:[Ff]ound (?:no|none|nothing|zero|\d[\d,]*)|[Nn](?:othing|one) (?:found|match\w*))\s/,
+  /(?:\bnot|n['’]t) (?:be )?(?:found|find|match\w*)\s/,
+  new RegExp(`^(?:[Nn]o|[Zz]ero|[Oo]nly|\\d[\\d,]*) (?:\\S+ ){0,3}?${FOUND} (?:\\S+ ){0,3}?(?:in|for|under|within|inside|matching|matched|found)\\s`),
+  /^(?:[Mm]atches|[Rr]esults|[Hh]its|[Ff]iles) (?:found )?(?:in|for|under|within|matching)\s(?!\p{Lu})/u,
+];
+/** Whether a line is what a tool said, though it names a path (`No matches in src/a`): by its words before the first folder's mark. A folder may have several of its own (`Q4 Board Deck/fees.md`, `Work in Progress/a.md`). */
+const isSaying = (l: string): boolean => {
+  const said = l.slice(0, PATH_MOST).split(/[\\/]/, 1)[0]!;
+  return SAYINGS.some((way) => way.test(said));
+};
+
 /** Paths, one a line; `more` where the tool said in brackets under them that there are others. Null where any line is none. */
 export function readPaths(output: string): { paths: string[]; more: boolean } | null {
   const lines = output.split("\n").map((l) => l.trimEnd()).filter(Boolean);
   const more = /^\(.{1,300}\)$/.test(lines.at(-1) ?? "");
   if (more) lines.pop();
-  return lines.length && lines.every(isPath) ? { paths: lines, more } : null;
+  return lines.length && lines.every((l) => isPath(l) && !isSaying(l)) ? { paths: lines, more } : null;
 }
 
 /** A path under the folder it was said from; as it is where that is not known. */
@@ -436,12 +453,13 @@ function matchesFound(call: ToolCall, output: string, how: Kept): Shown | null {
   if (!files && output.trim()) return filesWith(call, query, output, how);
   const total = (files ?? []).reduce((n, f) => n + f.lines.length, 0);
   const path = word(call.args.path);
+  const found = files && (isOwn(call) ? files : files.map((f) => ({ ...f, gone: true })));
   return {
     chip: counts ? { count: counted("match", total) } : null,
     subject: { text: query, mono: true, query: true },
     facts: path ? [{ k: say("thread.native.fact.in"), v: path, mono: true }] : [],
     ...(files && counts ? { tally: [counted("match", total), counted("file", files.length)] } : {}),
-    sections: files ? [{ kind: "matches", query, files, total }] : [],
+    sections: found ? [{ kind: "matches", query, files: found, total }] : [],
   };
 }
 
@@ -455,7 +473,7 @@ function filesWith(call: ToolCall, query: string, output: string, how: Kept): Sh
     subject: { text: query, mono: true, query: true },
     facts: fact(say("thread.native.fact.in"), word(call.args.path), { mono: true }),
     tally: [read.more ? say("thread.native.tool.shown", { n: read.paths.length }) : counted("file", read.paths.length)],
-    sections: [{ kind: "files", rows: read.paths.slice(0, LIST_MOST).map((path) => ({ path })) }],
+    sections: [{ kind: "files", rows: read.paths.slice(0, LIST_MOST).map((path) => ({ path, ...(isOwn(call) ? {} : { gone: true }) })) }],
   };
 }
 

@@ -1015,6 +1015,7 @@ export const actions = english("actions", {
   "tool.agentNodeList": "List agent-managed servers",
   "tool.agentNodeDetach": "Detach a server",
   "tool.nodeCapacity": "Read machine capacity",
+  "tool.nodeDiagnostics": "Read a machine's health",
   "tool.hubResetPlan": "Read the reset plan",
   "tool.placesTargets": "List where a run can start",
   "tool.sandboxesList": "List sandboxes",

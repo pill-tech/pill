@@ -1620,6 +1620,14 @@ fn content_digest(payload: &CardPayload, html: Option<&str>) -> Result<String, S
 /// How many characters of a card's own words its approval ask says.
 const CUE_MOST: usize = 80;
 
+/// Words as a [`cue`] says them: on one line, with no hidden characters, and
+/// no double quote that would end its own.
+fn cue_words(words: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let plain: String = words.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).map(|c| if matches!(c, '"' | '\u{201c}' | '\u{201d}') { '\'' } else { c }).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What tells a card from another of the same title in its approval ask: the
 /// words its bubble has beside the title, cut short, and a ref made of `of`
 /// (a new card's [`content_digest`], the id of one there is), as two may say
@@ -1627,12 +1635,11 @@ const CUE_MOST: usize = 80;
 /// a retry reads the same, and is the first one still. The words are the
 /// agent's, so they stay on one line and inside their quotes.
 fn cue(title: &str, words: &[&str], of: &str) -> String {
-    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let title = cue_words(title);
     let mut said: Vec<String> = Vec::new();
     for words in words {
-        let plain: String = words.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).map(|c| if matches!(c, '"' | '\u{201c}' | '\u{201d}') { '\'' } else { c }).collect();
-        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !plain.is_empty() && plain != title.trim() && !said.contains(&plain) {
+        let plain = cue_words(words);
+        if !plain.is_empty() && plain != title && !said.contains(&plain) {
             said.push(plain);
         }
     }
@@ -3133,8 +3140,9 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             None
         };
         let already_public = link_is_out(&card, now);
-        // One that cannot be drawn is refused below, as it is drawn again.
-        let (_, caption, subcaption, summary) = faces(&card.payload, now).unwrap_or_default();
+        // Before anyone is asked: a yes to one that cannot be drawn would
+        // open nothing, as it is refused when drawn below.
+        let (_, caption, subcaption, summary) = faces(&card.payload, now)?;
         let cue = cue(card.payload.title(), &[&caption, &subcaption, summary.as_deref().unwrap_or_default()], &target);
         let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none(), cue: &cue };
         let expires = new_expiry.unwrap_or(if publishing { expiry_of(None, false, CardVisibility::PublicLink, now)? } else { card.expires_at });

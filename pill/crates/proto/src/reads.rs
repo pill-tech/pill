@@ -1936,6 +1936,7 @@ pub const PARITY_READS: &[&str] = &[
     "channels.catalog",
     "harness.versions",
     "node.capacity",
+    NODE_DIAGNOSTICS_READ,
     "settings.defaults",
     "plugins.available",
     "entities.resolve",
@@ -2183,6 +2184,21 @@ pub struct HarnessVersionsArgs {
 /// `node.capacity`: one node, or every paired one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeCapacityArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+}
+
+/// The read of each node's own look at its disk, logs and stores
+/// ([`crate::node_diag`]) with how its link stands: read only, from what
+/// the hub already holds, never asked of the node. The last look is kept
+/// in the hub's memory while the node is away, and gone when the hub
+/// restarts. Workspace machines and the Agent-Managed servers the reader
+/// sees; never a sandbox.
+pub const NODE_DIAGNOSTICS_READ: &str = "node.diagnostics";
+
+/// `node.diagnostics`: one node, or every paired one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeDiagnosticsArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
 }
@@ -3095,6 +3111,11 @@ pub fn reads() -> Vec<ReadSpec> {
             name: "node.capacity",
             description: "Read each node's machine as it said it (its memory and CPUs), how its Isolated VM is capped (on or off, VMs at once, memory and CPUs each), and the most its caps may be: the memory and CPUs VMs may take together with room left for the machine, and the most VMs at the current caps. Caps past these are refused by `node_vm_configure` with the reason.",
             args: schema_of::<NodeCapacityArgs>(),
+        },
+        ReadSpec {
+            name: NODE_DIAGNOSTICS_READ,
+            description: "Read each node's health without touching it: its link to the hub, and its last look at itself (free disk, log and store sizes with free pages, the last retention sweep's `over_cap`) with triage `flags`. The look stays in hub memory while the node is away, gone on hub restart. Sizes and counts only: no contents, no paths outside its folder, no secrets. Nothing is asked of the node.",
+            args: schema_of::<NodeDiagnosticsArgs>(),
         },
         ReadSpec {
             name: "settings.defaults",

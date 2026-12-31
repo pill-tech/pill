@@ -19,6 +19,8 @@
 
 use std::path::Path;
 
+#[cfg(unix)]
+pub use os::listening;
 pub use os::{Blocking, Listener, ReadHalf, Stream, bind, connect, connect_blocking};
 
 /// Makes `dir` for sockets, or makes the one there fit for them: owner only,
@@ -72,6 +74,12 @@ mod os {
 
     pub fn bind(path: &Path) -> io::Result<Listener> {
         Listener::bind(path)
+    }
+
+    /// `listener`, on this runtime.
+    pub fn listening(listener: std::os::unix::net::UnixListener) -> io::Result<Listener> {
+        listener.set_nonblocking(true)?;
+        Listener::from_std(listener)
     }
 
     pub async fn connect(path: &Path) -> io::Result<Stream> {

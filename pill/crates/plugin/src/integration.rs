@@ -12117,7 +12117,8 @@ mod adapter_tests {
         refused("a null default on a required field", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["result"]["fields"]["state"] = json!({ "pointer": "/s", "default": null }));
         refused("a list that asks first", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["requires_ask"] = json!(true));
         refused("a blocked subcommand", "monitor", &|m| m["adapters"]["security.findings@1"]["ops"]["list"]["argv"] = json!(["auth", "login"]));
-        refused("a subcommand not allowed read-only", "github", &|m| m["adapters"]["work.items@1"]["ops"]["list"]["argv"][0] = json!("api"));
+        let off_the_list = with("github", |m| m["adapters"]["work.items@1"]["ops"]["list"]["argv"] = json!(["issue", "close", "7"]));
+        assert!(off_the_list.is_err_and(|wrong| wrong.iter().any(|w| w.contains("is not allowed at read_only"))), "a subcommand not allowed read-only was taken");
         // A null default is kept as one where the field is nullable.
         assert_eq!(with("monitor", |m| m["adapters"]["security.findings@1"]["ops"]["list"]["result"]["fields"]["evidence_ref"] = json!({ "pointer": "/shortId", "default": null })), Ok(()));
         // A write tightened to ask first stays valid.

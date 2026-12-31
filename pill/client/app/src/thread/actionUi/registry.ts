@@ -10,8 +10,9 @@ import { github, githubList, saysByExit } from "./parsers/github";
 import { message, messaging } from "./parsers/messaging";
 import { productivity } from "./parsers/productivity";
 import type { View } from "./parsers/records";
-import { answerOf, argOf, bag, countOf, fills, flagFacts, flagOf, isSecret, jqColumns, labelOf, ranOf, readCall, scopeOf, shellLine, typedOf, unboxed, word, wordsOf } from "./parsers/universal";
+import { alike, answerOf, argOf, bag, commandSubject, countOf, fills, flagFacts, flagOf, isSecret, isUnread, jqColumns, labelOf, ranOf, readCall, scopeOf, shellLine, typedOf, unboxed, wholeOf, word } from "./parsers/universal";
 import type { Call, Kept, Ran } from "./parsers/universal";
+import { isOwn } from "./parsers/core";
 import { searchesWeb, webSearch } from "./parsers/web";
 import { boardPost, jobStart } from "./parsers/workspace";
 import type { ActionFactsIn, ActionPresentation, Fact, RowChip, Section } from "./types";
@@ -54,7 +55,8 @@ function flagship(call: Call, output: string, state: string, how: Kept, integrat
   if (!view) return null;
   const { given, ...own } = view;
   const { long, ...any } = universal(call, output, how);
-  return { chip: any.chip, subject: any.subject, facts: any.facts, ...own, sections: [...(given ? [] : long), ...own.sections] };
+  // A tool's own name says again what the line over it says in words: Raw has it. A program's words may say what it was given.
+  return { chip: any.chip, subject: call.kind === "tool" ? null : any.subject, facts: any.facts, ...own, sections: [...(given ? [] : long), ...own.sections] };
 }
 
 function known(call: Call, output: string, state: string, exit: number | null, how: Kept, kept: boolean, delta: RowChip["delta"], integration: string): Shown | null {
@@ -77,17 +79,16 @@ function universal(call: Call, output: string, how: Kept): Shown & { long: Secti
   const target = call.kind === "cli" ? scopeOf(call) : "";
   const chip = count || target ? { ...(target ? { target } : {}), ...(count ? { count } : {}) } : null;
   // What every row says alike is said once, beside their count, less what the call itself asked for.
-  const tally = (given: Fact[]) => (count ? [count, ...answer.same.filter((f) => !given.some((g) => g.v === f.v)).map((f) => `${f.k} ${f.v}`)] : []);
+  const tally = (given: Fact[]) => (count ? [count, ...answer.same.filter((f) => !given.some((g) => g.v === f.v)).map(alike)] : []);
   if (call.kind === "cli") {
     const given = flagFacts(call);
-    const words = wordsOf(call);
-    return { chip, subject: words ? { text: words, mono: true, command: true } : null, facts: given, tally: tally(given), sections: answer.sections, long: [] };
+    return { chip, subject: commandSubject(call), facts: given, tally: tally(given), sections: answer.sections, long: [] };
   }
   const onFile = ON_FILES.test(call.tool) || EDITS.test(call.tool);
   const facts: Fact[] = [];
   const long: Fact[] = [];
   for (const [k, v] of Object.entries(call.args)) {
-    if (k === "kind" || v === null || v === undefined || v === "" || isSecret(k) || isBoilerplate(k, v) || (onFile && /^(?:path|paths|file_path)$/.test(k))) continue;
+    if (k === "kind" || v === null || v === undefined || v === "" || isSecret(k, v) || isUnread(v) || isBoilerplate(k, v) || (onFile && /^(?:path|paths|file_path)$/.test(k))) continue;
     const s = argOf(v);
     if (s) (s.length <= SHORT_MOST && !s.includes("\n") ? facts : long).push({ k: labelOf(k), v: s });
   }
@@ -127,6 +128,14 @@ function besides(shown: Shown, ran: Ran): Shown {
   if (ran.file) return { ...shown, sections: [...shown.sections, { kind: "facts", rows: [{ k: labelOf("output_file"), v: ran.file, mono: true }] }] };
   return !shown.sections.length && ran.stderr.trim() ? { ...shown, sections: [{ kind: "text", text: ran.stderr.trimEnd() }] } : shown;
 }
+
+/** Whether an answer came from outside Pill: an integration's program or server, or any other server's tool. */
+const fromOutside = (call: Call, integration: string): boolean => call.kind === "cli" || !!integration || !isOwn(call);
+/**
+ * Words from outside, whoever read them, are read as a page's on the web: a link in them may name a path, `file:` or a
+ * place in the app, and leads to none of these. Where the page they are of is known, its parser has said so.
+ */
+const asWeb = (sections: Section[]): Section[] => sections.map((s) => (s.kind === "words" && s.web === undefined ? { ...s, web: "" } : s));
 
 /**
  * `most`: the most bytes that are kept of its answer, cut there with no word of it (`STEP_BYTES`, `TRACE_BYTES`). What such
@@ -171,6 +180,6 @@ export function present(item: ActionFactsIn, detail: ActionDetail | null | undef
   const rest = Object.fromEntries(Object.entries(args).filter(([k, v]) => k !== "kind" && !(typeof v === "string" && v.includes("\n"))));
   // So is what a program printed, and the rest of what is said of its run is beside it.
   // Cut before either began, it has nothing of them to say, and Raw shows the answer itself.
-  const printed = ran && !(ran.cut && !ran.stdout && !ran.stderr) ? { output: ran.stdout, errors: ran.stderr, rest: Object.keys(ran.rest).length ? JSON.stringify(ran.rest, null, 2) : "" } : undefined;
-  return { ...shown, chip: failed ? null : shown.chip, raw: { command, input: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "", written, ...(printed ? { printed } : {}) } };
+  const printed = ran && !(ran.cut && !ran.stdout && !ran.stderr) ? { output: ran.stdout, errors: ran.stderr, rest: Object.keys(ran.rest).length ? wholeOf(ran.rest) : "" } : undefined;
+  return { ...shown, sections: fromOutside(call, item.integration ?? "") ? asWeb(shown.sections) : shown.sections, chip: failed ? null : shown.chip, raw: { command, ...(call.kind === "tool" && call.tool && !command ? { tool: call.tool } : {}), input: Object.keys(rest).length ? wholeOf(rest) : "", written, ...(printed ? { printed } : {}) } };
 }

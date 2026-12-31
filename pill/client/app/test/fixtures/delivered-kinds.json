@@ -29,5 +29,9 @@
   {"name": "Site.final", "media_type": "Image/Vnd.DXF; charset=utf-8", "kind": "file"},
   {"name": "Poster", "media_type": "image/vnd.adobe.photoshop", "kind": "media"},
   {"name": "trailing.", "media_type": "", "kind": "file"},
+  {"name": "foo.constructor", "media_type": "", "kind": "file"},
+  {"name": "foo.constructor", "media_type": "text/plain", "kind": "document"},
+  {"name": "foo.__proto__", "media_type": "", "kind": "file"},
+  {"name": "foo.toString", "media_type": "image/png", "kind": "media"},
   {"name": "v1.2 draft", "media_type": "text/markdown", "kind": "document"}
 ]

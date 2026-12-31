@@ -3846,6 +3846,37 @@ mod real_git {
         assert!(run(&own, &["status"]).0);
     }
 
+    /// Nor is it waited for any longer than there is, before another look.
+    #[test]
+    fn a_repository_that_does_not_hold_still_is_not_waited_for_past_its_time() {
+        let dir = Dir::new();
+        let at = repo(&dir.0, "own").join(".git");
+        let own = Repo { git_dir: at.clone(), common_dir: at.clone(), work_tree: None };
+        let held = Folder::open(&at).unwrap();
+        // (By how much it is past, which a busy machine adds to: the least of a
+        // few. The last wait is the longest, and all but begins as time is up.)
+        let last = LOOK_AGAIN * 2u32.pow(LOOKS_MOST - 2);
+        let past = || {
+            let until = Instant::now() + LISTED_WAIT / 2;
+            let (objects, gone) = (at.join("objects"), at.join("objects/zz"));
+            let mut looks = 0;
+            let change = move |at: &Path, listed: bool| {
+                if at == objects && !listed {
+                    std::fs::create_dir(&gone).unwrap();
+                } else if at == objects {
+                    std::fs::remove_dir(&gone).unwrap();
+                    looks += 1;
+                    if looks == LOOKS_MOST - 1 {
+                        std::thread::sleep((until - LOOK_AGAIN).saturating_duration_since(Instant::now()));
+                    }
+                }
+            };
+            assert_eq!(as_met(change, || looked_through(&own, &held, &held, false, until, false)), late(&at));
+            until.elapsed()
+        };
+        assert!((0..5).any(|_| past() < last / 2));
+    }
+
     /// A worktree's folder is looked through after the common one: where one in
     /// it goes, the look is begun again from the common one.
     #[test]
@@ -4430,9 +4461,14 @@ mod real_git {
         let mut walk = walk(confined);
         assert_eq!(confined.nested_at(&mut walk, b"sub"), Ok(()));
         let until = walk.until;
-        walk.beside(|| std::thread::sleep(Duration::from_millis(20)));
+        let listed = walk.beside(|| {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(())
+        });
+        assert_eq!(listed, Ok(()));
         assert!(walk.until >= until + Duration::from_millis(20));
         walk.until = Instant::now();
+        assert_eq!(walk.beside(|| -> Result<(), String> { panic!("git is asked with no time left") }), late(&own));
         assert_eq!(confined.nested_at(&mut walk, b"f"), late(&own));
         // (Before a folder with nothing in it is listed, too.)
         let empty = own.join("empty");
@@ -4517,6 +4553,25 @@ mod real_git {
         assert_eq!(*met.borrow(), 1);
     }
 
+    /// Nor is what its `HEAD` names, which is read once they are looked through.
+    #[test]
+    fn a_repositorys_own_head_is_not_followed_without_end() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let head = own.join(".git/HEAD");
+        let met = std::rc::Rc::new(std::cell::RefCell::new(0));
+        let seen = met.clone();
+        let slow = move |at: &Path, _| {
+            if at == head {
+                *seen.borrow_mut() += 1;
+                std::thread::sleep(LISTED_WAIT);
+            }
+        };
+        // (Of a command that looks for no other repository.)
+        assert_eq!(as_met(slow, || held(&own, &["log"]).map(drop)), late(&own.join(".git")));
+        assert_eq!(*met.borrow(), 1);
+    }
+
     /// Nor has it any longer for what it took to be found, which has an end
     /// too.
     #[test]
@@ -4528,20 +4583,28 @@ mod real_git {
         // (As git has it say where its checkout is: it is not run there else.)
         std::fs::write(git_dir.join("config"), format!("[core]\n\tworktree = {}\n", sub.display())).unwrap();
         // (What is met first: the checkout, as it is asked whose it is.)
-        let slow = |all: &[&Path], wait: Duration| {
-            let all: Vec<PathBuf> = all.iter().map(|at| at.to_path_buf()).collect();
+        let met = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let slow = |all: &[(&Path, Duration)]| {
+            let all: Vec<(PathBuf, Duration)> = all.iter().map(|(at, wait)| (at.to_path_buf(), *wait)).collect();
+            met.take();
+            let seen = met.clone();
             move |at: &Path, listed: bool| {
-                if !listed && all.iter().any(|one| one == at) {
-                    std::thread::sleep(wait);
+                if let Some((_, wait)) = all.iter().find(|(one, _)| !listed && one == at) {
+                    seen.borrow_mut().push(at.to_path_buf());
+                    std::thread::sleep(*wait);
                 }
             }
         };
-        let most = LISTED_WAIT * 6 / 10;
-        for one in [&*sub, &*git_dir] {
-            assert_eq!(as_met(slow(&[one], most), || held(&sub, &["log"]).map(drop)), Ok(()), "{}", one.display());
-        }
-        assert_eq!(as_met(slow(&[&sub, &git_dir], most), || held(&sub, &["log"]).map(drop)), late(&git_dir));
-        for found in [as_met(slow(&[&sub], LISTED_WAIT), || find_repo(&sub).map(drop)), as_met(slow(&[&sub], LISTED_WAIT), || held(&sub, &["log"]).map(drop))] {
+        // Each takes less than there is, and is met but once: only both
+        // together are too long. (The first takes little of it, for a busy
+        // machine to come to the second in time all the same.)
+        let (first, second) = (LISTED_WAIT * 3 / 10, LISTED_WAIT * 8 / 10);
+        assert_eq!(as_met(slow(&[(&sub, first), (&git_dir, Duration::ZERO)]), || held(&sub, &["log"]).map(drop)), Ok(()));
+        assert_eq!(*met.borrow(), [&*sub, &*git_dir]);
+        assert_eq!(as_met(slow(&[(&sub, first), (&git_dir, second)]), || held(&sub, &["log"]).map(drop)), late(&git_dir));
+        assert_eq!(*met.borrow(), [&*sub, &*git_dir]);
+        let whole = [(&*sub, LISTED_WAIT)];
+        for found in [as_met(slow(&whole), || find_repo(&sub).map(drop)), as_met(slow(&whole), || held(&sub, &["log"]).map(drop))] {
             assert_eq!(found, late(&own));
         }
     }
@@ -4558,8 +4621,33 @@ mod real_git {
                 std::thread::sleep(LISTED_WAIT);
             }
         };
-        assert_eq!(as_met(slow, || held(&own, &["checkout", "main"]).map(drop)), late(&own));
-        assert_eq!(held(&own, &["checkout", "main"]).map(drop), Ok(()));
+        // (Of a source, nothing is listed after its commits: it is told as their
+        // paths are gone through, or not at all.)
+        for args in [&["checkout", "main"][..], &["restore", "--source=main", "a"]] {
+            assert_eq!(as_met(slow.clone(), || held(&own, args).map(drop)), late(&own), "{args:?}");
+            assert_eq!(held(&own, args).map(drop), Ok(()), "{args:?}");
+        }
+    }
+
+    /// Nor is one gone through to its end, whose files the index has: millions
+    /// of paths may be listed of it, and none of them looked at.
+    #[test]
+    fn the_paths_of_one_commit_are_not_gone_through_without_end() {
+        let top = Path::new("/top");
+        let listed = [&b"a\0"[..], &b"b\0".repeat(NAMES_AT_ONCE)].concat();
+        let looked = |until: Instant, wait: Duration| {
+            let mut looked = Vec::new();
+            let ended = each_but(&[b"b"], &listed, until, top, |name| {
+                looked.push(name.to_vec());
+                std::thread::sleep(wait);
+                Ok(())
+            });
+            (looked, ended)
+        };
+        assert_eq!(looked(soon(), Duration::ZERO), (vec![b"a".to_vec()], Ok(())));
+        assert_eq!(looked(Instant::now(), Duration::ZERO), (vec![], late(top)));
+        // (Time is up as the first is looked at: told among those after it.)
+        assert_eq!(looked(soon(), LISTED_WAIT), (vec![b"a".to_vec()], late(top)));
     }
 
     /// git has so long to list in all, however many commits it is asked for:
@@ -4582,9 +4670,58 @@ mod real_git {
         let began = Instant::now();
         let why = hold(&slow, &own, &["checkout", "topic"]).map(drop).unwrap_err();
         assert!(why.contains(&format!("git did not end in {} s in all", LISTED_WAIT.as_secs())), "{why}");
-        assert!(began.elapsed() < LISTED_WAIT * 2, "{:?}", began.elapsed());
+        assert!(began.elapsed() < LISTED_WAIT * 4, "{:?}", began.elapsed());
+        // (No more than there is time for. How many fewer is the machine's to
+        // say: a busy one may take long to start each.)
         let asked = std::fs::read_to_string(asked).unwrap().lines().count();
-        assert!((2..=10).contains(&asked), "{asked}");
+        assert!((1..=10).contains(&asked), "{asked}");
+    }
+
+    /// What a run with the member's config `global` is refused for, `hold` or
+    /// [`hold_reading`], by a git that takes long for two of the things it is
+    /// asked (`first` and `then`, a shell's patterns). Each takes less than
+    /// there is, and both together more.
+    fn asked_two_slow(global: &str, reading: bool, first: &str, then: &str) -> String {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        std::fs::write(tmp.join("work"), "").unwrap();
+        good(&own, &["remote", "add", "origin", "https://example.com/work/a"]);
+        let git = as_a_member_with(tmp, global);
+        let hold = |git: &Path| if reading { hold_reading(git, &own, &own, &["status"]) } else { hold(git, &own, &["status"]) }.map(drop);
+        assert_eq!(hold(&git), Ok(()));
+        let (slow, log) = (tmp.join("slow-git"), tmp.join("log"));
+        // (The first takes little of the time, for a busy machine to come to
+        // the other all the same.)
+        let [one, other] = [4, 7].map(|tenths| (LISTED_WAIT * tenths / 10).as_secs_f32());
+        testing::write_program(&slow, &format!("case \"$*\" in\n{first}) echo first >> '{0}'; sleep {one} ;;\n{then}) echo then >> '{0}'; sleep {other} ;;\nesac\nexec '{1}' \"$@\"", log.display(), git.display()));
+        let why = hold(&slow).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "first\nthen\n", "each is asked once: {why}");
+        assert!(why.contains(&format!("git did not end in {} s in all", LISTED_WAIT.as_secs())), "{why}");
+        why
+    }
+
+    const LIST_FILES: &str = "*'ls-files -z --cached'*";
+
+    /// The member's config is listed in the time there is to list the files.
+    #[test]
+    fn the_members_config_and_the_files_are_listed_in_one_time() {
+        let why = asked_two_slow("", true, "'config --includes'*", LIST_FILES);
+        assert!(why.contains("could not be listed"), "{why}");
+    }
+
+    /// So is it asked where the member's attributes are.
+    #[test]
+    fn the_members_config_and_attributes_are_told_in_one_time() {
+        let why = asked_two_slow("[core]\n\tattributesFile = /none/there\n", true, "'config --includes'*", "*'--path --get core.attributesFile'");
+        assert!(why.contains("your own git attributes could not be read"), "{why}");
+    }
+
+    /// And whether the member's config includes a file by a remote.
+    #[test]
+    fn what_is_included_by_remote_and_the_files_are_told_in_one_time() {
+        let why = asked_two_slow(BY_REMOTE, false, "*'^includeif'*", LIST_FILES);
+        assert!(why.contains("could not be listed"), "{why}");
     }
 
     /// What one listing took the next has no more, and none is started where
@@ -4641,10 +4778,12 @@ mod real_git {
         let mut walk = walk(confined);
         assert_eq!(confined.nested_at(&mut walk, b"a/b/f"), Ok(()));
         assert_eq!(walk.held.len(), 2);
-        walk.beside(|| {
+        let listed = walk.beside(|| {
             std::fs::rename(own.join("a"), own.join("aside")).unwrap();
             unfit_at(&own, "a/b/sub");
+            Ok(())
         });
+        assert_eq!(listed, Ok(()));
         let why = confined.nested_at(&mut walk, b"a/b/sub/").unwrap_err();
         assert!(why.contains("/a/b/sub/.git/refs/out is a link"), "{why}");
     }

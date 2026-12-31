@@ -137,3 +137,27 @@ export const pressEye = `(document.querySelector(${J(`${RUN} > .dlv-cap-pill`)})
 
 /** Scrolls the strip `x` from its start, in the direction it is written (past its end: to its far end). */
 export const scrollStrip = (x) => `((row) => (row.scrollLeft = (getComputedStyle(row).direction === "rtl" ? -1 : 1) * ${Number(x)}, true))(document.querySelector(${J(ROW)}))`;
+
+/** Where a press puts the caret in the letter's words (a body paragraph in sight): with it there the tools say what the words are, so some are pressed. */
+export const WORDS = `(() => {
+  const p = [...document.querySelectorAll(${J(`${MAIN} .dlv-office-doc .dlv-para`)})].find((x) => x.textContent.trim().length > 80 && x.getBoundingClientRect().top > 0);
+  if (!p) return null;
+  p.scrollIntoView({ block: "center", behavior: "instant" });
+  const r = document.createRange(); r.selectNodeContents(p);
+  const b = r.getClientRects()[0];
+  return [b.left + 40, b.top + b.height / 2];
+})()`;
+
+/**
+ * Each pressed tool that passes under the pinned switch, and how far from its start the strip is scrolled when the middle of
+ * that tool is on the switch's end: half of it under the switch, half in the room after it.
+ */
+export const PRESSED = `(() => {
+  const row = document.querySelector(${J(ROW)}), sw = document.querySelector(${J(SWITCH)});
+  if (!row || !sw) return [];
+  const rtl = getComputedStyle(row).direction === "rtl", label = ${LABEL}, s = sw.getBoundingClientRect(), most = row.scrollWidth - row.clientWidth;
+  return [...row.querySelectorAll('[aria-pressed="true"]')].filter((x) => !sw.contains(x) && !x.disabled && x.getClientRects().length).map((x) => {
+    const b = x.getBoundingClientRect(), mid = (b.left + b.right) / 2;
+    return { label: label(x), at: Math.round(Math.abs(row.scrollLeft) + (rtl ? s.left - mid : mid - s.right)) };
+  }).filter((x) => x.at > 0 && x.at < most);
+})()`;

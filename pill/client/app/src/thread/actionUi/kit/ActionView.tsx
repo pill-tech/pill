@@ -4,15 +4,16 @@
 //
 // What failed has no answer, only why: but a command that failed is opened for what it printed, so its console stays.
 
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { overflowFor } from "../../../md/Code";
 import { Ic } from "../../../ui";
-import type { ActionPresentation, Status } from "../types";
+import type { ActionPresentation, Section, Status } from "../types";
 import { say, statusSaid } from "../words";
 import { reasonOf } from "../reason";
-import { Block, Copy, Delta, Facts } from "./parts";
-import { SectionView } from "./sections";
+import { isEntityId } from "../../../attach/entityIds";
+import { Block, Copy, Delta, Facts, Named, Opens, Parted, Said, Ticked } from "./parts";
+import { Card, SectionView } from "./sections";
 import { shows } from "../shows";
 
 /** A person's two letters, from their name; none for a number. */
@@ -45,19 +46,33 @@ function Reason(props: { text: string }): JSX.Element {
       <span class="na-g" aria-hidden="true">
         <Ic i="i-fault" />
       </span>
-      <p class="na-t" dir="auto">{said().what}</p>
+      <p class="na-t" dir="auto"><Ticked text={said().what} /></p>
       <Show when={said().more}>
-        <p class="na-snip" dir="auto">{said().more}</p>
+        <p class="na-snip" dir="auto"><Ticked text={said().more} /></p>
       </Show>
     </div>
   );
 }
 
-function RawBlock(props: { label: string; text: string; tail?: boolean; command?: boolean; code?: boolean }): JSX.Element {
+/** What came back, counted. */
+function Tally(props: { said: readonly string[] }): JSX.Element {
+  return (
+    <p class="na-tally num">
+      <For each={props.said}>{(s) => <span><bdi><Said text={s} /></bdi></span>}</For>
+    </p>
+  );
+}
+
+function RawBlock(props: { label: string; of?: string; text: string; tail?: boolean; command?: boolean; code?: boolean }): JSX.Element {
   return (
     <section class="na-rawb">
       <header class="na-rawh">
-        <h4>{props.label}</h4>
+        <h4>
+          {props.label}
+          <Show when={props.of}>
+            <bdi class="na-mono" dir="ltr">{props.of}</bdi>
+          </Show>
+        </h4>
         <Copy text={props.text} />
       </header>
       <Block text={props.text} most={16} tail={props.tail} command={props.command} code={props.code ? props.label : undefined} />
@@ -85,66 +100,85 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
     },
   );
   const sections = createMemo(() => (props.failed ? v().sections.filter((s) => s.kind === "console") : v().sections));
-  const subject = createMemo(() => (v().subject && !props.said.includes(v().subject!.text) ? v().subject : null));
+  // However it is written: `Checked jobs` has said Jobs. A command's own words are what that line was made from.
+  const subject = createMemo(() => (v().subject && !v().subject!.own && !props.said.toLowerCase().includes(v().subject!.text.toLowerCase()) ? v().subject : null));
   // `Sent an email` has said Sent: how it stands is said where the line's words do not.
   const told = (status: Status) => props.said.toLowerCase().includes(status);
+  const facts = createMemo(() => v().facts.filter((f) => !f.once || !props.said.includes(f.v)));
+  const status = createMemo(() => (v().status && !told(v().status!) && !v().sections.some((s) => s.kind === "bubble") ? v().status : undefined));
+  const tally = createMemo(() => (!props.failed && v().tally?.length ? v().tally! : null));
+  // A strip with nothing of its own to say is led by what comes first under it, on Raw's line: never a line for Raw alone.
+  const led = createMemo((): "reason" | "tally" | "card" | null => {
+    if (raw() || v().person || subject() || v().chip?.delta || facts().length || status()) return null;
+    if (props.failed) return props.reason ? "reason" : null;
+    return tally() ? "tally" : sections()[0]?.kind === "card" ? "card" : null;
+  });
   // What was written is code where it changed a file of it: a post and a letter are read, so theirs wrap.
   const code = () => v().sections.some((s) => s.kind === "diff" && overflowFor(s.path) === "scroll");
   return (
     <div class="ald na" id={props.id} data-raw={raw() ? "" : undefined}>
       <div class="na-h">
         <div class="na-strip">
-          <Show when={v().person}>{(p) => <Person name={p().name} address={p().address} />}</Show>
-          <Show when={subject()}>
-            {(s) => (
-              <Show
-                when={s().href}
-                fallback={
-                  <span class={s().query ? "na-query" : s().command ? "na-subj na-cmd" : "na-subj"}>
-                    <Show when={s().query}>
-                      <Ic i="i-search" class="ic s" />
+          {/* What it was on, then what it was given: on a narrow pane the second has lines of its own, as wide as the drawer. */}
+          <div class="na-lead">
+            <Show when={v().person}>{(p) => <Person name={p().name} address={p().address} />}</Show>
+            <Show when={subject()}>
+              {(s) => (
+                <Show
+                  when={s().href}
+                  fallback={
+                    <Show when={!isEntityId(s().text)} fallback={<Named id={s().text} />}>
+                      <span class={s().query ? "na-query" : s().command ? "na-subj na-cmd" : "na-subj"}>
+                        <Show when={s().query}>
+                          <Ic i="i-search" class="ic s" />
+                        </Show>
+                        <bdi class={s().mono ? "na-mono" : undefined} dir={s().mono ? "ltr" : undefined}>{s().mono ? <Parted text={s().text} /> : s().text}</bdi>
+                      </span>
                     </Show>
-                    <bdi class={s().mono ? "na-mono" : undefined} dir={s().mono ? "ltr" : undefined}>{s().text}</bdi>
-                  </span>
-                }
-              >
-                <a class="na-subj na-link" href={s().href} target="_blank" rel="noopener noreferrer">
-                  <bdi>{s().text}</bdi>
-                  <Ic i="i-open" class="ic s" />
-                </a>
-              </Show>
-            )}
-          </Show>
-          {props.files}
-          <Show when={v().chip?.delta}>{(d) => <Delta added={d().added} removed={d().removed} />}</Show>
-          <Facts facts={v().facts.filter((f) => !f.once || !props.said.includes(f.v))} />
-          <Show when={!told(v().status ?? "sent") && !v().sections.some((s) => s.kind === "bubble") && v().status}>
-            {(status) => (
-              <span class="na-status">
-                <Ic i="i-check" class="ic s" />
-                {statusSaid(status())}
-              </span>
-            )}
-          </Show>
+                  }
+                >
+                  <a class="na-subj na-link" href={s().href} target="_blank" rel="noopener noreferrer">
+                    <Opens text={s().text} />
+                  </a>
+                </Show>
+              )}
+            </Show>
+            {props.files}
+            <Switch>
+              <Match when={led() === "reason"}>
+                <Reason text={props.reason} />
+              </Match>
+              <Match when={led() === "tally" && tally()}>{(said) => <Tally said={said()} />}</Match>
+              <Match when={led() === "card" && sections()[0]}>{(s) => <Card s={s() as Extract<Section, { kind: "card" }>} said={props.said.includes((s() as Extract<Section, { kind: "card" }>).title)} />}</Match>
+            </Switch>
+          </div>
+          <div class="na-with">
+            <Show when={v().chip?.delta}>{(d) => <Delta added={d().added} removed={d().removed} />}</Show>
+            <Facts facts={facts()} />
+            <Show when={status()}>
+              {(s) => (
+                <span class="na-status">
+                  <Ic i="i-check" class="ic s" />
+                  {statusSaid(s())}
+                </span>
+              )}
+            </Show>
+          </div>
         </div>
         <button type="button" class="na-btn na-raw" aria-pressed={raw() ? "true" : "false"} onClick={() => ((byFind = false), setRaw(!raw()))}>
           {say("thread.native.raw")}
         </button>
       </div>
-      <Show when={props.failed && !raw() && props.reason}>
+      <Show when={props.failed && !raw() && led() !== "reason" && props.reason}>
         <Reason text={props.reason} />
       </Show>
       <Show
         when={raw()}
         fallback={
           <>
-            <Show when={!props.failed && v().tally?.length}>
-              <p class="na-tally num">
-                <For each={v().tally}>{(s) => <span><bdi>{s}</bdi></span>}</For>
-              </p>
-            </Show>
+            <Show when={led() !== "tally" && tally()}>{(said) => <Tally said={said()} />}</Show>
             {/* By its place: read again as it runs, what is drawn keeps its nodes, what was selected in them and what was opened. */}
-            <For each={sections()} keyed={false}>
+            <For each={led() === "card" ? sections().slice(1) : sections()} keyed={false}>
               {(s) => (
                 <div class="na-sec" data-kind={s().kind}>
                   <SectionView s={s()} told={told} said={(words) => props.said.includes(words)} onOpenFile={props.onOpenFile} />
@@ -155,7 +189,7 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
         }
       >
         <div class="na-sec" data-kind="raw">
-          <Show when={v().raw.command ?? v().raw.input}>{(s) => <RawBlock label={v().raw.command ? say("thread.native.command") : say("thread.native.input")} text={s()} command={!!v().raw.command} />}</Show>
+          <Show when={v().raw.command ?? v().raw.input}>{(s) => <RawBlock label={v().raw.command ? say("thread.native.command") : say("thread.native.input")} of={v().raw.tool} text={s()} command={!!v().raw.command} />}</Show>
           <Show when={!v().raw.command}>
             <For each={v().raw.written}>{(w) => <RawBlock label={w.k} text={w.v} code={code()} />}</For>
           </Show>

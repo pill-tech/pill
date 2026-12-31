@@ -345,7 +345,8 @@ fn an_antigravity_thread_in_a_shared_folder_has_its_own_home_with_no_privilege()
 }
 
 /// Muse reads its key again on every request: one replaced, taken back or
-/// signed out is so at once in both kinds of folder a thread may have.
+/// signed out is so at once in both kinds of folder a thread may have, once
+/// it is linked there.
 #[test]
 fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
     let world = world(MUSE, "xdg/config/muse/auth.json");
@@ -360,7 +361,7 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
         PathBuf::from(&given[0].1).join("muse").join("auth.json")
     };
     let clashes = || {
-        let given = muse_settings_overlay(&world.paths, "thr_b", &xdg, &xdg, &BTreeSet::from(["dia".to_owned()])).unwrap();
+        let given = muse_settings_overlay(&world.paths, "thr_b", "muse", &xdg, &xdg, &BTreeSet::from(["dia".to_owned()]), RunAuth::Account).unwrap();
         assert_ne!(given, xdg);
         assert!(!read(&given.join("muse").join("settings.json")).contains("dia"));
         assert!(is_junction(&given.join("muse").join("skills")));
@@ -371,6 +372,14 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
     for version in 1..=2 {
         let key = format!("{{\"key\":{version}}}");
         world.grant(Some(&key), version);
+        if version == 1 {
+            // A folder with no link yet may be a gateway run's, never given
+            // a sign-in: linked by its account's next run. One linked has
+            // each key after that at once.
+            assert!(!there(&a) && !there(&b));
+            shares();
+            clashes();
+        }
         assert!(one_file(&a, &world.shared()) && one_file(&b, &world.shared()));
         assert_eq!(read(&a), key);
     }
@@ -387,10 +396,11 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
         shares();
         clashes();
     }
-    // Written by Muse in one with no grant: kept, and the other has it at
-    // once; signed out, it is in neither.
+    // Written by Muse in one with no grant: kept, and the other has it from
+    // its next run; signed out, it is in neither.
     std::fs::write(&b, "minted").unwrap();
     clashes();
+    shares();
     assert_eq!((read(&world.shared()), read(&a)), ("minted".to_owned(), "minted".to_owned()));
     std::fs::remove_file(world.shared()).unwrap();
     shares();
@@ -401,6 +411,8 @@ fn a_muse_key_is_renewed_and_taken_back_in_threads_own_folders_too() {
     let root = clean();
     std::fs::write(root.path().join("muse").join("auth.json"), "signed in").unwrap();
     root.finish().unwrap();
+    shares();
+    clashes();
     assert_eq!((read(&a), read(&b)), ("signed in".to_owned(), "signed in".to_owned()));
     let root = clean();
     std::fs::remove_file(root.path().join("muse").join("auth.json")).unwrap();

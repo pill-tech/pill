@@ -292,7 +292,7 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const page = { setupUrl: "https://example.com", setupStepItems: [] };
   assert.equal(S.guided(page), false);
   assert.equal(S.guided({ ...page, plugin: true }), true);
-  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "circleci", "cloudflare", "contabo", "dropbox-sign", "emails", "figma", "figma-code-connect", "gitlab", "govinfo", "heroku", "hetzner-cloud", "hostinger", "linode", "microsoft-365", "netlify", "railway", "sanity", "vultr"], "every other built-in has guidance");
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "circleci", "cloudflare", "contabo", "digitalocean", "dropbox-sign", "emails", "figma", "figma-code-connect", "gitlab", "govinfo", "heroku", "hetzner-cloud", "hostinger", "linode", "microsoft-365", "netlify", "railway", "sanity", "vultr", "zotero"], "every other built-in has guidance");
 });
 
 test("a plugin whose page is all it says gets no empty guide where its form links to that page", () => {
@@ -371,7 +371,7 @@ test("built-ins with one way in say where its key is made once, at its link (#83
     ["hetzner-cloud", /Security, API tokens/],
     ["figma", /Under Security, choose Generate new token/],
     ["figma-code-connect", /Under Security, choose Generate new token/],
-    ["hostinger", /choose Generate token/],
+    ["hostinger", /choose New token and pick an expiry\. The token is shown only once\./],
     ["vultr", /enable the API, then copy the token/],
     ["linode", /set each scope/],
     ["circleci", /It acts with your own CircleCI access/],
@@ -387,7 +387,7 @@ test("built-ins with one way in say where its key is made once, at its link (#83
   // Setup asks Figma itself about both its tokens (`SITE_CHECKS`), so neither says it can't.
   for (const id of ["hetzner-cloud", "figma", "figma-code-connect", "circleci"]) assert.equal(key(id).hint, undefined, id);
   assert.deepEqual(key("hetzner-cloud").permissions, { read_only: ["Read"], standard: ["Read & Write"], admin: ["Read & Write"] });
-  assert.deepEqual(key("figma").permissions, { read_only: ["File content: Read only", "Dev resources: Read only"] });
+  assert.deepEqual(key("figma").permissions, { read_only: ["File content: Read", "Dev resources: Read"] });
   assert.deepEqual(key("figma-code-connect").permissions, { read_only: ["File content: Read"], standard: ["File content: Read", "Code Connect: Write"] });
 });
 
@@ -401,6 +401,30 @@ test("Contabo's keys come from one page, whose step says all three: its first in
   assert.equal(linked[0].create_label, "Open your Contabo API details");
   for (const what of [/Client ID/, /Client Secret/, /set an API password \(not your login password\)/]) assert.match(linked[0].create_note, what);
   for (const d of linked) assert.equal(d.hint, undefined, d.name);
+});
+
+test("DigitalOcean's token has no line over it: its step names it, and its scopes are said for each level", () => {
+  const e = byId("digitalocean");
+  assert.equal(e.setupNote, undefined);
+  assert.equal(S.guided(e), false, "no Setup section on its page");
+  const [{ secrets: [token] }] = waysOf(e);
+  assert.equal(token.label, "Personal access token");
+  assert.deepEqual(Object.keys(token.permissions), ["read_only", "standard", "admin"]);
+});
+
+test("Zotero's page is named for its key, not its user ID, and no line says setup can't check it", () => {
+  const zotero = byId("zotero");
+  assert.equal(zotero.setupNote, undefined, "the hub asks Zotero about the key (`SITE_CHECKS`)");
+  assert.equal(S.guided(zotero), false, "no Setup section on its page");
+  const [way] = waysOf(zotero);
+  const linked = [...way.fields, ...way.secrets].filter((d) => d.create_url);
+  assert.deepEqual(linked.map((d) => d.name), ["library_id", "api_key"]);
+  assert.equal(new Set(linked.map((d) => d.create_url)).size, 1);
+  // One step for the page, in its first input's words: left out, it reads "Create an User ID".
+  assert.equal(linked[0].create_label, "Create a new private key");
+  // The key is saved before the form gets to step 2, so its page points there.
+  assert.equal(linked[0].create_note, "Give it only the permissions in step 2.");
+  assert.deepEqual([linked[1].create_label, linked[1].create_note], [undefined, undefined], "words here are never drawn");
 });
 
 test("Google Places keeps the line that says to turn its two APIs on, which its form does not", () => {
@@ -423,11 +447,11 @@ test("Email's ways guide themselves, and a recommendation never stands over a gu
 });
 
 test("the guide: a page the form under it links to already is not linked twice", () => {
-  const zotero = byId("zotero");
-  const form = [...(zotero.setup.fields ?? []), ...(zotero.setup.secrets ?? [])].flatMap((d) => d.create_url ?? []);
-  assert.ok(form.includes(zotero.setupUrl), "Zotero's keys page is its form's own link");
-  assert.equal(byTag(guide(zotero, form), "a").length, 0, "on the sheet the form's link stands alone");
-  assert.equal(byTag(guide(zotero), "a").length, 1, "on its page, with no form, the guide links to it");
+  const exa = byId("exa");
+  const form = [...(exa.setup.fields ?? []), ...(exa.setup.secrets ?? [])].flatMap((d) => d.create_url ?? []);
+  assert.ok(form.includes(exa.setupUrl), "Exa's keys page is its form's own link");
+  assert.equal(byTag(guide(exa, form), "a").length, 0, "on the sheet the form's link stands alone");
+  assert.equal(byTag(guide(exa), "a").length, 1, "on its page, with no form, the guide links to it");
   assert.equal(S.guideLink({ setupUrl: "https://example.com" }, ["https://example.com/"]), "", "the same page, written two ways");
 });
 
@@ -443,7 +467,7 @@ test("the setup page is linked only where the member connects to a brand, never 
   }
   // Calendar & Contacts names no page at all: each of its ways links its own.
   assert.deepEqual([any("vdirsyncer").setupUrl ?? "", chip(any("vdirsyncer"))], ["", []]);
-  for (const id of ["google-workspace", "stripe", "zotero", "github", "gitlab", "telegram", "nextcloud-files", "wp-cli"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
+  for (const id of ["google-workspace", "stripe", "exa", "github", "gitlab", "telegram", "nextcloud-files", "wp-cli"]) assert.deepEqual(chip(byId(id)), [C.setupHref(byId(id).setupUrl)], id);
   let linked = 0;
   for (const e of ALL) {
     const [href] = chip(e);
@@ -474,7 +498,7 @@ test("the setup page's link says what opens where the manifest names it, else it
   assert.deepEqual(link(proxmox), ["Proxmox API token guide"], "on its page");
   assert.deepEqual(link(proxmox, formOf(waysOf(proxmox)[0])), ["Proxmox API token guide"], "on its sheet");
   assert.deepEqual(link({ ...proxmox, setupLabel: undefined }), ["Open pve.proxmox.com"], "an older hub's, with no label");
-  assert.deepEqual(link(byId("zotero")), ["Open zotero.org"]);
+  assert.deepEqual(link(byId("exa")), ["Open dashboard.exa.ai"]);
   // The whole address stays on hover, whatever the link says.
   assert.equal(byTag(guide(proxmox), "a")[0].props.href, proxmox.setupUrl);
   assert.equal(byTag(byTag(guide(proxmox), "a")[0].kids, "span")[0].props.title, proxmox.setupUrl);

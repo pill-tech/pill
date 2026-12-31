@@ -17,10 +17,10 @@
 # signed by the same authority and team, have the hardened runtime, and a
 # secure timestamp when PillNode.app has one. pill-vm-krun and pill-vm-darwin
 # must also hold their own entitlements, without which macOS starts them no VM,
-# and pill-dictation-worker the one that lets it load sherpa-onnx's library,
-# which no other file may hold: with it a program loads anyone's. That is the
-# one beside pill-hub, at the tarball's top or in Pill.app's Contents/MacOS: a
-# copy of it anywhere else is any other file.
+# and pill-dictation-worker the one that lets it load sherpa-onnx's library, and
+# nothing else. No other file may hold that one: with it a program loads
+# anyone's. The worker is the one beside pill-hub, at the tarball's top or in
+# Pill.app's Contents/MacOS: a copy of it anywhere else is any other file.
 # Every file that fails is named; one is enough to fail the check.
 #
 # build-release.sh runs it on what it packs with a Developer ID. A stable
@@ -70,8 +70,34 @@ PY
 signer() { sed -n -e '/^Authority=/{p;q;}' <<<"$1"; sed -n 's/^TeamIdentifier=/team /p' <<<"$1"; }
 
 any_library=com.apple.security.cs.disable-library-validation
+# What is wrong with pill-dictation-worker's entitlements, from their plist on
+# stdin: it holds $any_library, true, and nothing else. Any other would give the
+# one program that loads a library no team signed something more to lose, or
+# (com.apple.security.cs.allow-dyld-environment-variables) another way in.
+# Read as a plist, never by its lines: no key is missed for how it is written.
+worker_entitlements() {
+  python3 -I -c '
+import plistlib, sys
+want = sys.argv[1]
+try:
+    data = sys.stdin.buffer.read().strip()
+    got = plistlib.loads(data) if data else {}
+    extra = sorted(set(got.keys()) - {want})
+except Exception as err:
+    print(f"has entitlements that are no plist of keys ({type(err).__name__})")
+    sys.exit()
+wrong = []
+if want not in got:
+    wrong.append(f"is missing the entitlement {want}")
+elif got[want] is not True:
+    wrong.append(f"holds the entitlement {want}, but not as true")
+if extra:
+    wrong.append("holds an entitlement that is not its own (" + ", ".join(extra) + ")")
+print("; ".join(wrong))
+' "$any_library"
+}
 check_signature() { # name entitlement codesign's-arguments...
-  local name="$1" ent="$2" info ents
+  local name="$1" ent="$2" info ents wrong
   shift 2
   info="$(codesign -dvv "$@" 2>&1)" || { bad "$name's signature cannot be read"; return 0; }
   if grep -q '^Signature=adhoc' <<<"$info"; then bad "$name is ad hoc signed, and $whole is not"; return 0; fi
@@ -79,8 +105,13 @@ check_signature() { # name entitlement codesign's-arguments...
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || bad "$name has no hardened runtime"
   [ "$stamped" = 0 ] || grep -q '^Timestamp=' <<<"$info" || bad "$name has no secure timestamp, and $whole has one"
   ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || { bad "$name's entitlements cannot be read"; return 0; }
+  if [ "$ent" = "$any_library" ]; then
+    wrong="$(worker_entitlements <<<"$ents")" || wrong="has entitlements that cannot be checked"
+    [ -z "$wrong" ] || bad "$name $wrong"
+    return 0
+  fi
   [ -z "$ent" ] || grep -qF "<key>$ent</key>" <<<"$ents" || bad "$name is missing the entitlement $ent"
-  if [ "$ent" != "$any_library" ] && grep -qF "$any_library" <<<"$ents"; then bad "$name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi
+  if grep -qF "$any_library" <<<"$ents"; then bad "$name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi
 }
 
 # The app the rest is held to: $whole, by its own signature.

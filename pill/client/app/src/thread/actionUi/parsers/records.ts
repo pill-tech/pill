@@ -9,7 +9,8 @@ import { dayClock, dur } from "../../../times";
 import { isBoilerplate } from "../../actionLanguage";
 import type { ActionPresentation, Fact, Section, TableCol } from "../types";
 import { counted, say } from "../words";
-import { TIME, argOf, bag, httpsHref, isCut, isSecret, jsonOf, labelOf, lineRecords, listOf, readOf, unitOf, word } from "./universal";
+import { fitted } from "./fit";
+import { TIME, alike, argOf, bag, hostSaid, httpsHref, isCut, isSecret, isUnread, jsonOf, labelOf, lineRecords, listOf, openly, readOf, setting, unitOf, word } from "./universal";
 import type { Bag, Kept } from "./universal";
 
 /** What a service's own parser says of a call. What it leaves out is as the universal reading has it. */
@@ -198,6 +199,7 @@ export interface Column {
   /** A time is ISO 8601 (`isoAt`); a flag, whether it is so. */
   of: (r: Bag) => string | number | boolean | undefined;
   as?: "mono" | "num" | "flag" | "time";
+  main?: boolean;
 }
 
 /** The most rows a table is made of, as the universal one has it. */
@@ -225,20 +227,21 @@ export function grid(all: readonly Bag[], columns: readonly Column[], pageOf?: (
       same.push({ k: c.label, v: flag ? say("thread.native.yes") : cells[0]! });
       continue;
     }
-    kept.push({ key: `${i}`, label: c.label, num: c.as === "num", mono: c.as === "mono", flag, time: c.as === "time", cells });
+    kept.push({ key: `${i}`, label: c.label, num: c.as === "num", mono: c.as === "mono", flag, time: c.as === "time", ...(c.main ? { main: true } : {}), cells });
   }
   // No row is named: these are not the records they were read as.
   if (kept[0]?.key !== "0") return null;
   const hrefs = pageOf ? rows.map((r) => httpsHref(pageOf(r))) : [];
   const linked = hrefs.some(Boolean);
-  const hosts = hrefs.map((h) => (h ? new URL(h).host : ""));
+  const hosts = hrefs.map((h) => (h ? hostSaid(new URL(h).host) : ""));
   const oneHost = new Set(hosts.filter(Boolean)).size === 1;
-  if (linked && oneHost) same.push({ k: col("url"), v: hosts.find(Boolean)! });
+  if (linked && oneHost) same.push({ v: hosts.find(Boolean)! });
   if (linked && !oneHost) kept.splice(1, 0, { key: "url", label: col("url"), mono: true, cells: hosts });
   const when = kept.filter((c) => c.time).at(-1);
   const shown = [...kept.filter((c) => !c.time).slice(0, when ? COLUMNS_MOST - 1 : COLUMNS_MOST), ...(when ? [when] : [])];
+  const said = rows.map((_, i) => shown.map((c) => c.cells[i]!));
   return {
-    section: { kind: "table", cols: shown.map(({ cells: _, ...c }) => c), rows: rows.map((_, i) => shown.map((c) => c.cells[i]!)), ...(linked ? { hrefs } : {}) },
+    section: { kind: "table", cols: fitted(shown.map(({ cells: _, ...c }) => c), said), rows: said, ...(linked ? { hrefs } : {}) },
     same: same.slice(0, 3),
   };
 }
@@ -247,7 +250,7 @@ export function grid(all: readonly Bag[], columns: readonly Column[], pageOf?: (
 export function gridView(rows: readonly Bag[], count: string, columns: readonly Column[], asked: readonly Fact[] = [], pageOf?: (r: Bag) => unknown): View | null {
   if (!rows.length) return { sections: [] };
   const made = grid(rows, columns, pageOf);
-  return made && { tally: [count, ...made.same.filter((f) => !asked.some((a) => a.v === f.v)).map((f) => `${f.k} ${f.v}`)], sections: [made.section] };
+  return made && { tally: [count, ...made.same.filter((f) => !asked.some((a) => a.v === f.v)).map(alike)], sections: [made.section] };
 }
 
 /** `n` of what the words of a call name (`server list`, `list_simulators`, `monitors`), in the service's own noun. */
@@ -267,12 +270,12 @@ export const linkFact = (label: string, v: unknown): Fact[] => {
 export const factsSection = (rows: Fact[]): Section[] => (rows.length ? [{ kind: "facts", rows }] : []);
 
 /** A table under what every row of it says alike: said once, over it. */
-export const tabled = (made: ReturnType<typeof grid>): Section[] => (made ? [...factsSection(made.same), made.section] : []);
+export const tabled = (made: ReturnType<typeof grid>): Section[] => (made ? [...factsSection(made.same.map((f) => (f.k ? f : { ...f, k: col("url") }))), made.section] : []);
 
 /** What a call was given besides what its drawer draws: an argument each, as the universal reading says one. */
 export const otherArgs = (args: Bag, drawn: readonly string[]): Fact[] =>
   Object.entries(args).flatMap(([k, v]): Fact[] => {
-    const said = v === null || v === undefined || drawn.includes(k) || isSecret(k) || isBoilerplate(k, v) ? "" : oneLine(argOf(v));
+    const said = v === null || v === undefined || drawn.includes(k) || isSecret(k, v) || isUnread(v) || isBoilerplate(k, v) ? "" : oneLine(argOf(v));
     return said ? [{ k: labelOf(k), v: said }] : [];
   });
 
@@ -280,15 +283,15 @@ export const otherArgs = (args: Bag, drawn: readonly string[]): Fact[] =>
 function insideOf(v: object): string {
   const all: unknown[] = Array.isArray(v) ? v : [v];
   const names = all.map((x) => word(x) || textAt(x, "name", "login", "title", "displayName", "email") || (numAt(x, "number") === undefined ? "" : `#${numAt(x, "number")}`));
-  return names.every(Boolean) ? names.join(", ") : argOf(v);
+  return names.every(Boolean) ? names.map(setting).join(", ") : argOf(v);
 }
 /** What a record says besides what is drawn of it, a fact each: whoever asked for a field finds it. One that is empty says nothing. */
 export const othersOf = (r: Bag, drawn: ReadonlySet<string>): Fact[] =>
-  Object.entries(r).flatMap(([k, v]): Fact[] => {
-    if (drawn.has(k) || isSecret(k) || v === null || v === undefined || v === "" || (typeof v === "object" && !Object.keys(v).length)) return [];
+  Object.entries(openly(r)).flatMap(([k, v]): Fact[] => {
+    if (drawn.has(k) || isSecret(k, v) || v === null || v === undefined || v === "" || (typeof v === "object" && !Object.keys(v).length)) return [];
     const label = labelOf(k);
     if (typeof v === "string" && TIME.test(v)) return factRows([[label, dayClock(msOf(v))]]);
-    if (typeof v === "string" && httpsHref(v)) return linkFact(label, v);
+    if (typeof v === "string" && httpsHref(v) && setting(v) === v) return linkFact(label, v);
     const said = typeof v === "object" ? insideOf(v) : typeof v === "string" && /^[A-Z]+(?:_[A-Z]+)*$/.test(v) ? stateWord(v) : argOf(v);
-    return [{ k: label, v: oneLine(said), ...(/^(?=.*\d)[\da-f]{7,64}$/.test(said) ? { mono: true } : {}) }];
+    return !said ? [] : [{ k: label, v: oneLine(said), ...(/^(?=.*\d)[\da-f]{7,64}$/.test(said) ? { mono: true } : {}) }];
   });

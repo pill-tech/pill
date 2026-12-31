@@ -4778,7 +4778,7 @@ fn a_claim_ended_since_a_stop_is_told_from_any_other() {
     let other = b133_thread(2);
     let ended = |thread: &ThreadId, at: Millis| {
         let mut item = fix4_item(1, "open", None);
-        item.past_claims.push(pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::HandedBack, ended_at: at, round: 0 });
+        item.past_claims.push(pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::HandedBack, ended_at: at, round: 0, claimed_at: None });
         item
     };
     let since = |items: &[Item], thread: &ThreadId, at: Millis| crate::limit_watch::claims_ended_at(items).get(thread).is_some_and(|ended| *ended >= at);
@@ -7024,7 +7024,7 @@ fn only_someones_own_message_waits_behind_a_fenced_head() {
 fn an_item_says_whose_claim_ended_as_it_settled() {
     let ours = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
     let theirs = ThreadId::parse("thr_01JD0000000000000000000002").unwrap();
-    let past = |thread: &ThreadId, ended_at: Millis| pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::Finished, ended_at, round: 0 };
+    let past = |thread: &ThreadId, ended_at: Millis| pill_proto::PastClaim { thread: thread.clone(), role: String::new(), ended_how: pill_proto::ClaimEndReason::Finished, ended_at, round: 0, claimed_at: None };
     let mut item = fix4_item(1, "open", None);
     item.past_claims = vec![past(&theirs, 10), past(&ours, 20)];
     assert_eq!(claims_ended_on(&item, 20), std::slice::from_ref(&ours));

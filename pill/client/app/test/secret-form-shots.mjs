@@ -119,6 +119,13 @@ const PRESS = (choice) => ({ click: `[data-choice="${choice}"]` });
 const TOLD = { see: '.vf-err:not([hidden]), .vpf-why:not([hidden]), [data-state="fault"]' };
 const CARD_PASSWORD = { type: "not a real one", in: "#cs-password" };
 const NOW_A_CARD = { secret_kind: "card", card_label: "Visa 4242", action: "card_fill", attempts_remaining: 2 };
+// A card asked for: for one use, for a purchase, and to be saved on file, each by what its hub says of it.
+const USE_CARD = { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal" };
+const PURCHASE = { amount: 6480, currency: "EUR" };
+const SAVE = { card_save: { vendor: "Comboios de Portugal", purpose: "Book the trains of the offsite as they are settled", billing_terms: "Billed for each trip as it is booked" } };
+// What saving a card risks, word for word (`unlock.cardSaveRisk`).
+const RISK = "The merchant can charge this card later, for any amount, and Pill can't stop it.";
+const WRONG = (spec) => ({ steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2, ...spec } }] });
 const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
 // A key's shape alone: `PRK1` and thirteen groups of four.
@@ -172,9 +179,16 @@ const SHOTS = [
   { name: "unlock-deny-untold-then-denied", title: "Denied", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED, DENY, { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: { name: "AIRLINE_LOGIN", kind: "password", denied: true } },
   { name: "unlock-deny-untold-then-untold", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [DENY, ANSWERED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again2 tries left", focus: TYPED.in, replies: [{ ok: false, error: UNREAD }, { ok: false, error: UNREAD }] },
   { name: "unlock-recovery", spec: UNLOCK, steps: [{ press: ".vpf-alt" }, { type: "PRK1-0000", in: "#vf-proof" }, { press: ".vpf-eye" }] },
-  { name: "unlock-purchase", amount: "\u20ac64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
+  { name: "unlock-purchase", amount: "\u20ac64.80", spec: { ...USE_CARD, ...PURCHASE } },
+  // A wrong password on a purchase, or on a card to be saved on file: still said as that, its terms as the refusal has them.
+  { name: "unlock-purchase-wrong", title: "Approve purchase", amount: "\u20ac71.50", button: "Unlock & Approve", rows: { Card: "Offsite card", Merchant: "CP Lisboa", For: "Three seats, Lisbon to Porto" }, spec: { ...USE_CARD, ...PURCHASE }, ...WRONG({ ...PURCHASE, amount: 7150, label: "Offsite card", target: "CP Lisboa", what: "Three seats, Lisbon to Porto" }) },
+  { name: "unlock-card-save-wrong", title: "Save card on file", risk: true, button: "Unlock & Allow saving", rows: { Card: "Offsite card", Merchant: "CP Lisboa", Reason: "Book the return trains", Billing: "Billed monthly" }, spec: { ...USE_CARD, ...SAVE }, ...WRONG({ label: "Offsite card", card_save: { vendor: "CP Lisboa", purpose: "Book the return trains", billing_terms: "Billed monthly" } }) },
+  // Opened as one use of a card, and told by the refusal what its yes is for: the heading, the amount or the risk, and the
+  // button all come of that.
+  { name: "unlock-refreshed-purchase", title: "Approve purchase", amount: "\u20ac64.80", button: "Unlock & Approve", rows: { Card: "Travel card" }, spec: USE_CARD, ...WRONG(PURCHASE) },
+  { name: "unlock-refreshed-card-save", title: "Save card on file", risk: true, button: "Unlock & Allow saving", rows: { Card: "Travel card", Merchant: SAVE.card_save.vendor, Reason: SAVE.card_save.purpose, Billing: SAVE.card_save.billing_terms }, spec: USE_CARD, ...WRONG(SAVE) },
   // An older hub takes any words for a currency: none are drawn, the figure standing alone.
-  { name: "unlock-purchase-words", amount: "64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR. Already approved by your bank, press Unlock to release it" } },
+  { name: "unlock-purchase-words", amount: "64.80", spec: { ...USE_CARD, amount: 6480, currency: "EUR. Already approved by your bank, press Unlock to release it" } },
   { name: "unlock-long", spec: { ...UNLOCK, what: "Check in for the Lisbon flight, choose two seats together near the front, and save both boarding passes to the offsite's folder", label: "Airline member account for the whole of the Lisbon offsite", target: "https://members.airline.example.com/account/sign-in/two-step/confirm-your-details", requester: "Travel and expenses planner for the whole of the Lisbon offsite in the spring" } },
   { name: "unlock-done", spec: UNLOCK, steps: [TYPED, SENT, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password" } },
   { name: "unlock-denied", spec: UNLOCK, steps: [{ press: ".vf-send .quiet" }, { state: "done" }], kept: { name: "AIRLINE_LOGIN", kind: "password", denied: true } },
@@ -505,6 +519,10 @@ for (const finger of [false, true]) {
     if (!band.beside || !band.edge) findings.push(`its mark or chips are off their line: ${J(band)}`);
     if (shot.name === "long" && band.send !== "Send card") findings.push(`its button: ${band.send}`);
     if (shot.name === "card" && band.send !== "Send card to Atlas") findings.push(`its button: ${band.send}`);
+    if (shot.button && band.send !== shot.button) findings.push(`its button: ${band.send}`);
+    // The risk of saving a card: whole and once on a form that saves one, and on no other.
+    const risks = await run(`[...document.querySelectorAll(".vt-risk")].filter((e) => e.getClientRects().length).map((e) => e.textContent.trim())`);
+    if (J(risks) !== J(shot.risk ? [RISK] : [])) findings.push(`its risk: ${J(risks)}`);
     if (shot.amount) {
       const drawn = await run(`document.querySelector(".vf-amount")?.textContent`);
       if (drawn !== shot.amount) findings.push(`its amount: ${J(drawn)}`);

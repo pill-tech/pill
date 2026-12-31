@@ -120,6 +120,7 @@ pub mod mcp_servers;
 mod mcp_triggers;
 pub mod mentions;
 pub mod nodes;
+pub(crate) mod node_diag;
 pub mod notifications;
 pub mod os_permission_asks;
 pub mod push_crypto;

@@ -769,6 +769,8 @@ export interface VaultSourceStatus {
   supports_writeback: boolean;
   consecutive_failures: number;
   halted: boolean;
+  /** Something of it kept here cannot be read, whatever `last_error_code` tells. False of an older hub's, which says it by that code alone. */
+  unread: boolean;
 }
 
 /** One password manager the workspace syncs from, as the workspace row holds it. */
@@ -827,6 +829,7 @@ export function sourceStatusOf(raw: unknown): VaultSourceStatus {
     supports_writeback: o.supports_writeback === true,
     consecutive_failures: num(o.consecutive_failures),
     halted: o.halted === true,
+    unread: o.unread === true,
   };
 }
 
@@ -877,9 +880,10 @@ export type SourceHealth = "synced" | "never" | "behind" | "halted" | "held" | "
 export const massHeld = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "mass_tombstone_guard";
 /**
  * Whether the hub could not read or keep something of the source's here: a login's sync, a change owed, or the vault. A pull
- * that ran past a login it could not read is told by this code alone, as a mass removal held is, and says so until one reads it.
+ * that ran past a login it could not read says so until one reads it: by this code, or beside another's, as a change its
+ * manager refused in the same run takes the one code there is (`unread`; an older hub's says the code alone).
  */
-export const storeFailed = (s: Pick<VaultSource, "status">): boolean => s.status.last_error_code === "store_failed";
+export const storeFailed = (s: Pick<VaultSource, "status">): boolean => s.status.unread || s.status.last_error_code === "store_failed";
 /**
  * Whether a login the hub could not read may be of source `s`, by the hub's own rule (`may_be_of`, `keys/synced.rs`): it names
  * that source, or names none and is of the same manager, or of none known. The one test of it: what a source counts and what
@@ -1019,6 +1023,19 @@ export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";
   return Object.hasOwn(SYNC_ERROR_WORDS, code) ? SYNC_ERROR_WORDS[code]! : "Sync error";
 }
+/**
+ * What else is wrong with a source that has something unread: how it would stand without that, and why. Null where it would be
+ * at no fault: a change refused and still tried again is among those that wait (`pending_writebacks`).
+ */
+export function faultBesideUnread(s: VaultSource): { words: string; why: string } | null {
+  const why = syncErrorWords(s.status.last_error_code);
+  if (sourceHealth(s) !== "unread" || !why || s.status.last_error_code === "store_failed") return null;
+  const health = sourceHealth({ ...s, status: { ...s.status, unread: false } });
+  if (health !== "behind" && health !== "failing") return null;
+  const n = s.status.failed_writebacks;
+  const ofChange = health === "failing" && n > 0 && s.status.consecutive_failures === 0;
+  return { words: ofChange ? `${n} ${n === 1 ? "change" : "changes"} not sent` : HEALTH_WORDS[health], why };
+}
 /** Where a manager syncs, when it is not where `s` is kept: the hub, or the owner's machines; null when it is, or for one that runs on both. */
 const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalityKind | null => {
   const info = PROVIDER_INFO[s.provider];
@@ -1036,9 +1053,9 @@ const WORDS_SOON = "\u00a0";
 /**
  * A source's error in plain words: one kept where its manager does not run says where it does, one with logins not read how
  * many (`unread`: `unreadBySource`; null while the list is on its way, and nothing is said until it is in). `code`: a sync's own
- * answer, before the row says it.
+ * answer, before the row says it; left out, what stands first of the source (`sourceHealth`).
  */
-export function sourceErrorWords(s: Pick<VaultSource, "provider" | "locality" | "status">, code: string | undefined = s.status.last_error_code, unread: number | null = 0): string {
+export function sourceErrorWords(s: VaultSource, code: string | undefined = sourceHealth(s) === "unread" ? "store_failed" : s.status.last_error_code, unread: number | null = 0): string {
   if (code === "store_failed" && unread === null) return WORDS_SOON;
   if (code === "store_failed" && unread) return `${unread} ${unread === 1 ? "login" : "logins"} can't be read`;
   const to = code === "locality_mismatch" ? placeWanted(s) : null;
@@ -1410,7 +1427,7 @@ export function sourceNeed(s: VaultSource, now: number, unread: number | null = 
   if (massHeld(s)) return { source: s, words: said, act: "review" };
   if (misplacedTo(s)) return { source: s, words: said, act: "move" };
   if (st.halted) return { source: s, words: said || HEALTH_WORDS.halted, act: credentialFixes(s) ? "credential" : "review" };
-  // By its code too. Before a conflict, as its page lists those, and nothing there would say this.
+  // Before a conflict, as its page lists those, and nothing there would say this.
   if (storeFailed(s)) return { source: s, words: said, act: "review" };
   if (st.conflict_count > 0) return { source: s, words: `${st.conflict_count} ${st.conflict_count === 1 ? "conflict" : "conflicts"}`, act: "conflicts" };
   if (st.failed_writebacks > 0) return { source: s, words: `${st.failed_writebacks} ${st.failed_writebacks === 1 ? "change" : "changes"} not sent`, act: "review" };

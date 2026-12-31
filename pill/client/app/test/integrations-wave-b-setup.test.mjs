@@ -1091,6 +1091,7 @@ test("each input is drawn and finished by its type, and says what stops the shee
   assert.equal(F.fieldMiss({ name: "org", label: "Organization slug" }, ""), "Type the organization slug.");
   assert.equal(F.fieldMiss({ name: "o", label: "Org", required: false }, ""), "");
   assert.equal(F.fieldMiss({ name: "e", label: "Email", type: "email" }, "sam@"), "Type the whole address, with the part after the @.");
+  for (const [label, noun] of [["User ID", "a User ID"], ["Username", "a username"], ["API user", "an API user"]]) assert.equal(F.fieldMiss({ name: "u", label, pattern: "[0-9]+" }, "sam"), `That does not look like ${noun}.`);
   assert.equal(F.fieldMiss({ name: "u", label: "Server address", type: "url" }, "http://x.example"), "Use an address that starts with https://.");
   assert.equal(F.fieldMiss({ name: "u", label: "Server address", type: "url" }, "http://localhost:8080"), "Use an address that starts with https://.", "https only, as check_url_field (plugin/src/integration.rs) takes it");
   assert.equal(F.fieldMiss({ name: "u", label: "Server address", type: "url" }, "https://localhost:8080"), "");

@@ -10302,8 +10302,8 @@ fn alibaba_clouds_colon_form_flags_and_file_params_never_reach_the_host() {
 /// read-only `dia_profiles` call after macOS Automation access is granted.
 #[test]
 fn dia_runs_first_party_bridge_local_host_only() {
-    const URL: &str = "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.15/pill-dia-mcp-v0.1.15.tar.gz";
-    const SHA256: &str = "522b3260f41fb3d5caeb05eaa806114210008f68f85dac57a205091b88ed2689";
+    const URL: &str = "https://github.com/pill-tech/pill-dia-mcp/releases/download/v0.1.16/pill-dia-mcp-v0.1.16.tar.gz";
+    const SHA256: &str = "8a511663eb201322dc19b7362652b4c93ee9e89edd3c94fe4d1fae5e80e5dde7";
     let all = shipped();
     let by: BTreeMap<&str, &IntegrationManifest> = all.iter().map(|(f, m)| (f.as_str(), m)).collect();
     let dia = by["dia"];
@@ -10317,7 +10317,7 @@ fn dia_runs_first_party_bridge_local_host_only() {
     assert_eq!((dia.upstream_repo.as_deref(), dia.binary_name.as_deref(), dia.license.as_str()), (Some("https://github.com/pill-tech/pill-dia-mcp"), Some("pill-dia-mcp"), "MIT"));
 
     let install = dia.install.as_ref().unwrap();
-    assert_eq!((install.strategy, install.version.as_deref(), install.no_auto_update), (InstallStrategy::GithubRelease, Some("0.1.15"), true));
+    assert_eq!((install.strategy, install.version.as_deref(), install.no_auto_update), (InstallStrategy::GithubRelease, Some("0.1.16"), true));
     assert_eq!(install.download_urls.keys().copied().collect::<Vec<_>>(), vec![PlatformTarget::DarwinArm64, PlatformTarget::DarwinX86_64], "macOS only");
     assert!(install.download_urls.values().all(|url| url == URL), "one archive for both Macs: plain JavaScript");
     assert!(install.sha256.values().all(|sum| sum == SHA256), "the audited archive's SHA-256");
@@ -10327,7 +10327,7 @@ fn dia_runs_first_party_bridge_local_host_only() {
     assert!(install.asset_patterns.is_empty());
     for target in [PlatformTarget::DarwinArm64, PlatformTarget::DarwinX86_64] {
         let InstallPlan::Download { url, sha256, version, asset_pattern } = build_manifest_install_plan(dia, target, Path::new(INSTALL_ROOT), true).unwrap() else { panic!("a download") };
-        assert_eq!((url.as_str(), sha256.as_str(), version.as_str(), asset_pattern.as_deref()), (URL, SHA256, "0.1.15", Some("pill-dia-mcp/bin/pill-dia-mcp")));
+        assert_eq!((url.as_str(), sha256.as_str(), version.as_str(), asset_pattern.as_deref()), (URL, SHA256, "0.1.16", Some("pill-dia-mcp/bin/pill-dia-mcp")));
     }
     assert!(build_manifest_install_plan(dia, PlatformTarget::LinuxX86_64, Path::new(INSTALL_ROOT), true).is_err(), "no Linux archive");
 

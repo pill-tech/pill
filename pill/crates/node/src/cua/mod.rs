@@ -69,7 +69,8 @@ pre-approved, so don't ask permission just to use them (still follow any rule th
 before an action). Start with apps: {} lists the open apps, then select one by its pid, or launch \
 one by name. computer then looks at that app's window ({}) and runs a batch of actions in it, each \
 on the view it last gave you: prefer its numbered rows and names over points, put a known sequence \
-in one call, and check the view that comes back. Pass stop: true when you are done with the app. \
+in one call, and check the view that comes back. Pass stop: true when you are done with the app \
+(this also frees the desktop for other threads unless you opened a browser session). \
 For web pages use browser, which runs steps (navigate, click, type, scroll, eval) in order: \
 profile \"isolated\" (or \"isolated:<name>\", kept for next time) is a clean browser of its own, \
 \"existing\" the person's running one. The app and page you picked last until your turn ends or \
@@ -439,6 +440,9 @@ struct ThreadPip {
     /// `selected` and `browser` is that one's. 0 while a call is not
     /// answered: given up on, it has the driver let go of both.
     driver: u64,
+    /// The last hold a `browser` call was made in (0: none): its browser
+    /// session, and the tabs in it, last only as long as that hold.
+    browser_hold: u64,
 }
 
 impl ThreadPip {
@@ -1815,8 +1819,9 @@ impl CuaRuntime {
                     browser.then(|| of.known())
                 })
             };
-            // During a call the driver refuses to say, and the call's own end
-            // asks.
+            // During a call the driver refuses to say: a `browser` or
+            // `computer` call asks at its own end. An `apps({})` that only
+            // lists does not, and frames wait for the next one that does.
             if let (Some(hold), Some(before)) = (hold, before) {
                 self.look_where(holder, hold, WhereLook { before, selects: false, window: None, or_nowhere: false, wakes: true });
             }
@@ -2089,6 +2094,10 @@ impl CuaRuntime {
             let of = pip.threads.entry(thread.clone()).or_default();
             of.active_until = Some(Instant::now() + PIP_ACTIVE);
             of.label = Some(summary);
+            if tool.trim().eq_ignore_ascii_case("browser") {
+                // Never a late call's of a hold that ended: numbers only grow.
+                of.browser_hold = of.browser_hold.max(hold);
+            }
             // The app a packed call asks for is named once the call was in it:
             // until then the frames are still the last one's.
             if !packed_tool(&tool)
@@ -2338,12 +2347,27 @@ impl CuaRuntime {
             }
         };
         drop(call);
+        let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        if !failed && tool.trim().eq_ignore_ascii_case("computer") && actions::stops(&arguments) {
+            self.done_with_app(thread, hold);
+        }
         // Reset on the way to this answer: what was lost with it is said.
         let result = if reset { with_guidance(result, RESET_SAID.to_owned()) } else { result };
         if CuaActionKind::acts_for_call(&tool, &arguments) {
             self.pip_wake.notify_one();
         }
         result
+    }
+
+    /// The agent let go of its app (`computer`'s `stop: true`): the desktop is
+    /// the next thread's at once, not only once this one was idle. Kept where
+    /// the hold has a browser session, which would end with it, or another
+    /// call under way. The turn goes on, and may take the desktop again.
+    fn done_with_app(&self, thread: &ThreadId, hold: u64) {
+        let browses = locked(&self.pip).threads.get(thread).is_some_and(|of| of.browser_hold == hold);
+        if !browses && self.hold_lasts(thread, hold) {
+            self.say_changes(self.lease.release_if_idle(thread, now_ms()));
+        }
     }
 
     /// The app `thread`'s `computer` calls work in, which they do not name.
@@ -2412,7 +2436,14 @@ impl CuaRuntime {
                     of.selected = Some((at.pid, app));
                 }
                 (true, None, _) if look.or_nowhere => of.works = Works::Desktop,
-                (false, _, Some(at)) => of.enter(Some(at.pid), at.window, at.app),
+                (false, selected, Some(at)) => {
+                    // Forgotten with a window that went: the next `computer`
+                    // step is listed with its app from the start.
+                    if of.selected.is_none() {
+                        of.selected = selected.map(|at| (at.pid, at.app));
+                    }
+                    of.enter(Some(at.pid), at.window, at.app);
+                }
                 _ => return,
             }
         }

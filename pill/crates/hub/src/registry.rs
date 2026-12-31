@@ -2812,7 +2812,7 @@ async fn search_in_with(record: &Record, with: &ReadWith<'_>, actor: &Actor, wor
     let now = with.now;
     let reach = prep.reach.clone();
     let (threads, memories, scope, ruled, curated, outward) = record
-        .read_bulk("recall_search", move |store| {
+        .read_search("recall_search", move |store| {
             let threads = store.registry_search_in(&who, &words_owned, &held, &within, limit);
             let memories = store.assistant_memory_search_in(&who, &words_owned, &held, &within, limit);
             let scope = store.recall_scope(&who, &held);

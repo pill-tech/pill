@@ -2510,7 +2510,9 @@ pub enum Rejected {
         harnesses: Vec<String>,
     },
     /// The thread's role does not let it. `role` is empty for a thread
-    /// with no role. A member changes what a role may do.
+    /// with no role, and where the role is withheld: the refusal turns on a
+    /// sealed target the caller cannot see. A member changes what a role may
+    /// do.
     #[error("{reason}; what a role may do is a member's to change")]
     RoleMayNot {
         #[serde(default)]

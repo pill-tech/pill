@@ -470,6 +470,18 @@ struct Revival {
     continuation: Option<String>,
 }
 
+/// Take a runtime's subagents, background processes and wait off its chat's
+/// row; whether there was any.
+fn take_runtime_work(entry: &mut Session) -> bool {
+    let any = entry.running_subagents != 0
+        || !entry.background_tasks.is_empty()
+        || entry.waiting.is_some();
+    entry.running_subagents = 0;
+    entry.background_tasks.clear();
+    entry.waiting = None;
+    any
+}
+
 /// A status change made ([`Inner::apply_status`]) whose effects elsewhere are
 /// still to come ([`Inner::status_applied`]).
 struct StatusChange {
@@ -569,8 +581,8 @@ struct Inner {
     /// chat_id → its status row. Taken after `runs`, never before it.
     statuses: Mutex<HashMap<String, Session>>,
     /// Held while a row of `statuses` is copied into the workspace
-    /// ([`Inner::mirror_session`]). Taken before `statuses`, never under it
-    /// or `runs`.
+    /// ([`Inner::mirror_session`]), and while `activity_tx` is set, which
+    /// ends those copies. Taken before `statuses`, never under it or `runs`.
     mirroring: Mutex<()>,
     sessions_tx: watch::Sender<Vec<Session>>,
     /// chat_id → a counter bumped whenever the chat's status, or whether its
@@ -3119,6 +3131,8 @@ impl SessionsEngine {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
         }
+        #[cfg(test)]
+        run_seam_hook(chat_id, RunSeam::Fresh);
         let harness = self.inner.registry.resolve(harness_id)?;
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
@@ -3406,6 +3420,8 @@ impl SessionsEngine {
         // message sent meanwhile registers its own: a retry the user stopped
         // (or the shutdown overtook) while no run was live, and a revival a
         // newer message has taken the chat from, end here instead of starting.
+        #[cfg(test)]
+        run_seam_hook(chat_id, RunSeam::Listing);
         let mut runs = lock(&self.inner.runs);
         let stops = self.inner.stop_count(chat_id);
         let cancels = self.inner.cancel_count(chat_id);
@@ -3435,12 +3451,14 @@ impl SessionsEngine {
             return Ok(String::new());
         }
         if moved_on || stopped || shutting_down {
-            drop(runs);
             if moved_on {
+                drop(runs);
                 tracing::info!(chat = %chat_id, "auto-resume skipped: the chat moved on");
             } else {
-                tracing::info!(chat = %chat_id, stopped, "start retry abandoned");
-                self.inner.abandon_retry(chat_id, shutting_down && !stopped);
+                let ended = self
+                    .inner
+                    .abandon_retry(runs, chat_id, shutting_down && !stopped);
+                tracing::info!(chat = %chat_id, stopped, ended, "start retry abandoned");
             }
             return Ok(String::new());
         }
@@ -3453,7 +3471,7 @@ impl SessionsEngine {
             self.inner
                 .keep_history_owed(chat_id, harness_id, &request.cwd, cause);
         }
-        runs.insert(
+        let replaced = runs.insert(
             chat_id.to_string(),
             RunHandle {
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
@@ -3485,9 +3503,13 @@ impl SessionsEngine {
                 side_chats_only,
                 mcp_without: McpWithout::default(),
             },
-        );
+        )
+        .is_some();
         #[cfg(test)]
         run_seam_hook(chat_id, RunSeam::Listed);
+        if replaced {
+            self.inner.forget_replaced_work(chat_id);
+        }
         // In the same hold of `runs`: the run is never listed without its
         // status, and a run on its way out can't publish its own over it.
         let change = self.inner.apply_status(
@@ -5972,7 +5994,8 @@ impl Inner {
     /// ([`SessionsEngine::track_terminal_activity`]). The row is read as it is
     /// now, not as the caller left it, and one copy is made at a time: a run
     /// slow to get here after its end never puts its old status over that of
-    /// the run that came next.
+    /// the run that came next. Nor over what the projection wrote: it is
+    /// installed under the same lock, so it is looked for again there.
     fn mirror_session(&self, chat_id: &str) {
         if self.activity_tx.get().is_some() {
             return;
@@ -5980,7 +6003,12 @@ impl Inner {
         let Some(ws) = self.workspace() else {
             return;
         };
+        #[cfg(test)]
+        run_seam_hook(chat_id, RunSeam::Mirroring);
         let _one_at_a_time = lock(&self.mirroring);
+        if self.activity_tx.get().is_some() {
+            return;
+        }
         let row = lock(&self.statuses).get(chat_id).cloned();
         if let Some(row) = row {
             ws.record_session(&row);
@@ -5992,13 +6020,15 @@ impl Inner {
     /// is that run's to say). Returns whether it was set.
     fn set_status_if_no_run(&self, chat_id: &str, status: SessionStatus) -> bool {
         let runs = lock(&self.runs);
-        if runs.contains_key(chat_id) {
-            return false;
-        }
-        let change = self.apply_status(chat_id, status, false, None, None);
+        let free = !runs.contains_key(chat_id);
+        let change = free.then(|| self.apply_status(chat_id, status, false, None, None));
         drop(runs);
-        self.status_applied(chat_id, change);
-        true
+        if let Some(change) = change {
+            self.status_applied(chat_id, change);
+        }
+        #[cfg(test)]
+        run_seam_hook(chat_id, RunSeam::NotStarted);
+        free
     }
 
     /// Run `run_id` is over: take it off the list and publish the chat's
@@ -6043,21 +6073,26 @@ impl Inner {
             let Some(entry) = statuses.get_mut(chat_id) else {
                 return;
             };
-            if entry.running_subagents == 0
-                && entry.background_tasks.is_empty()
-                && entry.waiting.is_none()
-            {
+            if !take_runtime_work(entry) {
                 return;
             }
-            entry.running_subagents = 0;
-            entry.background_tasks.clear();
-            entry.waiting = None;
             entry.updated_at = Utc::now();
             let mut list: Vec<Session> = statuses.values().cloned().collect();
             list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
             self.sessions_tx.send_replace(list);
         }
         self.mirror_session(chat_id);
+    }
+
+    /// The run listed for `chat_id` replaced one that never left the list (it
+    /// outlived [`SessionsEngine::terminate`]'s wait): that one's subagents,
+    /// background processes and wait are off the row, for its own exit no
+    /// longer clears them ([`Self::clear_runtime_work`]). Not published: the
+    /// new run's first status, set next in the same hold of `runs`, does.
+    fn forget_replaced_work(&self, chat_id: &str) {
+        if let Some(entry) = lock(&self.statuses).get_mut(chat_id) {
+            take_runtime_work(entry);
+        }
     }
 
     /// Store what `chat_id`'s agent waits on without publishing it: the
@@ -7574,8 +7609,29 @@ impl Inner {
 
     /// End a start retry that will not run (see `dispatch_inner`): its turn
     /// ends interrupted, and is marked for the next boot when it was the
-    /// shutdown, not a Stop, that overtook it.
-    fn abandon_retry(&self, chat_id: &str, cut_by_shutdown: bool) {
+    /// shutdown, not a Stop, that overtook it. Returns whether it ended here.
+    ///
+    /// `runs` is the hold the retry was found overtaken in, kept until its
+    /// end is journaled and its `Idle` is out: no run can take the chat in
+    /// between, to find the end of a turn not its own among its events, or
+    /// that `Idle` over its `Working`. (What [`Self::publish`] takes for this
+    /// end, the journal and the chat's hub, never waits on `runs`.)
+    ///
+    /// A run that took the chat before (a message sent after the Stop, while
+    /// the retry was on its way) has all of it already. Nothing is written
+    /// then, as at every other end of a run the chat has moved on from: the
+    /// next end journaled is that run's, and so is a shutdown's mark.
+    fn abandon_retry(
+        &self,
+        runs: MutexGuard<'_, HashMap<String, RunHandle>>,
+        chat_id: &str,
+        cut_by_shutdown: bool,
+    ) -> bool {
+        if runs.contains_key(chat_id) {
+            #[cfg(test)]
+            run_seam_hook(chat_id, RunSeam::RetryAbandoned);
+            return false;
+        }
         let cut = cut_by_shutdown
             && self
                 .revive_after_shutdown
@@ -7596,13 +7652,18 @@ impl Inner {
                 session_id: None,
             },
         );
-        self.set_status_with_completion(
+        #[cfg(test)]
+        run_seam_hook(chat_id, RunSeam::RetryAbandoned);
+        let change = self.apply_status(
             chat_id,
             SessionStatus::Idle,
             false,
             None,
             Some(DoneStatus::Interrupted),
         );
+        drop(runs);
+        self.status_applied(chat_id, change);
+        true
     }
 
     /// Withdraw `chat_id`'s pending revival of `message_id`, if still unclaimed.
@@ -9617,6 +9678,21 @@ enum RunSeam {
     /// A routed message is in a run's mailbox and ledger; the chat's
     /// `Working` for it is still to come.
     HandedOver,
+    /// `dispatch_inner` found no run to route into: it starts one of its own.
+    Fresh,
+    /// `dispatch_inner` is about to take `runs`, to list its run there or not.
+    Listing,
+    /// [`Inner::abandon_retry`], still in its hold of `runs`, has journaled
+    /// the retry's end (its `Idle` still to come), or left it all to the run
+    /// that has the chat.
+    RetryAbandoned,
+    /// [`Inner::set_status_if_no_run`] is over.
+    NotStarted,
+    /// `drive_run`'s runtime is gone; its work is still on the chat's row.
+    RuntimeGone,
+    /// [`Inner::mirror_session`] found no activity projection, and is about
+    /// to take `mirroring`.
+    Mirroring,
 }
 
 /// Runs `then`, once, as an orphan of `chat_id` is about to be sent again.
@@ -12748,6 +12824,8 @@ async fn drive_run(
                     );
                 }
             }
+            #[cfg(test)]
+            run_seam_hook(&chat_id, RunSeam::RuntimeGone);
             inner.clear_runtime_work(&chat_id, &run_id);
             // The process is up still, parked between turns: ended first.
             if !retire_before_retry(&inner, &chat_id, &run_id, harness_id, &resume_state.started, &cancel_rx, stream).await {
@@ -13831,6 +13909,8 @@ async fn drive_run(
     }
     // The runtime is gone, and with it its background processes and anything
     // it waited on.
+    #[cfg(test)]
+    run_seam_hook(&chat_id, RunSeam::RuntimeGone);
     inner.clear_runtime_work(&chat_id, &run_id);
     // A wait's held end stands, unless the person stopped the run.
     if let Some(parked) = wait.take()
@@ -19473,13 +19553,11 @@ mod tests {
         }
     }
 
-    /// Other devices' copy of a chat's status (written by the engine itself
-    /// until the activity projection takes over) is never put back to that
-    /// of a run already followed by another, however late the old run gets to
-    /// copy its own.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_late_copy_of_an_old_status_never_covers_the_next_runs() {
-        let chat = "chat-late-mirror";
+    /// Sessions that write a chat's status row into the workspace themselves:
+    /// no activity projection is installed.
+    fn mirrored_rig(
+        chat: &str,
+    ) -> (SessionsEngine, crate::WorkspaceHost, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(zeron_sync::DocsStore::open(dir.path().join("docs")).unwrap());
         let workspace = crate::WorkspaceHost::open(
@@ -19513,6 +19591,17 @@ mod tests {
             Arc::new(HarnessRegistry::new()),
         );
         sessions.set_doc_host(host);
+        (sessions, workspace, dir)
+    }
+
+    /// Other devices' copy of a chat's status (written by the engine itself
+    /// until the activity projection takes over) is never put back to that
+    /// of a run already followed by another, however late the old run gets to
+    /// copy its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_copy_of_an_old_status_never_covers_the_next_runs() {
+        let chat = "chat-late-mirror";
+        let (sessions, workspace, _dir) = mirrored_rig(chat);
         let inner = &sessions.inner;
         assert!(
             inner.activity_tx.get().is_none(),
@@ -19553,6 +19642,384 @@ mod tests {
             }
         });
         assert_eq!(copied(), own());
+    }
+
+    /// A copy that looked for the activity projection just before it was
+    /// installed is not written after it: from then on the row in the
+    /// workspace is the projection's.
+    #[tokio::test]
+    async fn a_copy_that_missed_the_projections_start_is_not_written_over_it() {
+        let chat = "chat-mirror-late-check";
+        let (sessions, workspace, _dir) = mirrored_rig(chat);
+        let inner = &sessions.inner;
+        inner.set_status(chat, SessionStatus::Working, true);
+        let copied = || {
+            let rows = workspace.read_sessions().unwrap();
+            rows.into_iter().find(|row| row.chat_id == chat).unwrap().status
+        };
+        assert_eq!(copied(), SessionStatus::Working);
+
+        let installs = inner.clone();
+        at_seam(chat, RunSeam::Mirroring, move || {
+            assert!(installs.activity_tx.set(watch::channel(Vec::new()).0).is_ok());
+        });
+        inner.set_status(chat, SessionStatus::Idle, false);
+        assert!(inner.activity_tx.get().is_some(), "installed on the way");
+        assert_eq!(copied(), SessionStatus::Working, "left to the projection");
+    }
+
+    /// The other half: the projection is not installed, so writes nothing,
+    /// while a copy is under way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_projection_starts_only_once_a_copy_under_way_is_written() {
+        let chat = "chat-mirror-under-way";
+        let (sessions, workspace, _dir) = mirrored_rig(chat);
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::scope(|scope| {
+            let copying = lock(&sessions.inner.mirroring);
+            let (starts, started) = std::sync::mpsc::channel();
+            let (tracked, workspace) = (sessions.clone(), workspace.clone());
+            let install = scope.spawn(move || {
+                let _runtime = runtime.enter();
+                starts.send(()).unwrap();
+                tracked.track_terminal_activity(crate::Terminals::new(), workspace);
+            });
+            started.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(
+                sessions.inner.activity_tx.get().is_none(),
+                "installed under a copy still to be written"
+            );
+            drop(copying);
+            install.join().unwrap();
+        });
+        assert!(sessions.inner.activity_tx.get().is_some());
+        sessions.stop_activity_projection().await;
+    }
+
+    /// Runs `then`, once, as `chat` comes to `seam`.
+    fn at_seam(chat: &str, seam: RunSeam, then: impl FnOnce() + Send + 'static) {
+        lock(&RUN_SEAM_HOOKS).push((chat.to_owned(), seam, Box::new(then)));
+    }
+
+    /// What a hook sends, waited for (bounded).
+    async fn sent<T>(what: &str, from: oneshot::Receiver<T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(20), from)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting: {what}"))
+            .unwrap_or_else(|_| panic!("never came: {what}"))
+    }
+
+    /// For a [`run_seam_hook`]: sends `chat` its next message there and then,
+    /// one its run (if listed) can't take as it is. That message's run has
+    /// the chat, `Working`, as this returns its id.
+    fn take_the_chat(
+        sessions: &SessionsEngine,
+        runtime: &tokio::runtime::Handle,
+        chat: &str,
+        harness: HarnessId,
+    ) -> String {
+        let mut next = request();
+        next.model = Some("another-model".into());
+        tokio::task::block_in_place(|| {
+            runtime.block_on(sessions.dispatch(chat, harness, next, Some("m-next".into())))
+        })
+        .unwrap()
+    }
+
+    /// A start retry overtaken by a Stop (or the engine's shutdown) before
+    /// its run is listed ends its turn, in one hold of the run list. Unless a
+    /// message sent since has the chat: its run keeps its `Working`, and
+    /// finds no end of a turn not its own in the journal. The retry's `Done`
+    /// and `Idle` landed on it before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_abandoned_start_retry_never_ends_the_next_runs_turn() {
+        use std::sync::atomic::Ordering::Release;
+        for (taken, shutdown) in [(true, false), (true, true), (false, false), (false, true)] {
+            let case = format!("taken: {taken}, shutdown: {shutdown}");
+            let chat = format!("chat-abandoned-retry-{taken}-{shutdown}");
+            let (core, starts, old, _gate, _dir) = gated_rig(&chat).await;
+            let inner = core.sessions.inner.clone();
+
+            let (next_tx, next) = oneshot::channel();
+            at_seam(&chat, RunSeam::Listing, {
+                let (sessions, starts, chat) =
+                    (core.sessions.clone(), starts.clone(), chat.clone());
+                let runtime = tokio::runtime::Handle::current();
+                move || {
+                    if !shutdown {
+                        sessions.count_user_stop(&chat);
+                    }
+                    let next = taken.then(|| {
+                        let next = take_the_chat(&sessions, &runtime, &chat, HarnessId::Mock);
+                        tokio::task::block_in_place(|| {
+                            runtime.block_on(eventually("the next run reaches its start", || {
+                                lock(&starts).len() == 2
+                            }));
+                        });
+                        next
+                    });
+                    lock(&sessions.inner.fresh_start_notices).insert(chat);
+                    if shutdown {
+                        sessions.inner.revive_after_shutdown.store(true, Release);
+                        sessions.inner.shutting_down.store(true, Release);
+                    }
+                    let _ = next_tx.send(next);
+                }
+            });
+            let (held_tx, held) = oneshot::channel();
+            at_seam(&chat, RunSeam::RetryAbandoned, {
+                let inner = inner.clone();
+                move || {
+                    let _ = held_tx.send(runs_held(&inner));
+                }
+            });
+            let busy = std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+            end_start(&starts, 0, Err(zeron_harness::HarnessError::Io(busy)));
+            let next = sent("the retry goes to list its run", next).await;
+            assert!(
+                sent("the retry is abandoned", held).await,
+                "{case}: in one hold of the run list"
+            );
+            // That hold over, so is all it writes there.
+            drop(lock(&inner.runs));
+
+            let marked = inner.journal.shutdown_interrupts().unwrap();
+            let marked = marked.iter().any(|(marked, _)| *marked == chat);
+            let notice = lock(&inner.fresh_start_notices).contains(&chat);
+            let Some(next) = next else {
+                assert!(!core.sessions.has_run(&chat), "{case}");
+                let row = core.sessions.session_status(&chat).unwrap();
+                assert_eq!((row.status, row.started_at), (SessionStatus::Idle, None), "{case}");
+                assert_eq!(last_outcome(&core, &chat), Some(DoneStatus::Interrupted), "{case}");
+                let said = shutdown.then(|| SHUTDOWN_NOTE.to_owned());
+                assert_eq!(
+                    errors_and_ends(&core, &chat),
+                    (vec![], vec![(DoneStatus::Interrupted, said)]),
+                    "{case}"
+                );
+                assert_eq!((marked, notice), (shutdown, false), "{case}");
+                assert_eq!(lock(&starts).len(), 1, "{case}: nothing started");
+                core.sessions.shutdown().await;
+                continue;
+            };
+            assert_ne!(next, old);
+            assert_working(&core, &chat, &next, &case).await;
+            assert_eq!(errors_and_ends(&core, &chat), (vec![], vec![]), "{case}: no end yet");
+            assert_eq!((marked, notice), (false, true), "{case}: the next run's to say");
+
+            inner.shutting_down.store(false, Release);
+            end_start(&starts, 1, Ok(()));
+            let opened = lock(&starts)[1].opened.clone();
+            eventually("the next run opens", || lock(&opened).is_some()).await;
+            let feed = lock(&opened).as_ref().map(|(feed, _)| feed.clone()).unwrap();
+            for event in [started(), text("done"), done(DoneStatus::Completed)] {
+                feed.send(event).unwrap();
+            }
+            eventually("the next run's turn ends", || {
+                last_outcome(&core, &chat) == Some(DoneStatus::Completed)
+            })
+            .await;
+            assert_eq!(errors_and_ends(&core, &chat).1, [(DoneStatus::Completed, None)], "{case}");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// The chat's subagents and background processes, as its row has them.
+    fn work_of(sessions: &SessionsEngine, chat: &str) -> (u32, Vec<String>) {
+        let row = sessions.session_status(chat).unwrap();
+        let tasks = row.background_tasks.into_iter().map(|task| task.id).collect();
+        (row.running_subagents, tasks)
+    }
+
+    /// `chat`'s run, whose runtime is gone, gets no further than that before
+    /// `terminate` gives up on it and the chat's next message has its run
+    /// listed in its place. The next run has none of the old one's work on
+    /// its row; it is then given its own. Its id, and the work it began with.
+    fn replaced_as_its_runtime_goes(
+        core: &crate::EngineCore,
+        chat: &str,
+        harness: HarnessId,
+    ) -> oneshot::Receiver<(String, (u32, Vec<String>))> {
+        let inner = &core.sessions.inner;
+        inner.set_running_subagents(chat, 2);
+        inner.set_background_tasks(chat, vec![bg_process("bg-old")]);
+        let (next_tx, next) = oneshot::channel();
+        let (sessions, to) = (core.sessions.clone(), chat.to_owned());
+        let runtime = tokio::runtime::Handle::current();
+        at_seam(chat, RunSeam::RuntimeGone, move || {
+            assert_eq!(work_of(&sessions, &to), (2, vec!["bg-old".to_owned()]));
+            let next = take_the_chat(&sessions, &runtime, &to, harness);
+            let began_with = work_of(&sessions, &to);
+            sessions.inner.set_running_subagents(&to, 1);
+            sessions.inner.set_background_tasks(&to, vec![bg_process("bg-next")]);
+            let _ = next_tx.send((next, began_with));
+        });
+        next
+    }
+
+    /// A run that outlives `terminate`'s wait takes its subagents and
+    /// background processes along when the chat's next run replaces it (they
+    /// stayed on that run's row before), and its own late exit takes none of
+    /// the next run's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_replaced_runs_work_goes_with_it_and_its_late_exit_takes_no_other() {
+        let chat = "chat-replaced-at-exit";
+        let (core, runs, old, _dir) = held_rig(chat).await;
+        let next = replaced_as_its_runtime_goes(&core, chat, HarnessId::Mock);
+        // Its exit is past the row's work once it claims its steers.
+        let (past_tx, past) = oneshot::channel();
+        lock(&EXIT_CLAIM_HOOKS).push((
+            chat.to_owned(),
+            Box::new(move || {
+                let _ = past_tx.send(());
+            }),
+        ));
+        let feed = lock(&runs)[0].0.clone();
+        feed.send(done(DoneStatus::Errored)).unwrap();
+
+        let (next, began_with) = sent("the next run replaces it", next).await;
+        assert_ne!(next, old);
+        assert_eq!(began_with, (0, vec![]), "none of the old run's work");
+        sent("the old run's exit", past).await;
+        assert_eq!(work_of(&core.sessions, chat), (1, vec!["bg-next".to_owned()]));
+        assert_working(&core, chat, &next, chat).await;
+        core.sessions.shutdown().await;
+    }
+
+    /// As above for a warm turn that failed on an MCP server and was to run
+    /// again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_replaced_warm_mcp_runs_work_goes_with_it_and_its_retry_takes_no_other() {
+        let chat = "chat-replaced-at-warm-mcp";
+        let (core, runs, old, _dir) = docs_rig(chat, None).await;
+        let feed = lock(&runs)[0].0.clone();
+        for event in [started(), text("on it"), done(DoneStatus::Completed)] {
+            feed.send(event).unwrap();
+        }
+        eventually("the first turn parks", || !core.sessions.turn_in_flight(chat)).await;
+        let warm = core.sessions.steer(chat, "the warm one", Some("m-warm".into())).await.unwrap();
+        assert_eq!(warm, SteerOutcome::Accepted);
+        let next = replaced_as_its_runtime_goes(&core, chat, HarnessId::Antigravity);
+        // Past the row's work, it reads as not started again.
+        let is_up = lock(&core.sessions.inner.runs).get(chat).unwrap().started.clone();
+        assert!(is_up.load(std::sync::atomic::Ordering::Acquire));
+        feed.send(AgentEvent::Error { message: MCP_DOWN.into() }).unwrap();
+        feed.send(AgentEvent::Done {
+            status: DoneStatus::Errored,
+            result: None,
+            error: Some(MCP_DOWN.into()),
+            session_id: None,
+        })
+        .unwrap();
+
+        let (next, began_with) = sent("the next run replaces it", next).await;
+        assert_ne!(next, old);
+        assert_eq!(began_with, (0, vec![]), "none of the old run's work");
+        eventually("the old run ends its runtime", || {
+            !is_up.load(std::sync::atomic::Ordering::Acquire)
+        })
+        .await;
+        assert_eq!(work_of(&core.sessions, chat), (1, vec!["bg-next".to_owned()]));
+        assert_working(&core, chat, &next, chat).await;
+        core.sessions.shutdown().await;
+    }
+
+    /// The bound of the two above: a run nothing replaced takes its own work
+    /// off the row, at its end and before a warm turn of it runs again.
+    #[tokio::test]
+    async fn a_run_takes_its_own_work_off_the_row_as_its_runtime_goes() {
+        let chat = "chat-own-work-exit";
+        let (core, runs, run_id, _dir) = held_rig(chat).await;
+        core.sessions.inner.set_running_subagents(chat, 2);
+        core.sessions.inner.set_background_tasks(chat, vec![bg_process("bg-1")]);
+        let feed = lock(&runs)[0].0.clone();
+        feed.send(done(DoneStatus::Errored)).unwrap();
+        eventually("the run leaves", || !core.sessions.is_live(chat, &run_id)).await;
+        assert_eq!(work_of(&core.sessions, chat), (0, vec![]));
+        core.sessions.shutdown().await;
+
+        let chat = "chat-own-work-warm-mcp";
+        let (core, _runs, run_id, _dir) = retiring_rig(chat, GoesAgain::WarmMcp).await;
+        assert!(core.sessions.is_live(chat, &run_id), "waiting for its runtime still");
+        assert_eq!(work_of(&core.sessions, chat), (0, vec![]));
+        core.sessions.shutdown().await;
+    }
+
+    /// Who sends a run's message again, on a run of its own.
+    #[derive(Clone, Copy, Debug)]
+    enum SendsAgain {
+        /// The retry of a start that failed for a passing reason.
+        Start,
+        /// A failed run's own retry.
+        Failed(GoesAgain),
+        /// [`redispatch_orphans`], for a steer the run never confirmed.
+        Orphan,
+    }
+
+    /// A message sent again whose dispatch fails says so (`Errored`: no run
+    /// is coming) only while no run has the chat. One sent since has it: its
+    /// `Working` stands. Asked of every place that sends one again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_resend_that_fails_never_writes_over_the_next_runs_working() {
+        let all = [
+            SendsAgain::Start,
+            SendsAgain::Failed(GoesAgain::Startup),
+            SendsAgain::Failed(GoesAgain::Mcp),
+            SendsAgain::Failed(GoesAgain::WarmMcp),
+            SendsAgain::Orphan,
+        ];
+        for (how, taken) in all.into_iter().flat_map(|how| [(how, true), (how, false)]) {
+            let case = format!("{how:?}, taken: {taken}");
+            let chat = format!("chat-resend-fails-{how:?}-{taken}");
+            let (core, old, harness, fails, _dir): (_, _, _, Box<dyn FnOnce()>, _) = match how {
+                SendsAgain::Failed(how) => {
+                    let (core, runs, old, dir) = retiring_rig(&chat, how).await;
+                    let fails = Box::new(move || first_runtime_ends(&runs));
+                    (core, old, HarnessId::Antigravity, fails, dir)
+                }
+                SendsAgain::Start | SendsAgain::Orphan => {
+                    let (core, starts, old, _gate, dir) = gated_rig(&chat).await;
+                    let error = if matches!(how, SendsAgain::Orphan) {
+                        let early = core.sessions.steer(&chat, "early", Some("m-early".into()));
+                        assert_eq!(early.await.unwrap(), SteerOutcome::Accepted);
+                        zeron_harness::HarnessError::Protocol("no such model".into())
+                    } else {
+                        zeron_harness::HarnessError::Io(std::io::ErrorKind::ResourceBusy.into())
+                    };
+                    let fails = Box::new(move || end_start(&starts, 0, Err(error)));
+                    (core, old, HarnessId::Mock, fails, dir)
+                }
+            };
+
+            let (next_tx, next) = oneshot::channel();
+            at_seam(&chat, RunSeam::Fresh, {
+                let (sessions, chat) = (core.sessions.clone(), chat.clone());
+                let runtime = tokio::runtime::Handle::current();
+                move || {
+                    let next = taken.then(|| take_the_chat(&sessions, &runtime, &chat, harness));
+                    // No document to open: the dispatch that came here fails.
+                    *lock(&sessions.inner.doc_host) = None;
+                    let _ = next_tx.send(next);
+                }
+            });
+            let (over_tx, over) = oneshot::channel();
+            at_seam(&chat, RunSeam::NotStarted, move || {
+                let _ = over_tx.send(());
+            });
+            fails();
+            let next = sent(&format!("{case}: it goes again"), next).await;
+            sent(&format!("{case}: it fails"), over).await;
+            if let Some(next) = next {
+                assert_ne!(next, old, "{case}");
+                assert_working(&core, &chat, &next, &case).await;
+            } else {
+                assert!(!core.sessions.has_run(&chat), "{case}");
+                assert_eq!(status(&core, &chat), Some(SessionStatus::Errored), "{case}");
+                assert_eq!(core.sessions.active_count(), 0, "{case}");
+            }
+            core.sessions.shutdown().await;
+        }
     }
 
     /// A run's exit claims the steers it never confirmed
@@ -20826,6 +21293,7 @@ mod tests {
                 assert!(core.sessions.is_live(chat, &run_id), "parked, not gone");
                 // Work of its own, which goes with it.
                 core.sessions.inner.set_running_subagents(chat, 1);
+                core.sessions.inner.set_background_tasks(chat, vec![bg_process("bg-1")]);
                 let sent = core.sessions.steer(chat, "the next one", Some("m-next".into())).await.unwrap();
                 assert_eq!(sent, SteerOutcome::Accepted);
                 said_down();

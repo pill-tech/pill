@@ -12248,6 +12248,12 @@ async fn run_session(session: Session) {
                 if !interrupted && !done_current {
                     done_current = true;
                     let (error, refused) = signed_out_error(harness, agent_name, &stderr_tail, &interrupt).await;
+                    // A stop's or a preempt's cancel is out, never to be
+                    // answered: what the tracker held since is the cancel's
+                    // doing, as in the watchdog arm.
+                    if harness == HarnessId::Antigravity && (stopping || preempt_sent) {
+                        let _ = settle_cancelled_subagents!("sign-in");
+                    }
                     let _ = prompt_persisted_before_done!(DoneStatus::Errored);
                     if let Some(refused) = refused {
                         let _ = send(&event_tx, refused).await;

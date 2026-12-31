@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { asEnglish, englishWords } from "./i18n-english.mjs";
 
@@ -69,6 +70,12 @@ test("the link's page: one shape under the band for every vault form, and no foc
   assert.equal(sheets.at(-1), "../design/no-focus-outline.css", "last, over every sheet's ring");
 });
 
+/** What a hub with too many forms open says as it closes one more's line, as its source has it. */
+const tooManyForms = () => /intake_lines[\s\S]{0,200}?refuse\(inner, &mut say, ByeWhy::\w+, "([^"]+)"\)/.exec(readFileSync(resolve(HERE, "../../../crates/sync/src/feed.rs"), "utf8"))[1];
+
+/** What it says as it closes a line whose first frame did not come in time, a form's too: its link not looked at. */
+const tooLate = () => /Err\(_\) => return refuse\(&inner, &mut say, ByeWhy::Hello, "([^"]+)"\)/.exec(readFileSync(resolve(HERE, "../../../crates/sync/src/feed.rs"), "utf8"))[1];
+
 test("a refusal is read from the hub's own words, as its source has them", () => {
   const rs = (p) => readFileSync(resolve(HERE, "../../../crates/hub/src", p), "utf8");
   const said = (text, name) => new RegExp(`${name}: &str = "([^"]+)"`).exec(text)?.[1];
@@ -90,11 +97,91 @@ test("a refusal is read from the hub's own words, as its source has them", () =>
   assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "TOO_MANY")), { why: "wait", words: "Too many tries. Try again in a minute" });
   // Not read just then: the same again may be taken, and the unlock form says so, of this refusal alone.
   assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "UNREAD")), { why: "unread", words: "" });
+  // Nor was anything tried where the hub had too many forms open: never "too many tries".
+  assert.deepEqual(W.vaultRefusal(tooManyForms()), { why: "unread", words: "" });
+  // Nor where the form's first frame did not come in time.
+  assert.deepEqual(W.vaultRefusal(tooLate()), { why: "unread", words: "" });
   assert.deepEqual(W.vaultRefusal("anything else"), { why: "other", words: "" });
   assert.deepEqual(W.vaultRefusal(undefined), { why: "other", words: "" });
   // What `vaultLock.ts` reads as this screen's unlock having ended.
   const shut = /const SHUT = \/(.+)\/i;/.exec(src("settings/vaultLock.ts"))[1];
   assert.match(said(unlock, "SETTINGS_LOCKED"), new RegExp(shut, "i"));
+});
+
+/**
+ * The unlock form with no page: its own code, over the real words and errors, its password's field a stand-in. `replies`
+ * are what the hub says to each press in turn, a refusal thrown.
+ */
+async function unlockFormOf(replies) {
+  const names = ["secret-form/say", "secret-form/vaultWords", "secret-form/words", "secret-form/assistant", "../../sync/src/secretIntake", "../../sync/src/vault"];
+  const [say, vaultWords, words, assistant, intake, vault] = await loadMany(names);
+  const signal = (value) => [() => value, (next) => void (value = next)];
+  const modules = {
+    "solid-js": { For: "For", Show: "Show", createSignal: signal, onCleanup: () => {} },
+    "@pill/sync/secretIntake": intake,
+    "@pill/sync/vault": vault,
+    "./assistant": assistant,
+    "./bits": { Ic: "Ic" },
+    "./CardSaveRisk": { CardSaveRisk: "CardSaveRisk" },
+    "./VaultPassword": { ProofField: "ProofField" },
+    "./say": say,
+    "./vaultWords": vaultWords,
+    "./words": words,
+  };
+  // Drawn when asked, not once: with no page, nothing else draws it again.
+  const from = 'return (\n    <section class="vf-card u-on-panel" data-state="form"';
+  const source = readFileSync(resolve(HERE, "../src/secret-form/VaultUnlockForm.tsx"), "utf8");
+  assert.equal(source.split(from).length, 2, "the form's own drawing");
+  const js = ts.transpileModule(source.replace(from, from.replace("return (", "return () => (")), { fileName: "VaultUnlockForm.tsx", compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "h" } }).outputText;
+  const h = (tag, props, ...kids) => {
+    if (tag === "Show") return props.when ? kids.map((k) => (typeof k === "function" ? k(() => props.when) : k)) : [];
+    if (tag === "For") return props.each.map((x) => kids[0](x));
+    return { tag, props: props ?? {}, kids };
+  };
+  const exports = {};
+  new Function("exports", "require", "h", js)(exports, (name) => modules[name] ?? assert.fail(name), h);
+  const got = { sent: [], done: [], over: [] };
+  const send = async (how) => {
+    const reply = replies[got.sent.push(how) - 1];
+    if (reply.error) throw new intake.SecretIntakeError(reply.error, true, reply.spec);
+    return reply.kept;
+  };
+  const spec = { title: "Unlock", what: "Sign in", secret_kind: "login", name: "SUPPLIER_LOGIN", mode: "vault_unlock", action: "login_fill", attempts_remaining: 2, expires_at: Date.now() + 600_000 };
+  const draw = exports.VaultUnlockForm({ spec, now: Date.now(), send, onDone: (kept) => got.done.push(kept), onOver: (end) => got.over.push(end) });
+  const all = (node, is) => (Array.isArray(node) ? node.flatMap((n) => all(n, is)) : node?.kids ? [...(is(node) ? [node] : []), ...all(node.kids, is)] : []);
+  const one = (is) => all(draw(), is)[0];
+  let typed = null;
+  one((n) => n.tag === "ProofField").props.handleRef({ read: () => typed, wipe: () => void (typed = null), focus: () => {} });
+  const settled = () => new Promise((done) => setTimeout(done));
+  return {
+    got,
+    unlock: (how) => ((typed = how), one((n) => n.tag === "form").props.onSubmit({ preventDefault: () => {} }), settled()),
+    deny: () => (one((n) => n.tag === "button" && n.props.type === "button").props.onClick(), settled()),
+    said: () => (({ why, whyEnd }) => ({ why, whyEnd }))(one((n) => n.tag === "ProofField").props),
+  };
+}
+
+test("a hub with too many forms open leaves an unlock's link good: the form stays, no try is counted, and the next press goes", async () => {
+  const busy = { error: tooManyForms() };
+  const kept = { name: "SUPPLIER_LOGIN", kind: "login" };
+  for (const how of [{ password: "not a real one" }, { recovery_key: "PRK1-ABCD" }]) {
+    const form = await unlockFormOf([busy, { kept }]);
+    await form.unlock(how);
+    assert.deepEqual(form.got.over, []);
+    assert.deepEqual(form.said(), { why: "Not unlocked. Try again", whyEnd: "2 tries left" });
+    await form.unlock(how);
+    assert.deepEqual(form.got, { sent: [how, how], done: [kept], over: [] });
+  }
+  // A no not taken is said as that, never as an unlock's.
+  const no = await unlockFormOf([busy, { kept: { ...kept, denied: true } }]);
+  await no.deny();
+  assert.deepEqual([no.got.over, no.said()], [[], { why: "Not sent. Try again", whyEnd: undefined }]);
+  await no.deny();
+  assert.deepEqual([no.got.sent, no.got.done.length], [[{ deny: true }, { deny: true }], 1]);
+  // Any other refusal with no form still ends it.
+  const over = await unlockFormOf([{ error: "anything else" }]);
+  await over.unlock({ password: "not a real one" });
+  assert.deepEqual(over.got.over, [{ word: "Link refused" }]);
 });
 
 test("a recovery key's groups, an amount, the tries left", () => {

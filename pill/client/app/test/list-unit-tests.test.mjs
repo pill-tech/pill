@@ -45,13 +45,17 @@ function cpuEach(fn, ms) {
 }
 
 /**
- * Ten times the input costs less than this many times the CPU. A linear walk takes 5x to 40x (V8's old heap, which only
- * the full size fills, costs more than its young one), a quadratic one about 100x.
+ * Ten times the input costs less than this many times the CPU. A quadratic walk takes about 100x, a linear one mostly
+ * 5x to 40x (V8's old heap, which only the full size fills, costs more than its young one). A linear one has read 52.6x
+ * though, so `staysLinear` reads growth this high once more, with `calmGrowth`, before it fails.
  */
 const GROWTH = 50;
 /** CPU ms only a runaway passes. */
 const RUNAWAY = 15_000;
-/** The same, read by `calmGrowth`: a linear walk takes up to 28x there, and one quadratic enough to pass `GROWTH` 48x or more. */
+/**
+ * The limit on what `calmGrowth` reads, as `GROWTH` is on the first reads. Linear walks have read up to 28x there, and
+ * quadratic ones that first read over `GROWTH` 66x or more.
+ */
 const CALM = 35;
 
 /**
@@ -83,9 +87,14 @@ function calmGrowth(small, big) {
     console.log(Math.min(...fulls) / Math.min(...tenths));`;
   const flags = ["--expose-gc", "--single-threaded-gc", "--min-semi-space-size=256", "--max-semi-space-size=256", "--input-type=module"];
   const tool = new URL("../tools/list-unit-tests.mjs", import.meta.url).href;
-  const { status, stdout, stderr } = spawnSync(process.execPath, [...flags, "-e", read, tool], { input: JSON.stringify([small, big]), encoding: "utf8" });
-  assert.equal(status, 0, stderr);
-  return Number(stdout);
+  const { status, signal, error, stdout, stderr } = spawnSync(process.execPath, [...flags, "-e", read, tool], { input: JSON.stringify([small, big]), encoding: "utf8" });
+  const growth = Number(stdout);
+  // No output reads as 0, which would pass as linear.
+  assert.ok(
+    status === 0 && Number.isFinite(growth) && growth > 0,
+    `calmGrowth's process gave no growth: status ${status}, signal ${signal}, error ${error?.message}, stdout ${JSON.stringify(stdout)}, stderr ${stderr}`,
+  );
+  return growth;
 }
 
 /**

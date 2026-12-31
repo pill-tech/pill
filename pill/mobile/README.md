@@ -284,7 +284,9 @@ on its quieter sibling (`assistant_quiet`, asks that block on `asks_nonblocking`
 
 A hub clears a notification it no longer needs (answered elsewhere) with a `dismiss` payload sent **silently**
 (relay `priority: "silent"`): iOS handles it in the app delegate's background fetch, Android in the FCM service, both
-after the paired-hub check, removing what they show under its `collapse_id` and setting the badge. Never send
+after the paired-hub check, removing what they show under its `collapse_id`; iOS sets the badge too. One with no
+`collapse_id` takes nothing off and only sets the badge, so the hub sends it to iOS alone, on one fixed relay collapse id
+(a burst leaves the last). The live `notify_dismiss` frame says the same with an empty `collapse_id`. Never send
 `dismiss` as an alert: iOS would show the relay's generic text, since only the notification-filtering entitlement
 lets an extension show nothing.
 

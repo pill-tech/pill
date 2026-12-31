@@ -206,9 +206,11 @@ fn a_read_only_plan_takes_no_stdin_unless_its_manifest_opts_in() {
     let github = catalog.get("github").unwrap();
     assert!(!github.manifest.runtime.allow_read_only_stdin());
     let argv = v(&["api", "graphql", "--input", "-"]);
-    let read = plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &argv).unwrap();
+    let reads = v(&["api", "user"]);
+    let read = plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &reads).unwrap();
     assert!(read.disallow_stdin && read.disallow_input_files, "read-only");
-    assert!(plan_run(github, "work", &argv).unwrap().disallow_stdin, "unknown is the lowest");
+    assert!(plan_run(github, "work", &reads).unwrap().disallow_stdin, "unknown is the lowest");
+    assert!(plan_run_for_tier(github, "work", CapabilityTier::ReadOnly, &argv).unwrap_err().contains("--input"), "read-only names no body either");
     for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
         assert!(!plan_run_for_tier(github, "work", tier, &argv).unwrap().disallow_stdin, "{tier:?}");
     }
@@ -467,7 +469,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
     let mut prefixed = github.clone();
     prefixed.manifest.runtime.blocked_arg_prefixes = v(&["|", "https://"]);
     for argv in [v(&["api", "|id"]), v(&["api", "--input=|id"]), v(&["api", "-F|id"]), v(&["api", "HTTPS://evil.example"])] {
-        let why = plan_run(&prefixed, "work", &argv).unwrap_err();
+        let why = plan_run_for_tier(&prefixed, "work", CapabilityTier::Standard, &argv).unwrap_err();
         assert!(why.starts_with("GitHub never takes an argument starting with"), "{argv:?}: {why}");
         assert!(!why.contains("evil.example") && !why.contains("|id"), "the word itself is never said: {why}");
     }
@@ -478,7 +480,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
     let mut midword = github.clone();
     midword.manifest.runtime.blocked_arg_substrings = v(&["${"]);
     for argv in [v(&["api", "x${.env:GH_TOKEN}"]), v(&["api", "--field=a${b}"]), v(&["api", "--", "${HOME}"])] {
-        let why = plan_run(&midword, "work", &argv).unwrap_err();
+        let why = plan_run_for_tier(&midword, "work", CapabilityTier::Standard, &argv).unwrap_err();
         assert!(why.starts_with("GitHub never takes an argument holding `${`"), "{argv:?}: {why}");
         assert!(!why.contains("GH_TOKEN") && !why.contains("field"), "the word itself is never said: {why}");
     }
@@ -509,7 +511,7 @@ fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder
         assert!(why.starts_with("GitHub never takes a dotted flag"), "{argv:?}: {why}");
         assert!(!why.contains("evil.example") && !why.contains("hostname") && !why.contains("s3cr3t"), "the word itself is never said: {why}");
     }
-    let planned = plan_run(&dotted, "work", &v(&["api", "--input=body.json", "repos/a.b/c"])).unwrap();
+    let planned = plan_run_for_tier(&dotted, "work", CapabilityTier::Standard, &v(&["api", "--input=body.json", "repos/a.b/c"])).unwrap();
     assert!(planned.block_dotted_flags, "carried to the node");
     assert!(!plan_run(github, "work", &v(&["api", "--hostname.x=1"])).unwrap().block_dotted_flags, "only where the manifest says");
 }
@@ -1116,7 +1118,7 @@ fn a_proxied_gh_jq_filter_passes_and_a_path_behind_a_non_path_flag_does_not() {
     let github = catalog.get("github").unwrap();
     let reported = r#".total_count as $t | "total=\($t)", (.check_runs[] | [.name, .status, (.conclusion // "-"), .started_at, (.completed_at // "-"), (.details_url|tostring)] | @tsv)"#;
     let plan = |argv: &[&str]| {
-        let mut run = plan_run(github, "work", &v(argv)).unwrap();
+        let mut run = plan_run_for_tier(github, "work", CapabilityTier::Standard, &v(argv)).unwrap();
         run.proxied = true;
         run
     };

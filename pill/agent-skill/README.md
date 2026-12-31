@@ -18,7 +18,8 @@ npm test        # types, that pill-agent.mjs is what src/ builds, and the tests
 `test/agent.test.mjs` runs the built file against a hub made up in `test/hub.mjs`. `test/real-hub.test.mjs` runs it
 against the real `pill-hub` and `pill-link`, named by `PILL_HUB_BIN` and `PILL_LINK_BIN`, and is skipped without them.
 `test/inputs-coverage.test.mjs` fails when the sources or tests take in a file whose change would not have the merge
-train run these tests (`touchesAgentSkill` in `../scripts/pill-merge-train.mjs`, the one file it leaves out).
+train run these tests (`touchesAgentSkill` in `../scripts/pill-merge-train.mjs`, the one file it leaves out, with what
+that imports).
 
 It talks to nothing but the hub or relay its pairing link names. The device's token is kept in
 `~/.pill-agent/config.json` (0600), and dropped once the hub says the device is no longer paired.

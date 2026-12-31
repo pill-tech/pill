@@ -1058,13 +1058,14 @@ async fn passes_over_only_the_probe(program: &str, asked: &str) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // Not under the node, whatever its command says: no probe of the node's.
-    // This test may itself run in a thread, whose mark it must not carry.
-    let mut stray = std::process::Command::new("sh")
-        .args(["-c", "sleep 600 & wait", "--version"])
-        .env("PILL_NODE_RUN", node.mark())
-        .env_remove("PILL_THREAD")
-        .spawn()
-        .unwrap();
+    // This test may itself run in a thread, whose mark it must not carry, nor
+    // the variables a probe is told by.
+    let mut stray = std::process::Command::new("sh");
+    stray.args(["-c", "sleep 600 & wait", "--version"]).env("PILL_NODE_RUN", node.mark()).env_remove("PILL_THREAD");
+    for name in PROBE_VARIABLES {
+        stray.env_remove(name);
+    }
+    let mut stray = stray.spawn().unwrap();
     // A process shows no environment, or the one it was forked with, until
     // its program has taken over: a little time for each to show its own.
     let shown = Instant::now() + Duration::from_secs(5);
@@ -1095,6 +1096,49 @@ async fn passes_over_only_the_probe(program: &str, asked: &str) {
     assert!(lists(of_a_thread), "what carries a thread's mark is listed, wherever it runs: {of_a_thread} in {listed:#?}");
     assert!(!stray_of_a_thread && lists(stray.id()), "what the node did not start is listed, of no thread: {} in {listed:#?}", stray.id());
     // Still starting. What it leaves running goes as `node` is dropped.
+    node.kill();
+}
+
+/// Tests run in a harness's thread are given the variables a version probe is
+/// told by. A node they start, or start again, is not, unless a test says so.
+#[cfg(unix)]
+#[test]
+fn a_node_is_not_given_the_probe_variables_the_tests_run_with() {
+    const GIVEN: &str = "PILL_TEST_GIVEN_PROBE_VARIABLES";
+    if std::env::var_os(GIVEN).is_none() {
+        // This test again, in a process that has them: setting them in this
+        // one would give them to the tests that run beside it.
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_node_is_not_given_the_probe_variables_the_tests_run_with", "--nocapture", "--test-threads=1"])
+            .env(GIVEN, "1")
+            .envs(PROBE_VARIABLES.map(|name| (name, "1")))
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        assert!(ran.status.success() && said.contains("1 passed"), "with the variables given: {said}");
+        return;
+    }
+    let scratch = Scratch::new("probe-variables");
+    // A process shows no environment until its program has taken over, so a
+    // node started a moment ago is given a little time to show its own.
+    let given = |node: &NodeProcess| {
+        let shown = Instant::now() + Duration::from_secs(5);
+        while !started_with(node.pid(), "PILL_NODE_DATA") {
+            assert!(Instant::now() < shown, "the node's environment can be read");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        PROBE_VARIABLES.map(|name| started_with(node.pid(), name))
+    };
+    // No hub answers there: what the node was started with is all that counts.
+    let hub = format!("ws://127.0.0.1:{}", free_port());
+    let mut node = NodeProcess::start(&scratch.dir, &hub, free_port(), &[]);
+    assert_eq!(given(&node), [false; 2], "started: {PROBE_VARIABLES:?}");
+    node.kill();
+    node.start_again(&[]);
+    assert_eq!(given(&node), [false; 2], "started again: {PROBE_VARIABLES:?}");
+    node.kill();
+    node.start_again(&PROBE_VARIABLES.map(|name| (name, "1")));
+    assert_eq!(given(&node), [true; 2], "given by the test itself: {PROBE_VARIABLES:?}");
     node.kill();
 }
 

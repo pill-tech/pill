@@ -25,6 +25,8 @@ fn a_catalog_answer_is_held_to_the_manifests_levels() {
     raw.as_object_mut().unwrap().remove("provides");
     raw.as_object_mut().unwrap().remove("adapters");
     raw["auth"].as_object_mut().unwrap().remove("permissions");
+    // Nor its flags held to one level: there is no level above it here.
+    raw["runtime"]["blocked_flags"].as_array_mut().unwrap().retain(|flag| flag.get("tier").is_none());
     let entry = checked(raw);
     assert_eq!(entry.offered_tiers(), vec![CapabilityTier::ReadOnly]);
     let run = |granted, own, argv: &[&str]| tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own, &v(argv));

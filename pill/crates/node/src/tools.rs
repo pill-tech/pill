@@ -178,12 +178,16 @@ const SEND_TO_NODE: &str = "files_send_to_node";
 /// `deliverables::COMMIT_BYTES_MOST`; a wiki picture holds 8 MiB, a View 2
 /// MiB): 64 pieces at some 9 s each, not every one at the 20 s the hub
 /// allows it (its `files::ANSWER`).
-/// The hub sets no deadline on the whole call: a commit onto a machine's own
-/// file may also read the file as it is now, stage the new one back a chunk
-/// at a time (up to 60 s each) and commit it there (up to 300 s; the hub's
-/// `deliverables` and `file_write`). Waiting this plus [`LONG_POLL_GRACE`]
-/// is a practical bound, not a guarantee the hub answers first: a call that
-/// takes longer is told where to look for what it made ([`late`]).
+/// A commit onto a machine's own file may also read the file as it is now,
+/// stage the new one back a chunk at a time (up to 60 s each) and commit it
+/// there (up to 300 s; the hub's `deliverables` and `file_write`). The hub
+/// gives such a call up, the file unchanged, unless the new one is staged
+/// within 540 s of [`ToolCallFrame::at`] (its `deliverables::STAGED_WITHIN`),
+/// so this plus [`LONG_POLL_GRACE`] stays above that: the hub's
+/// `deliverables::NODE_WAITS` is that sum, changed with it. The hub sets no
+/// other deadline on the whole call: this is a practical bound, not a
+/// guarantee the hub answers first, and a call that takes longer is told
+/// where to look for what it made ([`late`]).
 const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// As [`UPLOAD_FROM_FOLDER_WAIT`], for a call that may name many files
 /// ([`UPLOADS_MANY`]): up to 25 MiB each and 128 MiB together (the hub's

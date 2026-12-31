@@ -172,8 +172,21 @@ case "$mode" in
     } >&2
     ;;
   ents)
-    sig | sed -n 's/^ent=//p'
-    if [ "${FAKE_HOW:-}" = any-library ] && [ "$(basename "$f")" = "$FAKE_BAD" ]; then echo "<key>com.apple.security.cs.disable-library-validation</key>"; fi
+    # A plist, as the real one's, and nothing at all for none.
+    keys="$(sig | sed -n 's/^ent=//p')" yes="<true/>"
+    if [ "$(basename "$f")" = "${FAKE_BAD:-}" ] && [ "${FAKE_SLICE:-$slice}" = "$slice" ]; then
+      case "$FAKE_HOW" in
+        any-library) keys="$keys<key>com.apple.security.cs.disable-library-validation</key>" ;;
+        one-more) keys="$keys<key>com.apple.security.cs.allow-dyld-environment-variables</key>" ;;
+        # Its key and value on lines of their own, as a plist may have them.
+        one-more-apart) keys="$keys<key>
+com.apple.security.cs.allow-jit</key>" ;;
+        none) keys="" ;;
+        false) yes="<false/>" ;;
+        no-plist) echo "<key>com.apple.security.cs.disable-library-validation</key>"; exit 0 ;;
+      esac
+    fi
+    [ -z "$keys" ] || printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>%s</dict></plist>\n' "${keys//<\/key>/</key>$yes}"
     ;;
 esac
 exit 0
@@ -527,6 +540,11 @@ is "  ... and the same record of the unsigned ones" "$(sha "$tmp/again/pill-v$ve
 for c in "adhoc|pill-hub|pill-hub is ad hoc signed" "team|pill-hub|pill-hub is signed by another team than $team (OTHERTEAM9)" "personal|pill-hub|(HVG39427R3)" \
   "development|pill-hub|pill-hub is not signed with a Developer ID Application" "no-runtime|pill-hub|pill-hub has no hardened runtime" "no-timestamp|pill-hub|pill-hub has no secure timestamp" \
   "any-library|pill-hub|pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" \
+  "none|pill-dictation-worker|pill-dictation-worker is missing the entitlement com.apple.security.cs.disable-library-validation" \
+  "false|pill-dictation-worker|pill-dictation-worker holds the entitlement com.apple.security.cs.disable-library-validation, but not as true" \
+  "one-more|pill-dictation-worker|pill-dictation-worker holds an entitlement that is not its own (com.apple.security.cs.allow-dyld-environment-variables)" \
+  "one-more-apart|pill-dictation-worker|pill-dictation-worker holds an entitlement that is not its own (" \
+  "no-plist|pill-dictation-worker|pill-dictation-worker has entitlements that are no plist of keys" \
   "broken|pill-hub|pill-hub does not verify" "adhoc|pill-shim|PillNode.app/Contents/MacOS/pill-shim is ad hoc signed" "no-timestamp|libkrun.1.dylib|libkrun.1.dylib has no secure timestamp"; do
   IFS='|' read -r how f text <<<"$c"
   refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" -- "${common[@]}"
@@ -537,6 +555,9 @@ for c in "adhoc|pill-hub (x86_64) is ad hoc signed" "team|pill-hub (x86_64) is s
   refused "the audit: ${c%%|*} in a universal program's other arch" 1 "${c#*|}" FAKE_BAD=pill-hub FAKE_SLICE=x86_64 FAKE_HOW="${c%%|*}" -- "${universal[@]}"
   lacks "  ... never sent to Apple" "$log" "notarytool"
 done
+refused "the audit: one entitlement more in a universal dictation worker's other arch" 1 "pill-dictation-worker (x86_64) holds an entitlement that is not its own (com.apple.security.cs.allow-dyld-environment-variables)" \
+  FAKE_BAD=pill-dictation-worker FAKE_SLICE=x86_64 FAKE_HOW=one-more -- "${universal[@]}"
+lacks "  ... never sent to Apple" "$log" "notarytool"
 refused "a program whose archs cannot be read" 1 "archs cannot be read" FAKE_LIPO=1 -- "${common[@]}"
 stray_helper() { macho aarch64 "$1/PillNode.app/Contents/MacOS/pill-new-helper" new-helper; }
 smalltar "$tmp/changed" stray_helper
@@ -656,6 +677,10 @@ done
 worker=pill-dictation-worker anylib=com.apple.security.cs.disable-library-validation
 plist="$here/../crates/dictation-worker/$worker.entitlements"
 is "$worker's plist holds that one key, and nothing else" "$(grep -o '<key>[^<]*</key>' "$plist" | tr '\n' ' ')" "<key>$anylib</key> "
+# Both audits hold the worker to it by one function, in each script.
+audits() { sed -n '/^worker_entitlements() {$/,/^}$/p' "$here/$1"; }
+is "sign-macos-tarballs.sh and check-macos-signatures.sh check it alike" "$(audits sign-macos-tarballs.sh)" "$(audits check-macos-signatures.sh)"
+[ -n "$(audits sign-macos-tarballs.sh)" ] && ok "  ... and both do" || bad "  ... and both do"
 macho aarch64 "$tmp/m/$worker" "$worker"
 exits "macos-sign.sh: $worker with an identity" 0 sign "$identity" "$here/macos-sign.sh" "$tmp/m/$worker"
 has "  ... with its entitlement" "$tmp/out" "as dev.pill.dictation-worker ($identity, 1 entitlements from $worker.entitlements)"
@@ -707,7 +732,7 @@ for j in build build-macos package-macos-universal rebuild rebuild-macos repacka
   [ -s "$tmp/job" ] || bad "release.yml: no job $j"
   if grep -Eq 'APPLE_|apple-signing|PILL_MACOS_SIGN' "$tmp/job"; then bad "release.yml: $j signs with an identity"; else ok "release.yml: $j stays ad hoc signed"; fi
 done
-is "release.yml: dist-macos is package-macos-universal's, and no other job takes it but reproduce, sign and a dry run's sums" "$(grep -cE 'name: dist-macos$' "$workflow")" 4
+is "release.yml: dist-macos is package-macos-universal's, and no other job takes it but reproduce, sign and a dry run's check-dictation-workers and sums" "$(grep -cE 'name: dist-macos$' "$workflow")" 5
 for want in "prepare|bash pill/scripts/tests/sign-macos-tarballs.sh" "desktop|/bin/bash pill/scripts/tests/sign-macos-tarballs.sh"; do
   job "${want%%|*}" >"$tmp/job"
   has "release.yml: ${want%%|*} runs these tests" "$tmp/job" "        run: ${want#*|}"
@@ -767,7 +792,7 @@ exits "sums: one source for the macOS tarballs, and its condition in every state
 import itertools, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 needs = re.search(r"^    needs: \[(.*)\]$", text, re.M).group(1).split(", ")
-want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "vm-image", "upgrade-rollback", "harness-smoke", "brand-icons", "connect-matrix"}
+want = {"prepare", "build", "package-macos-universal", "reproduce", "sign-macos-tarballs", "desktop", "check-dictation-workers", "vm-image", "upgrade-rollback", "harness-smoke", "brand-icons", "connect-matrix"}
 assert set(needs) == want, needs
 
 def evaluate(expr, results, dry, cancelled=False):

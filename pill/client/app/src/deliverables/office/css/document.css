@@ -69,6 +69,9 @@
   .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]>.dlv-strip-run>.dlv-office-viewswitch::after{content:"";position:absolute;z-index:-2;inset-block:0;inset-inline:calc(0px - var(--_pin)) -8px;background:linear-gradient(to right,transparent,var(--u-panel) var(--_pin));pointer-events:none}
   .dlv-office-docwrap[data-docs] .dlv-docs-head [data-strip]:is([dir=rtl],[dir=rtl] *)>.dlv-strip-run>.dlv-office-viewswitch::after{background-image:linear-gradient(to left,transparent,var(--u-panel) var(--_pin))}
 }}
+/* Windows' High Contrast drops a gradient, and that ground with it: a pressed tool, in the selection's colour, then
+   showed past the switch's end. Kept there, either way it fades, in the page's own colour, as the band is. */
+@media (forced-colors:active){.dlv-office-docwrap[data-docs] .dlv-docs-head .dlv-office-viewswitch::after{forced-color-adjust:none;--u-panel:Canvas}}
 .dlv-office-pagechip{position:relative;display:inline-flex;align-items:center;min-height:24px;margin-inline:auto 8px;padding:0 6px;background:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 .dlv-office-docbody{display:flex;align-items:flex-start;gap:16px;flex:1 0 auto;min-width:0;padding:0 16px}

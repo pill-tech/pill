@@ -11,7 +11,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
@@ -46,6 +46,8 @@ import {
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
+  BRAND_DRAWINGS,
+  SCRIPT_TESTS_IMPORT,
   BRAND_ICONS,
   BRAND_ICONS_OUTSIDE,
   MOBILE_OTA_COMPAT,
@@ -66,6 +68,7 @@ import {
   INLINE_FILES_MAX,
   backoffMs,
   buildVerifyEnv,
+  changedFiles,
   failureTail,
   makeVerifier,
   makeWorktree,
@@ -595,7 +598,7 @@ test("planVerification: a client test kept in src/ that no file in test/ imports
   // The tree's own: the same as the app's test runner has, read as code there and by its imports' lines here.
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   if (!existsSync(join(root, pkg, "package.json"))) return; // not run from a pill checkout
-  const { importSpecifiers, lex } = await import(pathToFileURL(join(root, pkg, "tools/list-unit-tests.mjs")).href);
+  const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
   const inSrc = readdirSync(join(root, pkg, "src"), { recursive: true }).filter((f) => f.endsWith(".test.mjs")).map((f) => `src/${f}`);
   const imported = new Set();
   for (const name of readdirSync(join(root, pkg, "test")).filter((n) => n.endsWith(".test.mjs"))) {
@@ -935,6 +938,34 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
     const file = /\.\w+$/.test(place) ? place : `${place}/new.html`;
     assert.ok(touchesBrandIcons([file], { readText: (p) => (p === file ? "<svg></svg>" : null) }), file);
   }
+});
+
+test("planVerification: a file outside pill/scripts that its node tests load, by a static or a dynamic import, runs them", async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, "pill/client/app/package.json"))) return; // not run from a pill checkout
+  const { importSpecifiers, lex } = await import("../../client/app/tools/list-unit-tests.mjs");
+  // From each test, through every file it imports.
+  const nodeTests = readdirSync(join(root, "pill/scripts/tests")).filter((n) => n.endsWith(".test.mjs")).map((n) => `pill/scripts/tests/${n}`);
+  const loaded = new Set(nodeTests);
+  for (const file of loaded) {
+    const { code, literals } = lex(readFileSync(join(root, file), "utf8"));
+    assert.doesNotMatch(code, /(?:^|[^\w$.])import\s*\(\s*(?!"@L\d+@"\s*\))/, `${file}: import() a path written out in full, or this test cannot follow it`);
+    for (const spec of importSpecifiers(code, literals)) {
+      if (spec.startsWith(".")) loaded.add(relative(root, resolve(root, dirname(file), spec)).replaceAll("\\", "/"));
+    }
+  }
+  assert.ok(loaded.has("pill/scripts/pill-merge-train.mjs"), [...loaded].join());
+  assert.deepEqual([...loaded].filter((f) => !f.startsWith("pill/scripts/")).sort(), [...SCRIPT_TESTS_IMPORT].sort(), "SCRIPT_TESTS_IMPORT is what they load");
+
+  const step = "pill/scripts: node tests";
+  for (const file of SCRIPT_TESTS_IMPORT) {
+    const planned = planVerification([file], treeFs(root)).find((s) => s.name === step);
+    assert.ok(planned && nodeTests.every((n) => planned.cmd.includes(n)), file);
+  }
+  const fs = fakeFs({ "pill/scripts/tests/pill-merge-train.test.mjs": "", [BRAND_ICONS]: "" });
+  const names = (file) => planVerification([file], fs).map((s) => s.name);
+  assert.deepEqual(names(BRAND_DRAWINGS), ["brand icons: every icon and mark as its master", step]);
+  assert.deepEqual(names("assets/brand/icon-system/tools/audit-icons.mjs"), ["brand icons: every icon and mark as its master"], "a tool none of them loads");
 });
 
 test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh, the entitlements, install.mjs or the suite runs pill-deploy.test.mjs", () => {
@@ -3094,6 +3125,31 @@ test("rosterGuard: a drift main already carries is reported (inherited) on a tip
   assert.equal(r.touched, false);
   assert.equal(r.inherited, true);
   assert.deepEqual(r.generated, [ROSTER_PATH]);
+
+  // The tip alone plans nothing: the checks listed are the regenerated commit's, and the line names that range.
+  assert.deepEqual(planVerification(["README.md"], gitTreeFs(makeGit(fx.runner), tip)), []);
+  assert.deepEqual(r.checks.map((c) => c.name), ["integrations: roster.gen.ts check"]);
+  const cli = spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", tip], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  const fixed = /or push ([0-9a-f]{40}),/.exec(cli.stdout)?.[1];
+  assert.ok(fixed && fixed !== tip, cli.stdout);
+  assert.ok(cli.stdout.includes(`the train would run 1 check(s) on ${r.base.slice(0, 10)}..${fixed.slice(0, 10)}; none is run here`), cli.stdout);
+});
+
+test("rosterGuard: the checks are planned from its worktree, as from the commit's tree, not a git process a file", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n', "pill/scripts/tests/x.test.mjs": "" });
+  const { git } = guardRig(t, fx);
+  const calls = [];
+  const counted = Object.assign((args, o) => (calls.push(args), git(args, o)), { try: (args, o) => (calls.push(args), git.try(args, o)) });
+  const wt = makeWorktree(counted, fx.root);
+  t.after(() => wt.dispose());
+  const r = rosterGuard({ git: counted, worktree: wt, base: "origin/main", tip });
+  assert.equal(r.status, "drift");
+  assert.deepEqual(calls.filter(([cmd, flag]) => cmd === "ls-tree" || (cmd === "cat-file" && flag === "blob")), []);
+  const want = planVerification(changedFiles(git, r.base, r.commit), gitTreeFs(git, r.commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  assert.ok(want.length > 1, JSON.stringify(want));
+  assert.deepEqual(r.checks, want);
 });
 
 test("rosterGuard: a failing generator or a leftover conflict marker is an error, never clean", (t) => {
@@ -3111,6 +3167,42 @@ test("rosterGuard: a failing generator or a leftover conflict marker is an error
   assert.equal(m.status, "error");
   assert.equal(m.ok, false);
   assert.match(m.error, /conflict markers in .*icons\.gen\.ts/);
+  assert.ok(m.checks.length > 0, "what the train would run is listed all the same");
+
+  // A worktree that cannot be made is reported as an error too, not thrown.
+  const { git } = guardRig(t, fx2);
+  const broken = { checkout: () => { throw new Error("no space left"); } };
+  const w = rosterGuard({ git, worktree: broken, base: "origin/main", tip: marked });
+  assert.deepEqual([w.status, w.ok, w.error, w.checks], ["error", false, "no space left", []]);
+});
+
+test("rosterGuard: a checkout that fails once the drift is known is an error that keeps the regenerated commit", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n' });
+  const { git } = guardRig(t, fx);
+  const wt = makeWorktree(git, fx.root);
+  t.after(() => wt.dispose());
+  // The tip is checked out (its plan, then the generator); the regenerated commit is not.
+  const full = { checkout: (sha) => { if (sha !== tip) throw new Error("no space left"); return wt.checkout(sha); } };
+  const r = rosterGuard({ git, worktree: full, base: "origin/main", tip });
+  assert.deepEqual([r.status, r.ok, r.error, r.checks], ["error", false, "no space left", []]);
+  assert.notEqual(r.commit, tip);
+  assert.equal(git(["rev-parse", `${r.commit}^`]).trim(), tip);
+  assert.deepEqual(r.generated, [ROSTER_PATH]);
+
+  // From the command line, by a hook that refuses that checkout: reported, the commit named, nothing moved.
+  writeFileSync(join(fx.runner, ".git/hooks/post-checkout"), `#!/bin/sh\n[ "$2" = ${tip} ] || { echo "no space left" >&2; exit 1; }\n`, { mode: 0o755 });
+  sh(fx.runner, "branch", "--quiet", "batch", tip);
+  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", "batch", "--fix", ...args], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  const said = cli();
+  assert.equal(said.status, 1, said.stdout + said.stderr);
+  assert.match(said.stdout, /^roster-guard: FAILED: .*no space left/m);
+  assert.match(said.stdout, /^roster-guard: .*roster\.gen\.ts behind the plugins, written again in [0-9a-f]{40}; .*rerun$/m);
+  assert.doesNotMatch(said.stdout, /the train would run/);
+  const json = JSON.parse(cli("--json").stdout);
+  assert.equal(json.status, "error");
+  assert.equal(sh(fx.runner, "rev-parse", `${json.commit}^`), tip);
+  assert.equal(sh(fx.runner, "rev-parse", "batch"), tip);
 });
 
 test("rosterGuard: a base with no merge base with the tip is still reported as a commit SHA", (t) => {
@@ -3134,6 +3226,12 @@ test("rosterGuard: a tree without the roster generator has nothing to check", (t
   assert.equal(r.status, "no-generator");
   assert.equal(r.ok, true);
   assert.equal(r.touched, true);
+
+  // Its checkout failing is an error too, not thrown.
+  const { git } = guardRig(t, fx);
+  const broken = { checkout: () => { throw new Error("no space left"); } };
+  const w = rosterGuard({ git, worktree: broken, base: "origin/main", tip });
+  assert.deepEqual([w.status, w.ok, w.error, w.commit, w.checks], ["error", false, "no space left", tip, []]);
 });
 
 test("parseArgs --roster-guard: no lane or holder; --base/--tip/--fix are its alone", () => {

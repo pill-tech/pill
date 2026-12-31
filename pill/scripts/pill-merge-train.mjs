@@ -264,6 +264,19 @@ export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
 /** The brand icon gate every release runs, and the list of drawings that may stay outside the sprite, file by file. */
 export const BRAND_ICONS = "pill/scripts/check-brand-icons.mjs";
 export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-sprite.json";
+/** What finds a drawing in code (drawingsIn): this train and its tests import it. */
+export const BRAND_DRAWINGS = "assets/brand/icon-system/tools/drawings.mjs";
+/**
+ * Every file outside pill/scripts that the scripts' node tests load, themselves or through the scripts they import: a
+ * change to one runs those tests too (planVerification). Their own test follows the imports and holds this list to them.
+ */
+export const SCRIPT_TESTS_IMPORT = Object.freeze([
+  BRAND_DRAWINGS,
+  "pill/client/app/tools/list-unit-tests.mjs",
+  "pill/client/app/tools/run-directly.mjs",
+  "pill/mobile/scripts/kotlin-source.mjs",
+  "pill/mobile/scripts/swift-source.mjs",
+]);
 /**
  * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
  * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
@@ -1228,35 +1241,46 @@ function markersMessage(paths) {
  *   clean          both already match the plugins at `tip`
  *   no-generator   `tip` has no roster generator
  *   drift          they do not match: `commit` is `tip` with them written again
- *   error          the generator failed, or left a conflict marker
+ *   error          the generator failed or left a conflict marker, or a
+ *                  checkout failed. One that fails once the drift is known
+ *                  still gives it: `commit` and `generated` are the drift's,
+ *                  `checks` is empty (never planned)
  * Always run, not only when base..tip touched the integrations (`touched`):
- * a generator run is a second, and it catches a drift main already carries
- * from an earlier hand merge. Such a drift is healed by running
+ * a run is seconds (the generator and the plan both read one checkout, with no
+ * git process a file), and it catches a drift main already carries from an
+ * earlier hand merge. Such a drift is healed by running
  * `--roster-guard --fix` on the next merge, or by the next lane run whose
  * batch touches the integrations. `inherited` (`!touched`) is a path
  * heuristic: base..tip changed no integration or generated file, so the drift
  * most likely came in before `base`. `checks`: what the train would run on
- * what main would gain (planVerification: name, cwd, cmd), for whoever made
- * the merge to hold their own receipts to; the guard runs none of them.
+ * what main would gain, base..`commit` (planVerification: name, cwd, cmd), for
+ * whoever made the merge to hold their own receipts to; the guard runs none of
+ * them.
  */
 export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
   const mergeBase = git.try(["merge-base", base, tip]);
   const from = mergeBase.code === 0 ? mergeBase.stdout.trim() : revParse(git, base) || base;
   const files = changedFiles(git, from, tip);
   const touched = touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f));
-  const checksAt = (commit) => planVerification(changedFiles(git, from, commit), gitTreeFs(git, commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
-  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)), checks: checksAt(tip) };
-  if (git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code !== 0) {
-    return { ...out, ok: true, status: "no-generator", commit: tip, generated: [] };
-  }
-  let commit;
+  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)) };
+  // Read from the worktree, checked out anew: the generator leaves it unlike the commit it was run on.
+  const checksAt = (commit) => planVerification(changedFiles(git, from, commit), treeFs(worktree.checkout(commit))).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  const hasGenerator = git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code === 0;
+  let commit = tip;
+  let generated = [];
+  let checks = []; // those of base..`commit`; none known when its checkout fails: that is the error
   try {
+    checks = checksAt(tip);
+    if (!hasGenerator) return { ...out, ok: true, status: "no-generator", commit, generated, checks };
     commit = regenerateRoster(git, worktree, tip, log);
+    if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated, checks };
+    checks = [];
+    generated = changedFiles(git, tip, commit);
+    checks = checksAt(commit);
   } catch (err) {
-    return { ...out, ok: false, status: "error", error: err.message, commit: tip, generated: [] };
+    return { ...out, ok: false, status: "error", error: err.message, commit, generated, checks };
   }
-  if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated: [] };
-  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated: changedFiles(git, tip, commit), checks: checksAt(commit) };
+  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated, checks };
 }
 
 /**
@@ -1351,15 +1375,18 @@ function rosterGuardMain(opts, repo) {
     const why = r.touched ? `${r.files.length} integration file(s) changed in ${range}` : `no integration change in ${range}`;
     if (r.status === "clean") process.stdout.write(`roster-guard: clean (${why}; roster.gen.ts and icons.gen.ts match the plugins)\n`);
     else if (r.status === "no-generator") process.stdout.write(`roster-guard: no ${ROSTER_GEN} at ${tip.slice(0, 10)}; nothing to check\n`);
-    else if (r.status === "error") process.stdout.write(`roster-guard: FAILED: ${r.error}\n`);
-    else {
+    else if (r.status === "error") {
+      process.stdout.write(`roster-guard: FAILED: ${r.error}\n`);
+      if (r.commit !== tip) process.stdout.write(`roster-guard: ${r.generated.join(" and ")} behind the plugins, written again in ${r.commit}; its checks were not planned and nothing was moved: rerun\n`);
+    } else {
       const what = `${r.generated.join(" and ")} behind the plugins${r.inherited ? " (inherited: main already carried it)" : ""}; ${why}`;
       if (r.fix?.moved) process.stdout.write(`roster-guard: fixed: ${what}; ${r.fix.ref} -> ${r.commit}\n`);
       else if (opts.guardFix) process.stdout.write(`roster-guard: DRIFT: ${what}; not moved (${r.fix?.why}); the fixed commit is ${r.commit}\n`);
       else process.stdout.write(`roster-guard: DRIFT: ${what}; rerun with --fix (or push ${r.commit}, ${tipRef} with them written again)\n`);
     }
     if (r.checks.length) {
-      process.stdout.write(`roster-guard: the train would run ${r.checks.length} check(s) on ${range}; none is run here: have a green receipt for each before main-push:\n`);
+      // On a drift they are the fixed commit's, not the tip's: a docs-only tip alone may plan none.
+      process.stdout.write(`roster-guard: the train would run ${r.checks.length} check(s) on ${r.base.slice(0, 10)}..${r.commit.slice(0, 10)}; none is run here: have a green receipt for each before main-push:\n`);
       for (const c of r.checks) process.stdout.write(`  ${c.name}: (cd ${c.cwd} && ${c.cmd})\n`);
     }
     if (r.aiError) process.stdout.write(`roster-guard: FAILED: ${r.aiError}\n`);
@@ -1607,9 +1634,9 @@ export function planVerification(files, fs, plan = {}) {
     if (fs.exists(ROSTER_GEN)) add({ name: "integrations: roster.gen.ts check", cwd: ".", cmd: `node ${ROSTER_GEN} --check`, keys: ["integrations"] });
   }
 
-  // pill/scripts: its node tests, and the shell test of each touched script.
+  // pill/scripts: its node tests (for what they import from elsewhere too), and the shell test of each touched script.
   const scriptFiles = files.filter((f) => f.startsWith("pill/scripts/"));
-  if (scriptFiles.some((f) => f.endsWith(".mjs"))) {
+  if (scriptFiles.some((f) => f.endsWith(".mjs")) || files.some((f) => SCRIPT_TESTS_IMPORT.includes(f))) {
     const nodeTests = fs.listDir("pill/scripts/tests").filter((n) => n.endsWith(".test.mjs"));
     if (nodeTests.length > 0) add({ name: "pill/scripts: node tests", cwd: ".", cmd: `node --test ${nodeTests.map((n) => sh(`pill/scripts/tests/${n}`)).join(" ")}`, keys: ["scripts:node"] });
   }

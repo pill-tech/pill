@@ -2029,6 +2029,33 @@ async fn asks_for_two_cards_of_one_title_at_once_read_apart() {
     }
 }
 
+/// #96377 Minor 3: a change that leaves a card its template cannot draw is
+/// refused before the member is asked, whether it puts the link out or loosens
+/// one that is out: his yes would open nothing. The card stays as it was, and
+/// the same change with data that draws is asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_that_cannot_be_drawn_is_refused_before_anyone_is_asked() {
+    let s = start("cards-undrawable-update").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let inside = call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": 81.4 } })).await.unwrap();
+    let ask = asked(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22" }))).await;
+    answer(&s, &ask, "allow_once").await;
+    let out = call(&s, &worker, "card_create", merge(stat("Payroll"), json!({ "password": "hunter22", "approval": ask }))).await.unwrap();
+    let asks = async || s.hub.record.read(|store| store.all::<Ask>()).await.unwrap().len();
+    for (what, made, change) in [("put out", &inside, json!({ "visibility": "public_link" })), ("loosened", &out, json!({ "clear_password": true }))] {
+        let card = made["card"]["id"].as_str().unwrap();
+        let change = merge(change, json!({ "card": card }));
+        let before = asks().await;
+        let refused = call(&s, &worker, "card_update", merge(change.clone(), json!({ "data": { "unit": "kg" } }))).await.unwrap_err();
+        assert!(refused.contains("`value` is missing"), "{what}: {refused}");
+        assert_eq!(asks().await, before, "{what}: nobody was asked");
+        assert_eq!(kept_card(&s, card).version, 1, "{what}: as it was");
+        asked(&s, &worker, "card_update", merge(change, json!({ "data": { "value": 80 } }))).await;
+        assert_eq!(asks().await, before + 1, "{what}: asked once it draws");
+    }
+}
+
 /// The ask a call names is for its card, whatever the card shows by now: made
 /// from newer data on blanket approval, or on another ask's yes, it leaves
 /// none of its own to answer.

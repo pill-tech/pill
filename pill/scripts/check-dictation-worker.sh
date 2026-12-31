@@ -12,20 +12,43 @@
 #     but for its own check (pill/crates/dictation-worker/src/pins.rs), and
 #     only a Mac runs that check.
 #
-#   pill/scripts/check-dictation-worker.sh <pill-dictation-worker>...
+#   pill/scripts/check-dictation-worker.sh [--as <user>] --arch <aarch64|x86_64|universal> <pill-dictation-worker>... [--arch ...]...
+#
+# --arch is what the files after it, up to the next one, must hold: that arch
+# alone, or both for universal. Each file is held to its own, whatever the
+# others hold, and all of them before any is started. On Apple silicon x86_64
+# runs under Rosetta.
 #
 # The archives are the hub's catalog's (resident_runner_catalog in
 # pill/crates/proto/src/dictation.rs, to which pill-hub's tests hold the
-# worker's pins), downloaded from GitHub and held to its SHA-256s. Between them
-# the programs given must hold both of macOS's archs, so nothing here passes
-# for having tried one. On Apple silicon x86_64 runs under Rosetta.
+# worker's pins), downloaded from GitHub, once an arch, and held to its SHA-256s.
 #
-# release.yml runs it on the built worker, a dry run's too, and on the signed
-# ones. tests/check-dictation-worker.sh runs it on stand-ins, off macOS too.
+# The library is not Pill's code. So a worker is started with an empty
+# environment, as the hub starts it: nothing of the caller's, where a build's
+# secrets may be. It still runs as the caller, unless --as names a user to run
+# it as (nobody), through sudo with no password: one who may not become root,
+# and to whom the caller's processes, and files not open to all, are closed.
+#
+# release.yml's check-dictation-workers runs it on every worker of a release, a
+# dry run's too, as nobody; and build-release.sh on what it signs with a
+# Developer ID, as whoever builds. tests/check-dictation-worker.sh runs it on
+# stand-ins, off macOS too.
 # Needs macOS (arch, lipo) and curl. Runs under /bin/bash 3.2.
 set -euo pipefail
 
-[ "$#" -ge 1 ] || { echo "usage: check-dictation-worker.sh <pill-dictation-worker>..." >&2; exit 2; }
+usage() { echo "usage: check-dictation-worker.sh [--as <user>] --arch <aarch64|x86_64|universal> <pill-dictation-worker>... [--arch ...]..." >&2; exit 2; }
+as="" want="" due=0 workers=() wants=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    # lipo and arch call aarch64 arm64.
+    # One with no file after it would go untried without a word.
+    --arch) [ "$due" = 0 ] || usage; due=1; case "${2:-}" in aarch64) want=arm64 ;; x86_64) want=x86_64 ;; universal) want="arm64 x86_64" ;; *) usage ;; esac; shift 2 ;;
+    --as) [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]*$ ]] && [ "$2" != root ] || usage; as="$2"; shift 2 ;;
+    -*) usage ;;
+    *) [ -n "$want" ] || usage; workers+=("$1"); wants+=("$want"); due=0; shift ;;
+  esac
+done
+[ "${#workers[@]}" -ge 1 ] && [ "$due" = 0 ] || usage
 fail() { echo "check-dictation-worker.sh: $*" >&2; exit 1; }
 for tool in arch lipo curl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check-dictation-worker.sh: $tool is needed" >&2; exit 2; }
@@ -36,8 +59,19 @@ catalog="$(cd "$(dirname "$0")/.." && pwd)/crates/proto/src/dictation.rs"
 resident() { sed -n '/^pub fn resident_runner_catalog()/,/^}/p' "$catalog"; }
 version="$(resident | sed -n 's#^ *const SHERPA: &str = "https:.*/v\([0-9.]*\)";$#\1#p')"
 [ -n "$version" ] || fail "no sherpa-onnx version in $catalog"
-work="$(mktemp -d "${TMPDIR:-/tmp}/check-dictation-worker.XXXXXX")"
+# How a worker is started: with no variable at all, and arch by its whole path.
+launch=(/usr/bin/env -i "$(command -v arch)") tmp="${TMPDIR:-/tmp}"
+if [ -n "$as" ]; then
+  them=(sudo -n -H -u "$as")
+  "${them[@]}" /usr/bin/true || { echo "check-dictation-worker.sh: nothing can be run as $as (sudo with no password)" >&2; exit 2; }
+  if "${them[@]}" sudo -n /usr/bin/true >/dev/null 2>&1; then fail "$as may become root: nothing is run as it"; fi
+  # The caller's own temporary folder is closed to it.
+  launch=("${them[@]}" "${launch[@]}") tmp=/tmp
+fi
+work="$(mktemp -d "$tmp/check-dictation-worker.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd)"
+[ -z "$as" ] || chmod 755 "$work"
 c_api=libsherpa-onnx-c-api.dylib ort=libonnxruntime.dylib
 
 sha256() { # file
@@ -69,40 +103,52 @@ libraries() { # x86_64 | arm64
   done
   printf 'x' >>"$dir/other-c-api/$c_api"
   printf 'x' >>"$dir/other-ort/$ort"
+  # Whoever runs the worker may read it and change none of it, whatever the
+  # archive or umask says.
+  chmod -R a+rX,go-w "$dir"
 }
 
-# One start of it: its exit code in $code, its answer in $said.
-answers() { # worker arch folder
+# One start of $worker, from $staged: its exit code in $code, its answer in $said.
+answers() { # arch folder
   code=0
-  said="$(arch "-$2" "$1" dictation-worker --check-lib "$work/$2/$3/$c_api" 2>"$work/err")" || code=$?
+  said="$(cd "$work" && "${launch[@]}" "-$1" "$staged" dictation-worker --check-lib "$work/$1/$2/$c_api" 2>"$work/err" </dev/null)" || code=$?
 }
-refuses() { # worker arch folder why
-  answers "$1" "$2" "$3"
+refuses() { # arch folder why
+  answers "$1" "$2"
   case "$code $said" in
     '1 {'*'"ok":false'*) ;;
-    *) fail "$1 ($2) did not refuse $3's library: exit $code, ${said:-no answer} $(tail -n 3 "$work/err")" ;;
+    *) fail "$worker ($1) did not refuse $2's library: exit $code, ${said:-no answer} $(tail -n 3 "$work/err")" ;;
   esac
   # For its own reason, not one of the loader's.
-  case "$said" in *"$4"*) ;; *) fail "$1 ($2) refused $3's library, but not for its own check: $said" ;; esac
+  case "$said" in *"$3"*) ;; *) fail "$worker ($1) refused $2's library, but not for its own check: $said" ;; esac
 }
 
-tried=" "
-for worker in "$@"; do
+# Every file's archs before any file is started.
+for n in "${!workers[@]}"; do
+  worker="${workers[$n]}"
+  [ ! -L "$worker" ] || fail "$worker is a link, not the program itself"
   [ -f "$worker" ] && [ -x "$worker" ] || fail "no program at $worker"
   archs="$(lipo -archs "$worker")" && [ -n "${archs// /}" ] || fail "$worker's archs cannot be read"
-  for slice in $archs; do
-    case "$slice" in x86_64 | arm64) ;; *) fail "$worker holds $slice, which nothing is pinned for" ;; esac
+  archs="$(tr ' ' '\n' <<<"$archs" | sed '/^$/d' | LC_ALL=C sort | tr '\n' ' ')"
+  [ "${archs% }" = "${wants[$n]}" ] || fail "$worker holds ${archs% }, and must hold ${wants[$n]}, no less and no more"
+done
+for n in "${!workers[@]}"; do
+  worker="${workers[$n]}"
+  # Its bytes, where whoever runs it can reach them: in a new file each, never
+  # over one that has run. macOS keeps a program's signature with the file it
+  # started, and may kill what is written over it for having another.
+  staged="$work/w$n/pill-dictation-worker"
+  mkdir "$work/w$n"
+  cp "$worker" "$staged"
+  chmod 755 "$work/w$n" "$staged"
+  for slice in ${wants[$n]}; do
     libraries "$slice"
     arch "-$slice" /usr/bin/true 2>/dev/null || fail "this Mac runs no $slice program (Apple silicon needs Rosetta for x86_64: softwareupdate --install-rosetta)"
-    answers "$worker" "$slice" pinned
+    answers "$slice" pinned
     [ "$code" = 0 ] && [ "$said" = "{\"ok\":true,\"version\":\"$version\"}" ] || fail "$worker ($slice) does not load the pinned library: exit $code, ${said:-no answer} $(tail -n 3 "$work/err")"
-    refuses "$worker" "$slice" other-c-api "/$c_api is not the file this program is pinned to"
-    refuses "$worker" "$slice" other-ort "/$ort is not the file this program is pinned to"
-    refuses "$worker" "$slice" linked "/$c_api is a link, not the file itself"
-    tried="$tried$slice "
+    refuses "$slice" other-c-api "/$c_api is not the file this program is pinned to"
+    refuses "$slice" other-ort "/$ort is not the file this program is pinned to"
+    refuses "$slice" linked "/$c_api is a link, not the file itself"
     echo "check-dictation-worker.sh: $worker ($slice) loads the pinned library, and no altered or linked one"
   done
-done
-for slice in x86_64 arm64; do
-  case "$tried" in *" $slice "*) ;; *) fail "none of the programs given holds $slice: it was not tried" ;; esac
 done

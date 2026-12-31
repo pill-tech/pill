@@ -3677,6 +3677,11 @@ pub struct PastClaim {
     /// The item's round when it ended, from 0: "Round 1" is `round + 1`.
     #[serde(default)]
     pub round: u32,
+    /// When the claim began (its `Claim::claimed_at`). Left out for a claim
+    /// that did not say, and on rows from before this was kept: read as
+    /// unknown, never as from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<Millis>,
 }
 
 /// The most ended claims an item keeps in `past_claims`: the oldest go
@@ -9766,8 +9771,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by_routine: Option<RoutineId>,
     /// The sandbox it made and kept (`sandbox.keep`), once made: the job's
-    /// thread (or its project's Hive) previews it, runs in it again and
-    /// destroys it. None for any other job, and on a row an older hub wrote.
+    /// thread, its project's Hive, or the thread that took over the item
+    /// the job's thread held when it started it (`pill_record::keeper_reached`)
+    /// previews it, runs in it again and destroys it. None for any other job, and on a row an older hub wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
     /// The sandbox it kept is destroyed (`sandbox_destroy`, or the hub's

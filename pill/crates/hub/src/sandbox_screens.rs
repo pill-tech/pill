@@ -398,8 +398,9 @@ async fn given(way: &WayIn, thread: &ThreadId, sandbox: &str, provider: Option<&
         return Ok(Host { provider, sandbox: sandbox.to_owned(), os: Some(SandboxOs::Linux), made: false, expires_at: None });
     }
     let (who, id, named) = (Actor::Thread { thread: thread.clone() }, sandbox.to_owned(), provider.cloned());
-    let (provider, job) = way.record.read(move |store| crate::board::kept_sandbox_for(store, &who, &id, named.as_ref())).await.map_err(|err| err.to_string())??;
-    if let Some(why) = crate::board::kept_preview_refusal(&job, sandbox, way.record.now()) {
+    let now = way.record.now();
+    let (provider, job) = way.record.read(move |store| crate::board::kept_sandbox_for(store, &who, &id, named.as_ref(), now)).await.map_err(|err| err.to_string())??;
+    if let Some(why) = crate::board::kept_preview_refusal(&job, sandbox, now) {
         return Err(why);
     }
     has_screens(&provider)?;
@@ -568,7 +569,8 @@ async fn made_by(way: &WayIn, provider: &SandboxProvider, job: &JobId) -> Result
 /// Whether it was still there.
 async fn destroy(way: &WayIn, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
     let (id, on) = (sandbox.to_owned(), provider.id.clone());
-    let kept = way.record.read(move |store| crate::board::kept_sandbox_for(store, &Actor::Hub, &id, Some(&on))).await.map_err(|err| err.to_string())?;
+    let now = way.record.now();
+    let kept = way.record.read(move |store| crate::board::kept_sandbox_for(store, &Actor::Hub, &id, Some(&on), now)).await.map_err(|err| err.to_string())?;
     if kept.is_err() {
         return way.places.sandboxes.destroy_gone_ok(provider, sandbox).await;
     }
@@ -840,7 +842,7 @@ async fn stop(way: &WayIn, thread: &ThreadId, asked: StopArgs) -> Result<Value, 
             // that works, as `sandbox_destroy` weighs it.
             let now = way.record.now();
             let weighed = way.record.read(move |store| {
-                let (kept, job) = match crate::board::kept_sandbox_for(store, &who, &id, on.as_ref())? {
+                let (kept, job) = match crate::board::kept_sandbox_for(store, &who, &id, on.as_ref(), now)? {
                     Ok(kept) => kept,
                     Err(why) => return Ok(Some(why)),
                 };

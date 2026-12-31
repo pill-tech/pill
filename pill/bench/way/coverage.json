@@ -2673,6 +2673,12 @@
         "A1.node.node-skills"
       ]
     },
+    "node_diagnostics": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Reads a machine's last look at its disk, logs and stores; it runs in an isolated world, but came after WayBench v1.0.1's scenarios were frozen, so none covers it: a probe for the bench's next version."
+    },
     "node_disable_on_hub": {
       "kind": "command",
       "core": null,

@@ -5,12 +5,22 @@
 img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 /* Where it runs: a place's word ("Where new runs start", "Unavailable") wraps where it has no room, never cut. */
 .plp :is(.pkpv,.pka){overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+/* Beside a name longer than the list is wide, both wrap between their own words: the word keeps its longest whole (and room
+   for two of them, so it is not one to a line), the name takes the rest. Every name that fits takes its own width. An order
+   of providers is stacked, and wraps as it did (app.css `.pkfr`). */
+.bd .pkp.upop.plp:not(.pkp-lock,.hdp) .pkl{grid-template-columns:minmax(0,max-content) minmax(min-content,1fr)}
+.pkp.plp :not(.pkfr)>.pka{min-width:10ch;overflow-wrap:break-word;text-wrap:balance}
 /* A task's holders: a role's harness keeps its whole word, and a name with no room beside it wraps between its own, the
    lines under each other past its mark. Every name that fits takes its own width, as before. */
-.bd .pkp.plp.hdp:not(.pkp-lock) .pkl{grid-template-columns:minmax(0,max-content) minmax(max-content,1fr)}
-.pkp.plp.hdp .pkl :is(ui-listbox-item,[data-slot="listbox-item"]){padding-block:4px}
-.pkp.plp.hdp .pkn{min-width:0;white-space:normal;overflow-wrap:anywhere;text-wrap:pretty}
-.pkp.plp.hdp .pka{white-space:nowrap}
+.bd .pkp.plp.hdp:not(.pkp-lock) .pkl{grid-template-columns:minmax(0,max-content) minmax(min-content,1fr)}
+.pkp.plp.hdp .pka{min-width:0;white-space:nowrap}
+/* A holder with no harness to say beside it (someone outside, a system) has the whole row to be read in. The column of
+   harnesses is as wide as its longest word (`min-content`, over), never as this name on one line: that left the rest none. */
+.pkp.plp.hdp .pkn:only-child{grid-column:1/-1}
+/* The names of both lists, and the room over and under the ones on more than a line. A row of up to two lines is a pill;
+   a taller one keeps that corner, as a deeper one would cut into its first and last lines. */
+.pkp.plp .pkl :is(ui-listbox-item,[data-slot="listbox-item"]):not(.pkfr){padding-block:4px;border-radius:24px}
+.pkp.plp :not(.pkfr)>.pkn{min-width:0;white-space:normal;overflow-wrap:anywhere;text-wrap:pretty}
 
 /* ---- the choice line: the model chip, then where it runs (spec 7.2) ------------------------------------------------
    Never wraps. Where the two do not fit, thread/Picker.tsx steps the row they stand in (`data-pk-fit`): 1, the effort's

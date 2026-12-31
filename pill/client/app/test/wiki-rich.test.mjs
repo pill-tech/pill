@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
 
 const L = await load("wiki/wikiLinks");
@@ -219,15 +220,14 @@ test("linkify: URLs, pictures, embeds, tables and nested links are never corrupt
 
 // ------------------------------------------------------------------ hostile pages
 
-/** How long a call takes, in milliseconds: the best of five, so warming up or one slow moment on a shared machine is not a fault. */
-function timed(fn) {
-  let best = Infinity;
-  for (let k = 0; k < 5; k++) {
-    const t = performance.now();
-    fn();
-    best = Math.min(best, performance.now() - t);
+/** What is wrong with how long a call takes, or null: under 100 ms, as `inTime` reads it on a busy machine. */
+function late(run, what) {
+  try {
+    inTime(100, run, what);
+    return null;
+  } catch (e) {
+    return e.message;
   }
-  return best;
 }
 
 const KIB128 = 128 << 10;
@@ -308,8 +308,8 @@ test("a page written to stall the app: every parser reads 128 KiB in under 100 m
   for (const [name, parse] of Object.entries(parsers)) {
     for (const [kind, text] of Object.entries(HOSTILE)) {
       assert.ok(text.length >= KIB128 && text.length <= KIB128 + 64, `${kind}: ${text.length}`);
-      const ms = timed(() => parse(text));
-      if (ms >= 100) slow.push(`${name} on ${kind}: ${ms.toFixed(1)} ms`);
+      const said = late(() => parse(text), `${name} on ${kind}`);
+      if (said) slow.push(said);
     }
   }
   assert.deepEqual(slow, []);
@@ -442,8 +442,8 @@ test("refusal: diagrams written to stall the guard, just under the most a diagra
     assert.ok(text.length <= D.DIAGRAM_MOST, `${kind}: ${text.length}`);
     // Read in full: never cut short as too long.
     assert.notEqual(D.refusal(text), "too long", kind);
-    const ms = timed(() => D.refusal(text));
-    if (ms >= 100) slow.push(`${kind}: ${ms.toFixed(1)} ms`);
+    const said = late(() => D.refusal(text), kind);
+    if (said) slow.push(said);
   }
   assert.deepEqual(slow, []);
 });
@@ -639,9 +639,7 @@ test("diagrams: a title for whoever cannot see it, read a line at a time", () =>
   // Read once: the longest a diagram may be, of nothing but what is passed over.
   for (const unit of ["%%{init", "%%{init\n", "%%{a}%%", "%%{a}%%\n", "%%\n", "---\n", " ---\n", " \n", "a%"]) {
     const long = unit.repeat(Math.floor(D.DIAGRAM_MOST / unit.length));
-    const at = performance.now();
-    D.diagramKind(long);
-    assert.ok(performance.now() - at < 100, `${JSON.stringify(unit)}: ${Math.round(performance.now() - at)} ms`);
+    inTime(100, () => D.diagramKind(long), JSON.stringify(unit));
   }
 });
 
@@ -713,8 +711,7 @@ test("callouts: GitHub's five, a title, nested blocks, never in code", () => {
 test("callouts nested hundreds deep: cut out only four deep, the rest a quote, the whole page walked in under 100 ms", () => {
   const text = HOSTILE.nestedCallouts;
   assert.ok(text.split("\n").length > 350, "350+ levels");
-  const ms = timed(() => walk(text));
-  assert.ok(ms < 100, `${ms.toFixed(1)} ms`);
+  inTime(100, () => walk(text), "the walk");
   // Down the chain: a callout in each of the first four levels, then Markdown holding the rest.
   let body = text;
   for (let depth = 0; depth < S.CALLOUT_DEPTH_MOST; depth++) {

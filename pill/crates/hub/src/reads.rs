@@ -1362,7 +1362,8 @@ async fn read_bounded(record: &Record, with: &ReadWith<'_>, actor: &Actor, threa
                         _ => {}
                     }
                     let sight = sight_among_bounded(store, &caller, named)?;
-                    let observe = job.state.ended() && store.job_end_waits(&job, &caller.id)?;
+                    // Best effort, as [`job_output_read`]'s is.
+                    let observe = job.state.ended() && store.job_end_waits(&job, &caller.id).unwrap_or(true);
                     let stopper_seen = match &job.stopped_by {
                         Some(by) => stopper_seen_in(store, &sight, by)?,
                         None => false,
@@ -1774,6 +1775,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "plugins.available" => built_on_heap(|| answer_plugins_available(record, with, sight, name, args)),
         "harness.versions" => built_on_heap(|| answer_harness_versions(record, with, sight, name, args)),
         "node.capacity" => built_on_heap(|| answer_node_capacity(record, sight, name, args)),
+        "node.diagnostics" => built_on_heap(|| answer_node_diagnostics(record, with, sight, actor, name, args)),
         "settings.defaults" => built_on_heap(|| answer_settings_defaults(record, with, name, args)),
         other => Box::pin(std::future::ready(Err(format!("`{other}` is not one of the reads")))),
     }
@@ -2964,6 +2966,34 @@ async fn answer_node_capacity(record: &Record, sight: Box<Sight>, name: &str, ar
     Ok(json!({ "nodes": list }))
 }
 
+/// `node.diagnostics`, for [`read_seen_here`]: a machine's health, from what
+/// the hub holds: nothing asked of the machine, nothing changed. Of the
+/// workspace's own machines, those the reader's work reaches
+/// ([`Sight::machine`]), so never a contact's conversation nor across a
+/// sealed wall; of the Agent-Managed servers, only those the reader sees;
+/// never a sandbox (`node_diag::shown`).
+async fn answer_node_diagnostics(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::NodeDiagnosticsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    held_from_thread(record, actor, name, Held::Sealed).await?;
+    let nodes = with.places.and_then(|places| places.nodes.get()).ok_or("machines' health is read on the hub")?.list();
+    let reader = actor.clone();
+    let (rows, seer) = record
+        .read(move |store| Ok((store.all::<pill_proto::Node>()?, crate::agent_managed_nodes::seer_of(store, &reader)?)))
+        .await
+        .map_err(|err| err.to_string())?;
+    let rows: HashMap<pill_proto::NodeId, pill_proto::Node> = rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+    let list: Vec<Value> = nodes
+        .iter()
+        .filter(|n| sight.machine(&n.id) && crate::node_diag::shown(rows.get(&n.id), n, &seer))
+        .filter(|n| asked.node.as_ref().is_none_or(|want| want == &n.id))
+        .map(|n| crate::node_diag::of(n, with.now))
+        .collect();
+    if let (Some(want), true) = (&asked.node, list.is_empty()) {
+        return Err(format!("node {want} is not a paired machine"));
+    }
+    Ok(json!({ "nodes": list }))
+}
+
 /// `settings.defaults`, for [`read_seen_here`].
 async fn answer_settings_defaults(record: &Record, with: &ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
     let _: ReadAll = crate::tool_args::from_args(args).map_err(shape(name))?;
@@ -3063,12 +3093,14 @@ async fn job_output_read(record: &Record, sight: &Sight, asked: &pill_proto::rea
     let seer = sight.clone();
     // With the job, whether its end still waits on the caller: once
     // it does not, nothing can make it wait again, and a read of it
-    // has nothing to note.
+    // has nothing to note. Best effort: a caller's row or wakes that
+    // cannot be read never fail the read, and are taken as waiting
+    // (noting a read twice changes nothing).
     let found = record
         .read(move |store| {
             let Some(job) = store.find::<pill_proto::Job>(of.as_str())? else { return Ok(None) };
             let observe = match &reader {
-                Some(thread) if job.state.ended() => store.job_end_waits(&job, thread)?,
+                Some(thread) if job.state.ended() => store.job_end_waits(&job, thread).unwrap_or(true),
                 _ => false,
             };
             let stopper_seen = match &job.stopped_by {
@@ -3171,12 +3203,10 @@ async fn job_output_answer(
     // read never fails on it, nor waits for the writer; the note is
     // queued before the read answers, so the caller's next command
     // comes after it. Read while it runs, or once let go, nothing is.
-    if observe {
-        if let Some(caller) = caller {
-            let id = format!("job-observed:{}:{caller}", job.id);
-            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
-            record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
-        }
+    if let (true, Some(caller)) = (observe, caller) {
+        let id = format!("job-observed:{}:{caller}", job.id);
+        let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
+        record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
     }
     Ok(out)
 }
@@ -10875,7 +10905,7 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
         }

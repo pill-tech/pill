@@ -818,6 +818,8 @@ mod tests {
             }
         };
         whole();
+        // Nobody's to write, its owner included: another is put in its place.
+        std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, POLICY.replace("false", "true")).unwrap();
         whole();
         std::fs::create_dir(folder.join("an-older-build")).unwrap();

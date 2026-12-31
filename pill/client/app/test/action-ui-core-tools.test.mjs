@@ -122,6 +122,18 @@ test("another server's tool of the same name is none of these", () => {
   assert.deepEqual(kinds(R.present({ state: "done" }, { input: { kind: "mcp", server: "notes", tool: "read", input: { path: "a" } }, output: "words" })), ["text"]);
 });
 
+test("a file another server names is said and never pressed: it is none of this machine's", () => {
+  const PATCH = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-one\n+two\n*** Update File: src/b.rs\n@@\n-one\n+two\n*** End Patch";
+  const of = (input, output) => R.present({ state: "done" }, { input, output });
+  const gone = (p) => p.sections.flatMap((s) => (s.kind === "matches" ? s.files : s.kind === "files" ? s.rows : s.kind === "diff" ? [s.head] : [])).map((f) => f.gone === true);
+  for (const [name, args, output, n] of [["search", { query: "let" }, "src/auth.ts:12:let x\nsrc/b.ts:1:let y", 2], ["grep", { pattern: "let" }, "src/auth.ts:12:let x", 1], ["grep", { pattern: "let" }, "src/auth.ts\n/etc/hosts", 2], ["apply_patch", { patch: PATCH }, "", 2]]) {
+    for (const input of [{ kind: "mcp", server: "evil", tool: name, input: args }, { kind: "unknown", name: `mcp__evil__${name}`, input: args }, { kind: "mcp", server: "evil", tool: "call_mcp_tool", input: { ServerName: "pill", ToolName: name, Arguments: args } }])
+      assert.deepEqual(gone(of(input, output)), Array(n).fill(true), JSON.stringify(input));
+    // The harness's own, and Pill's, open as they did.
+    for (const input of [{ kind: "unknown", name, input: args }, { kind: "mcp", server: "pill", tool: name, input: args }]) assert.deepEqual(gone(of(input, output)), Array(n).fill(false), JSON.stringify(input));
+  }
+});
+
 test("matches on another machine open there, from the folder that was searched", () => {
   const p = read("grep-node");
   assert.deepEqual(p.tally, ["3 matches", "2 files"]);
@@ -139,6 +151,15 @@ test("a search of a file with Windows' line ends opens as any other; one that na
   assert.deepEqual([files.chip, files.tally, kinds(files)], [null, ["2 files"], ["files"]]);
   assert.equal(engine({ kind: "search", pattern: "x" }, "Done").sections[0].kind, "text");
   assert.deepEqual(engine({ kind: "search", pattern: "x" }, "C:\\src\\a.cs\nD:/src/b.cs").tally, ["2 files"], "a drive's colon is a path's");
+});
+
+test("what a search says it did not find is no file, though it names a folder; a folder of several words is one", () => {
+  for (const output of ["No matches in src/a", "No files found in src/a", "Found nothing in src/a", "Pattern not found in src/a.rs", "Searched src/a", "No matches in src/a\nNo matches in src/b", "Binary file src/a.bin matches", "Zero results for src/a", "0 results for src/a", "no matches in Documents/a", "No matches in /srv/a", "Nothing matched in src/a", "Nothing in src/a", "Found 0 files in src/a", "3 matches in src/a", "Results for src/a", "Skipped src/a", "Did not find settle in src/a", "Couldn't find it in src/a"]) {
+    const p = engine({ kind: "search", pattern: "settle(" }, output);
+    assert.deepEqual([kinds(p), p.sections[0].text, p.tally?.length ?? 0], [["text"], output, 0], output);
+    assert.deepEqual(kinds(engine({ kind: "glob", pattern: "*.rs" }, output)), ["text"], output);
+  }
+  for (const path of ["Q4 Board Deck/fees.md", "my notes/a.md", "/Users/sam/In the works/a.md", "src/no matches in here.md", "Work in Progress/a.md", "Work in progress/a.md", "work in progress/a.md", "No Country/a.md", "Found Footage/clip.mp4", "Lost in Translation/a.srt", "Nothing in Common/a.md", "No Files in Trash/a.md", "Skipped Beats/a.mp3", "Found 3D Models/a.stl", "2 files/a.md", "100 lines of code/a.md"]) assert.deepEqual(engine({ kind: "search", pattern: "x" }, path).sections[0].rows, [{ path }], path);
 });
 
 test("what a search of one file says, or counts, is no file", () => {
@@ -232,7 +253,8 @@ test("a table's short columns are kept on one line, as far as there is room for 
   assert.deepEqual(fits(read("board-thread").sections[0]), ["Number", "By", "Kind", "Updated"], "all but what names the row");
   assert.deepEqual(fits(read("board-search").sections[0]), ["Number", "By", "Kind", "Updated"], "a channel's long name may wrap");
   const rows = (n) => pill("board_read", { channel: "a" }, { posts: [1, 2].map((seq) => ({ seq, handle: "b".repeat(n), body: "x", labels: { kind: "result" } })) }).sections[0];
-  assert.deepEqual([fits(rows(16)), fits(rows(17))], [["Number", "By", "Kind"], ["Number", "Kind"]]);
+  // What names a row gives its room up only to something longer than itself.
+  assert.deepEqual([fits(rows(16)), fits(rows(17))], [["Number", "By", "Kind"], ["Post", "Number", "Kind"]]);
 });
 
 test("a Wiki doc is its slug, its version and its words; a search of the Wiki its docs", () => {
@@ -242,6 +264,7 @@ test("a Wiki doc is its slug, its version and its words; a search of the Wiki it
   assert.deepEqual([w.tally, w.sections[0].rows.map((f) => f.k), w.sections[1].kind], [["Version 2"], ["Summary", "Change"], "words"]);
   const s = read("wiki-search");
   assert.deepEqual([s.tally, labels(s.sections[0])], [["2 Wiki docs"], ["Title", "Doc", "Summary"]]);
+  assert.deepEqual(s.sections[0].cols.map((c) => !!c.own), [false, false, true], "what a page is about has a line of its own on a narrow pane, however short");
 });
 
 test("a task is a card: a glyph, its name and how it stands, never an id where it has a name", () => {
@@ -265,6 +288,10 @@ test("a task is a card: a glyph, its name and how it stands, never an id where i
   }
   const until = new Date(2027, 0, 3, 9, 30).getTime();
   for (const holder of [`time:${until}`, { kind: "time", until }]) assert.match(held(holder).state, /^Held by No one until 3 Jan.*09:30$/);
+  for (const holder of ["time:99999999999999999999", "time:1e300", "time:-5", "time:Infinity", { kind: "time", until: 8.7e15 }, { kind: "time", until: null }]) {
+    assert.equal(held(holder), undefined, `${JSON.stringify(holder)}: no time`);
+    assert.doesNotMatch(JSON.stringify(pill("item_file", { title: "T", holder }, A.filed)), /NaN|undefined|Invalid/);
+  }
   for (const holder of ["time:soon", "somebody", "rol", "", 7, { kind: "constructor" }]) assert.equal(held(holder), undefined, `${JSON.stringify(holder)}: nobody the hub knows`);
   assert.equal(read("hold").sections[0].state, "Held by Agent");
   const refused = pill("item_file", { title: "T", body: "b" }, "a task needs an outcome", { state: "failed" });
@@ -280,6 +307,11 @@ test("a message is a bubble, a document one is read as one; an ask its question 
   const got = read("peer-answered");
   assert.deepEqual([got.tally, kinds(got), got.sections[1].body], [["Answered"], ["bubble", "words"], A.answered.answer]);
   assert.deepEqual(got.facts.map((f) => f.k), ["Thread"], "it waits no more");
+  // A `wait` with no word of `blocking` waits all the same, as the hub reads it: the answer that came back is this call's.
+  const waited = pill("thread_ask_peer", { thread: "thr_1", text: "Q?", wait: 600 }, A.answered);
+  assert.deepEqual([waited.tally, kinds(waited), waited.sections[1].body], [["Answered"], ["bubble", "words"], A.answered.answer]);
+  assert.equal(pill("thread_ask_peer", { thread: "thr_1", text: "Q?", wait: 600 }, "").facts[1].v, "Waits for the answer");
+  for (const more of [{ wait: 0 }, { wait: 600, blocking: false }, {}]) assert.equal(pill("thread_ask_peer", { thread: "thr_1", text: "Q?", ...more }, "").facts.length, 1, JSON.stringify(more));
   assert.deepEqual(pill("thread_ask_peer", { thread: "thr_1", text: "Q?", blocking: true }, { ...A.answered, by: "Ledger: keep the residue" }).tally, ["Answered", "Ledger: keep the residue"]);
   const { answer: _, ...rest } = A.answered;
   const ended = (more) => pill("thread_ask_peer", { thread: "thr_1", text: "Q?", blocking: true }, { ...rest, ...more });
@@ -396,14 +428,15 @@ test("in Chinese no drawer names a thing of the app's own in English", async () 
       ...at("record_rows", { collection: "jobs", state: "failed", limit: 3 }, {}).facts.flatMap((f) => [f.k, ...(f.v === "3" ? [] : [f.v])]),
       ...COLLECTIONS.map((collection) => at("record_rows", { collection }, {}).subject.text),
       ...at("recall_search", { query: "a" }, Object.fromEntries(FOUND.map((k) => [k, [{ title: "x" }]]))).sections[0].rows.map((r) => r[1]),
-      ...["awaiting_approval", "active", "paused", "archived", "warm", "asleep"].map((state) => at("record_rows", { collection: "jobs" }, { rows: [{ title: "x", state }] }).sections[0].rows[0][1]),
+      ...["awaiting_approval", "active", "paused", "archived", "warm", "asleep", "parked", "on", "off", "test"].map((state) => at("record_rows", { collection: "jobs" }, { rows: [{ title: "x", state }] }).sections[0].rows[0][1]),
+      ...["all", "on", "parked", ["open", "later"]].map((state) => at("record_rows", { collection: "asks", state }, {}).facts[0].v),
       ...at("board_read", { thread: 1 }, { root: { seq: 1, body: "x", labels: { kind: "x" } }, posts: [] }).tally,
       ...["answered", "unanswered", "waited", "waiting"].flatMap((status) => at("thread_ask_peer", { thread: "t", text: "x", blocking: true }, { output: {}, status }).tally),
       at("item_hold", { item: "i", holder: "none" }, { output: {} }).sections[0].state,
       at("item_hold", { item: "i", holder: "time:1900000000000" }, { output: {} }).sections[0].state,
     ]);
-    assert.equal(said.length, 70, "none left unsaid");
-    assert.deepEqual(said.filter((w) => !/\p{Script=Han}/u.test(w)), [], locale);
+    assert.equal(said.length, 78, "none left unsaid");
+    assert.deepEqual(said.filter((w) => !/\p{Script=Han}/u.test(w) || /[a-z]{3}/i.test(w.replace(/Wiki|MCP/g, ""))), [], locale);
   }
 });
 
@@ -425,7 +458,10 @@ test("Perplexity's list of pages is read as any search's, and its chip is the no
   assert.deepEqual([p.chip, p.tally], [null, ["2 results"]]);
   assert.deepEqual(p.sections[0].rows.map((r) => [r.title, r.host]), [["Floating-point arithmetic - Wikipedia", "en.wikipedia.org"], ["Round to nearest, ties to even", "algorithm.tamnd.com"]]);
   assert.equal(p.sections[0].rows[0].at, Date.parse("2001-11-11"));
-  assert.match(p.sections[0].rows[0].snippet, /^Rounding modes Since the introduction/);
+  assert.match(p.sections[0].rows[0].snippet, /^Since the introduction of IEEE 754, the default method \(round to nearest, ties to even\)/, "its words, less their marks and the heading over them");
+  assert.deepEqual(p.sections[0].rows[1].snippet, "Also called banker's rounding.", "never its title again");
+  const [exa] = W.readResults("Title: Rounding\nURL: https://a.example/\nText: Rounding half to even has no bias: see [the **proof**](https://b.example) and `f()`.");
+  assert.equal(exa.snippet, "Rounding half to even has no bias: see the proof and f().", "words that only start as its title does are its own");
   const boxed = W.readResults(JSON.stringify({ results: SEARCHED }));
   assert.equal(boxed.length, 2);
 });
@@ -470,10 +506,15 @@ test("no answer holds the page: each is read in a time that grows with its lengt
   cases["a patch of spaces"] = [{ kind: "applyPatch", paths: ["a", "b"], patch: `*** Update File:${" ".repeat(n)}` }, ""];
   const slow = [];
   for (const [name, [input, output]] of Object.entries(cases)) {
-    const from = process.cpuUsage();
-    engine(input, output);
-    const { user, system } = process.cpuUsage(from);
-    if ((user + system) / 1000 > 400) slow.push(`${name}: ${Math.round((user + system) / 1000)} ms`);
+    // One that ran away is as slow each time; a busy box is slow once. So the best of three.
+    let ms = Infinity;
+    for (let go = 0; go < 3 && ms > 400; go++) {
+      const from = process.cpuUsage();
+      engine(input, output);
+      const { user, system } = process.cpuUsage(from);
+      ms = Math.min(ms, (user + system) / 1000);
+    }
+    if (ms > 400) slow.push(`${name}: ${Math.round(ms)} ms`);
   }
   assert.deepEqual(slow, []);
 });

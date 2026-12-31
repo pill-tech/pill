@@ -723,6 +723,53 @@ async fn a_vm_has_the_network_it_is_given_never_wider_than_the_nodes_and_boots_a
     assert_eq!(net.mac, mac, "the same address for the VM's whole life");
 }
 
+/// A VM whose network changed while it slept has its state's mark taken off, once
+/// its folder has been looked at: where a VMM left a link for the state, the VM does
+/// not boot and nothing goes where the link leads; with its own state back it boots
+/// cold, never with the network it had.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_network_takes_nothing_from_where_a_link_for_the_state_leads() {
+    use pill_node::vm::driver::SAVED;
+    use pill_proto::vm::VmNetwork;
+    let driver = MockDriver { net: Some(PathBuf::from("/opt/pill/pill-vm-net")), ..MockDriver::new() };
+    let w = world(driver, true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000000N";
+    let folder = w.folder(key);
+    let id = w.vm.assign(&isolation(key), &folder).unwrap();
+    run_in(&w.vm, &id, "true").await;
+    w.clock.advance(6 * 60_000);
+    w.vm.tick().await;
+    assert_eq!(state_of(&w, &id), VmState::Sleeping);
+    let instance = w.scratch.0.join("vm").join("instances").join(&id);
+    let (state, aside, outside) = (instance.join("state"), instance.join("aside"), w.scratch.0.join("outside"));
+    assert!(state.join(SAVED).exists(), "it slept with its state saved");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join(SAVED), "not the VM's").unwrap();
+    std::fs::rename(&state, &aside).unwrap();
+    std::os::unix::fs::symlink(&outside, &state).unwrap();
+
+    w.vm.assign(&Isolation { network: Some(VmNetwork::OFF), ..isolation(key) }, &folder).unwrap();
+    let boots_before = boots(&w, &id);
+    let (socket, vm) = (w.vm.exec_socket(), id.clone());
+    let ran = tokio::task::spawn_blocking(move || {
+        let request = Request { vm, argv: vec!["/bin/true".into()], cwd: String::new(), env: Default::default() };
+        exec::run(&socket, &request, std::io::empty(), &mut std::io::sink(), &mut std::io::sink()).map(|exit| exit.shell_code())
+    })
+    .await
+    .unwrap();
+    assert!(!matches!(ran, Ok(0)), "{ran:?}");
+    assert_eq!(boots(&w, &id), boots_before, "it was booted");
+    assert_eq!(std::fs::read_to_string(outside.join(SAVED)).unwrap(), "not the VM's");
+
+    std::fs::remove_file(&state).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    run_in(&w.vm, &id, "true").await;
+    assert!(matches!(w.driver.did().iter().rev().find(|d| matches!(d, Did::Boot { .. })), Some(Did::Boot { restored: false, .. })), "{:?}", w.driver.did());
+    assert!(w.driver.networks.lock().unwrap().last().cloned().expect("a boot").0.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_driver_that_gives_no_network_device_boots_loopback_only_and_says_so() {
     use pill_proto::vm::VmNetwork;

@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
@@ -209,6 +210,28 @@ async function holdToasts(app, on = true) {
   }
   await app.run(`(document.querySelector('.u-toast-stack')?.dispatchEvent(new PointerEvent(${J(on ? "pointerenter" : "pointerleave")}, { pointerType: 'mouse' })), true)`);
 }
+/** How long a copy button shows its tick (`CopyId.tsx`). */
+const TICK_MS = Number(/^const TICK_MS = (\d+);$/m.exec(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/CopyId.tsx"), "utf8"))?.[1]);
+/**
+ * Holds the ticks of the copies made from now on, so a loaded machine never sees one clear itself before it is read;
+ * `false` lets go: each held tick's own timer runs at once.
+ */
+async function holdTicks(app, on = true) {
+  assert.ok(TICK_MS > 0, "CopyId.tsx's TICK_MS");
+  await app.run(on
+    ? `(() => {
+      const wait = window.setTimeout, held = [];
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== ${TICK_MS}) return wait(run, ms, ...rest);
+        const id = wait(run, 3_600_000, ...rest);
+        held.push([id, run]);
+        return id;
+      };
+      window.__letTicks = () => { window.setTimeout = wait; for (const [id, run] of held) { clearTimeout(id); run(); } return held.length; };
+      return true;
+    })()`
+    : `(window.__letTicks(), true)`);
+}
 /** Every copy button's words, what the toast says: none hold an ID. */
 const shown = `[document.querySelector('${CARD} .u-toast-t')?.textContent ?? '', ...[...document.querySelectorAll('.cpi')].flatMap((b) => [b.textContent, b.getAttribute('aria-label') ?? '', b.getAttribute('title') ?? ''])].join('\\n')`;
 /**
@@ -284,11 +307,13 @@ async function byTouch(app) {
 
 async function clickCopy(app, selector, id, words) {
   await app.run(`window.__copied = []`);
+  await holdTicks(app);
   await app.run(`document.querySelector(${J(selector)}).click()`);
   await app.until(`${copied}.length === 1`);
   assert.deepEqual(await app.run(copied), [id], `${selector} copies its own ID`);
   assert.equal(await app.until(`(${toast}) === ${J(words)} && (${toast})`), words);
   assert.equal(await app.run(`document.querySelector(${J(selector)}).dataset.copied`), "true", "the tick shows it was copied");
+  await holdTicks(app, false);
 }
 
 /** Copy thread ID from the head's More, by real clicks on More and on the item (U2-B, 7.2). */
@@ -380,19 +405,20 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
 
     // A sidebar row: Copy ID in its `···` menu (the row's one action on hover or focus), and a press on it is not the row's.
     const sideRow = `[...document.querySelectorAll('.col li.trw')].find((li) => li.querySelector('.row .one')?.textContent === ${J(lead.title)})`;
+    // The seed's threads are still at work, so the list may be drawn again between two calls: a row is waited for and
+    // read (`read`, given it as `li`) in the same step, never found in one call and read in the next.
+    const onRow = async (li, read) => (await app.until(`(() => { const li = ${li}; return li?.querySelector('.ra .row-more') ? { v: (${read})(li) } : null; })()`)).v;
     const chooseInRowMenu = async (li, label) => {
-      await app.run(`(${li}).querySelector('.ra .row-more').click()`);
-      await app.until(`!!document.querySelector('.rmn:popover-open')`);
-      await app.run(`[...document.querySelectorAll('.rmn:popover-open .mi')].find((m) => m.textContent.trim() === ${J(label)}).click()`);
+      await onRow(li, `(li) => li.querySelector('.ra .row-more').click()`);
+      await app.until(`(() => { const mi = [...document.querySelectorAll('.rmn:popover-open .mi')].find((m) => m.textContent.trim() === ${J(label)}); if (!mi) return false; mi.click(); return true; })()`);
     };
-    await app.until(`!!(${sideRow})?.querySelector('.ra .row-more')`);
-    assert.equal(await app.run(`(${sideRow}).querySelector('.ra .row-more').getAttribute('aria-label')`), `More actions for ${lead.title}`);
-    assert.equal(await app.run(`!!(${sideRow}).querySelector('.ra .cpi')`), false, "no Copy ID icon on the row: it is in the menu");
-    assert.equal(await app.run(`(${sideRow}).querySelector('.ra .row-more svg').getAttribute('class')`), "ic s", "a row's icon is the small one");
+    const own = await onRow(sideRow, `(li) => ({ label: li.querySelector('.ra .row-more').getAttribute('aria-label'), copy: !!li.querySelector('.ra .cpi'), icon: li.querySelector('.ra .row-more svg').getAttribute('class') })`);
+    assert.equal(own.label, `More actions for ${lead.title}`);
+    assert.equal(own.copy, false, "no Copy ID icon on the row: it is in the menu");
+    assert.equal(own.icon, "ic s", "a row's icon is the small one");
     // Another row's copy, from the lead: its own ID, and the row does not open.
     const otherRow = `[...document.querySelectorAll('.col section[aria-label=Discussions] li.trw')].find((li) => li.querySelector('.ra .row-more') && !li.querySelector('.row[aria-current]'))`;
-    await app.until(`!!(${otherRow})`);
-    const otherName = await app.run(`(${otherRow}).querySelector('.row .one').textContent`);
+    const otherName = await onRow(otherRow, `(li) => li.querySelector('.row .one').textContent`);
     const otherAt = `[...document.querySelectorAll('.col section[aria-label=Discussions] li.trw')].find((li) => li.querySelector('.row .one')?.textContent === ${J(otherName)})`;
     await app.run(`window.__copied = []`);
     await chooseInRowMenu(otherAt, "Copy ID");
@@ -402,8 +428,8 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
     assert.ok(await app.run(`location.hash.includes(${J(lead.id)})`), "the row did not open");
 
     // Its drag: held from the `···` press until that pointer lets go or is cancelled; never another's.
-    const held = await app.run(`(() => {
-      const li = ${sideRow}; const b = li.querySelector('.ra .row-more');
+    const held = await onRow(sideRow, `(li) => {
+      const b = li.querySelector('.ra .row-more');
       const down = (pointerId, button = 0) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button, pointerId, pointerType: 'touch' }));
       const out = {};
       down(5); out.pressed = li.draggable;
@@ -412,16 +438,16 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
       down(6); window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 6 })); out.letGo = li.draggable;
       down(7, 2); out.rightButton = li.draggable;
       return out;
-    })()`);
+    }`);
     assert.deepEqual(held, { pressed: false, otherLetGo: false, cancelled: true, letGo: true, rightButton: true });
 
     // A long swipe: Settle takes the room; the `···` and More give it up.
-    const long = await app.run(`(() => {
-      const li = ${sideRow}; li.dataset.sw = 'move'; li.dataset.swFull = '';
+    const long = await onRow(sideRow, `(li) => {
+      li.dataset.sw = 'move'; li.dataset.swFull = '';
       const d = (s) => getComputedStyle(li.querySelector(s)).display;
       const out = { menu: d('.ra .row-more'), more: d('.ra .sw-more'), settle: d('.ra .stl') };
       delete li.dataset.sw; delete li.dataset.swFull; return out;
-    })()`);
+    }`);
     assert.equal(long.menu, "none", `the row's menu hides on a long swipe: ${J(long)}`);
     assert.equal(long.more, "none", `More hides on a long swipe: ${J(long)}`);
     assert.notEqual(long.settle, "none", "Settle stays");
@@ -1093,6 +1119,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
     const rank = await app.run(`(${first}).querySelector(':scope > .ogh').getBoundingClientRect().left`);
     await app.run(`window.__copied = []`);
     await app.run(`((${first}).querySelector(':scope > .cpr').setAttribute('data-test-copy', ''), true)`);
+    await holdTicks(app);
     await realClick(app, "[data-test-copy]");
     await app.until(`${copied}.length === 1`);
     assert.deepEqual(await app.run(copied), [firstId]);
@@ -1101,6 +1128,7 @@ test("the sidebar's Outcomes on a desktop: Copy ID only on hover, keyboard focus
     await away();
     assert.equal(await app.run(`(${first}).querySelector(':scope > .cpr').dataset.copied`), "true", "the tick");
     assert.equal(await app.run(seenOf(first)), "1", "its tick holds it shown");
+    await holdTicks(app, false);
     await app.until(`${seenOf(first)} === '0'`, 5_000);
 
     // A settled outcome: its copy at the row's end, on hover only; clicked, it copies and opens nothing.

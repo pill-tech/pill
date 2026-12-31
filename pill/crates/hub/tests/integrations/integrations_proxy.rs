@@ -522,20 +522,32 @@ async fn a_thread_runs_an_integration_another_machine_keeps_and_no_secret_travel
     assert!(!listed.to_lowercase().contains("orbix"), "{listed}");
 
     // A read-only grant runs GitHub's reads alone
-    // (`runtime.tier_subcommands.read_only`), never a write or `gh api`.
+    // (`runtime.tier_subcommands.read_only`), `gh api` as a GET among them,
+    // never a write.
     w.grant("github", "read_only");
     // Both profiles are the place's again: a call names one.
     let several = w.refused(EXEC_TOOL, json!({ "integration": "github", "args": ["pr", "list"] })).await;
     assert!(several.contains("name one") && several.contains("work") && several.contains("orbix"), "{several}");
-    for read in [&["pr", "list"][..], &["auth", "status"], &["run", "view", "42", "--log-failed"]] {
+    for read in [&["pr", "list"][..], &["auth", "status"], &["run", "view", "42", "--log-failed"], &["api", "user"], &["api", "repos/o/r/pulls?state=closed", "--paginate", "--jq", ".[].number"]] {
         let call = w.call(EXEC_TOOL, json!({ "integration": "github", "profile": "work", "args": read })).await;
         let order = w.studio_runs_for(&call, "ok\n").await;
         assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.argv == words(read)), "{read:?}: {:?}", order.op);
         assert_eq!(w.result(&call).await.error, None, "{read:?} runs at read-only");
     }
-    for write in [&["pr", "create", "--title", "x"][..], &["issue", "close", "7"], &["api", "user"], &["api", "-X", "DELETE", "/repos/o/r"], &["secret", "set", "TOKEN"], &["repo", "delete", "o/r", "--yes"]] {
+    for write in [&["pr", "create", "--title", "x"][..], &["issue", "close", "7"], &["secret", "set", "TOKEN"], &["repo", "delete", "o/r", "--yes"]] {
         let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": "work", "args": write })).await;
         assert!(why.contains("read-only"), "{write:?}: {why}");
+    }
+    for (write, flag) in [
+        (&["api", "-X", "DELETE", "/repos/o/r"][..], "-X"),
+        (&["api", "/repos/o/r", "-iXDELETE"], "-X"),
+        (&["api", "/repos/o/r", "--method=PATCH"], "--method"),
+        (&["api", "/repos/o/r/issues", "-f", "title=x"], "-f"),
+        (&["api", "/repos/o/r/issues", "-Ftitle=x"], "-F"),
+        (&["api", "graphql", "--input", "-"], "--input"),
+    ] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": "work", "args": write })).await;
+        assert!(why.contains(&format!("the flag `{flag}` is blocked for `api`")), "{write:?}: {why}");
     }
 
     // A revoked machine is never sent a run.
@@ -2363,6 +2375,9 @@ fn levelled(plugins: &Path, id: &str, tiers: &[&str], listed: Option<Value>) {
     // ops their narrowed levels no longer offer.
     manifest.as_object_mut().unwrap().remove("provides");
     manifest.as_object_mut().unwrap().remove("adapters");
+    // Nor its flags held to one level, which needs that level offered and
+    // one above it.
+    manifest["runtime"]["blocked_flags"].as_array_mut().unwrap().retain(|flag| flag.get("tier").is_none());
     // Only the lists the test gives: never GitHub's own, whose levels
     // these copies do not offer.
     manifest["auth"].as_object_mut().unwrap().remove("permissions");

@@ -130,21 +130,40 @@ test("media and places in words, as pure functions: what may be shown, what it i
   assert.equal(where({ on: "element", name: "view rd-ask-bk-2", selector: "h1", quote: "Hello" }), "View, “Hello”", "a view without a title never by its id");
 });
 
+/**
+ * What `read` returns, its quickest run under 50 ms: run again until one is, or until two seconds have gone in running.
+ * A busy machine holds up a few runs; a slow (quadratic) one is slow every time.
+ */
+function readFast(read, what) {
+  let said;
+  let quickest = Infinity;
+  let spent = 0;
+  while (quickest >= 50 && spent < 2_000) {
+    const started = performance.now();
+    said = read();
+    const took = performance.now() - started;
+    quickest = Math.min(quickest, took);
+    spent += took;
+  }
+  assert.ok(quickest < 50, `${what}: ${quickest}ms at best`);
+  return said;
+}
+
 test("a view's page: a whole document or a fragment, told apart in linear time", async () => {
   const V = await load("viz/view");
   // Many comments before a fragment, or one never closed: a lazy match inside a repeated group tried every way of
   // splitting them (exponential); read one way only, it is linear.
   for (const html of ["<!---->".repeat(50) + "<div>ok</div>", "<!---->".repeat(20_000) + "<div>ok</div>", "<!--".repeat(20_000), "<!-- -".repeat(20_000) + "<p>x</p>"]) {
-    const t0 = performance.now();
-    assert.equal(V.isWholeDoc(html), false, html.slice(0, 40));
-    V.viewPage({ id: "v", html, height: 100 }, null, "tok", true);
-    assert.ok(performance.now() - t0 < 50, `linear: ${html.slice(0, 20)}… ${Math.round(performance.now() - t0)}ms`);
+    const whole = readFast(() => {
+      const is = V.isWholeDoc(html);
+      V.viewPage({ id: "v", html, height: 100 }, null, "tok", true);
+      return is;
+    }, `linear: ${html.slice(0, 20)}…`);
+    assert.equal(whole, false, html.slice(0, 40));
   }
   const doc = '<!-- a -->\n<!-- b --->\n<!DOCTYPE html><html data-mode="dark" class="x"><head><title>T</title></head><body>hi</body></html>';
-  const t0 = performance.now();
-  assert.equal(V.isWholeDoc(doc), true);
-  const page = V.viewPage({ id: "v", html: doc, height: 100 }, null, "tok", false);
-  assert.ok(performance.now() - t0 < 50, "a whole document, read at once");
+  const [whole, page] = readFast(() => [V.isWholeDoc(doc), V.viewPage({ id: "v", html: doc, height: 100 }, null, "tok", false)], "a whole document, read at once");
+  assert.equal(whole, true);
   assert.ok(page.startsWith('<!doctype html><html data-mode="light"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"'), "the app's policy first, in the app's theme");
   assert.equal((page.match(/<!doctype/gi) ?? []).length, 1, "its own doctype taken off");
   for (const yes of ["<html>", "<HTML lang=en>", "  <body class=x>", "<head/>", "<!doctype html>", "<!---->\n<html>"]) assert.equal(V.isWholeDoc(yes), true, yes);

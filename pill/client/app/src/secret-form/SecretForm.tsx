@@ -77,7 +77,7 @@ export function faultOf(e: unknown): Fault {
     if (no.why === "app") return wrong(no.words);
     // Too many tries from here, none of them this link's: it is as good as it was.
     if (no.why === "wait") return wrong(no.words, true);
-    // Not read just then, and nothing tried: it is as good as it was too.
+    // Not read just then, too many forms open, or sent too slowly, and nothing tried: it is as good as it was too.
     if (no.why === "unread") return wrong(say("fault.notRead"), true);
     // The hub says one thing of both (`secret_intake.rs`, `EXPIRED`): a link pressed again once answered never reads as late.
     if (/expired or was used/.test(m)) return over("expiredOrUsed");

@@ -1010,6 +1010,7 @@ export const actions: Translated<typeof en> = {
   "tool.agentNodeList": "列出代理管理的伺服器",
   "tool.agentNodeDetach": "中斷伺服器連線",
   "tool.nodeCapacity": "讀取機器容量",
+  "tool.nodeDiagnostics": "讀取機器健康狀況",
   "tool.hubResetPlan": "讀取重設計畫",
   "tool.placesTargets": "列出可以執行的位置",
   "tool.sandboxesList": "列出沙箱",

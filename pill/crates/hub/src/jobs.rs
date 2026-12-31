@@ -12244,6 +12244,15 @@ esac
     /// what a loaded machine takes. Only a failing test ever waits it out.
     const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
+    /// Waits until the hub is done with sandbox job `job`: the last it does,
+    /// a little after the job's end is recorded and its own notes of it are
+    /// let go of ([`Jobs::sandbox_job_ended_as`]). Until then a sweep takes
+    /// it for one this hub runs still, and passes over what is noted of it.
+    #[cfg(target_os = "linux")]
+    async fn let_go_of(jobs: &Jobs, job: &JobId) {
+        comes_true("the hub is done with the job", || !jobs.held_here().contains(job)).await;
+    }
+
     /// Waits until `done`, looking often; one that never comes true within
     /// [`LONGEST_WAIT`] fails the test there, saying `what`, never carried
     /// on from as if it had.
@@ -12937,6 +12946,7 @@ esac
         let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
         let held = emptied(|| ledger.all()).await;
         assert!(held.is_empty(), "the member's once its end is recorded: {held:?}");
+        let_go_of(&jobs, &job).await;
         jobs.sweep().await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(lines(&plugin.join("destroyed")).is_empty());
@@ -15851,6 +15861,7 @@ esac
                 assert_eq!(row.state, JobState::Done, "{row:?}");
                 let kept = row.sandbox_id.clone().expect("kept");
                 assert!(emptied(|| ledger.all()).await.is_empty(), "let go of before it is noted again");
+                let_go_of(&jobs, &keeper).await;
                 std::fs::write(plugin.join("fail-destroy"), "").unwrap();
                 ledger.add(crate::sandboxes::Leased { provider: row.placement.as_ref().unwrap().provider.to_string(), sandbox: kept.clone(), job: keeper.to_string(), doomed: false, kept: true });
                 jobs.sweep().await;
@@ -28463,7 +28474,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let second = fetch_on_the_machine(&mut w, &jobs, &two, "prj_a", Some(&b), None, |_| {}).await;
         assert_eq!(second.got.clone().unwrap(), Some(git.clone()), "{}", second.said);
         assert_eq!(machine.pieces.load(Ordering::Relaxed), before, "nothing is read");
-        assert_eq!(second.said, "sandbox: packing the folder on its machine\nsandbox: clean tree cached; skipped upload\nsandbox: packing its folder said: 1 secret-named file was not sent: .npmrc\n");
+        assert_eq!(second.said, "sandbox: packing the folder on its machine\nsandbox: clean tree cached; skipped upload\nsandbox: packing its folder said: 1 file named as a secret or startup item was not sent: .npmrc\n");
         assert_eq!(second.tree(), first.tree());
         assert!(names_in(&w.machine_packs(&two)).is_empty(), "nothing was packed");
 

@@ -34,7 +34,8 @@ const MIME: Record<string, string> = {
 
 /** A file's type by its name, for a file that is no deliverable yet: the adapters decide by name and type together. */
 export function mimeOfName(name: string): string {
-  return MIME[extensionOf(name)] ?? "application/octet-stream";
+  const ext = extensionOf(name);
+  return Object.hasOwn(MIME, ext) ? MIME[ext]! : "application/octet-stream";
 }
 
 /**

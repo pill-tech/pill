@@ -44,6 +44,10 @@ actionlint runs `shellcheck` and `pyflakes` from `PATH` on `run:` scripts when t
 - **Read-only**: lint only. `-init-config` (and `--init-config`), which writes `.github/actionlint.yaml`, is refused.
 - **Standard**: lint, and `-init-config`.
 
+actionlint has no subcommands, and reads every word after its first file as another file, so its flags come first. A level's
+list (`runtime.tier_subcommands`) reads the first word alone and takes no leading flag, so none can hold it: a Read-only
+grant runs actionlint only on a profile whose own level is Read-only.
+
 ## Checks
 
 - argv only: `runtime.command` is the bare program name; nothing runs through a shell.

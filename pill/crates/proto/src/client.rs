@@ -1692,7 +1692,8 @@ pub enum FeedFrame {
     /// or as the system's own on a desktop app. Kept nowhere.
     Notify(crate::notifications::ClientNotification),
     /// Notifications with this collapse id leave the screen: their ask was
-    /// answered, their notice read. For a client that takes them.
+    /// answered, their notice read. An empty one names none, and only the
+    /// badge is set. For a client that takes them.
     NotifyDismiss(crate::notifications::NotifyDismiss),
     /// One key of a View's store changed: a key of the member's own store
     /// (`scope: "member"`, its `window.localStorage` included) to that

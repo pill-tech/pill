@@ -600,12 +600,13 @@ async fn ledger_trial(w: &mut LedgerWorld<'_>, rng: &mut Rng, reached: &mut Ledg
 /// (the one in `flight/`) is noted in `overlaps`: two staging sandboxes at
 /// once. Beside it, `destroy-fails`: every `destroy` fails. Each sandbox
 /// made is noted in `made`, each destroyed in `destroyed`; when it was made,
-/// and first asked to be destroyed, by the times of `times/<id>.made` and
-/// `times/<id>.ended`.
+/// and its first `destroy` ended (failed or not), by the times of
+/// `times/<id>.made` and `times/<id>.ended`.
 #[cfg(unix)]
 const WARM: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root" "$here/bases" "$here/times"
 c="$1"; shift
+ended() { [ -e "$here/times/$1.ended" ] || : > "$here/times/$1.ended"; }
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
 describe) echo '{"api":1,"name":"Warm Lab","create":["project","ttl","from","inbound","isolated"],"fields":{"warm_bases":true}}' ;;
@@ -616,11 +617,10 @@ create)
 status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"running\"}" ;;
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || exit 1; exec "$@" ;;
 destroy) shift
-  [ -e "$here/times/$1.ended" ] || : > "$here/times/$1.ended"
   if [ "$(cat "$here/flight/id" 2>/dev/null)" = "$1" ]; then rm -rf "$here/flight"; fi
-  if [ -f "$here/destroy-fails" ]; then echo '{"error":{"code":"unavailable","message":"down"}}'; exit 1; fi
-  [ -d "$root/$1" ] || gone
-  rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
+  if [ -f "$here/destroy-fails" ]; then ended "$1"; echo '{"error":{"code":"unavailable","message":"down"}}'; exit 1; fi
+  [ -d "$root/$1" ] || { ended "$1"; gone; }
+  rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; ended "$1"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
 warm) sub="$1"; shift
   case "$sub" in
   list) items=""; for b in "$here"/bases/*; do [ -e "$b" ] || continue; items="$items${items:+,}{\"name\":\"$(basename "$b")\",\"state\":\"ready\"}"; done

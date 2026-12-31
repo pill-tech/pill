@@ -3165,6 +3165,58 @@ fn firebase_reads_alone_at_read_only() {
     }
 }
 
+/// Trivy and `gh api` at Read-only
+/// (`itm_01MAJW88CH5VBPMMSKSAY47ERQ`): the reads a reviewer needs run; what
+/// writes, spends, prints a token or names an output file does not, and still
+/// runs at Standard where nothing blocks it. `gh api` is a GET there: every
+/// flag that names a method or a body is held, in a cluster (`-iXDELETE`) and
+/// after the endpoint too. Trivy runs no Rego, checks bundle or database a
+/// Read-only call names, by old names too: Rego there has `http.send`, and
+/// what is downloaded stays cached for later runs.
+#[test]
+fn trivy_and_raw_api_calls_read_alone_at_read_only() {
+    let lists: &[ReadOnlyList] = &[
+        (
+            "trivy",
+            &[&["fs", "--scanners", "vuln,secret", "--format", "json", "."], &["image", "alpine:3.20"], &["config", "./infra"], &["repo", "https://github.com/o/r"], &["sbom", "bom.json"], &["convert", "--format", "sarif", "r.json"], &["version"]],
+            &[&["kubernetes", "cluster"], &["k8s"], &["clean", "--all"], &["registry", "login", "ghcr.io"], &["vex", "repo", "init"], &["plugin", "list"], &["vm", "disk.img"], &["--output", "x", "fs", "."]],
+        ),
+        ("github", &[&["api", "user"], &["api", "repos/o/r/pulls?state=closed", "--paginate", "--jq", ".[].number"]], &[&["repo", "delete", "o/r"], &["pr", "merge", "1"], &["--method", "GET", "api", "user"]]),
+    ];
+    for (folder, reads, refused) in lists {
+        let (manifest, _) = load(folder);
+        assert_eq!(manifest.check(None, true), Ok(()), "{folder}");
+        for words in *reads {
+            let argv = strings(words);
+            assert!(manifest.runtime.tier_allows(CapabilityTier::ReadOnly, &argv), "{folder}: {words:?} at Read-only");
+            assert_eq!(refused_by(&manifest, &argv), None, "{folder}: {words:?} at Read-only");
+            assert!(check_blocked_subcommands(&manifest, &argv).is_ok(), "{folder}: {words:?}");
+        }
+        for words in *refused {
+            assert!(!manifest.runtime.tier_allows(CapabilityTier::ReadOnly, &strings(words)), "{folder}: {words:?} is not on its Read-only list");
+            assert!(manifest.runtime.tier_allows(CapabilityTier::Standard, &strings(words)), "{folder}: {words:?}: Standard has no list");
+        }
+    }
+    let held: &[(&str, &[&[&str]])] = &[
+        ("trivy", &[&["fs", "-o", "r.json", "."], &["fs", "--output=r.json", "."], &["image", "--output", "plugin=x", "a"], &["fs", "-c", "/w/trivy.yaml", "/w"], &["fs", "--config", "/w/trivy.yaml", "/w"], &["config", "--config=/w/trivy.yaml", "/w"], &["fs", "--generate-default-config", "."], &["fs", "--cache-dir", "d", "."], &["fs", "--cache-backend", "redis://h", "."], &["fs", "--server", "http://h", "."], &["fs", "--module-dir", "m", "."], &["fs", "--enable-modules", "m", "."], &["fs", "--scanners", "secret", "--ignore-policy", "x.rego", "/w"], &["convert", "--ignore-policy=x.rego", "r.json"], &["config", "--config-check", "/w/checks", "--check-namespaces", "user", "/w"], &["config", "--config-policy", "/w/checks", "/w"], &["config", "--policy=/w/checks", "/w"], &["config", "--checks-bundle-repository", "h/x:1", "/w"], &["image", "--policy-bundle-repository=h/x:1", "a"], &["fs", "--db-repository", "h/db:2", "/w"], &["image", "--java-db-repository=h/db:1", "a"]]),
+        ("github", &[&["api", "-X", "DELETE", "repos/o/r"], &["api", "user", "-iXDELETE"], &["api", "user", "-iX=DELETE"], &["api", "user", "--method", "PATCH"], &["api", "user", "-f", "a=b"], &["api", "user", "-Fa=b"], &["api", "user", "--raw-field=a=b"], &["api", "user", "--field", "a=b"], &["api", "graphql", "--input", "-"], &["api", "user", "-H", "X-HTTP-Method-Override: DELETE"], &["api", "user", "--header=X: y"]]),
+    ];
+    for (folder, calls) in held {
+        let (manifest, _) = load(folder);
+        for call in *calls {
+            let argv = strings(call);
+            assert!(refused_by(&manifest, &argv).is_some(), "{folder}: {call:?} at Read-only");
+            assert_eq!(refused_at(&manifest, CapabilityTier::Standard, &argv), None, "{folder}: {call:?} at Standard");
+        }
+    }
+    // Trivy pins nothing at either level: a run starts in an empty folder, so
+    // no `./trivy.yaml` loads by itself, and Standard names its own.
+    let (trivy, _) = load("trivy");
+    for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard] {
+        assert!(trivy.runtime.tier_pins(Some(tier)).args.is_empty(), "{tier:?}");
+    }
+}
+
 /// Read-only output fences on the existing media and document CLIs
 /// (`itm_01MA5XAV0K37KRPDV0TRXCZZJV`, from INT-6A Review 1 #28741).
 /// FFmpeg, QPDF and ImageMagick name outputs positionally (and QPDF reads

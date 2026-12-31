@@ -340,6 +340,25 @@ test("a hub's message that is not a told one, or came on a channel, is joined by
   }
 });
 
+test("a told message of a routine's run is joined by nothing the member did: the wake waits behind it, or joins the newest unmarked one", () => {
+  // `hub.rs::same_mark`: a member's answer is no routine's doing.
+  const now = Date.now();
+  const marked = (id, at) => ({ ...hubs(id, CHECK_IN, at), from_routine: "rtn_01ARZ3NDEKTSV4RRFFQ69G5FC0" });
+  const t = "t-ahead-routine-head";
+  const row = answered(t, { state: "warm", queued: [marked("told:r0", now - 500)] }, "cmd_k1", now);
+  assert.deepEqual(drawnOf(t, [], row, now), { sent: [], flow: ["qy-told:r0"], next: [`qy-cmd_k1:${t}`], strip: [] });
+  // The hub's: a told message of its own, where the wake was drawn.
+  const hub = { state: "running", turn_unsaid: true, running_since: now + 30, queued: [row.queued[0], hubs("told:k1", HUBS_ANSWER, now + 30)] };
+  assert.deepEqual(drawnOf(t, [], hub, now + 40), { sent: [], flow: ["qy-told:r0"], next: ["qy-told:k1"], strip: [] });
+  forget(t);
+
+  // One of a routine's run behind an unmarked one is passed over: the wake joins the unmarked one, at the head.
+  const u = "t-ahead-routine-behind";
+  const past = answered(u, { state: "warm", queued: [hubs("told:h0", CHECK_IN, now - 500), marked("told:r1", now - 400)] }, "cmd_k2", now);
+  assert.deepEqual(drawnOf(u, [], past, now), { sent: [], flow: ["qy-told:h0", `qy-cmd_k2:${u}`], next: ["qy-told:r1"], strip: [] });
+  forget(u);
+});
+
 test("two blocking asks answered before the hub replies to either: both in the flow, none left in Queued", () => {
   const t = "t-ahead-two-answers";
   const now = Date.now();

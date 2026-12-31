@@ -3237,20 +3237,24 @@ fn working_owner_refusal(sandbox: &str, owner: &Thread) -> Option<String> {
 
 /// The provider and the job of a sandbox a job made and kept, when `actor`
 /// may reach it: the member or the hub any; a thread one its own job kept,
-/// or, as its project's Hive, one a job of a thread of its project it sees
-/// kept ([`hive_reaches`]: never across a sealed wall); never a contact's
-/// conversation, never another project's, never one no job kept (a thread's
-/// own cloud sandbox among them). One not reached is said not to be there,
-/// whether it is or not. One kept from before ids were held to what shows is
-/// reached too, to be destroyed: any other call to its provider refuses it.
+/// or one a job of a thread of its project it sees kept, as its project's
+/// Hive or as the thread that took over that job's work (the record's one
+/// rule, `pill_record::keeper_reached`: never across a sealed wall); never
+/// a contact's conversation, never another project's, never one no job kept
+/// (a thread's own cloud sandbox among them). One not reached is said not
+/// to be there, whether it is or not. One kept from before ids were held to
+/// what shows is reached too, to be destroyed: any other call to its
+/// provider refuses it.
 async fn kept_sandbox_reached(record: &Record, actor: &Actor, sandbox: &str, provider: Option<&pill_proto::SandboxProviderId>) -> Result<(pill_proto::SandboxProvider, pill_proto::Job), String> {
     crate::sandboxes::sandbox_id_let_go(sandbox)?;
     let (who, id, named) = (actor.clone(), sandbox.to_owned(), provider.cloned());
-    record.read(move |store| kept_sandbox_for(store, &who, &id, named.as_ref())).await.map_err(|err| err.to_string())?
+    let now = record.now();
+    record.read(move |store| kept_sandbox_for(store, &who, &id, named.as_ref(), now)).await.map_err(|err| err.to_string())?
 }
 
-/// [`kept_sandbox_reached`], read from the record.
-pub(crate) fn kept_sandbox_for(store: &pill_record::SqliteStore, actor: &Actor, sandbox: &str, provider: Option<&pill_proto::SandboxProviderId>) -> Result<Result<(pill_proto::SandboxProvider, pill_proto::Job), String>, pill_record::StoreError> {
+/// [`kept_sandbox_reached`], read from the record at `now` (the record's
+/// clock, which a successor's lease is weighed by).
+pub(crate) fn kept_sandbox_for(store: &pill_record::SqliteStore, actor: &Actor, sandbox: &str, provider: Option<&pill_proto::SandboxProviderId>, now: pill_proto::Millis) -> Result<Result<(pill_proto::SandboxProvider, pill_proto::Job), String>, pill_record::StoreError> {
     let not_here = || Err(no_kept_sandbox(sandbox));
     let caller: Option<Thread> = match actor {
         Actor::Member { .. } | Actor::Hub => None,
@@ -3266,6 +3270,9 @@ pub(crate) fn kept_sandbox_for(store: &pill_record::SqliteStore, actor: &Actor, 
         None => false,
     };
     let providers = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+    // What the caller took over, read once, and only when a job neither its
+    // own nor seen as Hive needs it.
+    let mut succession: Option<pill_record::Succession> = None;
     let mut reached: Vec<(pill_proto::SandboxProvider, pill_proto::Job)> = Vec::new();
     for job in store.kept_sandbox_jobs(sandbox)? {
         let Some(on) = job.placement.as_ref().map(|p| p.provider.clone()) else { continue };
@@ -3275,11 +3282,14 @@ pub(crate) fn kept_sandbox_for(store: &pill_record::SqliteStore, actor: &Actor, 
         let mine = match &caller {
             None => true,
             Some(me) if job.thread == me.id => true,
-            Some(me) if hive => match store.find::<Thread>(job.thread.as_str())? {
-                Some(owner) => !owner.contact_conversation() && sees_of_its_project(store, me, &owner)?,
-                None => false,
-            },
-            Some(_) => false,
+            Some(me) => {
+                let owner = store.find::<Thread>(job.thread.as_str())?;
+                if !hive && succession.is_none() {
+                    succession = Some(store.kept_sandbox_succession(me, now)?);
+                }
+                let none = pill_record::Succession::default();
+                pill_record::keeper_reached(me, hive, owner.as_ref(), &job, succession.as_ref().unwrap_or(&none), |owner| sees_of_its_project(store, me, owner))?
+            }
         };
         if !mine {
             continue;
@@ -3308,8 +3318,8 @@ static DESTROY_MARKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 ///   its end not yet in): its command would be cut off mid-run, its
 ///   sandbox gone (`404 not_found`) under it
 ///   ([`kept_active_jobs_refusal`]);
-/// - `actor` is another thread (its project's Hive) and the thread that
-///   keeps it is working now (its turn running or queued): that thread may
+/// - `actor` is another thread (its project's Hive, or the one that took
+///   over its work) and the thread that keeps it is working now (its turn running or queued): that thread may
 ///   be using it outside any job, as through `sandbox_preview`.
 ///
 /// The member is held to the first alone. A destroyed one, or one past its
@@ -4350,7 +4360,7 @@ mod tests {
         apply(&mut store, &Actor::Hub, said(false, Some("sb-1")));
 
         let as_thread = |t: &ThreadId| Actor::Thread { thread: t.clone() };
-        let reach = |store: &SqliteStore, actor: Actor, provider: Option<&pill_proto::SandboxProviderId>| kept_sandbox_for(store, &actor, "sb-1", provider).unwrap();
+        let reach = |store: &SqliteStore, actor: Actor, provider: Option<&pill_proto::SandboxProviderId>| kept_sandbox_for(store, &actor, "sb-1", provider, now).unwrap();
         for actor in [me.clone(), Actor::Hub, as_thread(&owner), as_thread(&web_hive)] {
             let (provider, found) = reach(&store, actor.clone(), None).unwrap_or_else(|why| panic!("{actor:?}: {why}"));
             assert_eq!((provider.id, found.id.clone(), found.sandbox_destroyed), (boat.clone(), job.clone(), false), "{actor:?}");
@@ -4373,8 +4383,33 @@ mod tests {
         // Nor a parent's for its helper, not being the Hive.
         let helper: ThreadId = apply(&mut store, &as_thread(&owner), Command::ThreadCreate(serde_json::from_value(json!({ "project": web, "title": "Helps", "parent": { "thread": owner, "as": "helper" } })).unwrap())).unwrap().parse().unwrap();
         assert!(!revokes(&store, &owner, &helper) && revokes(&store, &web_hive, &helper));
-        assert!(kept_sandbox_for(&store, &me, "sb-none", None).unwrap().is_err());
-        let _ = (ops, web);
+        assert!(kept_sandbox_for(&store, &me, "sb-none", None, now).unwrap().is_err());
+        let _ = ops;
+        // Review 1 P2-2: the thread that took over the item the owner held
+        // when its job kept the sandbox reaches it as the record lets it run
+        // there (to preview or destroy it); a thread of the project that
+        // took nothing over, or one that let the item go again, does not.
+        apply(&mut store, &me, Command::OutcomeCreate(serde_json::from_value(json!({ "project": web, "title": "Sweep" })).unwrap()));
+        let outcome = store.all::<pill_proto::Outcome>().unwrap().into_iter().find(|o| o.title == "Sweep").unwrap().id;
+        apply(&mut store, &me, Command::ItemFile(serde_json::from_value(json!({ "outcome": outcome, "title": "Sweep", "closes_on": { "kind": "manual" } })).unwrap()));
+        let item = store.all::<pill_proto::Item>().unwrap().into_iter().find(|i| i.title == "Sweep").unwrap().id;
+        let claim = |thread: &ThreadId| Command::ItemClaim(pill_proto::command::ItemClaim { item: item.clone(), thread: Some(thread.clone()), lease: 600_000 });
+        let release = || Command::ItemRelease(pill_proto::command::ItemRelease { item: item.clone(), note: None });
+        // Claimed, then the job kept the sandbox at the same instant: within the claim.
+        let held = |store: &mut SqliteStore, n: usize, actor: &Actor, command: Command| {
+            store.apply(&Envelope::new(format!("succ{n}"), actor.clone(), command), now).unwrap();
+        };
+        held(&mut store, 1, &as_thread(&owner), claim(&owner));
+        held(&mut store, 2, &as_thread(&owner), release());
+        assert!(reach(&store, as_thread(&sibling), None).is_err(), "nothing taken over yet");
+        held(&mut store, 3, &as_thread(&sibling), claim(&sibling));
+        let (_, found) = reach(&store, as_thread(&sibling), None).unwrap_or_else(|why| panic!("the successor: {why}"));
+        assert_eq!(found.id, job);
+        assert!(reach(&store, as_thread(&sibling), Some(&boat)).is_ok());
+        assert!(reach(&store, as_thread(&stranger), None).is_err(), "another project's thread");
+        held(&mut store, 4, &as_thread(&sibling), release());
+        let why = reach(&store, as_thread(&sibling), None).unwrap_err();
+        assert!(why.contains("no sandbox a job of yours kept is `sb-1`"), "let go again: {why}");
         // Destroyed: still its owner's to destroy again, and said so.
         apply(&mut store, &Actor::Hub, said(true, None));
         let (_, found) = reach(&store, as_thread(&owner), None).unwrap();
@@ -4387,8 +4422,9 @@ mod tests {
     /// by the reach both share, and by the look for an orphan a destroy
     /// falls back to. So the other way, for a Hive of that project under the
     /// wall, and for a contact's conversation in it, as caller and as keeper.
-    /// On its own side of the wall a Hive reaches as before, and an id kept
-    /// on both sides is the seen one's alone.
+    /// So too for a thread that took over the item its keeper held when its
+    /// job kept it. On its own side of the wall a Hive reaches as before,
+    /// and an id kept on both sides is the seen one's alone.
     #[test]
     fn a_kept_sandbox_across_a_sealed_wall_is_not_there_to_its_projects_hive() {
         use pill_proto::command::{Command, JobStateSet};
@@ -4417,21 +4453,26 @@ mod tests {
         let (lab, rack) = (id_of("Lab"), id_of("Rack"));
         let as_thread = |t: &ThreadId| Actor::Thread { thread: t.clone() };
         // A project, its Hive, and a worker its Hive started.
-        let mut project = |store: &mut SqliteStore, name: &str, sealed: bool| -> (ProjectId, ThreadId, ThreadId) {
+        let mut project = |store: &mut SqliteStore, name: &str| -> (ProjectId, ThreadId, ThreadId) {
             let p: ProjectId = apply(store, &me, "project.create", json!({ "name": name })).unwrap().parse().unwrap();
-            if sealed {
-                let compartment = apply(store, &me, "compartment.create", json!({ "name": format!("{name} work"), "sealed": true })).unwrap();
-                apply(store, &me, "project.set_compartment", json!({ "project": p, "compartment": compartment }));
-            }
             let hive: ThreadId = apply(store, &me, "thread.create", json!({ "project": p, "title": "Hive" })).unwrap().parse().unwrap();
             let role = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project } if project == &p)).unwrap().id;
             let worker: ThreadId = apply(store, &as_thread(&hive), "thread.create", json!({ "project": p, "title": "Builds", "role": role })).unwrap().parse().unwrap();
             (p, hive, worker)
         };
-        let (web, web_hive, worker) = project(&mut store, "Web", false);
-        let (_, client_hive, client_worker) = project(&mut store, "Client A", true);
+        let (web, web_hive, worker) = project(&mut store, "Web");
+        let (client, client_hive, client_worker) = project(&mut store, "Client A");
         // Of the Hive's own project, but under a sealed thread: across the wall.
         let walled: ThreadId = apply(&mut store, &me, "thread.create", json!({ "project": web, "title": "From Client A", "parent": { "thread": client_hive, "as": "helper" } })).unwrap().parse().unwrap();
+        // It holds an item of the project, claimed before the wall goes up
+        // (across it, it sees none to claim), as its jobs keep sandboxes;
+        // the open worker takes it over after.
+        let outcome = apply(&mut store, &me, "outcome.create", json!({ "project": web, "title": "Sweep" })).unwrap();
+        apply(&mut store, &me, "item.file", json!({ "outcome": outcome, "title": "Sweep", "closes_on": { "kind": "manual" } }));
+        let item = store.all::<pill_proto::Item>().unwrap().into_iter().find(|i| i.title == "Sweep").unwrap().id;
+        apply(&mut store, &me, "item.claim", json!({ "item": item, "thread": walled, "lease": 600_000 }));
+        let compartment = apply(&mut store, &me, "compartment.create", json!({ "name": "Client A work", "sealed": true })).unwrap();
+        apply(&mut store, &me, "project.set_compartment", json!({ "project": client, "compartment": compartment }));
 
         // The premise: the Hive of its own project, which it does not see.
         let row = |store: &SqliteStore, t: &ThreadId| store.find::<Thread>(t.as_str()).unwrap().unwrap();
@@ -4467,8 +4508,12 @@ mod tests {
         let both = kept(&mut store, &worker, &lab, "sb-both");
         let walled_both = kept(&mut store, &walled, &rack, "sb-both");
         let contacts = kept(&mut store, &talk, &lab, "sb-contact");
+        apply(&mut store, &me, "item.release", json!({ "item": item }));
+        apply(&mut store, &me, "item.claim", json!({ "item": item, "thread": worker, "lease": 600_000 }));
+        let took = store.kept_sandbox_succession(&row(&store, &worker), now).unwrap();
+        assert!(took.takes_over(&walled, store.find::<pill_proto::Job>(hidden.as_str()).unwrap().unwrap().at), "the premise: only the wall keeps it from the successor");
 
-        let reach = |actor: &Actor, sandbox: &str, on: Option<&SandboxProviderId>| kept_sandbox_for(&store, actor, sandbox, on).unwrap().map(|(_, job)| job.id);
+        let reach = |actor: &Actor, sandbox: &str, on: Option<&SandboxProviderId>| kept_sandbox_for(&store, actor, sandbox, on, now).unwrap().map(|(_, job)| job.id);
 
         // Across the wall: not there, in the words of one that is not.
         for on in [None, Some(&lab)] {
@@ -4480,6 +4525,8 @@ mod tests {
                 // The other way: a Hive of the open project under the wall.
                 (&walled, "sb-seen"),
                 (&walled, "sb-client"),
+                // Nor the thread that took its keeper's item over.
+                (&worker, "sb-walled"),
                 // A contact's conversation reaches none, its own neither;
                 // nor does its project's Hive reach one it kept.
                 (&talk, "sb-contact"),
@@ -4521,6 +4568,7 @@ mod tests {
         assert_eq!(reach(&as_thread(&web_hive), "sb-seen", None), Ok(seen));
         assert_eq!(reach(&as_thread(&client_hive), "sb-client", None), Ok(clients), "inside the wall");
         // The one across it is neither counted nor reached by naming where.
+        assert_eq!(reach(&as_thread(&worker), "sb-both", None), Ok(both.clone()));
         assert_eq!(reach(&as_thread(&web_hive), "sb-both", None), Ok(both));
         assert_eq!(reach(&as_thread(&web_hive), "sb-both", Some(&rack)), Err(no_kept_sandbox("sb-both")));
         assert_eq!(reach(&as_thread(&walled), "sb-both", None), Ok(walled_both));
@@ -5077,7 +5125,7 @@ mod tests {
         let me = w.me.clone();
         let (hive, worker, talk) = (Told::thread(&w.hive), Told::thread(&w.worker), Told::thread(&w.talk));
         plain(&no_kept_sandbox(RAW), "no sandbox a job of yours kept");
-        plain(&kept_sandbox_for(&w.store, &worker, RAW, None).unwrap().unwrap_err(), "no sandbox a job of yours kept");
+        plain(&kept_sandbox_for(&w.store, &worker, RAW, None, Told::NOW).unwrap().unwrap_err(), "no sandbox a job of yours kept");
 
         // The job keeping it still runs: named, or not, and as it is marked.
         let id: String = w.made(&me, "job.start", json!({ "thread": w.worker, "command": "make", "sandbox": { "keep": true, "ttl_s": 14_400 } }));
@@ -5126,7 +5174,7 @@ mod tests {
         w.lab = rack;
         w.keeper(RAW);
         w.lab = lab;
-        plain(&kept_sandbox_for(&w.store, &me, RAW, None).unwrap().unwrap_err(), "is kept on 2 providers");
+        plain(&kept_sandbox_for(&w.store, &me, RAW, None, Told::NOW).unwrap().unwrap_err(), "is kept on 2 providers");
     }
 
     /// A sandbox left being made that a job the caller is not told of may be

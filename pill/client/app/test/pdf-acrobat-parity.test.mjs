@@ -34,7 +34,7 @@ const WASM = resolve(PDFDIR, "wasm/pill_pdf_wasm_bg.wasm");
 const GLUE = resolve(PDFDIR, "wasm/pill_pdf_wasm.js");
 const HAVE_ENGINE = existsSync(WASM);
 
-const [O, S, M, C] = await loadMany(["deliverables/pdf/pdfObjects", "deliverables/pdf/pdfEditSession", "deliverables/pdf/pdfEditModel", "deliverables/pdf/pdfClient"]);
+const [O, S, M, C, L] = await loadMany(["deliverables/pdf/pdfObjects", "deliverables/pdf/pdfEditSession", "deliverables/pdf/pdfEditModel", "deliverables/pdf/pdfClient", "deliverables/pdf/pdfMaxLen"]);
 
 const near = (a, b, eps = 0.01) => Math.abs(a - b) <= eps;
 const nearAll = (a, b, eps = 0.01) => a.length === b.length && a.every((v, i) => near(v, b[i], eps));
@@ -629,6 +629,31 @@ describe("pill-pdf-wasm: a text box's whole life", { skip: !HAVE_ENGINE && "the 
       assert.equal((await s.save(k, INFO)).ok, true);
       assert.equal(engine.g.inspect_pdf(k.saved[0].bytes).form_fields.find((f) => f.name === "name").value, value);
     }
+  });
+
+  test("a field's `/MaxLen` counts the same characters in the app as in the engine", async () => {
+    const { g } = await realEngine();
+    const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => String.fromCodePoint(from + i));
+    const chars = [...range(1, 0xad), ..."\u061Cہй", ...range(0x2000, 0x206f), "\uFE0E", "\uFE0F", "\uFEFF"];
+    let [unseen, seen] = [0, 0];
+    for (const password of [false, true]) {
+      const pdf = samplePdf({ limits: `/MaxLen 3${password ? "/Ff 8192" : ""}` });
+      const field = g.inspect_pdf(pdf).form_fields.find((f) => f.name === "name");
+      assert.deepEqual([field.max_len, field.password], [3, password]);
+      for (const c of chars) {
+        const cut = L.cutTo(`A${c}BC`, 3, field);
+        let stored;
+        try {
+          const out = g.apply_pdf_ops(pdf, JSON.stringify({ ops: [{ op: "set_field", name: "name", value: `A${c}BC` }] }));
+          stored = g.inspect_pdf(out.bytes).form_fields.find((f) => f.name === "name").value;
+        } catch {
+          continue; // a letter no face has
+        }
+        assert.equal(cut.endsWith("C"), stored.endsWith("C"), `U+${c.codePointAt(0).toString(16)}, password: ${password}`);
+        cut.endsWith("C") ? unseen++ : seen++;
+      }
+    }
+    assert.ok(unseen > 60 && seen > 200, `${unseen} unseen, ${seen} seen`);
   });
 
   test("a stamp and a note: the editor's boxes are the engine's", async () => {

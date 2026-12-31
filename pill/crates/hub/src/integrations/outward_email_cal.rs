@@ -50,7 +50,7 @@ use pill_proto::integrations_exec::refused_after_start;
 use pill_proto::{Actor, AnswerValue, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, PartSpec, ThreadId};
 use serde_json::{json, Map, Value};
 
-use crate::outward_draft::ApprovedOutwardDraft;
+use crate::outward_draft::{ApprovedOutwardDraft, DraftRefused};
 use crate::way_in::WayIn;
 
 /// The hub's own send of an approved draft through a CLI integration.
@@ -1472,7 +1472,11 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
         }
         None => return Err(mcp_refusal(integration, "this call names no draft, and Pill never picks one for it. If the member approved one for this send already, name that one")),
     };
-    let approved = crate::outward_draft::approved_from_record(way, &ask, &part).await.map_err(|why| mcp_refusal(integration, &why))?;
+    let approved = crate::outward_draft::approved_from_record(way, &ask, &part).await.map_err(|why| match why {
+        // It may be approved already: never a reason to ask the member again.
+        DraftRefused::Unread => SEND_UNCHECKED.to_owned(),
+        DraftRefused::Refused(why) => mcp_refusal(integration, &why),
+    })?;
     if approved.thread.as_ref() != Some(thread) {
         return Err(mcp_refusal(integration, "that draft was asked by another thread: only the thread that asked sends it"));
     }
@@ -1489,11 +1493,12 @@ pub async fn mcp_gate(way: Option<&WayIn>, thread: &ThreadId, integration: &str,
     Ok(McpGate::Outward(Box::new(McpGated { approved, message: rewritten })))
 }
 
-/// Why a hosted send is refused when the record could not be read to tell
-/// whether its thread only reads. Never said as if it does
-/// (`tools::OUTWARD_SEND_READS_ONLY_REFUSED`): a thread that writes would
-/// give up a send the member approved.
-const SEND_UNCHECKED: &str = "the hub could not check whether this thread may send, so nothing was sent and no approval was used: retry this same call in a moment";
+/// Why a send is refused when the record could not be read to tell whether
+/// its thread only reads, or whether its draft is approved. Never said as if
+/// it does (`tools::OUTWARD_SEND_READS_ONLY_REFUSED`) or is not
+/// ([`mcp_refusal`]): a thread that writes would give up a send the member
+/// approved, or ask for it again.
+pub(crate) const SEND_UNCHECKED: &str = "the hub could not check whether this thread may send, so nothing was sent and no approval was used: retry this same call in a moment";
 
 /// Refuses a thread that only reads, as the record has it now
 /// (`runner::reads_only_of`: its role does, or it helps a thread that does),

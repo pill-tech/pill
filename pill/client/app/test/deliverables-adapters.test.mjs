@@ -352,6 +352,7 @@ test("a data file with no extension is read by its MIME type (a hub's sealed sec
   assert.deepEqual(R.capabilitiesFor("data", "application/sarif+json", "").selectors, ["record", "whole"]);
   assert.equal(FT.heldType("application/sarif+json"), "application/sarif+json");
   assert.equal(FT.mimeOfName("results.sarif"), "application/sarif+json");
+  for (const name of ["foo.constructor", "foo.__proto__"]) assert.equal(FT.mimeOfName(name), "application/octet-stream", name);
 });
 
 test("a SARIF log's results are one flat row each, every run's; a findings key is preferred over earlier arrays", () => {
@@ -997,6 +998,32 @@ test("a module's imports are read from its code, never from its comments, string
     'const s = "a\\\r\nb"; import("x")',
     'const t = html`<p>${on ? html`<b>${{ a: 1 }.a}</b>` : ""} // `; import("x")',
     'const t = `${await import("x")}`',
+    // A regular expression after a sign, `default` or a spread, and a division after `++`, `--` or a variable named `of`.
+    'x = a + /`/.source; import("x")',
+    'x = a+/`/.source; import("x")',
+    'x = a - /`/.exec(s); import("x")',
+    'x = -/`/.exec(s); import("x")',
+    'export default /[`"]/; import("x")',
+    'x = [.../`/.exec(s)]; import("x")',
+    'let n = 1. / 2; const s = "/"; import("x")',
+    'let n = i++ / 2; const s = "/"; import("x")',
+    'let n = i-- / 2; const s = "/"; import("x")',
+    'let n = of/2; const s = "/"; import("x")',
+    'let n = o.default / 2; const s = "/"; import("x")',
+    // Every line end JavaScript has ends a comment, starts a statement, and closes a literal left open.
+    ...["\r", "\u2028", "\u2029"].flatMap((end) => [
+      `go() // it's${end}import("x")`,
+      `// the app${end}import "app"`,
+      `go()${end}import a from "x"`,
+      `import { a, // one${end}  b } from "x"`,
+      `x = /a${end}import("x")`,
+    ]),
+    "x = 'a\rimport('x')",
+    'const s = "a\u2028b\u2029c"; import("x")',
+    // A regular expression after `)`, `}` or a loop's `of` is read as a division: with no quote in it, nothing is lost.
+    'if (a) /b/.test(c); import("x")',
+    'if (a) {}\n/b/.test(c); import("x")',
+    'for (const m of /b/.exec(c)) go(m); import("x")',
   ])
     assert.equal(SAFE.linksScripts(module(js)), true, js.slice(0, 80));
   for (const js of [
@@ -1010,13 +1037,29 @@ test("a module's imports are read from its code, never from its comments, string
     "go(\"import('x')\")",
     'const t = `${a} import("x")`',
     'const t = `\nimport a from "x"\n`',
+    '// import("x")\u2028go()\r// import("x")\u2029go()',
+    'const s = "a\u2028import(\'x\')"',
+    // Known limits, not wanted: the same, with a backtick in it, hides the import after it (`codeOf`).
+    'if (a) /`/.test(c); import("x")',
+    'if (a) {}\n/`/.test(c); import("x")',
+    'for (const m of /`/.exec(c)) go(m); import("x")',
   ])
     assert.equal(SAFE.linksScripts(module(js)), false, js);
-  // Past 4 MiB, as read once the reader asks: answered, never thrown out of the engine's stack.
+  // Past 4 MiB, as read once the reader asks: answered, never thrown out of the engine's stack, and in no more than 15s of CPU.
   const big = 6 << 20;
-  for (const [start, unit] of [["import a", "a"], ["import a ", "\n"], ["import", " "], ["import a //", "x"], ["import a /*", "x"], ["import a ", "//x\n"], ["import a ", `//${"x".repeat(1_990)}\n`], ["import a ", `/*${"x".repeat(1_990)}*/`], ["import a = '", "\\'"], ["`", "${`"], ["", "=/["]])
-    assert.equal(SAFE.linksScripts(module(start + unit.repeat(big / unit.length))), false, start + unit.slice(0, 10));
-  assert.equal(SAFE.linksScripts(module(`const data = "${"A".repeat(big)}";\nimport("x")`)), true, "an import after a long string");
+  let worst = 0;
+  const reads = (js, want, what) => {
+    const page = module(js);
+    let links;
+    const ms = cpuMs(() => (links = SAFE.linksScripts(page)));
+    assert.equal(links, want, what);
+    assert.ok(ms < 15_000, `${what}: ${ms.toFixed(0)}ms of CPU`);
+    worst = Math.max(worst, ms);
+  };
+  for (const [start, unit] of [["import a", "a"], ["import a ", "\n"], ["", "\r"], ["import", " "], ["import a //", "x"], ["import a /*", "x"], ["import a ", "//x\n"], ["import a ", "//x\r"], ["import a ", `//${"x".repeat(1_990)}\n`], ["import a ", `/*${"x".repeat(1_990)}*/`], ["import a = '", "\\'"], ["`", "${`"], ["", "=/["], ["", "+/["]])
+    reads(start + unit.repeat(big / unit.length), false, JSON.stringify(start + unit.slice(0, 10)));
+  reads(`const data = "${"A".repeat(big)}";\nimport("x")`, true, "an import after a long string");
+  console.log(`perf: a module of 6 MiB read in at most ${worst.toFixed(0)}ms of CPU`);
 });
 
 /** `previewDoc`'s own script, run on a stand-in for the frame's window, where storage and cookies throw as an opaque origin's do. */

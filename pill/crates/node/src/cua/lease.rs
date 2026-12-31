@@ -8,6 +8,7 @@
 //! was cancelled, its turn stopped) takes its place out of the queue.
 //!
 //! The holder lets go when its turn ends ([`CuaLeaseManager::release`]),
+//! when its agent is done with the desktop ([`CuaLeaseManager::release_if_idle`]),
 //! when the member stops it ([`CuaLeaseManager::stop`]), when it used no
 //! computer-use tool for the idle time ([`CuaLeaseManager::expire_idle`]),
 //! or when computer use is turned off ([`CuaLeaseManager::clear`]). Each
@@ -293,6 +294,17 @@ impl CuaLeaseManager {
         Self::take_off_locked(&mut self.locked(), thread, now, CuaLeaseState::Released, LeaseError::Stopped)
     }
 
+    /// `thread`'s agent is done with the desktop, though its turn goes on: it
+    /// lets go, in one step, unless another of its calls is under way. A
+    /// thread that only waits keeps its place.
+    pub fn release_if_idle(&self, thread: &ThreadId, now: Millis) -> Vec<LeaseChange> {
+        let mut inner = self.locked();
+        if !inner.holder.as_ref().is_some_and(|holder| holder.thread == *thread && holder.in_flight == 0) {
+            return Vec::new();
+        }
+        Self::take_off_locked(&mut inner, thread, now, CuaLeaseState::Released, LeaseError::Stopped)
+    }
+
     /// The member stopped `thread`'s computer use.
     pub fn stop(&self, thread: &ThreadId, now: Millis) -> Vec<LeaseChange> {
         Self::take_off_locked(&mut self.locked(), thread, now, CuaLeaseState::StoppedByUser, LeaseError::Stopped)
@@ -516,6 +528,44 @@ mod tests {
         assert!(lease.expire_idle(3).is_empty(), "not idle long enough");
         tokio::time::advance(Duration::from_secs(31)).await;
         assert_eq!(lease.expire_idle(4), vec![LeaseChange { thread: thread(1), state: CuaLeaseState::Released }]);
+    }
+
+    #[tokio::test]
+    async fn a_holder_done_with_the_desktop_hands_it_on_but_never_mid_call() {
+        let lease = Arc::new(CuaLeaseManager::new(Duration::from_secs(60)));
+        assert!(lease.release_if_idle(&thread(1), 1).is_empty(), "nobody holds it");
+        // Two calls of the holder's, side by side.
+        lease.acquire(&thread(1), 1, |_| {}).await.unwrap();
+        lease.acquire(&thread(1), 1, |_| {}).await.unwrap();
+        let (l2, l3) = (lease.clone(), lease.clone());
+        let second = tokio::spawn(async move { l2.acquire(&thread(2), 2, |_| {}).await });
+        while lease.summary().queued.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let third = tokio::spawn(async move { l3.acquire(&thread(3), 3, |_| {}).await });
+        while lease.summary().queued.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(lease.release_if_idle(&thread(1), 4).is_empty(), "both calls are under way");
+        lease.done_with_call(&thread(1));
+        assert!(lease.release_if_idle(&thread(1), 5).is_empty(), "one still is");
+        lease.done_with_call(&thread(1));
+        assert!(lease.release_if_idle(&thread(2), 6).is_empty(), "one that waits holds nothing to let go of");
+        assert_eq!((lease.holder(), lease.summary().queued), (Some(thread(1)), vec![thread(2), thread(3)]), "and keeps its place");
+
+        let changes = lease.release_if_idle(&thread(1), 7);
+        assert_eq!(
+            changes,
+            [
+                LeaseChange { thread: thread(1), state: CuaLeaseState::Released },
+                LeaseChange { thread: thread(3), state: CuaLeaseState::Queued { position: 1, holder_thread_id: thread(2) } },
+            ]
+        );
+        assert_eq!(second.await.unwrap(), Ok(Acquired::AfterWaiting));
+        assert_eq!(lease.holder(), Some(thread(2)));
+        lease.done_with_call(&thread(2));
+        lease.release_if_idle(&thread(2), 8);
+        assert_eq!(third.await.unwrap(), Ok(Acquired::AfterWaiting));
     }
 
     #[tokio::test]

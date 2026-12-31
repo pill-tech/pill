@@ -1663,6 +1663,11 @@ pub struct VaultSourceStatus {
     /// it runs again once the owner changes the source or syncs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub halted: bool,
+    /// Something of it kept here, a login or a change owed, cannot be read:
+    /// said beside `last_error_code`, which may tell of another failure. A hub
+    /// from before says it by that code alone (`store_failed`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 /// How long a source waits before its next try after `failures` runs that

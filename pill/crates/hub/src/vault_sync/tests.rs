@@ -2894,6 +2894,204 @@ async fn what_waits_on_a_run_goes_by_what_it_found() {
     assert!(owed(&h, &id).is_empty());
 }
 
+/// A write-back refused takes the source's one error code, and hides nothing
+/// of a login that cannot be read: that is told beside it, by the same run and
+/// those after, until the login is read. It counts among the source's items
+/// while it is known to be the source's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_write_back_hides_no_login_unread() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("unread-beside").await;
+    let keys = &h.hub.way.keys;
+    // Refused for that login alone, and an error that ends the run.
+    for (refused, code) in [("invalid:memory_refused", "memory_refused"), ("provider_locked", "provider_locked")] {
+        let vault = format!("UnreadBeside {code}");
+        let (id, names) = synced_vault(&h, &vault, &["Refused", "Unread"]).await;
+        let told = || async { let now = status(&h, &id).await; (now.last_error_code, now.unread, now.item_count) };
+        assert_eq!(told().await, (None, false, 2), "{code}: the premise");
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: refused })).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        provenance_reads(&h, &names[1], false);
+        let both = (Some(code.to_owned()), true, 2);
+        for mode in ["both", "push"] {
+            sync(&h, &id, mode).await;
+            assert_eq!(told().await, both, "{code}, {mode}");
+        }
+
+        // Nor whose it is: it may be this source's, and is not counted as it.
+        provenance_reads(&h, &names[1], true);
+        let source_is = |was: rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET source_id = ?2 WHERE name = ?1", rusqlite::params![names[1], was]).unwrap(), 1);
+        source_is(rusqlite::types::Value::Blob(vec![0xff]));
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (Some(code.to_owned()), true, 1), "{code}");
+
+        // Read again, the write-back's alone is left.
+        source_is(rusqlite::types::Value::Text(id.clone()));
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (Some(code.to_owned()), false, 2), "{code}");
+        set(&h, &id, json!({})).await;
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (None, false, 2), "{code}");
+    }
+}
+
+/// Makes `name`'s value unreadable in `keys.db`, all else of it still read;
+/// what is given back makes it read again.
+fn value_unread(h: &Hub, name: &str) -> impl FnOnce() + use<> {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let was: Vec<u8> = db.query_row("SELECT value FROM secret WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+    let name = name.to_owned();
+    let put = move |value: Vec<u8>| assert_eq!(db.execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    put(vec![0xff; 40]);
+    move || put(was)
+}
+
+/// What the source says is wrong with it: its one code, and whether something
+/// of it is not read.
+async fn faults(h: &Hub, id: &str) -> (Option<String>, bool) {
+    let now = status(h, id).await;
+    (now.last_error_code, now.unread)
+}
+
+/// Why a change was given up on is told as long as it is not sent, though a
+/// login beside it cannot be read: by a pull, by a run that sends another, and
+/// by one that cannot read what it is to send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_given_up_on_says_why_beside_a_login_unread() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_FAILS_ON};
+    let h = Hub::start("given-up-beside").await;
+    let (id, names) = synced_vault(&h, "GivenUpBeside", &["Refused", "Unread", "Third"]).await;
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused", MEMORY_PUSH_FAILS_ON: "Refused" })).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    provenance_reads(&h, &names[1], false);
+    let both = (Some("memory_refused".to_owned()), true);
+    sync(&h, &id, "both").await;
+    assert_eq!((faults(&h, &id).await, status(&h, &id).await.failed_writebacks), (both.clone(), 1), "the premise");
+
+    sync(&h, &id, "pull").await;
+    assert_eq!(faults(&h, &id).await, both, "a pull");
+    // Unasked, as the schedule runs it: the one given up on is not tried again.
+    let unasked = async || {
+        let source = h.hub.way.vault_source(&id).await.unwrap();
+        h.hub.way.run_source(&source, v::SyncRunMode::Push, Asked::Schedule, None).await
+    };
+    edit(&h, &names[2], "sent").await.unwrap();
+    assert_eq!(unasked().await.pushed, 1);
+    assert_eq!(faults(&h, &id).await, both, "another sent");
+    edit(&h, &names[2], "not read").await.unwrap();
+    let read_again = value_unread(&h, &names[2]);
+    assert_eq!(unasked().await.pushed, 0);
+    assert_eq!(last_refusal(&h, &id, &names[2]).as_deref(), Some(STORE_FAILED), "the premise");
+    assert_eq!(faults(&h, &id).await, both, "another not read to be sent");
+    // Given up on as well, and the newer of the two.
+    h.hub.way.keys.writeback_gave_up(&id, &names[2], STORE_FAILED, WRITEBACK_TRIES_MOST).unwrap();
+    sync(&h, &id, "pull").await;
+    assert_eq!(faults(&h, &id).await, both, "nor by one given up on unread");
+    read_again();
+
+    provenance_reads(&h, &names[1], true);
+    sync(&h, &id, "both").await;
+    assert_eq!(faults(&h, &id).await, (Some("memory_refused".into()), false), "read again");
+    set(&h, &id, json!({})).await;
+    sync(&h, &id, "both").await;
+    assert_eq!(faults(&h, &id).await, (None, false));
+}
+
+/// What `name`'s write-back was last refused with.
+fn last_refusal(h: &Hub, id: &str, name: &str) -> Option<String> {
+    h.hub.way.keys.writeback_of(id, name).and_then(|queued| queued.last_error)
+}
+
+/// A login changed here whose value, or whose kind, cannot be read is told
+/// beside another's refusal, whichever the run meets first, and by whatever
+/// writes the status after it: until it is read, and is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_write_back_hides_no_login_whose_value_is_unread() {
+    use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_FAILS_ON};
+    let h = Hub::start("value-unread-beside").await;
+    for (n, (what, unread_first)) in [("value", true), ("value", false), ("kind", true), ("kind", false)].into_iter().enumerate() {
+        let case = format!("{what}, unread first: {unread_first}");
+        let vault = format!("ValueUnread{n}");
+        let (id, names) = synced_vault(&h, &vault, &["Refused", "Unread", "Third", "Fourth"]).await;
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused", MEMORY_PUSH_FAILS_ON: "Refused" })).await;
+        let order = if unread_first { [1, 0] } else { [0, 1] };
+        for which in order {
+            edit(&h, &names[which], "local-edit").await.unwrap();
+            h.clock.advance(1);
+        }
+        let read_again: Box<dyn FnOnce()> = if what == "value" { Box::new(value_unread(&h, &names[1])) } else { Box::new(noted_unread(&h, &names[1])) };
+        let both = (Some("memory_refused".to_owned()), true);
+        for mode in ["both", "push", "pull"] {
+            sync(&h, &id, mode).await;
+            assert_eq!(faults(&h, &id).await, both, "{case}: {mode}");
+        }
+        edit(&h, &names[2], "local-edit").await.unwrap();
+        assert_eq!(faults(&h, &id).await, both, "{case}: a third changed");
+        h.owner("secret.delete", json!({ "name": names[3] })).await.unwrap();
+        assert_eq!(faults(&h, &id).await, both, "{case}: a fourth deleted");
+
+        read_again();
+        sync(&h, &id, "both").await;
+        assert_eq!(faults(&h, &id).await, (Some("memory_refused".into()), false), "{case}: read again");
+        assert_eq!(upstream_password(&vault, "Unread"), "local-edit", "{case}");
+    }
+}
+
+/// A login the Vault password locks is not one unread: only a try made with
+/// the vault's key tells it does not open, and that is told until the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_locked_is_not_told_as_unread() {
+    use crate::keys::vault_lock::LockRow;
+    let h = Hub::start("locked-not-unread").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "LockedNotUnread", &["Locked"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    let (lock, key, _) = LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    assert!(is_vault_locked_err(&keys.secret_for_upkeep(&names[0], None).unwrap_err()), "the premise");
+    let push = async |key: Option<&VaultSecretKey>| {
+        let source = h.hub.way.vault_source(&id).await.unwrap();
+        h.hub.way.run_source(&source, v::SyncRunMode::Push, Asked::Owner { allow_mass: false }, key).await
+    };
+    push(None).await;
+    assert_eq!(faults(&h, &id).await, (None, false), "locked");
+
+    let read_again = value_unread(&h, &names[0]);
+    push(Some(&key)).await;
+    assert_eq!(faults(&h, &id).await, (Some(STORE_FAILED.into()), true), "it does not open");
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    h.hub.way.note_status(&source, |_| {}).await;
+    assert!(faults(&h, &id).await.1, "told still, with no key to try it by");
+    read_again();
+    assert_eq!(push(Some(&key)).await.pushed, 1);
+    assert_eq!(faults(&h, &id).await, (None, false));
+}
+
+/// A change owed that cannot be read is told by the schedule beside another's
+/// refusal as well; and one's refusal that goes as the owner settles it leaves
+/// what is not read told by its code, as a client from before reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_unread_is_told_as_a_refusal_stands_or_goes() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("unread-refusal").await;
+    let (id, names) = synced_vault(&h, "UnreadRefusal", &["Gone", "Owed"]).await;
+    // Gone upstream, and refused when made again.
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    adapters().onepassword.remove_upstream("UnreadRefusal-Gone");
+    sync(&h, &id, "pull").await;
+    set(&h, &id, json!({ MEMORY_PUSH_FAILS: "invalid:memory_refused" })).await;
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "push_local" })).await.unwrap();
+    edit(&h, &names[1], "local-edit").await.unwrap();
+    assert_eq!(faults(&h, &id).await, (Some("memory_refused".into()), false), "the premise");
+
+    queue_reads(&h, &names[1], "op", None);
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(faults(&h, &id).await, (Some("memory_refused".into()), true), "by the schedule");
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!(faults(&h, &id).await, (Some(STORE_FAILED.into()), true), "never none");
+}
+
 /// VS-4R1 audit P2-4b and Minor 1: a write-back's error is told no more once
 /// what it was of is let go, or edited again and written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

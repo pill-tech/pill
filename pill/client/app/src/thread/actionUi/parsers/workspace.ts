@@ -61,8 +61,8 @@ const ASKED = {
 const asked = (call: ToolCall, keys: ReadonlyArray<keyof typeof ASKED>): Fact[] =>
   keys.flatMap((k) => {
     const v = call.args[k];
-    const said = (Array.isArray(v) ? v.map(word) : [word(v)]).filter((w) => w && !isId(w)).join(", ");
-    return said && said.length <= 80 && !said.includes("\n") ? [{ k: ASKED[k](), v: k === "state" ? stateSaid(said) : said }] : [];
+    const said = (Array.isArray(v) ? v.map(word) : [word(v)]).filter((w) => w && !isId(w)).map((w) => (k === "state" ? stateSaid(w) : w)).join(", ");
+    return said && said.length <= 80 && !said.includes("\n") ? [{ k: ASKED[k](), v: said }] : [];
   });
 
 // ------------------------------------------------------------------------------------------------------------ board
@@ -139,7 +139,7 @@ const wikiSearch: Read = (call, output) => {
   const b = bag(jsonOf(output));
   if (!b) return { ...shown, sections: asWords(output) };
   const pages = bagsOf(b.pages);
-  const rows = tableSection([col("title", say("thread.native.tool.col.title")), col("slug", say("thread.native.tool.col.doc"), { mono: true }), col("summary", say("thread.native.tool.fact.summary"))], pages.map((p) => ({ title: word(p.title) || word(p.slug), slug: word(p.slug), summary: word(p.summary) })));
+  const rows = tableSection([col("title", say("thread.native.tool.col.title")), col("slug", say("thread.native.tool.col.doc"), { mono: true }), col("summary", say("thread.native.tool.fact.summary"), { own: true })], pages.map((p) => ({ title: word(p.title) || word(p.slug), slug: word(p.slug), summary: word(p.summary) })));
   return rows ? { ...shown, tally: [say(pages.length === 1 ? "thread.native.tool.docs.one" : "thread.native.tool.docs.many", { n: pages.length })], sections: [rows] } : shown;
 };
 
@@ -184,7 +184,9 @@ function holderOf(v: unknown): string {
     case "system":
       return h ? word(h.name) : rest;
     case "time": {
-      const when = dayClock(Number(h ? word(h.until) : rest));
+      // A number past any date is no time, and says none.
+      const until = Number(h ? word(h.until) : rest);
+      const when = isoOf(until) && dayClock(until);
       return when ? say("thread.native.tool.holder.until", { when }) : "";
     }
     default:
@@ -241,7 +243,7 @@ const taskMoved: Read = (call, output) => {
 
 /** The most of a message that is still a bubble: longer, or written as a document, it is read as one. */
 const BUBBLE_MOST = 600;
-const messageOf = (text: string, sent: boolean): Section => (text.length > BUBBLE_MOST || isMarkdown(text) ? { kind: "words", body: text } : { kind: "bubble", body: text, ...(sent ? { said: "sent" as const } : {}) });
+const messageOf = (text: string, sent: boolean): Section => (text.length > BUBBLE_MOST || isMarkdown(text) ? { kind: "words", body: text } : { kind: "bubble", body: text, ticks: true, ...(sent ? { said: "sent" as const } : {}) });
 
 /** How a question to a thread that was waited on stands (`peer_wait_answer`, `tools.rs`). */
 const PEER_STATES: Readonly<Record<string, () => string>> = {
@@ -257,8 +259,10 @@ const threadTold: Read = (call, output) => {
   const b = bag(jsonOf(output));
   const done = bag(b?.output);
   const waiting = typeof done?.waiting === "number" && done.waiting > 0 ? done.waiting : 0;
-  // Waited on, a peer's answer is this call's; not, it is an entry of its own in the thread.
-  const status = call.args.blocking === true ? word(b?.status) : "";
+  // Waited on, a peer's answer is this call's, and says how it ended; not, it is an entry of its own in the thread.
+  const status = word(b?.status);
+  // A `wait` with no word of `blocking` is one too, as the hub reads it (`waits_unsaid`, `tool_args.rs`).
+  const waits = call.args.blocking === true || ((call.args.blocking ?? null) === null && typeof call.args.wait === "number" && call.args.wait > 0);
   const stands = Object.hasOwn(PEER_STATES, status) ? PEER_STATES[status]!() : "";
   const by = word(b?.by);
   const answer = status === "answered" ? word(b?.answer) : "";
@@ -266,7 +270,7 @@ const threadTold: Read = (call, output) => {
   return {
     chip: nodeChip(call, output),
     subject: null,
-    facts: [...fact(say("thread.native.tool.fact.thread"), word(call.args.thread), { mono: true }), ...(call.args.blocking === true && !stands ? [{ v: say("thread.native.tool.fact.waits") }] : [])],
+    facts: [...fact(say("thread.native.tool.fact.thread"), word(call.args.thread), { mono: true }), ...(waits && !stands ? [{ v: say("thread.native.tool.fact.waits") }] : [])],
     tally: [...(stands ? [stands] : []), ...(stands && by && !isId(by) ? [by] : []), ...(waiting ? [say("thread.native.tool.waiting", { n: waiting })] : [])],
     sections: [messageOf(text, !!done), ...(why ? [{ kind: "facts" as const, rows: fact(say("thread.native.tool.fact.why"), why) }] : []), ...(answer ? [{ kind: "words" as const, body: answer }] : [])],
   };
@@ -321,6 +325,12 @@ const STATES: Readonly<Record<string, () => string>> = {
   active: () => say("thread.native.tool.state.active"),
   paused: () => say("thread.native.tool.state.paused"),
   archived: () => say("thread.native.tool.state.archived"),
+  parked: () => say("thread.native.tool.state.parked"),
+  on: () => say("thread.native.tool.state.on"),
+  off: () => say("thread.native.tool.state.off"),
+  test: () => say("thread.native.tool.state.test"),
+  // Asked for, never how a thing stands.
+  all: () => say("thread.native.tool.state.all"),
   warm: () => say("thread.native.tool.state.idle"),
   asleep: () => say("thread.native.tool.state.idle"),
 };
@@ -383,7 +393,8 @@ const recordRows: Read = (call, output) => {
   // Rows of no name here are the general view's to read.
   if (!rows.every(nameOf)) return null;
   const table = tableSection(
-    [col("name", say("thread.native.tool.col.title")), col("kind", say("thread.native.tool.col.kind")), col("state", say("thread.native.tool.fact.state")), col("at", say("thread.native.tool.col.updated"), { time: true })],
+    // A job is named by its command.
+    [col("name", say("thread.native.tool.col.title"), collection === "jobs" ? { mono: true, command: true } : {}), col("kind", say("thread.native.tool.col.kind")), col("state", say("thread.native.tool.fact.state")), col("at", say("thread.native.tool.col.updated"), { time: true })],
     rows.map((r) => ({ name: nameOf(r), kind: word(r.kind) && labelOf(word(r.kind)), state: word(r.state) && stateSaid(r.state), at: isoOf(r.updated_at) || isoOf(r.ended) || isoOf(r.started) || isoOf(r.created_at) || isoOf(r.at) })),
   );
   const total = typeof b.total === "number" && b.total > rows.length ? b.total : 0;
@@ -413,7 +424,7 @@ const recallSearch: Read = (call, output) => {
   const b = bag(jsonOf(output));
   if (!b) return { ...shown, sections: asWords(output) };
   // A snippet starts with where it is from, in brackets, and marks each word found in them: neither is the text.
-  const clean = (s: string) => firstLine(s.replace(/^\[[^\]\n]{1,300}\] ?/, "").replace(/\[([^\]\n]{1,100})\]/g, "$1"));
+  const clean = (s: string) => firstLine(s.replace(/^\[[^\]\n]{1,300}\] ?/, "").replace(/\[([^[\]\n]{1,100})\]/g, "$1"));
   const rows = FOUND.flatMap(([key, kind]) => bagsOf(b[key]).map((r) => ({ name: word(r.title) || clean(word(r.snippet).slice(0, 2000)) || word(r.slug), kind: kind(), at: isoOf(r.at) || isoOf(r.updated_at) || isoOf(r.changed) }))).filter((r) => r.name);
   const table = tableSection([col("name", say("thread.native.tool.col.title")), col("kind", say("thread.native.tool.col.kind")), col("at", say("thread.native.tool.col.updated"), { time: true })], rows);
   // What it left out to fit it does not number, so what is here is only what is shown.

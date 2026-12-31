@@ -39,7 +39,9 @@ const SWIPE_PX = 10;
 
 /**
  * How long after the page heard a finger's last such move a cancel must come for the finger to have rested on the button
- * in between (it drifted, then held), and not been swiping: a cancel heard late follows its swipe sooner than this.
+ * in between (it drifted, then held), and not been swiping: a cancel heard late mostly follows its swipe sooner than
+ * this. Not always: WebKit (iPhone, iPad) stamps a cancel as it hands it to the page, not as the pan took the finger, so
+ * a page stuck this long between the last move it heard and the cancel still reads a swipe on the button as a hold.
  */
 const REST_MS = 1000;
 
@@ -120,7 +122,8 @@ export class StepPress {
         return;
       }
       for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.removeEventListener(t, heard);
-      const late = this.ended(e);
+      // A second finger on − or + is followed too, though ui-sdk steps nothing for it: its release ends only its own press.
+      const late = this.open?.down === down ? this.ended(e) : undefined;
       if (late) this.missed(late);
     };
     for (const t of ["pointermove", "pointerup", "pointercancel"]) view?.addEventListener(t, heard);

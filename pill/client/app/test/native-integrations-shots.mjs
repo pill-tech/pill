@@ -33,12 +33,13 @@ const MODES = [
   ["ink", "dark"],
   ["paper", "light"],
 ];
-/** [shot, the line's words, Raw too] */
+/** [shot, the line's words, Raw too, the verb it starts with, which of the lines that say them] */
 const LINES = [
   ["pr", "Checked a pull request", false],
   ["checks", "Checked a pull request's checks", true],
   ["change", "Read a pull request's changes", false],
   ["runs", "Listed workflow runs", false],
+  ["run", "Checked a workflow run", false],
   ["release", "Checked a release", false],
   ["inbox", "Listed emails", false],
   ["letter", "Read an email", false],
@@ -50,6 +51,8 @@ const LINES = [
   ["events", "Listed calendar events", false],
   ["todos", "Listed reminders", false],
   ["issues", "Listed issues on Linear", false],
+  ["pages", "Created pages on Notion", false],
+  ["tasks", "Created pages on Notion", false, "", 1],
   ["money", "Listed charges on Stripe", false],
 ].filter(([n]) => !only || only.includes(n));
 
@@ -98,12 +101,12 @@ async function frame(f, mode) {
 }
 
 /** The line of these words; a file's, by its verb too where more than one names it. */
-const LINE = (words, verb = "") => `[...document.querySelectorAll('.th .al')].find((l) => { const h = l.querySelector('.alh'); return h?.textContent.includes(${J(words)}) && (!${J(verb)} || h.textContent.startsWith(${J(verb)})); })`;
-const press = (words, verb) => app.run(`(() => { const l = ${LINE(words, verb)}; const b = l?.querySelector('.alh-t') ?? l?.querySelector('button.alh'); b?.click(); return !!b; })()`);
+const LINE = (words, verb = "", nth = 0) => `[...document.querySelectorAll('.th .al')].filter((l) => { const h = l.querySelector('.alh'); return h?.textContent.includes(${J(words)}) && (!${J(verb)} || h.textContent.startsWith(${J(verb)})); })[${nth || 0}]`;
+const press = (words, verb, nth) => app.run(`(() => { const l = ${LINE(words, verb, nth)}; const b = l?.querySelector('.alh-t') ?? l?.querySelector('button.alh'); b?.click(); return !!b; })()`);
 /** The line and what it opened in the middle of the pane, or its top near the pane's where it is taller. */
-const show = async (words, block = "", verb = "") => {
+const show = async (words, block = "", verb = "", nth = 0) => {
   await settle();
-  await app.run(`(() => { const l = ${LINE(words, verb)}; if (!l) return false; const tall = l.getBoundingClientRect().height > innerHeight * 0.62; l.style.scrollMarginTop = '84px'; l.scrollIntoView({ block: ${block ? J(block) : "tall ? 'start' : 'center'"} }); return true; })()`);
+  await app.run(`(() => { const l = ${LINE(words, verb, nth)}; if (!l) return false; const tall = l.getBoundingClientRect().height > innerHeight * 0.62; l.style.scrollMarginTop = '84px'; l.scrollIntoView({ block: ${block ? J(block) : "tall ? 'start' : 'center'"} }); return true; })()`);
   await settle();
 };
 /** What no picture says: anything wider than the page, a control a finger would miss, words cut with no way to read them. */
@@ -146,22 +149,22 @@ for (const [mode, theme] of MODES) {
       await show("Checked a pull request", "start");
       await shot("stream", f, theme);
     }
-    for (const [name, words, raw, verb] of LINES) {
-      if (!(await press(words, verb))) {
+    for (const [name, words, raw, verb, nth] of LINES) {
+      if (!(await press(words, verb, nth))) {
         manifest.notes.push(`${name}-${f.name}-${theme}: no line`);
         continue;
       }
-      await app.until(`!!${LINE(words, verb)}?.querySelector('.na')`, 5_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: no native drawer`));
+      await app.until(`!!${LINE(words, verb, nth)}?.querySelector('.na')`, 5_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: no native drawer`));
       if (name === "change") await app.until(`!!${LINE(words)}?.querySelector('.pz-d')?.shadowRoot || !!${LINE(words)}?.querySelector('.pz-d diffs-container')`, 8_000).catch(() => manifest.notes.push(`${name}-${f.name}-${theme}: the change is not highlighted`));
       await sleep(name === "change" ? 700 : 100);
-      await show(words, "", verb);
+      await show(words, "", verb, nth);
       await shot(name, f, theme);
       if (raw) {
         await app.run(`${LINE(words, verb)}.querySelector('.na-raw').click()`);
         await show(words, "", verb);
         await shot(`${name}-raw`, f, theme);
       }
-      await press(words, verb);
+      await press(words, verb, nth);
       await settle();
     }
   }

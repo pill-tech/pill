@@ -72,6 +72,7 @@ pub mod codex_security_scan;
 pub mod connections;
 pub mod cua;
 pub mod data_walls;
+pub mod diagnostics;
 pub mod drive;
 pub mod engine;
 pub mod entries;

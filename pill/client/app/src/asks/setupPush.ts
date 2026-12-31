@@ -2,12 +2,14 @@
 // settles the rest with them: from the ask's card in a thread, its page in the Inbox, or its row's tick. The yes
 // makes the project on the hub, so the screen waits for the hub to take it, reads what it made off the ask
 // (`setupMade`), and waits a moment for this copy to hold it. Then it goes there, unless the member has moved since the
-// press: gone to another screen, answered another ask, or waited so long (the line down) that a jump would be a surprise.
+// press: gone to another screen, closed the second pane it was pressed in, answered another ask, or waited so long (the
+// line down) that a jump would be a surprise.
 // The answered ask says Open Project setup either way (`AskCard.tsx`'s `Decided`).
 
 import type { Row } from "@pill/sync";
 import { go, hashOf, place } from "../route";
 import type { Place } from "../route";
+import { shownSecondary, splitShown } from "../shell/splitPane";
 import { status, the } from "../sync";
 import { makesProject, readTeamAloneWith, setupMade } from "./askEdits";
 import { fetchAsk } from "./askRow";
@@ -83,6 +85,9 @@ function held(kind: string, id: string, ms: number): Promise<void> {
   });
 }
 
+/** The thread in the second pane, which the address never names; null while one pane is up. */
+const beside = (): string | null => (splitShown() ? (shownSecondary()?.id ?? null) : null);
+
 /**
  * Made as the answer is pressed, before it is sent: none unless it says yes to a proposed project. `land` once the hub
  * took it.
@@ -94,8 +99,11 @@ export function armSetup(row: Row | null | undefined, sent: readonly { part: str
   if (!part) return null;
   const ask = str(row!.id);
   const from = hashOf(place());
+  // Pressed on its card in the second pane: that pane closed, or on another thread, is the member gone from it.
+  const thread = str(row!.thread) || str((the().row("ask", ask) as Row | null | undefined)?.thread);
+  const pane = thread && thread === beside() ? thread : null;
   const until = Date.now() + PUSH_MS;
-  const stays = () => mine === last && Date.now() < until && hashOf(place()) === from;
+  const stays = () => mine === last && Date.now() < until && hashOf(place()) === from && (!pane || beside() === pane);
   return {
     land: async () => {
       if (!stays()) return false;

@@ -722,6 +722,32 @@ pub struct Swept {
     pub docs_pages_reclaimed: u64,
 }
 
+impl Swept {
+    /// How it ended, for the node's next look at itself
+    /// ([`crate::diagnostics`]): its stores past their caps among it.
+    pub fn summary(&self, at: pill_proto::Millis) -> pill_proto::node_diag::RetentionSummary {
+        pill_proto::node_diag::RetentionSummary {
+            at,
+            bytes_taken: self.bytes,
+            over_cap_bytes: self.over_cap_bytes,
+            pages_reclaimed: self.pages_reclaimed,
+            errors: self.errors as u64,
+            over_cap: self
+                .over_cap
+                .iter()
+                .map(|over| pill_proto::node_diag::OverCapStore {
+                    harness: over.harness.to_owned(),
+                    total_bytes: over.total_bytes,
+                    over_bytes: over.over_bytes,
+                    resumable_bytes: over.resumable_bytes,
+                    resumable_sessions: over.resumable_sessions as u64,
+                    left_bytes: over.left_bytes,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// A harness's store left past its cap after a sweep, and what of it the
 /// sweep may not take, by why: the cap is a bound on what can go, never on
 /// what threads here still need.
@@ -893,6 +919,8 @@ pub fn run(node: &Arc<Node>) {
             .await
             {
                 Ok((swept, measured)) => {
+                    // How it ended, for the node's next look at itself.
+                    crate::diagnostics::note_sweep(swept.summary(now_ms()));
                     node.shared.retention.note_sweep(summary_of(&swept, false));
                     if let Some(breakdown) = measured {
                         say(&node, node.shared.retention.measured(&breakdown, config.enabled, None));

@@ -111,6 +111,13 @@ fn the_audited_refusals_hold() {
         ("opengrep", STANDARD, &["ci"]),
         ("opengrep", STANDARD, &["lsp"]),
         ("opengrep", READ_ONLY, &["scan", "--config", "./rules", "--autofix", "."]),
+        // Nor a file written, nor a baseline (a worktree, and the
+        // repository's own hooks run by git).
+        ("opengrep", READ_ONLY, &["scan", "--config", "./rules", "--output", "f.json", "."]),
+        ("opengrep", READ_ONLY, &["scan", "--config", "./rules", "-of.json", "."]),
+        ("opengrep", READ_ONLY, &["scan", "--config", "./rules", "--sarif-output=f.sarif", "."]),
+        ("opengrep", READ_ONLY, &["scan", "--config", "./rules", "--baseline-commit", "HEAD", "."]),
+        ("opengrep", READ_ONLY, &["--config", "./rules", "."]),
         // foundry: no listener or opener at any level; keys and broadcast
         // only at admin.
         ("foundry", ADMIN, &["test", "--evm-profile"]),
@@ -139,8 +146,14 @@ fn the_audited_refusals_hold() {
         ("betterleaks", READ_ONLY, &["fs", "-va", "."]),
         ("betterleaks", STANDARD, &["revoke"]),
         ("betterleaks", STANDARD, &["fs", "--diagnostics", "cpu", "."]),
-        // zizmor: no fixes read-only; never a token on the command line.
+        // zizmor: no fixes read-only, and the call starts with `.` (a run's
+        // own empty folder), the path after it; never a token on the
+        // command line.
         ("zizmor", READ_ONLY, &["--fix=safe", "."]),
+        ("zizmor", READ_ONLY, &[".", "--fix=safe"]),
+        ("zizmor", READ_ONLY, &["octocat/hello"]),
+        ("zizmor", READ_ONLY, &["/w/repo"]),
+        ("zizmor", READ_ONLY, &[".github/workflows"]),
         ("zizmor", STANDARD, &["--gh-token", "ghp_x", "."]),
         ("zizmor", STANDARD, &["--lsp"]),
         // osv-scanner: both dash spellings of the listener and build flags.
@@ -182,7 +195,11 @@ fn the_audited_refusals_hold() {
         ("foundry", STANDARD, &["script", "Deploy"]),
         ("foundry", ADMIN, &["script", "Deploy", "--broadcast"]),
         ("betterleaks", STANDARD, &["fs", "-v", "."]),
+        ("opengrep", STANDARD, &["scan", "--config", "./rules", "--output", "f.json", "."]),
         ("zizmor", STANDARD, &["--fix=safe", "."]),
+        ("zizmor", STANDARD, &["octocat/hello"]),
+        ("zizmor", READ_ONLY, &[".", "/w/repo", "--format=json"]),
+        ("zizmor", STANDARD, &["/w/repo"]),
         ("osv-scanner", STANDARD, &["scan", "source", "-call-analysis=rust", "."]),
         ("osv-scanner", STANDARD, &["fix", "-M", "package.json"]),
         ("cosign", STANDARD, &["sign-blob", "file"]),

@@ -832,7 +832,7 @@ async function tell(t, roles) {
     }
     // The same of the tools every turn uses: files, the board, the Wiki, tasks, jobs, pages (native-core-tools shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_CORE_ASK)) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeCoreWork(turn.text, OWNER, Date.now(), rows("node").find((n) => n.name === "Home server")?.id), hold_ms: 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeCoreWork(turn.text, OWNER, Date.now(), rows("node").find((n) => n.name === "Home server")?.id, { peer: rows("thread").find((r) => r.id !== t.id && r.title && r.state !== "archived")?.id, item: rows("item").find((r) => r.title && r.state === "open")?.id }), hold_ms: 300 });
       return;
     }
     // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).

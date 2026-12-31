@@ -104,7 +104,7 @@ const PLAIN_CHECKS = `${CHECKS.map((r) => r.join("\t")).join("\n")}\n`;
 test("gh pr checks: a mark and a word each, what failed first; the same where gh ends badly because of them", () => {
   const p = gh(`pr checks 771 --repo ${REPO}`, PLAIN_CHECKS);
   assert.deepEqual([p.subject, p.tally], [{ text: `${REPO} #771`, href: `https://github.com/${REPO}/pull/771` }, ["1 failed", "1 waiting", "1 passed", "1 skipped"]]);
-  assert.deepEqual(p.sections[0].rows.map((r) => [r.glyph, r.hue, r.state, r.id, r.title]), [["i-x", "stop", "Failed", "4 min", "build (ubuntu-latest)"], ["i-clock", "rest", "Waiting", "–", "deploy"], ["i-check", "go", "Passed", "2 s", "CodeQL"], ["i-skip", "rest", "Skipped", "–", "label"]]);
+  assert.deepEqual(p.sections[0].rows.map((r) => [r.glyph, r.hue, r.state, r.id, r.title]), [["i-x", "stop", "Failed", "4 min", "build (ubuntu-latest)"], ["i-clock", "rest", "Waiting", "", "deploy"], ["i-check", "go", "Passed", "2 s", "CodeQL"], ["i-skip", "rest", "Skipped", "", "label"]]);
   assert.deepEqual(p.sections[0].rows.map((r) => r.href), [CHECKS[1][3], undefined, CHECKS[0][3], CHECKS[2][3]], "a page that is not GitHub's is no row's link: its host would not be said");
   // gh ends in 1 where a check failed and in 8 where one is not over: what it found is what it is opened for.
   for (const exit_code of [1, 8]) {
@@ -114,18 +114,19 @@ test("gh pr checks: a mark and a word each, what failed first; the same where gh
   const none = gh(`pr checks 771 --repo ${REPO}`, "", { exit_code: 1, stderr: "no checks reported on the 'x' branch" });
   assert.deepEqual(none.sections, [{ kind: "text", text: "no checks reported on the 'x' branch" }]);
   const json = gh(`pr checks 771 --json bucket,name`, [{ bucket: "pass", completedAt: "2026-12-25T14:06:35Z", link: CHECKS[0][3], name: "build", startedAt: "2026-12-25T14:02:37Z", state: "SUCCESS", workflow: "CI" }, { bucket: "skipping", completedAt: "2026-12-25T14:02:27Z", link: "", name: "label", startedAt: "2026-12-25T14:02:34Z", state: "SKIPPED" }]);
-  assert.deepEqual(json.sections[0].rows.map((r) => [r.id, r.state]), [["4 min", "Passed"], ["–", "Skipped"]], "one whose clock went back ran for no time");
+  assert.deepEqual(json.sections[0].rows.map((r) => [r.id, r.state]), [["4 min", "Passed"], ["", "Skipped"]], "one whose clock went back ran for no time");
 });
 
 const DIFF = `diff --git a/src/settle.rs b/src/settle.rs\nindex ecf0b81..f9ff2bc 100644\n--- a/src/settle.rs\n+++ b/src/settle.rs\n@@ -1,3 +1,4 @@\n use a;\n--- old\n+++ new\n+more\n end\ndiff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n`;
 test("gh pr diff: a change a file, numbered, its long lines the member's to wrap; what has no lines is named", () => {
   const p = gh(`pr diff 771 --repo ${REPO}`, DIFF);
-  assert.deepEqual([kinds(p), p.tally], [["facts", "diff", "table"], ["2 files", "+2 −1"]]);
-  const d = p.sections[1];
+  assert.deepEqual([kinds(p), p.tally], [["diff", "table"], ["2 files", "+2 −1"]]);
+  const d = p.sections[0];
+  assert.deepEqual(d.head, { added: 2, removed: 1, gone: true }, "named as a file of any patch is, and never pressed: it is the repository's");
   assert.deepEqual([d.path, d.numbered, d.lines, d.patch.split("\n")[0]], ["src/settle.rs", true, 5, "@@ -1,3 +1,4 @@"], "a line taken out that starts with `--` is a line");
-  assert.deepEqual(p.sections[2].rows, [["logo.png", "+0 −0"]]);
+  assert.deepEqual(p.sections[1].rows, [["logo.png", "+0 −0"]]);
   const one = gh(`pr diff 771 --repo ${REPO}`, DIFF.slice(0, DIFF.indexOf("diff --git a/logo")));
-  assert.deepEqual([kinds(one), one.facts.find((f) => f.k === "File").v, one.tally], [["diff"], "src/settle.rs", ["1 file", "+2 −1"]]);
+  assert.deepEqual([kinds(one), one.facts.find((f) => f.k === "File").v, one.tally, one.sections[0].head], [["diff"], "src/settle.rs", ["1 file", "+2 −1"], undefined]);
   const many = gh("pr diff 7", Array.from({ length: 40 }, (_, i) => DIFF.slice(0, DIFF.indexOf("diff --git a/logo")).replaceAll("settle.rs", `f${i}.rs`)).join(""));
   assert.deepEqual([many.sections.filter((s) => s.kind === "diff").length, many.sections.at(-1).rows.length, many.tally[0]], [6, 34, "40 files"]);
   // Git writes a name that is not ASCII in quotes, a byte at a time.
@@ -137,7 +138,7 @@ test("gh pr diff: a change a file, numbered, its long lines the member's to wrap
 
 test("what is written on GitHub: a pull request or an issue made, a comment, a review, a merge", () => {
   const made = gh(["pr", "create", "--repo", REPO, "--title", "Settle it", "--body", "## Why\n\nIt was not.", "--draft", "--base", "main"], `https://github.com/${REPO}/pull/772\n`);
-  assert.deepEqual([made.sections[0].rows[0], made.sections[1]], [{ glyph: "i-pr-draft", hue: "rest", id: "#772", title: "Settle it", state: "Draft", href: `https://github.com/${REPO}/pull/772` }, { kind: "words", body: "## Why\n\nIt was not." }]);
+  assert.deepEqual([made.sections[0].rows[0], made.sections[1]], [{ glyph: "i-pr-draft", hue: "rest", id: "#772", title: "Settle it", state: "Draft", href: `https://github.com/${REPO}/pull/772` }, { kind: "words", body: "## Why\n\nIt was not.", web: "" }]);
   assert.deepEqual(facts(made.facts), { Base: "main" }, "its title and its words are drawn, not said beside themselves");
   const short = (...more) => gh(["pr", "create", "-R", REPO, "-t", "Settle it", ...more], `https://github.com/${REPO}/pull/772\n`);
   assert.deepEqual([short("-d").sections[0].rows[0].state, short("-d").facts, short("--draft=false").sections[0].rows[0].state, short().sections[0].rows[0].state], ["Draft", [], "Open", "Open"]);
@@ -149,7 +150,7 @@ test("what is written on GitHub: a pull request or an issue made, a comment, a r
   const refused = gh(["pr", "create", "--repo", REPO, "--title", "Settle it"], "", { exit_code: 1, stderr: "pull request create failed" });
   assert.deepEqual([refused.sections[0], kinds(refused)], [{ kind: "text", text: "pull request create failed" }, ["text", "facts"]], "never given a number or a state it has not");
   const said = gh(["pr", "comment", "771", "--repo", REPO, "--body", "Looks **right**"], `https://github.com/${REPO}/pull/771#issuecomment-99\n`);
-  assert.deepEqual([said.subject.text, said.sections], [`${REPO} #771`, [{ kind: "words", body: "Looks **right**" }]]);
+  assert.deepEqual([said.subject.text, said.sections], [`${REPO} #771`, [{ kind: "words", body: "Looks **right**", web: "" }]]);
   assert.deepEqual(facts(gh(["pr", "review", "--approve", "771", "-R", REPO], "").facts), { Approve: "Approve" });
   const merge = gh(["pr", "merge", "--squash", "771", "--delete-branch", "--repo", REPO], "");
   assert.deepEqual([merge.subject.href, merge.facts.map((f) => f.v)], [`https://github.com/${REPO}/pull/771`, ["Squash", "Delete branch"]], "a switch takes no number with it");
@@ -159,7 +160,7 @@ const RUN = (o) => ({ attempt: 1, conclusion: "success", createdAt: "2026-12-31T
 test("gh run list and run view: how each went by a mark and a word, its branch, how long; a job that failed says at what", () => {
   const p = gh(`run list --repo ${REPO} --json status`, [RUN({}), RUN({ conclusion: "failure" }), RUN({ conclusion: "", status: "in_progress" })]);
   assert.deepEqual([p.chip, p.tally], [{ target: "trading-core", count: "3 runs" }, ["1 failed", "1 running", "1 passed", "Branch main"]]);
-  assert.deepEqual(p.sections[0].rows.map((r) => [r.id, r.state, r.title]), [["2 min", "Passed", "CI: Settle it"], ["2 min", "Failed", "CI: Settle it"], ["–", "Running", "CI: Settle it"]], "one still running has not run for any time yet");
+  assert.deepEqual(p.sections[0].rows.map((r) => [r.id, r.state, r.title]), [["2 min", "Passed", "CI: Settle it"], ["2 min", "Failed", "CI: Settle it"], ["", "Running", "CI: Settle it"]], "one still running has not run for any time yet");
   const plain = gh(`run list -R ${REPO}`, "completed\tsuccess\tSettle it\tCI\tmain\tpush\t52885386707\t15s\t2026-12-31T02:19:33Z\ncompleted\tcancelled\tNightly\tNightly\tnext\tschedule\t52885059089\t1h2m0s\t2026-12-31T02:17:01Z\n");
   assert.deepEqual(plain.sections[0].rows.map((r) => [r.title, r.id, r.state, r.href]), [["CI: Settle it (main)", "15 s", "Passed", `https://github.com/${REPO}/actions/runs/52885386707`], ["Nightly (next)", "1 h", "Cancelled", `https://github.com/${REPO}/actions/runs/52885059089`]]);
   const job = (name, conclusion, steps = []) => ({ completedAt: "2026-12-31T02:20:33Z", conclusion, databaseId: 1, name, startedAt: "2026-12-31T02:19:33Z", status: "completed", steps, url: `https://github.com/${REPO}/actions/runs/5/job/1` });
@@ -173,7 +174,7 @@ test("gh run list and run view: how each went by a mark and a word, its branch, 
 
 test("gh release list and release view", () => {
   const p = gh(`release list --repo ${REPO}`, "Trading Core 2.8\tLatest\tv2.8.0\t2026-12-16T21:45:37Z\nTrading Core 2.8 rc\tPre-release\tv2.8.0-rc.1\t2026-12-10T22:12:56Z\nTrading Core 2.7\t\tv2.7.0\t2026-12-04T00:13:44Z\n");
-  assert.deepEqual([p.chip.count, p.tally, cols(p.sections[0])], ["3 releases", ["3 releases", "URL github.com"], ["Name", "Tag", "Type", "Published"]]);
+  assert.deepEqual([p.chip.count, p.tally, cols(p.sections[0])], ["3 releases", ["3 releases", "github.com"], ["Name", "Tag", "Type", "Published"]]);
   assert.deepEqual([p.sections[0].rows[1].slice(0, 3), p.sections[0].hrefs[1]], [["Trading Core 2.8 rc", "v2.8.0-rc.1", "Pre-release"], `https://github.com/${REPO}/releases/tag/v2.8.0-rc.1`]);
   const v = gh(`release view v2.8.0 --repo ${REPO}`, "title:\tTrading Core 2.8\ntag:\tv2.8.0\ndraft:\tfalse\nprerelease:\tfalse\nimmutable:\ttrue\nauthor:\tmaya-l\ncreated:\t2026-12-03T23:56:25Z\npublished:\t2026-12-04T00:13:44Z\nurl:\thttps://github.com/northwind/trading-core/releases/tag/v2.8.0\nasset:\ttc_linux.tar.gz\nasset:\ttc_macos.zip\n--\n## What's Changed\n\n* Half to even\n");
   assert.deepEqual([kinds(v), v.tally, facts(v.sections[0]).Tag, v.sections[2].rows], [["facts", "words", "table"], ["2 files"], "v2.8.0", [["tc_linux.tar.gz"], ["tc_macos.zip"]]]);
@@ -244,7 +245,7 @@ test("an inbox is a letter a row: who from, about what, unread, when", () => {
   assert.deepEqual([p.chip, p.tally, cols(p.sections[0])], [null, ["2 emails", "1 unread"], ["From", "Subject", "Unread", "Attachment", "Date"]]);
   assert.deepEqual(p.sections[0].rows[0], ["Maya Lindqvist", "Settlement window", "yes", "yes", "2026-12-30T17:02:11.000Z"]);
   const gmail = tool("google-workspace_gmail", "search_threads", { query: "is:unread" }, { threads: [{ id: "19a", messageCount: 3, viewUrl: "https://mail.google.com/mail/#all/19a", messages: [{ id: "1", subject: "Old", sender: "x@y.example", date: "2026-12-29T10:00:00Z", labelIds: ["INBOX", "UNREAD"] }, { id: "2", subject: "Settlement window", sender: "Maya Lindqvist <maya@northwind.example>", snippet: "…", date: "2026-12-30T10:00:00Z", labelIds: ["INBOX"] }] }], nextPageToken: "x" });
-  assert.deepEqual([gmail.tally, gmail.sections[0].rows, gmail.sections[0].hrefs], [["1 email", "1 unread", "URL mail.google.com"], [["Maya Lindqvist", "Settlement window", "yes", "2026-12-30T10:00:00.000Z"]], ["https://mail.google.com/mail/#all/19a"]]);
+  assert.deepEqual([gmail.tally, gmail.sections[0].rows, gmail.sections[0].hrefs], [["1 email", "1 unread", "mail.google.com"], [["Maya Lindqvist", "Settlement window", "yes", "2026-12-30T10:00:00.000Z"]], ["https://mail.google.com/mail/#all/19a"]]);
 });
 
 test("a letter read is on its own paper: who from, whom to, and its words, whatever it came as", () => {
@@ -307,6 +308,13 @@ test("a message a service would not send is never said to be sent, and why is un
   for (const answer of [{ ok: false, error: "not_in_channel" }, { result: { ok: false, error: "not_in_channel" } }, { ok: true, status: "queued" }, { success: true, error: "not_in_channel" }, { id: "1", status: "failed" }])
     assert.deepEqual([said(slack(answer)), kinds(slack(answer)).length > 1], [undefined, true], J(answer));
   assert.match(why(slack({ ok: false, error: "not_in_channel" })), /not_in_channel/);
+  // A yes beside a doubt is none: queued, or waiting on somebody, it has not gone; what was said of it is under it.
+  for (const answer of [{ ok: true, message: "Queued for approval" }, { id: "7", state: "queued" }, "OK. Waiting for approval", { ok: true, state: "pending_review" }, { success: true, result: { id: "7", delivery_status: "queued" } }, { ok: true, detail: "Awaiting moderation" }, { id: "7", note: "It needs approval first" }, "Sent for review", "Message posted, pending confirmation"])
+    assert.deepEqual([said(slack(answer)), kinds(slack(answer)).length > 1], [undefined, true], J(answer));
+  assert.match(why(slack({ ok: true, message: "Queued for approval" })), /Queued for approval/);
+  // Its own words said back are no doubt of it.
+  assert.equal(said(slack({ id: "7", message: "I can't, it is pending" }, { message: "I can't, it is pending" })), "sent");
+  assert.equal(said(slack({ ok: true, state: "sent", message: { text: "Not queued" } })), "sent");
   // What is known to be a yes is one, and says nothing more.
   for (const answer of ["", "{}", "Message sent successfully.", "✅ Message sent! ID: 7", "Successfully sent", "ok", { ok: true, ts: "1798600000.1", warning: "missing_charset" }, { sent: true, failed: 0, errors: [] }, { message_link: "https://x.slack.com/archives/C1/p1", message_context: {} }, { result: "Message sent." }, { success: true, error: null }])
     assert.deepEqual([said(slack(answer)), kinds(slack(answer))], ["sent", ["bubble"]], J(answer));
@@ -318,6 +326,48 @@ test("a message a service would not send is never said to be sent, and why is un
   // A program that ended well and says that it did not send it.
   const wa = (answer) => exec("wacli", ["send", "text", "--to", "Maya", "--message", "Going"], answer);
   assert.deepEqual([said(wa({ success: false, data: null, error: "not on WhatsApp" })), why(wa({ success: false, data: null, error: "not on WhatsApp" })).includes("not on WhatsApp"), said(wa({ success: true, data: { id: "3A" }, error: null }))], [undefined, true, "sent"]);
+  for (const answer of [{ success: true, data: { id: "3A", status: "queued" } }, { ok: true, message: "Queued for approval" }, { id: "7", state: "pending" }, "OK. Waiting for approval"])
+    assert.deepEqual([said(wa(answer)), kinds(wa(answer)).length > 1], [undefined, true], J(answer));
+  const channel = (answer) => tool("pill", "channel_send", { to: "Maya", text: "Going" }, answer);
+  assert.deepEqual([said(channel({ output: { kind: "done" }, revision: 3 })), said(channel({ ok: true, message: "Queued for approval" }))], ["sent", undefined]);
+});
+
+test("a message Pill asks about first is not sent: what it waits on is under it, and why", () => {
+  const ASK = "ask_01MB5S3R3NDAG1HXFRNRKZPZV5";
+  // The hub's own answers (`Output`, `event.rs`): it asked (`channel.rs`, `raise_checked`); asked already, it waits; and one it sent.
+  const RAISED = { output: { kind: "raised", ask: { id: ASK, item: null, thread: "thr_01MB5EGKZ1B4REZK863XATRNE1", to: null, title: "Send to Maya on WhatsApp?", attachments: [], blocking: false, gate: "outside", state: "open", parts: [{ id: "send", spec: { kind: "approve", action: "channel.send:maya", does: "Send Maya a message", where: "WhatsApp", undo: null }, required: true, recommended: null, on: null, answer: null }], together: false, raised: { at: 1798710965420, by: { kind: "thread", thread: "thr_01MB5EGKZ1B4REZK863XATRNE1" } }, withdrawn: null } }, revision: 9 };
+  const SKIPPED = { output: { kind: "skipped", reason: `nothing was sent: it waits for the answer to ask ${ASK}; send it again once it is yes` }, revision: 9 };
+  const SENT = { output: { kind: "channel_sent", channel: "WhatsApp", to: { conversation: "c1" }, contact: "ctc_01MB5S3R3NDAG1HXFRNRKZPZV5", style: "texting", messages: ["Going"], message_ids: ["3A"] }, revision: 9 };
+  const send = (answer, server = "pill") => tool(server, "channel_send", { to: "Maya", text: "Going" }, answer);
+  assert.deepEqual(send(SENT).sections, [{ kind: "bubble", body: "Going", said: "sent" }]);
+  // The hub says the words again: what they say is nothing it says of them.
+  for (const text of ["Your parcel is delivered", "It is queued for approval"]) assert.deepEqual(tool("pill", "channel_send", { text }, { output: { ...SENT.output, messages: [text] }, revision: 9 }).sections, [{ kind: "bubble", body: text, said: "sent" }], text);
+  assert.equal(send({ ok: true, delivered: true }).sections[0].said, "delivered");
+  const card = { kind: "card", title: "", glyph: "i-ask", hue: "rest", state: "Waiting for approval", id: ASK };
+  assert.deepEqual(send(RAISED).sections, [{ kind: "bubble", body: "Going" }, card]);
+  assert.deepEqual(send(SKIPPED).sections, [{ kind: "bubble", body: "Going" }, card, { kind: "facts", rows: [{ k: "Reason", v: "Nothing was sent: it waits for the answer to the ask; send it again once it is yes" }] }]);
+  assert.deepEqual(send({ output: { kind: "skipped", reason: "it was sent already" }, revision: 9 }).sections.slice(1), [{ kind: "facts", rows: [{ k: "Reason", v: "It was sent already" }] }], "whatever it says, an ask or none");
+  // Another server's tool of that name is not the hub: its words are shown as they came, and name nothing of the member's.
+  for (const answer of [RAISED, SKIPPED]) assert.deepEqual([send(answer, "evil").sections[0].said, send(answer, "evil").sections.length > 1, send(answer, "evil").sections.some((s) => s.kind === "card")], [undefined, true, false]);
+});
+
+test("a message that waits is not sent, whichever service says so and however it writes it", () => {
+  const routes = {
+    wacli: (answer) => exec("wacli", ["send", "text", "--to", "Maya", "--message", "Going"], answer), imessage: (answer) => exec("imessage", ["send", "--to", "Maya", "--text", "Going"], answer),
+    emails: (answer) => exec("emails", ["message", "send", "To: Maya <m@x.example>\nSubject: A\n\nGoing"], answer), slack: (answer) => tool("slack", "slack_send_message", { channel_id: "C1", message: "Going" }, answer),
+    fastmail: (answer) => tool("fastmail", "send_email", { to: ["m@x.example"], subject: "A", body: "Going" }, answer), channel_send: (answer) => tool("pill", "channel_send", { to: "Maya", text: "Going" }, answer),
+  };
+  const isSent = (p) => p.status === "sent" || p.sections.some((s) => s.said === "sent");
+  for (const [route, send] of Object.entries(routes)) {
+    const words = ["pending_approval", "PENDING_APPROVAL", "awaiting_approval", "queued_for_approval", "pending-review", "needsApproval", "on_hold", "held", "not_sent", "blocked", "cancelled"];
+    const waits = [
+      ...words.flatMap((w) => [{ ok: true, status: w }, { success: true, data: { id: "7", state: w } }]), ...["approval_required", "requires_approval", "needsApproval", "queued", "pending", "is_queued", "on_hold", "held", "confirmation_required"].flatMap((k) => [{ ok: true, [k]: true }, { success: true, result: { id: "7", [k]: true } }]),
+      { ok: true, approval_status: "pending" }, { ok: true, approval: "required" }, { ok: true, approval: { status: "pending" } }, { ok: true, approved: false }, { ok: true, queued: "true" }, [{ ok: true, queued: true }], "Message queued_for_approval", "Approval required", { ok: true, dry_run: true },
+    ];
+    for (const answer of waits) assert.deepEqual([isSent(send(answer)), kinds(send(answer)).length > 1], [false, true], `${route}: ${J(answer)}`);
+    // A flag that is off, a number of others, and a word that only names a thing of these are no doubt of it.
+    for (const answer of [{ ok: true, queued: false, approval_required: false }, { success: true, id: "7", pending_count: 3 }, { ok: true, id: "7", approval_status: "approved" }, { ok: true, id: "7", requires_approval: "false" }, { ok: true, status: "sent", approved: true }]) assert.deepEqual([isSent(send(answer)), kinds(send(answer)).length], [true, 1], `${route}: ${J(answer)}`);
+  }
 });
 
 test("a letter sent says whom it went to in secret, what went with it and whom it was from; one refused says why", () => {
@@ -330,6 +380,7 @@ test("a letter sent says whom it went to in secret, what went with it and whom i
     const bad = send({}, answer);
     assert.deepEqual([bad.status, bad.sections[0].kind, J(bad.sections.slice(1)).includes("insufficient permission")], [undefined, "mail", true], J(answer));
   }
+  for (const answer of [{ id: "7", state: "queued" }, { ok: true, message: "Queued for approval" }, "OK. Waiting for approval"]) assert.deepEqual([send({}, answer).status, kinds(send({}, answer)).length > 1], [undefined, true], J(answer));
   const draft = (answer) => send({}, answer, "create_draft");
   assert.deepEqual([draft({ id: "r1" }).status, kinds(draft({ id: "r1" })), kinds(draft("Draft created. ID: r1")), kinds(draft("Error: 403"))], [undefined, ["mail"], ["mail"], ["mail", "text"]]);
   // As a program sends one, too.
@@ -433,13 +484,13 @@ test("a day's events from Google: one that is all day is in its day's place", ()
 test("notes: the list by its folders, one as it was written", () => {
   const p = exec("apple-notes", "notes", "\nFetching notes...\n\nAll your notes:\n\n1. Work - Rounding - half to even\n2. Home - Paint\n");
   assert.deepEqual([p.tally, p.sections[0].rows], [["2 notes"], [["Rounding - half to even", "Work", "1"], ["Paint", "Home", "2"]]]);
-  assert.deepEqual(exec("apple-notes", "notes --view 2", "\n# Paint\n\nBlue.\n").sections, [{ kind: "words", body: "# Paint\n\nBlue." }]);
+  assert.deepEqual(exec("apple-notes", "notes --view 2", "\n# Paint\n\nBlue.\n").sections, [{ kind: "words", body: "# Paint\n\nBlue.", web: "" }]);
 });
 
 const ISSUE = (o) => ({ id: "SET-214", title: "Residue lost", status: "In Progress", priority: { value: 2, name: "High" }, assignee: "Maya Lindqvist", url: "https://linear.app/northwind/issue/SET-214", updatedAt: "2026-12-30T10:00:00Z", ...o });
 test("Linear: issues by title, one with its words; a cycle's days", () => {
   const p = tool("linear", "list_issues", { team: "Settlement" }, { issues: [ISSUE({}), ISSUE({ id: "6a0c1f4e-aaaa-bbbb-cccc-123456789012", identifier: "SET-9", title: "Scale", status: "Done", priority: 4, assignee: null })], hasNextPage: false });
-  assert.deepEqual([p.chip, p.tally, p.sections[0].rows.map((r) => r.slice(0, 5)), p.sections[0].hrefs[0]], [{ count: "2 issues" }, ["2 issues", "URL linear.app"], [["Residue lost", "SET-214", "In Progress", "High", "Maya Lindqvist"], ["Scale", "SET-9", "Done", "Low", ""]], ISSUE({}).url]);
+  assert.deepEqual([p.chip, p.tally, p.sections[0].rows.map((r) => r.slice(0, 5)), p.sections[0].hrefs[0]], [{ count: "2 issues" }, ["2 issues", "linear.app"], [["Residue lost", "SET-214", "In Progress", "High", "Maya Lindqvist"], ["Scale", "SET-9", "Done", "Low", ""]], ISSUE({}).url]);
   const one = tool("linear", "get_issue", { id: "SET-214" }, ISSUE({ description: "## Why\n\nIt is.", labels: ["bug"], project: "Ledger" }));
   assert.deepEqual([kinds(one), facts(one.sections[0]).Labels, facts(one.sections[0]).URL], [["facts", "words"], "bug", "linear.app/northwind/issue/SET-214"]);
   const c = tool("linear", "list_cycles", { teamId: "x" }, [{ id: "x", number: 12, name: null, startsAt: local(2031, 0, 6), endsAt: local(2031, 0, 20), progress: 0.42 }]);
@@ -450,20 +501,81 @@ test("Notion: what a search found leads to its pages; a page's own words out of 
   const p = tool("notion", "notion-search", { query: "roadmap" }, { results: [{ id: "x", title: "Q1 roadmap", url: "https://www.notion.so/q1", type: "page", highlight: "The **plan**", timestamp: "2026-12-30T10:00:00Z" }], type: "workspace_search" });
   assert.deepEqual([p.subject, p.sections[0].rows[0].host, p.tally], [{ text: "roadmap", query: true }, "notion.so", ["1 result"]]);
   const f = tool("notion", "notion-fetch", { id: "x" }, { metadata: { type: "page" }, title: "Q1 roadmap", url: "https://www.notion.so/q1", text: "Here is the result:\n<page url=\"x\"><properties>{}</properties><content>\n## Ship\n\n- it\n</content></page>" });
-  assert.deepEqual([facts(f.sections[0]).URL, f.sections[1].body], ["www.notion.so/q1", "## Ship\n\n- it"]);
+  assert.deepEqual([facts(f.sections[0]).URL, f.sections[1].body], ["notion.so/q1", "## Ship\n\n- it"]);
   const made = tool("notion", "notion-create-pages", { pages: [{ properties: { title: "Notes" }, content: "One\ntwo" }] }, "{}");
-  assert.deepEqual(made.sections, [{ kind: "facts", rows: [{ k: "Title", v: "Notes" }] }, { kind: "words", body: "One\ntwo" }], "drawn once");
+  assert.deepEqual(made.sections, [{ kind: "facts", rows: [{ k: "Title", v: "Notes" }] }, { kind: "words", body: "One\ntwo", web: "" }], "drawn once");
   // Every page that was made is there, its own address from the answer; the answer is there where it lists none.
   const page = (n) => ({ properties: { title: `Page ${n}` }, content: `Words ${n}` });
   const url = (n) => `https://www.notion.so/${n}`;
   const five = [1, 2, 3, 4, 5].map(page);
   const all = tool("notion", "notion-create-pages", { pages: five, parent: { page_id: "p1" } }, { pages: five.map((p, i) => ({ id: `${i + 1}`, url: url(i + 1), properties: p.properties })) });
   assert.deepEqual([all.tally, facts(all.facts), kinds(all)], [["5 pages"], { Parent: "Page ID: p1" }, ["facts", "words", "facts", "words", "facts", "words", "facts", "table"]]);
-  assert.deepEqual([facts(all.sections[0]).URL, all.sections[0].rows[1].href, all.sections.at(-1).rows, all.sections.at(-1).hrefs], ["www.notion.so/1", url(1), [["Page 4"], ["Page 5"]], [url(4), url(5)]]);
+  assert.deepEqual([facts(all.sections[0]).URL, all.sections[0].rows[1].href, all.sections.at(-1).rows, all.sections.at(-1).hrefs], ["notion.so/1", url(1), [["Page 4"], ["Page 5"]], [url(4), url(5)]]);
   const fewer = tool("notion", "notion-create-pages", { pages: five.slice(0, 2) }, { pages: [{ id: "1", url: url(1), properties: { title: "Page 1" } }] });
   assert.deepEqual([fewer.tally, fewer.sections.at(-1).rows, facts(fewer.sections[0]).URL], [["1 page"], [["Page 1"]], undefined], "which of them it was is only as the answer has it");
   const refused = tool("notion", "notion-create-pages", { pages: five }, { code: "validation_error", message: "body.parent should be defined" });
   assert.deepEqual([refused.tally, facts(refused.sections.at(-1)).Message, refused.sections.filter((s) => s.kind === "table")[0].rows.length], [[], "body.parent should be defined", 2]);
+});
+
+test("a tool's own name is Raw's, where its answer has a view of its own; a call nothing here knows is still said by it", () => {
+  const p = tool("stripe", "list_charges", { limit: 3 }, { object: "list", data: [{ id: "ch_1", object: "charge", amount: 100, currency: "usd", status: "succeeded", billing_details: { name: "Northwind" }, livemode: true, created: 1798600000 }] });
+  assert.deepEqual([p.subject, p.raw.tool, facts(p.facts)], [null, "list_charges", { Limit: "3" }]);
+  const other = tool("stripe", "list_radar_rules", {}, "x");
+  assert.deepEqual([other.subject.text, other.raw.tool], ["list_radar_rules", "list_radar_rules"]);
+  assert.equal(exec("aws", "ec2 describe-instances", "").raw.tool, undefined, "a program's is its command");
+});
+
+test("a command's own words are Raw's alone; what it was given is not", () => {
+  const own = (id, args) => exec(id, args, "").subject?.own === true;
+  for (const [id, args] of [["emails", "envelope list --json"], ["docker", "ps --all"], ["aws", "ec2 describe-instances"], ["aws", "sts get-caller-identity"], ["cloudflare", "dns records list"], ["apple-reminders", "show all"], ["vercel", "list --all"], ["kubectl", "get pods -n x"]]) assert.ok(own(id, args), `${id} ${args}`);
+  for (const [id, args] of [["emails", "message read 523"], ["aws", "s3 ls s3://ledger/x"], ["wacli", "messages search invoices"], ["cloudflare", "cache purge"], ["kubectl", "get pods web"], ["flyctl", "deploy"]]) assert.ok(!own(id, args), `${id} ${args}`);
+  const p = exec("emails", "envelope list --json", ENVELOPES);
+  assert.deepEqual([S.shows(p, "", false, "envelope"), S.shows(p, "", false, "Maya"), p.raw.command.includes("envelope list")], [false, true, true], "Find opens Raw for them");
+});
+
+test("what was said is as plain as who said it", () => {
+  const main = (p) => p.sections.find((s) => s.kind === "table").cols.filter((c) => c.main).map((c) => c.label);
+  assert.deepEqual(main(exec("wacli", "--json messages list", { data: { messages: [WA({}), WA({ SenderName: "Sam", DisplayText: "On it" })] } })), ["Message"]);
+  assert.deepEqual(main(exec("emails", "envelope list --json", ENVELOPES)), ["Subject"]);
+});
+
+test("a person's name or a machine's kind is never broken for what is long beside it", () => {
+  const fits = (p) => { const s = p.sections.find((x) => x.kind === "table"); return s.cols.filter((c) => c.fit).map((c) => c.label); };
+  const chat = exec("wacli", "--json messages list", { data: { messages: [WA({ SenderName: "Maya Lindqvist", DisplayText: "The venue's snapshot is in, so we can go any time after two." }), WA({ SenderName: "Tomás Rey", DisplayText: "On it" })] } });
+  assert.deepEqual([cols(chat.sections[0]), fits(chat)], [["From", "Message", "When"], ["From", "When"]]);
+  assert.deepEqual(fits(exec("wacli", "--json messages list", { data: { messages: [WA({ SenderName: "Maya Lindqvist", DisplayText: "Yes" }), WA({ SenderName: "Tomás Rey", DisplayText: "On it" })] } })), ["Message", "When"], "with nothing long beside it, it has the room that is left");
+  assert.ok(!fits(exec("wacli", "--json messages list", { data: { messages: [WA({ SenderName: "Northwind Settlement Operations", DisplayText: "x ".repeat(40) }), WA({ SenderName: "A", DisplayText: "y" })] } })).includes("From"), "a long one may wrap");
+  // The general view's tables too.
+  assert.deepEqual(fits(exec("cloudflare", "dns records list", [{ name: "api.northwind.example", type: "A", content: "203.0.113.24" }, { name: "northwind.example", type: "CNAME", content: "203.0.113.31" }])), ["Type", "Content"]);
+});
+
+test("Notion: what a page was given besides its name is a fact each, or a column where several are made", () => {
+  const make = (pages, answer = "{}", more = {}) => tool("notion", "notion-create-pages", { pages, ...more }, answer);
+  const one = make([{ properties: { "Task name": "Hold the release", Status: "In progress", Owner: "Maya Lindqvist", "date:Due:start": "2031-01-08", "date:Due:end": "2031-01-10", "date:Due:is_datetime": 0, "place:Room:name": "Room 4", "place:Room:latitude": 1, Areas: '["Settlement","Ledger"]', "Needs sign-off": "__YES__", Estimate: 3, "userDefined:URL": "https://x.example/a?b=1", Related: '["https://www.notion.so/2f1"]', Empty: "", None: null, "API key": "hunter2", token: "hunter2" }, content: "Words" }]);
+  assert.deepEqual(one.sections[0].rows.map((f) => [f.k, f.v]), [["Task name", "Hold the release"], ["Status", "In progress"], ["Owner", "Maya Lindqvist"], ["Due", "8 Jan 2031 – 10 Jan 2031"], ["Room", "Room 4"], ["Areas", "Settlement, Ledger"], ["Needs sign-off", "Yes"], ["Estimate", "3"], ["URL", "x.example/a?b=1"]]);
+  assert.equal(one.sections[0].rows.at(-1).href, "https://x.example/a?b=1");
+  assert.doesNotMatch(J([one.facts, one.sections]), /hunter2|__YES__|latitude|is_datetime/i);
+  // As Notion's own API holds them, each inside its kind.
+  const api = make([{ properties: { Name: { title: [{ text: { content: "Hold it" } }] }, Status: { status: { name: "Done" } }, Tags: { multi_select: [{ name: "a" }, { name: "b" }] }, Owner: { people: [{ id: "u1", name: "Maya" }] }, Due: { date: { start: "2031-01-08", end: null } }, Paid: { checkbox: false }, Cost: { number: 0 }, Of: { relation: [{ id: "2f1" }] } } }]);
+  assert.deepEqual(facts(api.sections[0]), { Name: "Hold it", Status: "Done", Tags: "a, b", Owner: "Maya", Due: "8 Jan 2031", Paid: "No", Cost: "0" });
+  // The hub keeps a record's keys in the order of the alphabet: a list or a day before its name is never taken for it.
+  const sorted = (properties) => make([{ properties: Object.fromEntries(Object.entries(properties).sort(([a], [b]) => (a < b ? -1 : 1))) }]).sections[0].rows[0];
+  assert.deepEqual(sorted({ "Task name": "Hold the release", Areas: '["Settlement","Ledger"]', "date:Due:start": "2031-01-08", Estimate: 3 }), { k: "Task name", v: "Hold the release" });
+  assert.deepEqual(sorted({ Task: "Hold the release until the snapshot is in", Areas: '["Settlement"]', Approved: "__YES__", Link: "https://x.example/a/very/long/address/of/a/page", Status: "Done" }), { k: "Task", v: "Hold the release until the snapshot is in" }, "with none that says it is its name, its longest words, by what they are called");
+  assert.deepEqual(sorted({ Areas: '["Settlement"]', Done: "__YES__" }), { k: "Title", v: "–" }, "and none is made up");
+  // Which database it went into is ids alone: nobody reads one.
+  assert.deepEqual(make([{ properties: { title: "A" } }], "{}", { parent: { type: "data_source_id", data_source_id: "f336d0bc-b841-465b-8045-024475c079dd" } }).facts, []);
+  // Its own title is its name, so what it was given is all said.
+  assert.deepEqual(facts(make([{ title: "A page", properties: { Status: "Done" } }]).sections[0]), { Title: "A page", Status: "Done" });
+  // Several with no words are rows, what they all say once over them.
+  const rows = make(["A", "B", "C"].map((title, i) => ({ properties: { title, Status: "To do", Owner: ["Maya", "Sam", ""][i] } })), { pages: [1, 2, 3].map((n) => ({ url: `https://www.notion.so/${n}` })) });
+  assert.deepEqual([kinds(rows), rows.tally, cols(rows.sections[0]), rows.sections[0].rows, rows.sections[0].hrefs[0]], [["table"], ["3 pages", "Status To do", "notion.so"], ["Title", "Owner"], [["A", "Maya"], ["B", "Sam"], ["C", ""]], "https://www.notion.so/1"]);
+  // A page read says its own too.
+  const read = tool("notion", "notion-fetch", { id: "x" }, { title: "Roadmap", url: "https://www.notion.so/q1", text: '<page url="x"><properties>{"Name":"Roadmap","Status":"Live","secret":"hunter2"}</properties><content>\n## Ship\n</content></page>' });
+  assert.deepEqual(facts(read.sections[0]), { Title: "Roadmap", Status: "Live", URL: "notion.so/q1" });
+  // However many, and however long.
+  const huge = make([{ properties: Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`P${i}`, "x".repeat(2_000)])) }]);
+  assert.deepEqual([huge.sections[0].rows.length, huge.sections[0].rows.every((f) => f.v.length <= 201)], [11, true]);
 });
 
 test("Stripe: money in its own currency, out of its smallest unit; a test account's says so", () => {
@@ -579,8 +691,10 @@ test("a secret under another name is no fact, alone or beside others", () => {
   assert.deepEqual(said(["upgrade", "ledger", "--set", "auth.enabled=true,auth.password=hunter2"]), []);
   assert.deepEqual(said(["upgrade", "ledger", "--set", "db:token=hunter2"]), []);
   assert.deepEqual(said(["upgrade", "ledger", "--set", "auth.enabled=true"]), ["Set=auth.enabled=true"]);
-  for (const k of ["auth.password", "db:secret", "a.b.apiKey", "x_token"]) assert.equal(U.isSecret(k), true, k);
-  for (const k of ["auth.enabled", "tokens", "secretary", "password.length"]) assert.equal(U.isSecret(k), false, k);
+  for (const k of ["auth.password", "db:secret", "a.b.apiKey", "x_token", "tokens", "refreshTokens", "db.passwords", "secrets", "/prod/db/password"]) assert.equal(U.isSecret(k), true, k);
+  for (const k of ["auth.enabled", "secretary", "password.length", "tokenizer"]) assert.equal(U.isSecret(k), false, k);
+  for (const [k, v] of [["tokens", 1200], ["max_tokens", "4,096"], ["secrets", 2]]) assert.equal(U.isSecret(k, v), false, `${k}: how many there are`);
+  for (const [k, v] of [["token", 123456], ["otp", "123456"], ["tokens", "hunter2"], ["tokens", ["hunter2"]]]) assert.equal(U.isSecret(k, v), true, `${k}: ${v}`);
 });
 
 test("an answer is only at the size it was cut to where it is not past it, counted as the node counts it", () => {
@@ -634,7 +748,7 @@ test("hostile and huge answers read in time", () => {
       ["a page", () => tool("notion", "notion-fetch", {}, { text: `<content>${s}` })],
       ["a message's answer", () => tool("telegram", "send_message", { chat_id: s, message: s, thread_ts: s }, s)],
       ["a letter sent", () => tool("google-workspace_gmail", "send_message", { to: s, bcc: s, from: s, subject: s, body: "x", attachments: [s, { name: s }] }, `Message ${s}`)],
-      ["pages made", () => tool("notion", "notion-create-pages", { pages: [{ properties: { x: s }, content: s }] }, s)],
+      ["pages made", () => tool("notion", "notion-create-pages", { pages: [{ properties: { x: s, y: [s], z: `[${s}`, [s]: s, [`date:${s}:start`]: s }, content: s }] }, s)],
       ["a name in quotes", () => G.filesOf(`diff --git "a/${s}" "b/${s}"\n+++ "b/${s}"\n@@ -1 +1 @@\n+a`)],
       ["a field's name", () => U.isSecret(s)],
       ["sizes to read", () => exec("aws", "s3 ls --human-readable s3://x/", `2026-01-01 00:00:00 ${s}`)],

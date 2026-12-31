@@ -19,7 +19,7 @@
 //                    with a policy of its own. `offline=1` a page opened before its line is up (`__vaultLine()` opens one).
 //                    `mis=<source id>` that source kept where its manager does not run (`move=1` its Move sheet open).
 //                    `unread=<n>` the hub could not read n of Work 1Password's logins, `unread=0` what else it keeps; `unread=late&n=<n>` those n
-//                    only from its next sync on.
+//                    only from its next sync on; `beside=<code>` with them a change its manager refused with it, given up on, or (`tried=1`) tried again.
 //                    `held=1` the hub holds a mass removal of Work 1Password's (`remove=1` its confirm open). `kept=1` two logins kept after their
 //                    source was disconnected, and one of KeePassXC's on this machine's own address. `gate=off` a hub with password
 //                    manager sync off, `gate=wait` one that has not said yet; `dashlane=1` one that syncs Dashlane too, as `provider=dashlane`
@@ -90,6 +90,8 @@ const upstreamToo = q.get("upstream") ?? "";
 const held = q.get("held") === "1";
 /** What a pull that could not read all of it leaves (`store_failed`): how many logins, and whether only once synced again. */
 const unreadLate = q.get("unread") === "late";
+/** With `unread`: a change its manager refused in the same run has the one code, and what is not read is told beside it (`unread`). Given up on, or still tried again (`tried=1`). */
+const beside = q.get("beside") ?? "";
 const unreadMany = Number(unreadLate ? q.get("n") : q.get("unread")) || 0;
 // `mis=<source id>`: kept where its manager does not run, as one from before the hub refused that is: held with its code.
 const mis = q.get("mis") ?? "";
@@ -118,7 +120,7 @@ const NOW = Date.now();
 const MAC = "nod_01M90GF409V5KE71TTKBFF69GW";
 const LNX = "nod_01M9LAB0STUD10L1NUX0000001";
 const SOURCES = [
-  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}), ...(q.has("unread") && !unreadLate ? { halted: false, consecutive_failures: 0, last_error_code: "store_failed", last_error_at: NOW - 40 * MIN } : {}) } },
+  { id: "vs_1p01", provider: "onepassword", label: "Work 1Password", mode: "mirror", direction: "two_way", schedule: { every: "6h" }, locality: "hub", default_policy: "ask_each_time", has_credential: true, settings: { mode: "service_account" }, scope: { vaults: ["Engineering", "Shared"] }, status: { item_count: 318, last_pull_at: NOW - 40 * MIN, next_pull_at: NOW + 320 * MIN, last_push_at: NOW - 90 * MIN, pending_writebacks: 3, conflict_count: 1, supports_writeback: true, ...(q.get("held") === "1" ? { conflict_count: 0, halted: false, consecutive_failures: 0, last_error_code: "mass_tombstone_guard", last_error_at: NOW - 40 * MIN } : {}), ...(q.has("unread") && !unreadLate ? { halted: false, consecutive_failures: 0, last_error_code: beside || "store_failed", last_error_at: NOW - 40 * MIN, ...(beside ? { unread: true, conflict_count: 0, failed_writebacks: q.get("tried") === "1" ? 0 : 1 } : {}) } : {}) } },
   // Kept from before Apple Passwords was no longer offered.
   { id: "vs_apw01", provider: "apple_passwords", label: "Apple Passwords", direction: "pull_only", schedule: { every: "daily" }, locality: "machine_pool", machine_pool: [MAC], default_policy: "blanket", settings: { mode: "bridge", unattended_unlock: "on", export_path: "/Users/alex/Passwords.csv" }, status: { item_count: 142, last_pull_at: NOW - 12 * MIN, next_pull_at: NOW + 20 * 60 * MIN, active_node: MAC, supports_writeback: false } },
   { id: "vs_bw01", provider: "bitwarden", label: "Family Vaultwarden", locality: "hub", schedule: { every: "daily" }, has_credential: true, settings: { server_url: "https://vault.example.org", auth: "api_key" }, scope: { allow_domains: ["example.org"] }, status: { item_count: 41, last_pull_at: NOW - 3 * 24 * 60 * MIN, halted: true, consecutive_failures: 4, last_error_code: "bad_credential", last_error_at: NOW - 6 * 60 * MIN } },

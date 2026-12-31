@@ -2,7 +2,8 @@
 //! for a bounded time (`ttl_s`, eight hours at most) on a provider known to
 //! end it then is kept unasked; the hub says which sandbox a job keeps and
 //! when it is destroyed; that sandbox is run in again unasked by its owner
-//! alone (its thread, or its project's Hive), never by another project's,
+//! alone (its thread, its project's Hive, or the thread that took over the
+//! item its thread held when its job kept it), never by another project's,
 //! and never once destroyed; files a job brings back (`pull`) land unasked
 //! only where a folder could be sent from.
 //!
@@ -292,6 +293,159 @@ fn a_kept_sandbox_is_run_in_again_unasked_by_its_owner_alone() {
     assert_eq!(outcome(&w.ok(World::agent(&other_hive), in_sandbox(&other_hive, running("sb-hive")))), "asked");
     assert_eq!(w.store.kept_sandbox_jobs("sb-hive").unwrap().len(), 1, "it is still found, destroyed");
     assert!(w.store.kept_sandbox_jobs("sb-nobodys").unwrap().is_empty());
+}
+
+/// A thread that takes over an item another thread let go (its claim
+/// reclaimed after a failed resume, stopped, timed out or handed back)
+/// runs again, unasked, in the sandbox that thread's job kept while it
+/// held the item: a recovery dispatch can read what the failed thread left
+/// without the member's yes. Never one kept after that claim ended, never
+/// once it lets the item go itself, and never for a thread of the project
+/// that did not take the item over.
+#[test]
+fn a_thread_that_takes_over_an_item_runs_in_the_sandbox_its_last_holder_kept_unasked() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let bystander = w.thread(Some(&p), "Bystander");
+    let o = w.outcome(&p, "Live auth sweep");
+    let item = match w.ok(w.member(), Command::ItemFile(item_under(&o, "Tier 3 sweep"))).output {
+        Output::Filed { item, .. } => item,
+        other => panic!("{other:?}"),
+    };
+    w.claim(&worker, &item, 600_000).unwrap();
+    keeps(&mut w, &worker, &worker, &on, "sb-work");
+    let read_only = |sandbox: &str| JobSandbox { upload: false, ..running(sandbox) };
+    // Before it takes the item over: another thread's sandbox, asked.
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "asked");
+    // The worker's claim ends; the rescuer claims the item.
+    w.now += 1_000;
+    w.ok(World::agent(&worker), Command::ItemRelease(ItemRelease { item: item.clone(), note: Some("resume failed".into()) }));
+    w.now += 1_000;
+    // Kept by the worker after its claim ended: not the item's.
+    keeps(&mut w, &worker, &worker, &on, "sb-later");
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "ran", "named with no provider");
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, JobSandbox { provider: Some(on.clone()), ..read_only("sb-work") }))), "ran", "named on its provider");
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-later")))), "asked", "kept after the claim ended");
+    // A thread of the project that took nothing over: asked as before.
+    assert_eq!(outcome(&w.ok(World::agent(&bystander), in_sandbox(&bystander, read_only("sb-work")))), "asked");
+    // Its keeper still owns it.
+    assert_eq!(outcome(&w.ok(World::agent(&worker), in_sandbox(&worker, read_only("sb-work")))), "ran");
+    // The rescuer lets the item go: no longer its own.
+    w.ok(World::agent(&rescuer), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
+    assert_eq!(outcome(&w.ok(World::agent(&rescuer), in_sandbox(&rescuer, read_only("sb-work")))), "asked");
+}
+
+/// An item filed under a new outcome of `p`.
+fn item_in(w: &mut World, p: &ProjectId, title: &str) -> ItemId {
+    let o = w.outcome(p, title);
+    match w.ok(w.member(), Command::ItemFile(item_under(&o, title))).output {
+        Output::Filed { item, .. } => item,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn release(w: &mut World, by: &ThreadId, item: &ItemId) {
+    w.ok(World::agent(by), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
+}
+
+/// Review 1 P2-1 and M2: only a sandbox its keeper kept while it held the
+/// item, from its claim's start to its end, is taken over; one it kept
+/// before it claimed the item (for other work, or none) stays its own,
+/// and a successor whose own lease ran out (not yet swept) takes over
+/// nothing.
+#[test]
+fn only_a_sandbox_kept_while_its_keeper_held_the_item_is_taken_over() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    keeps(&mut w, &worker, &worker, &on, "sb-before");
+    w.now += 1_000;
+    w.claim(&worker, &item, 600_000).unwrap();
+    w.now += 1_000;
+    keeps(&mut w, &worker, &worker, &on, "sb-during");
+    w.now += 1_000;
+    release(&mut w, &worker, &item);
+    w.now += 1_000;
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-before")), "asked", "kept before its keeper claimed the item");
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-during")), "ran");
+    // Its own lease ran out, the sweep not yet come: nothing taken over.
+    w.now += 600_001;
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-during")), "asked", "a lapsed lease");
+}
+
+/// Review 1 M5: the thread that took the work over is told what its keeper
+/// is told of the sandbox (short of time, being destroyed, or destroyed), refused rather
+/// than asked; a thread that took nothing over is told nothing, and asked.
+#[test]
+fn a_thread_that_took_the_work_over_is_told_the_kept_sandboxs_time_and_end() {
+    let mut w = World::new();
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let (rescuer, bystander) = (w.thread(Some(&p), "Rescuer"), w.thread(Some(&p), "Bystander"));
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    w.claim(&worker, &item, 600_000).unwrap();
+    let keeper = keeps(&mut w, &worker, &worker, &on, "sb-work");
+    release(&mut w, &worker, &item);
+    w.claim(&rescuer, &item, 36_000_000).unwrap();
+    // 3200 s of its 7200 s left: the default hour does not fit.
+    w.now = job(&w, &keeper).started.unwrap() + 4_000_000;
+    let why = tried_why(&mut w, &rescuer, running("sb-work"));
+    assert!(why.starts_with("refused:") && why.contains("3200s"), "{why}");
+    assert_eq!(tried_why(&mut w, &rescuer, JobSandbox { timeout_s: Some(1_800), ..running("sb-work") }), "ran");
+    assert_eq!(tried_why(&mut w, &bystander, JobSandbox { timeout_s: Some(1_800), ..running("sb-work") }), "asked");
+    // Its job ends first: a sandbox is not destroyed while one runs in it.
+    let ran: Vec<Job> = w.store.all::<Job>().unwrap().into_iter().filter(|j| j.thread == rescuer).collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    w.hub(said(&ran[0].id, JobState::Running, Some(&on), None, false)).unwrap();
+    w.hub(said(&ran[0].id, JobState::Done, None, None, false)).unwrap();
+    // Being destroyed: a job that fits the time left is told so, never
+    // asked (one that does not is told of the time first, as above).
+    let fits = || JobSandbox { timeout_s: Some(1_800), ..running("sb-work") };
+    let mark = |destroying: bool| Command::HubSandboxDestroying(SandboxDestroying { job: keeper.clone(), destroying });
+    assert_eq!(w.hub(mark(true)).unwrap().output, Output::Done);
+    assert_eq!(tried_why(&mut w, &rescuer, fits()), "refused: the sandbox `sb-work` is being destroyed (`sandbox_destroy`): run the job in a new sandbox");
+    assert_eq!(tried_why(&mut w, &bystander, fits()), "asked");
+    assert_eq!(w.hub(mark(false)).unwrap().output, Output::Done);
+    // Destroyed: told so, never asked.
+    w.hub(said(&keeper, JobState::Done, None, None, true)).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-work")), "refused: the sandbox `sb-work` was already destroyed: run the job in a new sandbox");
+    assert_eq!(tried_why(&mut w, &bystander, running("sb-work")), "asked");
+}
+
+/// Review 1 M5: a contact's conversation takes over no kept sandbox, even
+/// holding the item its keeper let go.
+#[test]
+fn a_contacts_conversation_takes_over_no_kept_sandbox() {
+    let dir = std::env::temp_dir().join(format!("pill-kept-contact-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let on = boat(&mut w);
+    let (p, _hive, worker) = project(&mut w, "Web");
+    let rescuer = w.thread(Some(&p), "Rescuer");
+    let item = item_in(&mut w, &p, "Live auth sweep");
+    w.claim(&worker, &item, 600_000).unwrap();
+    keeps(&mut w, &worker, &worker, &on, "sb-work");
+    release(&mut w, &worker, &item);
+    w.claim(&rescuer, &item, 600_000).unwrap();
+    assert_eq!(tried_why(&mut w, &rescuer, running("sb-work")), "ran", "taken over, before it is a contact's conversation");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let tag = r#"{"session_context":"message_assistant","contact_id":"ctc_01ARZ3NDEKTSV4RRFFQ69G5FA1","contact_name":"Maya","contact_tier":"trusted","line":"imessage"}"#;
+    raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?)) WHERE id = ?", [tag, rescuer.as_str()]).unwrap();
+    drop(raw);
+    assert!(w.store.find::<Thread>(rescuer.as_str()).unwrap().unwrap().contact_conversation());
+    // Asked, or refused outright: never run.
+    if let Ok(applied) = w.store.apply(&Envelope::new(format!("contact-try-{}", rescuer), World::agent(&rescuer), in_sandbox(&rescuer, running("sb-work"))), w.now) {
+        assert_ne!(outcome(&applied), "ran");
+    }
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// How a thread's job start came out, refusals too: `ran`, `asked` or

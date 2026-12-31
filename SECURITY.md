@@ -267,6 +267,16 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   relay's links are on this domain of their own, so files never share one with `pill.link`. With a
   relay of your own, links are on that relay's address, or on the origin
   `PILL_LINK_DOWNLOADS_ORIGIN` on the hub names (an `https://` origin that reaches your relay).
+- **Public card links (`cards.pill.link`).** Only while you keep the relay on, only where the hub is
+  told that cards are served (`PILL_LINK_CARDS_ORIGIN` names the address), and only for a card shared
+  as a public link on your word, your approval or a standing permission you gave; any other card
+  shows in Pill alone. The hub never connects to `cards.pill.link` itself: it answers each request
+  for `/c/<hub>/<token>` over its relay connection. **A public card is not end to end encrypted**: it
+  is HTTPS to the relay, which passes on the page, its files, a password typed to open it and
+  anything sent from it, and could read them. The relay stores none of its content. Anyone who has
+  the link can open it, with its password if it has one, until you turn it off or it runs out: after
+  7 days unless it was given another end (365 days at most) or none. With a relay of your own, links
+  can be on that relay's address instead (`PILL_LINK_CARDS_ALLOW_RELAY_ORIGIN=1` on both).
 - **Agent CLIs.** Agents run the CLIs you pick (Claude Code, Codex and others), and those talk to
   their own providers. A node installs those CLIs when you ask, or when a thread needs one that is
   not there yet, from the npm registry (`registry.npmjs.org`), Meta (`lookaside.facebook.com`, for
@@ -706,7 +716,10 @@ dials nothing you did not ask for.
   its clients' address beyond this machine (`PILL_HUB_CLIENTS=0.0.0.0:<port>`). Turning `lan` off in
   the connection settings stops offering it to screens; the hub still listens where you told it to.
 - **The relay.** While you keep it on, the hub keeps one outbound connection to `pill.link` (or the
-  relay you name). The relay sees only ciphertext.
+  relay you name). What passes between your devices and your hub is end-to-end encrypted, so the
+  relay sees only ciphertext. The exceptions are links made for someone without Pill to open:
+  temporary download links and public card links go over HTTPS through the relay, which could read
+  them (see "Download links" and "Public card links" above).
 - **Your pill-router.** While you keep a pill-router connected and on, the hub asks it, at the
   address you gave and with its key where you gave one, what it can do (every five minutes) and,
   every minute, about the provider's ids of the answers your harnesses' own transcripts name from

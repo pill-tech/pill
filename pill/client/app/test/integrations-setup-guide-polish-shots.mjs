@@ -1,4 +1,4 @@
-// Pictures of built-ins that say their setup once (waves/active #75467, #77907, #83438, #87392): several ways in and no
+// Pictures of built-ins that say their setup once (waves/active #75467, #77907, #83438, #87392, #87565): several ways in and no
 // line over them all, or one way whose line is not said again at its link and under its field. For the UI quality gate's
 // Layer 3 (engineering/ui-quality-gate), at desktop (1440x900, a mouse), tablet (834x1194, a finger) and
 // phone (390x844, a finger), in Ink (dark) and Paper (light), on the running app against the branch's own hub and
@@ -36,10 +36,14 @@
 //   ai-dropbox-sign-key    Dropbox Sign
 //   aj-google-places-key   Google Places: keeps the line that says to turn the two APIs on
 //   ak-govinfo-key         GovInfo
+//   al-zotero-key          Zotero: its one page is named for the key, not the user ID
+//   am-digitalocean-token  DigitalOcean: its scopes are said for each level alone
 //   ba-page-hetzner        Hetzner Cloud's page, not connected: no Setup section
 //   bb-page-figma          Figma's page, not connected: no Setup section
 //   bc-page-google-places  Google Places's page, not connected: its line and its guide's link
 //   bd-page-contabo        Contabo's page, not connected: no Setup section
+//   be-page-zotero         Zotero's page, not connected: no Setup section
+//   bf-page-digitalocean   DigitalOcean's page, not connected: no Setup section
 //
 // Not here, as the app draws no sheet for either: Calendar & Contacts (vdirsyncer), held back (`STAGED_BUILT_INS`), and
 // a plugin of the member's own, which the sheet's catalog does not list. integrations-wave-4a.test.mjs holds both.
@@ -167,8 +171,8 @@ async function walk(app, tag, mode) {
   const APIS_ON = ["turn on Places API (New) and Routes API.", "Open developers.google.com"];
   await sheet("aa-hetzner-token", HETZNER, undefined, "Open the project, then Security, API tokens.", { never: ["and create a token (Read", "Read for read-only use"] });
   await sheet("ab-figma-code-connect", ["Figma Code Connect", "figma-code-connect"], undefined, "Code Connect: Write", { never: ["Create a token with File content", "Under Security, generate a token", "Setup can't check it"] });
-  await sheet("ac-figma-token", FIGMA, undefined, "Dev resources: Read only", { never: ["Paste a Figma personal access token", "A Figma personal access token", "Files it can open", "Scopes:"] });
-  await sheet("ad-hostinger-token", ["Hostinger", "hostinger"], undefined, "choose Generate token", { never: ["In hPanel"] });
+  await sheet("ac-figma-token", FIGMA, undefined, "Dev resources: Read", { never: ["Read only", "Paste a Figma personal access token", "A Figma personal access token", "Files it can open", "Scopes:"] });
+  await sheet("ad-hostinger-token", ["Hostinger", "hostinger"], undefined, "The token is shown only once.", { never: ["In hPanel", "copy it once"] });
   await sheet("ae-contabo-keys", CONTABO, undefined, "set an API password (not your login password)", { never: ["Under API, copy", "Create a client ID", "Kept on this machine", "keeps the rest of your account"] });
   await sheet("af-vultr-token", ["Vultr", "vultr"], undefined, "the machine under Runs on", { never: ["enable the API and copy", "your node", "API key reaches"] });
   await sheet("ag-linode-token", ["Linode", "linode"], undefined, "set each scope", { never: ["the scopes this profile needs"] });
@@ -176,7 +180,11 @@ async function walk(app, tag, mode) {
   await sheet("ai-dropbox-sign-key", DROPBOX_SIGN, undefined, "generate a key and copy it", { never: ["and create an API key", "Pill keeps it encrypted"] });
   await sheet("aj-google-places-key", PLACES, undefined, "Under API restrictions, pick the two below.", { never: ["then create an API key restricted"], guide: APIS_ON });
   await sheet("ak-govinfo-key", GOVINFO, undefined, "shown on the page and emailed", { never: ["it arrives by email", "One key works across", "Pill sends it only to"] });
-  for (const [name, at, guide] of [["ba-page-hetzner", HETZNER], ["bb-page-figma", FIGMA], ["bc-page-google-places", PLACES, APIS_ON], ["bd-page-contabo", CONTABO]]) {
+  const ZOTERO = ["Zotero", "zotero"];
+  const DIGITALOCEAN = ["DigitalOcean", "digitalocean"];
+  await sheet("al-zotero-key", ZOTERO, undefined, "Give it only the permissions in step 2.", { never: ["leave notes and write access off", "Create an User ID", "fails on first use", "Create a read-only Zotero key"] });
+  await sheet("am-digitalocean-token", DIGITALOCEAN, undefined, "Create a personal access token", { never: ["the scopes this profile needs"] });
+  for (const [name, at, guide] of [["ba-page-hetzner", HETZNER], ["bb-page-figma", FIGMA], ["bc-page-google-places", PLACES, APIS_ON], ["bd-page-contabo", CONTABO], ["be-page-zotero", ZOTERO], ["bf-page-digitalocean", DIGITALOCEAN]]) {
     if (!wanted(name)) continue;
     await page(...at);
     await shot(app, name, tag, { sheet: false, guide, ready: `${on(at[0])} && !!document.getElementById("int-runs")` });

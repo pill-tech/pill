@@ -354,8 +354,9 @@ Owner directive: an agent reaches everything gh does, through the same gates.
   `gist list|view`, `label list`, `project list|view|field-list|item-list`, `ruleset list|view|check`, `cache list`,
   `variable list|get`, `secret list`, `ssh-key list`, `gpg-key list`, `org list`, `codespace`/`cs list|view`,
   `attestation verify|trusted-root`, `alias list`, `config list`, `extension`/`extensions`/`ext list|search`). Before
-  0.3.0 a Read-only grant ran nothing. `gh api` is not among them: any method goes through it. Standard and Admin list
-  nothing, so they run every call not blocked above, `gh api` included.
+  0.3.0 a Read-only grant ran nothing. Since 0.6.0 `gh api` is among them, as a GET alone (see
+  [below](#gh-api-at-read-only-060)). Standard and Admin list nothing, so they run every call not blocked above, any
+  method through `gh api` included.
 - **Standard input.** `integration_exec` takes `stdin` (UTF-8, at most 512 KiB), piped to gh then closed:
   `gh api --input -`, `gh api graphql --input -`, `--body-file -`, `--notes-file -`, `gh gist create -`,
   `gh secret set` / `gh variable set` without `--body`. Only to a node that says `integration_exec_stdin`; never logged,
@@ -381,7 +382,8 @@ Owner directive: an agent reaches everything gh does, through the same gates.
   - `delete_repo`: `gh repo delete` / `DELETE /repos/OWNER/REPO`.
   - `admin:org`: org membership, teams and settings.
   - `user`: the account's profile and private email addresses.
-  A Read-only grant reaches none of these (`gh api` is not in its list). An admin-only profile is the alternative if the
+  A Read-only grant makes none of these changes (its `gh api` is a GET alone), though a GET reads whatever the token may.
+  An admin-only profile is the alternative if the
   owner wants these kept off Standard.
 - **Existing profiles must reconnect.** A profile signed in before 0.3.0 keeps the old three scopes (`repo`, `read:org`,
   `gist`), and `auth refresh` stays blocked, so `project`, `codespace`, `ssh-key list`, `gpg-key list`, notifications,
@@ -395,3 +397,26 @@ Owner directive: an agent reaches everything gh does, through the same gates.
 gh's keyring there is Windows Credential Manager, the signed-in person's own, which moving those folders does not move. What Known gaps says of the member's login keychain under Keyring sharing holds of it: a profile's sign-in keeps its token in its own `hosts.yml` and a run is handed that one as `GH_TOKEN`, but a profile with no token of its own runs on gh's own lookup (`ActiveToken`), which finds the person's stored sign-in.
 
 2.107.0 was run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran `gh api user`, which asked for a sign-in; no account was signed in, so the device-code sign-in is still untried there.
+
+## `gh api` at Read-only (0.6.0)
+
+`gh api` sends a GET unless a flag says otherwise (`pkg/cmd/api/api.go`, the same at v2.107.0 and v2.108.0): `--method`/`-X` names the method, and
+with neither, any `--field`/`-F`, `--raw-field`/`-f` or `--input` turns it into a POST. Those four, in both spellings, are
+refused at Read-only (`runtime.blocked_flags`, `"tier": "read_only"`, on `api`), and so is `--header`/`-H`, so no request
+names another method to the server (`X-HTTP-Method-Override`). Standard and Admin keep them all.
+
+Checked on the pinned program with a made-up token and `--verbose`, which prints the request line:
+
+| Call | Sent |
+|---|---|
+| `api user`, `api graphql` | `GET` |
+| `api user --raw-field a=b`, `--field=a=b` | `POST`: refused |
+| `api user -iXDELETE`, `-iX=DELETE` (a cluster) | `DELETE`: refused, a one-letter flag is found inside a cluster |
+| `--METHOD`, `--raw-f` | unknown flag: gh takes no other case and no abbreviation |
+
+- **Parameters** go in the endpoint's own query string: `gh api "repos/OWNER/REPO/pulls?state=closed"`.
+- **GraphQL** needs a body, so it stays at Standard; a GET of `graphql` carries no query.
+- **Clusters.** A one-letter flag with its value attached is refused when the value holds `X`, `f`, `F` or `H`
+  (`-q.files`): write the value as its own word (`-q .files`).
+- **Reach.** A Read-only GET reads anything the token may, private repositories, hooks and key lists included. A profile
+  signed in with narrower scopes is what narrows that.

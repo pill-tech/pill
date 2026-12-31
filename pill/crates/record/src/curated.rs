@@ -2313,8 +2313,10 @@ pub struct CuratedPage<T> {
 /// time a reader of the record is kept by it.
 pub const READ_MOST: u32 = 10_000;
 /// The most documents of one page of a read that goes on: what holds how
-/// many are kept at once with their words.
-const PAGE_MOST: u32 = 1_000;
+/// many are kept at once with their words. Each page matches the words
+/// again, so a small one makes a deep read slow: [`READ_MOST`] documents, a
+/// few asked for, are gone through in six pages of this, thirteen of 1,000.
+const PAGE_MOST: u32 = 4_000;
 /// How many times as many each page of a read that goes on asks for as the
 /// one before: each page matches the words again.
 const READ_ON: u32 = 4;
@@ -2323,30 +2325,53 @@ const READ_ON: u32 = 4;
 /// time (told how many documents to pass and the most to give), each
 /// document read once: on past those left out until there are as many as
 /// were asked for, there are no more, or `read_most` were gone through
-/// (`limit` at least), whatever is left by then given. Every page is to be
-/// of one state of the record ([`crate::SqliteStore::snapshot`]).
-pub fn filled<T, E>(limit: u32, read_most: u32, mut page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, mut hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<Vec<T>, E> {
+/// (`limit` at least), whatever is left by then given, and said in the log.
+/// Every page is to be of one state of the record
+/// ([`crate::SqliteStore::snapshot`]).
+pub fn filled<T, E>(limit: u32, read_most: u32, page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<Vec<T>, E> {
+    let (left, stopped) = filled_or_stopped(limit, read_most, page, hold)?;
+    if let Some(past) = stopped {
+        // Numbers alone: never the words asked for, nor what was left out.
+        eprintln!("pill-record: a read of the curated tier stopped at its ceiling: {past} documents gone through for {} of the {limit} asked for, and there may be more", left.len());
+    }
+    Ok(left)
+}
+
+/// [`filled`], and how many documents it had gone through where it stopped
+/// at `read_most` with fewer than `limit` and maybe more to read. Pages grow
+/// by [`READ_ON`], to [`PAGE_MOST`] at most; what is left to go through is
+/// read at once as soon as it fits in one.
+fn filled_or_stopped<T, E>(limit: u32, read_most: u32, mut page: impl FnMut(u32, u32) -> Result<CuratedPage<T>, E>, mut hold: impl FnMut(Vec<T>) -> Result<Vec<T>, E>) -> Result<(Vec<T>, Option<u32>), E> {
     let read_most = read_most.max(limit);
     let mut left: Vec<T> = Vec::new();
     let (mut past, mut most) = (0, limit);
-    while left.len() < limit as usize && past < read_most {
-        let CuratedPage { found, next } = page(past, most.min(read_most - past))?;
+    let mut stopped = None;
+    while left.len() < limit as usize {
+        if past >= read_most {
+            stopped = Some(past);
+            break;
+        }
+        let rest = read_most - past;
+        if past > 0 && rest <= PAGE_MOST {
+            most = rest;
+        }
+        let CuratedPage { found, next } = page(past, most.min(rest))?;
         left.extend(hold(found)?);
         let Some(on) = next else { break };
         past = on;
         most = most.saturating_mul(READ_ON).min(PAGE_MOST);
     }
     left.truncate(limit as usize);
-    Ok(left)
+    Ok((left, stopped))
 }
 
 /// The documents a search's words find, best first, as `hits(fts, score)`:
 /// those of the kinds in `?2`, said within `[?3, ?4)`, that the caller may
 /// be given ([`reach_cond`]), at most `?11` past the first `?15`. Two that
-/// score the same are in the order they were indexed. A statement reads the rest of a document,
-/// and what supersedes it, for these alone, never for all that match.
-/// `CROSS JOIN` keeps the words matched once, and each match's row read by
-/// its key (`alike_sql` says what SQLite does unasked).
+/// score the same are in the order they were indexed. A statement reads the
+/// rest of a document, and what supersedes it, for these alone, never for
+/// all that match. `CROSS JOIN` keeps the words matched once, and each
+/// match's row read by its key (`alike_sql` says what SQLite does unasked).
 fn hits_sql() -> String {
     format!(
         "hits(fts, score) AS MATERIALIZED (\
@@ -3678,6 +3703,44 @@ mod tests {
         assert_eq!(filled_of(3, 100, 5_000, 99), (vec![99], 100));
         // But as many as were asked for, always.
         assert_eq!(filled_of(200, 100, 5_000, 0), ((0..200).collect(), 200));
+    }
+
+    /// The pages of a read that keeps nothing: a turn's few hundred
+    /// documents in two, the most any read goes through in six. Each matches
+    /// the words again.
+    #[test]
+    fn a_read_goes_on_in_as_few_pages_as_hold_its_words() {
+        let pages_of = |limit: u32, read_most: u32| {
+            let mut pages = Vec::new();
+            let page = |past: u32, most: u32| {
+                pages.push((past, most));
+                Ok::<_, ()>(CuratedPage { found: vec![(); most as usize], next: Some(past + most) })
+            };
+            let (left, stopped) = filled_or_stopped(limit, read_most, page, |_| Ok(Vec::new())).unwrap();
+            assert_eq!((left.len(), stopped), (0, Some(read_most)));
+            pages
+        };
+        assert_eq!(pages_of(16, 500), [(0, 16), (16, 484)]);
+        assert_eq!(pages_of(30, READ_MOST), [(0, 30), (30, 120), (150, 480), (630, 1_920), (2_550, 4_000), (6_550, 3_450)]);
+    }
+
+    /// A read is said to have stopped at its ceiling only where it gives
+    /// fewer than were asked for and there may be more.
+    #[test]
+    fn a_read_that_stops_at_its_ceiling_says_so() {
+        let stopped_of = |limit: u32, read_most: u32, all: u32, least: u32| {
+            let page = |past: u32, most: u32| {
+                let found: Vec<u32> = (past..all.min(past + most)).collect();
+                let next = (found.len() == most as usize).then_some(past + most);
+                Ok::<_, ()>(CuratedPage { found, next })
+            };
+            filled_or_stopped(limit, read_most, page, |found| Ok(found.into_iter().filter(|n| *n >= least).collect())).unwrap().1
+        };
+        assert_eq!(stopped_of(3, 100, 5_000, 4_000), Some(100), "none by then");
+        assert_eq!(stopped_of(3, 100, 5_000, 99), Some(100), "one by then");
+        assert_eq!(stopped_of(3, 100, 5_000, 97), None, "as many as were asked for, at the ceiling");
+        assert_eq!(stopped_of(3, 100, 90, 89), None, "no more to read");
+        assert_eq!(stopped_of(0, 100, 5_000, 0), None, "none asked for");
     }
 
     /// A page that gives fewer than were asked for says whether there are

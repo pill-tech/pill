@@ -3119,6 +3119,13 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, &cond, &[])?)
     }
 
+    /// What `caller` took over from the threads before it at `now`, for
+    /// [`crate::keeper_reached`]: read from the items it claims that are
+    /// still owed, by the `claim_thread` index ([`crate::Succession`]).
+    pub fn kept_sandbox_succession(&self, caller: &Thread, now: Millis) -> Result<crate::Succession, StoreError> {
+        Ok(crate::Succession::of(caller, self.owed_items_claimed_by(&caller.id)?, now))
+    }
+
     /// Whether any of `threads` has a job queued or running now on its own
     /// machine (neither a sandbox job, nor a remote command on another
     /// machine): its own, or one whose end wakes it. What holds a thread's
@@ -5228,6 +5235,16 @@ impl SqliteStore {
     /// ([`crate::SandboxWaiter`]).
     pub fn sandbox_waiters(&self, now: Millis) -> Result<Vec<crate::SandboxWaiter>, StoreError> {
         self.reading(now, crate::hub::sandbox_waiters)
+    }
+
+    /// Those of `threads` that wait in the queue now for their role to have
+    /// room (its `at_once`) and would start if only room were lacking (their
+    /// place may be full too; a model that is down or a place that is off,
+    /// say, keeps one out): what the runner's claim keepalive
+    /// (`runner/delegation.rs`) asks of the threads whose claims are due. No
+    /// other thread is read.
+    pub fn role_room_waiters(&self, threads: &[ThreadId], now: Millis) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
+        self.reading(now, |ctx| crate::hub::role_room_waiters(ctx, threads))
     }
 
     /// How a thread's running turn would wait there: whether it was said to

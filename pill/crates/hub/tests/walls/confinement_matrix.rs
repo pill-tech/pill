@@ -423,6 +423,7 @@ async fn limited_or_sealed_the_machine_is_not_there() {
             ("places_targets", json!({})),
             ("hub_move_preflight", json!({ "dest": { "kind": "node", "node": node } })),
             ("node_capacity", json!({})),
+            ("node_diagnostics", json!({})),
             ("harness_versions", json!({})),
             ("hub_status", json!({})),
             ("places_list", json!({})),
@@ -438,6 +439,12 @@ async fn limited_or_sealed_the_machine_is_not_there() {
         // Nor does a task whose worker would inherit it, dispatched.
         let why = w.dispatch_refused().await;
         assert!(why.contains("no machine this work reaches") && !names_it(&why, &w.node), "sealed {sealed}: {why}");
+        // Its health asked for by id: word for word as of an id nothing is
+        // paired as.
+        let ghost: NodeId = IdGen::new().id(99);
+        let hidden = w.call("node_diagnostics", json!({ "node": node })).await.unwrap_err();
+        let unknown = w.call("node_diagnostics", json!({ "node": ghost })).await.unwrap_err();
+        assert_eq!(hidden.replace(node.as_str(), "it"), unknown.replace(ghost.as_str(), "it"), "sealed {sealed}");
         assert_eq!(w.ordered(), Vec::<String>::new(), "the machine was never asked");
         assert!(w.asks().await.is_empty(), "nor the member");
         let files = w.hub.way.files().unwrap().clone();
@@ -565,6 +572,7 @@ async fn an_isolated_thread_reaches_no_machine() {
             ("hub_status", json!({})),
             ("harness_versions", json!({})),
             ("node_capacity", json!({})),
+            ("node_diagnostics", json!({})),
             ("places_list", json!({})),
             ("fleet_status", json!({})),
             ("integration_catalog", json!({ "setup": true })),

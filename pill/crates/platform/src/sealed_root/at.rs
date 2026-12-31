@@ -534,6 +534,78 @@ mod unix {
         done(unsafe { libc::fchmod(held.as_raw_fd(), mode) })
     }
 
+    /// Set the permissions of `name` in `dir`, for what cannot be opened to have
+    /// them set ([`chmod`]): a socket. Never a link's, nor what one leads to.
+    #[allow(clippy::useless_conversion)]
+    pub fn chmod_in(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
+        let name = one(name)?;
+        let mode = libc::mode_t::try_from(mode).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // Linux has no such call before 6.6, and glibc none of its own before
+        // 2.32: what is there is held, and its permissions set through that.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // SAFETY: a NUL-terminated name relative to a descriptor held open;
+            // `O_PATH` opens nothing to read or write, a link as itself.
+            let held = fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+            if fstat(&held)?.kind == Kind::Link {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            let held = c(OsStr::new(&format!("/proc/self/fd/{}", held.as_raw_fd())))?;
+            // SAFETY: a NUL-terminated path, of the descriptor held above.
+            done(unsafe { libc::chmod(held.as_ptr(), mode) })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            if stat(dir, OsStr::from_bytes(name.as_bytes()))?.kind == Kind::Link {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            // SAFETY: as above; a link put there since has its own set, no other's.
+            done(unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) })
+        }
+    }
+
+    /// The file `name` in `dir`, to read and write, made (with permissions `mode`,
+    /// less the umask) where there is none: a lock's. Never through a link, and
+    /// never waiting: a pipe there opens at once, to be refused.
+    pub fn open_or_make(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<std::fs::File> {
+        let name = one(name)?;
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: a NUL-terminated name relative to a descriptor held open.
+        fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint) }).map(std::fs::File::from)
+    }
+
+    /// Listens on a socket made as `name` in `dir`: in the folder held, whatever is in
+    /// its place by now. A socket is bound by a path alone (there is no `bindat`): on
+    /// Linux by one through the descriptor; on macOS by its name, on a thread of its own
+    /// whose working folder `dir` is. Elsewhere there is no such way, and none is made.
+    pub fn bind_in(dir: &OwnedFd, name: &OsStr) -> io::Result<std::os::unix::net::UnixListener> {
+        one(name)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            std::os::unix::net::UnixListener::bind(Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                /// Darwin's (pthread/pthread.h, macOS 10.12), which `libc` does not name:
+                /// the working folder of the calling thread alone.
+                fn pthread_fchdir_np(fd: libc::c_int) -> libc::c_int;
+            }
+            let (dir, name) = (dir.try_clone()?, name.to_owned());
+            let binds = move || {
+                // SAFETY: a descriptor held open; this thread ends with its folder.
+                done(unsafe { pthread_fchdir_np(dir.as_raw_fd()) })?;
+                std::os::unix::net::UnixListener::bind(&name)
+            };
+            std::thread::Builder::new().name("bind".into()).spawn(binds)?.join().map_err(|_| io::Error::other("the thread that bound the socket ended"))?
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            let _ = dir;
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     #[allow(clippy::useless_conversion)]
     pub fn make_dir(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
         let name = one(name)?;
@@ -713,6 +785,56 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A socket is made in the folder held, not where a link put in its place leads,
+    /// and the caller's own working folder is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_is_bound_in_the_folder_held() {
+        let world = World::new("bind-in");
+        let (tree, aside) = (world.tree(), world.outside().join("aside"));
+        let dir = open_path(&tree).unwrap();
+        let here = std::env::current_dir().unwrap();
+        std::fs::rename(&tree, &aside).unwrap();
+        std::os::unix::fs::symlink(world.outside(), &tree).unwrap();
+        let _listener = bind_in(&dir, "s".as_ref()).unwrap();
+        assert!(!world.outside().join("s").exists());
+        std::os::unix::net::UnixStream::connect(aside.join("s")).unwrap();
+        assert_eq!(std::env::current_dir().unwrap(), here);
+        assert_eq!(bind_in(&dir, "s".as_ref()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        for name in ["", ".", "..", "in/s", "/s"] {
+            assert_eq!(bind_in(&dir, name.as_ref()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name}");
+        }
+    }
+
+    /// A socket's permissions are its own to have set, and a link's are nobody's;
+    /// a lock is made once, and never where a link leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_is_given_its_mode_and_a_lock_is_made_never_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let world = World::new("chmod-in");
+        let (tree, kept) = (world.tree(), world.outside().join("kept"));
+        let dir = open_path(&tree).unwrap();
+        let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(tree.join("s")).unwrap();
+        for wanted in [0o600, 0o640] {
+            chmod_in(&dir, "s".as_ref(), wanted).unwrap();
+            assert_eq!(mode(&tree.join("s")), wanted);
+        }
+        for name in ["link", "lock"] {
+            symlink(&kept, tree.join(name)).unwrap();
+        }
+        assert_eq!(chmod_in(&dir, "link".as_ref(), 0o600).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        assert_eq!(open_or_make(&dir, "lock".as_ref(), 0o600).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        assert_eq!((mode(&kept), std::fs::read_to_string(&kept).unwrap().as_str()), (0o644, "the machine's own"));
+        assert_eq!(chmod_in(&dir, "none".as_ref(), 0o600).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_file(tree.join("lock")).unwrap();
+        let made = open_or_make(&dir, "lock".as_ref(), 0o600).unwrap();
+        assert_eq!(mode(&tree.join("lock")), 0o600);
+        assert_eq!(fstat(&made).unwrap().identity, fstat(&open_or_make(&dir, "lock".as_ref(), 0o600).unwrap()).unwrap().identity);
+    }
 
     /// A folder with one beside the tree to be removed (`tree`), which is to stay
     /// as it is (`outside`, a file `kept` in it).

@@ -4,7 +4,8 @@
 //! runs no other program and makes no network connection of its own.
 //!
 //! Linux: Landlock (files, and TCP from ABI 4) plus a seccomp filter (no
-//! exec, no namespaces, no mounts, no ptrace, no sockets but AF_UNIX, ...).
+//! exec, no other process, no namespaces, no mounts, no ptrace, no sockets
+//! but AF_UNIX, ...).
 //! macOS: a Seatbelt profile. Seatbelt judges the `/.vol/<dev>/<ino>` paths
 //! libkrun's macOS passthrough opens by the file they name, so a path rule
 //! holds for them too.
@@ -50,6 +51,7 @@ pub struct Reach {
     /// The shares among them. Each was looked at and resolved by pill-node: it
     /// must still be where it is named, or no VM is made (another VM's guest,
     /// which may write around it, can put a link in its place meanwhile).
+    /// `resolved`: as the other folders here are named then.
     pub shares: Vec<PathBuf>,
     /// The instance folder: pill-node's own, named as it was given. What is
     /// shared of it is held to be below wherever it is.
@@ -82,7 +84,10 @@ impl Reach {
         };
         let real = |paths: &[PathBuf]| -> Result<Vec<PathBuf>, String> { paths.iter().map(one).collect() };
         let given = self.read_files.iter().chain(&self.write_files).chain(&self.read_dirs).chain(&self.write_dirs).cloned().collect();
-        Ok(Reach { read_files: real(&self.read_files)?, write_files: real(&self.write_files)?, read_dirs: real(&self.read_dirs)?, write_dirs: real(&self.write_dirs)?, given, sockets: self.sockets.clone(), shares: self.shares.clone(), instance: self.instance.clone() })
+        let (read_dirs, write_dirs) = (real(&self.read_dirs)?, real(&self.write_dirs)?);
+        // By the same answer, too: never looked up again.
+        let shares = self.read_dirs.iter().zip(&read_dirs).chain(self.write_dirs.iter().zip(&write_dirs)).filter(|(given, _)| self.shares.contains(given)).map(|(_, real)| real.clone()).collect();
+        Ok(Reach { read_files: real(&self.read_files)?, write_files: real(&self.write_files)?, read_dirs, write_dirs, given, sockets: self.sockets.clone(), shares, instance: self.instance.clone() })
     }
 }
 
@@ -234,6 +239,12 @@ mod imp {
         fs
     }
 
+    /// What it never does in the VM's own folder, as pill-node's `VMM_NEVER` for
+    /// cloud-hypervisor: put a link, a folder or a pipe where pill-node looks next,
+    /// or move or take away a folder there. It makes, writes and removes plain
+    /// files, and makes sockets.
+    const NEVER_IN_ITS_OWN: u64 = MAKE_SYM | MAKE_DIR | REMOVE_DIR | REFER | MAKE_FIFO;
+
     const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
 
     /// openat2(2) (linux/openat2.h): how to open a path no part of which is a
@@ -321,7 +332,7 @@ mod imp {
         let ruleset = ruleset as i32;
         let read = READ_FILE | READ_DIR;
         // Everything a folder's owner does in it but running programs and
-        // making device nodes.
+        // making device nodes: a share's, which libkrun writes for the guest.
         let write = read | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE;
         let ruled = (|| {
             for path in &reach.read_files {
@@ -334,7 +345,9 @@ mod imp {
                 add_resolved(ruleset, path, read, fs)?;
             }
             for path in &reach.write_dirs {
-                add_resolved(ruleset, path, write, fs)?;
+                // A share in the VM's own folder (`tmp`) has a rule of its own.
+                let own = !reach.shares.contains(path);
+                add_resolved(ruleset, path, if own { write & !NEVER_IN_ITS_OWN } else { write }, fs)?;
             }
             // The VMM's own: KVM, and what libkrun reads at start.
             add(ruleset, Path::new("/dev/kvm"), READ_FILE | WRITE_FILE | IOCTL_DEV, fs)?;
@@ -470,14 +483,21 @@ mod imp {
         ];
         #[cfg(target_arch = "x86_64")]
         nrs.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_modify_ldt, libc::SYS_uselib]);
+        // Calls of their own there; elsewhere there is `clone` alone, held below.
+        #[cfg(target_arch = "x86_64")]
+        nrs.extend([libc::SYS_fork, libc::SYS_vfork]);
         nrs
     }
 
-    /// The filter. Its layout, with every jump forward:
+    /// The filter. The helper makes threads and no other process, by any call there is:
+    /// who ends it ends one process, and waits for that one alone, so a child would go on
+    /// writing the VM's disk and folders after. (Its network process is started before.)
+    /// Its layout, with every jump forward:
     ///   not this architecture (or x32)  -> kill
     ///   a refused call                  -> EPERM
     ///   clone3                          -> ENOSYS (glibc then uses clone)
-    ///   clone with a CLONE_NEW* flag    -> EPERM
+    ///   fork, vfork                     -> EPERM (among the refused)
+    ///   clone with a CLONE_NEW* flag, or not of a thread -> EPERM
     ///   socket/socketpair not AF_UNIX   -> EAFNOSUPPORT
     ///   anything else                   -> allowed
     pub fn filter() -> Vec<Insn> {
@@ -489,9 +509,9 @@ mod imp {
             p.push(jump(JSET_K, 0x4000_0000, 0, 1));
             p.push(op(RET_K, RET_KILL_PROCESS));
         }
-        // After the refused list: clone3 (2), clone (4), socket (4),
+        // After the refused list: clone3 (2), clone (5), socket (4),
         // socketpair (4), allow, then the EPERM every refused call jumps to.
-        let tail = 2 + 4 + 4 + 4 + 1;
+        let tail = 2 + 5 + 4 + 4 + 1;
         for (i, nr) in refused.iter().enumerate() {
             let left = refused.len() - i - 1;
             p.push(jump(JEQ_K, *nr as u32, (left + tail) as u8, 0));
@@ -500,9 +520,10 @@ mod imp {
         p.push(jump(JEQ_K, libc::SYS_clone3 as u32, 0, 1));
         p.push(op(RET_K, RET_ERRNO | libc::ENOSYS as u32));
         // clone: flags are its first argument on x86_64 and arm64.
-        p.push(jump(JEQ_K, libc::SYS_clone as u32, 0, 3));
+        p.push(jump(JEQ_K, libc::SYS_clone as u32, 0, 4));
         p.push(op(LD_W_ABS, ARG0));
-        p.push(jump(JSET_K, CLONE_NEW, 0, 9)); // to allow
+        p.push(jump(JSET_K, CLONE_NEW, 1, 0)); // to the refusal
+        p.push(jump(JSET_K, libc::CLONE_THREAD as u32, 9, 0)); // to allow
         p.push(op(RET_K, RET_ERRNO | libc::EPERM as u32));
         for nr in [libc::SYS_socket, libc::SYS_socketpair] {
             p.push(jump(JEQ_K, nr as u32, 0, 3));
@@ -3284,6 +3305,15 @@ mod tests {
         assert_eq!(run(libc::SYS_clone, 0x003d_0f00), RET_ALLOW);
         assert_eq!(run(libc::SYS_clone, 0x003d_0f00 | libc::CLONE_NEWUSER as u32), eperm);
         assert_eq!(run(libc::SYS_clone, libc::CLONE_NEWNS as u32), eperm);
+        // Another process: as `fork` makes one, as `vfork` does, and one that shares all
+        // but being a thread.
+        for flags in [libc::SIGCHLD, libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD, 0x003d_0f00 & !libc::CLONE_THREAD] {
+            assert_eq!(run(libc::SYS_clone, flags as u32), eperm, "{flags:#x}");
+        }
+        #[cfg(target_arch = "x86_64")]
+        for nr in [libc::SYS_fork, libc::SYS_vfork] {
+            assert_eq!(run(nr, 0), eperm, "syscall {nr}");
+        }
         assert_eq!(run(libc::SYS_socket, libc::AF_UNIX as u32), RET_ALLOW);
         assert_eq!(run(libc::SYS_socketpair, libc::AF_UNIX as u32), RET_ALLOW);
         for family in [libc::AF_INET, libc::AF_INET6, libc::AF_NETLINK, libc::AF_PACKET, libc::AF_VSOCK] {

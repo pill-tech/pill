@@ -822,6 +822,44 @@ const TELEGRAM_CIDRS = [
   '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22', '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24',
   '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48', '2001:b28:f23c::/48', '2a0a:f280::/32',
 ];
+// What Read-only may run on the scanners and `gh`, each read off the
+// pinned program: `flags` are held there ([subcommand, flag], beside
+// what every level blocks), `reads` is the exact list, since a new entry may
+// write, spend or print a credential, and a group alone ("repo") reaches
+// its writes. Change a list here and in the manifest together.
+const heldOn = (sub, flags) => flags.map((flag) => [sub, flag]);
+const commands = (list) => list.split(', ').map((words) => words.split(' '));
+const READ_ONLY_HELD = {
+  // The method is GET until a flag names another, or a field or body.
+  'dev.pill.github': {
+    flags: heldOn(['api'], ['-X', '--method', '-f', '--raw-field', '-F', '--field', '--input', '-H', '--header']),
+    reads: commands('auth status, status, pr list, pr view, pr diff, pr checks, pr status, issue list, issue view, issue status, repo list, repo view, repo gitignore list, repo gitignore view, repo license list, repo license view, repo deploy-key list, repo autolink list, repo autolink view, run list, run view, run watch, workflow list, workflow view, release list, release view, search code, search commits, search issues, search prs, search repos, gist list, gist view, label list, project list, project view, project field-list, project item-list, ruleset list, ruleset view, ruleset check, cache list, variable list, variable get, secret list, ssh-key list, gpg-key list, org list, codespace list, codespace view, cs list, cs view, attestation verify, attestation trusted-root, alias list, config list, extension list, extension search, extensions list, extensions search, ext list, ext search, api'),
+  },
+  // Not `kubernetes`: it deploys a collector job into the cluster it scans.
+  // Rego a call names sends any request (`http.send`), and a checks bundle or
+  // database it names stays cached for later runs; old names are taken too.
+  'dev.pill.trivy': {
+    flags: heldOn([], ['-o', '--output', '-c', '--config', '--generate-default-config', '--cache-dir', '--cache-backend', '--server', '--module-dir', '--enable-modules', '--ignore-policy', '--config-check', '--config-policy', '--policy', '--checks-bundle-repository', '--policy-bundle-repository', '--db-repository', '--java-db-repository']),
+    reads: commands('fs, filesystem, rootfs, config, image, repo, repository, sbom, convert, version'),
+  },
+  // `--baseline-commit` adds a git worktree, which runs the repository's hooks.
+  'dev.pill.opengrep': {
+    flags: heldOn([], ['-a', '--autofix', '-o', '--output', '--json-output', '--sarif-output', '--text-output', '--vim-output', '--emacs-output', '--junit-xml-output', '--gitlab-sast-output', '--gitlab-secrets-output', '--baseline-commit']),
+    reads: commands('scan, test, show'),
+  },
+  // No subcommands: the first input stands in for one, the path follows it.
+  'dev.pill.zizmor': { flags: heldOn([], ['--fix']), reads: commands('.') },
+};
+function readOnlyHeld(m, err, name) {
+  const { flags, reads } = READ_ONLY_HELD[m.id];
+  const listed = m.runtime?.tier_subcommands?.read_only ?? [];
+  if (!listed.length) err(`${name} lists what Read-only may run (runtime.tier_subcommands.read_only): without it a Read-only thread runs nothing on a Standard profile`);
+  for (const words of listed) if (!has(reads, words)) err(`${name}'s Read-only may not run ${JSON.stringify(words)}: it is not among the audited reads (READ_ONLY_HELD)`);
+  for (const words of reads) if (!has(listed, words)) err(`${name}'s Read-only runs ${JSON.stringify(words)}: runtime.tier_subcommands.read_only lists it`);
+  for (const [sub, flag] of flags) {
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && (!f.subcommand || deepEqual(f.subcommand, sub)))) err(`${name}'s Read-only refuses ${[...sub, flag].join(' ')}: runtime.blocked_flags holds it at read_only`);
+  }
+}
 const POLICIES = {
   'dev.pill.kubectl': (m, err) => {
     const levels = m.runtime?.tier_subcommands ?? {};
@@ -976,7 +1014,11 @@ const POLICIES = {
   'dev.pill.todoist': (m, err) => hostedReadOnly(m, err, 'Todoist', 'https://ai.todoist.net/mcp', 'both', ['data:read'], ['data:read_write']),
   'dev.pill.github': (m, err) => {
     for (const words of [['alias', 'set'], ['extension', 'install'], ['extension', 'exec']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`GitHub must block ${JSON.stringify(words)}`);
+    readOnlyHeld(m, err, 'GitHub');
   },
+  'dev.pill.trivy': (m, err) => readOnlyHeld(m, err, 'Trivy'),
+  'dev.pill.opengrep': (m, err) => readOnlyHeld(m, err, 'Opengrep'),
+  'dev.pill.zizmor': (m, err) => readOnlyHeld(m, err, 'zizmor'),
   'dev.pill.tailscale': (m, err) => {
     if (m.runtime?.execution_locality !== 'local_host_only') err('Tailscale stays on its node: execution_locality local_host_only');
     if (m.runtime?.proxy_allowed !== false) err('Tailscale is never proxied: proxy_allowed false');
@@ -2032,6 +2074,8 @@ const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/;
 const NOT_PATHS = {
   'dev.pill.huggingface': ['.'],
   'dev.pill.openbao': ['secret/'],
+  // The word Read-only calls start with; the path to audit follows it.
+  'dev.pill.zizmor': ['.'],
 };
 function exampleWords(example) {
   const words = [];
@@ -4281,6 +4325,23 @@ function codeCell(text, most = 160) {
   return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, most)}\``;
 }
 
+// A link in those cells to an address upstream may have a say in (a release
+// tag is part of its page's): what could end the link or the cell is
+// percent-encoded. '' for anything but an https address.
+function cellLink(text, url) {
+  if (!/^https:\/\//.test(url ?? '')) return '';
+  return `[${text}](${url.replace(/[^\w:/?#@!$&+,;=.~%-]/gu, (c) => Buffer.from(c).toString('hex').toUpperCase().replace(/../g, '%$&'))})`;
+}
+
+// The newest release: its version is upstream's own tag.
+function upstreamCell(e) {
+  if (e.upstreamError) return `unknown (${errorCell(e.upstreamError)})`;
+  if (!e.latest) return '–';
+  if (!e.update) return `${codeCell(e.latest)} (current)`;
+  const link = cellLink('release', e.source);
+  return `**${codeCell(e.latest)}**${link && ` (${link})`}`;
+}
+
 // Why a lookup failed, in the same cells: an address and what the server
 // said (httpProblem) both fit.
 function errorCell(text) {
@@ -4374,7 +4435,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
     const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
-    const upstream = offline ? '–' : e.upstreamError ? `unknown (${errorCell(e.upstreamError)})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
+    const upstream = offline ? '–' : upstreamCell(e);
     const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
     lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} |${column(provenanceCell(e, offline))} ${manifest} |`);
   }
@@ -5422,6 +5483,27 @@ async function selfTest() {
     const bare = line.replace(/`[^`]*`/g, '');
     ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code, and whole, in the upstream and advisory cells (${line})`);
     ok(errorCell('x'.repeat(500)) === `\`${'x'.repeat(400)}\``, 'an error keeps its first 400 characters');
+  }
+  {
+    // So is the newest version, a tag upstream names, beside a link that
+    // tag cannot end.
+    const tag = 'v2.0.0|@someone#7)[x](https://y.test';
+    const page = `https://github.com/o/a/releases/tag/${tag}`;
+    const linked = 'https://github.com/o/a/releases/tag/v2.0.0%7C@someone#7%29%5Bx%5D%28https://y.test';
+    const m = entry('c', { name: 'C', upstream_repo: 'https://github.com/o/a', install: { strategy: 'system_binary', version: '1.0.0' } }).manifest;
+    const answers = (html_url) => async () => ({ ok: true, status: 200, json: { tag_name: tag, html_url } });
+    for (const [what, html_url, update, want] of [
+      ['an update', page, true, `**\`2.0.0 @someone#7)[x](https://y.test\`** ([release](${linked}))`],
+      ['the current version', page, false, '`2.0.0 @someone#7)[x](https://y.test` (current)'],
+      ['an update with no page', undefined, true, '**`2.0.0 @someone#7)[x](https://y.test`**'],
+      ['an update whose page is no https address', 'javascript:x', true, '**`2.0.0 @someone#7)[x](https://y.test`**'],
+    ]) {
+      const up = await latestUpstream(m, answers(html_url));
+      const line = markdown([{ ...entry('c', { name: 'C' }), manifest: m, latest: up.latest, source: up.source, update }], false).split('\n').find((l) => l.startsWith('| C |'));
+      ok(line.split('|').length === 8 && line.split('|')[3].trim() === want, `${what} shows upstream's tag as code (${line})`);
+    }
+    const plain = 'https://www.npmjs.com/package/@scope/a_b-c?x=1&y=%2F';
+    ok(cellLink('release', plain) === `[release](${plain})`, `an ordinary address is linked as it is (${cellLink('release', plain)})`);
   }
   // So is what an advisory says of its versions, when it cannot be read.
   for (const [field, about] of [['patched_versions', 'patched versions'], ['vulnerable_version_range', 'range term']]) {
@@ -6998,6 +7080,21 @@ async function selfTest() {
       ok(isSemver(v) === want, `isSemver(${v}) is ${want}`);
       ok((validate(adapterSchema, adapterSchema.$defs.contract_adapter.properties.version, v).length === 0) === want, `schema version ${v} is ${want ? 'taken' : 'refused'}`);
     }
+  }
+  // Read-only on the scanners and `gh`: a dropped fence, a group listed whole, a write listed or a read dropped is caught.
+  const READ_ONLY_REFUSED = {
+    github: [['repo'], ['repo', 'delete'], ['gist', 'create'], ['release', 'delete']],
+    trivy: [['kubernetes'], ['plugin']], opengrep: [['ci']], zizmor: [['.github']],
+  };
+  for (const id of Object.keys(READ_ONLY_HELD)) {
+    const folder = id.replace('dev.pill.', '');
+    const shipped = JSON.parse(readFileSync(join(ROOT, folder, 'pill-plugin.json'), 'utf8'));
+    const said = (mutate) => { const m = structuredClone(shipped); mutate(m); const errs = []; POLICIES[id](m, (why) => errs.push(why)); return errs; };
+    ok(said(() => {}).length === 0, `${folder}: its Read-only level passes as shipped (${JSON.stringify(said(() => {}))})`);
+    ok(said((m) => { delete m.runtime.tier_subcommands; }).some((why) => why.includes('lists what Read-only may run')), `${folder}: no Read-only list is caught`);
+    for (const [sub, flag] of READ_ONLY_HELD[id].flags) ok(said((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); }).some((why) => why.includes([...sub, flag].join(' '))), `${folder}: Read-only without ${flag} blocked is caught`);
+    ok(said((m) => { m.runtime.tier_subcommands.read_only.pop(); }).some((why) => why.includes('lists it')), `${folder}: a read dropped from its Read-only list is caught`);
+    for (const words of READ_ONLY_REFUSED[folder]) ok(said((m) => { m.runtime.tier_subcommands.read_only.push(words); }).some((why) => why.includes('may not run')), `${folder}: ${JSON.stringify(words)} at Read-only is caught`);
   }
   // One install block across the eleven, so they share the node's program.
   {

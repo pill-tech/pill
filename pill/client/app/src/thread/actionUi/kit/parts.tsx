@@ -3,6 +3,8 @@
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { EntityChip } from "../../../attach/EntityChip";
+import { isEntityId, kindOfId } from "../../../attach/entityIds";
 import { copyText } from "../../../clipboard";
 import { prefsInForce } from "../../../appearance/store";
 import { joinFacts } from "../../../i18n/join";
@@ -43,15 +45,55 @@ export function Delta(props: { added: number; removed: number }): JSX.Element {
   );
 }
 
+/** Words, with a change's lines in them (`+128 −19`) as a change's are everywhere: in their colours, and said in words. */
+export function Said(props: { text: string }): JSX.Element {
+  const parts = createMemo(() => (props.text.includes("−") ? props.text.split(/(\+\d{1,9} −\d{1,9})(?!\d)/) : [props.text]));
+  return (
+    <For each={parts()} keyed={false}>
+      {(p, at) => (
+        <Show when={at % 2 ? /^\+(\d+) −(\d+)$/.exec(p()) : null} fallback={p()}>
+          {(d) => <Delta added={Number(d()[1])} removed={Number(d()[2])} />}
+        </Show>
+      )}
+    </For>
+  );
+}
+
+/** Words with code between backticks in them, as whoever wrote them marked it: set as code, its marks left out. */
+export function Ticked(props: { text: string }): JSX.Element {
+  const parts = createMemo(() => props.text.split(/`([^`\n]{1,200})`/));
+  return (
+    <For each={parts()} keyed={false}>
+      {(p, at) => (
+        <Show when={at % 2} fallback={p()}>
+          <code class="na-tick">{p()}</code>
+        </Show>
+      )}
+    </For>
+  );
+}
+
 /** An id, a path or an address: where it does not fit it breaks after a `:` or a `/`, its words whole while they can be. */
 export function Parted(props: { text: string }): JSX.Element {
   return <For each={props.text.split(/(?<=[:/])(?![:/])/)}>{(p) => <>{p}<wbr /></>}</For>;
 }
 
+/** What a press opens: its words, and the open mark after the last of them, on whichever line that is. `mono`: code, a path. */
+export function Opens(props: { text: string; mono?: boolean }): JSX.Element {
+  return (
+    <>
+      <span class="na-opens">
+        <bdi class={props.mono ? "na-mono" : undefined} dir={props.mono ? "ltr" : undefined}><Parted text={props.text} /></bdi>
+      </span>
+      <Ic i="i-open" class="ic s" />
+    </>
+  );
+}
+
 /** A command, each flag of it whole: a line may break after any hyphen, and `--` left at a line's end reads as an
  * argument of its own. */
-function Shell(props: { text: string }): JSX.Element {
-  const parts = createMemo(() => props.text.split(/(?<!\S)(--?\w[\w-]{0,30})/));
+export function Shell(props: { text: string }): JSX.Element {
+  const parts = createMemo(() => props.text.split(/(?<!\S)(--?\w[\w-]{0,30}|--(?!\S))/));
   return (
     <For each={parts()}>
       {(p, at) => (
@@ -63,21 +105,29 @@ function Shell(props: { text: string }): JSX.Element {
   );
 }
 
+/** A thread, a task or anything else the record keeps, by its own name and a press that opens it, in place of its id. One
+ * there is none of here is `fallback`, else nothing: nobody reads an id, and Raw has it. */
+export function Named(props: { id: string; fallback?: JSX.Element }): JSX.Element {
+  return <EntityChip kind={kindOfId(props.id) ?? ""} id={props.id} fallback={props.fallback} />;
+}
+
 /** What it was given, each its name and its value. */
 export function Facts(props: { facts: Fact[] }): JSX.Element {
   return (
     <For each={props.facts} keyed={false}>
       {(f) => (
-        <span class="na-fact">
-          <Show when={f().k}>
-            <span class="na-k">{f().k}</span>
-          </Show>
-          <Show when={f().mono} fallback={<bdi class="na-v">{f().v}</bdi>}>
-            <bdi class="na-v na-mono" dir="ltr">
-              <Parted text={f().v} />
-            </bdi>
-          </Show>
-        </span>
+        <Show when={!isEntityId(f().v)} fallback={<Named id={f().v} />}>
+          <span class="na-fact">
+            <Show when={f().k}>
+              <span class="na-k">{f().k}</span>
+            </Show>
+            <Show when={f().mono} fallback={<bdi class="na-v">{f().v}</bdi>}>
+              <bdi class="na-v na-mono" dir="ltr">
+                <Parted text={f().v} />
+              </bdi>
+            </Show>
+          </span>
+        </Show>
       )}
     </For>
   );

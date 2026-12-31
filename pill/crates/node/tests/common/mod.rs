@@ -199,6 +199,8 @@ pub struct Seen {
     pub permissions_blocked: Vec<pill_proto::wire::OsPermissionAlert>,
     /// Standalone terminals' answers and events, in order.
     pub terminals: Vec<pill_proto::terminal::NodeTerminalFrame>,
+    /// Every look the node sent at its disk, logs and stores.
+    pub diagnostics: Vec<pill_proto::node_diag::NodeDiagnostics>,
     /// What this hub holds of the node's usage queue: its epoch and the
     /// last batch, as a hub keeps them.
     pub usage_held: (String, u64),
@@ -347,6 +349,8 @@ struct Shared {
     takes_harness_models: AtomicBool,
     /// Whether the hub reads what a node made of a file (`previews_made`).
     takes_previews_made: AtomicBool,
+    /// Whether the hub takes the node's looks at itself (`node_diagnostics`).
+    takes_diagnostics: AtomicBool,
     /// Drop the connection when a part of this session comes that is not
     /// its last.
     cut_in_parts: Mutex<Option<String>>,
@@ -440,6 +444,7 @@ impl Hub {
             takes_cancels: AtomicBool::new(false),
             takes_harness_models: AtomicBool::new(false),
             takes_previews_made: AtomicBool::new(false),
+            takes_diagnostics: AtomicBool::new(false),
             cut_in_parts: Mutex::new(None),
             deaf: AtomicBool::new(false),
             lose_next: Mutex::new(None),
@@ -521,6 +526,12 @@ impl Hub {
     /// said in its next welcome.
     pub fn takes_previews_made(&self, on: bool) {
         self.shared.takes_previews_made.store(on, Ordering::Release);
+    }
+
+    /// Whether this hub takes the node's looks at itself
+    /// (`node_diagnostics`), said in its next welcome.
+    pub fn takes_diagnostics(&self, on: bool) {
+        self.shared.takes_diagnostics.store(on, Ordering::Release);
     }
 
     /// Whether pieces are acknowledged as they arrive.
@@ -1036,6 +1047,9 @@ impl Shared {
                 if self.skill_bundles.lock().unwrap().is_some() {
                     features.push(pill_proto::wire::SKILL_BUNDLES_FEATURE.to_owned());
                 }
+                if self.takes_diagnostics.load(Ordering::Acquire) {
+                    features.push(pill_proto::wire::NODE_DIAGNOSTICS_FEATURE.to_owned());
+                }
                 let (usage_epoch, usage) = if silent { (String::new(), 0) } else { seen.usage_held.clone() };
                 replies.push(HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, have, sources, retry: Vec::new(), usage, usage_epoch, restored: None }));
             }
@@ -1349,6 +1363,7 @@ impl Shared {
             NodeFrame::Storage(_) => {}
             NodeFrame::Spotlight(_) => {}
             NodeFrame::Terminal(frame) => seen.terminals.push(frame),
+            NodeFrame::Diagnostics(look) => seen.diagnostics.push(look),
             NodeFrame::VaultCardFilled(filled) => {
                 seen.vault_fills.insert(filled.id.clone(), filled);
             }
@@ -1526,6 +1541,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::DrainingSlots(said) => format!("{} slots still draining", said.slots.len()),
         NodeFrame::PreviewsMade(said) => format!("{} smaller copies told of {}", said.made.len(), said.id),
         NodeFrame::PermissionBlocked(alert) => format!("OS permission {} {}", alert.key, if alert.active { "blocked" } else { "resolved" }),
+        NodeFrame::Diagnostics(look) => format!("diagnostics: {} logs, {} stores", look.logs.len(), look.stores.len()),
         NodeFrame::VaultCardFilled(filled) => format!("vault card fill {}: {}", filled.id, if filled.ok { "filled" } else { "not filled" }),
         // Never a value: an id, whether it went, a count.
         NodeFrame::VaultLoginFilled(filled) => format!("vault login fill {}: {}", filled.id, if filled.ok { "filled" } else { "not filled" }),
@@ -1720,6 +1736,11 @@ impl NodeProcess {
     }
 
     /// Start it again in the same folder, as after a crash or a restart.
+    ///
+    /// The tests may themselves run in a harness's thread, which gives them
+    /// variables a version probe is told by ([`PROBE_VARIABLES`]). The node
+    /// is given none of those, unless `env` says so: all it runs would pass
+    /// for a probe.
     pub fn start_again(&mut self, env: &[(&str, &str)]) {
         assert!(self.child.is_none(), "the node is still running");
         if let Some(home) = &self.home {
@@ -1739,7 +1760,7 @@ impl NodeProcess {
             None => Command::new(node_program()),
         };
         for (name, _) in std::env::vars() {
-            if name.starts_with("ZERON_") || name.starts_with("PILL_") {
+            if name.starts_with("ZERON_") || name.starts_with("PILL_") || PROBE_VARIABLES.contains(&name.as_str()) {
                 command.env_remove(name);
             }
         }
@@ -1943,6 +1964,10 @@ pub fn started_with(pid: u32, name: &str) -> bool {
     table.process(sysinfo::Pid::from_u32(pid)).is_some_and(|process| process.environ().iter().any(|var| var.to_string_lossy().starts_with(&wanted)))
 }
 
+/// The variables a version probe of the node's own is told by: two of those
+/// it is given (`setup::PROBE_NO_AUTO_UPDATE_ENV`).
+pub const PROBE_VARIABLES: [&str; 2] = ["MUSE_NO_AUTO_UPDATE", "OPENCODE_DISABLE_AUTOUPDATE"];
+
 /// What a live node has running beside its own harness version probes, each
 /// with what it is, for the message of a test that wants none of it.
 ///
@@ -1950,7 +1975,7 @@ pub fn started_with(pid: u32, name: &str) -> bool {
 /// on first use (as some sandbox images' do) one runs on for seconds, in its
 /// own time, while a test looks. Only what is known to be of one is left out:
 /// it carries no thread's mark, and either it carries the variables the
-/// node's own probes are given (`setup::PROBE_NO_AUTO_UPDATE_ENV`), or it is,
+/// node's own probes are told by ([`PROBE_VARIABLES`]), or it is,
 /// or descends from, a command the node itself started that [`asks_a_version`]
 /// (the engine's are given no such variables: `zeron_harness::executable`
 /// waits 5 s for one, `zeron_engine::harness_updates` 20 s).
@@ -1981,7 +2006,7 @@ pub fn running_beside_probes(node: &NodeProcess) -> Vec<String> {
             continue;
         }
         let of_a_thread = has(process, "PILL_THREAD=");
-        let given_the_variables = has(process, "MUSE_NO_AUTO_UPDATE=") && has(process, "OPENCODE_DISABLE_AUTOUPDATE=");
+        let given_the_variables = PROBE_VARIABLES.iter().all(|name| has(process, &format!("{name}=")));
         if !of_a_thread && (given_the_variables || of_a_version_probe(process)) {
             continue;
         }

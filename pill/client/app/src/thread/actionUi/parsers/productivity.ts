@@ -3,12 +3,14 @@
 // its own currency, out of the smallest unit of it.
 
 import { currencyCode, minorDigits, minorWords } from "../../../asks/currency";
+import "../../../i18n/catalogs/en/thread";
+import { joinList } from "../../../i18n/join";
 import { dayClock, hm } from "../../../times";
-import type { ResultRow, Section } from "../types";
-import { counted, say } from "../words";
-import { at, bagsAt, between, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, isoAt, linkFact, listAt, msAt, namesAt, numAt, oneLine, otherArgs, rowsIn, rowsOrOne, saysNothing, stateWord, tabled, textAt, wholeJson } from "./records";
+import type { Fact, ResultRow, Section } from "../types";
+import { counted, dayOf, say } from "../words";
+import { at, bagsAt, between, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, isoAt, linkFact, listAt, msAt, msOf, namesAt, numAt, oneLine, otherArgs, rowsIn, rowsOrOne, saysNothing, stateWord, tabled, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { answerOf, bag, flagFacts, httpsHref, word } from "./universal";
+import { alike, answerOf, bag, flagFacts, httpsHref, isSecret, jsonOf, word } from "./universal";
 import type { Bag, Call, CliCall, Kept, ToolCall } from "./universal";
 
 const text = (label: string, ...paths: string[]): Column => ({ label, of: (r) => oneLine(textAt(r, ...paths)) });
@@ -18,15 +20,6 @@ const words = (body: string): Section[] => (body.trim() ? [{ kind: "words", body
 
 // -------------------------------------------------------------------------------------- calendar, reminders, notes
 
-/** A day with no time of day: what the clock says of its midnight, less that, and its year only where it is not this one. */
-function dayOf(ms: number | undefined): string {
-  if (ms === undefined) return "";
-  const day = new Date(ms).setHours(0, 0, 0, 0);
-  // Said from another day of this year: from its own, the clock says the time alone.
-  const now = new Date();
-  const from = new Date(now.getFullYear(), new Date(day).getMonth() ? 0 : 1, 1).getTime();
-  return dayClock(day, from).replace(/,? 00:00$/, "");
-}
 /** When an event is: its day and its hours, its other day where it ends on one, or its days alone where it is all of them. */
 function eventWhen(r: Bag): string {
   const from = msAt(r, "start_date", "start.dateTime");
@@ -157,21 +150,98 @@ function linear(call: ToolCall, output: string, how: Kept): View | null {
 const pageWords = (said: string): string => between(said, "<content>", "</content>") || said;
 /** The most pages made in one call that are drawn with their words: the rest are named under them. */
 const PAGES_MOST = 3;
-const pageTitle = (p: Bag): string => textAt(p, "properties.title", "properties.Name", "title") || Object.values(bag(p.properties) ?? {}).map(word).find(Boolean) || "";
+/** A property that names its page, by what it is called (`Task name`), and one whose words are of no other kind: no list, day, address or yes. */
+const NAMING = /(?:^|[\s_-])(?:name|title)$/i;
+const PLAIN = /^(?!\[|__|https?:|\d{4}-\d\d-\d\d)/;
+/**
+ * What a page is called, the property that says so, and what that is called: `title`, `Name`, the one that is a title by
+ * its kind or its name, the page's own title, else its longest plain words. The hub keeps a record's keys in the order of
+ * the alphabet, so which was given first is not known; the property's own name beside it says what it is all the same.
+ */
+function nameOf(p: Bag): { title: string; by: string; label: string } {
+  const own = bag(p.properties) ?? {};
+  const keys = Object.keys(own).slice(0, PROPERTIES_READ);
+  const isTitle = (k: string) => Array.isArray(bag(own[k])?.title);
+  const said = (k: string) => word(own[k]).trim() || (isTitle(k) ? propertySaid(own[k]) : "");
+  const by = ["title", "Name"].find(said) ?? keys.find(isTitle) ?? keys.find((k) => NAMING.test(k) && said(k)) ?? "";
+  if (by) return { title: said(by), by, label: by === "title" ? col("title") : oneLine(by, 40) };
+  if (textAt(p, "title")) return { title: textAt(p, "title"), by, label: col("title") };
+  const plain = keys.filter((k) => typeof own[k] === "string" && said(k) && PLAIN.test(said(k)) && !isSecret(k));
+  const longest = plain.reduce((a, b) => (said(b).length > said(a).length ? b : a), plain[0] ?? "");
+  return { title: longest && said(longest), by: longest, label: longest ? oneLine(longest, 40) : col("title") };
+}
+
+/** The most of a page's properties that are read, the most that are said, and the longest that is JSON of its own. */
+const PROPERTIES_READ = 60;
+const PROPERTIES_MOST = 10;
+const LIST_IN_WORDS = 4_000;
+/** How a property is held in Notion's own API, by its kind: what each says is inside it. */
+const HELD = ["select", "status", "multi_select", "people", "rich_text", "title", "number", "url", "email", "phone_number", "checkbox", "date", "files", "created_by", "last_edited_by"];
+/** A property as a person reads it: `__YES__` is Yes, a list written as JSON its words, a day a day; "" for one that says nothing here (ids of other pages). */
+function propertySaid(v: unknown, depth = 0): string {
+  if (typeof v === "boolean") return say(v ? "thread.native.yes" : "thread.native.no");
+  const text = word(v).trim();
+  if (text === "__YES__" || text === "__NO__") return propertySaid(text === "__YES__");
+  const list = text.startsWith("[") && text.length <= LIST_IN_WORDS ? jsonOf(text) : undefined;
+  if (text && !Array.isArray(list)) return (/^\d{4}-\d\d-\d\d$/.test(text) ? dayOf(Date.parse(`${text}T00:00:00`)) : dayClock(msOf(text))) || oneLine(text);
+  if (depth > 3) return "";
+  const all = Array.isArray(v) ? v : list;
+  // The addresses of other pages, as a relation has them, name none of them.
+  if (Array.isArray(all)) return oneLine(joinList(all.slice(0, PROPERTIES_READ).map((x) => (httpsHref(x) ? "" : propertySaid(x, depth + 1))).filter(Boolean)));
+  const b = bag(v);
+  if (!b) return "";
+  const held = HELD.find((k) => b[k] !== undefined && b[k] !== null);
+  if (held) return propertySaid(b[held], depth + 1);
+  return b.start === undefined ? textAt(b, "name", "plain_text", "text.content", "email") : [b.start, b.end].map((x) => propertySaid(x, depth + 1)).filter(Boolean).join(" – ");
+}
+/**
+ * What a page was given besides its name and its words (`Status`, `Owner`), a fact each under the name the page has for it.
+ * A date or a place comes in several (`date:Due:start`, `date:Due:end`), and is one.
+ */
+function propertyFacts(given: unknown, named = ""): Fact[] {
+  const own = bag(given) ?? {};
+  const read = new Map<string, unknown>();
+  for (const [key, v] of Object.entries(own).slice(0, PROPERTIES_READ)) {
+    if (key === named || v === null || v === "") continue;
+    const part = /^(date|place):([^:]{1,100}):(\w{1,20})$/.exec(key);
+    if (!part) read.set(key.replace(/^userDefined:/, ""), v);
+    else if (/^(?:start|end|name|address)$/.test(part[3]!)) read.set(part[2]!, { ...bag(read.get(part[2]!)), [part[3]!]: v });
+  }
+  return [...read]
+    .flatMap(([key, v]): Fact[] => {
+      const label = oneLine(key, 40);
+      const said = propertySaid(v);
+      if (!label || isSecret(key, said)) return [];
+      const link = linkFact(label, bag(v)?.url ?? v);
+      return link.length ? link : factRows([[label, said]]);
+    })
+    .slice(0, PROPERTIES_MOST);
+}
 /** Pages made: each as it was given and where the answer says it is now. An answer that lists none (why they were refused) is drawn itself. */
 function pagesMade(call: ToolCall, pages: Bag[], output: string, how: Kept): View {
   const listed = saysNothing(output) ? [] : (rowsIn(output, how, ["pages", "results"]) ?? []);
   const made = listed.every((r) => httpsHref(r.url)) ? listed : [];
   // As many as were given are those, in their order; any other number is a list of its own.
   const each = made.length === pages.length;
-  const named = pages.map((p, i) => ({ title: pageTitle(p), content: textAt(p, "content"), url: each ? made[i]!.url : "" }));
-  const columns: Column[] = [{ label: col("title"), of: (p) => oneLine(textAt(p, "title") || pageTitle(p)) || "–" }];
+  const named = pages.map((p, i) => {
+    const { title, by, label } = nameOf(p);
+    return { title: oneLine(title), label, content: textAt(p, "content"), url: each ? made[i]!.url : "", facts: propertyFacts(p.properties, by) };
+  });
+  const [first] = named;
+  const columns: Column[] = [{ label: first && named.every((p) => p.label === first.label) ? first.label : col("title"), of: (p) => oneLine(textAt(p, "title") || nameOf(p).title) || "–" }];
+  // Several with no words of their own are rows, each of their properties a column.
+  const whole = named.length > 1 && named.every((p) => !p.content) ? 0 : PAGES_MOST;
+  const rest = named.slice(whole);
+  const keys = [...new Set(rest.flatMap((p) => p.facts.map((f) => f.k!)))].slice(0, PROPERTIES_MOST);
+  const given: Column[] = keys.map((k) => ({ label: k, of: (p) => (p.facts as Fact[]).find((f) => f.k === k)?.v ?? "" }));
+  const table = grid(rest, [...columns, ...given], (p) => p.url);
   return {
     facts: otherArgs(call.args, ["pages"]),
-    tally: made.length ? [counted("page", made.length)] : [],
+    // What the rows all say is over them where they are all there is.
+    tally: [...(made.length ? [counted("page", made.length)] : []), ...(whole ? [] : (table?.same ?? []).map(alike))],
     sections: [
-      ...named.slice(0, PAGES_MOST).flatMap((p): Section[] => [...factsSection([...factRows([[col("title"), p.title || (p.content ? "" : "–")]]), ...linkFact(col("url"), p.url)]), ...words(p.content)]),
-      ...tabled(grid(named.slice(PAGES_MOST), columns, (p) => p.url)),
+      ...named.slice(0, whole).flatMap((p): Section[] => [...factsSection([...factRows([[p.label, p.title || (p.content ? "" : "–")]]), ...p.facts, ...linkFact(col("url"), p.url)]), ...words(p.content)]),
+      ...(whole ? tabled(table) : table ? [table.section] : []),
       ...(made.length && !each ? tabled(grid(made, columns, (p) => p.url)) : []),
       ...(made.length || saysNothing(output) ? [] : answerOf(output, [], how).sections),
     ],
@@ -202,7 +272,10 @@ function notion(call: ToolCall, output: string, how: Kept): View | null {
     const r = bag(wholeJson(output, how));
     const body = r && textAt(r, "text");
     if (!body) return null;
-    return { sections: [...factsSection([...factRows([[col("title"), textAt(r, "title")]]), ...linkFact(col("url"), r.url)]), ...words(pageWords(body))] };
+    const title = textAt(r, "title");
+    const own = bag(jsonOf(between(body, "<properties>", "</properties>")));
+    const naming = own ? (Object.keys(own).find((k) => word(own[k]).trim() === title) ?? "") : "";
+    return { sections: [...factsSection([...factRows([[col("title"), title]]), ...propertyFacts(own, naming), ...linkFact(col("url"), r.url)]), ...words(pageWords(body))] };
   }
   return null;
 }

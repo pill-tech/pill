@@ -1,7 +1,7 @@
 // Every file this package is built from, checked against or tested with plans its check in the merge train
 // (`touchesAgentSkill`), so none can change and leave pill-agent.mjs behind. Here and not in the train's own tests,
-// which a branch that adds an import does not run. One file is left out: pill-merge-train.mjs, which this test imports.
-// A change to it runs the train's own tests, which hold it to what this one needs of it.
+// which a branch that adds an import does not run. One file is left out, and what it imports: pill-merge-train.mjs, which
+// this test imports. A change to either runs the train's own tests, which hold it to what this one needs of it.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

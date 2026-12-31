@@ -1195,7 +1195,7 @@ export interface NotifyFrame {
   t: "notify"; v: number; id: string; kind: string; title?: string; body?: string; project_id?: string; project_name?: string;
   deep_link?: string; collapse_id?: string; badge?: number; sound?: string; quick_approve?: QuickApprove; quick_reply?: QuickReplyField;
 }
-/** Notifications with this collapse id leave the screen; `badge` is what still waits. */
+/** Notifications with this collapse id leave the screen; an empty one names none, and only the badge is set. `badge` is what still waits. */
 export interface NotifyDismissFrame { t: "notify_dismiss"; collapse_id: string; badge: number }
 export const HEALTH_KEY = "workspace";
 export interface Unknown { t: "unknown" }

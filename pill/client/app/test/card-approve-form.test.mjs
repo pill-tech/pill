@@ -129,13 +129,23 @@ async function formOf({ card: first, replies }) {
 }
 const ANSWERS = ["allow_once", "always", "in_app_only", "decline"].map((id, i) => ({ id, label: ["Allow once", "Always in project", "Keep in-app", "Decline"][i] }));
 const UNREAD = { error: /const UNREAD: &str = "([^"]+)"/.exec(readFileSync(resolve(SRC, "../../../crates/hub/src/secret_intake.rs"), "utf8"))[1] };
+/** The hub had too many forms open at once: it closes the line with a `bye`, the link not looked at. */
+const BUSY = { error: /intake_lines[\s\S]{0,200}?refuse\(inner, &mut say, ByeWhy::\w+, "([^"]+)"\)/.exec(readFileSync(resolve(SRC, "../../../crates/sync/src/feed.rs"), "utf8"))[1] };
 
-test("an answer not read is named on the line over the answers, and its password's field is not marked wrong", async () => {
-  for (const { id, label } of ANSWERS) {
-    const form = await formOf({ card: card({ options: ANSWERS }), replies: [UNREAD] });
-    await form.press(id);
-    assert.deepEqual(form.now(), { title: "Share “Payroll” as a public link?", line: `“${label}” not sent. Try again`, red: false }, id);
-  }
+test("an answer not read, or not taken by a busy hub, is named on the line over the answers, and its password's field is not marked wrong", async () => {
+  for (const reply of [UNREAD, BUSY])
+    for (const { id, label } of ANSWERS) {
+      const form = await formOf({ card: card({ options: ANSWERS }), replies: [reply] });
+      await form.press(id);
+      assert.deepEqual(form.now(), { title: "Share “Payroll” as a public link?", line: `“${label}” not sent. Try again`, red: false }, `${id}: ${reply.error}`);
+    }
+});
+
+test("an answer a busy hub did not take is taken when pressed again, on the same link", async () => {
+  const form = await formOf({ card: card({ options: ANSWERS }), replies: [BUSY, { kept: {} }] });
+  await form.press("decline");
+  await form.press("decline");
+  assert.deepEqual(form.sent, [{ choice: "decline" }, { choice: "decline" }]);
 });
 
 test("terms that come with an answer not read are the form's from then on", async () => {

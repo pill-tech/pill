@@ -7998,13 +7998,23 @@ impl Ledger {
     /// computed from (none: nothing was noted): a folder sent, or a note
     /// let go, in between left files this prune never named, so its end
     /// never narrows what is noted.
-    pub fn note_upload_start(&self, provider: &str, sandbox: &str, curr: &std::collections::BTreeSet<String>, expected: Option<u64>) -> Option<u64> {
+    ///
+    /// With `held_back` (its prune held back, [`prune_held_back`]: what
+    /// was noted is let go of on purpose) and what was noted still
+    /// `expected`, `curr` alone is noted from the start, so a job that
+    /// never exits (stopped, out of time, its hub restarted) leaves the
+    /// earlier tree untracked as one that exits does, and the next folder
+    /// sent never prunes it. Another folder noted in between is kept as
+    /// above: its files are never lost.
+    pub fn note_upload_start(&self, provider: &str, sandbox: &str, curr: &std::collections::BTreeSet<String>, expected: Option<u64>, held_back: bool) -> Option<u64> {
         let _held = self.guard();
         let noted = self.read_upload_manifest(provider, sandbox);
         let current = noted.as_ref().map(|noted| noted.gen);
         let gen = next_gen(current);
         let mut files = curr.clone();
-        files.extend(noted.into_iter().flat_map(|noted| noted.files));
+        if !(held_back && current == expected) {
+            files.extend(noted.into_iter().flat_map(|noted| noted.files));
+        }
         self.write_upload_manifest(provider, sandbox, &files, gen);
         (current == expected).then_some(gen)
     }
@@ -8201,6 +8211,9 @@ struct Upload<'a> {
     seen_gen: Option<u64>,
     stale: usize,
     prune: Option<String>,
+    /// The prune held back ([`prune_held_back`]): how many of how many
+    /// files sent before it would have removed.
+    held_back: Option<(usize, usize)>,
     started: std::sync::OnceLock<u64>,
 }
 
@@ -8209,10 +8222,27 @@ impl Upload<'_> {
     /// noted there and what this folder adds ([`Ledger::note_upload_start`]):
     /// once, right before anything in it is changed.
     fn note_start(&self, run: &JobRun, id: &str) {
-        if let Some(started) = self.ledger.note_upload_start(&run.provider_id, id, &self.curr, self.seen_gen) {
+        if let Some(started) = self.ledger.note_upload_start(&run.provider_id, id, &self.curr, self.seen_gen, self.held_back.is_some()) {
             let _ = self.started.set(started);
         }
     }
+}
+
+/// Fewer stale files than this are always pruned ([`prune_held_back`]).
+const PRUNE_HOLD_BACK_AT: usize = 100;
+
+/// Whether a prune of `stale` of the `prev` files a kept sandbox was sent
+/// before is held back: at least [`PRUNE_HOLD_BACK_AT`] files, and more
+/// than half of what was sent. A folder sharing that little with the last
+/// one is most likely another folder (another root, or the thread's folder
+/// on another machine after it moved), not the same one changed: pruning
+/// it would wipe the tree an earlier job left there (its evidence, what a
+/// thread taking over its work came to read) for a folder that never held
+/// it. Nothing is removed then and the job is told; only this folder is
+/// noted from then on, so the earlier tree stays as a build's output does
+/// (never pruned) and this folder, sent again changed, prunes as before.
+fn prune_held_back(stale: usize, prev: usize) -> bool {
+    stale >= PRUNE_HOLD_BACK_AT && stale.saturating_mul(2) > prev
 }
 
 /// A sandbox asked of a provider for a job, or for a thread to run in
@@ -8616,8 +8646,12 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
                     ledger.upload_manifest_with_gen(&run.provider_id, &id).map_or((None, None), |(files, gen)| (Some(files), Some(gen)))
                 };
                 let stale: std::collections::BTreeSet<String> = prev.as_ref().map(|prev| prev.difference(&curr).cloned().collect()).unwrap_or_default();
+                let was = prev.as_ref().map_or(0, std::collections::BTreeSet::len);
+                if prune_held_back(stale.len(), was) {
+                    return Upload { ledger, stale: 0, curr, prev, seen_gen, prune: None, held_back: Some((stale.len(), was)), started: std::sync::OnceLock::new() };
+                }
                 let prune = (!stale.is_empty()).then(|| prune_script(&stale, &curr));
-                Upload { ledger, stale: stale.len(), curr, prev, seen_gen, prune, started: std::sync::OnceLock::new() }
+                Upload { ledger, stale: stale.len(), curr, prev, seen_gen, prune, held_back: None, started: std::sync::OnceLock::new() }
             })
         }
         _ => None,
@@ -9855,6 +9889,10 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     }
     match upload {
         Some(u) if u.stale > 0 => printed(JobStream::Stderr, format!("sandbox: pruning {} stale file(s) from previous upload\n", u.stale)),
+        Some(Upload { held_back: Some((stale, was)), .. }) => printed(
+            JobStream::Stderr,
+            format!("sandbox: warning: this folder lacks {stale} of the {was} file(s) sent into {} before, so it is likely another folder: nothing pruned, the earlier files remain (if they were meant to go, run in a new sandbox)\n", told_plain(id, hidden)),
+        ),
         Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", told_plain(id, hidden))),
         _ => {}
     }
@@ -11189,14 +11227,17 @@ mod tests {
         boat.sizing.max_size = Some("xlarge".into());
         let medium = pill_proto::JobSandbox { size: Some("medium".into()), ..Default::default() };
         let twelve = pill_proto::JobSandbox { vcpu: Some(12), ram_gb: Some(24), ..Default::default() };
-        for (asked, size) in [(medium, "default"), (twelve, "xlarge")] {
+        // From a warm base too, whose own size is had by asking none.
+        let warm = pill_proto::JobSandbox { from: Some("pill-base".into()), ..Default::default() };
+        let warm_medium = pill_proto::JobSandbox { size: Some("medium".into()), ..warm.clone() };
+        for (asked, size) in [(medium, Some("default")), (twelve, Some("xlarge")), (warm_medium, Some("default")), (warm, None)] {
             let shape = boat.check_job_request(&asked).unwrap();
             let mut run = job_run(Path::new("/opt/pill-sandbox-boat"), "true", asked);
             // As boat.dev's plugin says it.
             run.create = ["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"].map(String::from).to_vec();
             run.shape = shape;
             let args = run.create_args().unwrap();
-            assert!(args.windows(2).any(|w| w == ["--size", size]), "{args:?}");
+            assert_eq!(args.iter().position(|a| a == "--size").map(|at| args[at + 1].as_str()), size, "{args:?}");
             assert!(!args.iter().any(|a| a == "--vcpu" || a == "--ram-gb"), "{args:?}");
         }
     }
@@ -12223,6 +12264,80 @@ esac
         assert_eq!(tree(&work), want);
     }
 
+    /// A kept sandbox sent a folder that lacks most of what was sent
+    /// there before (another root, or the thread's folder on another
+    /// machine after it moved) is likely another folder: nothing is
+    /// pruned, the job is told, and the earlier tree stays for whoever
+    /// comes to read it. Only the new folder is noted from then on, so it
+    /// sent again changed prunes as before; a small change never holds
+    /// a prune back, nor does a large one that keeps most files.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_lacking_most_of_what_was_sent_before_prunes_nothing() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let work = dir.0.join("boxes/sb-kept");
+        std::fs::create_dir_all(&work).unwrap();
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        let rev_a: Vec<String> = (0..150).map(|n| format!("pill/e2e/f{n:03}.mjs")).chain(["README.md".to_owned()]).collect();
+        let rev_a: Vec<&str> = rev_a.iter().map(String::as_str).collect();
+        let run = kept_job(&plugin, "true", Some(tgz(&dir.0.join("a.tgz"), &rev_a)));
+        assert_eq!(run_seen(&run, no_stop(), Some(&ledger)).await.0.state, JobState::Done);
+        let rev_b: Vec<String> = (0..150).map(|n| format!("pill/pill/e2e/f{n:03}.mjs")).chain(["README.md".to_owned()]).collect();
+        let rev_b: Vec<&str> = rev_b.iter().map(String::as_str).collect();
+        let run = kept_job(&plugin, "cat pill/e2e/f007.mjs", Some(tgz(&dir.0.join("b.tgz"), &rev_b)));
+        let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert_eq!(seen.text(Stdout), "pill/e2e/f007.mjs\n", "the earlier tree is still there");
+        assert!(!seen.text(Stderr).contains("pruning"), "{}", seen.all());
+        assert!(
+            seen.text(Stderr).contains("sandbox: warning: this folder lacks 150 of the 151 file(s) sent into sb-kept before, so it is likely another folder: nothing pruned, the earlier files remain (if they were meant to go, run in a new sandbox)\n"),
+            "{}",
+            seen.all()
+        );
+        assert!(rev_a.iter().chain(&rev_b).all(|f| work.join(f).is_file()));
+        assert_eq!(ledger.upload_manifest(&run.provider_id, "sb-kept"), Some(set_of(&rev_b)), "only the new folder is noted");
+        // The same folder sent again changed: pruned as before, the earlier tree untouched.
+        let rev_c = &rev_b[1..];
+        let run = kept_job(&plugin, "true", Some(tgz(&dir.0.join("c.tgz"), rev_c)));
+        let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert!(seen.text(Stderr).contains("sandbox: pruning 1 stale file(s)") && !seen.text(Stderr).contains("warning"), "{}", seen.all());
+        assert!(!work.join(rev_b[0]).exists() && rev_a.iter().all(|f| work.join(f).is_file()));
+        // Under the floor, or half or less of what was sent: pruned.
+        assert!(!prune_held_back(99, 100) && !prune_held_back(100, 200) && prune_held_back(100, 199) && prune_held_back(5869, 6000));
+    }
+
+    /// A held-back prune outlives a job that never exits (its command lost
+    /// once started, as one stopped, out of time or cut off by a restart
+    /// is): only its own folder is noted from its start, so the same folder
+    /// sent again, as large or larger than the earlier tree, still prunes
+    /// none of that tree.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_back_prune_outlives_a_job_that_never_exits() {
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let work = dir.0.join("boxes/sb-kept");
+        std::fs::create_dir_all(&work).unwrap();
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        let rev_a: Vec<String> = (0..150).map(|n| format!("pill/e2e/f{n:03}.mjs")).chain(["README.md".to_owned()]).collect();
+        let rev_a: Vec<&str> = rev_a.iter().map(String::as_str).collect();
+        let run = kept_job(&plugin, "true", Some(tgz(&dir.0.join("a.tgz"), &rev_a)));
+        assert_eq!(run_seen(&run, no_stop(), Some(&ledger)).await.0.state, JobState::Done);
+        let rev_b: Vec<String> = (0..151).map(|n| format!("pill/pill/e2e/f{n:03}.mjs")).chain(["README.md".to_owned()]).collect();
+        let rev_b: Vec<&str> = rev_b.iter().map(String::as_str).collect();
+        let mut run = kept_job(&plugin, "", Some(tgz(&dir.0.join("b.tgz"), &rev_b)));
+        run.command = format!("rm -rf {}; sleep 5", sh_quote(&run.dir()));
+        let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Failed, "{}", seen.all());
+        assert!(seen.text(Stderr).contains("sandbox: warning: this folder lacks 150 of the 151 file(s)"), "{}", seen.all());
+        assert_eq!(ledger.upload_manifest(&run.provider_id, "sb-kept"), Some(set_of(&rev_b)), "only its own folder, noted from its start");
+        let run = kept_job(&plugin, "true", Some(tgz(&dir.0.join("b2.tgz"), &rev_b)));
+        let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Done, "{}", seen.all());
+        assert!(!seen.text(Stderr).contains("pruning") && !seen.text(Stderr).contains("warning"), "{}", seen.all());
+        assert!(rev_a.iter().chain(&rev_b).all(|f| work.join(f).is_file()), "the earlier tree is never pruned");
+    }
+
     #[cfg(unix)]
     /// A file that became a folder, and a folder that became a file, are
     /// unpacked cleanly in a kept sandbox sent the folder again.
@@ -12615,7 +12730,7 @@ esac
         // 2. B reads the same, and its start is noted: still that generation.
         let curr_b = set_of(&["a", "b", "d"]);
         let (_, seen_b) = ledger.upload_manifest_with_gen(provider, sandbox).unwrap();
-        let started_b = ledger.note_upload_start(provider, sandbox, &curr_b, Some(seen_b)).expect("B's start finds what it read");
+        let started_b = ledger.note_upload_start(provider, sandbox, &curr_b, Some(seen_b), false).expect("B's start finds what it read");
         assert!(started_b > base);
         // 3. B ends, unpacked whole: narrowed to exactly its own.
         ledger.note_upload_end(provider, sandbox, &curr_b, started_b);
@@ -12623,17 +12738,17 @@ esac
         // 4. A's start: what it read is no longer what is noted. Its files
         // are noted all the same, never fewer; no generation is given back.
         let curr_a = set_of(&["a", "b", "c"]);
-        assert_eq!(ledger.note_upload_start(provider, sandbox, &curr_a, Some(seen_a)), None);
+        assert_eq!(ledger.note_upload_start(provider, sandbox, &curr_a, Some(seen_a), false), None);
         assert_eq!(ledger.upload_manifest(provider, sandbox), Some(set_of(&["a", "b", "c", "d"])));
         // 5. A ends: with no generation it narrows nothing, so `d` (on disk,
         // never in A's prune) is still noted for the next folder to prune.
         assert_eq!(ledger.upload_manifest(provider, sandbox), Some(set_of(&["a", "b", "c", "d"])));
         // A note let go in between is found as well: expected some, none noted.
         ledger.clear_upload_manifest(provider, sandbox);
-        assert_eq!(ledger.note_upload_start(provider, sandbox, &curr_a, Some(seen_a)), None);
+        assert_eq!(ledger.note_upload_start(provider, sandbox, &curr_a, Some(seen_a), false), None);
         // And nothing noted, nothing noted still: the start is its own.
         ledger.clear_upload_manifest(provider, sandbox);
-        assert!(ledger.note_upload_start(provider, sandbox, &curr_a, None).is_some());
+        assert!(ledger.note_upload_start(provider, sandbox, &curr_a, None, false).is_some());
     }
 
     /// A note let go (the sandbox destroyed, or a folder whose files could
@@ -12647,7 +12762,7 @@ esac
         let (provider, sandbox) = ("sbx_01JD0000000000000000000001", "sb-kept");
         let made = ledger.set_upload_manifest(provider, sandbox, &set_of(&[]));
         let curr_a = set_of(&["a"]);
-        let started_a = ledger.note_upload_start(provider, sandbox, &curr_a, Some(made)).unwrap();
+        let started_a = ledger.note_upload_start(provider, sandbox, &curr_a, Some(made), false).unwrap();
         ledger.clear_upload_manifest(provider, sandbox);
         // Made again, as many times as the old count (from 1) would take to
         // reach A's generation: never that one, always above it.
@@ -12655,7 +12770,7 @@ esac
         gens.push(ledger.set_upload_manifest(provider, sandbox, &set_of(&["x"])));
         for _ in 0..3 {
             let (_, seen) = ledger.upload_manifest_with_gen(provider, sandbox).unwrap();
-            gens.push(ledger.note_upload_start(provider, sandbox, &set_of(&["x"]), Some(seen)).unwrap());
+            gens.push(ledger.note_upload_start(provider, sandbox, &set_of(&["x"]), Some(seen), false).unwrap());
         }
         let other = Ledger::new(dir.0.join("other/sandbox-jobs.json"));
         gens.push(other.set_upload_manifest(provider, sandbox, &set_of(&["y"])));

@@ -147,7 +147,7 @@ test("All clear and the hand-over are the member's own: a review whose last ask 
   // The header's Snooze beside the list: the review's own while one runs; else it hands over as every other answer does.
   assert.match(view, /const snoozedBeside = \(\) => \{\s*if \(rqOn\(\)\) return void rqSnoozed\(\);/);
   assert.match(view, /handOff\(rootEl, "snoozed"\);\s*openAsk\(next, \{ replace: true \}\);\s*\} else leaveLast\("snoozed", same\);/);
-  assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(queueAll\)/, "a review started from the command bar opens no ask just acted on");
+  assert.match(src("asks/NeedsYou.tsx"), /registerReviewQueueSource\([^\n]*untrack\(queueAll\)/, "a review started with no ids of its own opens no ask just acted on");
   assert.match(src("asks/ReviewQueueBar.tsx"), /when=\{props\.waiting > 0 \|\| props\.remote \|\| !plays\("handoff"\)\}/);
   assert.match(src("asks/NeedsYou.tsx"), /announce\("All clear"\)/, "heard as well as seen");
 });
@@ -188,6 +188,38 @@ test("Quick review in the command bar neither counts nor opens an ask just acted
   run(drawn);
   assert.equal(opened.length, before);
   assert.deepEqual(toasts, ["No asks waiting"]);
+  Q.clearReviewQueue();
+});
+
+test("Jump to next waiting Ask neither counts nor opens an ask just acted on, nor a channel thread's", async () => {
+  const [Q, C, S] = await loadMany(["asks/reviewQueue", "asks/reviewQueuePalette", "search/commands"], {
+    "./openAsk": "const openAsk = () => {}; const onAskOpenedFromList = () => () => {};",
+    "../route": "const place = () => ({ project: null, screen: { kind: 'thread' } });",
+  });
+  const ask = (id, project, over = {}) => ({ id, project, state: "open", blocking: false, thread: `t-${id}`, ...over });
+  const asks = [ask("chat", "p1", { blocking: true }), ask("a", "p1"), ask("b", "p2", { blocking: true }), ask("c", "")];
+  const threads = new Map([["t-chat", { id: "t-chat", origin: { kind: "channel" } }]]);
+  const read = { asks: () => asks, askThreads: () => threads, projectOf: (a) => a.project };
+  const next = () => {
+    const ctx = { project: "p1", screen: "thread", asks: C.nextWaitingAsk(read), deliverable: {}, idle: [] };
+    const opened = [];
+    const cmd = S.paletteCommands(ctx, S.BUILT_IN).find((c) => c.id === "asks.next");
+    cmd.run(ctx, { openAsk: (...to) => opened.push(to) });
+    return [cmd.meta, ...opened];
+  };
+  assert.deepEqual(next(), ["3 waiting", ["p2", "b"]], "the blocking one first, wherever it is");
+
+  assert.equal(Q.startReviewQueue(null, ["b", "a", "c"]), true);
+  Q.recordQueueAction("answered", "b");
+  assert.deepEqual(next(), ["2 waiting", ["p1", "a"]], "answered, its row not gone yet");
+  Q.recordQueueAction("snoozed", "a");
+  assert.deepEqual(C.nextWaitingAsk(read), { count: 1, first: { id: "c", project: null } }, "one of no project");
+  assert.equal(C.quickReviewCommands(read, { project: null, screen: "thread" })[0].meta, next()[0], "as Quick review beside it says");
+  Q.recordQueueAction("dismissed", "c");
+  assert.deepEqual(next(), ["Inbox clear", ["p1", null]], "none left: the Inbox");
+  // An answer that never landed waits again.
+  Q.unrecordQueueAction("b");
+  assert.deepEqual(next(), ["1 waiting", ["p2", "b"]]);
   Q.clearReviewQueue();
 });
 

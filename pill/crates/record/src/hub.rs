@@ -1224,15 +1224,16 @@ pub(crate) fn clear_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) {
 /// given back.
 pub(crate) fn end_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) -> Option<Claim> {
     let claim = item.claim.take()?;
-    note_past_claim(ctx, item, &claim.thread, how);
+    note_past_claim(ctx, item, &claim.thread, claim.claimed_at, how);
     Some(claim)
 }
 
-/// Notes in `past_claims` that `thread`'s claim on the item ended `how`,
-/// with its role's name as it is now. It is history alone, so it never
+/// Notes in `past_claims` that `thread`'s claim on the item, begun at
+/// `claimed_at` (if it said), ended `how`, with its role's name as it is
+/// now. It is history alone, so it never
 /// fails what ended the claim: a thread or role that is gone, or a row
 /// that does not read, leaves the role empty.
-pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how: ClaimEndReason) {
+pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, claimed_at: Option<Millis>, how: ClaimEndReason) {
     let role = ctx
         .get::<Thread>(thread.as_str())
         .ok()
@@ -1241,7 +1242,7 @@ pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how
         .and_then(|role| ctx.get::<Role>(role.as_str()).ok().flatten())
         .map(|r| r.name)
         .unwrap_or_default();
-    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round });
+    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round, claimed_at });
 }
 
 /// Closes an item with its proof. The rest follows in [`settle_timed`].
@@ -7637,28 +7638,67 @@ pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
     let mut waiters = Vec::new();
     for entry in derive::order_queue(waiting) {
         let Runner::Thread { thread } = &entry.who else { continue };
-        let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
         if blocked_by(ctx, &row.id)?.is_some() {
             continue;
         }
-        // Weighed as `admit_in` weighs it: where the message it takes runs,
-        // or, for a turn that takes none (the hub's carry-on of a cut one),
-        // where the thread is, whatever heads its queue.
-        let at = if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
-            row
-        } else {
-            match crate::reduce::run::head_move(ctx, &row)? {
-                crate::reduce::run::HeadMove::Stay => row,
-                crate::reduce::run::HeadMove::Move(moved, _) => *moved,
-                crate::reduce::run::HeadMove::Held(_) => continue,
-            }
-        };
+        let Some(at) = weighed_as(ctx, row)? else { continue };
         let providers = cloud_sandbox_providers(ctx, &at)?;
         if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
             waiters.push(SandboxWaiter { thread: thread.clone(), providers, image: at.sandbox_image.clone(), run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
         }
     }
     Ok(waiters)
+}
+
+/// The row a waiting thread's turn is weighed as, as [`admit_in`] weighs it:
+/// where the message it takes runs, or, for a turn that takes none (the
+/// hub's carry-on of a cut one), where the thread is, whatever heads its
+/// queue. None where that message's target cannot run now.
+fn weighed_as(ctx: &Ctx, mut row: Thread) -> R<Option<Thread>> {
+    if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
+        return Ok(Some(row));
+    }
+    Ok(match crate::reduce::run::head_move(ctx, &row)? {
+        crate::reduce::run::HeadMove::Stay => Some(row),
+        crate::reduce::run::HeadMove::Move(moved, _) => Some(*moved),
+        crate::reduce::run::HeadMove::Held(_) => None,
+    })
+}
+
+/// Those of `threads` that wait in the queue now for their role to have room
+/// (its `at_once`) and would start if only room were lacking: weighed again
+/// as the queue would let them in, never by what their entry says they wait
+/// for, which is what they lacked as they entered.
+///
+/// Full, the role is what [`try_start`] says first, before it looks at
+/// anything else, so each is weighed once more with room no bar
+/// (`over_room`, [`try_start_in`]). One whose place, or whose Isolated VM,
+/// is full as well is among them still. One that could not start with room
+/// everywhere is not: its model down, no account or place reaching it, its
+/// place off or that place's machine away, none of the places it is offered
+/// one its role may use, or a sealed wall in its way. Nor is one its project
+/// or the hub, paused or stopped, holds back, one an open ask blocks, or one
+/// whose entry [`admit_in`] starts no turn for: it waits for a resource, its
+/// turn was let in already, or nothing waits to run.
+pub(crate) fn role_room_waiters(ctx: &Ctx, threads: &[ThreadId]) -> R<HashSet<ThreadId>> {
+    let mut waiting = HashSet::new();
+    for thread in threads {
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(entry) = ctx.get::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key())? else { continue };
+        let starts_no_turn = matches!(entry.waits_for, Capacity::Resource { .. }) || !entry.stranded.is_empty() || (row.turn.is_none() && row.queued.is_empty());
+        if starts_no_turn || blocked_by(ctx, thread)?.is_some() {
+            continue;
+        }
+        let only = queue_keeps_to(ctx, &entry)?;
+        let Some(at) = weighed_as(ctx, row)? else { continue };
+        if matches!(try_start(ctx, &at, only.as_ref())?, Start::Full(Capacity::Role { .. }))
+            && matches!(try_start_in(ctx, &at, only.as_ref(), true, None)?, Start::Go(..))
+        {
+            waiting.insert(thread.clone());
+        }
+    }
+    Ok(waiting)
 }
 
 /// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub
@@ -21414,7 +21454,7 @@ mod last_claimer_focus {
         ];
         s.store
             .with_ctx(Actor::Hub, NOW, |ctx| {
-                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round };
+                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round, claimed_at: None };
                 for (n, c) in cases.iter().enumerate() {
                     let mut thread: Thread = ctx.need(ours.as_str())?;
                     thread.state = c.state;
@@ -21690,7 +21730,7 @@ mod last_claimer_focus {
                     (row.state, row.claim, row.round, row.auto_dispatch) = (ItemState::Open, None, 0, true);
                     row.holder = Holder::Agent { role: Some(hive.clone()) };
                     row.held_note = Some("Step 1 done:\n\tbase..head  abc..def\n".into());
-                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                     f(&mut row);
                     ctx.put_item(&mut row)?;
                     Ok(item_focus(ctx, &item, None)?.expect("the item is there"))
@@ -21865,7 +21905,7 @@ mod last_claimer_focus {
                 let mut row: Item = ctx.need(item.as_str())?;
                 (row.state, row.claim, row.round, row.auto_dispatch, row.held_note) = (ItemState::Open, None, 0, true, None);
                 row.holder = Holder::Agent { role: Some(hive.id.clone()) };
-                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 0: wait for the router")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 0: wait for the router"), "legacy, in round");
@@ -21889,7 +21929,7 @@ mod last_claimer_focus {
                 assert!(!text.contains(WITH) && !text.contains("round 0") && !text.contains("kept: review"), "{text}");
                 // Round 1, a claim ended in it, then a legacy hold: said.
                 let mut row: Item = ctx.need(item.as_str())?;
-                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1 });
+                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1, claimed_at: None });
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 1: ship it")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 1: ship it"), "legacy, in a later round");

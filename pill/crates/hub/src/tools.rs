@@ -1595,6 +1595,7 @@ const CURATED: &[(&str, &str)] = &[
     ("agent_node_list", "List agent-managed servers"),
     ("agent_node_detach", "Detach a server"),
     ("node_capacity", "Read machine capacity"),
+    ("node_diagnostics", "Read a machine's health"),
     ("hub_reset_plan", "Read the reset plan"),
     ("places_targets", "List where a run can start"),
     ("sandboxes_list", "List sandboxes"),
@@ -3249,6 +3250,9 @@ pub const HIVE_TOOLS: &[&str] = &[
     "accounts_list",
     "hub_status",
     "node_capacity",
+    // A machine's disk, logs, stores and link, from what the hub holds:
+    // read only, nothing asked of the machine.
+    "node_diagnostics",
     "fleet_status",
     "fleet_check",
     "lifecycle_preflight",
@@ -3752,6 +3756,16 @@ pub const DOWNLOAD_LINK_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","messa
 /// Why a thread that only reads is refused a cloud sandbox's screen
 /// (`crate::sandbox_screens`).
 pub const SCREENS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it starts and drives no cloud sandbox's screen; flag what it needs to your own Hive (ask_raise or board_post)"}"#;
+
+/// What a thread is told when the record could not say whether it only
+/// reads, so its call of `tool` was refused: to try again, never that it
+/// does ([`reads_only_refused`]), as one that writes would give the work up.
+fn reads_only_unchecked(tool: &str) -> String {
+    if tool == crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL {
+        return crate::integrations::outward_email_cal::SEND_UNCHECKED.to_owned();
+    }
+    format!("the hub could not check whether this thread may make this change, so `{tool}` did nothing: retry this same call in a moment")
+}
 
 /// What a thread that only reads is told when it calls a tool in
 /// [`READS_ONLY_HELD`]: [`READS_ONLY_REFUSED`] for a deliverable tool
@@ -8257,18 +8271,25 @@ impl Tools {
             .unwrap_or(true)
     }
 
-    /// Whether a thread only reads, as the record has it now
-    /// (`runner::reads_only_of`). Unread, or no longer there: it does.
-    async fn reads_only(&self, thread: &ThreadId) -> bool {
+    /// Why a thread's call of `tool` is refused if it only reads, as the
+    /// record has it now (`runner::reads_only_of`), or is no longer there:
+    /// `refused`. A record that could not be read refuses too, to be tried
+    /// again ([`reads_only_unchecked`]). None: it may go on.
+    async fn refused_as_reader(&self, thread: &ThreadId, tool: &str, refused: &str) -> Option<String> {
         let id = thread.clone();
-        self.way
+        let only_reads = self
+            .way
             .record
             .read_fast(move |store| match store.find::<pill_proto::Thread>(id.as_str())? {
                 Some(row) => crate::runner::reads_only_of(store, &row),
                 None => Ok(true),
             })
-            .await
-            .unwrap_or(true)
+            .await;
+        match only_reads {
+            Ok(false) => None,
+            Ok(true) => Some(refused.to_owned()),
+            Err(_) => Some(reads_only_unchecked(tool)),
+        }
     }
 
     /// How a caller is listed its tools on this hub.
@@ -9167,8 +9188,10 @@ impl Tools {
         // A thread that only reads writes no deliverable, however it calls
         // (by name, or through `tool_run`): held from its list, and refused
         // here, since its kind of caller is allowed them.
-        if READS_ONLY_HELD.contains(&frame.tool.as_str()) && self.reads_only(&frame.thread).await {
-            return (String::new(), Some(reads_only_refused(&frame.tool).to_owned()), ArgsWrong::None);
+        if READS_ONLY_HELD.contains(&frame.tool.as_str()) {
+            if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, reads_only_refused(&frame.tool)).await {
+                return (String::new(), Some(why), ArgsWrong::None);
+            }
         }
         // Nor does one in an Isolated VM reach a machine outside it. Whether
         // it is in one unread: refused.
@@ -9180,12 +9203,16 @@ impl Tools {
             }
         }
         // Nor destroys a sandbox a job kept.
-        if frame.tool == SANDBOX_DESTROY && self.reads_only(&frame.thread).await {
-            return (String::new(), Some("this thread only reads: it never destroys a sandbox".to_owned()), ArgsWrong::None);
+        if frame.tool == SANDBOX_DESTROY {
+            if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, "this thread only reads: it never destroys a sandbox").await {
+                return (String::new(), Some(why), ArgsWrong::None);
+            }
         }
         // Nor ends the links into one, which others may be using.
-        if frame.tool == SANDBOX_PREVIEW_REVOKE && self.reads_only(&frame.thread).await {
-            return (String::new(), Some("this thread only reads: it never revokes a sandbox's links (ask your project's Hive, `ask_raise`)".to_owned()), ArgsWrong::None);
+        if frame.tool == SANDBOX_PREVIEW_REVOKE {
+            if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, "this thread only reads: it never revokes a sandbox's links (ask your project's Hive, `ask_raise`)").await {
+                return (String::new(), Some(why), ArgsWrong::None);
+            }
         }
         // Nor does one held back from the skills the hub keeps change them
         // (the way in refuses its command too).
@@ -9211,8 +9238,10 @@ impl Tools {
         // A thread that only reads raises an ask, but pins nothing on it:
         // `deliverable_pin` is held from it (`READS_ONLY_HELD`), and an ask
         // raised with `deliverables` would pin them all the same.
-        if frame.tool == "ask_raise" && pins_deliverables(&arguments) && self.reads_only(&frame.thread).await {
-            return (String::new(), Some(READS_ONLY_REFUSED.to_owned()), ArgsWrong::None);
+        if frame.tool == "ask_raise" && pins_deliverables(&arguments) {
+            if let Some(why) = self.refused_as_reader(&frame.thread, &frame.tool, READS_ONLY_REFUSED).await {
+                return (String::new(), Some(why), ArgsWrong::None);
+            }
         }
         // Another model asked: done by the hub itself, never the record.
         if frame.tool == crate::consult::TOOL {
@@ -9343,7 +9372,7 @@ impl Tools {
             begun(start).await;
             // Boxed: a patch's pipeline (read, audit, patch, verify, diff,
             // send) is a deep future, kept off the worker thread's stack.
-            let (content, error, wrong) = Box::pin(self.deliverables.call(&self.way, &frame.thread, &frame.call, &frame.tool, arguments)).await;
+            let (content, error, wrong) = Box::pin(self.deliverables.call(&self.way, &frame.thread, &frame.call, frame.at, &frame.tool, arguments)).await;
             return (content, error, ArgsWrong::shape_if(wrong));
         }
         if [CHANNEL_REACT, CHANNEL_EDIT, CHANNEL_UNSEND, CHANNEL_LOCATION, CHANNEL_LOCATION_REQUEST].contains(&frame.tool.as_str()) {
@@ -13595,6 +13624,7 @@ pub(crate) mod tests {
                 "channels_catalog",
                 "harness_versions",
                 "node_capacity",
+                "node_diagnostics",
                 "settings_defaults",
                 "plugins_available",
                 "entities_resolve",
@@ -18198,6 +18228,54 @@ pub(crate) mod tests {
             }
         };
         tokio::time::timeout(Duration::from_secs(10), settled).await.expect("let go as it settles");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call held from a thread that only reads, made while the record
+    /// cannot say whether it does, is refused to be tried again: never as a
+    /// thread that only reads is, as one no longer there still is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_call_the_record_could_not_check_is_refused_to_be_tried_again() {
+        use pill_proto::{Command, Envelope, Output};
+
+        let dir = std::env::temp_dir().join(format!("pill-hub-tools-reader-unread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": "Send the terms" })).unwrap());
+        let made = hub.record.apply(Envelope::new("unread".to_owned(), Actor::Member { member: owner }, create)).await.unwrap().output;
+        let Output::Created { row } = made else { panic!("{made:?}") };
+        let thread = ThreadId::parse(&row.id).unwrap();
+        let gone = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        // No thread's title is a number: its row can no longer be read.
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.title', 7) WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
+
+        let send = crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL;
+        let calls = [
+            (send, json!({ "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FAV", "part": "p1" })),
+            ("deliverable_register", json!({})),
+            (SANDBOX_DESTROY, json!({})),
+            (SANDBOX_PREVIEW_REVOKE, json!({})),
+            ("ask_raise", json!({ "deliverables": ["dlv_01ARZ3NDEKTSV4RRFFQ69G5FAV"] })),
+        ];
+        for (tool, arguments) in calls {
+            let refused = async |thread: &ThreadId| {
+                let frame = ToolCallFrame { call: format!("c-{tool}"), thread: thread.clone(), tool: tool.to_owned(), arguments: arguments.clone(), at: 1_900_000_000_000 };
+                let (content, error, _) = hub.tools.dispatch_on_heap(&frame, &AssistantCaller::Owner, &CallStart::default()).await;
+                error.unwrap_or_else(|| panic!("`{tool}` was let through: {content}"))
+            };
+            let unread = refused(&thread).await;
+            assert!(unread.contains("could not check") && unread.contains("retry this same call"), "{tool}: {unread}");
+            assert!(!unread.contains("only reads") && !unread.contains("read_only"), "{tool}: {unread}");
+            assert_eq!(unread == crate::integrations::outward_email_cal::SEND_UNCHECKED, tool == send, "{tool}: {unread}");
+            assert!(refused(&gone).await.contains("this thread only reads"), "{tool}");
+        }
+        hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

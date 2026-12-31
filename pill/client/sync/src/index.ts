@@ -65,7 +65,7 @@ export {
   domainFromInput, domainOk, entryAddresses, entryHasCode, entryHosts, entryInFilter, entrySearchText, isVaultProvider, loginPolicyFor, providerOfName,
   scheduleOf, scheduleWords, sourceHealth, sourceOf, sourceStatusOf, sourceTokens, sourcesOf, spanShort, syncErrorWords, wayOnHub,
   ACCESS_WORDS, PROBE_WORDS, byTitle, credentialFixes, entryFacts, entryInTab, entryLine, entryTitle, fromManager, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
-  addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, storeFailed, syncedWords, unreadBySource, unreadMayBeOf,
+  addressFromInput, loginDirection, massHeld, misplacedTo, moveSource, remakes, sourceErrorWords, faultBesideUnread, storeFailed, syncedWords, unreadBySource, unreadMayBeOf,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "./vault.js";
 export type {

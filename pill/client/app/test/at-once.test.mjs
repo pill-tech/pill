@@ -145,12 +145,16 @@ test("At once: a press on − or + whose release is heard late (StepPress), in t
   const { HOLD_MS, StepPress, steppedFrom } = await load("settings/atOnce");
   /** A window that only keeps its listeners, and events on it: `at` is when the finger did it, not when it was heard. */
   const page = () => {
+    // Each type's listeners, as many as are added: two fingers down are two presses followed at once.
     const on = new Map();
-    const view = { addEventListener: (type, f) => on.set(type, f), removeEventListener: (type, f) => on.get(type) === f && on.delete(type) };
+    const view = {
+      addEventListener: (type, f) => on.set(type, (on.get(type) ?? new Set()).add(f)),
+      removeEventListener: (type, f) => on.get(type)?.delete(f) && !on.get(type).size && on.delete(type),
+    };
     /** The − or + pressed: 44 × 44 round where the finger goes down, so 22 px from there is its edge. */
     const currentTarget = { getBoundingClientRect: () => ({ left: 28, right: 72, top: 28, bottom: 72 }) };
     const ev = (type, at, pointerId = 1, y = 0) => ({ type, timeStamp: 1000 + at, pointerId, pointerType: "touch", clientX: 50, clientY: 50 + y, view, currentTarget });
-    return { on, ev, hear: (e) => on.get(e.type)?.(e) };
+    return { on, ev, hear: (e) => [...(on.get(e.type) ?? [])].forEach((f) => f(e)) };
   };
   /** A press on a stepper that `next` steps, from `before`, stepped `times` before its release is heard. */
   const held = (before, next, times, kept = false) => {
@@ -268,10 +272,9 @@ test("At once: a press on − or + whose release is heard late (StepPress), in t
     const press = new StepPress(() => assert.fail("nothing was missed"));
     const down = ev("pointerdown", 0);
     press.pressed(down);
-    const heard = on.get("pointermove");
     press.pressed(down);
     press.stepped(down, 3, 2);
-    assert.equal(on.get("pointermove"), heard, "one set of listeners");
+    for (const type of ["pointermove", "pointerup", "pointercancel"]) assert.equal(on.get(type)?.size, 1, `one ${type} listener`);
     press.dropped();
     hear(ev("pointerup", 60));
     assert.equal(on.size, 0, "gone at its release");
@@ -279,6 +282,44 @@ test("At once: a press on − or + whose release is heard late (StepPress), in t
     press.pressed(tap);
     hear(ev("pointerup", 60));
     assert.equal(on.size, 0, "gone after a tap heard in time");
+  });
+
+  /** A press on − from `from`, stepped `times`, with a second finger down on the stepper from `at` to `up`. ui-sdk steps
+   *  only for the first, but both go down on a − or +, so both are followed; the second's lift is heard first. */
+  const twoFingers = ({ from, times, moves = [], at, up }) => {
+    const p = page();
+    const missed = [];
+    const press = new StepPress((late) => missed.push(late), () => 1700);
+    const first = p.ev("pointerdown", 0);
+    press.pressed(first);
+    for (const [when, y] of moves) p.hear(p.ev("pointermove", when, 1, y));
+    for (let i = 0, v = from; i < times; i++) {
+      const to = roles(-1)(v);
+      press.stepped(first, v, to);
+      v = to;
+    }
+    press.pressed(p.ev("pointerdown", at, 2));
+    assert.equal(p.on.get("pointerup").size, 2, "both fingers followed");
+    p.hear(p.ev("pointerup", up, 2));
+    assert.equal(p.on.get("pointerup").size, 1, "the first finger still followed");
+    assert.deepEqual(missed, [], "the second finger's lift tells nothing");
+    return { ...p, press, missed };
+  };
+
+  await t.test("a second finger's tap during a swipe heard late: the swipe still puts its number back", () => {
+    const h = twoFingers({ from: 3, times: 3, moves: [[16, 12], [32, 24]], at: 450, up: 500 });
+    assert.deepEqual(h.press.ended(h.ev("pointercancel", 700)), { value: 3, cancelled: true }, "as ui-sdk commits it");
+    const missed = twoFingers({ from: 3, times: 3, moves: [[16, 12], [32, 24]], at: 450, up: 500 });
+    missed.hear(missed.ev("pointercancel", 700));
+    assert.deepEqual(missed.missed, [{ value: 3, cancelled: true }], "or as the page hears it, with nothing committed");
+    assert.equal(missed.on.size, 0, "no listeners left");
+  });
+
+  await t.test("a second finger's tap during a real hold: the hold's number stands, and its first step is not told", () => {
+    const h = twoFingers({ from: 10, times: 5, at: 100, up: 200 });
+    h.hear(h.ev("pointerup", 2000));
+    assert.deepEqual(h.missed, [], "nor at its own release");
+    assert.equal(h.on.size, 0, "no listeners left");
   });
 
   await t.test("a tap heard in time, a click with no pointer and a key open no press", () => {

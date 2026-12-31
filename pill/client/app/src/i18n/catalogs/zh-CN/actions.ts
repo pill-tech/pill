@@ -1010,6 +1010,7 @@ export const actions: Translated<typeof en> = {
   "tool.agentNodeList": "列出智能体管理的服务器",
   "tool.agentNodeDetach": "断开服务器",
   "tool.nodeCapacity": "读取机器容量",
+  "tool.nodeDiagnostics": "读取机器健康状况",
   "tool.hubResetPlan": "读取重置计划",
   "tool.placesTargets": "列出可以运行的位置",
   "tool.sandboxesList": "列出沙箱",

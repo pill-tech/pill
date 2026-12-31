@@ -261,8 +261,11 @@ export const answers = (now, node = OTHER_NODE) => ({
   },
 });
 
+/** `nativeCoreTurn`, of a thread and a task the demo has (`peer`, `item`), so each is there by its name; a made-up one is by none. */
+export const nativeCoreWork = (text, member, now, node, { peer = PEER, item = ITEM } = {}) => JSON.parse(JSON.stringify(nativeCoreTurn(text, member, now, node)).replaceAll(PEER, peer).replaceAll(ITEM, item));
+
 /** The turn, as steps the stand-in node plays (`play`). */
-export function nativeCoreWork(text, member, now = Date.now(), node = OTHER_NODE) {
+function nativeCoreTurn(text, member, now = Date.now(), node = OTHER_NODE) {
   const said = (block, words) => ({ block, wait_ms: 60, entry: { kind: "text", text: words } });
   const act = (block, label, category, tool_id, detail, more = {}) => ({ block, wait_ms: 60, entry: { kind: "action", label, state: "done", category, tool_id, ...more }, detail });
   const pill = (block, label, category, tool, input, output, more = {}) => act(block, label, category, tool, { tool: `pill: ${tool}`, input: { kind: "mcp", server: "pill", tool, input }, output: JSON.stringify(output) }, more);

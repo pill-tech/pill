@@ -134,7 +134,9 @@
 #                         (a secure timestamp, as notarization needs), and
 #                         signs the Isolated VM's helpers and libkrun with it
 #                         too, and checks that no program it packed is left
-#                         ad hoc (check-macos-signatures.sh), so the
+#                         ad hoc (check-macos-signatures.sh) and that the
+#                         dictation worker loads the pinned library alone
+#                         (check-dictation-worker.sh), so the
 #                         node's app keeps its permissions from one Redpill
 #                         release to the next (a node signed by a team takes
 #                         only a release its signature requirement accepts).
@@ -1878,9 +1880,14 @@ cleanup() {
   return "$rc"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+# The ) on a line of its own is for bash 5.2: see interrupts in
+# pill/scripts/install.sh.
+trap 'exit 130
+)' INT
+trap 'exit 143
+)' TERM
+trap 'exit 129
+)' HUP
 
 # --- 1. The changelog, before anything costly. ---
 
@@ -2352,6 +2359,9 @@ linux_leg() { # step
 # next build starts from the base before.
 save_builder() {
   local pid rc=0 caught=""
+  # These go on, so they cannot end with cleanup's ): bash would come to it, a
+  # syntax error. Bash 5.2 needs it only where it reads a $(...) or <(...):
+  # there is none until the traps below are back.
   trap 'caught=130' INT
   trap 'caught=143' TERM
   trap 'caught=129' HUP
@@ -2366,9 +2376,13 @@ save_builder() {
     # wait ends early when a trapped signal comes: the save goes on.
     kill -0 "$pid" 2>/dev/null || break
   done
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
+  # Their ) as in cleanup's, above.
+  trap 'exit 130
+)' INT
+  trap 'exit 143
+)' TERM
+  trap 'exit 129
+)' HUP
   [ "$rc" = 0 ] || say "warning: the warm builder was not saved; the next build starts from the one before"
   if [ -n "$caught" ]; then
     say "stopped by a signal once the save ended"

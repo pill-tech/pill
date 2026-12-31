@@ -184,6 +184,8 @@
 .s10e .ar.ot>.l2{grid-area:w;text-align:start}
 .s10e .ar.ot>.l2:not(:has(>.ho)){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow:hidden}
 .s10e .ar.ot>.l2:has(>.ho){display:flex;justify-content:flex-start;overflow:hidden}
+/* A holder said by name alone ends in an ellipsis where its line does. */
+.s10e .ar.ot>.l2>.ho:not(:has(>*)){display:block;overflow:hidden;text-overflow:ellipsis}
 .s10e .ar.ot>.l2 .st{white-space:normal}
 .s10e .ar.ot>.bn{grid-area:b;margin-left:0;padding-left:12px}
 .s10e .ar.ot>.ax{grid-area:x;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;margin-top:4px}

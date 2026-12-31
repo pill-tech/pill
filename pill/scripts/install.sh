@@ -1086,11 +1086,12 @@ hub_logs() {
 }
 
 hub_wait_healthy() {
-  local until_at
+  local from
   hub_answer=""
-  until_at=$(($(date +%s) + hub_wait))
+  # By SECONDS, as in node_join.
+  from=$SECONDS
   until hub_healthy; do
-    if [ "$(date +%s)" -ge "$until_at" ]; then
+    if [ "$((SECONDS - from))" -ge "$hub_wait" ]; then
       case "$hub_answer" in
         *healthy*) die "the hub at http://$clients/ is healthy but is not $version, just installed (put back by pill-watchdog?): see $(hub_logs)" ;;
       esac

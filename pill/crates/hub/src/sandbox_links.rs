@@ -8352,22 +8352,31 @@ const PREFERRED_REPO_HOPS: usize = 3;
 
 /// The repository `thread`'s work is in, as the record says: the `repo` of
 /// the open item it claimed first (by its claim's time, then its id), else
-/// of one its parent claims (up to
+/// of the open item the hub started it on (its sandbox is seeded before its
+/// first turn can claim it), else of its parent's, read the same way (up to
 /// [`PREFERRED_REPO_HOPS`] parents up), so a helper works in its
-/// coordinator's. None: no claimed item names one.
+/// coordinator's. None: no such item names one.
 pub(crate) fn preferred_repo(store: &pill_record::SqliteStore, thread: &ThreadId) -> Result<Option<String>, pill_record::StoreError> {
     let mut at = thread.clone();
     for hop in 0..=PREFERRED_REPO_HOPS {
         // The one claimed first (then by id): the same every time.
         let mut items = store.open_items_claimed_by(&at)?;
         items.sort_by_cached_key(|item| (item.claim.as_ref().and_then(|c| c.claimed_at), item.id.to_string()));
-        if let Some(repo) = items.into_iter().filter_map(|item| item.repo).map(|repo| repo.trim().to_owned()).find(|repo| !repo.is_empty()) {
+        let named = |item: pill_proto::Item| item.repo.map(|repo| repo.trim().to_owned()).filter(|repo| !repo.is_empty());
+        if let Some(repo) = items.into_iter().find_map(named) {
             return Ok(Some(repo));
+        }
+        let Some(row) = store.find::<pill_proto::Thread>(at.as_str())? else { break };
+        if let Some(pill_proto::ReactionScope::Item { item }) = row.origin.hub_scope() {
+            let started_on = store.find::<pill_proto::Item>(item.as_str())?.filter(|item| item.state == pill_proto::ItemState::Open);
+            if let Some(repo) = started_on.and_then(named) {
+                return Ok(Some(repo));
+            }
         }
         if hop == PREFERRED_REPO_HOPS {
             break;
         }
-        match store.find::<pill_proto::Thread>(at.as_str())?.and_then(|row| row.parent) {
+        match row.parent {
             Some(parent) if parent.thread != at => at = parent.thread,
             _ => break,
         }
@@ -14342,6 +14351,70 @@ esac
         // Closed: no longer worked on.
         w.run("item.close", serde_json::json!({ "item": first, "proof": { "kind": "manual", "note": "done" } }));
         assert_eq!(item_of(&w, live), None);
+    }
+
+    /// A sandbox is seeded with the repository of the item its thread
+    /// claimed, else of the open one the hub started it on (seeded before
+    /// its first turn can claim it), else of its parent's.
+    #[test]
+    fn a_thread_the_hub_started_on_an_item_works_in_its_repository_before_it_claims_it() {
+        use pill_record::RecordStore;
+        let mut w = PlanWorld::new();
+        let account = w.run("git_account.add", serde_json::json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:kept" } }));
+        let project = w.run("project.create", serde_json::json!({ "name": "Pill" }));
+        let repos: Vec<serde_json::Value> = ["acme/first", "acme/web", "acme/api", "acme/done"].iter().map(|r| serde_json::json!({ "repo": r, "git_account": account })).collect();
+        w.run("project.set_repos", serde_json::json!({ "project": project, "repos": repos }));
+        let item = |w: &mut PlanWorld, title: &str, repo: &str| -> String {
+            w.run("item.file", serde_json::json!({ "project": project, "title": title, "repo": repo }));
+            w.store.all::<pill_proto::Item>().unwrap().into_iter().find(|item| item.title == title).expect("filed").id.to_string()
+        };
+        let started_on = |w: &mut PlanWorld, item: &str, hidden: bool| -> String {
+            w.n += 1;
+            let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(serde_json::json!({ "title": "Work", "project": project })).unwrap();
+            create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "dispatch".into(), hidden, scope: Some(pill_proto::ReactionScope::Item { item: item.parse().unwrap() }) });
+            let applied = w.store.apply(&pill_proto::Envelope::new(format!("p{}", w.n), pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create)), w.at).unwrap();
+            let pill_proto::Output::Created { row } = applied.output else { panic!("created") };
+            row.id
+        };
+        let helper_of = |w: &mut PlanWorld, parent: &str| w.run("thread.create", serde_json::json!({ "title": "Help", "project": project, "parent": { "thread": parent, "as": "helper" } }));
+        let preferred = |w: &PlanWorld, thread: &str| preferred_repo(&w.store, &ThreadId::parse(thread).unwrap()).unwrap();
+
+        // A member's own thread, on no item: none.
+        let own = w.run("thread.create", serde_json::json!({ "title": "Mine", "project": project }));
+        assert_eq!(preferred(&w, &own), None);
+        // Started on one and not claimed yet, a hidden one placing it too.
+        let web = item(&mut w, "Web", "acme/web");
+        for hidden in [false, true] {
+            let thread = started_on(&mut w, &web, hidden);
+            assert_eq!(preferred(&w, &thread).as_deref(), Some("acme/web"), "hidden: {hidden}");
+            assert_eq!(w.store.open_items_claimed_by(&ThreadId::parse(&thread).unwrap()).unwrap().len(), 0, "the premise: none claimed");
+        }
+        let worker = started_on(&mut w, &web, false);
+        // Its helper, and its helper's: the same.
+        let helper = helper_of(&mut w, &worker);
+        let under = helper_of(&mut w, &helper);
+        assert_eq!((preferred(&w, &helper).as_deref(), preferred(&w, &under).as_deref()), (Some("acme/web"), Some("acme/web")));
+        // As many parents up as are read, and no more.
+        let mut last = under;
+        for _ in 2..PREFERRED_REPO_HOPS {
+            last = helper_of(&mut w, &last);
+        }
+        assert_eq!(preferred(&w, &last).as_deref(), Some("acme/web"), "the last parent read");
+        let past = helper_of(&mut w, &last);
+        assert_eq!(preferred(&w, &past), None, "one further");
+        // One it claimed goes first.
+        let api = item(&mut w, "Api", "acme/api");
+        w.run("item.claim", serde_json::json!({ "item": api, "thread": worker, "lease": 3_600_000 }));
+        assert_eq!(preferred(&w, &worker).as_deref(), Some("acme/api"));
+        // Started on one that names no repository, or no longer open: none.
+        let bare = w.item(&project, "Bare", None);
+        let bare = started_on(&mut w, &bare, false);
+        assert_eq!(preferred(&w, &bare), None);
+        let done = item(&mut w, "Done", "acme/done");
+        let late = started_on(&mut w, &done, false);
+        assert_eq!(preferred(&w, &late).as_deref(), Some("acme/done"));
+        w.run("item.close", serde_json::json!({ "item": done, "proof": { "kind": "manual", "note": "done" } }));
+        assert_eq!(preferred(&w, &late), None, "closed: worked on no longer");
     }
 
     /// Only a thread read and found missing is removed; one the record

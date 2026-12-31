@@ -2705,6 +2705,8 @@ where
     crate::checkpoints::hub_welcomed(node);
     // The models a harness signed in here lists, to a hub that takes them.
     crate::harness_models::welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::wire::HARNESS_MODELS_FEATURE), session.sandbox);
+    // Its own look at its disk, logs and stores, to a hub that takes it.
+    crate::diagnostics::welcomed(node, welcome.features.iter().any(|feature| feature == pill_proto::wire::NODE_DIAGNOSTICS_FEATURE), session.sandbox);
     // Codex Security's sealed scans, to a hub that takes them.
     node.shared.set_hub_takes_codex_security_scan(welcome.features.iter().any(|feature| feature == pill_proto::wire::CODEX_SECURITY_SCAN_FEATURE));
     if session.sandbox {

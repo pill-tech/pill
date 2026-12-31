@@ -17,13 +17,26 @@ const day = (v: string): number | undefined => timeOf(v) ?? (/^\d{4}-\d\d-\d\d$/
 const hostOf = (href: string): string => new URL(href).hostname.replace(/^www\./, "");
 /** The most of a page's text its snippet is made from. */
 const SNIPPET_FROM = 2_000;
+/** A page's words as one plain line: its marks of Markdown left out, and a first line that is only its title again. */
+function snippetOf(text: string, title: string): string {
+  const [head = "", ...rest] = text.slice(0, SNIPPET_FROM).trim().split("\n");
+  const again = rest.length > 0 && head.replace(/^#{1,6} /, "").trim().toLowerCase() === title.toLowerCase();
+  return (again ? rest : [head, ...rest])
+    .join("\n")
+    .replace(/\[([^\][\n]{1,200})\]\([^()\s]{1,500}\)/g, "$1")
+    .replace(/(\*{1,3})([^\s*][^*\n]{0,300})\1/g, "$2")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 280);
+}
 
 function row(title: string, url: string, date: string, text: string): ResultRow | null {
   const href = httpsHref(url);
   if (!href) return null;
   const at = day(date.trim());
-  const snippet = text.slice(0, SNIPPET_FROM).replace(/\s+/g, " ").trim();
-  return { title: title.trim() || href, host: hostOf(href), href, ...(at !== undefined ? { at } : {}), ...(snippet ? { snippet: snippet.slice(0, 280) } : {}) };
+  const snippet = snippetOf(text, title.trim());
+  return { title: title.trim() || href, host: hostOf(href), href, ...(at !== undefined ? { at } : {}), ...(snippet ? { snippet } : {}) };
 }
 
 /** The words an answer holds: itself, or the one text of its JSON (`{ "results": "Found 2 …" }`, `{ "response": "…" }`). */
@@ -48,8 +61,10 @@ function numbered(text: string): ResultRow[] {
   return heads.flatMap(({ at, title, url }, n) => {
     const under = lines.slice(at + 2, heads[n + 1]?.at ?? lines.length);
     const dated = under.filter((l) => /^ {1,6}Date: /.test(l)).at(-1);
-    const said = under.filter((l) => !/^ {1,6}(?:Date|Last updated): /.test(l) && !/^\s*(?:\.\.\.|\u2026|```)\s*$/.test(l)).slice(0, 40).map((l) => l.trim().replace(/^#{1,6} /, ""));
-    return row(title, url, dated ? dated.slice(dated.indexOf(":") + 1) : "", said.join(" ")) ?? [];
+    const said = under.filter((l) => !/^ {1,6}(?:Date|Last updated): /.test(l) && !/^\s*(?:\.\.\.|\u2026|```)\s*$/.test(l)).slice(0, 40).map((l) => l.trim());
+    // A heading is no part of the sentence under it, and is said where there is nothing else.
+    const words = said.filter((l) => l && !/^#{1,6} /.test(l));
+    return row(title, url, dated ? dated.slice(dated.indexOf(":") + 1) : "", (words.length ? words : said.map((l) => l.replace(/^#{1,6} /, ""))).join(" ")) ?? [];
   });
 }
 

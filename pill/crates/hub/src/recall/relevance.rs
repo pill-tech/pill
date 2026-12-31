@@ -115,8 +115,10 @@ const KINDS: &[&str] = &["decision", "rule", "ask", "wiki", "outcome"];
 /// How many candidates the search reads before they are held to the floor.
 const CANDIDATES_MOST: u32 = 16;
 /// The most documents a turn's search goes through for that many the thread
-/// sees, past those it does not ([`hold_to_sight`]): every turn with words
-/// is searched for, so far fewer than Memory's own reads go through.
+/// sees, past those it does not ([`hold_to_sight`], or a shared note an
+/// assistant thread may not read): every turn with words is searched for,
+/// so far fewer than Memory's own reads go through, and all but the first
+/// [`CANDIDATES_MOST`] at once.
 const CANDIDATES_READ_MOST: u32 = 500;
 
 /// The fewest of the turn's meaningful words a document must share, close
@@ -977,7 +979,11 @@ fn assistant_relevance(store: &SqliteStore, row: &Thread, query: &str, told: Opt
     let Some(reach) = hive_reach(store, row)? else { return Ok(Vec::new()) };
     let told = told.unwrap_or_default();
     let mut passed: Vec<Candidate> = Vec::new();
-    for hit in store.curated_search(&reach, &terms.join(" "), HIVE_KINDS, None, None, CANDIDATES_MOST)? {
+    let words = terms.join(" ");
+    // A note it may not read is left out by the read itself: nothing more to
+    // hold, but no further on than any turn's search goes.
+    let hits = curated_filled(CANDIDATES_MOST, CANDIDATES_READ_MOST, |past, most| store.curated_search_page(&reach, &words, HIVE_KINDS, None, None, past, most), Ok::<_, StoreError>)?;
+    for hit in hits {
         if hit.thread.as_ref() == Some(&row.id) || told.contains(hit.row_id.as_str()) || hit.superseded_by.is_some() {
             continue;
         }

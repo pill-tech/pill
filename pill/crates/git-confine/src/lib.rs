@@ -199,6 +199,8 @@ pub struct Repo {
 /// The repository `dir` is in, if any. Refused when its `.git` leads out of
 /// the folder it is in to a repository that does not name that folder back:
 /// whoever writes the folder may point it at any repository of this machine.
+/// Refused as well where that is not told in 30 s ([`LISTED_WAIT`]): how long it
+/// takes is up to whoever wrote the folders and the disk they are on.
 pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
     find_repo_in(dir, None)
 }
@@ -206,7 +208,7 @@ pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
 /// [`find_repo`] for a caller that keeps to the folder `within`: where `dir`
 /// is by now neither in it nor a folder it is in, nothing there is read.
 /// (`within` is a path as it really is, canonical, as `dir` is made here: one
-/// by way of a link has nothing in it.)
+/// by way of a link has nothing in it.) Refused after 30 s, as there.
 pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
     found_in(dir, within, Above::until(Instant::now() + LISTED_WAIT))
 }
@@ -413,14 +415,16 @@ fn checkout_kept(repo: &Repo, within: &Path) -> Result<(), String> {
 }
 
 /// Whether [`hold_within`] would let a `checkout` be run in `dir`, for a
-/// caller to say so before it does anything there: why not, where not.
+/// caller to say so before it does anything there: why not, where not. So it
+/// is where the repository is not found in 30 s ([`find_repo`]).
 pub fn may_check_out(dir: &Path, within: &Path) -> Result<(), String> {
     find_repo_in(dir, Some(within))?.map_or(Ok(()), |repo| checkout_kept(&repo, within))
 }
 
 /// The common folder of the repository `dir` is in, held open: where its
 /// `shallow` is, for a caller that writes that itself. As [`hold_within`]
-/// where `within` is given.
+/// where `within` is given. Refused where the repository is not found in 30 s
+/// ([`find_repo`]).
 pub fn common_folder(dir: &Path, within: Option<&Path>) -> Result<Folder, String> {
     let repo = find_repo_in(dir, within)?.ok_or_else(|| format!("not a git repository: {}", dir.display()))?;
     kept_within(&repo, within)?;
@@ -655,7 +659,8 @@ fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool, 
             Err(Unlooked::Gone(_)) if looks < LOOKS_MOST => {}
             Err(Unlooked::Gone(why) | Unlooked::Refused(why)) => return Err(why),
         }
-        std::thread::sleep(wait);
+        // (No longer than there is: the next look then says it took too long.)
+        std::thread::sleep(wait.min(until.saturating_duration_since(Instant::now())));
         looks += 1;
         wait *= 2;
     }
@@ -853,6 +858,22 @@ fn names_in(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
     listed.split(|b| *b == 0).filter(|name| !name.is_empty())
 }
 
+/// How many names of a listing are gone through between two looks at the time:
+/// some milliseconds' worth.
+const NAMES_AT_ONCE: usize = 1 << 16;
+
+/// Has `look` look at each name in `listed` that is not in `but`, which is in
+/// order. Refuses to go on with what is at `top` after `until`: there may be
+/// millions of names, and none of them one to look at.
+fn each_but(but: &[&[u8]], listed: &[u8], until: Instant, top: &Path, mut look: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    names_in(listed).enumerate().try_for_each(|(n, name)| {
+        if n % NAMES_AT_ONCE == 0 {
+            in_time(until, top)?;
+        }
+        if but.binary_search(&name).is_ok() { Ok(()) } else { look(name) }
+    })
+}
+
 fn unlisted(top: &Path, e: &dyn std::fmt::Display) -> String {
     format!("the files of {} could not be listed: {e}", top.display())
 }
@@ -906,9 +927,10 @@ impl<'a> Walk<'a> {
 
     /// What `listed` gives: git's time to list has an end of its own
     /// ([`Listing`]), and is not taken from what is left to look at what it
-    /// lists. No folder is held meanwhile: one that git finds there may be in
-    /// the place of one that was.
-    fn beside<T>(&mut self, listed: impl FnOnce() -> T) -> T {
+    /// lists. Where nothing is left of that, git is not asked. No folder is held
+    /// meanwhile: one that git finds there may be in the place of one that was.
+    fn beside<T>(&mut self, listed: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        in_time(self.until, self.top.path())?;
         self.held.clear();
         let from = Instant::now();
         let given = listed();
@@ -956,8 +978,10 @@ fn head_in_refs(common: &Folder, git_dir: &Folder, until: Instant) -> Result<(),
         // (Some are read from the one folder, some from the other: each is
         // looked for in both.)
         for (name, base) in names.iter().flat_map(|name| [git_dir, common].map(|base| (name, base))) {
-            in_time(until, common.path())?;
             let at = base.path().join(path_of(name));
+            #[cfg(test)]
+            tests::met(&at, false);
+            in_time(until, common.path())?;
             let (folder, file) = match ref_in(base, name).map_err(|e| not_told(&at, &e))? {
                 None | Some((_, _, Kind::Folder)) => continue,
                 // By its text if that is a name, else by what it leads to.
@@ -1879,13 +1903,13 @@ impl Confined {
             let listed = walk.beside(|| self.listed(top, &["ls-tree", "-r", "-z", "--full-tree", "--name-only", &commit], env))?;
             #[cfg(test)]
             tests::met(Path::new(&commit), true);
-            // (There may be nothing in it to look at, which takes its time to
-            // tell too, and any number of such commits.)
-            in_time(walk.until, top)?;
-            let more = || names_in(&listed).filter(|path| tracked.binary_search(path).is_err());
+            let until = walk.until;
             // (Told before any is looked at: that takes far longer.)
-            left = left.checked_sub(more().take(left + 1).count()).ok_or_else(|| not_told(top, &format!("what it goes to has more than {ENTRIES_MOST} files that are not in the index")))?;
-            more().try_for_each(|path| self.nested_at(&mut walk, path))?;
+            each_but(&tracked, &listed, until, top, |_| {
+                left = left.checked_sub(1).ok_or_else(|| not_told(top, &format!("what it goes to has more than {ENTRIES_MOST} files that are not in the index")))?;
+                Ok(())
+            })?;
+            each_but(&tracked, &listed, until, top, |path| self.nested_at(&mut walk, path))?;
         }
         let others: &[&str] = match looks {
             Looks::Everywhere { ignored: true } | Looks::Moves { .. } => &["ls-files", "-z", "--others"],

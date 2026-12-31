@@ -1553,7 +1553,7 @@ const OFF_PART: &str = r#"{"kind":"computer_use","what":"<what you mean to do on
 
 #[test]
 fn the_instructions_say_to_raise_a_computer_use_ask() {
-    for words in ["turned off", "OS permission", "restart", "ask_raise", "\"kind\": \"computer_use\"", "\"permissions\"", "screen_recording", "Inbox", "before you try again"] {
+    for words in ["turned off", "OS permission", "restart", "ask_raise", "\"kind\": \"computer_use\"", "\"permissions\"", "screen_recording", "Inbox", "before you try again", "frees the desktop for other threads unless you opened a browser session"] {
         assert!(INSTRUCTIONS.contains(words), "{words}");
     }
 }
@@ -2529,6 +2529,139 @@ async fn each_hold_has_a_connection_of_its_own_to_the_same_daemon() {
     assert_eq!(said(&runtime.call(&thread(1), call("computer", json!({}))).await), "Window 88");
 }
 
+/// Lets go of the app, as an agent done with it does.
+async fn done(runtime: &Arc<CuaRuntime>, of: &ThreadId) -> Value {
+    runtime.call(of, call("computer", json!({ "stop": true }))).await
+}
+
+/// An agent done with its app frees the desktop at once: the thread waiting
+/// for it has it then, not after the idle time, and the one that let go may
+/// take it again in the same turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_done_with_its_app_frees_the_desktop_at_once() {
+    let Some(mock) = Mock::new("stop-frees") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    assert_eq!(text(&runtime.call(&thread(1), call("computer", json!({}))).await), "Window 88");
+    let first = runtime.hold_of(&thread(1)).unwrap();
+    let waiting = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.call(&thread(2), call("apps", json!({}))).await })
+    };
+    for _ in 0..200 {
+        if runtime.lease.summary().queue_depth() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(runtime.lease.summary().queued, [thread(2)]);
+
+    assert!(text(&done(&runtime, &thread(1)).await).starts_with("Stopped."));
+    let listed = tokio::time::timeout(Duration::from_secs(20), waiting).await.expect("long before the idle time").unwrap();
+    assert!(text(&listed).starts_with("Apps with visible windows"), "{listed}");
+    assert_eq!(runtime.lease.holder(), Some(thread(2)));
+    assert_eq!(leases_of(&recorded, &thread(1)), [CuaLeaseState::Active, CuaLeaseState::Released]);
+    assert_eq!(leases_of(&recorded, &thread(2)), [CuaLeaseState::Queued { position: 1, holder_thread_id: thread(1) }, CuaLeaseState::Active]);
+
+    // With nobody waiting it is free, and the same turn takes it afresh.
+    done(&runtime, &thread(2)).await;
+    assert_eq!(runtime.lease.holder(), None);
+    assert!(text(&runtime.call(&thread(1), call("computer", json!({}))).await).starts_with("No app selected"), "nothing of the last hold is left");
+    runtime.call(&thread(1), call("apps", json!({ "select": 43 }))).await;
+    assert_eq!(text(&runtime.call(&thread(1), call("computer", json!({}))).await), "Window 88");
+    assert!(runtime.hold_of(&thread(1)).unwrap() > first);
+    assert_eq!(leases_of(&recorded, &thread(1)), [CuaLeaseState::Active, CuaLeaseState::Released, CuaLeaseState::Active]);
+    assert_eq!(mock.serves().len(), 1, "the daemon ran all along");
+}
+
+/// The same for a thread that drives this machine from elsewhere: its turn is
+/// still the hub's to end, and what is said of it still goes there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_elsewhere_done_with_its_app_frees_the_desktop_at_once() {
+    use pill_proto::wire::NodeFrame;
+    let Some(mock) = Mock::new("stop-frees-away") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    runtime.remote.begin(&thread(3), 7);
+    for _ in 0..2 {
+        let selected = runtime.run_call(&thread(3), call("apps", json!({ "select": 42 })), true).await;
+        assert!(text(&selected).starts_with("Selected Notes"), "{selected}");
+        assert_eq!(runtime.lease.holder(), Some(thread(3)));
+        let stopped = runtime.run_call(&thread(3), call("computer", json!({ "stop": true })), true).await;
+        assert!(text(&stopped).starts_with("Stopped."), "{stopped}");
+        assert_eq!(runtime.lease.holder(), None);
+        assert_eq!(runtime.remote.turn_mark(&thread(3)), Some(7), "its turn goes on");
+    }
+    let said: Vec<CuaLeaseState> = recorded
+        .frames
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|frame| match frame {
+            NodeFrame::CuaEntry(said) => match &said.entry {
+                EntryBody::CuaLease { lease } => Some(lease.state.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [CuaLeaseState::Active, CuaLeaseState::Released, CuaLeaseState::Active, CuaLeaseState::Released]);
+    assert!(leases_of(&recorded, &thread(3)).is_empty(), "never in a list of this node's");
+}
+
+/// A browser session is the hold's, and would end with it: a hold that opened
+/// one keeps the desktop when its agent lets go of an app. The next is free of
+/// that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_with_a_browser_open_keeps_the_desktop() {
+    let Some(mock) = Mock::new("stop-browser") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
+    let agents = mock.agents();
+    assert!(text(&done(&runtime, &thread(1)).await).starts_with("Stopped."));
+    assert_eq!(runtime.lease.holder(), Some(thread(1)));
+    settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
+    assert_eq!(mock.agents(), agents, "on the connection its tabs are of");
+    assert_eq!(leases_of(&recorded, &thread(1)), [CuaLeaseState::Active]);
+
+    // One whose steps failed may have opened it all the same.
+    runtime.turn_ended(&thread(1));
+    std::fs::write(mock.dir.join("log/steps-fail-browser"), "").unwrap();
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
+    done(&runtime, &thread(1)).await;
+    assert_eq!(runtime.lease.holder(), Some(thread(1)));
+
+    runtime.turn_ended(&thread(1));
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
+    done(&runtime, &thread(1)).await;
+    assert_eq!(runtime.lease.holder(), None, "no browser in this hold");
+}
+
+/// A stop that failed let go of nothing, and one beside another call of the
+/// thread's leaves that call the desktop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_failed_or_beside_another_call_keeps_the_desktop() {
+    let Some(mock) = Mock::new("stop-fails") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    std::fs::write(mock.dir.join("log/fail-computer"), "").unwrap();
+    assert_eq!(done(&runtime, &thread(1)).await["isError"], true);
+    assert_eq!(runtime.lease.holder(), Some(thread(1)));
+    // The driver's own error, not a tool's result.
+    std::fs::write(mock.dir.join("log/says-computer"), json!({ "error": { "code": -32000, "message": "no" } }).to_string()).unwrap();
+    assert_eq!(done(&runtime, &thread(1)).await["isError"], true);
+    assert_eq!(runtime.lease.holder(), Some(thread(1)));
+    assert_eq!(text(&runtime.call(&thread(1), call("computer", json!({}))).await), "Window 88", "its app is still selected");
+
+    runtime.lease.acquire(&thread(1), 1, |_| {}).await.unwrap();
+    assert!(text(&done(&runtime, &thread(1)).await).starts_with("Stopped."));
+    assert_eq!(runtime.lease.holder(), Some(thread(1)), "another call is under way");
+    runtime.lease.done_with_call(&thread(1));
+    assert_eq!(leases_of(&recorded, &thread(1)), [CuaLeaseState::Active]);
+    done(&runtime, &thread(1)).await;
+    assert_eq!(runtime.lease.holder(), None);
+}
+
 /// A call of a hold that ended comes late: it never takes the connection
 /// from the hold that has the desktop now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3039,7 +3172,7 @@ async fn the_browser_the_agent_is_in_is_known_as_the_driver_has_it() {
 async fn a_browser_started_again_with_the_same_window_has_frames_again() {
     for (name, said) in [("linux", GONE_ON_LINUX), ("windows", GONE_ON_WINDOWS), ("windows-taken", TAKEN_ON_WINDOWS)] {
         let Some(mock) = Mock::new(&format!("packed-restarted-{name}")) else { return };
-        let (runtime, _) = runtime(&mock).await;
+        let (runtime, recorded) = runtime(&mock).await;
         let isolated = || json!({ "profile": "isolated" });
         let looks = || count(&mock, "apps");
         runtime.set_watched([thread(1)]);
@@ -3059,8 +3192,12 @@ async fn a_browser_started_again_with_the_same_window_has_frames_again() {
         assert_eq!(looks(), before + 1, "{name}: asked once");
         assert!(runtime.take_frame(&thread(1)).await, "{name}");
 
-        // It stays the one followed.
+        // It stays the one followed, and `computer`'s step there names it as
+        // it begins, not only once it ends.
+        let said = recorded.entries.lock().unwrap().len();
         settled(&runtime, "computer", json!({})).await;
+        let steps: Vec<_> = recorded.entries.lock().unwrap()[said..].iter().filter_map(|(_, _, _, entry)| if let EntryBody::CuaAction { action } = entry { Some((action.status, action.app_name.clone())) } else { None }).collect();
+        assert_eq!(steps, [(CuaActionStatus::Running, Some("Chromium".into())), (CuaActionStatus::Completed, Some("Chromium".into()))], "{name}");
         settled(&runtime, "browser", isolated()).await;
         settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
         assert_eq!(followed(&runtime), (Some((9101, 91)), Some("Chromium".into())), "{name}");

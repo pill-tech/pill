@@ -1053,6 +1053,57 @@ test("a source with logins the hub could not read never says Synced: its page, t
   assert.ok(await toastSays("2 logins can't be read"), "the toast counts what this sync found");
 });
 
+test("a change its manager refused hides no login not read: the head says the one, a strip under it the other once it is given up on", async () => {
+  const HEAD = `JSON.stringify([...document.querySelectorAll(".vt-health.fault")].map((e) => e.textContent.trim()))`;
+  const STRIP = '[data-vault="source-beside"]', SAYS = "1 login can't be read", ONE = J([SAYS]);
+  const strip = () => run(`((s) => s && [s.querySelector(".vt-strip-n").textContent, s.querySelector(".vt-strip-s.fault").textContent, s.querySelectorAll("button").length])(document.querySelector(${J(STRIP)}))`);
+  await open({ need: "1p", unread: "1", beside: "op_edit_unsafe_passkeys" });
+  assert.ok(await until(`document.querySelector('[data-vault="attention"] .vt-strip-s.fault')?.textContent === ${J(SAYS)}`), `the strip: ${await words('[data-vault="attention"]')}`);
+  await open({ tab: "sources", unread: "1", beside: "op_edit_unsafe_passkeys" });
+  assert.ok(await until(`document.querySelector('[data-source="vs_1p01"] .vt-c-st.fault')?.textContent === ${J(SAYS)}`), `the Sources tab: ${await words('[data-source="vs_1p01"]')}`);
+  for (const width of [1440, 834, 390]) {
+    await open({ src: "vs_1p01", unread: "1", beside: "op_edit_unsafe_passkeys" }, width);
+    assert.ok(await until(`${HEAD} === ${J(ONE)}`), `${width}: ${await run(HEAD)}`);
+    assert.deepEqual(await strip(), ["1 change not sent", "Edit could remove a passkey", 0], `${width}`);
+    const seen = await run(`(() => { const s = document.querySelector(${J(STRIP)}), r = s.getBoundingClientRect(); return { cut: [...s.querySelectorAll("span")].some((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline"), under: r.top >= document.querySelector(".vt-head").getBoundingClientRect().bottom, over: r.bottom <= document.querySelector(".vt-stats").getBoundingClientRect().top }; })()`);
+    assert.deepEqual(seen, { cut: false, under: true, over: true }, `${width}: whole, between the head and the figures`);
+    assert.ok((await words(".vt-stats")).includes("Not sent"), `${width}: and how many were not sent`);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth + 1"), `${width}: nothing runs off the page`);
+    // Still tried again, it is among those that wait.
+    await open({ src: "vs_1p01", unread: "1", beside: "needs_permission", tried: "1" }, width);
+    assert.ok(await until(`${HEAD} === ${J(ONE)}`), `${width}, tried again: ${await run(HEAD)}`);
+    assert.ok(!(await has(STRIP)), `${width}: no strip while it is tried again`);
+    assert.ok((await words(".vt-stats")).includes("Pending3"), `${width}: ${await words(".vt-stats")}`);
+  }
+  // With nothing beside it, once.
+  await open({ src: "vs_1p01", unread: "1" });
+  assert.ok(await until(`${HEAD} === ${J(ONE)}`), await run(HEAD));
+  assert.ok(!(await has(STRIP)));
+  // Its machine away is said; one back since is not said to be offline.
+  const [BACK, AWAY] = ["nod_01M90GF409V5KE71TTKBFF69GW", "nod_01M9LAB0STUD10L1NUX0000001"];
+  const now = (change) => run(`void globalThis.__vaultSet({ workspace: { ...globalThis.__vault.workspace, vault_sources: globalThis.__vault.workspace.vault_sources.map((s) => (s.id === "vs_kpx01" ? { ...s, ...${J(change)}, status: { ...s.status, unread: true, last_error_code: "machine_away" } } : s)) } })`);
+  await open({ src: "vs_kpx01" });
+  await now({ machine_pool: [AWAY] });
+  assert.ok(await until(`!!document.querySelector(${J(STRIP)})`), "its machine is away");
+  assert.deepEqual(await strip(), ["Behind", "Machine offline", 0]);
+  await now({ machine_pool: [AWAY, BACK] });
+  assert.ok(await gone(STRIP), "one of them is back");
+  assert.ok(await has(".vt-health.fault"), "and what is not read is told still");
+});
+
+test("the vault's list is read again once a source says something of it cannot be read, all else of it as it was", async () => {
+  await open({ src: "vs_1p01" });
+  await run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; globalThis.__lists = 0; r["secrets.list"] = (a) => (globalThis.__lists++, was(a)); return true; })()`);
+  const set = (unread) => run(`void globalThis.__vaultSet({ workspace: { ...globalThis.__vault.workspace, vault_sources: globalThis.__vault.workspace.vault_sources.map((s) => (s.id === "vs_1p01" ? { ...s, status: { ...s.status, unread: ${unread} } } : s)) } })`);
+  await set(false);
+  await sleep(300);
+  assert.equal(await run("globalThis.__lists"), 0, "the premise: nothing changed, nothing read");
+  for (const [n, unread] of [[1, true], [2, false]]) {
+    await set(unread);
+    assert.ok(await until(`globalThis.__lists === ${n}`), `unread ${unread}: ${await run("globalThis.__lists")} reads`);
+  }
+});
+
 test("a source's page lists the logins it counts as not read, one of no known source with them, and each opens its own page", async () => {
   const LIST = 'section[data-vault="source-unread"]';
   const names = () => run(`[...document.querySelectorAll('${LIST} [data-unread]')].map((x) => x.dataset.unread)`);

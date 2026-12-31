@@ -1899,6 +1899,58 @@ async fn a_sandbox_refused_for_good_as_places_change_is_said_at_once() {
     stopped(hub, dir).await;
 }
 
+/// A message parked as the machine holding its repository's token was away,
+/// whose next try finds that token refused (its machine back, not signed
+/// in), or no reason for its want: let go and said then, once, its message
+/// queued still, never parked again until its time to live.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_parked_for_an_away_token_is_let_go_as_that_token_is_refused() {
+    let seeding = |note: &str| format!("https://github.com/acme/web.git could not be seeded: its clone failed{note}: fatal: could not read Username for 'https://github.com': terminal prompts disabled");
+    for (name, note) in [("profile", " (github profile work is not given to this project where this runs, or is not signed in)"), ("bare", "")] {
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let quick = |config: &mut crate::Config| (config.sandbox_wake_retry_ms, config.crash_resume_ms) = (50, 50);
+        let (hub, owner, dir) = hub_that_runs_with(&format!("parked-then-refused-{name}"), "a-harness", clock.clone(), quick).await;
+        let (target, _) = a_provider_that_refuses(&hub, &owner, &dir).await;
+        let thread = resting_thread(&hub, &owner, "Seeded").await;
+        owner_does(&hub, &owner, "thread.set_target", serde_json::json!({ "thread": thread, "target": target })).await;
+        let parked = || hub.transcripts.view(&thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.parked && pending.unstarted);
+
+        say(&hub, &owner, &thread, "go").await;
+        waits_for_its_sandbox(&hub, &thread).await;
+        let first = turn_of(&row_of(&hub, &thread).await);
+        // Its next try waits from a later time, as any does: a turn's end is
+        // recorded by when it began to wait. Its sandbox is said to be made
+        // before that wait begins, so the runner is done with both first.
+        hub.settle().await;
+        clock.advance(1_000);
+        tell(&hub, Msg::SandboxFailed { thread: thread.clone(), why: seeding(" (the laptop is away)") });
+        within("its message is parked", || async { parked().then_some(()) }).await;
+        assert!(told_not_started(&hub, &thread).await.is_empty(), "{name}: nothing is said while it waits");
+
+        // Woken for again by itself: refused as that try waits for its
+        // sandbox (told before it does, nothing takes it).
+        let refused = seeding(note);
+        within("it is let go", || async {
+            tell(&hub, Msg::SandboxFailed { thread: thread.clone(), why: refused.clone() });
+            hub.settle().await;
+            (!parked()).then_some(())
+        })
+        .await;
+        let told = within("the member is told", || async { Some(told_not_started(&hub, &thread).await).filter(|told| !told.is_empty()) }).await;
+        assert!(told.len() == 1 && told[0].contains(&refused), "{name}: {told:?}");
+        // Several waits on: tried no more, and said no more.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        hub.settle().await;
+        let row = row_of(&hub, &thread).await;
+        let last = row.last_turn.as_ref().expect("a turn ended");
+        assert_eq!((row.turn.as_ref(), last.how, heads(&row)), (None, HowEnded::Failed, vec!["go"]), "{name}");
+        assert_ne!(last.turn.to_string(), first, "{name}: the premise: it was tried again");
+        assert!(!parked() && told_not_started(&hub, &thread).await.len() == 1, "{name}");
+        stopped(hub, dir).await;
+    }
+}
+
 /// A sandbox said to be updating is said so of the turn that waits for it,
 /// and of nothing else: not of a thread with no turn waiting for one, nor,
 /// come late, once the turn waits for its sandbox no more.

@@ -55,6 +55,7 @@ fn a_status_that_names_no_locality_is_kept_as_before() {
     let read: VaultSourceStatusSet = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(read.if_locality, None);
     assert_eq!(serde_json::to_value(&read).unwrap(), old);
+    assert!(old["status"].get("unread").is_none() && !read.status.unread, "nor one with nothing unread");
     assert_eq!(w.hub(Command::HubVaultSourceStatus(read)).unwrap().output, Output::Done);
     assert_eq!(source(&w).status, halted());
 }

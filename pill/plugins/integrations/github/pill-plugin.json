@@ -3,7 +3,7 @@
   "id": "dev.pill.github",
   "name": "GitHub",
   "aliases": ["Git", "GitHub Actions"],
-  "version": "0.5.0",
+  "version": "0.6.0",
   "kind": "integration",
   "publisher": "pill.dev",
   "built_in": true,
@@ -102,7 +102,16 @@
       { "subcommand": ["alias", "set"], "flag": "--shell" },
       { "subcommand": ["alias", "set"], "flag": "-s" },
       { "subcommand": ["auth", "status"], "flag": "-t" },
-      { "subcommand": ["auth", "status"], "flag": "--show-token" }
+      { "subcommand": ["auth", "status"], "flag": "--show-token" },
+      { "subcommand": ["api"], "flag": "-X", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "--method", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "-f", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "--raw-field", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "-F", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "--field", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "--input", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "-H", "tier": "read_only" },
+      { "subcommand": ["api"], "flag": "--header", "tier": "read_only" }
     ],
     "non_path_flags": [
       { "flag": "--jq" },
@@ -224,7 +233,8 @@
         ["config", "list"],
         ["extension", "list"], ["extension", "search"],
         ["extensions", "list"], ["extensions", "search"],
-        ["ext", "list"], ["ext", "search"]
+        ["ext", "list"], ["ext", "search"],
+        ["api"]
       ]
     },
     "os_support": ["macos", "linux", "windows"],
@@ -660,7 +670,8 @@
       "gh repo edit --visibility public exposes a private repository; gh secret set writes Actions secrets.",
       "gh workflow run and gh run rerun start CI jobs that can deploy; check what the workflow does first.",
       "git is blocked for calls from other machines and sandboxes, so commands that spawn it fail there, such as gh pr create, gh pr checkout, gh repo clone, gh repo fork --clone and gh repo sync without a repository argument. Open a pull request with gh api -X POST repos/OWNER/REPO/pulls. Regular pushes (including force pushes) go through git outside this integration, but gh repo sync OWNER/REPO --force still hard-resets a branch through the API. On the machine that keeps GitHub too, every run starts in a fresh, empty working folder deleted when the call ends: always pass --repo OWNER/REPO (there is no current repository), and give gh repo clone an absolute target folder (gh repo clone OWNER/REPO /absolute/path), or the clone is deleted with the run's folder; gh pr checkout, which needs a local clone as its working folder, does not work here.",
-      "stdin goes to the program whole: gh secret set and gh variable set without --body write it as the value, and gh api --input - sends it as the request body."
+      "stdin goes to the program whole: gh secret set and gh variable set without --body write it as the value, and gh api --input - sends it as the request body.",
+      "Read-only runs gh api as a GET only: -X/--method, -f/--raw-field, -F/--field, --input and -H/--header are refused there, so GraphQL queries need Standard. Put parameters in the query string (repos/OWNER/REPO/pulls?state=closed) and write -q and -t values as their own word."
     ]
   },
   "permissions": {

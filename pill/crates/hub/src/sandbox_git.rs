@@ -912,7 +912,7 @@ pub fn seeds_of(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: 
 
 /// [`seeds_of`] for a thread's fresh sandbox (`purpose`): the repository
 /// its work is in ([`Seed::required`]) first, never queued behind the
-/// others. That is the one `preferred_repo` names (its claimed item's
+/// others. That is the one `preferred_repo` names (its item's
 /// `repo`, as [`repo_matches`] reads it), else the project's first. A
 /// required one that cannot be seeded (its forge profile or Git account
 /// gone, its address not one, or not on its forge) is an error naming it
@@ -1007,7 +1007,7 @@ fn plan_seeds(store: &SqliteStore, keys: &Keys, project: &ProjectId, purpose: &S
     });
     if let Some(Some(named)) = required.filter(|_| must == Some(0)).map(|preferred| preferred.filter(|named| !named.trim().is_empty())) {
         if !repo_matches(&repos[0].repo, named) {
-            eprintln!("pill-hub: the repository its claimed item names ({}) is none of project {project}'s; its first is seeded as the thread's own", repo_key(named));
+            eprintln!("pill-hub: the repository its item names ({}) is none of project {project}'s; its first is seeded as the thread's own", repo_key(named));
         }
     }
     let order: Vec<usize> = must.into_iter().chain((0..repos.len()).filter(|n| Some(*n) != must)).collect();
@@ -4609,7 +4609,7 @@ pub(crate) mod tests {
         let setup = std::sync::Arc::new(crate::setup::Setup::with_forges(shapes.clone()));
         let forges = crate::git::Forges::new(files, setup, w.keys.clone(), shapes, Vec::new());
 
-        // Away: said at once, as offline.
+        // Away: asked again for a moment, then said to be offline.
         let mut seeds = seeds_of(&w.store, &w.keys, &project, &in_sandbox()).unwrap();
         resolve_cli_tokens(&mut seeds, &forges, &w.keys, Duration::from_secs(5)).await;
         for seed in &seeds {
@@ -6156,7 +6156,7 @@ exit $rc
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The thread's own repository ([`seeds_of_for`]): its claimed item's,
+    /// The thread's own repository ([`seeds_of_for`]): its item's,
     /// by its path, its address or its name alone, else the project's
     /// first; required, and first. The others follow in the project's
     /// order, none required. [`seeds_of`] is as it was.

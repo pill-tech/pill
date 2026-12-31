@@ -465,6 +465,8 @@ html[data-frame="phone"] .u-table td.u-num { grid-column: 2; grid-row: 1; }
 .u-kcard { padding: 8px 10px; border-radius: var(--u-r); background: var(--u-ground); cursor: grab; }
 .u-kcard[aria-grabbed="true"], .u-kcard[data-dragging="true"] { opacity: 0.5; }
 .u-kcol[data-drop="true"] { background: var(--u-step); }
+/* Pressed by a finger: the board's script drags the card, never the browser (nor a picture in it), and a long hold selects no words. */
+.u-kcard[data-press="true"], .u-kcard[data-press="true"] * { -webkit-user-drag: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .u-kanban-seg { display: none; }
 html[data-frame="phone"] .u-kanban-seg { display: inline-flex; }
 html[data-frame="phone"] .u-kanban { grid-auto-flow: row; grid-auto-columns: auto; overflow: visible; }

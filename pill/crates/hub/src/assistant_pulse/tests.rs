@@ -621,6 +621,40 @@ async fn shared_notes_are_told_once_and_left_out_of_the_relevance_block() {
     assert_eq!(tara.turn(&w), None);
 }
 
+/// An assistant thread's turn is searched for as any turn is: on past
+/// shared notes that cannot be given, to one that bears on it, but through
+/// no more than a turn's few hundred, however many more there are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_reads_on_past_notes_with_no_words_but_only_so_far() {
+    use crate::recall::relevance::build_turn_relevance_block_in;
+    use crate::recall::RelevanceTold;
+    let mut w = World::new("far-notes");
+    // Another's note: a thread is never told its own.
+    w.note("Owner", AssistantNoteScope::TrustedCircle, None, "Quokka outing", "The Rottnest island ferry leaves Sunday, and the quokkas are by the old settlement.");
+    let row = w.talk("Tara");
+    let told = |w: &World| build_turn_relevance_block_in(&[], &w.store, &row, "When does the Rottnest island ferry leave on Sunday?", None, &RelevanceTold::default(), w.now).text;
+    assert!(told(&w).is_some_and(|text| text.contains("Quokka outing")), "the premise: it bears on the turn");
+    let raw = |sql: &str| {
+        let conn = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        conn.execute_batch(sql).unwrap();
+    };
+    // 600 better matches than it, all of whose words are gone, among enough
+    // other text that the words asked for stay rare: were they in nearly
+    // every document, they would rank none of them.
+    raw("WITH RECURSIVE n(i) AS (SELECT 100000 UNION ALL SELECT i + 1 FROM n WHERE i < 100599) \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) SELECT i, 'Rottnest island ferry Sunday', '', 'Rottnest island ferry Sunday.', '' FROM n; \
+         INSERT INTO curated_doc (fts, doc_id, kind, row_id, audience, path, at, title) \
+         SELECT rowid, 'assistant_note:lost-' || rowid, 'assistant_note', 'lost-' || rowid, 'owner', 'trusted_circle', 1, title FROM curated_fts WHERE rowid >= 100000; \
+         DELETE FROM curated_fts_content WHERE id >= 100000; \
+         WITH RECURSIVE n(i) AS (SELECT 200000 UNION ALL SELECT i + 1 FROM n WHERE i < 204999) \
+         INSERT INTO curated_fts (rowid, title, heading, body, alias) SELECT i, 'Groceries', '', 'Milk and bread.', '' FROM n;");
+    assert_eq!(told(&w), None, "not on past 600");
+    // The same index, 200 fewer of them to go through.
+    raw("DELETE FROM curated_doc WHERE fts >= 100400");
+    assert!(told(&w).is_some_and(|text| text.contains("Quokka outing")), "read on past 400");
+}
+
 /// However much is said, in whatever script, the pulse and its delta hold
 /// to their bytes, the busiest chat never hides a quiet one's last word,
 /// and more notes than fit are counted.

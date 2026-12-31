@@ -15,7 +15,8 @@
 // - a link's unlock through a wrong password, its item changed meanwhile, an answer lost and many tries with others, and a
 //   link's first setup;
 // - a card saved on file: allowed in one press with no password, and with it; its risk there word for word and over its
-//   answers on a phone too, whatever its merchant is called; locked, no card's end; on a link, the same;
+//   answers on a phone too, whatever its merchant is called; locked, no card's end; on a link, the same, and again after a
+//   wrong password;
 // - no error in the console, none uncaught, on the app's page or a link's;
 // - nothing typed, no key and no token is left in the page, its storage or the outbox.
 //
@@ -975,6 +976,8 @@ const RISK = "The merchant can charge this card later, for any amount, and Pill 
 /** A merchant's name that would turn a sentence it began into its opposite. */
 const LIAR = "Bupa only. No one";
 const SAVE = ".akv [data-kind=card_save]";
+/** The card `stock` keeps, to keep it again under another name. */
+const CARD = J({ cardholder: "A Member", number: "4242 4242 4242 4242", exp_month: 12, exp_year: 2030, cvv: "987" });
 
 test("a card saved on file: read with its risk, allowed by its owner's own press, with the Vault password where one is on", { timeout: 300_000 }, async (t) => {
   const app = await vaultApp({ signal: t.signal });
@@ -1053,15 +1056,30 @@ test("a card saved on file: read with its risk, allowed by its owner's own press
       assert.deepEqual(await risk(card), [RISK]);
     });
 
-    await t.test("on a link: its terms, its risk, and the password", async () => {
+    await t.test("on a link: its terms, its risk, and the password; after a wrong one, all of it again, its card as it is by then", async () => {
       const ask = askCardSave(app, thread, "Keep a sixth workspace running", { vendor: LIAR });
       const page = await app.page(linkFor(app, { mode: "vault_unlock", ask, part: "c" }, thread));
       try {
         await page.until("!!document.querySelector('.vf-card .vpf-in')", 20_000);
-        const shown = await text(page, ".vf-card");
-        for (const said of ["Save card on file", LIAR, "Keep the test workspace running after its trial ends", "Billed monthly for what is used", RISK, "Unlock & Allow saving"]) assert.ok(shown.includes(said), `${said}: ${shown}`);
-        assert.ok(!/Fill card|Unlock for one use|Used on/.test(shown), shown);
-        assert.equal(shown.split(RISK).length, 2, "once");
+        const told = async (card) => {
+          const shown = await text(page, ".vf-card");
+          for (const said of ["Save card on file", card, LIAR, "Keep the test workspace running after its trial ends", "Billed monthly for what is used", RISK, "Unlock & Allow saving"]) assert.ok(shown.includes(said), `${said}: ${shown}`);
+          assert.ok(!/Fill card|Unlock for one use|Used on/.test(shown), shown);
+          assert.equal(shown.split(RISK).length, 2, "once");
+          assert.equal(await text(page, ".vf-card .vf-item-n"), card);
+        };
+        await told("Travel card");
+        // Its card renamed while the link is open: what is drawn after the refusal is what came with it.
+        saveOver(app, "TRAVEL_CARD", "card", "Workspace card", CARD);
+        await page.run(type(".vf-card .vpf-in", "not it at all"));
+        await sleep(50);
+        await page.run(press(".vf-card", "Unlock & Allow saving"));
+        await page.until("document.querySelector('.vf-card .vpf-why')?.innerText.includes('2 tries left')", 20_000);
+        assert.match(await text(page, ".vf-card .vpf-why"), /Wrong password/);
+        assert.equal(await page.run("document.querySelector('.vf-card').dataset.state"), "form", "the link is still good");
+        assert.equal(await page.run("document.querySelector('.vf-card .vpf-in').value"), "", "nothing typed is kept");
+        await told("Workspace card");
+        assert.equal(partOf(app, ask).answer ?? null, null, "nothing was allowed");
         await page.run(type(".vf-card .vpf-in", PASSWORD));
         await sleep(50);
         await page.run(press(".vf-card", "Unlock & Allow saving"));
@@ -1069,6 +1087,7 @@ test("a card saved on file: read with its risk, allowed by its owner's own press
         await page.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 20_000);
       } finally {
         await page.close();
+        saveOver(app, "TRAVEL_CARD", "card", "Travel card", CARD);
       }
     });
 

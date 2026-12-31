@@ -1667,8 +1667,15 @@ mod ceilings {
     // `wiki_clear_review` (+1, see the worker's note): Hive 537.
     // `sidebar_page_customize` (+1, see the worker's note): Hive 538.
     // `item_update` (+1, see the worker's note): Hive 539.
-    pub const HIVE_TOOLS: usize = 539;
-    pub const HIVE_BYTES: usize = 558_500;
+    // `node_diagnostics` (DUR-3d: +1 to the Hive, home and owner, a parity
+    // read, deferred, never core; no worker or writer has it): Hive 540, home
+    // 537, owner 618. Measured over main `2226ab44`
+    // (`job_01MB5TY5HPRSEPE0QDF0M6V5V4`), before `item_update`'s 762 B: Hive
+    // 557_840 B, home 550_769 B, owner 626_035 B. With those, each ceiling to
+    // the next 500 B: 558_500 -> 559_000, 551_500 -> 552_000, 626_500 ->
+    // 627_000.
+    pub const HIVE_TOOLS: usize = 540;
+    pub const HIVE_BYTES: usize = 559_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1857,10 +1864,11 @@ mod ceilings {
     // `wiki_clear_review` (+1, too): home 534, owner 615.
     // `sidebar_page_customize` (+1, too): home 535, owner 616.
     // `item_update` (+1, see the worker's note): home 536, owner 617.
-    pub const HOME_TOOLS: usize = 536;
-    pub const HOME_BYTES: usize = 551_500;
-    pub const OWNER_TOOLS: usize = 617;
-    pub const OWNER_BYTES: usize = 626_500;
+    // `node_diagnostics` (+1, see the Hive's note): home 537, owner 618.
+    pub const HOME_TOOLS: usize = 537;
+    pub const HOME_BYTES: usize = 552_000;
+    pub const OWNER_TOOLS: usize = 618;
+    pub const OWNER_BYTES: usize = 627_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

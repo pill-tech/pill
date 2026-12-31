@@ -664,17 +664,106 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
       dragging = null;
       clear();
     };
-    // Where a browser starts no drag of its own (iPadOS Safari and its home-screen app, a phone): a card drags on its
-    // pointer. A mouse or a trackpad after 10px; a finger once held still 350ms (a quick move still scrolls). The
-    // column under the pointer is marked as a drag's is, and the release moves the card there, as a drop does. A drag
-    // the browser does start ends this one at once; Escape lets it go.
+    // Under a finger or a pen, and where a browser starts no drag of its own: a card drags on its pointer. A mouse or a
+    // trackpad after 10px; a finger once held still 350ms (a quick move still scrolls), the card drawn as lifted from
+    // then on. The column under the pointer is marked as a drag's is, and the release moves the card there, as a drop
+    // does. A drag the browser does start ends this one at once; Escape lets it go. Held near a side of a board wider
+    // than its frame, the card scrolls the board that way (`roll`), so a column out of sight can be reached.
     const doc = host.ownerDocument;
     const view = doc ? doc.defaultView : null;
-    let press: { id: number; card: HTMLElement; x: number; y: number; touch: boolean; held: boolean; on: boolean; hold: ReturnType<typeof setTimeout> | 0 } | null = null;
+    type Roll = { box: HTMLElement; snaps: boolean; x: number; y: number; free: boolean; last: number; carry: number; frame: number; snap: string | null };
+    let press: { id: number; card: HTMLElement; x: number; y: number; touch: boolean; held: boolean; on: boolean; hold: ReturnType<typeof setTimeout> | 0; roll: Roll | null } | null = null;
     const colAt = (x: number, y: number) => {
       const hit = doc && typeof doc.elementFromPoint === "function" ? doc.elementFromPoint(x, y) : null;
       const col = hit && hit.closest ? (hit.closest(".u-kcol") as HTMLElement | null) : null;
-      return col && host.contains(col) ? col : null;
+      if (col) return host.contains(col) ? col : null;
+      // The gap between two columns is a column's too: a board scrolling under a still pointer carries every gap past it,
+      // and a card let go over one would go nowhere.
+      if (!hit || !host.contains(hit)) return null;
+      const by = (c: HTMLElement) => {
+        const b = c.getBoundingClientRect();
+        return y >= b.top && y <= b.bottom && x > b.left - 8 && x < b.right + 8;
+      };
+      return cols().find(by) ?? null;
+    };
+    // Asked first, written only where it changes: this runs on every frame a board scrolls.
+    const mark = (x: number, y: number) => {
+      const col = colAt(x, y);
+      for (const c of cols()) {
+        if (c === col) {
+          if (!c.hasAttribute("data-drop")) c.setAttribute("data-drop", "true");
+        } else if (c.hasAttribute("data-drop")) c.removeAttribute("data-drop");
+      }
+    };
+    /** What scrolls the columns sideways: the board, or what the Page wraps it in; null where they all fit. */
+    const rollOf = (card: HTMLElement): Roll | null => {
+      if (!view || typeof view.requestAnimationFrame !== "function" || typeof view.getComputedStyle !== "function") return null;
+      const col = card.closest(".u-kcol");
+      for (let box = col ? col.parentElement : null; box && box !== doc.body; box = box.parentElement) {
+        if (box.scrollWidth <= box.clientWidth + 1) continue;
+        const css = view.getComputedStyle(box);
+        if (!/auto|scroll/.test(css.overflowX)) continue;
+        return { box, snaps: (css.scrollSnapType || "none") !== "none", x: 0, y: 0, free: false, last: 0, carry: 0, frame: 0, snap: null };
+      }
+      return null;
+    };
+    // How fast the board scrolls, in px a second: 0 away from its sides, faster the nearer one is; below 0 is leftwards.
+    // Left and right as the screen has them, which is how `scrollBy` counts in either writing direction.
+    const pull = (r: Roll, from: number): number => {
+      const b = r.box.getBoundingClientRect();
+      const left = Math.max(0, b.left);
+      const right = view && view.innerWidth ? Math.min(view.innerWidth, b.right) : b.right;
+      const zone = Math.min(64, (right - left) / 4);
+      const intoLeft = left + zone - r.x;
+      const intoRight = r.x - (right - zone);
+      const deep = Math.max(intoLeft, intoRight);
+      if (!(deep > 0)) {
+        r.free = true;
+        return 0;
+      }
+      const way = intoRight > intoLeft ? 1 : -1;
+      // A card picked up beside a side scrolls nothing until it is carried towards it, or away and back.
+      if (!r.free && (r.x - from) * way < 8) return 0;
+      const near = Math.min(1, deep / zone);
+      return way * (60 + 1040 * near * near);
+    };
+    const onFrame = (now: number) => {
+      const p = press;
+      const r = p && p.on ? p.roll : null;
+      if (!p || !r || !view) return;
+      r.frame = 0;
+      const speed = pull(r, p.x);
+      let going = speed !== 0;
+      if (going) {
+        r.carry += (speed * (r.last ? Math.min(50, now - r.last) : 16)) / 1000;
+        r.last = now;
+        const px = Math.trunc(r.carry);
+        r.carry -= px;
+        if (px) {
+          // A board that snaps to its columns would lurch from one to the next: not while it scrolls here.
+          if (r.snap === null) {
+            r.snap = r.box.style.scrollSnapType || "";
+            r.box.style.scrollSnapType = "none";
+          }
+          const was = r.box.scrollLeft;
+          r.box.scrollBy({ left: px, behavior: "instant" });
+          // Unmoved: at its end.
+          going = r.box.scrollLeft !== was;
+          if (going) mark(r.x, r.y);
+        }
+      }
+      if (going) r.frame = view.requestAnimationFrame(onFrame);
+      else r.last = r.carry = 0;
+    };
+    // Its snapping back, a board settles on its nearest column, and that may put the one the card went to out of sight.
+    // So that one is brought whole into view first, and the board settles there.
+    const reveal = (r: Roll, col: HTMLElement) => {
+      const b = r.box.getBoundingClientRect();
+      const c = col.getBoundingClientRect();
+      const left = c.left - b.left;
+      const right = c.right - b.right;
+      const px = left > 0 && right > 0 ? Math.min(left, right) : left < 0 && right < 0 ? Math.max(left, right) : 0;
+      if (px) r.box.scrollBy({ left: px, behavior: "instant" });
     };
     const eatClick = (e: Event) => {
       e.preventDefault();
@@ -692,9 +781,11 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
       doc.removeEventListener("keydown", onPKey as EventListener, true);
       doc.removeEventListener("contextmenu", onPCtx, true);
       if (view && typeof view.removeEventListener === "function") view.removeEventListener("blur", letGo);
-      if (!p.on) return;
+      if (p.roll && p.roll.frame && view) view.cancelAnimationFrame(p.roll.frame);
+      if (p.roll && p.roll.snap !== null) p.roll.box.style.scrollSnapType = p.roll.snap;
+      p.card.removeAttribute("data-press");
       p.card.removeAttribute("data-dragging");
-      clear();
+      if (p.on) clear();
     };
     const onPDown = (e: PointerEvent) => {
       if (press || dragging || e.button !== 0 || e.isPrimary === false) return;
@@ -703,10 +794,17 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
       const card = t.closest(".u-kcard[data-id]") as HTMLElement | null;
       if (!card || !host.contains(card)) return;
       const touch = e.pointerType === "touch";
-      press = { id: e.pointerId, card, x: e.clientX, y: e.clientY, touch, held: !touch, on: false, hold: 0 };
+      press = { id: e.pointerId, card, x: e.clientX, y: e.clientY, touch, held: !touch, on: false, hold: 0, roll: null };
+      // A card is `draggable`, and iPadOS and Android start a drag of their own on a long hold of one: it would end this
+      // one, and it scrolls no board. So the card is not theirs to drag for this press (kit.css), nor its words theirs to
+      // select. A mouse keeps the browser's drag, but for one on a touch device (an iPad's trackpad).
+      if (e.pointerType !== "mouse" || doc.documentElement.getAttribute("data-pointer") === "coarse") card.setAttribute("data-press", "true");
       if (touch) {
         const p = press;
-        p.hold = setTimeout(() => (p.held = true), 350);
+        p.hold = setTimeout(() => {
+          p.held = true;
+          p.card.setAttribute("data-dragging", "true");
+        }, 350);
       }
       doc.addEventListener("pointermove", onPMove as EventListener, true);
       doc.addEventListener("pointerup", onPUp as EventListener, true);
@@ -728,6 +826,7 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
         if (!p.held) return void (far > 8 && letGo());
         if (e.pointerType !== "touch" && far < 10) return;
         p.on = true;
+        p.roll = rollOf(p.card);
         p.card.setAttribute("data-dragging", "true");
         // No words selected along the way (a finger's long hold may have begun a selection).
         const sel = view && typeof view.getSelection === "function" ? view.getSelection() : null;
@@ -739,15 +838,19 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
         }
       }
       e.preventDefault();
-      clear();
-      const col = colAt(e.clientX, e.clientY);
-      if (col) col.setAttribute("data-drop", "true");
+      mark(e.clientX, e.clientY);
+      const r = p.roll;
+      if (!r || !view) return;
+      r.x = e.clientX;
+      r.y = e.clientY;
+      if (!r.frame) r.frame = view.requestAnimationFrame(onFrame);
     };
     const onPUp = (e: PointerEvent) => {
       const p = press;
       if (!p || e.pointerId !== p.id) return;
       const on = p.on;
       const col = on ? colAt(e.clientX, e.clientY) : null;
+      if (col && p.roll && p.roll.snaps && p.roll.snap !== null) reveal(p.roll, col);
       letGo();
       if (!on) return;
       // Its release is no click on the card or on what it ended over.

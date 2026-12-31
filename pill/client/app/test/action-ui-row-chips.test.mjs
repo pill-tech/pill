@@ -55,6 +55,7 @@ test("a hint is read part by part: odd ones, a newer node's and none at all draw
   assert.deepEqual(chip({ count: 0, unit: "zone" }), null);
   assert.deepEqual(chip({ added: 0, removed: 4 }), { delta: { added: 0, removed: 4 } });
   assert.deepEqual([chip({ count: 1, unit: "policy" }), chip({ count: 2, unit: "policy" }), chip({ count: 1204, unit: "address" })], [{ count: "1 policy" }, { count: "2 policies" }, { count: "1,204 addresses" }]);
+  assert.deepEqual([chip({ count: 1, unit: "wiki" }), chip({ count: 2, unit: "wiki" })], [{ count: "1 Wiki doc" }, { count: "2 Wiki docs" }], "by the app's own name for one");
   assert.deepEqual([chip({ count: 1001, unit: "exit" }), chip({ count: 4182, unit: "post" })], [{ count: "Exit 1001" }, { count: "#4182" }], "a code and a post's number are names");
 });
 

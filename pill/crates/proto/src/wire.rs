@@ -409,6 +409,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     HELPER_IN_VM_FEATURE,
     HELD_RETURN_FEATURE,
     ASKER_CHECK_FEATURE,
+    NODE_DIAGNOSTICS_FEATURE,
 ];
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
@@ -423,6 +424,11 @@ pub const HELPER_IN_VM_FEATURE: &str = "helper_in_vm";
 /// nothing unless the hub says so ([`AskerChecked`]). A node asks it only of a
 /// hub whose welcome names this; with one from before, the token is enough.
 pub const ASKER_CHECK_FEATURE: &str = "asker_check";
+
+/// `node_diagnostics`: the node sends its own look at its disk, logs and
+/// stores ([`NodeFrame::Diagnostics`]), and the hub keeps the last one for
+/// `node.diagnostics`. A node never sends one to a hub without it.
+pub const NODE_DIAGNOSTICS_FEATURE: &str = "node_diagnostics";
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
 /// each to the harness as an MCP image content block
@@ -1340,6 +1346,11 @@ pub enum NodeFrame {
     /// often while it is on. Sent only to a hub that says
     /// [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
     Spotlight(crate::spotlight::NodeSpotlightReport),
+    /// The node's own look at its disk, logs and stores: sizes and counts
+    /// alone ([`crate::node_diag`]), after every welcome and every few
+    /// minutes while connected. Sent only to a hub that says
+    /// [`NODE_DIAGNOSTICS_FEATURE`], never from a sandbox.
+    Diagnostics(crate::node_diag::NodeDiagnostics),
     /// A frame from a newer node.
     #[serde(other)]
     Unknown,

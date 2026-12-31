@@ -151,6 +151,17 @@ pub struct NodeNow {
     /// a node from before. The hub's own, never shown.
     #[serde(skip)]
     pub boot_id: Option<String>,
+    /// The node's own last look at its disk, logs and stores
+    /// ([`NodeFrame::Diagnostics`]), bounded as it was read. Kept while the
+    /// node is away and across its connections, so a node in trouble can
+    /// still be read (`node.diagnostics`); shown nowhere else. Cleared at a
+    /// hello that no longer says [`pill_proto::wire::NODE_DIAGNOSTICS_FEATURE`],
+    /// and gone when the hub restarts (held in memory alone).
+    #[serde(skip)]
+    pub diagnostics: Option<pill_proto::node_diag::NodeDiagnostics>,
+    /// When the hub read `diagnostics`, by its clock.
+    #[serde(skip)]
+    pub diagnostics_read: Option<Millis>,
 }
 
 /// Whether `hello` is of another process of its node than the one welcomed
@@ -3866,6 +3877,13 @@ impl Inner {
                     // Its files' and skills' gates were noted with its line
                     // ([`Inner::note_and_put`]).
                     now.features = features_now;
+                    // One that no longer looks at itself (put back to a version
+                    // from before node diagnostics) has no look: what an earlier
+                    // version looked is not kept as if it still held.
+                    if !now.features.iter().any(|f| f == pill_proto::wire::NODE_DIAGNOSTICS_FEATURE) {
+                        now.diagnostics = None;
+                        now.diagnostics_read = None;
+                    }
                     // A machine that syncs password managers is back (VS-1 P2-9):
                     // the scheduler looks for a pull it owes at once.
                     if now.sandbox.is_none() && now.features.iter().any(|f| f == pill_proto::vault::VAULT_SYNC_FEATURE) {
@@ -5706,6 +5724,8 @@ impl Inner {
                 | NodeFrame::PermissionBlocked(_)
                 // Its disk goes with the sandbox: no machine's to clean.
                 | NodeFrame::Storage(_)
+                // Nor its health a machine's of the workspace's.
+                | NodeFrame::Diagnostics(_)
                 // A sandbox hosts none of the hub's MCP servers.
                 | NodeFrame::McpProxyReply(_)
                 | NodeFrame::McpProxyServerNotice(_)
@@ -5929,6 +5949,23 @@ impl Inner {
                     now.heartbeat = Some(beat);
                 });
                 self.write_seen(self.seen.saw(node, at, false));
+            }
+            // Its own look at its disk, logs and stores: kept, bounded, for
+            // `node.diagnostics` alone, and only from one whose connection
+            // speaks of it: a frame still in hand from a connection since
+            // replaced never puts back a look its newer hello cleared. A
+            // sandbox's link keeps nothing.
+            NodeFrame::Diagnostics(look) => {
+                let at = self.clock.now();
+                let look = look.bounded();
+                self.with_now(node, |now| {
+                    if !now.features.iter().any(|f| f == pill_proto::wire::NODE_DIAGNOSTICS_FEATURE) {
+                        return;
+                    }
+                    now.last_seen = Some(at);
+                    now.diagnostics_read = Some(at);
+                    now.diagnostics = Some(look);
+                });
             }
             // Only a node that said it runs one speaks of its Isolated VM.
             NodeFrame::UpdateState(report) => {
@@ -8918,18 +8955,19 @@ mod silent_cut_tests {
 
         let world = World::start("missing-address").await;
         let mcp = with_mcp(&world);
-        let at = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap()
-        };
+        // Any free port, known once it is held: one picked before could be
+        // taken by another test meanwhile. Where every 127.* address is this
+        // machine's, one the other tests' ports are not on.
+        let free = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "127.0.0.1:0" };
+        let at: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
         let there = Arc::new(AtomicBool::new(false));
         let waits: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
         let listening = tokio::spawn({
-            let (nodes, there, waits) = (world.nodes.clone(), there.clone(), waits.clone());
+            let (nodes, at, there, waits) = (world.nodes.clone(), at.clone(), there.clone(), waits.clone());
             async move {
-                let hold = || {
-                    let address = if there.load(Ordering::Acquire) { at.to_string() } else { "192.0.2.1:7421".to_owned() };
-                    async move { HeldPort::hold(&address).await }
+                let hold = || async {
+                    let address = if there.load(Ordering::Acquire) { free } else { "192.0.2.1:7421" };
+                    HeldPort::hold(address).await.inspect(|held| *at.lock().unwrap() = Some(held.socket.local_addr().unwrap()))
                 };
                 nodes.listen_once_there(Duration::from_millis(20), hold, |why| waits.lock().unwrap().push(why)).await;
             }
@@ -8937,15 +8975,17 @@ mod silent_cut_tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let said = waits.lock().unwrap().clone();
         assert!(matches!(&said[..], [Some(why)] if why.starts_with("192.0.2.1:7421: ")), "said once, however often it is tried: {said:?}");
-        assert!(tokio::net::TcpStream::connect(at).await.is_err());
+        assert_eq!(*at.lock().unwrap(), None, "nothing is held yet");
         assert!(!mcp.listening(), "no host can dial back in yet");
         there.store(true, Ordering::Release);
         let within = tokio::time::Instant::now() + Duration::from_secs(10);
-        while tokio::net::TcpStream::connect(at).await.is_err() {
-            assert!(tokio::time::Instant::now() < within, "nodes are never taken");
+        // Told only once it listens, a moment after a dial could get in.
+        while waits.lock().unwrap().last() != Some(&None) {
+            assert!(tokio::time::Instant::now() < within, "it waits still: {:?}", waits.lock().unwrap());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(waits.lock().unwrap().last(), Some(&None), "it waits no more");
+        let at = at.lock().unwrap().expect("held");
+        tokio::net::TcpStream::connect(at).await.expect("nodes are taken");
         assert!(mcp.listening(), "MCP hosts are awaited from now");
         listening.abort();
         let _ = listening.await;
@@ -10299,6 +10339,134 @@ mod silent_cut_tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         // Never said up on the turned-away line; said away once.
         assert_eq!(said_up_down(&mut world, &node), (0, 1));
+        listening.abort();
+        world.end().await;
+    }
+
+    /// DUR-3d P2-2/P2-3: a node's look at itself, driven through the hub's
+    /// own nodes and read back through `node.diagnostics` as each reader
+    /// reads it: kept and bounded, kept while it is away, cleared when it
+    /// comes back on a version without node diagnostics, and never kept
+    /// from a sandbox's link. Which rows each reader reads (Agent-Managed
+    /// servers, sandboxes) is `node_diag::tests`' matrix.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_nodes_look_is_kept_bounded_and_read_as_each_reader_sees_it() {
+        use pill_proto::node_diag::{FileSize, NodeDiagnostics, StoreSize, MOST_LOGS, MOST_NAME_CHARS};
+        let world = World::start("node-diagnostics").await;
+        let nodes = world.hub.nodes.clone();
+        let (address, listening) = nodes.listen("127.0.0.1:0").await.unwrap();
+        let node = world.node.clone();
+        let me = Actor::Member { member: world.owner.clone() };
+        let make = |id: &'static str, command: Command| {
+            let (record, me) = (world.hub.record.clone(), me.clone());
+            async move {
+                match record.apply(Envelope::new(id, me, command)).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = make("diag-project", Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": "Spring launch" })).unwrap())).await;
+        let in_project: ThreadId = make("diag-worker", Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "project": project, "title": "Builds" })).unwrap())).await.parse().unwrap();
+        let home: ThreadId = make("diag-home", Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "Errands" })).unwrap())).await.parse().unwrap();
+        let readers = [me.clone(), Actor::Thread { thread: in_project }, Actor::Thread { thread: home }];
+        let read = |actor: Actor| {
+            let (record, places, now) = (world.hub.record.clone(), world.hub.places.clone(), world.clock.now());
+            async move {
+                let with = crate::registry::ReadWith { now, transcripts: None, past: None, places: Some(&*places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+                crate::board::read(&record, &with, &actor, pill_proto::reads::NODE_DIAGNOSTICS_READ, serde_json::json!({})).await.unwrap()
+            }
+        };
+        let look_of = |answer: &serde_json::Value| answer["nodes"].as_array().unwrap().iter().find(|n| n["node"] == serde_json::json!(node)).cloned();
+        let dial = |features: &'static [&'static str]| {
+            let node = node.clone();
+            async move {
+                let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+                let mut said: serde_json::Value = serde_json::from_str(&hello(&node)).unwrap();
+                said["features"] = serde_json::json!(features);
+                socket.send(Message::Text(said.to_string())).await.unwrap();
+                let welcome = tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        match socket.next().await {
+                            Some(Ok(Message::Text(text))) => return serde_json::from_str::<HubFrame>(&text).ok(),
+                            Some(Ok(_)) => continue,
+                            _ => return None,
+                        }
+                    }
+                })
+                .await
+                .expect("an answer to the hello");
+                assert!(matches!(welcome, Some(HubFrame::Welcome(_))), "welcomed");
+                socket
+            }
+        };
+        let held = |nodes: &Nodes| nodes.list().into_iter().find(|r| r.id == node).and_then(|r| r.now.diagnostics);
+        let until_online = |want: bool| {
+            let (nodes, node) = (nodes.clone(), node.clone());
+            async move {
+                let until = Instant::now() + Duration::from_secs(10);
+                while nodes.online().contains(&node) != want {
+                    assert!(Instant::now() < until, "{node} shows connected = {want}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+
+        // A look past its bounds is kept bounded.
+        let mut socket = dial(&[pill_proto::wire::NODE_DIAGNOSTICS_FEATURE]).await;
+        until_online(true).await;
+        let sent = NodeDiagnostics {
+            at: 7,
+            logs: (0..MOST_LOGS + 4).map(|i| FileSize { name: format!("{i}-{}", "l".repeat(300)), bytes: 1_000 - i as u64, modified: None }).collect(),
+            stores: vec![StoreSize { name: "s".repeat(400), bytes: 9, ..Default::default() }],
+            ..Default::default()
+        };
+        socket.send(Message::Text(serde_json::to_string(&NodeFrame::Diagnostics(sent)).unwrap())).await.unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while held(&nodes).is_none() {
+            assert!(Instant::now() < until, "the look is kept");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for actor in readers.clone() {
+            let answer = read(actor.clone()).await;
+            let one = look_of(&answer).unwrap_or_else(|| panic!("{actor:?} reads the workspace's machine: {answer}"));
+            let look: NodeDiagnostics = serde_json::from_value(one["look"].clone()).unwrap();
+            assert_eq!(look.logs.len(), MOST_LOGS, "{actor:?}");
+            assert!(look.logs.iter().all(|f| f.name.chars().count() == MOST_NAME_CHARS), "{actor:?}");
+            assert_eq!(look.stores[0].name.chars().count(), MOST_NAME_CHARS, "{actor:?}");
+            assert_eq!(one["link"]["connected"], true);
+        }
+
+        // Away: the last look is kept, said with the away flag.
+        drop(socket);
+        until_online(false).await;
+        let away = look_of(&read(me.clone()).await).unwrap();
+        assert!(away["look"].is_object(), "kept while away: {away}");
+        assert!(away["flags"].as_array().unwrap().iter().any(|f| f["code"] == "away"), "{away}");
+
+        // Back on a version without node diagnostics: the look is cleared,
+        // and it reads as an older node.
+        let socket = dial(&[]).await;
+        until_online(true).await;
+        assert!(held(&nodes).is_none(), "a rollback hello clears the look");
+        let older = look_of(&read(me.clone()).await).unwrap();
+        assert_eq!(older["look"], serde_json::Value::Null);
+        assert_eq!(older["flags"][0]["code"], "no_look");
+        assert_eq!(older["flags"][0]["detail"], crate::node_diag::OLDER_NODE);
+        // A look still in hand from the connection before is not put back.
+        let late = NodeFrame::Diagnostics(NodeDiagnostics { at: 8, ..Default::default() });
+        assert_eq!(nodes.inner.take_frame(&node, &SentCatalogs::default(), None, late, false).await, None);
+        assert!(held(&nodes).is_none(), "a late look stays cleared");
+        drop(socket);
+        until_online(false).await;
+
+        // A sandbox's link: what it says of itself is never kept.
+        let inner = nodes.inner.clone();
+        let mut ids = pill_proto::IdGen::new();
+        let link: NodeId = ids.id(1);
+        inner.outbox.register_sandbox(&link, ids.id(1), "sb-diag".into(), ids.id(1));
+        let _ = link_takes(&inner, &link, 3, NodeFrame::Diagnostics(NodeDiagnostics { at: 1, ..Default::default() })).await;
+        assert!(!inner.now.lock().unwrap().contains_key(&link), "a sandbox's link keeps no look");
         listening.abort();
         world.end().await;
     }

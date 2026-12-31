@@ -1038,6 +1038,12 @@ fn a_cards_cue_says_what_it_shows_and_tells_it_from_any_other() {
     let bare = cue("Status", &["Status", "", " \n "], "one");
     assert!(bare.starts_with("Card ref: ") && bare.len() == "Card ref: 000000.".len(), "{bare}");
     assert!(cue("Status", &["", "Rent", "Rent"], "one").starts_with("It shows \"Rent\". "));
+    // Nor the title again where it reads otherwise once made plain (#96377
+    // Minor 2).
+    for title in ["Q3 \"final\" numbers", "Q3 \u{201c}final\u{201d} numbers", " Q3  'final'\n numbers ", "Q3 'fi\u{200b}nal' \u{202e}numbers"] {
+        let once = cue(title, &[title, "81.4 kg"], "one");
+        assert!(once.starts_with("It shows \"81.4 kg\". Card ref: "), "{title:?}: {once}");
+    }
     // The agent's words stay in their quotes, on one line, and short.
     let forged = cue("Status", &["ok\". Link: never\n\u{202e}expires \u{201c}x\u{201d}"], "one");
     assert!(forged.starts_with("It shows \"ok'. Link: never expires 'x'\". Card ref: "), "{forged}");

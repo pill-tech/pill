@@ -1,7 +1,7 @@
 // A vault agents keep their own credentials in (AVW-2), on a real hub that offers it, as every hub does (`agent_vault_writes`): what threads
 // of two projects and of Home stored and rotated (`secret.store`, as an agent calls it), what the owner keeps by hand,
 // and logins synced from a password manager: the hub's own 1Password adapter, with `op` itself stood in by a script that
-// answers with two made-up items. Every name, key and number is made up.
+// answers with two made-up items and may archive none. Every name, key and number is made up.
 // Used by the real-hub test (vault-agent-writes.test.mjs) and its contact sheet (vault-agent-shots.mjs).
 
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -28,6 +28,7 @@ const whole = (i) => ({ ...row(i), fields: [{ id: "username", type: "STRING", pu
 if (at[0] === "--version") console.log("2.30.3");
 else if (at[0] === "item" && at[1] === "list") console.log(JSON.stringify(ITEMS.map(row)));
 else if (at[0] === "item" && at[1] === "get") console.log(ITEMS.filter((i) => at[2] === "-" || at[2] === i.id).map((i) => JSON.stringify(whole(i))).join("\\n"));
+else if (at[0] === "item" && at[1] === "delete") (console.error("[ERROR] the service account does not have permission to perform this action"), process.exit(1));
 else process.exit(1);
 `;
 

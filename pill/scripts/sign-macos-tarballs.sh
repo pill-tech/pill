@@ -271,8 +271,32 @@ audit() { # file
   esac
 }
 any_library=com.apple.security.cs.disable-library-validation
+# What is wrong with pill-dictation-worker's entitlements, from their plist on
+# stdin: it holds $any_library, true, and nothing else. The same function as
+# check-macos-signatures.sh's, which says why.
+worker_entitlements() {
+  python3 -I -c '
+import plistlib, sys
+want = sys.argv[1]
+try:
+    data = sys.stdin.buffer.read().strip()
+    got = plistlib.loads(data) if data else {}
+    extra = sorted(set(got.keys()) - {want})
+except Exception as err:
+    print(f"has entitlements that are no plist of keys ({type(err).__name__})")
+    sys.exit()
+wrong = []
+if want not in got:
+    wrong.append(f"is missing the entitlement {want}")
+elif got[want] is not True:
+    wrong.append(f"holds the entitlement {want}, but not as true")
+if extra:
+    wrong.append("holds an entitlement that is not its own (" + ", ".join(extra) + ")")
+print("; ".join(wrong))
+' "$any_library"
+}
 audit_signature() { # name codesign's-arguments...
-  local name="$1" info ents
+  local name="$1" info ents wrong
   shift
   info="$(codesign -dvv "$@" 2>&1)" || fail "$top: $name's signature cannot be read"
   if grep -q '^Signature=adhoc' <<<"$info"; then fail "$top: $name is ad hoc signed"; fi
@@ -281,11 +305,14 @@ audit_signature() { # name codesign's-arguments...
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "$top: $name is signed by another team than $team ($(sed -n 's/^TeamIdentifier=//p' <<<"$info"))"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || fail "$top: $name has no hardened runtime"
   grep -q '^Timestamp=' <<<"$info" || fail "$top: $name has no secure timestamp"
-  # Any library, whoever signed it: pill-dictation-worker's to load, and no
-  # other's, pill-hub's least of all.
+  # Any library, whoever signed it: pill-dictation-worker's to load, with no
+  # other entitlement, and no other's, pill-hub's least of all.
   ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || fail "$top: $name's entitlements cannot be read"
   case "$name" in
-    pill-dictation-worker | "pill-dictation-worker ("*) grep -qF "<key>$any_library</key>" <<<"$ents" || fail "$top: $name is missing the entitlement $any_library" ;;
+    pill-dictation-worker | "pill-dictation-worker ("*)
+      wrong="$(worker_entitlements <<<"$ents")" || fail "$top: $name's entitlements cannot be checked"
+      [ -z "$wrong" ] || fail "$top: $name $wrong"
+      ;;
     *) if grep -qF "$any_library" <<<"$ents"; then fail "$top: $name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi ;;
   esac
 }

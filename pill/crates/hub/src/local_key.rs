@@ -239,7 +239,7 @@ const READS_OPEN: &[&str] = &[
     "job.find_verified", "job.output",
     "lifecycle.preflight",
     "media_renders.get", "media_renders.list",
-    "node.capacity",
+    "node.capacity", "node.diagnostics",
     "memory.import_sessions",
     "models.search",
     "outward.list",

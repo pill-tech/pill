@@ -699,7 +699,9 @@ function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; bare?
       <Ic i={fileKindIcon(props.target.path, props.kind)} class="ic ald-fi" />
       <span class="ald-fp">
         <Show when={props.bare} fallback={props.target.path}>
-          <Parted text={props.target.path} />
+          <bdi dir="ltr">
+            <Parted text={props.target.path} />
+          </bdi>
         </Show>
       </span>
       <span class="ald-fo">

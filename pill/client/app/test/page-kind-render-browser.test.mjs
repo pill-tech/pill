@@ -146,21 +146,39 @@ const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.get
 const press = (scope, sel, text) => `[...${scope}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
 const ERRORS = (app) => app.said.filter((s) => (s.level === "error" && !/favicon|ERR_|net::|^\[network\]/i.test(s.text)) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));
 
-/** Evaluated in every view's frame (each a process of its own): what each said. */
+/** How long a view's frame has to answer before it counts as gone. */
+const FRAME_ANSWERS_MS = 10_000;
+
+/**
+ * Evaluated in every view's frame (each a process of its own): what each said. A frame drawn again (Light, Mobile) is a
+ * new process, and Chrome now and then never answers what the old one was asked as it went: given up on after
+ * `FRAME_ANSWERS_MS` and attached anew when next asked, or the one lost answer held the test until its own timeout.
+ */
 async function inViewFrames(app, expression, sessions) {
   const out = [];
   const { targetInfos } = await app.cdp("Target.getTargets", {});
   for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
-    try {
+    const asked = (async () => {
       let session = sessions.get(t.targetId);
       if (!session) {
         ({ sessionId: session } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
         sessions.set(t.targetId, session);
       }
       const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, session);
-      out.push(r.result?.value);
+      return { said: r.result?.value };
+    })();
+    let timer;
+    try {
+      const answer = await Promise.race([asked, new Promise((r) => (timer = setTimeout(r, FRAME_ANSWERS_MS, null)))]);
+      if (answer) out.push(answer.said);
+      else {
+        sessions.delete(t.targetId);
+        console.log(`a view's frame did not answer in ${FRAME_ANSWERS_MS} ms, taken as gone: ${expression.slice(0, 80)}`);
+      }
     } catch {
       // A frame gone since it was listed.
+    } finally {
+      clearTimeout(timer);
     }
   }
   return out;
@@ -1386,6 +1404,22 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
         assert.ok(tapped.includes(TAPPED), `a press heard by its own script: ${J(tapped)}`);
       }
       await snap(app, sessions, join(shots, `surface-${name}-preview.png`));
+      if (name === "phone-dark") {
+        // The bar's end moves at 440px (8px from the edge up to it, the gutter over it): the line under it moves with it.
+        for (const width of [360, 440, 441, 560]) {
+          step(`${name}: ${width}px wide, Full screen still under the bar's last action`);
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: h, deviceScaleFactor: 0, mobile: true });
+          await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${width}`, 10_000);
+          await sleep(300);
+          const now = await app.run(surfaceAt);
+          assert.equal(now.where, "bottom", `${width}px: a phone's bottom bar`);
+          assert.ok(Math.abs(now.full.r - now.lastAct.r) <= 1.5, `${width}px: Full screen stands under the bar's last action: ${J([now.full, now.lastAct])}`);
+          assert.ok(now.rows === 1 && !now.over, `${width}px: one line, nothing past it: ${J(now.boxes)}`);
+        }
+        await app.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: true });
+        await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${w}`, 10_000);
+        await sleep(300);
+      }
       {
         // The page's own window: as wide as it is laid out (a desktop's, drawn smaller, on an iPad upright) and the
         // stage's height at that size. A page taller than it scrolls there, under a real wheel; the stage stays put.

@@ -26,7 +26,6 @@
     "pdf-library"
   ],
   "setup_url": "https://www.zotero.org/settings/keys",
-  "setup_note": "Create a read-only Zotero key and paste it with your user ID. Setup checks Pill's side is installed; a wrong key fails on first use.",
   "category": "research_data",
   "subcategory": "papers_reports",
   "tier": "open_source_mcp",
@@ -103,6 +102,8 @@
         "pattern": "^[0-9]{1,12}$",
         "hint": "The number after \"Your user ID for use in API calls is\", or a group's ID for a group library.",
         "create_url": "https://www.zotero.org/settings/keys",
+        "create_label": "Create a new private key",
+        "create_note": "Give it only the permissions in step 2.",
         "code": true
       },
       {
@@ -129,8 +130,6 @@
         "env": "ZOTERO_API_KEY",
         "label": "Private key",
         "create_url": "https://www.zotero.org/settings/keys",
-        "create_label": "Create a new private key",
-        "create_note": "Under Personal Library tick Allow library access only; leave notes and write access off.",
         "permissions": {
           "standard": [
             "Personal Library: Allow library access",

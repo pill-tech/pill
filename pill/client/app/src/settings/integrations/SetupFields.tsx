@@ -36,8 +36,8 @@ import { colon } from "../commas";
 const COMMON = new Set("Company Server Site Subdomain Username Email Organization Project Region Password Port Space Client Service Sync Access Token Personal Application App Session Secret Auth Account Restricted Encryption Your Phone Calendar Contacts Apple".split(" "));
 /** A label as it is said inside a sentence: "Server address" → "server address"; "AccessKey ID" stays. */
 export const noun = (label: string): string => (COMMON.has(label.split(/[\s-]/)[0] ?? "") ? label.charAt(0).toLowerCase() + label.slice(1) : label);
-/** "a" or "an", by how the word is written. */
-export const an = (word: string): string => (/^[aeiou]/i.test(word) ? "an" : "a");
+/** "a" or "an", by how the word is written, but for one said "you": "a user ID", "a username". */
+export const an = (word: string): string => (/^(?!use)[aeiou]/i.test(word) ? "an" : "a");
 /** The word with "a" or "an" before it; alone in a language that has neither. */
 export const withAn = (word: string): string => (localeNow() === "en" ? `${an(word)} ${word}` : word);
 /** An address without its scheme or a slash at its end. */
