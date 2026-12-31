@@ -2101,7 +2101,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
   ["pill/desktop/Info.plist", ["pill/crates/node/src/update.rs"]],
   ["pill/mobile/test-vectors/ota-verify-vectors.json", ["pill/crates/release/tests/ota_vectors.rs"]],
-  ["pill/packaging/macos-node/Info.plist", ["pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
+  ["pill/packaging/macos-node/Info.plist", ["pill/crates/files/src/volumes.rs", "pill/crates/node/src/cua/os_permissions/macos.rs", "pill/crates/node/src/update.rs"]],
   ["pill/packaging/macos-node/en.lproj/InfoPlist.strings", ["pill/crates/node/src/update.rs"]],
   ["pill/plugins/integrations/adeu/pill-plugin.json", ["pill/crates/plugin/tests/argparse_clusters.rs"]],
   ["pill/plugins/integrations/agent-browser/AUDIT.md", ["pill/crates/plugin/tests/integration_manifest.rs"]],
