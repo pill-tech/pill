@@ -55,21 +55,23 @@ fn items_new(more: Value) -> Value {
 fn plugins() {
     static PLUGINS: OnceLock<PathBuf> = OnceLock::new();
     PLUGINS.get_or_init(|| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations");
-        let read = |id: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(bundled.join(id).join("pill-plugin.json")).unwrap()).unwrap() };
-        let mut hosted = read("better-stack");
+        let read = |manifest: PathBuf| -> Value { serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap() };
+        // Each path whole and literal: the merge train's drift guard reads
+        // them here, for RUNTIME_READS (pill-merge-train.mjs).
+        let telegram = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/telegram/pill-plugin.json"));
+        let mut hosted = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/better-stack/pill-plugin.json"));
         hosted["id"] = json!("dev.pill.ex-hosted");
         hosted["name"] = json!("Ex Hosted");
         hosted["triggers"] = json!([items_new(json!({}))]);
         hosted["runtime"]["remote_mcp_headers"] = json!({ SPLIT: "true" });
-        let mut bundle = read("google-workspace");
+        let mut bundle = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/google-workspace/pill-plugin.json"));
         bundle["id"] = json!("dev.pill.ex-bundle");
         bundle["name"] = json!("Ex Bundle");
         bundle["triggers"] = json!([items_new(json!({ "server_id": "drive" }))]);
         bundle["triggers_policy"] = json!("enabled");
         bundle.as_object_mut().unwrap().remove("retention");
         let root = std::env::temp_dir().join(format!("pill-imt-plugins-{}", std::process::id()));
-        for (id, manifest) in [("telegram", read("telegram")), ("ex-hosted", hosted), ("ex-bundle", bundle)] {
+        for (id, manifest) in [("telegram", telegram), ("ex-hosted", hosted), ("ex-bundle", bundle)] {
             let to = root.join("integrations").join(id);
             std::fs::create_dir_all(&to).unwrap();
             std::fs::write(to.join("pill-plugin.json"), manifest.to_string()).unwrap();

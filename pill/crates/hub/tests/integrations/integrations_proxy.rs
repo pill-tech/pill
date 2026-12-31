@@ -40,6 +40,39 @@ fn plugins() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
 }
 
+/// The shipped manifest of a built-in a world here is given by name.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+fn shipped_manifest(id: &str) -> PathBuf {
+    match id {
+        "apple-calendar" => plugins().join("integrations/apple-calendar/pill-plugin.json"),
+        "apple-notes" => plugins().join("integrations/apple-notes/pill-plugin.json"),
+        "apple-reminders" => plugins().join("integrations/apple-reminders/pill-plugin.json"),
+        "aws" => plugins().join("integrations/aws/pill-plugin.json"),
+        "better-stack" => plugins().join("integrations/better-stack/pill-plugin.json"),
+        "cloudflare" => plugins().join("integrations/cloudflare/pill-plugin.json"),
+        "contabo" => plugins().join("integrations/contabo/pill-plugin.json"),
+        "dia" => plugins().join("integrations/dia/pill-plugin.json"),
+        "docker" => plugins().join("integrations/docker/pill-plugin.json"),
+        "emails" => plugins().join("integrations/emails/pill-plugin.json"),
+        "firebase" => plugins().join("integrations/firebase/pill-plugin.json"),
+        "flyctl" => plugins().join("integrations/flyctl/pill-plugin.json"),
+        "gcp" => plugins().join("integrations/gcp/pill-plugin.json"),
+        "github" => plugins().join("integrations/github/pill-plugin.json"),
+        "gitlab" => plugins().join("integrations/gitlab/pill-plugin.json"),
+        "imessage" => plugins().join("integrations/imessage/pill-plugin.json"),
+        "netlify" => plugins().join("integrations/netlify/pill-plugin.json"),
+        "pandoc" => plugins().join("integrations/pandoc/pill-plugin.json"),
+        "planetscale" => plugins().join("integrations/planetscale/pill-plugin.json"),
+        "shopify" => plugins().join("integrations/shopify/pill-plugin.json"),
+        "stripe-link" => plugins().join("integrations/stripe-link/pill-plugin.json"),
+        "tailscale" => plugins().join("integrations/tailscale/pill-plugin.json"),
+        "vercel" => plugins().join("integrations/vercel/pill-plugin.json"),
+        "your-browser" => plugins().join("integrations/your-browser/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 /// A plugins folder holding GitHub, AWS, Docker, Your Browser, GitLab,
 /// Stripe Link, Contabo and Better Stack (a hosted MCP server, opted in by
 /// no manifest), GitHub, AWS, Stripe Link and Contabo opted in for other
@@ -49,7 +82,7 @@ fn plugins() -> PathBuf {
 fn opted_in(dir: &Path) -> PathBuf {
     let root = dir.join("plugins");
     for (id, proxied) in [("github", true), ("aws", true), ("docker", false), ("your-browser", false), ("gitlab", false), ("stripe-link", true), ("better-stack", false), ("contabo", true)] {
-        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(plugins().join("integrations").join(id).join("pill-plugin.json")).unwrap()).unwrap();
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped_manifest(id)).unwrap()).unwrap();
         if proxied {
             manifest["runtime"]["proxy_allowed"] = json!(true);
         }
@@ -1401,7 +1434,7 @@ fn with_helped_cli(plugins: &Path) {
 fn with_shipped(plugins: &Path, id: &str) {
     let to = plugins.join("integrations").join(id);
     std::fs::create_dir_all(&to).unwrap();
-    std::fs::copy(self::plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+    std::fs::copy(shipped_manifest(id), to.join("pill-plugin.json")).unwrap();
 }
 
 /// `#18273`: a CLI opted in with its helper (`runtime.exec_helpers:
@@ -10856,7 +10889,7 @@ fn withheld_on_stable(id: &str) -> bool {
 /// Vercel and Netlify beside the eight, as bundled.
 fn with_web_deploys(into: &Path) {
     for id in ["vercel", "netlify"] {
-        let manifest = std::fs::read_to_string(plugins().join("integrations").join(id).join("pill-plugin.json")).unwrap();
+        let manifest = std::fs::read_to_string(shipped_manifest(id)).unwrap();
         let to = into.join("integrations").join(id);
         std::fs::create_dir_all(&to).unwrap();
         std::fs::write(to.join("pill-plugin.json"), manifest).unwrap();
@@ -12715,7 +12748,7 @@ async fn a_machine_of_a_system_an_integration_does_not_run_on_is_refused_it_wher
     for id in ["apple-notes", "shopify", "github"] {
         let to = root.join("integrations").join(id);
         std::fs::create_dir_all(&to).unwrap();
-        std::fs::copy(plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        std::fs::copy(shipped_manifest(id), to.join("pill-plugin.json")).unwrap();
     }
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", root.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0")]);
     let mut client = hub.client();
@@ -12813,7 +12846,7 @@ async fn a_macs_permission_is_asked_for_at_the_owners_press_and_its_settings_ope
     for id in ["apple-calendar", "apple-reminders", "imessage", "dia", "github"] {
         let to = root.join("integrations").join(id);
         std::fs::create_dir_all(&to).unwrap();
-        std::fs::copy(plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        std::fs::copy(shipped_manifest(id), to.join("pill-plugin.json")).unwrap();
     }
     let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", root.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0")]);
     let mut client = hub.client();
@@ -13397,7 +13430,7 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
         for id in ["aws", "github", "cloudflare", "tailscale", "dia", "planetscale", "flyctl", "gitlab"] {
             let to = root.join("integrations").join(id);
             std::fs::create_dir_all(&to).unwrap();
-            std::fs::copy(plugins().join("integrations").join(id).join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+            std::fs::copy(shipped_manifest(id), to.join("pill-plugin.json")).unwrap();
         }
         let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_PLUGINS", root.to_str().unwrap()), ("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_FEATURES", features)]);
         (scratch, hub)

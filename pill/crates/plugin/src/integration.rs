@@ -11566,14 +11566,30 @@ impl IntegrationManifest {
     }
 }
 
+/// The manifest of a built-in the tests below name.
+/// Each path whole and literal: the merge train's drift guard reads them
+/// here, for RUNTIME_READS (pill-merge-train.mjs).
+#[cfg(test)]
+fn shipped_manifest(id: &str) -> std::path::PathBuf {
+    match id {
+        "alpha-vantage" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/alpha-vantage/pill-plugin.json"),
+        "buildkite" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/buildkite/pill-plugin.json"),
+        "docker" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/docker/pill-plugin.json"),
+        "github" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/github/pill-plugin.json"),
+        "linear" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/linear/pill-plugin.json"),
+        "sentry" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/sentry/pill-plugin.json"),
+        "trivy" => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/trivy/pill-plugin.json"),
+        _ => panic!("{id}: give its manifest a line here and in RUNTIME_READS"),
+    }
+}
+
 #[cfg(test)]
 mod non_path_flag_tests {
     use super::*;
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn wrong(value: Value) -> Vec<String> {
@@ -11669,8 +11685,7 @@ mod non_path_positional_tests {
     use serde_json::json;
 
     fn read(folder: &str) -> Value {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(folder).join("pill-plugin.json");
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        serde_json::from_str(&std::fs::read_to_string(shipped_manifest(folder)).unwrap()).unwrap()
     }
 
     fn words(line: &str) -> Vec<String> {
@@ -12027,8 +12042,7 @@ mod adapter_tests {
     /// A provider's manifest as written: a [`fixture`], else a built-in's.
     fn raw(name: &str) -> Value {
         fixture(name).unwrap_or_else(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations").join(name).join("pill-plugin.json");
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+            serde_json::from_str(&std::fs::read_to_string(shipped_manifest(name)).unwrap()).unwrap()
         })
     }
 
