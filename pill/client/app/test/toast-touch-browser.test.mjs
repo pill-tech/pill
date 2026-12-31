@@ -115,6 +115,19 @@ const STILL = `(() => { const els = [...document.querySelectorAll('.u-toasts .u-
 /** Every toast taken down by its own ×, as a person does, until none is left on the page. */
 const CLEAR = `(() => { for (const x of document.querySelectorAll('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-x')) x.click(); return true; })()`;
 const NONE = `!document.querySelector('.u-toasts .u-toast-item')`;
+/** Clears the toast in an ask's bar, and says of each frame it is still seen in how far the bar's top is under its own. */
+const LEAVING = `(async () => {
+  const bar = [...document.querySelectorAll('.main.akv[data-ask]')].find((e) => e.getClientRects().length > 0).querySelector('.akb');
+  const item = document.querySelector('.u-toasts .u-toast-item[data-dock=bar]:not([data-leaving])');
+  const seen = [];
+  ${CLEAR};
+  while (item?.isConnected && seen.length < 600) {
+    await new Promise((r) => requestAnimationFrame(r));
+    const o = Number(getComputedStyle(item).opacity);
+    if (item.isConnected) seen.push({ o: Math.round(o * 100) / 100, off: Math.round((bar.getBoundingClientRect().top - item.getBoundingClientRect().top) * 10) / 10 });
+  }
+  return seen;
+})()`;
 
 /**
  * Each toast button on the page that a person can press: its face, the press it takes measured outward from its centre
@@ -580,7 +593,9 @@ for (const { name, width, height, touch = false, safe = 0, leave, acts } of QUEU
         await app.run(HOLD_TOAST);
         await app.until(STILL, 10_000);
         const up = await app.run(ROW);
-        await app.run(CLEAR);
+        const left = await app.run(LEAVING);
+        assert.ok(left.some((f) => f.o < 1), `${tag}: the line fades: ${J(left)}`);
+        assert.deepEqual(left.filter((f) => f.o > 0.05 && f.off > 0), [], `${tag}: the bar is under the line for as long as it is seen: ${J(left)}`);
         await app.until(NONE, 5_000);
         await sleep(400); // the bar gives its room back
         const gone = await app.run(ROW);

@@ -18,8 +18,8 @@ const SIDE = 16;
 const LEAD = 10;
 /** A line's own height, which the bar's room is with nothing said (`--akb-said`'s fallback, ask-view.css). */
 const LINE = 32;
-/** The bar's room given back: its own ease (ask-view.css), and a moment. */
-const EASE_MS = 260;
+/** The bar's room given back: the line's fade it waits for, its own ease (ask-view.css), and a moment. */
+const EASE_MS = 420;
 
 const pane = (): HTMLElement | null => document.querySelector<HTMLElement>(PANE);
 const barOf = (p: HTMLElement): HTMLElement | null => p.querySelector<HTMLElement>(":scope>.akv-a>:is(.akb,.akn-foot)");
@@ -30,6 +30,8 @@ let held: { el: HTMLElement; px: number; guess?: boolean } | null = null;
 /** What a line took last (its own height, and the gap), and the bar that was made ready for one. */
 let last = LINE + FOOT_GAP;
 let tried: HTMLElement | null = null;
+/** The bar giving its room back, and when that is as if it had never been. */
+let easing: { el: HTMLElement; done: ReturnType<typeof setTimeout> } | null = null;
 
 function clear(el: HTMLElement): void {
   delete el.dataset.said;
@@ -51,6 +53,8 @@ function read(): FootPage | null {
   const page = { pane: box, measure: MEASURE, side: SIDE, lead: LEAD };
   const boxes = (root: HTMLElement, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
   if (over) return { ...page, bar: null, had: 0, holds: false, clear: boxes(over, ".dlv-foot,.dlv-decide,.dlv-bottom") };
+  // Still giving back the last line's room: that is over now, so the bar is measured with none in it.
+  if (el?.dataset.said === "out") clear(el);
   let r = el?.getBoundingClientRect();
   // None, or one with nothing in it yet (a pinned file's answers are drawn once the file is there).
   if (!el || !r || r.height <= 0) return { ...page, bar: null, had: 0, holds: false, clear: boxes(p, ":is(.btn,.u-btn).pri,.um-secret-bar") };
@@ -105,7 +109,9 @@ function room(px: number): void {
   if (unseen) return clear(was);
   // Eased back, then as if it had never been.
   was.dataset.said = "out";
-  setTimeout(() => was.dataset.said === "out" && clear(was), EASE_MS);
+  if (easing) clearTimeout(easing.done);
+  if (easing && easing.el !== was) clear(easing.el);
+  easing = { el: was, done: setTimeout(() => was.dataset.said === "out" && clear(was), EASE_MS) };
 }
 
 /** What is followed while a toast stands at the foot: the pane and its bar as last read, and whom to tell. */

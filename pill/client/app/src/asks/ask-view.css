@@ -232,10 +232,11 @@
 /* ---- Room for the toast of the answer before (askFoot.ts, kit/toastFoot.ts) ----
    A line of its own over the bar's rows, as tall as the toast (`--akb-said`), which stands in it: so an answer is said, with
    its Undo, and nothing of the next ask is under it. The bar is on the pane's foot and grows upward: its buttons never
-   move. The room comes with the ask, in its first frame, and eases away once the toast has gone. */
+   move. The room comes with the ask, in its first frame, and eases away once the line has faded (toast-foot.css, its
+   160ms), so its words are never left standing on the ask. */
 .bd .akv :is(.akb,.akn-foot)[data-said]::before{content:"";display:block;flex:0 0 100%;height:var(--akb-said,32px)}
 .bd .akv .akn-foot[data-said]::before{margin-bottom:8px}
-.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{height:0;margin-bottom:-8px;transition:height var(--u-move) var(--u-ease),margin-bottom var(--u-move) var(--u-ease)}
+.bd .akv :is(.akb,.akn-foot)[data-said=out]::before{height:0;margin-bottom:-8px;transition:height var(--u-move) var(--u-ease) 160ms,margin-bottom var(--u-move) var(--u-ease) 160ms}
 .bd .akv .akn-foot[data-said=out]::before{margin-bottom:0}
 /* A phone's bar ends the ask, docked nowhere (asks-focus.css): for as long as it holds the toast it keeps to the foot, so
    it too makes its room upward. */

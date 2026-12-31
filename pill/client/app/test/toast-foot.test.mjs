@@ -115,6 +115,20 @@ test("the bar an answer brings has its room before anything is measured, once, a
     assert.equal(two.bar.dataset.said, "out");
     ASK_FOOT.ready();
     assert.equal(two.bar.dataset.said, "out");
+    // Another raised on the same ask meanwhile stands where the first did: what was still being given back is not counted.
+    const again = footPlace(ASK_FOOT.read(), 32);
+    assert.deepEqual([again.on, again.room, again.top], ["bar", 40, at.top]);
+    ASK_FOOT.room(again.room);
+    assert.equal(two.bar.dataset.said, "");
+    // Two asks' bars given back one right after the other: neither keeps any of it.
+    ASK_FOOT.room(0);
+    const three = askPage();
+    show(three);
+    ASK_FOOT.ready();
+    ASK_FOOT.read();
+    ASK_FOOT.room(40);
+    ASK_FOOT.room(0);
+    assert.deepEqual([two.bar.dataset.said, three.bar.dataset.said], [undefined, "out"]);
 
     // A phone's long ask: its bar is below the fold, so the room goes in the frame it was made in, with nothing to ease.
     const long = askPage({ phone: true, below: 600 });
@@ -159,4 +173,13 @@ test("placing a toast at the foot styles the card and the bar again, never all t
   const line = /const LINE = (\d+);/.exec(read("asks/askFoot.ts"))[1];
   assert.ok(read("asks/ask-view.css").includes(`height:var(--akb-said,${line}px)`));
   assert.ok(sheet.includes(`min-height: ${line}px;`));
+});
+
+test("the bar gives its room back once the line has faded, and is as it was once that is over", () => {
+  const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
+  const fade = Number(/\[data-dock\]\[data-leaving\] \{[^}]*opacity (\d+)ms/.exec(read("kit/toast-foot.css"))[1]);
+  const [, height, margin] = /\[data-said=out\]::before\{height:0;margin-bottom:-8px;transition:height var\(--u-move\) var\(--u-ease\) (\d+)ms,margin-bottom var\(--u-move\) var\(--u-ease\) (\d+)ms\}/.exec(read("asks/ask-view.css"));
+  assert.deepEqual([Number(height), Number(margin)], [fade, fade]);
+  const move = Number(/--u-move: (\d+)ms;/.exec(read("design/unified.css"))[1]);
+  assert.ok(Number(/const EASE_MS = (\d+);/.exec(read("asks/askFoot.ts"))[1]) > fade + move);
 });

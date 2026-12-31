@@ -83,6 +83,8 @@ for (const f of FRAMES) {
         await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: f.phone ? 2 : 200, y: 700 });
         await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
         await sleep(500);
+        // A still page: a toast whose time is up right now is let go, and its room with it.
+        await app.until(`!document.querySelector('.u-toast-item[data-leaving], .main.akv [data-said=out]')`, 5_000);
         const file = `${scene}--${f.name}--${theme}.png`;
         await app.shot(join(out, file));
         const at = await app.run(FACTS);
