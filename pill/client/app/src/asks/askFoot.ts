@@ -24,7 +24,10 @@ const barOf = (p: HTMLElement): HTMLElement | null => p.querySelector<HTMLElemen
 
 /** The bar last read, and the one with room in it now, and how much. */
 let bar: HTMLElement | null = null;
-let held: { el: HTMLElement; px: number } | null = null;
+let held: { el: HTMLElement; px: number; guess?: boolean } | null = null;
+/** What a line took last (its own 32px, and the gap), and the bar that was made ready for one. */
+let last = 32 + FOOT_GAP;
+let tried: HTMLElement | null = null;
 
 function clear(el: HTMLElement): void {
   delete el.dataset.said;
@@ -58,18 +61,35 @@ function read(): FootPage | null {
   return { ...page, bar: r, had, holds: end <= at.bottom + 2, clear: [] };
 }
 
+function make(el: HTMLElement, px: number, guess: boolean): void {
+  if (held && held.el !== el) clear(held.el);
+  held = { el, px, guess };
+  el.style.setProperty("--akb-said", `${px - FOOT_GAP}px`);
+  el.dataset.said = "";
+}
+
+function ready(): void {
+  const p = pane();
+  const el = p && barOf(p);
+  // One with nothing in it yet is no bar to stand in (`read`).
+  if (!el?.firstElementChild || el === tried) return;
+  tried = el;
+  if (held?.el !== el) make(el, last, true);
+}
+
 function room(px: number): void {
   if (px > 0 && bar) {
-    if (held && held.el !== bar) clear(held.el);
-    if (held?.el === bar && held.px === px) return;
-    held = { el: bar, px };
-    bar.style.setProperty("--akb-said", `${px - FOOT_GAP}px`);
-    bar.dataset.said = "";
+    last = px;
+    if (held?.el === bar && held.px === px) held.guess = false;
+    else make(bar, px, false);
     return;
   }
   const was = held?.el;
+  const unseen = held?.guess;
   held = null;
   if (!was) return;
+  // Made ready in this frame and not wanted after all: never drawn, so nothing to ease.
+  if (unseen) return clear(was);
   // Eased back, then as if it had never been.
   was.dataset.said = "out";
   setTimeout(() => was.dataset.said === "out" && clear(was), EASE_MS);
@@ -107,4 +127,4 @@ function follow(moved: () => void): () => void {
   };
 }
 
-export const ASK_FOOT: FootHost = { up: () => !!pane(), read, room, follow };
+export const ASK_FOOT: FootHost = { up: () => !!pane(), ready, read, room, follow };

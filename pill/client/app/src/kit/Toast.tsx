@@ -200,6 +200,8 @@ function leaveFoot(): void {
 function layoutFoot(): void {
   const foot = toastFoot();
   const mine = live().filter((t) => t.foot);
+  // Before the first thing measured here (`modalOpen` measures too).
+  if (mine[0] && !mine[0].open) foot?.ready();
   const page = foot && mine.length && !modalOpen() ? foot.read() : null;
   if (!!page !== standsAtFoot) setFoot(!!page);
   for (const t of items()) {

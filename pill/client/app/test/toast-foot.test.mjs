@@ -67,3 +67,77 @@ test("Undo keeps its place at every width; then a quiet link, then the rest", ()
   assert.deepEqual(lineRanks([{}, { quiet: true }]), [1, 2]);
   assert.deepEqual(lineRanks([]), []);
 });
+
+/** A page with one ask on it: its bar, whose height is `rows` and the room made in it, on the pane's foot or `below` it. */
+function askPage({ phone = false, below = 0, controls = true, rows = 54 } = {}) {
+  const el = (rect) => ({
+    dataset: {},
+    vars: {},
+    style: { setProperty(k, v) { this.of.vars[k] = v; }, removeProperty(k) { delete this.of.vars[k]; } },
+    getBoundingClientRect: rect,
+  });
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const wide = phone ? 390 : 718;
+  const room = () => (bar.dataset.said === undefined ? 0 : parseInt(bar.vars["--akb-said"], 10) + FOOT_GAP);
+  const bar = el(() => (phone ? box(0, 844 + below - rows, wide, 844 + below + room()) : box(0, 900 - rows - room(), wide, 900)));
+  bar.style.of = bar;
+  bar.firstElementChild = controls ? {} : null;
+  bar.parentElement = { getBoundingClientRect: () => box(16, 100, wide - 16, 828 + below + room()) };
+  const pane = { clientLeft: 0, offsetWidth: wide, clientWidth: wide, getBoundingClientRect: () => box(0, 0, wide, phone ? 844 : 900), querySelector: (s) => (s.startsWith(":scope>.akv-a>:is") ? bar : null), querySelectorAll: () => [] };
+  return { bar, pane, phone };
+}
+const show = (p) => (globalThis.document = { querySelector: () => p?.pane ?? null, documentElement: { dataset: p?.phone ? { uAt: "phone" } : {} } });
+
+test("the bar an answer brings has its room before anything is measured, once, and one that is not to hold it is as it was", async () => {
+  const { ASK_FOOT } = await load("asks/askFoot");
+  try {
+    const one = askPage();
+    show(one);
+    ASK_FOOT.ready();
+    assert.equal(one.bar.dataset.said, "");
+    assert.equal(one.bar.vars["--akb-said"], "32px");
+    // Measured with the room in it, it says the same place, and nothing is written again.
+    const at = footPlace(ASK_FOOT.read(), 32);
+    assert.deepEqual([at.on, at.room, at.top], ["bar", 40, 900 - 54 - 40 + 10]);
+    ASK_FOOT.room(at.room);
+    // The next ask's bar takes it over, and the last one's is as it was.
+    const two = askPage();
+    show(two);
+    ASK_FOOT.ready();
+    assert.deepEqual([one.bar.dataset.said, one.bar.vars["--akb-said"], two.bar.dataset.said], [undefined, undefined, ""]);
+    assert.equal(ASK_FOOT.read().had, 40);
+    ASK_FOOT.room(40);
+    // Given back, it eases, and the same bar is not made ready again behind it.
+    ASK_FOOT.room(0);
+    assert.equal(two.bar.dataset.said, "out");
+    ASK_FOOT.ready();
+    assert.equal(two.bar.dataset.said, "out");
+
+    // A phone's long ask: its bar is below the fold, so the room goes in the frame it was made in, with nothing to ease.
+    const long = askPage({ phone: true, below: 600 });
+    show(long);
+    ASK_FOOT.ready();
+    const page = ASK_FOOT.read();
+    assert.equal(page.holds, false);
+    ASK_FOOT.room(footPlace(page, 44).room);
+    assert.equal(long.bar.dataset.said, undefined);
+    // One that ends on the page's foot holds it, the room in it or not.
+    const short = askPage({ phone: true });
+    show(short);
+    assert.equal(ASK_FOOT.read().holds, true);
+    ASK_FOOT.ready();
+    assert.equal(ASK_FOOT.read().holds, true);
+
+    // A bar with nothing in it yet, and no ask at all.
+    const bare = askPage({ controls: false });
+    show(bare);
+    ASK_FOOT.ready();
+    assert.equal(bare.bar.dataset.said, undefined);
+    show(null);
+    ASK_FOOT.ready();
+    assert.equal(ASK_FOOT.read(), null);
+    ASK_FOOT.room(0);
+  } finally {
+    delete globalThis.document;
+  }
+});

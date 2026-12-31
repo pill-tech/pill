@@ -81,6 +81,11 @@ export function footPlace(p: FootPage, h: number, { card = false, rtl = false }:
 export interface FootHost {
   /** Whether there is such a page now: asked as a toast is raised, so it measures nothing. */
   up(): boolean;
+  /**
+   * Makes the room a line took last in a bar just come on screen, before anything is measured: the ask an answer brought
+   * is laid out once in its first frame, not again for the room. Once for each bar; what `room` is told next is what stands.
+   */
+  ready(): void;
   /** What is at its foot, measured; null once there is none. */
   read(): FootPage | null;
   /** Makes `px` of room in the bar last read, at once; 0 gives it back, eased. */
