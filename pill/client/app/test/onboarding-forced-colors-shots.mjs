@@ -269,7 +269,7 @@ export async function openGuide(v, { signal = null, dist = "", flow = false } = 
 }
 
 /** The look for harnesses on each machine, answered on the page: late, it would draw the harnesses' rows anew mid-scene. */
-const LOOKED = `(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [] }] }) : read(name, args)); return true; })()`;
+export const LOOKED = `(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [] }] }) : read(name, args)); return true; })()`;
 
 /** What the scene before left in the hub, taken away. */
 export async function clear(app) {
