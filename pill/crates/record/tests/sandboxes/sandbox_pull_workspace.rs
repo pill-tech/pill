@@ -189,7 +189,7 @@ fn a_folder_the_thread_was_given_is_never_widened_to_the_sandbox_workspace() {
 /// the folder a machine gave it: another thread's own folder left on its row
 /// refuses no pull that names none, and no job that sends the workspace. Nor
 /// for a thread that only reads, which on a machine would share that folder
-/// and be refused the pull.
+/// and be refused both.
 #[test]
 fn anothers_folder_left_on_a_thread_in_a_cloud_sandbox_refuses_no_pull_nor_upload() {
     let mut b = bench();

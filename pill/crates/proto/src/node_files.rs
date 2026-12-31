@@ -2865,7 +2865,24 @@ mod tests {
                 }
             }
             assert!(!anothers(&format!("{said}/{SELF}/out")), "{said:?}: its own");
+            // Its own by a name the node does not write is a lookalike.
+            assert!(anothers(&format!("/srv/pill/threads/{SELF}/out")), "{said:?}: its own, folded");
             for path in ["/srv/pill", "/srv/pill/threads-old/x", "/srv/data", "\u{200B}", ""] {
+                assert!(!anothers(path), "{said:?}: {path:?}");
+            }
+        }
+        // Under a home, by its short name too, folded or not.
+        for said in ["/home/ana/pill-node/.\u{200B}/threads", "/home/ana/\u{200B}/pill-node/threads"] {
+            assert_eq!(threads_dir_ok(said).as_deref(), Some(said), "the premise: {said:?}");
+            let anothers = |path: &str| anothers_thread_folder(path, SELF, Some(said), &[]);
+            for threads in [said, "/home/ana/pill-node/threads", "~/pill-node/threads", "~/pill-node/\u{200B}/threads", "~/.\u{200B}/pill-node/Threads"] {
+                for path in [threads.to_owned(), format!("{threads}/{OTHER}/repo")] {
+                    assert!(anothers(&path), "{said:?}: {path:?}");
+                }
+            }
+            assert!(!anothers(&format!("{said}/{SELF}/out")), "{said:?}: its own");
+            assert!(anothers(&format!("~/pill-node/threads/{SELF}/out")), "{said:?}: its own, by its short name");
+            for path in ["~/pill-node", "~/pill-node/threads-old/x", "~/pill-node/\u{200B}/other", "~"] {
                 assert!(!anothers(path), "{said:?}: {path:?}");
             }
         }

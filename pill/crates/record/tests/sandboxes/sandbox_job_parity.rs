@@ -667,10 +667,11 @@ fn a_pull_naming_no_folder_is_refused_where_a_reader_works_in_anothers_own() {
 /// in, which the folder on its row does not say: a thread that edits, given
 /// its starter's own, runs in a worktree of its own made from it. So it is
 /// never refused for that folder here, whoever starts it: its machine
-/// refuses to pack another's, before the job's command runs. Named, the
-/// folder is refused before anything is asked.
+/// refuses to pack another's, before the job's command runs. One that only
+/// reads shares the folder it was given: refused it, named or not, before
+/// anything is asked. Named, the folder is refused to both.
 #[test]
-fn a_job_is_refused_anothers_own_folder_to_send_only_where_it_names_it() {
+fn a_job_is_refused_anothers_own_folder_to_send_where_it_names_it_or_only_reads() {
     let mut w = World::new();
     boat(&mut w);
     let parent = w.thread(None, "Parent");
@@ -680,11 +681,27 @@ fn a_job_is_refused_anothers_own_folder_to_send_only_where_it_names_it() {
             let child = at_home_as(&mut w, World::agent(&parent), role, Some(&folder));
             assert_eq!(w.store.find::<Thread>(child.as_str()).unwrap().unwrap().folder.as_deref(), Some(folder.as_str()), "the premise");
             let own = format!("~/.pill/node/threads/{child}");
-            // Its pull landing in the thread's own folder is held no more.
-            for sandbox in [JobSandbox::default(), pulls(None, Some(&own)), JobSandbox { upload: false, ..JobSandbox::default() }] {
-                assert_eq!(tried(&mut w, &child, sandbox), let_through(role.is_some()), "{folder}, {role:?}: none named");
-            }
+            assert_eq!(tried(&mut w, &child, JobSandbox { upload: false, ..JobSandbox::default() }), let_through(role.is_some()), "{folder}, {role:?}: none sent");
             let member = w.member();
+            // Its pull landing in the thread's own folder is held no more
+            // than one that brings nothing back.
+            for sandbox in [JobSandbox::default(), pulls(None, Some(&own))] {
+                if role.is_none() {
+                    assert_eq!(tried(&mut w, &child, sandbox), "ran", "{folder}: none named");
+                    continue;
+                }
+                let asks = w.store.all::<Ask>().unwrap().len();
+                for by in [World::agent(&child), World::agent(&parent), member.clone()] {
+                    match w.refused(by.clone(), in_sandbox(&child, sandbox.clone())) {
+                        Rejected::Invalid { reason } => {
+                            assert!(reason.contains("a thread that only reads sends") && reason.contains("nothing is sent from there") && reason.contains("`upload: false`"), "{folder}, {by:?}: {reason}");
+                            assert!(!reason.contains(parent.as_str()) && !reason.contains("leave `sandbox.folder` out"), "names no path, nor the way it came: {reason}");
+                        }
+                        other => panic!("{folder}, {by:?}: {other:?}"),
+                    }
+                }
+                assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "refused, never asked");
+            }
             let asks = w.store.all::<Ask>().unwrap().len();
             for by in [World::agent(&child), World::agent(&parent), member] {
                 for sandbox in [JobSandbox { folder: Some(folder.clone()), ..JobSandbox::default() }, pulls(Some(&folder), Some(&own))] {
@@ -710,9 +727,9 @@ fn a_job_is_refused_anothers_own_folder_to_send_only_where_it_names_it() {
 }
 
 /// The same where a machine said it keeps its threads' folders elsewhere: a
-/// pull that names no folder is refused only a thread that only reads, given
-/// another's there; a job that names none to send, neither. Another's named
-/// is refused to both, and their own never is.
+/// pull that names no folder, and a job that names none to send, are refused
+/// only a thread that only reads, given another's there. Another's named is
+/// refused to both, and their own never is.
 #[test]
 fn only_a_reader_is_refused_an_unnamed_folder_of_anothers_where_its_machine_keeps_them() {
     let mut w = World::new();
@@ -761,9 +778,8 @@ fn only_a_reader_is_refused_an_unnamed_folder_of_anothers_where_its_machine_keep
         for sandbox in [here.clone(), pulls(None, None)] {
             assert_eq!(tried(&mut w, t, sandbox), unnamed, "{folder}, only reads: {only_reads}");
         }
-        for sandbox in [JobSandbox::default(), JobSandbox { upload: false, ..JobSandbox::default() }] {
-            assert_eq!(tried(&mut w, t, sandbox), let_through(*only_reads), "{folder}, only reads: {only_reads}, nothing brought back");
-        }
+        assert_eq!(tried(&mut w, t, JobSandbox::default()), unnamed, "{folder}, only reads: {only_reads}, nothing brought back");
+        assert_eq!(tried(&mut w, t, JobSandbox { upload: false, ..JobSandbox::default() }), let_through(*only_reads), "{folder}, only reads: {only_reads}, nothing sent nor brought back");
         // Named, or sent whole, the folder it was given is no more its own.
         let sent = JobSandbox { folder: Some(folder.clone()), ..JobSandbox::default() };
         for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(None, Some(folder)), pulls(Some(folder), None), sent.clone()] {

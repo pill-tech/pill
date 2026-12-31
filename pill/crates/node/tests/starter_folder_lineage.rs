@@ -214,8 +214,8 @@ async fn run(hub: &Hub, thread: &ThreadId, command: String) -> (String, String, 
 /// What a sandbox job that names no folder comes to for a thread given its
 /// starter's: its pack and its pull run where the node runs the thread, which
 /// the folder on its row in the record does not say. The record goes by this
-/// (`pill-record`'s `reduce::job`, `check_as`): it leaves the pack to the
-/// node, and refuses the pull early only for a thread that only reads.
+/// (`pill-record`'s `reduce::job`, `check_as`): it refuses both early for a
+/// thread that only reads, and leaves them to the node for one that edits.
 ///
 /// - one that edits, given a Git tree, works in a worktree of its own: both
 ///   run, there;
