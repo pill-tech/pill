@@ -2383,9 +2383,12 @@ mod never_read_by_mounts_tests {
 
     /// The folder the test `name` works in, once it runs in a mount namespace of
     /// its own: an overlay at `machine`, its layers at `rw/upper` and `low`, and a
-    /// disk at `disk`. None in the test itself, which runs `name` so.
+    /// disk at `disk`. Each is a tmpfs, `low` too: the kernel stacks overlays two
+    /// deep at most, and where the temporary folder is on one already (a
+    /// container's), a layer there would leave no room for one made of `machine`.
+    /// None in the test itself, which runs `name` so.
     fn in_machine(name: &str) -> Option<PathBuf> {
-        const SCRIPT: &str = "D=\"$1\"; shift; mkdir -p \"$D/rw\" \"$D/low\" \"$D/disk\"; mount -t tmpfs tmpfs \"$D/rw\"; mount -t tmpfs tmpfs \"$D/disk\"\n\
+        const SCRIPT: &str = "D=\"$1\"; shift; mkdir -p \"$D/rw\" \"$D/low\" \"$D/disk\"; for d in rw low disk; do mount -t tmpfs tmpfs \"$D/$d\"; done\n\
              ovl \"$D/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"; exec \"$@\"";
         if let Some(dir) = std::env::var_os(AT) {
             return Some(PathBuf::from(dir));
