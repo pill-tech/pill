@@ -725,6 +725,10 @@ pub struct HubOps {
     /// How long `op_cancel` waits for what it stopped to settle
     /// ([`CANCEL_SETTLES`] unless a test sets it).
     cancel_settles_ms: AtomicU64,
+    /// In tests: run once, as a wait for any has just found nothing
+    /// undelivered ([`HubOps::once_looked`]).
+    #[cfg(test)]
+    once_looked: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl HubOps {
@@ -739,6 +743,23 @@ impl HubOps {
             calls: Mutex::default(),
             answered: Mutex::default(),
             cancel_settles_ms: AtomicU64::new(CANCEL_SETTLES.as_millis() as u64),
+            #[cfg(test)]
+            once_looked: Mutex::default(),
+        }
+    }
+
+    /// Runs `then` once, right after a wait for any next finds nothing
+    /// undelivered, before it sleeps: tests alone.
+    #[cfg(test)]
+    pub(crate) fn once_looked(&self, then: impl FnOnce() + Send + 'static) {
+        *self.once_looked.lock().unwrap() = Some(Box::new(then));
+    }
+
+    #[cfg(test)]
+    fn looked(&self) {
+        let then = self.once_looked.lock().unwrap().take();
+        if let Some(then) = then {
+            then();
         }
     }
 
@@ -1639,15 +1660,20 @@ impl HubOps {
             if handles.iter().all(Handle::settled) || held.given_up() || tokio::time::Instant::now() >= until {
                 break;
             }
-            if asked.mode == Mode::Any && self.any_undelivered(thread, &mut handles, held).await? {
-                break;
-            }
+            // Watched before the undelivered are looked for, so one that
+            // settles in between wakes this: watched after, it would be left
+            // out as settled, and the wait go on for the others alone.
             let mut pending: Vec<_> = handles.iter().filter_map(Handle::pending).collect();
             if pending.is_empty() {
                 break;
             }
             if asked.mode == Mode::Any {
                 pending.extend(handles.iter().filter_map(Handle::reopened));
+                if self.any_undelivered(thread, &mut handles, held).await? {
+                    break;
+                }
+                #[cfg(test)]
+                self.looked();
             }
             tokio::select! {
                 _ = futures_util::future::select_all(pending) => {}
@@ -2319,6 +2345,31 @@ mod tests {
             settles.await.unwrap();
         }
         assert_eq!((ops.peer_waits.asked_kept(), ops.peer_waits.ops_watched()), (0, (0, 2)), "let go as they settled; nothing left watching");
+    }
+
+    /// #87110 Note 1: a wait for any of several is back at once for an answer
+    /// that comes right after it looked for one, before it sleeps, never only
+    /// once its time runs out on the question still open.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_any_is_back_for_an_answer_that_comes_as_it_looks() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        for question in ["q1", "q2"] {
+            ops.peer_waits.note_asked(&thread, question);
+        }
+        let (settling, asker) = (ops.peer_waits.clone(), thread.clone());
+        ops.once_looked(move || {
+            let back = crate::peer_waits::PeerFallback { asker: asker.clone(), question: "q1".into(), by: "thr_peer".into(), answered: true, text: "yes".into(), seq: 1, at: 5, turn: None, routine: None };
+            assert!(settling.settle_op(&asker, "q1", yes(), Some(back)), "watched: taken");
+        });
+        let began = tokio::time::Instant::now();
+        let (said, error) = ops.call(&thread, "c1", WAIT, &AssistantCaller::Work, &json!({ "ids": ["pa_q1", "pa_q2"], "mode": "any", "wait_ms": 60_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let one = &said["ops"][0];
+        assert_eq!((one["status"].as_str(), one["answer"].as_str(), one["already_delivered"].as_bool()), (Some("answered"), Some("yes"), Some(false)), "{said}");
+        assert_eq!(said["ops"][1]["status"], "still_running", "{said}");
+        assert!(began.elapsed() < Duration::from_secs(5), "woken by the answer, not its time running out: {:?}", began.elapsed());
     }
 
     /// #90476 F4: a wait for any of several, begun while one's answer is held for

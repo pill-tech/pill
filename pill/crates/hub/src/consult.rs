@@ -3802,6 +3802,25 @@ mod tests {
         assert!(stopped.yes(), "the thread's end stops it");
     }
 
+    /// #87110 Note 1: an `op_wait` for any of several is back at once for a
+    /// consult that settles right after it looked for one, before it sleeps.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_any_is_back_for_a_consult_that_settles_as_it_looks() {
+        let consults = Arc::new(Consults::default());
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let _running = [live(&consults, "cst_1", &a, "c1", Some("t1"), true), live(&consults, "cst_2", &a, "c2", Some("t1"), true)];
+        let settles = op_of(&consults, "cst_1");
+        let ops = crate::ops::HubOps::new(consults.clone());
+        ops.once_looked(move || settles.publish(json!({ "status": "done", "answer": "A" })));
+        let began = tokio::time::Instant::now();
+        let (said, error) = ops.call(&a, "c3", "op_wait", &AssistantCaller::Work, &json!({ "ids": ["cst_1", "cst_2"], "mode": "any", "wait_ms": 60_000 })).await;
+        assert_eq!(error, None);
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["ops"][0]["answer"].as_str(), said["ops"][0]["already_delivered"].as_bool()), (Some("A"), Some(false)), "{said}");
+        assert_eq!(said["ops"][1]["status"], "still_running", "{said}");
+        assert!(began.elapsed() < Duration::from_secs(5), "woken by its settling, not the wait running out: {:?}", began.elapsed());
+    }
+
     /// Delivery happens exactly once: a waiter attached when it settles
     /// takes its outcome and the consult says nothing into its thread; a
     /// second waiter is told it was already delivered; with nobody waiting,
