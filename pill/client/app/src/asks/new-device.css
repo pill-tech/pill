@@ -16,10 +16,11 @@
   color: var(--u-text);
   text-align: start;
 }
-/* In Light the kit's step past a panel all but meets it (1.09:1), so what stands on the card takes the page's own tone, as
-   the buttons on the notice's foot do (ask-view.css): paper on the card, in the pane and on a sheet alike. */
+/* In Light the kit's step all but meets the card (1.09:1), so the marks on it are the text's own tone, faint, a step
+   darker still (1.17:1, as Dark's), in the pane and on a sheet alike. Never the page's: that is a hole through the card, and
+   the tone of the foot's buttons, which these are not. */
 :is(html[data-mode="paper"], .pd[data-mode="paper"]) .ndv {
-  --u-step: var(--u-ground);
+  --u-step: color-mix(in srgb, var(--u-text) 8%, var(--u-surf));
 }
 .ndv-h {
   display: grid;
@@ -49,8 +50,10 @@
   min-height: var(--_ndv-i);
   overflow-wrap: anywhere;
 }
+/* Words on a mark's tone are in the first colour: the second falls under 4.5:1 there on a sheet in Light. */
 .ndv-st {
   margin-top: calc((var(--_ndv-i) - 24px) / 2);
+  color: var(--u-text);
 }
 .ndv-n {
   font: var(--u-t-bar);
@@ -59,15 +62,15 @@
   color: var(--u-text-2);
   font: var(--u-t-ui);
 }
-/* How it stands is told by its words and their weight, never by a colour or a dot: on the line now, the one to act on, in
-   the first colour and bold; signed out, over with, in bare words with no capsule, as an answered ask's are. */
+/* How it stands is told by its words and their weight, never by a colour or a dot: on the line now, the one to act on,
+   bold; signed out, over with, in bare words of the second colour with no capsule, as an answered ask's are. */
 .ndv[data-state="active"] .ndv-st {
-  color: var(--u-text);
   font-weight: 600;
 }
 .ndv[data-state="signed-out"] .ndv-st {
   padding: 0;
   background: none;
+  color: var(--u-text-2);
 }
 .ndv[data-state="signed-out"] .ndv-i > .u-ic {
   color: var(--u-text-2);
@@ -113,7 +116,7 @@
   height: 20px;
   border-radius: 22.5%;
   background: var(--u-step);
-  color: var(--u-text-2);
+  color: var(--u-text);
   font: 600 11px/20px var(--u-sans);
 }
 .ndv > .u-row.ndv-all {

@@ -135,16 +135,19 @@ const CARD = `(() => {
 })()`;
 /**
  * The card's look: a surface of its own, soft, with no outline and no shadow, and its state a capsule that can be told from
- * it in Dark and in Light alike: each is put on, read and taken off again before the page is next drawn.
+ * it in Dark and in Light alike, its words read on it: each is put on, read and taken off again before the page is next
+ * drawn. In Light it is the darker of the two: the page's own tone there would be a hole through the card.
  */
 const LOOK = `(() => {
   const c = document.querySelector(${J(`${OPEN} .ndv`)}), s = getComputedStyle(c), st = getComputedStyle(c.querySelector(".ndv-st"));
-  const lum = (rgb) => rgb.match(/[\\d.]+/g).slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  // A mixed colour is said in shares of one, any other in 255ths.
+  const lum = (said) => said.match(/[\\d.]+/g).slice(0, 3).map((v) => (v /= said.startsWith("color(") ? 1 : 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
   const wears = [...document.querySelectorAll("html, .pd[data-mode]")].map((el) => [el, el.dataset.mode]);
   const told = ["ink", "paper"].filter((mode) => {
     for (const [el] of wears) el.dataset.mode = mode;
-    const [dark, light] = [lum(s.backgroundColor), lum(st.backgroundColor)].sort((x, y) => x - y);
-    return (light + 0.05) / (dark + 0.05) >= 1.12;
+    const card = lum(s.backgroundColor), mark = lum(st.backgroundColor), words = lum(st.color);
+    const apart = (x, y) => (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+    return apart(card, mark) >= 1.12 && apart(words, mark) >= 4.5 && (mode === "ink" || mark < card);
   });
   for (const [el, mode] of wears) mode === undefined ? delete el.dataset.mode : (el.dataset.mode = mode);
   return { radius: s.borderTopLeftRadius, border: s.borderTopWidth, shadow: s.boxShadow, stands: s.backgroundColor !== "rgba(0, 0, 0, 0)", capsule: parseFloat(st.borderTopLeftRadius) >= 12, told };
