@@ -712,7 +712,9 @@ test("Dia's own page says Dia, never Dia Browser, as it is removed; every other 
   assert.match(P.removeSays(DIA, undefined, p, false, "Mac Studio").lead, /Other Dia profiles stay\.$/);
   assert.equal(P.removeSays(CAT.find((e) => e.id === "imessage"), undefined, { name: "Mac Studio" }, true, "Mac Studio").title, "Disconnect iMessage?");
   const go = /const go = async \(\) => \{[^]*?\n  \};/.exec(source(`${DIR}/Profile.tsx`))[0];
-  assert.match(go, /const name = backendName\(entry\);/);
+  assert.match(go, /const name = goesAs\(entry, p, others\(\)\);[^]*await /, "read before the call, as the rows go from under it");
+  assert.equal(P.goesAs(DIA, p, false), "Dia");
+  assert.deepEqual([false, true].map((others) => P.goesAs(YB, { name: "Chrome" }, others)), ["Your Browser", "Chrome"], "Chrome alone, where Dia stays connected");
   assert.doesNotMatch(go, /entry\.name/, "its toasts too");
 });
 
@@ -720,7 +722,7 @@ test("a profile's Remove waits for the profiles, as Disconnect does: one of two 
   const page = source(`${DIR}/Profile.tsx`);
   const remove = page.slice(page.indexOf("function Remove("));
   assert.match(remove, /if \(!rows\.profilesLoaded\(\)\) return;[^]*?const wasLast = last\(\);/, "before the last is told");
-  assert.match(remove, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{backendName\(props\.entry\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}\n\s+disabled=\{!rows\.profilesLoaded\(\)\}/);
+  assert.match(remove, /label=\{rows\.profilesLoaded\(\) && last\(\) \? `Disconnect \$\{goesAs\(props\.entry, props\.p, others\(\)\)\}` : pair\(\) \? "Revoke pairing" : "Remove profile"\}\n\s+disabled=\{!rows\.profilesLoaded\(\)\}/);
   assert.match(remove, /busy=\{busy\(\) \|\| !rows\.profilesLoaded\(\)\}/);
   assert.match(source(`${DIR}/Detail.tsx`), /const ok = \(\) => \(rows\.profilesLoaded\(\) \? says\(\)\.ok : "Disconnect"\);/, "and Disconnect is called that from the first");
 });

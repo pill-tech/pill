@@ -18,7 +18,7 @@ import { For, Show, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Facts, Fold } from "../../kit";
 import type { Fact } from "../../kit";
-import { LEVEL_WORD } from "./catalog";
+import { LEVEL_WORD, cap } from "./catalog";
 import type { ShutWhy } from "./Detail";
 import type { PluginEgressPort, PluginRuns, PluginSetupValue, PluginSignIn } from "./types";
 import "../../i18n/catalogs/en/settingsInline";
@@ -158,12 +158,15 @@ const hostOf = (url: string): string => {
   }
 };
 
+/** A machine as a value of its own: "Its machine" where it is not named yet, as the values beside it begin; a name as it is. */
+const machineValue = (machine: string): string => (machine === t("settingsInline.git.machine") ? cap(machine) : machine);
+
 /**
  * Where it runs, as a member reads it: its machine, or a hosted server's host, several on hosts of their own counted. A
  * host a profile fills in (`https://{endpoint}`) is not one yet: "Hosted server", its address whole in the details.
  */
 export function runsOn(r: Pick<PluginRuns, "mode" | "remote_mcp_url" | "remote_mcp_servers"> | undefined, machine: string): string {
-  if (r?.mode !== "remote_mcp") return machine;
+  if (r?.mode !== "remote_mcp") return machineValue(machine);
   const hosts = new Set(servers(r).map(hostOf));
   if (hosts.size > 1) return t("settingsInline.pluginRuns.hostedServers", { n: hosts.size });
   const host = [...hosts][0];
@@ -513,7 +516,7 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
       others.push(...(runs.network_hosts.length ? lines(t("settingsInline.isolatedVms.network"), runs.network_hosts.map(code), { help: NETWORK_HELP() }) : [{ k: t("settingsInline.isolatedVms.network"), v: runs.offline ? t("settingsInline.pluginRuns.networkNone") : NETWORK_NONE() }]), ...lines(t("settingsInline.pluginRuns.extraPorts"), (runs.egress_ports ?? []).map((p) => portLine(portSays(p))), { help: PORTS_HELP() }));
     }
   }
-  if (hosted) file.push({ k: t("settingsInline.projectPage.machine"), v: opts.machine });
+  if (hosted) file.push({ k: t("settingsInline.projectPage.machine"), v: machineValue(opts.machine) });
   if (opts.file) file.push({ k: t("settingsInline.skills.file"), v: slashed(opts.file), long: true });
   if (opts.hash) file.push({ k: t("settingsInline.pluginRuns.checksum"), v: hashed(opts.hash), long: true, ...(opts.hashHelp ? { help: opts.hashHelp } : {}) });
   return [
