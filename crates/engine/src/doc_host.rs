@@ -12361,6 +12361,21 @@ mod sent_message_tests {
         rig.close().await;
     }
 
+    /// And when a restart sends it again, below its cut.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_sent_again_by_a_restart_keeps_who_sent_it() {
+        let rig = Rig::new();
+        for (id, by_agent) in [("m-1", true), ("m-2", false)] {
+            let first = SessionMessageEntry { by_agent, ..rig.handle.user_entry(id, "first", now_ms()) };
+            rig.handle.doc.push_message(&first).unwrap();
+            let fork = zeron_doc::FreshFork { through: Some(id.into()), pending: true, prior: None };
+            assert!(rig.handle.resend_user_message(&fork, id, "again", now_ms()).unwrap().is_some(), "{id}: the premise");
+            assert_eq!(rig.shown("again").last().map(String::as_str), Some(id));
+            assert_eq!(rig.handle.doc.read_entry(id).unwrap().unwrap().by_agent, by_agent, "{id}");
+        }
+        rig.close().await;
+    }
+
     /// A message that doesn't say who sent it (an older engine wrote it) is
     /// not an agent's to say again, unless it is headed as one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
