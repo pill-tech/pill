@@ -764,6 +764,14 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const last = () => profilesOf(rows.profiles(), props.entry.id).length <= 1;
   /** Dia still connected, on Chrome's page: Dia's own already goes by its own name. */
   const others = () => unifiedChildrenOf(props.entry.id).some((id) => !!connectionOf(rows.connections(), id));
+  /**
+   * Where the last one's Disconnect goes back to: Your Browser's page while another browser on it stays connected, from
+   * Chrome's page or Dia's, as with one of two paired; else the list.
+   */
+  const back = (): string[] => {
+    const page = shownAs(props.entry.id);
+    return unifiedIds(page).some((id) => id !== props.entry.id && !!connectionOf(rows.connections(), id)) ? [page] : [];
+  };
   const says = () => removeSays(props.entry, props.k, props.p, last(), props.here, others());
   const uses = () =>
     props.places
@@ -781,6 +789,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     if (!rows.profilesLoaded()) return;
     const name = goesAs(entry, p, others());
     const wasLast = last();
+    const to = wasLast ? back() : [entry.id];
     const paired = pair();
     setBusy(true);
     const stayed = late.pressed();
@@ -803,7 +812,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     const left = leftAfter(entry, k, [p], a, here);
     if (earlier.length) toast(doneSays(name, [...earlier, { names: p.name, one: true, left, of: entry.id }]));
     else toast(left ? noteAfter(done, left.trim()) : done);
-    if (still) props.go("integrations", wasLast ? [] : [entry.id]);
+    if (still) props.go("integrations", to);
   };
   return (
     <>

@@ -9,7 +9,8 @@
 // - A card's icon and chevron stand on the first line of a title that wraps, on a phone, an iPad and a desktop, and a
 //   request's page has its title whole.
 // - Dia disconnected on its own page takes down "Dia is still connected.", and says itself what that one left behind.
-// - Chrome disconnected on its own page says "Chrome" while Dia stays connected, "Your Browser" where it is the only one.
+// - Chrome disconnected on its own page says "Chrome" while Dia stays connected, "Your Browser" where it is the only one;
+//   and goes back to Your Browser's page while another browser there stays connected, from Dia's page too, else to the list.
 // - Allow again keeps the label the member gave; a profile with none is given the machine's.
 // - Health says "Other browsers" where Dia works and no other browser is paired; alone, Your Browser names nothing.
 // - An offer never says no machine is connected before the machines have come, and says so once they have and none is.
@@ -392,6 +393,8 @@ test("Chrome disconnected on its own page with Dia still connected goes by its o
     assert.ok(await until(() => !conns(hub, "your-browser").length), "Chrome gone");
     assert.ok(await until(async () => (await toastsOf(app)).trim() === "Chrome disconnected"), `alone, its refusal gone: ${await toastsOf(app)}`);
     assert.equal(conns(hub, "dia").length, 1, "Dia still connected");
+    assert.ok(await until(async () => (await titleOf(app)) === "Your Browser"), `back to the page Dia is still on: ${await titleOf(app)}`);
+    assert.ok(await until(async () => /Dia/.test(await section(app, "Profiles")) && !/Chrome/.test(await section(app, "Profiles"))), await section(app, "Profiles"));
     step("Dia gone too, Chrome paired again: the only one, so Your Browser goes with it");
     must(hub, "integration.disconnect", { connection: conns(hub, "dia")[0].id });
     connect(hub, "your-browser", studio);
@@ -403,6 +406,20 @@ test("Chrome disconnected on its own page with Dia still connected goes by its o
     assert.ok(await until(async () => /^Disconnect Your Browser\?/.test(await dialogOf(app)) && ONLY.test(await dialogOf(app))), await dialogOf(app));
     await press(app, DIALOGS, /^Disconnect$/);
     assert.ok(await until(async () => (await toastsOf(app)).trim() === "Your Browser disconnected"), await toastsOf(app));
+    assert.ok(await until(async () => (await titleOf(app)) === "Integrations"), `none left there, so the list: ${await titleOf(app)}`);
+    step("Dia's own page with Chrome connected: back to Your Browser's too, Chrome still on it");
+    connect(hub, "your-browser", studio);
+    browser(hub, studio, "Chrome", "chrome-e2e");
+    connect(hub, "dia", studio);
+    dia(hub, studio);
+    signIn(hub);
+    await load(app, studio, { stay: true });
+    await pageOf(app, "Dia", "dia", profs(hub, "dia")[0].slug);
+    await press(app, ".us-page", /^Disconnect Dia$/);
+    await press(app, DIALOGS, /^Disconnect$/);
+    assert.ok(await until(async () => (await toastsOf(app)).trim() === "Dia disconnected"), await toastsOf(app));
+    assert.ok(await until(async () => (await titleOf(app)) === "Your Browser"), await titleOf(app));
+    assert.ok(await until(async () => /Chrome/.test(await section(app, "Profiles")) && !/Dia/.test(await section(app, "Profiles"))), await section(app, "Profiles"));
   } finally {
     await app.close();
   }
