@@ -16,6 +16,8 @@
 //   7. An Inbox its askers emptied never says All clear, however lately a key was pressed; nor does a Quick review.
 //   8. A file from the Side Panel to Expanded, to Compare and back: the same mount all the way, nothing named or marked
 //      after; so too where the browser has no view transitions.
+//   9. A real press, a mouse's or a finger's, that comes while the file is still being carried there is not lost: it ends
+//      the move, and is what was pressed.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -242,6 +244,133 @@ test("a file goes between the Side Panel, Expanded and Compare as one mount, wit
       }
     });
   }
+});
+
+/** What each press the browser itself made came down on, heard before the app hears it: `<html>` while a move holds the page. */
+const HEARD = `window.__came = []; window.addEventListener('pointerdown', (e) => e.isTrusted && window.__came.push({ held: e.target === document.documentElement, during: document.documentElement.dataset.morph ?? null }), true);`;
+/** Long enough that a slow machine's press is still during it: only how long it is differs from a person's. */
+const SLOW = `(() => { const s = document.createElement('style'); s.textContent = 'html[data-morph]::view-transition-group(*),html[data-morph]::view-transition-old(*),html[data-morph]::view-transition-new(*){animation-duration:6s !important}'; document.head.append(s); return true; })()`;
+
+test("a real press while a file is carried ends the move and is what was pressed", { timeout: 300_000 }, async (t) => {
+  for (const [how, width, height, finger] of [["a mouse", 1440, 900, false], ["a finger on an iPad on its side", 1194, 834, true]]) {
+    await t.test(how, async (t) => {
+      const app = await opened(t, { width, height, finger, also: HEARD });
+      try {
+        await thread(app);
+        await app.run(SLOW);
+        const CLOSE = `document.querySelector('section.dlv .dlv-bar .dlv-close')`;
+        const VIEW = `document.querySelector('section.dlv .dlv-canvas[data-side=main] .dla-viewport')`;
+        const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
+        const placed = (p) => `!!document.querySelector('section.dlv[data-placement=${p}] .dla-stage:not([data-wait])')`;
+        const middle = (sel) => app.run(`(() => { const r = ${sel}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        const mouse = (type, p) => app.send("Input.dispatchMouseEvent", { type, ...p, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+        const pressed = async (sel) => {
+          const p = await middle(sel);
+          if (finger) return void (await touchTo(app, "touchStart", [p.x, p.y]), await sleep(40), await touchTo(app, "touchEnd"));
+          for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(type, p);
+        };
+        /** Part way there: the pictures of the page are moving over it. */
+        const during = async (move) => {
+          await app.until(`${placed(move.split("-")[1])} && document.documentElement.dataset.morph === ${J(move)} && document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith('::view-transition') && a.playState === 'running')`, 10_000);
+          await sleep(120);
+        };
+        const came = () => app.run(`window.__came.at(-1)`);
+        const over = async () => {
+          await app.until(`!document.documentElement.hasAttribute('data-morph')`, 20_000);
+          assert.equal(await app.run(`[...document.querySelectorAll('*')].filter((e) => e.style?.viewTransitionName).length`), 0, "nothing left named");
+        };
+        const panel = async () => {
+          if (!(await app.run(placed("panel")))) await app.run(`${POSTER}.querySelector('img').click()`);
+          await app.until(placed("panel"), 20_000);
+          await over();
+          await sleep(500);
+        };
+        const gone = `!document.querySelector('section.dlv[data-placement=fullpage]')`;
+
+        // Expanded, and Back at once: three times over, as it was lost three times of three.
+        for (let i = 0; i < 3; i++) {
+          await panel();
+          await pressed(button(/^Expand/));
+          await during("panel-fullpage");
+          await pressed(CLOSE);
+          await app.until(gone, 3000);
+          assert.deepEqual(await came(), { held: true, during: "panel-fullpage" }, "it came while the page was held");
+        }
+
+        // To Compare and back, and beside again, each pressed before the last has landed; then the picture itself.
+        await panel();
+        await pressed(button(/^Expand/));
+        await during("panel-fullpage");
+        await pressed(button(/^Compare/));
+        await app.until(placed("compare"), 3000);
+        assert.deepEqual(await came(), { held: true, during: "panel-fullpage" });
+        await during("fullpage-compare");
+        await pressed(button(/^Compare/));
+        await app.until(placed("fullpage"), 3000);
+        assert.deepEqual(await came(), { held: true, during: "fullpage-compare" });
+        await during("compare-fullpage");
+        await pressed(button(/^Show beside/));
+        await app.until(placed("panel"), 3000);
+        assert.deepEqual(await came(), { held: true, during: "compare-fullpage" });
+        await during("fullpage-panel");
+        await pressed(VIEW);
+        await app.until(placed("fullpage"), 3000);
+        assert.deepEqual(await came(), { held: true, during: "fullpage-panel" }, "the picture beside, pressed, is Expanded");
+
+        if (!finger) {
+          // Each of its events once, on what is there; the keys go with it, as with any press.
+          await during("panel-fullpage");
+          await app.run(`(() => { window.__got = []; for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) document.addEventListener(type, (e) => window.__got.push(type + (${VIEW}.contains(e.target) ? '' : ' elsewhere')), true); return true; })()`);
+          await pressed(VIEW);
+          await sleep(300);
+          assert.deepEqual(await app.run(`window.__got`), ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]);
+          assert.equal(await app.run(`document.activeElement === ${VIEW}`), true, "it has the keys");
+          await over();
+
+          // Slid off Back before it is let go: nothing was pressed.
+          await pressed(button(/^Show beside/));
+          await panel();
+          await pressed(button(/^Expand/));
+          await during("panel-fullpage");
+          const p = await middle(CLOSE);
+          await mouse("mouseMoved", p);
+          await mouse("mousePressed", p);
+          const off = { x: p.x + 300, y: p.y + 300 };
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...off, button: "left", buttons: 1 });
+          await mouse("mouseReleased", off);
+          await sleep(500);
+          assert.deepEqual(await came(), { held: true, during: "panel-fullpage" });
+          assert.equal(await app.run(placed("fullpage")), true, "still Expanded");
+        }
+        await over();
+      } finally {
+        await app.close();
+      }
+    });
+  }
+
+  // A phone's file slides in with no picture of the page over it: a press is the page's own all the way.
+  await t.test("a finger on a phone", async (t) => {
+    const app = await opened(t, { width: 390, height: 844, finger: true, also: HEARD });
+    try {
+      await thread(app);
+      await app.run(`${POSTER}.scrollIntoView({ block: 'center' })`);
+      await sleep(700);
+      await app.run(`${POSTER}.querySelector('img').click()`);
+      await app.until(`!!document.querySelector('section.dlv[data-placement=mobile]')`, 10_000);
+      await touchTo(app, "touchStart", [195, 420]);
+      await touchTo(app, "touchEnd");
+      assert.deepEqual(await app.run(`window.__came.at(-1)`), { held: false, during: null });
+      await app.until(`!!document.querySelector('section.dlv[data-placement=mobile] .dla-stage:not([data-wait]) .dla-img')`, 20_000);
+      await sleep(700);
+      const p = await app.run(`(() => { const r = document.querySelector('section.dlv .dlv-bar .dlv-close').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+      await touchTo(app, "touchStart", p);
+      await touchTo(app, "touchEnd");
+      await app.until(`!document.querySelector('section.dlv[data-placement=mobile]')`, 5000);
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 // ------------------------------------------------------------------------------------------------ whose hand it was
