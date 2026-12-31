@@ -10,6 +10,7 @@
 //! its matcher then goes by every word of it ([`left_unread`]), so what may
 //! be the profile's is never missed for being read wrong.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -54,11 +55,10 @@ pub(super) struct Script<'a> {
     /// Every other object it writes that names an integration: what a run
     /// left unread may be given.
     pub objects: Vec<Run<'a>>,
-    /// [`Self::rest`] with the integration each of [`Self::objects`] names
-    /// blanked: what is left to tell by its words (an object in a string).
-    /// Empty where no run is left unread.
-    pub untold: String,
-    /// The strings [`Self::rest`] keeps, trimmed.
+    /// Each string [`Self::rest`] keeps, whole, any escape in it as written:
+    /// a run left unread may be given an object in one. Empty where no run is.
+    pub strings: Vec<Cow<'a, str>>,
+    /// Of the strings [`Self::rest`] keeps, those just as written, trimmed.
     pub texts: Vec<&'a str>,
 }
 
@@ -224,27 +224,42 @@ impl<'a> Words<'a> {
             blank.extend(words.said_by(open, &fields, end));
             runs.push(run);
         }
-        let (mut objects, mut told) = (Vec::new(), Vec::new());
+        let mut objects = Vec::new();
         if unread {
-            for at in (0..words.tokens.len()).filter(|at| words.mark(*at, b'{') && !taken.contains(at)) {
-                let Some((fields, _)) = words.object(at) else { continue };
-                let Some(run) = words.run(&fields) else { continue };
-                objects.push(run);
-                told.extend(fields.iter().filter(|field| words.text(field.key) == "integration").map(|field| words.span(field.key..field.value.end)));
-            }
+            let others = (0..words.tokens.len()).filter(|at| words.mark(*at, b'{') && !taken.contains(at));
+            objects.extend(others.filter_map(|at| words.run(&words.object(at)?.0)));
         }
         let mut rest = code.as_bytes().to_vec();
         for gone in &blank {
             rest[gone.clone()].fill(b' ');
         }
-        let mut untold = if unread { rest.clone() } else { Vec::new() };
-        for gone in told {
-            untold[gone].fill(b' ');
-        }
-        let (rest, untold) = (String::from_utf8(rest).ok()?, String::from_utf8(untold).ok()?);
+        let rest = String::from_utf8(rest).ok()?;
         let kept = |at: &Range<usize>| rest[at.clone()] == code[at.clone()];
         let texts = words.tokens.iter().filter(|token| token.kind == Kind::Text { plain: true } && kept(&token.at)).map(|token| code[token.at.clone()].trim()).collect();
-        Some((Script { rest, runs, unread, objects, untold, texts }, relayed))
+        let mut strings = Vec::new();
+        if unread {
+            strings.extend((0..words.tokens.len()).filter(|at| kept(&words.tokens[*at].at)).filter_map(|at| words.string(at)));
+        }
+        Some((Script { rest, runs, unread, objects, strings, texts }, relayed))
+    }
+
+    /// The string begun at `at`, whole: a template's pieces as one, what is
+    /// filled in between them left out. None for a piece that is not its
+    /// first.
+    fn string(&self, at: usize) -> Option<Cow<'a, str>> {
+        let bytes = self.code.as_bytes();
+        let begun = &self.tokens[at];
+        if !matches!(begun.kind, Kind::Text { .. }) || bytes[begun.at.start - 1] == b'}' {
+            return None;
+        }
+        let (mut string, mut at) = (Cow::Borrowed(self.text(at)), at);
+        // A piece ends at its template's next `${`, any other string at its
+        // quote; the next piece follows the `}` that closes it.
+        while bytes.get(self.tokens[at].at.end) == Some(&b'$') {
+            at = self.closes(at + 1)? + 1;
+            string.to_mut().push_str(self.text(at));
+        }
+        Some(string)
     }
 
     /// What the object at `open..end`, a run's, says in full: all of it, or

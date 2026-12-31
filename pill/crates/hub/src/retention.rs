@@ -484,8 +484,9 @@ impl Matcher {
     /// script is its name, or says it (`'{"profile":"work"}'`); where none
     /// does, only the run's steps can say. Runs not given their arguments in
     /// their own call are told together, by all the script says outside the
-    /// ones that are; a default one also by each object apart, since another
-    /// profile may be said beside it.
+    /// ones that are; a default one also by each string alone, since another
+    /// profile may be said beside it. Never by the code between them: what an
+    /// object there says is its own ([`script::Script::objects`]).
     fn script(&self, script: &script::Script<'_>) -> bool {
         // All the script says, so the same for each run: read once, where
         // one needs it.
@@ -502,7 +503,7 @@ impl Matcher {
         if !script.unread || !(script.rest.contains(&self.integration_id) || script.runs.iter().any(|run| run.integration == self.integration_id)) {
             return false;
         }
-        script.objects.iter().any(ran) || self.runs_say(&script.rest) || *written || (self.include_bare && self.bare(&script.untold))
+        script.objects.iter().any(ran) || self.runs_say(&script.rest) || *written || (self.include_bare && script.strings.iter().any(|string| self.bare(string)))
     }
 
     /// One profile's, of `code` (in lowercase) that cannot be read as a
@@ -523,14 +524,13 @@ impl Matcher {
         if runs.iter().any(|run| self.run_is(run, || *written)) {
             return true;
         }
-        unread && (*written || (self.include_bare && self.bare(&rest)))
+        unread && (*written || (self.include_bare && rest.split(['{', '}']).any(|object| self.bare(object))))
     }
 
-    /// Whether `code` (in lowercase) has an object of the integration that
-    /// names no profile: the bare one's.
-    fn bare(&self, code: &str) -> bool {
-        let id = Some(self.integration_id.as_str());
-        code.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && names_none(object))
+    /// Whether `words` (in lowercase), an object's or a string's, say the
+    /// integration and name no profile: the bare one's.
+    fn bare(&self, words: &str) -> bool {
+        said(words, "integration").contains(&Some(self.integration_id.as_str())) && names_none(words)
     }
 
     /// One profile's: whether `code` (in lowercase) names one of its
