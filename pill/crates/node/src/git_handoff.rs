@@ -645,8 +645,10 @@ fn busy_path_by(git: Git, own: &Path, target: &FetchTarget) -> PathBuf {
             let git = git.reading_within(own);
             let told = |dir: Result<Option<PathBuf>, String>| dir.ok().flatten().and_then(unmoved);
             // (A linked worktree's Git folder may well be outside `own`. Its
-            // top is never but a folder `path` is in.)
-            told(git.common_dir(path)).or_else(|| told(git.toplevel(path)).filter(|top| path.starts_with(top))).unwrap_or_else(|| path.clone())
+            // top is never but a folder `path` is in, and one above `own`
+            // would keep other threads' fetches waiting: at `/`, every one.)
+            let top = || told(git.toplevel(path)).filter(|top| path.starts_with(top) && top.starts_with(own));
+            told(git.common_dir(path)).or_else(top).unwrap_or_else(|| path.clone())
         }
         FetchTarget::EmptyDir(path) => path.clone(),
     }
@@ -2012,6 +2014,36 @@ mod tests {
             assert_eq!(told.canonicalize().unwrap(), outside.join(".git"), "{swapped}: what git told leads there by now");
             assert_eq!(held.unwrap(), own.join("repo"), "{swapped}");
             let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Nor any folder above the thread's own, `/` least of all, which every
+    /// fetch on the node would wait for: a worktree is led there as git is about
+    /// to tell its top. (That is asked where the Git folder it shares is not
+    /// found: this one's name ends in a space, which is lost as git's words are
+    /// read.)
+    #[cfg(unix)]
+    #[test]
+    fn a_fetch_led_above_the_threads_own_folder_holds_no_folder_there() {
+        type Asked = fn(&Git, &Path, &Path) -> PathBuf;
+        let told: Asked = |git, own, wt| git.clone().reading_within(own).toplevel(wt).unwrap().unwrap();
+        let held: Asked = |git, own, wt| busy_path_by(git.clone(), own, &FetchTarget::ExistingRepo(wt.to_path_buf()));
+        for to_root in [true, false] {
+            for (asked, kept) in [(told, false), (held, true)] {
+                let root = tmp("busy-above");
+                let (own, wt) = (root.join("own"), root.join("own/wt"));
+                std::fs::create_dir_all(&own).unwrap();
+                sh(&own, &["init", "-q", "--bare", "x.git "]);
+                let bare = own.join("x.git ");
+                let first = sh(&bare, &["commit-tree", "-m", "first", "4b825dc642cb6eb9a060e54bf8d69288fbee4904"]);
+                sh(&bare, &["worktree", "add", "-q", "-b", "one", wt.to_str().unwrap(), &first]);
+                assert_eq!(within_for_fetch(&own, Some("wt")).unwrap(), FetchTarget::ExistingRepo(wt.clone()));
+                let above = if to_root { PathBuf::from("/") } else { root.clone() };
+                let mut said = None;
+                as_git_reads(&own, "--show-toplevel", || swap(&wt, &above), || (), |git| said = Some(asked(git, &own, &wt)));
+                assert_eq!(said.unwrap(), if kept { wt } else { above }, "kept {kept}, to `/` {to_root}");
+                let _ = std::fs::remove_dir_all(root);
+            }
         }
     }
 
