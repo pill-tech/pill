@@ -336,9 +336,29 @@ test("the thread pane (a phone's too) and, beside a sidebar, the sidebar's head 
   assert.match(watch, /const measure = \(ps: Iterable<Element>\) => \{\s*const read = \[\.\.\.ps\]\.filter\(\(p\) => p\.isConnected\)\.map\(\(p\) => \(\{ p, box: contentBox\(p\) \}\)\);\s*for \(const \{ p, box \} of read\) \{\s*mark\(p, box\);/, "a pane out of the page is not measured, and every pane is read before one is marked");
   // A thread pane is marked on a phone too; the head and Inbox's are not.
   assert.match(watch, /if \(!wide && !el\.classList\.contains\("th"\)\) \{/, "a phone's thread pane is marked");
-  // No twin of the pane's steps is a wide pane's alone: each reads the pane on every surface.
-  for (const f of sheets) assert.doesNotMatch(f.css, /:not\(\.phn\)>\.th\[data-pw/, `${f.name}: a pane's token rule for every surface`);
+  // No twin of the pane's steps is a wide pane's alone: each reads the pane on every surface. But for the steps that stand
+  // for no container query and are meant for a wide pane only (`WIDE_ONLY`), each named whole.
+  const steps = sheets.flatMap((f) => cssRules(stripCss(f.css)).flatMap((r) => selItems(r.sel).map((it) => ({ it, rule: `${[f.name, ...r.ctx, it].join(" ")}{${declKey(r.decl)}}` }))));
+  assert.deepEqual(steps.filter((s) => WIDE_STEP.test(s.it)).map((s) => s.rule), WIDE_ONLY, "a pane's token rule for every surface, but for the wide pane's own");
+  // The phone's own step for the same part, on every surface: without it a phone would never drop the time.
+  assert.ok(steps.some((s) => s.rule === `design/exec-location.css .th[data-pw~="le359.98"] ${RUN_TIME}`), "a phone's turn time has its own step");
 });
+
+/** A selector that reads a pane's token beside a sidebar alone, never on a phone. */
+const WIDE_STEP = /:not\(\.phn\)\s*>\s*\.th\[data-pw/;
+/** A turn's time beside an Agent-Managed server's pill in the thread's header, stepping out (exec-location.css). */
+const RUN_TIME = ".thh .th-q:has(>.exw>.exl-am)>.th-el{display:none}";
+/**
+ * The steps of the pane that are a wide pane's alone, by design. A wide head's pill says the integration's name and a
+ * finger's has Find beside it, so the time steps out sooner there; a phone's head leaves the name out and keeps the time
+ * down to 360px (exec-location-fit.test.mjs measures both). Nothing else goes here: a twin of a container query is for
+ * every surface.
+ */
+const WIDE_ONLY = [
+  `design/exec-location.css .app:not(.phn)>.th[data-pw~="le389.98"] ${RUN_TIME}`,
+  `design/exec-location.css @media (max-width:1199.98px) .app:not(.phn)>.th[data-pw~="le460"] ${RUN_TIME}`,
+  `design/exec-location.css @media (pointer:coarse) .app:not(.phn)>.th[data-pw~="le479.98"] ${RUN_TIME}`,
+];
 
 /**
  * What a thread's breakpoint ratchet counts as the pane's (below). The thread pane is no query container, on any
@@ -367,11 +387,12 @@ const THREAD = {
   // nothing. Parentheses are read two deep; any deeper, the rule is caught.
   // All of it only where the query is unnamed and of the width alone (`unnamedQueries`): `@container th (…)`, a
   // `(max-height:…)` or an `(orientation:…)` never reads an unnamed `inline-size` container.
-  // And so does what is inside a phone's computer use fold (cua-preview.css `.cua-fold:not(.lsp){container-type:
-  // inline-size}`, held below), by the fold's name or by its button's while that holds the pill: only this fold's does.
+  // And so does what is inside a phone's fold, computer use's or a live session's (cua-preview.css `.cua-fold:not(.lsp)`
+  // and `.cua-fold.lsp`, each `{container-type:inline-size}`, held below), by the fold's name, said which of the two, or
+  // by its button's while that holds the pill: only computer use's does.
   own: new RegExp(
     String.raw`\.(?:ask|dlv)(?![\w-])` +
-      String.raw`|^(?:\.cua-fold:not\(\.lsp\)|\.cua-fb:has\(>\.cua-pill\))(?:\s*>\s*|\s+)[^\s+~>]` +
+      String.raw`|^(?:\.cua-fold(?::not\(\.lsp\)|\.lsp)|\.cua-fb:has\(>\.cua-pill\))(?:\s*>\s*|\s+)[^\s+~>]` +
       String.raw`|^(?:[^()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*?\.lsp-big(?![\w-])` + // `.lsp-big`, in no parentheses or brackets
       String.raw`(?:[^\s>+~()[\]]|\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\))*` + // the rest of its compound
       String.raw`(?:\s*>\s*|\s+)[^\s+~>]`, // then a child or a descendant, no sibling
@@ -477,13 +498,18 @@ test("a thread's breakpoint is a token: no container query on the pane's parts g
     "cua-preview.css's `.lsp-big{container-type:inline-size}`, under no at-rule: without it THREAD.own's `.lsp-big` goes",
   );
   assert.deepEqual(allSheets().flatMap((f) => lspBigResets(f.css).map((r) => `${f.name} ${r}`)), [], "no rule makes `.lsp-big` no size container");
-  // The computer use fold's too: always a container, never taken back, and a pill in a `.cua-fb` is in that fold alone.
+  // The folds' too, computer use's and a live session's: each always a container, never taken back, and a pill in a
+  // `.cua-fb` is in computer use's alone.
   const folds = allSheets().flatMap((f) => foldContainers(f.css).map((r) => `${f.name} ${r}`));
-  assert.deepEqual(folds, ["thread/cua-preview.css .cua-fold:not(.lsp){container-type:inline-size}"], "the fold's one container rule, under no at-rule");
+  assert.deepEqual(
+    folds,
+    ["thread/cua-preview.css .cua-fold:not(.lsp){container-type:inline-size}", "thread/cua-preview.css .cua-fold.lsp{container-type:inline-size}"],
+    "each fold's one container rule, under no at-rule",
+  );
   const fb = (f) => src(`thread/${f}`).match(/<button type="button" class="cua-fb"[\s\S]*?<\/button>/g) ?? [];
   assert.deepEqual([fb("CuaPreview.tsx").length, fb("LiveSessionPreview.tsx").length], [1, 1], "each fold's button");
   assert.match(fb("CuaPreview.tsx")[0], /\{pillEl\(\)\}/);
-  assert.doesNotMatch(fb("LiveSessionPreview.tsx")[0], /pill|failedEl/i, "a live session's fold (`.lsp`, no container) keeps its pill out of its button");
+  assert.doesNotMatch(fb("LiveSessionPreview.tsx")[0], /pill|failedEl/i, "a live session's fold (`.lsp`) keeps its pill out of its button");
   // Each dead entry still names a rule there is (one gone is taken off the list), and what makes it dead still holds.
   const all = unnamedQueries({ ...THREAD, dead: [] }).found;
   for (const d of THREAD.dead) assert.ok(all.includes(d), `${d} is still there`);
@@ -545,9 +571,12 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
       ":not(.lsp-big .cua-hd)>.cua-h",
       ".cua:has(.lsp-big>.cua-hd)",
       ".lsp-big-other>.cua-hd",
-      // The computer use fold itself, its sibling, any fold (a live session's is no container), and a button with no pill.
+      // Either fold itself (no element is its own container), its sibling, a fold not said which, and a button with no pill.
       ".cua-fold:not(.lsp)",
       ".cua-fold:not(.lsp)+.cua-hd",
+      ".cua-fold.lsp",
+      ".cua-fold.lsp+.cua-hd",
+      ".cua-fold.lsp-other>.cua-fh",
       ".cua-fold>.cua-fh",
       ".cua-fb:has(>.cua-pill)",
       ".cua-fb>.ic",
@@ -573,7 +602,7 @@ test("the thread ratchet catches a step on any of the pane's parts that has no t
   // Nor is what is inside an enlarged live session: it reads `.lsp-big`, its own container.
   for (const sel of [".lsp-big>.cua-hd", ".lsp-big .cua-hd", ".lsp-big[data-foo] > .cua-hd", ".th .lsp-big:not(.a, :is(.b))>.cua-hd", ".lsp-big>.cua-hd + .cua-pic"])
     assert.deepEqual(probe("thread/zz/probe.css", `@container (max-width:520px){${sel}{padding:0}}`), [], `${sel} reads .lsp-big`);
-  for (const sel of [".cua-fold:not(.lsp)>.cua-fh", ".cua-fold:not(.lsp) .cua-stop", ".cua-fb:has(>.cua-pill)>.ic"])
+  for (const sel of [".cua-fold:not(.lsp)>.cua-fh", ".cua-fold:not(.lsp) .cua-stop", ".cua-fold.lsp>.cua-fh>.cua-fb>.ic", ".cua-fold.lsp .cua-fh", ".cua-fb:has(>.cua-pill)>.ic"])
     assert.deepEqual(probe("thread/zz/probe.css", `@container (max-width:327px){${sel}{padding:0}}`), [], `${sel} reads the fold`);
   // That container answers an unnamed query of the width alone, however it is written. Asked another's name, or anything
   // but the width, what is inside it is caught as the pane's.
