@@ -162,7 +162,7 @@ test("a new discussion carrying a reference and a comment opens at once, and rol
 
     step("nothing set up (not_set_up): back to the draft, whole, and the hub asked again");
     await compose();
-    await app.run(answers({ create: { ok: false, rejected: { why: "not_set_up", reason: "Connect a harness and an account to run this", needs: ["harness"] } }, attached: { ok: false, reason: "no such thread" }, delay: 600 }));
+    await app.run(answers({ create: { ok: false, rejected: { why: "not_set_up", reason: "Connect a harness to run this", needs: ["harness"] } }, attached: { ok: false, reason: "no such thread" }, delay: 600 }));
     await send();
     await app.until(`location.hash.includes('/t/')`, 1_200);
     await app.until(ON_NEW, 10_000);

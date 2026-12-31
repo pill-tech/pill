@@ -3816,12 +3816,15 @@ impl WayIn {
         }
         default_short_desc(&mut envelope.command);
         // A member's thread at Home that names nothing to run on, with
-        // nothing set up (no harness added, no account, no default model):
-        // refused in words, so no thread is made that can never run.
+        // nothing set up (no harness added, no provider or account, no
+        // default model): refused in words, so no thread is made that can
+        // never run.
         if let (Command::ThreadCreate(create), Actor::Member { .. }) = (&envelope.command, &envelope.actor) {
             let names_nothing = create.project.is_none() && create.role.is_none() && create.model.is_none() && create.harness.is_none() && create.parent.is_none() && create.target.is_none() && create.place.is_none();
             // The same needs `hub.status` says: a harness the hub was given
-            // (`PILL_HUB_HARNESS`) is one, but an account is still needed.
+            // (`PILL_HUB_HARNESS`) is one, but a provider or an account is
+            // still needed (an added harness on pill-router, connected and
+            // on, has its provider).
             if names_nothing {
                 // Small config look-ups (the default model, harnesses,
                 // accounts): on the point look-up readers, so a Home
