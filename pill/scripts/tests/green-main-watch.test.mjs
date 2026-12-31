@@ -1801,6 +1801,21 @@ test("CI parity: pill-node's vault_fill tests in a real Chrome", () => {
   assert.ok(job.includes(`run: ${command}\n`), command);
 });
 
+test("vault-fill-chrome.sh runs every ignored vault_fill test, in CHROME, else PILL_CHROME_BIN", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "vault-fill-chrome-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A cargo that says what it was given, and that `ran` tests passed.
+  writeFileSync(join(dir, "cargo"), '#!/bin/sh\necho "chrome=$CHROME args=$*"\necho "test result: ok. $RAN passed; 0 failed"\n');
+  chmodSync(join(dir, "cargo"), 0o755);
+  const run = (env, ran = 1) => spawnSync("bash", [join(dirname(SCRIPT), "ci/vault-fill-chrome.sh")], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, RAN: String(ran), ...env } });
+  const both = run({ CHROME: "/a/chrome", PILL_CHROME_BIN: "/b/chrome" });
+  assert.equal(both.status, 0, both.stderr);
+  assert.match(both.stdout, /^chrome=\/a\/chrome args=test --locked --lib vault_fill:: -- --ignored /m);
+  assert.match(run({ PILL_CHROME_BIN: "/b/chrome" }).stdout, /^chrome=\/b\/chrome /m);
+  assert.match(run({ CHROME: "", PILL_CHROME_BIN: "/b/chrome" }).stdout, /^chrome=\/b\/chrome /m);
+  assert.equal(run({ CHROME: "/a/chrome" }, 0).status, 1, "no test ran");
+});
+
 test("every built-in step can have an incident open at once, inside the hub's 32 labels a post", () => {
   assert.ok(BUILTIN_STEPS.filter((s) => s !== "verify-cmd").length <= MAX_STEP_INCIDENTS, "a new step wants room: raise MAX_STEP_INCIDENTS");
   const lockLabels = 6; // kind, lock, holder, run, claimed_at, head

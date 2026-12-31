@@ -2485,7 +2485,7 @@ mod tests {
 
     /// Nor is anything of it told: where the `.git` of a checkout elsewhere
     /// leads, be there a repository or none, is git's to say, and not ours. (The
-    /// same git, kept to no folder, says it each time.)
+    /// same git, kept to no folder, follows it each time.)
     #[cfg(unix)]
     #[test]
     fn a_folder_swapped_for_a_checkout_as_git_runs_does_not_tell_where_that_leads() {
@@ -2519,13 +2519,18 @@ mod tests {
                             said = format!("{:?}", apply_with(&git, &f.dir, false, &order, || Ok(Landing { folder: at.clone(), undo: None, _busy: None })));
                         },
                     );
+                    // From 2.56 git names the `.git` file it followed, not where
+                    // that leads. Only the one elsewhere is a file (`repo`'s own is
+                    // a folder), so it says this once led out, and only then.
+                    let followed = said.contains(&format!("gitfile does not point to a valid repository: {}", at.join(".git").display()));
                     if kept {
                         assert!(said.starts_with("Err(") && !said.contains("hidden"), "{led}, {step}: {said}");
+                        assert!(!followed, "{led}, {step}: {said}");
                     } else {
                         // (The one there is none to git either: what it shares is
                         // looked for in the repository that was moved away.)
                         let named = if led == "a repository" { "/hidden/.git/worktrees/outside" } else { "hidden/worktrees/x" };
-                        assert!(said.contains("not a git repository: ") && said.contains(named), "{led}, {step}: {said}");
+                        assert!(followed || said.contains("not a git repository: ") && said.contains(named), "{led}, {step}: {said}");
                     }
                 }
             }
