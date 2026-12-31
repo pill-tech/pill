@@ -2087,7 +2087,7 @@ mod tests {
     /// takes no place.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_idle_connection_gives_its_place_up_and_a_download_is_never_cut() {
-        use crate::knocks::{Knocks, Room, GRACE};
+        use crate::knocks::{Clock, Knocks, Room, GRACE};
         let streams = FileStream::new();
         let (let_through, open) = tokio::sync::watch::channel(false);
         let body = bytes(NODE_PIECE as usize + 1000);
@@ -2095,7 +2095,10 @@ mod tests {
         let front = Arc::new(crate::front::Front { app: None, version: "0.0.0".into(), fleet: None, ids: crate::front::HubIds::default(), streams: Some(streams.clone()), gzipped: crate::front::GzipCache::default(), remote_mcp_oauth: None });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
-        let knocks = Knocks::new("tests", Room { each: 2, elsewhere: 2, here: 2 });
+        // Its clock stands still but where it is moved on: a slow machine
+        // makes no connection old.
+        let clock = Clock::stopped();
+        let knocks = Knocks::new("tests", Room { each: 2, elsewhere: 2, here: 2 }).on(&clock);
         let accepting = tokio::spawn(async move {
             loop {
                 let (stream, peer) = listener.accept().await.unwrap();
@@ -2123,10 +2126,11 @@ mod tests {
         let (_second, said) = idle().await;
         assert!(said.starts_with(b"HTTP/1.1 200 "));
         assert!(idle().await.1.is_empty(), "both places are taken, and young");
-        tokio::time::sleep(GRACE + Duration::from_millis(200)).await;
+        clock.pass(GRACE);
         assert!(idle().await.1.starts_with(b"HTTP/1.1 200 "), "the idle ones keep nobody out");
-        let ended = tokio::time::timeout(Duration::from_secs(5), first.read(&mut [0u8; 1])).await.expect("the first idle one is closed");
-        assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
+        // What was left of its answer (its body may come after its head),
+        // then its end: closed, or cut.
+        let _ = tokio::time::timeout(Duration::from_secs(5), first.read_to_end(&mut Vec::new())).await.expect("the first idle one is closed");
 
         let_through.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(10), download.read_to_end(&mut got)).await.expect("the download ends").unwrap();
