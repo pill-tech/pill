@@ -4952,6 +4952,24 @@ pub struct PlaceCapabilities {
     /// v1.4: it takes `endpoint-revoke`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub endpoint_revoke: bool,
+    /// v1.5: `resume` moves a running sandbox's end on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub renew: bool,
+    /// v1.6: its sandboxes have a screen pill may show and drive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen: bool,
+    /// v1.6: it takes `screen-stream`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_stream: bool,
+    /// v1.6: it takes `screen-vnc`; nothing without `screen`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_vnc: bool,
+    /// v1.7: it takes `daemon`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub daemon: bool,
+    /// v1.7: it takes `upload-tar`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub upload_tar: bool,
 }
 
 /// How a place's sign-in field is kept. No webhook secret.

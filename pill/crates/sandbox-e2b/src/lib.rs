@@ -59,9 +59,10 @@ const USER_AGENT: &str = concat!("pill-sandbox-e2b/", env!("CARGO_PKG_VERSION"))
 /// and `resume` extends it as far again, whatever keep-alive time pill
 /// asks: it is marked a thread's ([`THREAD_LIFETIME`]) when made. A job's
 /// sandbox lives its own `--ttl` (kept as [`JOB_TTL_KEY`]), between the
-/// least and the most here, and is killed then; one woken or reused is
-/// extended by the keep-alive time pill asks (`PILL_SANDBOX_TTL_S`,
-/// [`keep_alive_s`]), and `endpoint` never extends it past its own time.
+/// least and the most here, and is killed then; one woken or reused for a
+/// job is extended by the keep-alive time pill asks (`PILL_SANDBOX_TTL_S`,
+/// [`keep_alive_s`]). Neither `endpoint` nor a `resume` that asks no time
+/// (a member's wake in Settings) gives it more than its own time.
 const THREAD_TTL_S: u64 = 86_400;
 const TTL_LEAST_S: u64 = 60;
 const TTL_MOST_S: u64 = 86_400;
@@ -930,23 +931,27 @@ pub fn is_thread_s(detail: &Value) -> bool {
 /// The time `resume` connects with: the keep-alive time pill asked
 /// (`asked`), unless the sandbox is a thread's (`detail`, when it could be
 /// read), which keeps a thread's day ([`THREAD_TTL_S`]) as pill's thread
-/// wake gives it; nothing asked, a thread's day too.
-pub fn resume_ttl_s(asked: Option<u64>, detail: Option<&Value>) -> u64 {
-    match asked {
-        Some(ttl) if !detail.is_some_and(is_thread_s) => ttl,
+/// wake gives it. Nothing asked (that wake, or a member's in Settings): as
+/// `endpoint` at `now` ([`endpoint_ttl_s`]), so a job's sandbox keeps its
+/// own time and never gets a day of it; one not read, a thread's day.
+pub fn resume_ttl_s(asked: Option<u64>, detail: Option<&Value>, now: i64) -> u64 {
+    match (asked, detail) {
+        (Some(ttl), detail) if !detail.is_some_and(is_thread_s) => ttl,
+        (None, Some(detail)) => endpoint_ttl_s(detail, now),
         _ => THREAD_TTL_S,
     }
 }
 
-/// The time `endpoint` connects with (`connect` only ever extends): a
-/// thread's day for a thread's sandbox, and for one that says neither
-/// (made before the marks, its lifecycle unknown), as it always had, so a
-/// reconnect still extends an older thread's. For a job's ([`lifetime`])
-/// running, the time it has left (`endAt`), held within [`TTL_LEAST_S`]
-/// and [`TTL_MOST_S`], so a preview never stretches it: past its end (in
-/// E2B's kill window, or the host's clock ahead), the least. For a job's
-/// not running (paused by `stop`, so `connect` resumes it), or its end
-/// unknown, its own `--ttl` ([`JOB_TTL_KEY`]); without one, a day.
+/// The time `endpoint` connects with, and a `resume` that asks none
+/// (`connect` only ever extends): a thread's day for a thread's sandbox,
+/// and for one that says neither (made before the marks, its lifecycle
+/// unknown), as it always had, so a reconnect still extends an older
+/// thread's. For a job's ([`lifetime`]) running, the time it has left
+/// (`endAt`), held within [`TTL_LEAST_S`] and [`TTL_MOST_S`], so a preview
+/// never stretches it: past its end (in E2B's kill window, or the host's
+/// clock ahead), the least. For a job's not running (paused by `stop`, so
+/// `connect` resumes it), or its end unknown, its own `--ttl`
+/// ([`JOB_TTL_KEY`]); without one, a day.
 pub fn endpoint_ttl_s(detail: &Value, now: i64) -> u64 {
     if lifetime(detail) != Lifetime::Job {
         return THREAD_TTL_S;
@@ -976,8 +981,8 @@ fn connect_sandbox(e2b: &E2b, id: &str, body: &mut Value, deadline: &Deadline) -
 /// `resume`: a paused sandbox resumed with its memory (`POST
 /// /v2/sandboxes/{id}/connect`), its time to live extended to the
 /// keep-alive time pill asked (`PILL_SANDBOX_TTL_S`, [`keep_alive_s`]),
-/// else back to a thread's ([`THREAD_TTL_S`]); a thread's sandbox is
-/// always back to a thread's ([`resume_ttl_s`]). On a Hobby account, at
+/// else a job's to its own; a thread's sandbox is always back to a
+/// thread's ([`THREAD_TTL_S`], [`resume_ttl_s`]). On a Hobby account, at
 /// most its hour. A running one is running, its time to live extended
 /// alike. One still being paused is waited for, then resumed
 /// (`sandbox_stopping` if the pause outlasts the call, even if the last
@@ -987,14 +992,12 @@ fn connect_sandbox(e2b: &E2b, id: &str, body: &mut Value, deadline: &Deadline) -
 /// resuming when the call's time is up: `starting`.
 pub fn resume(e2b: &E2b, id: &str) -> Result<Value, Fail> {
     let deadline = Deadline::within(e2b.env.resume_wait, "resume").with_request(e2b.env.resume_wait);
-    // Asked a keep-alive time: a thread's sandbox (named by a job a member
-    // let run in it) keeps its day. Not read in time, or at all: the time
-    // asked, and `connect` says what is wrong.
-    let detail = match e2b.env.keep_alive_s {
-        Some(_) => look(e2b, id, deadline.request()?.min(Duration::from_secs(10))).ok(),
-        None => None,
-    };
-    let mut body = connect_body(resume_ttl_s(e2b.env.keep_alive_s, detail.as_ref()));
+    // Whose it is: a thread's sandbox keeps its day, even named by a job a
+    // member let run in it, and a job's its own time when none is asked.
+    // Not read in time, or at all: the time asked, else a thread's day, and
+    // `connect` says what is wrong.
+    let detail = look(e2b, id, deadline.request()?.min(Duration::from_secs(10))).ok();
+    let mut body = connect_body(resume_ttl_s(e2b.env.keep_alive_s, detail.as_ref(), now_s()));
     let room = || deadline.left() > e2b.env.poll + Duration::from_millis(200);
     let still_pausing = |said: &ApiError| Fail::new(1, codes::SANDBOX_STOPPING, format!("E2B was still pausing {id} when the call's time was up: {said}"));
     // E2B's newest answer, when it was that the sandbox is still being
@@ -1113,6 +1116,9 @@ pub fn main_with(args: &[String], env: &Env) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The time it is, for [`resume_ttl_s`].
+    const NOW: i64 = 1_000_000;
 
     #[test]
     fn a_credential_is_the_key_or_json_holding_it() {
@@ -1236,19 +1242,39 @@ mod tests {
         let job = json!({ "state": "paused", "metadata": { "pill": "1", "pill_thread": "thr_1", "pill_ttl_s": "4500" } });
         let unmarked = json!({ "state": "paused", "metadata": { "pill": "1", "pill_thread": "thr_1" } });
         // A thread's: its day, asked a job's time or not.
-        assert_eq!(resume_ttl_s(Some(4500), Some(&thread)), THREAD_TTL_S);
-        assert_eq!(resume_ttl_s(None, Some(&thread)), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&thread), NOW), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(None, Some(&thread), NOW), THREAD_TTL_S);
         // A job's, one made before the marks, or one not read: the time asked.
-        assert_eq!(resume_ttl_s(Some(4500), Some(&job)), 4500);
-        assert_eq!(resume_ttl_s(Some(4500), Some(&unmarked)), 4500);
-        assert_eq!(resume_ttl_s(Some(4500), None), 4500);
-        // Nothing asked: a thread's day, as ever.
-        assert_eq!(resume_ttl_s(None, Some(&job)), THREAD_TTL_S);
-        assert_eq!(resume_ttl_s(None, None), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&job), NOW), 4500);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&unmarked), NOW), 4500);
+        assert_eq!(resume_ttl_s(Some(4500), None, NOW), 4500);
+        // Nothing asked: a thread's day where it says neither, or is not read.
+        assert_eq!(resume_ttl_s(None, Some(&unmarked), NOW), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(None, None, NOW), THREAD_TTL_S);
         // Only the exact mark counts.
         for not in [json!({ "metadata": { "pill_lifetime": "job" } }), json!({ "metadata": { "pill_lifetime": true } }), json!({ "metadata": null }), json!({})] {
             assert!(!is_thread_s(&not), "{not}");
         }
+    }
+
+    #[test]
+    fn a_job_s_sandbox_woken_with_no_time_asked_keeps_its_own() {
+        let job = |state: &str, end: Value| json!({ "state": state, "endAt": end, "metadata": { "pill": "1", "pill_ttl_s": "4500" } });
+        // Stopped, then woken in Settings: its own `--ttl`, never a day.
+        assert_eq!(resume_ttl_s(None, Some(&job("paused", json!(NOW - 60))), NOW), 4500);
+        assert_eq!(resume_ttl_s(None, Some(&job("paused", Value::Null)), NOW), 4500);
+        // Running already: the time it has left, at least the least.
+        assert_eq!(resume_ttl_s(None, Some(&job("running", json!(NOW + 1800))), NOW), 1800);
+        assert_eq!(resume_ttl_s(None, Some(&job("running", json!(NOW - 5))), NOW), TTL_LEAST_S);
+        // A job's time asked wins, whatever is left.
+        assert_eq!(resume_ttl_s(Some(7200), Some(&job("running", json!(NOW + 1800))), NOW), 7200);
+        // Made before the marks: a day where its lifecycle says a thread's,
+        // or nothing; a job's has no `--ttl` to keep once paused.
+        let old = |state: &str, on: Value| json!({ "state": state, "endAt": NOW + 900, "metadata": { "pill": "1" }, "lifecycle": { "onTimeout": on } });
+        assert_eq!(resume_ttl_s(None, Some(&old("running", json!("pause"))), NOW), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(None, Some(&old("running", Value::Null)), NOW), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(None, Some(&old("running", json!("kill"))), NOW), 900);
+        assert_eq!(resume_ttl_s(None, Some(&old("paused", json!("kill"))), NOW), THREAD_TTL_S);
     }
 
     #[test]
@@ -1266,9 +1292,9 @@ mod tests {
             assert_eq!(lifetime(&unknown), Lifetime::Unknown, "{unknown}");
         }
         // `resume`: an older thread's keeps its day; an unknown one, the time asked.
-        assert_eq!(resume_ttl_s(Some(4500), Some(&with(json!({ "pill": "1" }), json!("pause")))), THREAD_TTL_S);
-        assert_eq!(resume_ttl_s(Some(4500), Some(&with(json!({ "pill": "1" }), json!("kill")))), 4500);
-        assert_eq!(resume_ttl_s(Some(4500), Some(&json!({ "metadata": { "pill": "1" } }))), 4500);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&with(json!({ "pill": "1" }), json!("pause"))), NOW), THREAD_TTL_S);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&with(json!({ "pill": "1" }), json!("kill"))), NOW), 4500);
+        assert_eq!(resume_ttl_s(Some(4500), Some(&json!({ "metadata": { "pill": "1" } })), NOW), 4500);
     }
 
     #[test]

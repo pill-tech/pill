@@ -3401,8 +3401,10 @@ fn mark_destroy_refusal(store: &pill_record::SqliteStore, actor: &Actor, provide
 
 /// Why the sandbox `sandbox` that `job` kept is never offered to preview
 /// at `now` (the record's clock), if it is not: destroyed or being
-/// destroyed, or past the time to live its job kept it for, when its provider ended it whatever the
-/// record was told.
+/// destroyed, or past the time to live its job kept it for. Its provider
+/// may not have ended it yet then (a later job's keep-alive or a member's
+/// wake moves its end, which the record is not told), so the words do not
+/// say it has: a destroy still works ([`kept_destroy_refusal`]).
 pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pill_proto::Millis) -> Option<String> {
     let sandbox = escape_unseen(sandbox);
     if job.sandbox_destroyed {
@@ -3412,7 +3414,7 @@ pub(crate) fn kept_preview_refusal(job: &pill_proto::Job, sandbox: &str, now: pi
         return Some(format!("the sandbox `{sandbox}` is being destroyed (`sandbox_destroy`)"));
     }
     if job.sandbox_lapsed(now) {
-        return Some(format!("the sandbox `{sandbox}` reached the time to live its job kept it for, and its provider ended it: run the job in a new sandbox"));
+        return Some(format!("the sandbox `{sandbox}` reached the time to live its job kept it for, and its provider may have ended it: run the job in a new sandbox, or destroy this one (`sandbox_destroy`) to be sure it is gone"));
     }
     None
 }
@@ -3834,7 +3836,7 @@ mod tests {
         let expires = row.started.unwrap() + 7_200_000;
         assert_eq!(kept_preview_refusal(&row, "sb-1", expires - 1), None, "a millisecond left: offered");
         let why = kept_preview_refusal(&row, "sb-1", expires).expect("refused once its time ran out");
-        assert!(why.contains("time to live") && why.contains("ended it"), "{why}");
+        assert!(why.contains("time to live") && why.contains("may have ended it") && why.contains("`sandbox_destroy`"), "{why}");
         apply(&mut store, &Actor::Hub, said(true), now);
         let row = store.find::<pill_proto::Job>(job.as_str()).unwrap().unwrap();
         assert_eq!(kept_preview_refusal(&row, "sb-1", now).as_deref(), Some("the sandbox `sb-1` was destroyed"));

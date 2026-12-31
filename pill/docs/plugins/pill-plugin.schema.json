@@ -9551,7 +9551,13 @@
           "resume",
           "closed_inbound",
           "bind_all_interfaces",
-          "endpoint_revoke"
+          "endpoint_revoke",
+          "renew",
+          "screen",
+          "screen_stream",
+          "screen_vnc",
+          "daemon",
+          "upload_tar"
         ]
       },
       "properties": {
@@ -9618,6 +9624,36 @@
           "type": "boolean",
           "default": false,
           "description": "v1.4: it takes `endpoint-revoke`, which ends the links to one port early."
+        },
+        "renew": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.5: `resume` of a running sandbox moves on the time its provider would stop it at."
+        },
+        "screen": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: its sandboxes have a screen pill may show and drive."
+        },
+        "screen_stream": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: it takes `screen-stream` and `screen-stream-revoke`. Says nothing without `screen`."
+        },
+        "screen_vnc": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.6: it takes `screen-vnc`. Says nothing without `screen`."
+        },
+        "daemon": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.7: it takes `daemon`, one process that answers many calls."
+        },
+        "upload_tar": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.7: it takes `upload-tar`, a folder given whole."
         }
       },
       "allOf": [
