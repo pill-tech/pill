@@ -961,7 +961,9 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 236 since `item_update` (an open item's title or body edited in
     // place; deferred, never core, held from a reader) sits beside
     // `item_stuck`.
-    assert!(worker.len() <= 236, "{} worker tools", worker.len());
+    // 237 since `sidebar_page_patch` (part of a View's page edited; deferred,
+    // never core).
+    assert!(worker.len() <= 237, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1587,9 +1589,15 @@ mod ceilings {
     // `stock_view_edits`, counted here as the most there is. Added to
     // `item_update`'s sizes above, every tier stays within its ceiling, so
     // none moves.
-    pub const WORKER_BYTES: usize = 239_000;
-    pub const WRITER_TOOLS: usize = 243;
-    pub const WRITER_BYTES: usize = 246_000;
+    // `sidebar_page_patch`, `outline` and `section` on `sidebar_page_read`, and
+    // `part` on `sidebar_page_guide` (itm_01MB477HT3NZVE5891VPDYFAAJ): +1 to
+    // every tier through `WORKER_TOOLS`, deferred, never core: worker 237,
+    // writer 244. Measured beside `node_diagnostics`
+    // (job_01MB6F5Q4AJ5EG8Z3RTAAH704C): 240,431 / 247,280 B, each ceiling the
+    // next 500 B; the Hive's, home's and owner's are in the Hive's note.
+    pub const WORKER_BYTES: usize = 240_500;
+    pub const WRITER_TOOLS: usize = 244;
+    pub const WRITER_BYTES: usize = 247_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1674,8 +1682,12 @@ mod ceilings {
     // 557_840 B, home 550_769 B, owner 626_035 B. With those, each ceiling to
     // the next 500 B: 558_500 -> 559_000, 551_500 -> 552_000, 626_500 ->
     // 627_000.
-    pub const HIVE_TOOLS: usize = 540;
-    pub const HIVE_BYTES: usize = 559_000;
+    // `sidebar_page_patch` (+1, see the worker's note): Hive 541, home 538,
+    // owner 619. Measured beside `node_diagnostics` (the same job): 560_182 /
+    // 553_111 / 628_377 B, each ceiling to the next 500 B:
+    // 559_000 -> 560_500, 552_000 -> 553_500, 627_000 -> 628_500.
+    pub const HIVE_TOOLS: usize = 541;
+    pub const HIVE_BYTES: usize = 560_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
     // tier), `consult_cancel` (+1), `notify_user` (+1), DL-4 (+4), branch
@@ -1865,10 +1877,11 @@ mod ceilings {
     // `sidebar_page_customize` (+1, too): home 535, owner 616.
     // `item_update` (+1, see the worker's note): home 536, owner 617.
     // `node_diagnostics` (+1, see the Hive's note): home 537, owner 618.
-    pub const HOME_TOOLS: usize = 537;
-    pub const HOME_BYTES: usize = 552_000;
-    pub const OWNER_TOOLS: usize = 618;
-    pub const OWNER_BYTES: usize = 627_000;
+    // `sidebar_page_patch` (+1, see the Hive's note): home 538, owner 619.
+    pub const HOME_TOOLS: usize = 538;
+    pub const HOME_BYTES: usize = 553_500;
+    pub const OWNER_TOOLS: usize = 619;
+    pub const OWNER_BYTES: usize = 628_500;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

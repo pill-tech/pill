@@ -1309,6 +1309,55 @@ pub struct SidebarPageUpsert {
     pub from_sandbox: bool,
 }
 
+/// The most edits one patch makes.
+pub const SIDEBAR_PAGE_PATCH_EDITS_MOST: usize = 32;
+/// The most a patch's edits hold together, in bytes of their text.
+pub const SIDEBAR_PAGE_PATCH_BYTES_MOST: usize = 256 * 1024;
+
+/// `sidebar_page_patch`: edits of a View's page, made by the hub on the
+/// version named and published as a `sidebar_page.upsert` of the whole. The
+/// hub's own tool, no command of the record's: what it may do is what that
+/// publish may.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPagePatchArgs {
+    pub page: SidebarPageId,
+    /// The live version, as it was read: refused where it has moved on.
+    pub expected_version: u32,
+    /// What this version changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Made on this version of the built-in View the page was made of, as
+    /// this hub ships it, in place of the live page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<String>,
+    pub edits: Vec<SidebarPagePatchEdit>,
+}
+
+/// One edit of a View's page: text there once, and what takes its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPagePatchEdit {
+    /// The part of the page it is looked for in; left out, all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    pub find: String,
+    pub replace: String,
+}
+
+impl SidebarPagePatchArgs {
+    /// Refused, in words, with no edit, or more or larger ones than a patch
+    /// holds.
+    pub fn check(&self) -> Result<(), String> {
+        if self.edits.is_empty() || self.edits.len() > SIDEBAR_PAGE_PATCH_EDITS_MOST {
+            return Err(format!("a patch makes 1 to {SIDEBAR_PAGE_PATCH_EDITS_MOST} `edits`, not {}", self.edits.len()));
+        }
+        let bytes: usize = self.edits.iter().map(|edit| edit.find.len() + edit.replace.len()).sum();
+        if bytes > SIDEBAR_PAGE_PATCH_BYTES_MOST {
+            return Err(format!("a patch's `edits` hold at most {} KiB of text, not {bytes} bytes: publish the page whole with `sidebar_page_upsert`", SIDEBAR_PAGE_PATCH_BYTES_MOST / 1024));
+        }
+        Ok(())
+    }
+}
+
 /// `sidebar_page.update_meta`: a page renamed, given another icon, layout
 /// or slug, moved to another sidebar, or reordered in its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1586,9 +1635,20 @@ pub struct SidebarPageActionFailed {
 
 // ---- Reads ----
 
-/// `sidebar_page.guide`: nothing to say.
+/// `sidebar_page.guide`: the guide, or one part of it read on its own.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SidebarPageGuideArgs {}
+pub struct SidebarPageGuideArgs {
+    /// `customize`: how to change a View there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<SidebarPageGuidePart>,
+}
+
+/// What is left out of the View guide and read when it is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarPageGuidePart {
+    Customize,
+}
 
 /// `sidebar_page.list`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1623,6 +1683,12 @@ pub struct SidebarPageReadArgs {
     /// Give the version's `index.html` too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub html: bool,
+    /// Only the page's sections: names, lines, sizes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outline: bool,
+    /// Only this section's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 /// A read naming one page alone.
@@ -3068,6 +3134,25 @@ mod view_ask_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_patch_holds_so_many_edits_and_so_much_text() {
+        let patch = |edits: usize, bytes: usize| SidebarPagePatchArgs {
+            page: SidebarPageId::parse("spg_01JD0000000000000000000001").unwrap(),
+            expected_version: 1,
+            note: None,
+            onto: None,
+            edits: vec![SidebarPagePatchEdit { section: None, find: "a".into(), replace: "b".repeat(bytes) }; edits],
+        };
+        assert!(patch(1, 0).check().is_ok() && patch(SIDEBAR_PAGE_PATCH_EDITS_MOST, 0).check().is_ok());
+        assert!(patch(1, SIDEBAR_PAGE_PATCH_BYTES_MOST - 1).check().is_ok());
+        for (edits, bytes, why) in [(0, 0, "1 to 32 `edits`, not 0"), (SIDEBAR_PAGE_PATCH_EDITS_MOST + 1, 0, "not 33"), (1, SIDEBAR_PAGE_PATCH_BYTES_MOST, "at most 256 KiB"), (2, SIDEBAR_PAGE_PATCH_BYTES_MOST / 2, "at most 256 KiB")] {
+            let refused = patch(edits, bytes).check().unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        // The version read is said, never guessed at.
+        assert!(serde_json::from_value::<SidebarPagePatchArgs>(serde_json::json!({ "page": "spg_01JD0000000000000000000001", "edits": [] })).is_err());
+    }
 
     #[test]
     fn slugs_titles_labels_and_icons_are_checked() {

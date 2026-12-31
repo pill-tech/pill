@@ -172,3 +172,11 @@ export const deviceNodeOffered = (): boolean => hasFeature("device_last_active")
 
 // And whether the hub's approvals of Views' scripts say the rules they were given under (`@pill/sync` `PAGE_APPROVAL_POLICY`).
 approvalRulesSaidBy(() => status()?.features?.includes(APPROVAL_POLICY_FEATURE) === true);
+
+/**
+ * The hub's agents read a View by its sections and change it by them (`@pill/sync` `VIEW_SECTIONS`): a feature of the
+ * frames, not a part of the app. What the app writes for an agent names `sidebar_page_patch`, `outline` or `section` only
+ * where this is said: a hub from before it has none of them.
+ */
+export const VIEW_SECTIONS_FEATURE = "view_sections";
+export const viewSectionsOffered = (): boolean => status()?.features?.includes(VIEW_SECTIONS_FEATURE) === true;

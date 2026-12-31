@@ -70,6 +70,15 @@ pub(crate) fn owner_removed_since(conn: &Connection, item: &str, since: Revision
         .query_row(params![item, since.0 as i64], |row| row.get(0))?)
 }
 
+/// Whether a thread was removed before event `seq` was written: by an earlier
+/// change, never by the one that wrote it. One still there, or that the
+/// record never had, was not.
+pub(crate) fn removed_before_event(conn: &Connection, id: &str, seq: u64) -> R<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_thread t JOIN events e ON e.seq = ? WHERE t.id = ? AND t.gone = 1 AND t.rev < e.rev)")?
+        .query_row(params![seq as i64, id], |row| row.get(0))?)
+}
+
 fn origin_kind(origin: &ThreadOrigin) -> &'static str {
     match origin {
         ThreadOrigin::Member { .. } => "member",

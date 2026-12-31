@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { appSheets } from "./app-sheets.mjs";
 import { openApp } from "./browser.mjs";
 import { asEnglish } from "./i18n-english.mjs";
+import { atRuleHolding } from "./css-selectors.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -186,8 +187,9 @@ test("3: a drag starts past 4px, follows the pointer's travel from the lift, swa
 // ------------------------------------------------------------------ 4. Help's focus
 
 test("4: Help passes initialFocus none for a hover's open, auto otherwise", () => {
-  const form = source("settings/Form.tsx");
-  const help = form.slice(form.indexOf("export function Help("), form.indexOf("/** A heading with its tip beside it."));
+  const tip = source("settings/Tip.tsx");
+  const help = tip.slice(tip.indexOf("export function Help("));
+  assert.ok(help.startsWith("export function Help("), "Help is in settings/Tip.tsx");
   assert.match(help, /initialFocus=\{hovered\(\) \? "none" : "auto"\}/);
   assert.match(help, /setHovered\(true\);\s*setOpen\(true\);/, "hovered is said before it opens");
   assert.match(help, /onOpenChange=\{\(o: boolean\) => \(setHovered\(false\), stay\(\), setOpen\(o\)\)\}/, "a click or a key opens it as a popover");
@@ -198,8 +200,10 @@ test("4: Help passes initialFocus none for a hover's open, auto otherwise", () =
 test("5: no ring round any composer's box (thread, ask note, task note) in any sheet but those the override outweighs", () => {
   const BOX = /(^|[\s>+~(])(form)?\.(comp|cmp)(?![\w-])[^\s>+~]*(:focus-within|:has\([^]*focus)/;
   // The box rings left in the boards' sheets, each outweighed by the override in mobile-composer-fixes.css (loaded
-  // after them): any other is a new ring.
+  // after them): any other is a new ring. And the one meant: High Contrast's, where a message box has a field's edge.
+  const contrast = ':is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field):has(:is(textarea,input:not([type="file"]),.rte):focus-visible)';
   const known = new Set([
+    `design/no-focus-outline.css: ${contrast}`,
     "design/app.css: .ask .nt .comp:has(:is(input,textarea):focus-visible)",
     // Held to a screen's root as tools/boards.py writes it: under the root, or the root itself.
     ...[["ask.css", ".th .ask", ".comp:has(textarea:focus-visible)"], ["screens.css", ".s10h", ".comp:focus-within"], ["screens.css", ".s10e", ".comp:has(textarea:focus-visible)"], ["screens.css", ".s10e", ".cmp:has(textarea:focus-visible)"]]
@@ -214,6 +218,9 @@ test("5: no ring round any composer's box (thread, ask note, task note) in any s
   }
   assert.ok(rings.length > 0 && rings.every((r) => r.includes(".comp") || r.includes(".cmp")), `the scan finds the boards' rings: ${J(rings)}`);
   assert.deepEqual(rings.filter((r) => !known.has(r)), [], "a new ring round a composer's box");
+  // High Contrast's is drawn there alone: one rule, in the system's own colour, inside its forced-colors block.
+  assert.equal(rings.filter((r) => r.endsWith(`: ${contrast}`)).length, 1, "one High Contrast ring");
+  atRuleHolding(noComments(source("design/no-focus-outline.css")), "@media (forced-colors: active)", `${contrast}{outline:2px solid Highlight !important;outline-offset:-2px !important}`);
   const fix = source("design/mobile-composer-fixes.css");
   assert.match(fix, /\.bd form\.comp:focus-within,\.bd \.cmp:focus-within,\.bd \.comp:is\(:focus-within,:has\(:is\(input,textarea,\.rte\):focus-visible\)\),\.bd \.ask \.nt \.comp:has\(:is\(input,textarea\):focus-visible\)\{outline:0\}/);
   const order = appSheets();

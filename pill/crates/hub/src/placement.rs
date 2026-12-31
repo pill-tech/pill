@@ -1193,9 +1193,10 @@ impl Scheduler {
         !ask.pinned && st.providers.get(id).is_some_and(|k| k.limits.is_pinned_only(st.wall))
     }
 
-    /// How many heavy-job providers the scheduler knows now.
+    /// How many providers the scheduler knows now, taking heavy jobs or not:
+    /// a job may name any of them.
     pub fn provider_count(&self) -> usize {
-        self.state().providers.values().filter(|k| k.heavy).count()
+        self.state().providers.len()
     }
 
     /// The next time what [`Scheduler::probe`] says of `ask` may change on
@@ -6135,8 +6136,8 @@ mod tests {
     }
 
     /// A dry run counts the jobs already on their way to a provider as
-    /// running there, takes a wait for overflow as not yet over, and only
-    /// heavy-job providers are counted; a pinned job is never woken for a
+    /// running there, takes a wait for overflow as not yet over, and every
+    /// provider is counted, taking heavy jobs or not; a pinned job is never woken for a
     /// breaker it looks past.
     #[tokio::test]
     async fn a_dry_run_counts_jobs_on_their_way_and_never_a_wait_for_overflow() {
@@ -6144,7 +6145,7 @@ mod tests {
         let mut w = workspace(None, &[limits(2, OverflowPolicy::Never), after, limits(1, OverflowPolicy::Never)]);
         w.sandbox_providers[2].use_for_heavy_jobs = false;
         let (s, _notices) = scheduler_paced(&w, steady());
-        assert_eq!(s.provider_count(), 2, "only heavy-job providers");
+        assert_eq!(s.provider_count(), 3, "one taking no heavy jobs too");
         let extra = |n: usize| HashMap::from([(id(1), n)]);
         assert_eq!(s.probe_with_extra(&pinned("g", 1), &extra(1)), Probe::Now(id(1)));
         assert_eq!(s.probe_with_extra(&pinned("g", 1), &extra(2)), Probe::Wait, "two on their way fill it");

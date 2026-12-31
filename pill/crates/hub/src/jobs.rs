@@ -2037,8 +2037,9 @@ impl SpoolGate {
     /// The most turns jobs that would wait for a provider hold at once:
     /// with more than one provider, a quarter of the turns (at least one)
     /// are kept for jobs a provider has room for now, so jobs waiting on a
-    /// busy one never hold up those another would start at once. With one
-    /// provider (or one turn), every turn.
+    /// busy one never hold up those another would start at once. One that
+    /// takes no heavy jobs counts too: a job may name it. With one provider
+    /// (or one turn), every turn.
     fn wait_cap(&self) -> usize {
         match &self.scheduler {
             Some(scheduler) if self.limit > 1 && scheduler.provider_count() > 1 => self.limit - (self.limit / 4).max(1),
@@ -9242,7 +9243,7 @@ impl Jobs {
         // after finds it in the line: each side looks at the other after
         // its own write, under its own lock, so neither is missed.
         let honours_run_next = placing.is_some();
-        let (mut wait, ahead) = gate.ask_for(honours_run_next.then_some(job), group, place);
+        let (mut wait, mut ahead) = gate.ask_for(honours_run_next.then_some(job), group, place);
         let seq = wait.seq;
         if let Ok(permit) = wait.rx.try_recv() {
             return Ok(permit);
@@ -9252,6 +9253,8 @@ impl Jobs {
             if let Ok(permit) = wait.rx.try_recv() {
                 return Ok(permit);
             }
+            // Put first since it joined: said from where it stands now.
+            ahead = gate.ahead(seq);
         }
         // How many wait ahead of it; or, with only pinned-only providers
         // left to it, that: it takes no turn until one's time is up, however
@@ -22349,10 +22352,56 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         });
     }
 
+    /// A full heavy-job provider never holds up one that takes only jobs
+    /// naming it: jobs waiting for A leave a quarter of the turns, and a job
+    /// pinned to idle B, no heavy-job one, has its turn at once.
+    #[test]
+    fn jobs_waiting_for_a_full_provider_leave_turns_for_one_that_takes_no_heavy_jobs() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (scheduler, _grant, ask, id) = spool_world_with(1, 8, false, pill_proto::places::OverflowPolicy::Never);
+            let gate = SpoolGate::placed(PRE_SLOT_SPOOL_PERMITS, PACKS_PER_NODE, scheduler.clone());
+            assert_eq!(gate.wait_cap(), 12);
+            let join = |pinned: bool, on: u8| gate.ask_at("g", Some(SpoolPlace { ask: ask(pinned, &[on]), node: IdGen::new().id(8) }));
+            let _on_a: Vec<SpoolWait> = (0..20).map(|_| join(false, 1).0).collect();
+            assert_eq!(gate.counts(), (12, 8, 12), "a quarter of the turns are left");
+            let (mut on_b, ahead) = join(true, 2);
+            assert_eq!(ahead, 0);
+            let _turn = on_b.rx.try_recv().expect("B is idle: a turn at once");
+            assert_eq!(gate.line().bound.get(&id(2)), Some(&1), "on its way to B");
+            assert_eq!(gate.counts(), (13, 8, 13), "none of those after A took a kept turn");
+        });
+    }
+
+    /// A job said to run next before it joined the uploads' line says where
+    /// it stands once put first, not how many it was put ahead of.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_said_to_run_next_before_it_joins_says_its_place_once_put_first() {
+        let mut w = World::new("spool-run-next-said").await;
+        let (jobs, _, _) = w.sandboxed_with(1, false).await;
+        let (scheduler, _grant, ask, _) = spool_world(1, 8);
+        let gate = SpoolGate::placed(2, 3, scheduler.clone());
+        let place = || Some(SpoolPlace { ask: ask(false, &[1]), node: IdGen::new().id(8) });
+        let _turn = gate.ask_at("g", place()).0.rx.try_recv().expect("the only turn for those that would wait");
+        let _older: Vec<SpoolWait> = (0..3).map(|_| gate.ask_at("g", place()).0).collect();
+        for (marked, said) in [(false, "sandbox: waiting for an upload spool slot (3 ahead)\n"), (true, "sandbox: waiting for an upload spool slot\n")] {
+            let job = w.sandbox_job("true", json!({ "upload": false })).await;
+            jobs.inner().jobs.entry(job.clone()).or_default();
+            if marked {
+                jobs.inner().run_next.insert(job.clone());
+            }
+            let (_stop, mut stopped) = watch::channel(false);
+            let turn = jobs.turn_of(&gate, "upload", WAIT_PROGRESS_EVERY, &job, "g", place(), None, &mut stopped);
+            assert!(tokio::time::timeout(Duration::from_millis(200), turn).await.is_err(), "no turn is free");
+            assert_eq!(all_text(&jobs, &job), said, "marked: {marked}");
+        }
+    }
+
     /// Pinned jobs alone never hold turns for a provider with no room: with
     /// one that had its turn waiting in the scheduler's line (A is full, or
     /// cools down and turned it away), more pinned to A take none, though
-    /// the wait cap keeps none back (one heavy-job provider): a job pinned to
+    /// the wait cap keeps none back (a gate of one turn): a job pinned to
     /// idle B, no heavy-job one, takes a turn at once.
     #[test]
     fn pinned_jobs_alone_never_keep_their_provider_contested() {
@@ -22364,8 +22413,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 let not_before = cooling.then(|| scheduler.capacity_exhausted(&id(1)));
                 let _packed = scheduler.ask(crate::placement::Ask { spooled: true, not_before, ..ask(true, &[1]) });
                 assert_eq!(scheduler.digest_summary().queued, 1, "it waits for A");
-                let gate = SpoolGate::placed(4, 3, scheduler.clone());
-                assert_eq!(gate.wait_cap(), 4, "nothing kept back");
+                let gate = SpoolGate::placed(1, 3, scheduler.clone());
+                assert_eq!(gate.wait_cap(), 1, "nothing kept back");
                 let join = |on: u8| gate.ask_at("g", Some(SpoolPlace { ask: ask(true, &[on]), node: IdGen::new().id(8) })).0;
                 let _on_a: Vec<SpoolWait> = (0..6).map(|_| join(1)).collect();
                 assert_eq!(gate.counts(), (0, 6, 0), "none holds a turn (cooling: {cooling})");

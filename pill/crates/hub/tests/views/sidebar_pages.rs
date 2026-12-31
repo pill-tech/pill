@@ -2844,7 +2844,11 @@ async fn views_settings_are_changed_only_where_the_hub_offers_them() {
         let refused = command_refused(who, "sidebar_page.customize", json!({ "page": page, "set": { "start": "proof" } }));
         assert!(refused.contains(why), "{refused}");
         assert!(read(who, "sidebar_page.read", json!({ "page": page })).get("customize").is_none());
-        assert!(!read(who, "sidebar_page.guide", json!({})).to_string().contains("customize"));
+        // But where to read how a View is changed, which says nothing of settings here either.
+        let guide = read(who, "sidebar_page.guide", json!({})).to_string();
+        assert!(!guide.replace("`sidebar_page_guide` with `part: \\\"customize\\\"`", "").contains("customize"), "{guide}");
+        let part = read(who, "sidebar_page.guide", json!({ "part": "customize" }))["guide"].as_str().unwrap().to_owned();
+        assert!(part.contains("`sidebar_page_patch`") && !part.contains("sidebar_page_customize") && !part.contains("pill-customize"), "{part}");
     }
     // Chosen while they were offered, and kept for when they are again: a
     // read says nothing of them meanwhile.
@@ -2891,4 +2895,179 @@ async fn a_sidebar_page_that_needs_kit_3_is_refused_where_it_is_not_offered() {
     command(&mut client, "sidebar_page.upsert", json!({ "page": page, "contracts": [{ "slot": "rows", "contract": "work.items@1" }] }));
     let now = hub.record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap();
     assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2); 3]));
+}
+
+// ---- A View read and edited by its sections (`view_sections`) ----
+
+/// A call of a tool by a thread, as its node's is: its answer, or its error.
+async fn tool(hub: &Hub, thread: &ThreadId, call: &str, name: &str, args: Value) -> Result<Value, String> {
+    let (content, error) = Box::pin(hub.tools.call_as_thread(thread, call, name, args)).await;
+    match error {
+        None => Ok(serde_json::from_str(&content).unwrap_or_else(|why| panic!("{why}: {content}"))),
+        Some(why) => Err(why),
+    }
+}
+
+const SECTIONED: &str = "<main class=\"u-page\"><h2>Work</h2><div id=\"rows\"></div></main>\n<style>\n.row { padding: 4px; }\n</style>\n<script>\n(function () {\n/*columns:begin*/\nvar COLUMNS = [\"State\"];\n/*columns:end*/\nfunction drawDetail(row) {\n  return row.state;\n}\npill.ready();\n})();\n</script>\n";
+
+/// A thread reads the part it is to change and sends that alone: the View is
+/// published whole, as a new version, by the thread, and says what changed.
+/// One made on a version that is no longer live is refused with the one that
+/// is, and nothing is published of a patch any edit of which does not fit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_reads_a_section_of_a_view_and_patches_it() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-patch", t0).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "work", "title": "Work", "html": SECTIONED })), "spg_");
+    let row = || {
+        let (record, page) = (hub.record.clone(), page.clone());
+        async move { record.read(move |store| store.find::<SidebarPage>(&page)).await.unwrap().unwrap() }
+    };
+
+    // Its outline, then one part: never the page.
+    let outline = tool(&hub, &worker, "outline", "sidebar_page_read", json!({ "page": page, "outline": true })).await.unwrap();
+    assert_eq!((&outline["id"], &outline["version"], &outline["read_version"]), (&json!(page), &json!(1), &json!(1)));
+    let names: Vec<&str> = outline["outline"].as_array().unwrap().iter().map(|part| part["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["#rows", ".row", "columns", "drawDetail"]);
+    assert!(outline.get("html").is_none() && outline.get("versions").is_none() && outline.get("customize").is_none(), "{outline}");
+    let one = tool(&hub, &worker, "section", "sidebar_page_read", json!({ "page": page, "section": "drawDetail" })).await.unwrap();
+    assert_eq!((&one["section"]["text"], &one["section"]["lines"]), (&json!("function drawDetail(row) {\n  return row.state;\n}"), &json!([10, 12])));
+    assert!(one.get("outline").is_none() && one.get("html").is_none(), "{one}");
+    let missing = tool(&hub, &worker, "missing", "sidebar_page_read", json!({ "page": page, "section": "nope" })).await.unwrap_err();
+    assert!(missing.contains("no section `nope`"), "{missing}");
+    // As before, asked for neither.
+    let whole = tool(&hub, &worker, "whole", "sidebar_page_read", json!({ "page": page, "html": true, "section": "" })).await.unwrap();
+    assert!(whole["html"] == SECTIONED && whole["versions"].as_array().unwrap().len() == 1 && whole.get("section").is_none(), "{whole}");
+
+    let edits = json!([{ "section": "columns", "find": "[\"State\"]", "replace": "[\"State\",\n  \"Owner\"]" }, { "section": "drawDetail", "find": "row.state", "replace": "row.state + row.owner" }]);
+    let patch = json!({ "page": page, "expected_version": 1, "note": "Add an Owner column", "edits": edits });
+    // Not listed to it: found, then run by name.
+    let found = tool(&hub, &worker, "find", "tool_find", json!({ "query": "edit part of a View's page" })).await.unwrap();
+    assert!(found["matches"].as_array().unwrap().iter().any(|tool| tool["name"] == "sidebar_page_patch"), "{found}");
+    let made = tool(&hub, &worker, "patch", "tool_run", json!({ "name": "sidebar_page_patch", "args": patch })).await.unwrap();
+    assert_eq!((&made["output"]["version"], &made["lines"]), (&json!(2), &json!([[8, 9], [12, 12]])), "{made}");
+    let now = SECTIONED.replace("[\"State\"]", "[\"State\",\n  \"Owner\"]").replace("row.state", "row.state + row.owner");
+    assert_eq!(read(&mut client, "sidebar_page.read", json!({ "page": page, "html": true }))["html"], now);
+    let live = row().await;
+    let last = live.versions.last().unwrap();
+    assert_eq!((live.version, last.note.as_deref(), last.by_thread.as_ref()), (2, Some("Add an Owner column"), Some(&worker)));
+
+    // The same call again is done once; another made on the version before is
+    // told the one live now.
+    let again = tool(&hub, &worker, "patch", "tool_run", json!({ "name": "sidebar_page_patch", "args": patch })).await.unwrap();
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!((&again["output"], &again["revision"], &again["lines"]), (&made["output"], &made["revision"], &made["lines"]), "{again}");
+    assert_eq!(row().await.version, 2);
+    let stale = tool(&hub, &worker, "stale", "sidebar_page_patch", patch.clone()).await.unwrap_err();
+    assert!(stale.contains("the page is at version 2 now"), "{stale}");
+
+    // None of it lands where one edit does not, or where what it makes is no
+    // page a publish takes.
+    let at = |edits: Value| json!({ "page": page, "expected_version": 2, "edits": edits });
+    for (call, args, why) in [
+        ("none", at(json!([{ "find": "Work</h2>", "replace": "Mine</h2>" }, { "section": "drawDetail", "find": "nope", "replace": "" }])), "`edits[1]` (`drawDetail`): its `find` matched 0 times in that section"),
+        ("many", at(json!([{ "find": "row", "replace": "" }])), "`edits[0]`: its `find` matched more than once in the page"),
+        ("lint", at(json!([{ "section": ".row", "find": "padding: 4px", "replace": "color: #333" }])), "[raw-color]"),
+        ("onto", json!({ "page": page, "expected_version": 2, "onto": "2.0.0", "edits": [{ "find": "a", "replace": "b" }] }), "does not offer an edited built-in View's updates"),
+        ("no-edits", at(json!([])), "1 to 32 `edits`"),
+        ("no-version", json!({ "page": page, "edits": [{ "find": "a", "replace": "b" }] }), "expected_version"),
+        ("actions", json!({ "page": "spg_01JD0000000000000000000001", "expected_version": 1, "edits": [{ "find": "a", "replace": "b" }] }), "spg_01JD0000000000000000000001"),
+    ] {
+        let refused = tool(&hub, &worker, call, "sidebar_page_patch", args).await.unwrap_err();
+        assert!(refused.contains(why), "{call}: {refused}");
+    }
+    assert_eq!(row().await, live);
+    // An edit that changes nothing makes no version, and says so.
+    let same = tool(&hub, &worker, "same", "sidebar_page_patch", at(json!([{ "find": "Work", "replace": "Work" }]))).await.unwrap();
+    assert!(same["output"]["version"] == 2 && same["note"].as_str().unwrap().contains("no new version"), "{same}");
+
+    // Another project's thread is told what a read of it is: not there.
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let stranger = ThreadId::parse(&member.created("thread.create", json!({ "project": elsewhere, "title": "Looks" }))).unwrap();
+    for (name, args) in [("sidebar_page_patch", patch.clone()), ("sidebar_page_read", json!({ "page": page, "outline": true }))] {
+        let refused = tool(&hub, &stranger, name, name, args).await.unwrap_err();
+        assert!(refused.contains(&page) && !refused.contains("version") && !refused.contains("section"), "{name}: {refused}");
+    }
+    // A pin has no page.
+    command(&mut member, "wiki.write", json!({ "project": project, "slug": "spec", "title": "Spec", "summary": "The spec", "body": "Words." }));
+    let doc = id_in(&read(&mut member, "wiki.read", json!({ "project": project, "slug": "spec" })), "wk_");
+    let pinned = id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "wiki_page": doc })), "spg_");
+    let refused = tool(&hub, &worker, "pin", "sidebar_page_patch", json!({ "page": pinned, "expected_version": 1, "edits": [{ "find": "a", "replace": "b" }] })).await.unwrap_err();
+    assert!(refused.contains("a pin has no page to edit"), "{refused}");
+    let refused = tool(&hub, &worker, "pin-outline", "sidebar_page_read", json!({ "page": pinned, "outline": true })).await.unwrap_err();
+    assert!(refused.contains("a pin has no sections"), "{refused}");
+}
+
+/// A key names one change: given again under another call, once the View has
+/// moved on, it is answered as it was and changes nothing; with other edits,
+/// it is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_patch_sent_again_by_its_key_is_made_once() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-patch-key", t0).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "work", "title": "Work", "html": SECTIONED })), "spg_");
+    let keyed = |replace: &str| json!({ "page": page, "expected_version": 1, "idempotency_key": "owner", "edits": [{ "section": "columns", "find": "State", "replace": replace }] });
+    let first = tool(&hub, &worker, "one", "sidebar_page_patch", keyed("Stage")).await.unwrap();
+    assert_eq!(first["output"]["version"], 2, "{first}");
+    command(&mut member, "sidebar_page.upsert", json!({ "page": page, "html": SECTIONED.replace("Work</h2>", "Mine</h2>") }));
+    let second = tool(&hub, &worker, "two", "sidebar_page_patch", keyed("Stage")).await.unwrap();
+    assert_eq!((&second["output"], &second["replayed"]), (&first["output"], &json!(true)), "{second}");
+    let other = tool(&hub, &worker, "three", "sidebar_page_patch", keyed("Phase")).await;
+    assert!(other.is_err(), "{other:?}");
+    let id = page.clone();
+    assert_eq!(hub.record.read(move |store| store.find::<SidebarPage>(&id)).await.unwrap().unwrap().version, 3);
+}
+
+/// So is one of a View whose slots changed since: the page it made calls a
+/// slot the View declares no more, which is no reason to refuse the answer it
+/// had. Other edits under its key are refused as another change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_patch_sent_again_after_its_slots_changed_is_answered_as_it_was() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-patch-key-slots", t0).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let calling = |slot: &str| format!("<main class=\"u-page\"><h2>Tasks</h2></main><script>pill.contract.call('{slot}', 'list'); pill.ready();</script>");
+    let slot = |name: &str| json!({ "slot": name, "contract": "work.items@1", "mode": "read_write" });
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "tasks", "title": "Tasks", "html": calling("tasks"), "contracts": [slot("tasks"), slot("rows")] })), "spg_");
+    let keyed = |replace: &str| json!({ "page": page, "expected_version": 1, "idempotency_key": "heading", "edits": [{ "find": "Tasks</h2>", "replace": replace }] });
+    let first = tool(&hub, &worker, "one", "sidebar_page_patch", keyed("Work</h2>")).await.unwrap();
+    assert_eq!((&first["output"]["version"], first.get("replayed")), (&json!(2), None), "{first}");
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": calling("rows"), "contracts": [slot("rows")] }));
+
+    let again = tool(&hub, &worker, "two", "sidebar_page_patch", keyed("Work</h2>")).await.unwrap();
+    assert_eq!((&again["output"], &again["revision"], &again["lines"], &again["replayed"]), (&first["output"], &first["revision"], &first["lines"], &json!(true)), "{again}");
+    let other = tool(&hub, &worker, "three", "sidebar_page_patch", keyed("Jobs</h2>")).await.unwrap_err();
+    assert!(!other.contains("undeclared-port") && other.contains("was already used for a different command"), "{other}");
+    let id = page.clone();
+    let live = hub.record.read(move |store| store.find::<SidebarPage>(&id)).await.unwrap().unwrap();
+    assert_eq!((live.version, live.contracts.len()), (3, 1), "nothing was published again");
+}
+
+/// A View's own code never edits a page: its bridge has no such tool, by
+/// either name, for the member viewing it or a thread calling through it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_never_patches_a_view() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, .. } = start("sidebar-pages-patch-bridge", t0).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": project, "title": "Builds" }))).unwrap();
+    let mut client = as_thread(&hub, &worker, t0);
+    let page = id_in(&command(&mut client, "sidebar_page.upsert", json!({ "slug": "work", "title": "Work", "html": SECTIONED })), "spg_");
+    for name in ["sidebar_page.patch", "sidebar_page_patch", " sidebar_page_patch "] {
+        let args = json!({ "page": page, "version": 1, "tool": name, "args": { "page": page, "expected_version": 1, "edits": [{ "find": "Work</h2>", "replace": "Mine</h2>" }] } });
+        for who in [&mut member, &mut client] {
+            let refused = read_refused(who, "sidebar_page.call", args.clone());
+            assert!(refused.contains("is no read or command of Pill's"), "{name}: {refused}");
+        }
+    }
+    let id = page.clone();
+    assert_eq!(hub.record.read(move |store| store.find::<SidebarPage>(&id)).await.unwrap().unwrap().version, 1);
 }

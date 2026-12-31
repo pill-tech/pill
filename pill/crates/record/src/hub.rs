@@ -4178,6 +4178,11 @@ fn actor_sees_job(ctx: &Ctx, job: &Job) -> R<bool> {
 /// so neither is a sealed compartment it is not in. And the target must
 /// see the job, across no sealed wall ([`viewer_sees_job`]). A job whose
 /// thread is gone reaches nothing.
+///
+/// An item owed by a thread that is gone is its project's work, as
+/// [`ItemPlace`] has it: that thread owes it no more, so its jobs are the
+/// item's own by a claim alone. In no project, it is reached by nothing (it
+/// fails closed).
 fn job_reaches(ctx: &Ctx, job: &Job, named: bool, target: &WakeTarget) -> R<bool> {
     let Some(owner) = ctx.get::<Thread>(job.thread.as_str())? else {
         return Ok(false);
@@ -4211,18 +4216,22 @@ fn job_reaches(ctx: &Ctx, job: &Job, named: bool, target: &WakeTarget) -> R<bool
             let Some(row) = ctx.get::<Item>(item.as_str())? else {
                 return Ok(false);
             };
+            let owes = match &row.thread {
+                Some(owes) => match ctx.get::<Thread>(owes.as_str())? {
+                    None if row.project.is_none() => return Ok(false),
+                    there => there,
+                },
+                None => None,
+            };
             let claimant = row.claim.as_ref().map(|claim| &claim.thread);
-            let own = row.thread.as_ref().is_some_and(ours) || claimant.is_some_and(ours);
+            let own = owes.as_ref().is_some_and(|owes| ours(&owes.id)) || claimant.is_some_and(ours);
             if !own && (!named || owner.project.is_none() || row.project != owner.project) {
                 return Ok(false);
             }
-            // Seen by the thread that owes it (one gone sees nothing), else
-            // by its project's work, or work outside projects.
-            let viewer = match &row.thread {
-                Some(owes) => match ctx.get::<Thread>(owes.as_str())? {
-                    Some(owes) => Viewer::thread(ctx, &owes)?,
-                    None => return Ok(false),
-                },
+            // Seen by the thread that owes it, else by its project's work, or
+            // work outside projects.
+            let viewer = match &owes {
+                Some(owes) => Viewer::thread(ctx, owes)?,
                 None => Viewer::work(ctx, row.project.as_ref())?,
             };
             viewer_sees_job(ctx, &viewer, job)

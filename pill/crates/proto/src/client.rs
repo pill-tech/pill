@@ -114,6 +114,8 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `view_ref`: see [`VIEW_REF_FEATURE`].
 ///
+/// `view_sections`: see [`VIEW_SECTIONS_FEATURE`].
+///
 /// `integration_owner_step_input`: the hub takes the code an integration's
 /// sign-in page shows (`integration.owner_step_input`, and `owner_step`'s
 /// `login_complete`). A client offers a way in that needs one only on a hub
@@ -149,7 +151,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `notification_channels_v1`: see
 /// [`crate::notifications::NOTIFICATION_CHANNELS_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, crate::notifications::NOTIFICATION_CHANNELS_FEATURE, VIEW_SECTIONS_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -322,6 +324,13 @@ pub const NOTICE_REF_FEATURE: &str = "notice_ref";
 /// refuses the whole command) nor the chip, so a client offers no View to
 /// one, and sends one's id as plain words.
 pub const VIEW_REF_FEATURE: &str = "view_ref";
+
+/// The feature that says a hub's agents read a View by its sections
+/// (`sidebar_page_read` with `outline` or `section`) and change it by them
+/// (`sidebar_page_patch`). The words the app writes for an agent name those
+/// only on a hub that said this: an app may be newer than its hub, whose
+/// agents then have neither.
+pub const VIEW_SECTIONS_FEATURE: &str = "view_sections";
 
 /// The feature that says a hub answers [`PageRequest::after`] and
 /// [`PageRequest::around`].
@@ -3200,6 +3209,8 @@ mod tests {
         // A wire capability, never a part of the app with a stage.
         assert_eq!((DEVICE_NODE_LINK_FEATURE, CLIENT_FEATURES.iter().filter(|f| **f == DEVICE_NODE_LINK_FEATURE).count()), ("device_node_link", 1));
         assert!(crate::features::PRODUCT_FEATURES.iter().all(|f| f.id != DEVICE_NODE_LINK_FEATURE));
+        assert_eq!((VIEW_SECTIONS_FEATURE, CLIENT_FEATURES.iter().filter(|f| **f == VIEW_SECTIONS_FEATURE).count()), ("view_sections", 1));
+        assert!(crate::features::PRODUCT_FEATURES.iter().all(|f| f.id != VIEW_SECTIONS_FEATURE));
         let bundle = PageAuthBundle {
             kind: PageAuthKind::OAuth,
             access_token: Some("tok_access_9f8e7d".into()),

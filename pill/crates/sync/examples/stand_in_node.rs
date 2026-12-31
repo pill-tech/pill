@@ -31,13 +31,19 @@
 //!   of text, one every `every_ms`, all of one block, then its end. Each
 //!   piece's text is `t=<microseconds since 1970> ` as it left. Answers at
 //!   once; `streamed` waits for the end.
+//! - `say`: a turn told entry by entry: its start, each of `entries` (text and
+//!   thinking streamed `chunk` characters at a time, `every_ms` apart), its
+//!   end. `join`: written into the turn open in `thread` instead, if one is,
+//!   with no start or end of its own (`joined` says which it was). `wait`:
+//!   answered once all of it is sent, "not in time" after `within_ms` (60000
+//!   by default; what was joining is then cut off, a turn of its own goes on);
+//!   sent, not yet acknowledged: `streamed` waits for the hub. Answers
+//!   `{"started": …, "joined": …}`.
 //! - `play`: a turn played piece by piece as a harness's node sends it: its
 //!   start, then each of `steps` (`{"block": <name>, "open": …, "entry": …,
 //!   "detail": …, "wait_ms": …}`; the pieces of one named block share its
 //!   number, so an action is said running and then returned in one place),
-//!   its end `hold_ms` after the last. Answers at once. `turn` (`say` takes
-//!   it too): the hub's turn it tells, as `turn` answered it; one ended
-//!   since (stopped before it was told) is not told, `{"started": false}`.
+//!   its end `hold_ms` after the last. Answers at once.
 //! - `streamed`: waits until the stream into `thread` has ended and the hub
 //!   has acknowledged its last piece; that piece's number.
 //! - `last`: the last piece sent into `thread`, and the last acknowledged.
@@ -50,6 +56,12 @@
 //!   acknowledged every piece sent into every thread; then `totals`.
 //! - `taken`: the messages of the turns taken whose text starts with
 //!   `prefix`, each once.
+//!
+//! `stream`, `say` and `play` take the hub's turn they tell as `turn`: the id
+//! the op `turn` answered (the hub's order to start it, not the shorter
+//! `trn_…` of the thread's row). One that has ended since (stopped before it
+//! was told), or is no longer the last the hub started in the thread, is not
+//! told: `{"started": false}`. With no `turn` they always tell.
 //!
 //! - `cua_call`: a remote computer-use call of `thread`'s (its turn open
 //!   here) through the hub, to `target` (a machine's name or id) or the one
@@ -605,7 +617,9 @@ fn take_turn(node: &Arc<Node>, turn: &pill_proto::wire::StartTurn) {
     };
     if let Some((count, every)) = auto {
         let thread = turn.thread.clone();
-        node.tell(&turn.thread, None, |told| stream(node.clone(), thread, told, count, every, None));
+        // Named: a stop can land once the lock above is let go (a slow turn is taken beside the reader), and a turn
+        // stopped by then is not streamed.
+        node.tell(&turn.thread, Some(turn.id.as_str()), |told| stream(node.clone(), thread, told, count, every, None));
     }
 }
 
@@ -1075,8 +1089,8 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let thread = thread_arg(request)?;
             let every = Duration::from_millis(num("every_ms", 20));
             let (count, block) = (num("count", 100), num("block", 1));
-            node.tell(&thread, None, |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
-            Ok(json!({ "started": true }))
+            let told = node.tell(&thread, request["turn"].as_str(), |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
+            Ok(json!({ "started": told.is_some() }))
         }
         "say" => {
             // `join`: written as a node writes what comes in from outside its
@@ -1086,27 +1100,53 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             // its own end (an end names no turn), and the hub's own end would
             // then end the next turn the hub starts before it is told, its
             // message taken from the queue and never written. With no turn
-            // open it is a turn of its own, as before.
-            // `wait`: answered once all of it is written (and its own turn
-            // ended), so what the caller does next comes after it.
+            // open it is a turn of its own, as before. Given the `turn` it is
+            // for, it joins that one alone, never one the hub started since.
+            // `wait`: answered once all of it is sent on the line, not once
+            // the hub has acknowledged or applied it. A turn of its own is let
+            // go of (`told_end`) just before its end mark is sent, so this may
+            // answer a moment before that mark leaves. To wait for the hub,
+            // ask `streamed`, or read the hub or a client.
             let thread = thread_arg(request)?;
             let entries: Vec<EntryBody> = serde_json::from_value(request["entries"].clone()).map_err(|e| format!("`entries`: {e}"))?;
             let every = Duration::from_millis(num("every_ms", 30));
             let chunk = num("chunk", 6) as usize;
             let (join, wait) = (request["join"].as_bool().unwrap_or(false), request["wait"].as_bool().unwrap_or(false));
-            let open = join && Node::turn_open(&node.threads.lock().unwrap(), &thread);
+            let (of, within) = (request["turn"].as_str(), Duration::from_millis(num("within_ms", 60_000)));
+            let open = join && {
+                let threads = node.threads.lock().unwrap();
+                Node::turn_open(&threads, &thread) && of.is_none_or(|of| Node::taken_open(&threads, &thread, of))
+            };
             if open {
-                let task = tokio::spawn(say_into(node.clone(), thread.clone(), entries, every, chunk));
+                // Not kept in `telling`: a line's message comes from outside
+                // the harness, so a stop of its turn does not cut it. The turn
+                // may end between the look above and the first piece: harmless,
+                // as what joins sends no turn marks.
+                let mut task = tokio::spawn(say_into(node.clone(), thread.clone(), entries, every, chunk));
                 if wait {
-                    task.await.map_err(|e| e.to_string())?;
+                    match tokio::time::timeout(within, &mut task).await {
+                        Ok(done) => done.map_err(|e| e.to_string())?,
+                        Err(_) => {
+                            // Cut with the line held, as an interrupt cuts: never
+                            // between taking a piece's number and sending it.
+                            let _line = node.sink.lock().await;
+                            task.abort();
+                            let _ = task.await;
+                            return Err("not in time".into());
+                        }
+                    }
                 }
                 return Ok(json!({ "started": true, "joined": true }));
             }
-            let Some(told) = node.tell(&thread, request["turn"].as_str(), |told| say(node.clone(), thread.clone(), told, entries, every, chunk)) else {
+            // A turn the hub starts here while this one is told (none was open
+            // at the look above) would be ended by this one's end. Only for a
+            // caller that sends to the thread meanwhile: with `wait`, one that
+            // does one thing after another never does.
+            let Some(told) = node.tell(&thread, of, |told| say(node.clone(), thread.clone(), told, entries, every, chunk)) else {
                 return Ok(json!({ "started": false, "joined": false }));
             };
             if wait {
-                node.wait_for(Duration::from_millis(num("within_ms", 60_000)), |t| (!t.telling.get(&thread).is_some_and(|left| left.iter().any(|(n, _)| *n == told))).then_some(())).await?;
+                node.wait_for(within, |t| (!t.telling.get(&thread).is_some_and(|left| left.iter().any(|(n, _)| *n == told))).then_some(())).await?;
             }
             Ok(json!({ "started": true, "joined": false }))
         }

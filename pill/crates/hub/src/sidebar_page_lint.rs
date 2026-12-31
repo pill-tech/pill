@@ -386,7 +386,7 @@ impl Found {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Markup,
     Comment,
     Style,
@@ -396,10 +396,10 @@ enum Kind {
     Text,
 }
 
-struct Region {
-    kind: Kind,
-    start: usize,
-    end: usize,
+pub(crate) struct Region {
+    pub(crate) kind: Kind,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// Where `needle` (ASCII, lowercase) is in `hay` from `from`, any case.
@@ -423,13 +423,21 @@ fn comment_end(html: &str, from: usize) -> usize {
     if rest.starts_with("->") {
         return from + 2;
     }
-    let closed = rest.find("-->").map(|e| from + e + 3);
-    let banged = rest.find("--!>").map(|e| from + e + 4);
-    match (closed, banged) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => html.len(),
+    // Each `--` looked at once, and none past the one that ends it: a page of
+    // many comments is read in one pass.
+    let mut at = from;
+    while let Some(found) = html[at..].find("--") {
+        let dashes = at + found;
+        let after = &html[dashes + 2..];
+        if after.starts_with('>') {
+            return dashes + 3;
+        }
+        if after.starts_with("!>") {
+            return dashes + 4;
+        }
+        at = dashes + 1;
     }
+    html.len()
 }
 
 /// Where the end tag of an element whose body is no markup (`</script`,
@@ -451,7 +459,7 @@ fn end_tag(html: &str, close: &str, from: usize) -> Option<usize> {
 
 /// Where the name of a tag that starts at `at` (`<`) ends, as HTML ends it:
 /// at whitespace, `/` or `>`.
-fn tag_name_end(bytes: &[u8], at: usize) -> usize {
+pub(crate) fn tag_name_end(bytes: &[u8], at: usize) -> usize {
     bytes[at + 1..].iter().position(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>')).map_or(bytes.len(), |end| at + 1 + end)
 }
 
@@ -460,7 +468,7 @@ fn tag_name_end(bytes: &[u8], at: usize) -> usize {
 /// only right after `=`, so a stray one (`<p it's>`) hides nothing of the
 /// page after it; a value left open runs to the page's end. The app's
 /// `tagEnd` ends it alike.
-fn tag_end(html: &str, at: usize) -> usize {
+pub(crate) fn tag_end(html: &str, at: usize) -> usize {
     let bytes = html.as_bytes();
     let space = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_whitespace);
     let mut i = tag_name_end(bytes, at);
@@ -507,7 +515,7 @@ fn tag_end(html: &str, at: usize) -> usize {
 /// The page split into markup, comments, the inside of its `<style>` and
 /// `<script>` elements, and that of its `<title>`s and `<textarea>`s. A tag
 /// is passed over whole: a `<script>` in an attribute's value opens nothing.
-fn regions(html: &str) -> Vec<Region> {
+pub(crate) fn regions(html: &str) -> Vec<Region> {
     let mut out = Vec::new();
     let bytes = html.as_bytes();
     let mut markup_from = 0;
@@ -598,7 +606,7 @@ fn script_url(url: &str) -> bool {
 /// HTML's character references in an attribute's value, decoded: numeric
 /// (`&#35;`, `&#x23;`, with or without `;`) and the named ones that can
 /// spell a scheme, a colour or a path.
-fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn html_unescape(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
     }
@@ -731,7 +739,7 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
 
 /// A tag's attributes after its name: each name, its value when it has one
 /// (quotes off), and the offset of its name.
-fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
+pub(crate) fn attributes(text: &str, base: usize) -> Vec<(&str, Option<&str>, usize)> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -833,7 +841,7 @@ fn customize(found: &mut Found, html: &str) {
 }
 
 /// Text with every CSS comment blanked, offsets kept.
-fn without_css_comments(text: &str) -> String {
+pub(crate) fn without_css_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find("/*") {
@@ -3298,6 +3306,18 @@ mod tests {
         for whole in [String::new(), format!("<main>{}</main>", "x".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST))] {
             let told = report(&check(&whole), 3).unwrap();
             assert!(told.contains("- the page [") && !told.contains("line 1"), "{}", &told[..told.len().min(300)]);
+        }
+    }
+
+    /// A comment ends at the first of its two ends, however many dashes come
+    /// before it, and nowhere else.
+    #[test]
+    fn a_comment_ends_at_its_first_end() {
+        for (comment, rest) in [
+            ("<!-->", "-->"), ("<!--->", "-->"), ("<!---->", "x"), ("<!--a-->", "--!>"), ("<!--a--!>", "-->"), ("<!--a--->", "x"), ("<!--a---!>", "x"),
+            ("<!--a--!b-->", "x"), ("<!--a--b--c->d-->", "-->"), ("<!--é--é-->", "é"), ("<!-->", ""), ("<!--a--!", ""), ("<!--a--", ""), ("<!--a-", ""), ("<!--", ""),
+        ] {
+            assert_eq!(comment_end(&format!("{comment}{rest}"), 4), comment.len(), "{comment}{rest}");
         }
     }
 

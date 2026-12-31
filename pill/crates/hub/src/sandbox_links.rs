@@ -1464,6 +1464,7 @@ pub fn transfer_wake_passes(why: &str) -> bool {
 
 /// Words of a provider, or the way to it, that failed for now, lowercase.
 const PROVIDER_PASSING: &[&str] = &[
+    "did not accept a connection",
     "did not answer in time",
     "did not answer within",
     "no answer within",
@@ -9676,6 +9677,8 @@ pub(crate) mod tests {
     fn a_providers_passing_failure_is_told_from_one_for_good() {
         for why in [
             "status: home-sandboxd did not answer in time (reading the answer)",
+            "home-sandboxd at 100.125.142.63:7420 did not accept a connection within 5000 ms",
+            "status: home-sandboxd at 100.73.175.101:7420 did not accept a connection within 3000 ms",
             "/opt/pill-sandbox-x status did not answer within 30 s",
             "status: boat.dev: No answer within 57 s",
             "status: read tcp: ECONNRESET",
@@ -9688,7 +9691,7 @@ pub(crate) mod tests {
         ] {
             assert!(is_transient_provider_error(why), "{why}");
         }
-        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "unauthorized: the command ran past 57 s and was stopped (it exited 124)", "it exited 1", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
+        for why in ["status: unauthorized: the service is unavailable to this key", "status: not_found", "create: invalid_input: timeout", "unauthorized: the command ran past 57 s and was stopped (it exited 124)", "forbidden: home-sandboxd at 100.125.142.63:7420 did not accept a connection within 5000 ms", "it exited 1", "Mock Cloud's sandbox did not run within 300 s", "Mock Cloud lost the sandbox before it ran", "status: its disk would not mount", ""] {
             assert!(!is_transient_provider_error(why), "{why}");
         }
         assert!(may_serve_meanwhile("pill-node 1.0.1-redpill.3 (engine x)") && may_serve_meanwhile("0.0.1"));

@@ -4057,6 +4057,12 @@
         "A2.CH16.remaining-hive"
       ]
     },
+    "sidebar_page_patch": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Edits part of a View's page; WayBench v1.0.1's frozen scenarios, the ones this map is held to, publish Views whole: a probe for the bench's next version."
+    },
     "sidebar_page_read": {
       "kind": "read",
       "core": null,

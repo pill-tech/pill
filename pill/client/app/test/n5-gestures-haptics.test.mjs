@@ -1119,7 +1119,7 @@ test("outcomes felt: Ask answers and row sends, settles, snoozes and pins; ticks
   const picker = source("kit/ModelPicker.tsx");
   assert.match(picker, /const emit = \(nv: PickValue\) => \{\s*\/\/[^\n]*\n\s*hapticTick\(\);/);
   assert.match(picker, /if \(id !== untrack\(view\)\) hapticTick\(\);/);
-  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*props\.favs\.toggle\(star\);/);
+  assert.match(picker, /ev\.stopPropagation\(\);\s*hapticTick\(\);\s*touch\(\);\s*props\.favs\.toggle\(star\);/);
 });
 
 // ------------------------------------------------------------------------------------------- answers felt on the tap
@@ -1170,7 +1170,7 @@ async function loadAskCard() {
       release: "(a, p) => void globalThis.__held.delete(a + '/' + p)",
       refusedAsRewritten: "(a, p, why) => void globalThis.__held.set(a + '/' + p, { why })",
     },
-    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
+    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)", noteSaid: '(words) => words ?? ""' },
     "./askEditSend": { confirms: "(v) => !!v && (v.kind === 'yes' || v.kind === 'always')", flushEdits: "(...a) => globalThis.__flush(...a)", markGoing: "() => {}" },
     "./refusalWords": { refusalWords: "(r) => String(r || 'refused')", isRewrittenRefusal: "(r) => /rewritten/.test(String(r))" },
     "./askNotes": { askNotesFor: "() => []", askNotesText: "() => ''", clearAskNotes: "() => {}" },
@@ -1390,7 +1390,7 @@ test("a draft's Send is felt as its yes goes out, before the hub answers; a warn
     "./askRow": "const answering = (_ids, p) => p;",
     "../ui": "const Ic = null, str = (v) => (v == null ? '' : String(v));",
     "./held": "const heldNow = () => ({}), heldOf = () => ({}), hold = () => {}, refusedAsRewritten = () => {};",
-    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
+    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false, noteSaid = (words) => words ?? "";',
     "./noteAttach": "const clearNoteCarried = () => {};",
     "./refusalWords": "const REWRITTEN = 'rewritten', isRewrittenRefusal = (r) => /rewritten/.test(String(r));",
     "./lead": "const noteWith = () => undefined;",

@@ -98,6 +98,7 @@ struct World {
     household: ProjectId,
     studio: ProjectId,
     worker: Client,
+    worker_id: ThreadId,
 }
 
 async fn world(name: &str) -> World {
@@ -158,7 +159,7 @@ async fn world_with(name: &str, features: Option<&str>) -> World {
             fit("tax-guide", "finance", "tax-guide", &[], &[], &["tax", "taxes"], FitScope::Both),
         ])
         .unwrap();
-    World { _scratch: scratch, hub, clock, ana, ana_phone, bea, owner, household, studio, worker }
+    World { _scratch: scratch, hub, clock, ana, ana_phone, bea, owner, household, studio, worker, worker_id: thread }
 }
 
 fn project(scope: &ProjectId) -> Value {
@@ -824,6 +825,55 @@ async fn edits_that_clash_are_an_agents_to_carry() {
     assert_eq!(taken["ok"], true, "{taken}");
     assert_eq!(page_row(&w.hub, &page).await.origin, Some(now.carried_origin()));
     assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+}
+
+/// An agent carries a View's edits to a newer built-in version by saying them
+/// alone (`onto`): made on that version's own page, published as made of it,
+/// with the slots the member and that version each changed. With nothing left
+/// of the member's own in it, it is built in again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_are_patched_onto_a_newer_built_in_version() {
+    let mut w = world_with("view-offers-onto", Some(EDITS)).await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let older = near_matrix();
+    let page = install(&w, older, &w.household, "delivery").await;
+    let thread = w.worker_id.clone();
+    let patch = |version: u32, onto: &str, find: &str, replace: &str| json!({ "page": page, "expected_version": version, "onto": onto, "edits": [{ "find": find, "replace": replace }] });
+    // The member's own: a button, and one more slot.
+    let more = ViewContractSlot { slot: "more".into(), ..now.contracts()[0].clone() };
+    let slots = [now.contracts(), vec![more]].concat();
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(older[0].html, CSV.0, CSV.1), "contracts": slots }));
+
+    for (call, args, why) in [
+        ("other", patch(2, "9.9.9", CSV.0, CSV.1), format!("`onto` is `{}`", now.template_version)),
+        ("stale", patch(1, now.template_version, CSV.0, CSV.1), "the page is at version 2 now".to_owned()),
+        ("theirs", patch(2, now.template_version, ".dm-kpis { display: flex; gap: 4px 24px; }", ""), "matched 0 times".to_owned()),
+    ] {
+        let (_, refused) = Box::pin(w.hub.tools.call_as_thread(&thread, call, "sidebar_page_patch", args)).await;
+        assert!(refused.as_deref().is_some_and(|refused| refused.contains(&why)), "{call}: {refused:?}");
+    }
+    assert_eq!(page_row(&w.hub, &page).await.version, 2);
+
+    let (said, refused) = Box::pin(w.hub.tools.call_as_thread(&thread, "onto", "sidebar_page_patch", patch(2, now.template_version, CSV.0, CSV.1))).await;
+    assert_eq!(refused, None);
+    assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["output"]["version"], 3, "{said}");
+    let row = page_row(&w.hub, &page).await;
+    assert_eq!((row.origin.clone(), row.contracts.clone()), (Some(now.carried_origin()), slots));
+    assert_eq!(read(&mut w.ana, "sidebar_page.read", json!({ "page": page, "html": true }))["html"], swap(now.html, CSV.0, CSV.1), "the shipped page, and the edit");
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+
+    // Nothing of its own left: as it ships, built in again.
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "contracts": now.contracts() }));
+    let (said, refused) = Box::pin(w.hub.tools.call_as_thread(&thread, "as-shipped", "sidebar_page_patch", patch(4, now.template_version, CSV.0, CSV.0))).await;
+    assert_eq!(refused, None, "{said}");
+    assert_eq!(page_row(&w.hub, &page).await.origin, Some(now.origin()));
+
+    // A View of the member's own is made of no built-in one.
+    let own = w.worker.done("sidebar_page.upsert", json!({ "slug": "own", "title": "Own", "html": "<main class=\"u-page\"><h2>Own</h2></main><script>pill.ready();</script>" }));
+    let own = own.to_string().split("spg_").nth(1).map(|rest| format!("spg_{}", &rest[..26])).unwrap();
+    let (_, refused) = Box::pin(w.hub.tools.call_as_thread(&thread, "own", "sidebar_page_patch", json!({ "page": own, "expected_version": 1, "onto": "2.0.0", "edits": [{ "find": "Own</h2>", "replace": "" }] }))).await;
+    assert!(refused.as_deref().is_some_and(|refused| refused.contains("made from a built-in one")), "{refused:?}");
 }
 
 /// Reset to built-in: the newest version as shipped, the edits and the
