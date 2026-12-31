@@ -3975,6 +3975,20 @@ async fn bulk_place(sandboxes: &Sandboxes, provider: &SandboxProvider, until: to
     })
 }
 
+/// The turn of a warm base's staging sandbox to be sent a repository larger
+/// than one piece ([`crate::sandboxes::BulkUploadLimiter::base_turn`]), waited
+/// for until `until`: however slow the lines are that bases are sent over,
+/// they have one of the hub's bulk uploads, and threads the others. None
+/// where it needs no turn, as for a thread's own sandbox. Past `until`, the
+/// hub was busy.
+async fn base_turn(sandboxes: &Sandboxes, into: SeedInto, packed: &Path, until: tokio::time::Instant) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, SeedError> {
+    if into != SeedInto::Staging || tokio::fs::metadata(packed).await.map_err(unread)?.len() <= PIECE as u64 {
+        return Ok(None);
+    }
+    let turn = tokio::time::timeout_at(until, sandboxes.bulk_uploads().base_turn()).await;
+    turn.map(Some).map_err(|_| SeedError { kind: SeedFailKind::HubBusy, why: SEEDING_TIMED_OUT.into() })
+}
+
 /// Sends `packed` in one call (v1.7 `upload_tar`), as [`STAGED`] in the folder
 /// `dest` of the sandbox: an archive of that one file, as it is, so nothing of
 /// a repository (its links, its names) is the plugin's to unpack, but
@@ -4769,8 +4783,9 @@ async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, s
     let small = if first { compressed(cloned, guest.zstd, left).await } else { None };
     let (packed, ending) = small.as_ref().map_or((&cloned.packed, ".tar"), |(packed, ending)| (packed, *ending));
     let home = guest.home.as_deref().filter(|_| first);
+    let turn = base_turn(sandboxes, guest.into, packed, until).await.map_err(Attempt::Final)?;
     let sent = send(sandboxes, provider, sandbox, seed, packed, n, ending, home, until, piece_backoffs).await;
-    drop(sending);
+    drop((turn, sending));
     let name = sent?;
     let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
     let earlier = std::mem::replace(reached_checkout, true);
@@ -10364,6 +10379,44 @@ PATH="$CUT_PATH" exec rm "$@"
             s.seed(std::slice::from_ref(&seed)).await.unwrap();
         }))
         .await;
+    }
+
+    /// A warm base waits its turn behind another's to be sent its
+    /// repositories, and takes no place among the hub's bulk uploads as it
+    /// does: threads are sent theirs all the while. Out of time by then, it is
+    /// not made, with nothing sent. One of a single piece needs no turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_warm_base_waits_for_anothers_with_the_hubs_bulk_uploads_left_to_threads() {
+        let s = Seeding::new("seed-base-turn");
+        let base = |sandbox: &'static str, total| {
+            let (at, limits) = (s.here.join("boxes").join(sandbox).join("work").display().to_string(), SeedLimits { total, clone: PLENTY, ..s.forge.limits.clone() });
+            let (sandboxes, provider) = (&s.sandboxes, &s.provider);
+            async move { seed_warm_base(sandboxes, provider, sandbox, &at, &[required(URL, "site", None)], &limits).await }
+        };
+        let within = Duration::from_secs(60);
+        let bulk = s.sandboxes.bulk_uploads();
+        let anothers = bulk.base_turn().await;
+        base("sb-little", within).await.expect("waits for no turn");
+
+        s.forge.commit_noise(PIECE + 1);
+        let seed = seed_of(None);
+        // On the hub already: its time goes on the wait alone.
+        drop(s.forge.fetch(&seed).await.unwrap());
+        let before = s.execs("receive");
+        let why = base("sb-late", Duration::from_secs(8)).await.unwrap_err();
+        assert!(why.contains("timed out"), "{why}");
+        assert_eq!((s.execs("receive"), bulk.available()), (before, bulk.limit()), "nothing sent, no place kept");
+
+        let turned = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            s.seed(std::slice::from_ref(&seed)).await.expect("a thread's is sent meanwhile");
+            assert_eq!(bulk.available(), bulk.limit(), "the base waits with no place");
+            drop(anothers);
+        };
+        let (made, ()) = tokio::join!(base("sb-next", within), turned);
+        made.expect("sent once its turn came");
+        assert_eq!(bulk.available(), bulk.limit());
+        drop(bulk.base_turn().await);
     }
 
     /// A checkout made, or brought forward, is not failed by what it was sent

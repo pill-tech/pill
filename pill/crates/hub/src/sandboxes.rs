@@ -385,11 +385,17 @@ pub fn hub_max_bulk_uploads(said: Option<&str>) -> usize {
 /// No one provider has them all ([`BulkUploadLimiter::provider_limit`]): one
 /// whose sandboxes hang holds up its own uploads, never every other's. An
 /// upload takes its place in its provider's share first, then the hub's.
+///
+/// Nor have the warm bases of repositories, which may send for many minutes
+/// with no thread waiting for them: one at a time over all providers
+/// ([`BulkUploadLimiter::base_turn`]), its turn taken before its place.
 pub struct BulkUploadLimiter {
     limit: usize,
     sem: Arc<tokio::sync::Semaphore>,
     /// Each provider's share, by its id, from its first upload.
     per_provider: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// The turn of the one warm base's repositories sent at a time.
+    base: Arc<tokio::sync::Semaphore>,
 }
 
 /// One bulk upload's place among the hub's ([`BulkUploadLimiter`]), held
@@ -403,7 +409,7 @@ impl BulkUploadLimiter {
     /// At most `limit` at once (one at the least).
     pub fn new(limit: usize) -> BulkUploadLimiter {
         let limit = limit.max(1);
-        BulkUploadLimiter { limit, sem: Arc::new(tokio::sync::Semaphore::new(limit)), per_provider: Mutex::default() }
+        BulkUploadLimiter { limit, sem: Arc::new(tokio::sync::Semaphore::new(limit)), per_provider: Mutex::default(), base: Arc::new(tokio::sync::Semaphore::new(1)) }
     }
 
     /// As many at once as [`HUB_MAX_BULK_UPLOADS_ENV`] says
@@ -466,6 +472,13 @@ impl BulkUploadLimiter {
     pub async fn acquire(&self, provider: &str) -> BulkUploadPermit {
         let share = self.share(provider).acquire_owned().await.expect("never closed");
         BulkUploadPermit { _global: self.sem.clone().acquire_owned().await.expect("never closed"), _provider: share }
+    }
+
+    /// The turn of a warm base to be sent its repositories, waited for in
+    /// order, and held until dropped. No place yet: it takes that as any
+    /// other upload does, with its turn held.
+    pub async fn base_turn(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.base.clone().acquire_owned().await.expect("never closed")
     }
 }
 
