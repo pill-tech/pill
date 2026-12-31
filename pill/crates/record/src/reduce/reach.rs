@@ -19,6 +19,11 @@
 //! choice among integrations) refuse a `reach.set` too, unless it is forced;
 //! sealing and moving a project unbind them. Each unbound thread gets an
 //! entry (`thread.reach_moved`) and is placed again by its next turn.
+//!
+//! The owner's assistant thread (live) is never put behind a sealed wall:
+//! sealing a compartment, or moving a project into a sealed one, that would
+//! leave it (or a parent, or its root) there is refused, naming it, until
+//! it is moved out or archived; `thread.move` refuses the same.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -1293,6 +1298,9 @@ pub(crate) fn compartment_update(ctx: &mut Ctx, a: &CompartmentUpdate) -> R<Outp
     if row.sealed && !before.sealed {
         let what = format!("Sealing {}", row.name);
         let why = format!("{} was sealed", row.name);
+        // Archived projects are not settled below, yet their threads stay
+        // live: the assistant in one would be sealed in all the same.
+        assistant_kept_out_of(ctx, &row, &what)?;
         for project in in_compartment(ctx, &row.id)? {
             settle_project(ctx, &project, &what, &why)?;
         }
@@ -1329,6 +1337,7 @@ fn in_compartment(ctx: &Ctx, compartment: &CompartmentId) -> R<Vec<Project>> {
 /// and told. A thread the refusal answers is named only what it sees
 /// ([`InTheWay`]), the project itself among it.
 pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: &str) -> R<()> {
+    assistant_kept_unsealed(ctx, project, what)?;
     let out = listed_out_of_reach(ctx, Some(&project.id))?;
     if !out.is_empty() {
         return conflict(format!(
@@ -1347,6 +1356,57 @@ pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: 
     // turn placed afresh within the new walls.
     let stopped = super::project::stop_untouched_setup(ctx, project)?;
     settle_strands_but(ctx, Among::Project(&project.id), true, false, why, what, stopped.as_ref())
+}
+
+/// Refused, naming it, when the change put the owner's assistant thread
+/// (live) behind a sealed wall through this project: it sits in it, or a
+/// parent or its root does. One archived holds nothing back; one already
+/// sealed elsewhere (a record from before this was refused) is not this
+/// change's.
+fn assistant_kept_unsealed(ctx: &Ctx, project: &Project, what: &str) -> R<()> {
+    let Some(assistant) = super::assistant::sealed_live_assistant(ctx)? else {
+        return Ok(());
+    };
+    let through_it = reaching(ctx, &assistant)?
+        .sides()
+        .any(|side| side.sealed && side.project.as_ref() == Some(&project.id));
+    if through_it {
+        return kept_out_of(ctx, Some(project), what);
+    }
+    Ok(())
+}
+
+/// Refused, naming its project, when sealing this compartment (already put)
+/// put the owner's assistant thread (live) behind it through any of its
+/// projects, an archived one included: `project.archive` leaves threads
+/// live, so `in_compartment` alone would let it through.
+fn assistant_kept_out_of(ctx: &Ctx, compartment: &Compartment, what: &str) -> R<()> {
+    let Some(assistant) = super::assistant::sealed_live_assistant(ctx)? else {
+        return Ok(());
+    };
+    let reach = reaching(ctx, &assistant)?;
+    let Some(side) = reach
+        .sides()
+        .find(|side| side.sealed && side.compartment.as_ref() == Some(&compartment.id))
+    else {
+        return Ok(());
+    };
+    let project = match &side.project {
+        Some(project) => ctx.get::<Project>(project.as_str())?,
+        None => None,
+    };
+    kept_out_of(ctx, project.as_ref(), what)
+}
+
+/// The refusal both give, naming the project the owner's assistant thread
+/// is to be moved out of only to a reader who sees it ([`InTheWay`]).
+fn kept_out_of(ctx: &Ctx, project: Option<&Project>, what: &str) -> R<()> {
+    let seen = match project {
+        Some(project) => InTheWay::new(ctx)?.sees(|viewer| viewer.sees_project(ctx, &project.id))?,
+        None => false,
+    };
+    let of = project.filter(|_| seen).map_or("its project", |project| project.name.as_str());
+    conflict(format!("{what} would leave the owner's assistant thread in a sealed compartment: move it out of {of} first"))
 }
 
 /// The resources whose reach names a compartment, by name, as whoever reads

@@ -1396,10 +1396,15 @@ fn a_folder_the_owners_assistant_gives_a_home_thread_takes_its_pulls_unasked() {
 
 /// Fails closed: a Home thread another Home thread started in a folder of
 /// its choosing, one with no folder, and one whose starter is the owner's
-/// assistant no longer at home (moved into a project, open or sealed).
+/// assistant no longer at home (moved into a project, open, or sealed as a
+/// record from before that move was refused left it).
 #[test]
 fn a_folder_no_one_trusted_gave_a_home_thread_never_takes_its_pulls_unasked() {
-    let mut w = World::new();
+    let dir = std::env::temp_dir().join(format!("pill-untrusted-pulls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
     boat(&mut w);
     crate::remote_commands::imessage(&mut w);
     let assistant = crate::remote_commands::owners_assistant(&mut w);
@@ -1428,20 +1433,37 @@ fn a_folder_no_one_trusted_gave_a_home_thread_never_takes_its_pulls_unasked() {
     let said = why(&mut w, &tilde, pulls(None, Some("/Users/ardud/Documents/foo")));
     assert!(said.contains("`/Users/ardud/Documents/foo` is outside") && said.contains("working folder `~/Documents/foo`)"), "{said}");
 
-    // The assistant moved into a project, then into a sealed one: neither
-    // gives a Home thread anything.
+    // The assistant moved into a project, then into a sealed one (refused
+    // now, so its wall is open on disk for the move alone): neither gives a
+    // Home thread anything.
     let given = at_home(&mut w, World::agent(&assistant), Some(GUIDE));
     assert_eq!(tried(&mut w, &given, pulls(None, None)), "ran", "the premise: trusted while it is at home");
     let (open, vault) = (w.project("Office"), w.project("Vault"));
     let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
-    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall) }));
-    for project in [open, vault] {
-        w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(project.clone()) }));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(wall.clone()) }));
+    let seal = |sealed: bool| {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let changed = raw
+            .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), wall.as_str()])
+            .unwrap();
+        assert_eq!(changed, 1, "{wall} rewritten");
+    };
+    for project in [open, vault.clone()] {
+        let moves = Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(project.clone()) });
+        if project == vault {
+            w.refused(w.member(), moves.clone());
+            seal(false);
+        }
+        w.ok(w.member(), moves);
+        seal(true);
         assert_eq!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.as_ref(), Some(&assistant), "the premise: still the one named");
         let said = why(&mut w, &given, pulls(None, None));
         assert!(said.contains("is not a trusted write root"), "{said}");
         assert!(!said.contains("Office") && !said.contains("Vault") && !said.contains("Client A"), "{said}");
     }
+    assert!(w.store.find::<Compartment>(wall.as_str()).unwrap().unwrap().sealed, "the premise: sealed");
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a machine says of where it keeps its threads' own folders is where

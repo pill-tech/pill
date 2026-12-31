@@ -25,7 +25,10 @@ const ELSEWHERE: &str = "a thread sends on behalf of its own project's tasks, jo
 /// A workspace with the owner's iMessage line, and his assistant thread
 /// made by his first message on it.
 fn with_owners_assistant() -> (World, ThreadId) {
-    let mut w = World::new();
+    with_owners_assistant_in(World::new())
+}
+
+fn with_owners_assistant_in(mut w: World) -> (World, ThreadId) {
     w.hub(Command::HubPluginBuiltIn(PluginInstall {
         id: SENDBLUE.into(),
         name: "iMessage".into(),
@@ -58,6 +61,23 @@ fn sealed_project(w: &mut World, name: &str) -> ProjectId {
     let compartment: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: format!("{name} wall"), sealed: true })));
     w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: project.clone(), compartment: Some(compartment) }));
     project
+}
+
+/// The member moves `thread` into the sealed `project` as a record from
+/// before such a move was refused (`#8067` P2-1) left it: its compartment
+/// opened on disk for the move, then sealed again.
+fn moved_behind_on_disk(w: &mut World, path: &std::path::Path, thread: &ThreadId, project: &ProjectId) {
+    let compartment = w.store.find::<Project>(project.as_str()).unwrap().unwrap().compartment.expect("a sealed project's compartment");
+    let seal = |sealed: bool| {
+        let raw = rusqlite::Connection::open(path).unwrap();
+        let changed = raw
+            .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), compartment.as_str()])
+            .unwrap();
+        assert_eq!(changed, 1, "{compartment} rewritten");
+    };
+    seal(false);
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: thread.clone(), project: Some(project.clone()) }));
+    seal(true);
 }
 
 /// A helper of `parent`, in `project` (none: outside projects).
@@ -247,7 +267,11 @@ fn sealed_to_sealed_and_cross_wall_sends_refused_alike() {
 /// an open thread sends it: it lands nowhere. Before the move it landed.
 #[test]
 fn open_sender_does_not_land_in_sealed_owners_assistant() {
-    let (mut w, mine) = with_owners_assistant();
+    let dir = std::env::temp_dir().join(format!("pill-sealed-a2a-owners-assistant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let (mut w, mine) = with_owners_assistant_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
     let launch = w.project("Launch");
     let vault = sealed_project(&mut w, "Vault");
     let worker = w.thread(Some(&launch), "print quotes");
@@ -257,7 +281,7 @@ fn open_sender_does_not_land_in_sealed_owners_assistant() {
     let _: A2aId = made(&w.ok(World::agent(&worker), send(None, None, "first, while open")));
     assert_eq!(queued(&w, &mine), before + 1, "the premise: an open assistant thread hears it");
 
-    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: mine.clone(), project: Some(vault.clone()) }));
+    moved_behind_on_disk(&mut w, &path, &mine, &vault);
     assert_eq!(row_of(&w, &mine).project.as_ref(), Some(&vault), "the premise: moved into the sealed project");
     assert_eq!(w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.as_ref(), Some(&mine), "the premise: still the owner's assistant thread");
 

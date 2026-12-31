@@ -3127,13 +3127,22 @@ pub(crate) fn channel_send(ctx: &mut Ctx, a: &ChannelSend) -> R<Output> {
 }
 
 /// A send on a line still being set up: only to the owner, by the member
-/// or from his assistant thread, so setup's hello goes both ways and
+/// or from his assistant thread (with no side in a sealed compartment), so setup's hello goes both ways and
 /// nothing else leaves on it.
 fn setting_up_send(ctx: &Ctx, channel: &Channel, contact: Option<&Contact>) -> R<()> {
     let to_owner = contact.is_none_or(|contact| contact.tier() == pill_proto::Tier::Owner);
     let by_owner = match &ctx.actor {
         Actor::Member { .. } => true,
-        Actor::Thread { thread } => ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread).as_ref() == Some(thread),
+        // His assistant thread with a side in a sealed compartment (left
+        // there by a record from before moves and seals refused it), or
+        // one that is not there, speaks for him no more.
+        Actor::Thread { thread } => {
+            ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread).as_ref() == Some(thread)
+                && match ctx.get::<Thread>(thread.as_str())? {
+                    Some(row) => super::assistant::open_thread_on(ctx.conn, &row)?,
+                    None => false,
+                }
+        }
         _ => false,
     };
     if to_owner && by_owner {

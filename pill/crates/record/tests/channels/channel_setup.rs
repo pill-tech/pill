@@ -54,7 +54,10 @@ fn send(channel: &str, to: Option<&str>) -> Command {
 /// Sendblue, Linq and Telegram installed; the member's line `New line` on
 /// Sendblue, being set up, his assistant line, paired to his number.
 fn setting_up() -> World {
-    let mut w = World::new();
+    setting_up_in(World::new())
+}
+
+fn setting_up_in(mut w: World) -> World {
     w.hub(Command::HubPluginBuiltIn(built_in(SENDBLUE, "iMessage (Sendblue)", &["phone", "email", "group_id"]))).unwrap();
     w.hub(Command::HubPluginBuiltIn(built_in(LINQ, "iMessage (Linq)", &["phone", "email", "group_id"]))).unwrap();
     w.hub(Command::HubPluginBuiltIn(built_in(TELEGRAM, "Telegram", &["user_id", "group_id"]))).unwrap();
@@ -440,4 +443,36 @@ fn a_channel_being_set_up_requests_a_location_only_from_the_owner_by_his_assista
     w.ok(w.member(), Command::ChannelUpdate(ChannelUpdate { setting_up: Some(false), ..update("New line") }));
     let asked = w.ok(World::agent(&other), request(Some("New line"), "member"));
     assert!(matches!(&asked.output, Output::ChannelLocationRequested { channel, contact: None, .. } if channel == "New line"), "{:?}", asked.output);
+}
+
+/// `#8067` P2-1: the owner's assistant thread a record left behind a
+/// sealed wall (from before moves and seals refused it) sends no setup
+/// hello on a line still being set up, even one whose reach names its
+/// project: it speaks for him no more. The member still does.
+#[test]
+fn a_sealed_owners_assistant_thread_sends_nothing_on_a_channel_being_set_up() {
+    let dir = std::env::temp_dir().join(format!("pill-channel-setup-sealed-assistant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = setting_up_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+    let assistant = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.unwrap();
+    w.ok(World::agent(&assistant), send("New line", Some("member")));
+
+    // Moved behind a sealed wall while it was open, then sealed on disk;
+    // the line kept for its project, so nothing but setup refuses it.
+    let vault = w.project("Vault");
+    let walled: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Walled".into(), sealed: false })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(walled.clone()) }));
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: assistant.clone(), project: Some(vault.clone()) }));
+    let line = Reach { projects: ProjectReach::Only { projects: vec![vault] }, ..Reach::nowhere() };
+    w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Channel { channel: "New line".into() }, reach: Some(line), force: true, inherit: false }));
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let changed = raw.execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json('true')) WHERE id = ?1", [walled.as_str()]).unwrap();
+    assert_eq!(changed, 1, "the premise: sealed on disk");
+    drop(raw);
+
+    let refused = w.refused(World::agent(&assistant), send("New line", Some("member")));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("still being set up")), "{refused:?}");
+    w.ok(w.member(), send("New line", Some("member")));
 }

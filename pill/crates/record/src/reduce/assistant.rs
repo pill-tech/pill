@@ -208,6 +208,28 @@ pub(crate) fn live_assistant_thread(ctx: &Ctx) -> R<Option<ThreadId>> {
     Ok((!crate::hub::project_archived(ctx, &row)?).then_some(row.id))
 }
 
+/// What a move or a seal is told when it would leave the owner's assistant
+/// thread, live, with a side in a sealed compartment: from there it would
+/// decide on and watch nothing (`SEALED_ASSISTANT`), so it is kept out.
+pub(crate) const ASSISTANT_KEPT_UNSEALED: &str = "the owner's assistant thread cannot be moved into a sealed compartment";
+
+/// The owner's assistant thread, not archived itself, whatever its project
+/// is. One in an archived project starts no turn, and is not live to
+/// [`live_assistant_thread`], yet it is as it was once that project is
+/// back: what keeps it out of sealed walls holds it all the same.
+pub(crate) fn unarchived_assistant(ctx: &Ctx) -> R<Option<Thread>> {
+    let Some(thread) = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread) else { return Ok(None) };
+    Ok(ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state != ThreadState::Archived))
+}
+
+/// [`unarchived_assistant`], when it has a side (itself, a parent or its
+/// root) in a sealed compartment as the record stands now. None when there
+/// is none, it was archived, or it is open.
+pub(crate) fn sealed_live_assistant(ctx: &Ctx) -> R<Option<Thread>> {
+    let Some(row) = unarchived_assistant(ctx)? else { return Ok(None) };
+    Ok(if open_thread(ctx, &row)? { None } else { Some(row) })
+}
+
 /// The owner's assistant thread, made for `member` (else the owner's
 /// member, `owner_member`) when there is none yet. None when no member can
 /// have one: nothing is made then.
@@ -4893,8 +4915,12 @@ fn sender_of(ctx: &Ctx, thread: &Thread, on_behalf: &Option<A2aParty>) -> R<A2aP
     // routed into a sealed project, its helpers, and a thread of the owner's
     // moved into one are kept in too. Before the owner's assistant itself
     // too: moved into a sealed project by the member (or its project sealed
-    // since), it speaks for him no more.
+    // since), it speaks for him no more, and is told so as itself, the
+    // same words `owner_side` and the hub's reads give it.
     if !open_thread(ctx, thread)? {
+        if is_owners_assistant(ctx, &thread.id)? {
+            return not_allowed(SEALED_ASSISTANT);
+        }
         return not_allowed(SEALED_SENDER);
     }
     if is_owners_assistant(ctx, &thread.id)? {

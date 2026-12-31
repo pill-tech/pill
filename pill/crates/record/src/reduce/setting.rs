@@ -11482,6 +11482,49 @@ mod tests {
         }
     }
 
+    /// Sealing the wall around the owner's assistant thread (`#8067` P2-1)
+    /// is refused naming the project it sits in to the member, and to a
+    /// thread the refusal answers only as its project, once sealed out of
+    /// that thread's sight: an archived project's too, which is not settled.
+    #[test]
+    fn a_seal_the_owners_assistant_thread_holds_back_names_its_project_only_to_who_sees_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for archived in [false, true] {
+            let mut fleet = Fleet::new();
+            let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+            let wing = fleet.made("compartment.create", json!({ "name": "Wing", "sealed": false }));
+            let office = fleet.project("Office");
+            fleet.member_sends("project.set_compartment", json!({ "project": office, "compartment": wing }));
+            let seal: Command = serde_json::from_value(json!({ "name": "compartment.update", "args": { "compartment": wing, "sealed": true } })).unwrap();
+            let mut told = |reader: Option<ThreadId>| {
+                fleet
+                    .store
+                    .in_test_ctx(member.clone(), |ctx| {
+                        let assistant = super::super::assistant::ensure_assistant_thread(ctx, None)?.expect("the owner's assistant");
+                        let mut row: Thread = ctx.need(assistant.as_str())?;
+                        row.project = Some(office.clone());
+                        ctx.put(&mut row)?;
+                        if archived {
+                            let mut project: Project = ctx.need(office.as_str())?;
+                            project.state = ProjectState::Archived;
+                            ctx.put(&mut project)?;
+                        }
+                        ctx.in_turn = reader;
+                        match super::super::run(ctx, &seal) {
+                            Ok(_) => Ok(None),
+                            Err(Stop::No(why)) => Ok(Some(why)),
+                            Err(other) => Err(other),
+                        }
+                    })
+                    .unwrap()
+            };
+            let refused = |of: &str| Some(Rejected::Conflict { reason: format!("Sealing Wing would leave the owner's assistant thread in a sealed compartment: move it out of {of} first") });
+            assert_eq!(told(None), refused("Office"), "to the member, archived {archived}");
+            assert_eq!(told(launch.thread().cloned()), refused("its project"), "to a thread outside it, archived {archived}");
+        }
+    }
+
     /// A connection read through by a sealed project's routine and an open
     /// one's, which the assistant says yes to making no reader any more: it
     /// is told of the open one by name and of the other as one more. The

@@ -1297,7 +1297,11 @@ fn a_contact_kept_for_a_sealed_project_is_not_there_to_any_thread() {
 /// trusted conversation a line's rule routed into one.
 #[test]
 fn a_thread_sealed_in_reaches_no_contact_wiki_whatever_its_tag() {
-    let mut s = setup();
+    let dir = std::env::temp_dir().join(format!("pill-contact-wikis-sealed-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
     let me = s.w.member();
     s.w.ok(me.clone(), write(Some(&s.you), "groceries", "Oat milk."));
     s.w.ok(me.clone(), write(Some(&s.tara), "notes", "Tara's notes."));
@@ -1327,8 +1331,13 @@ fn a_thread_sealed_in_reaches_no_contact_wiki_whatever_its_tag() {
     let home = s.w.project("Home");
     s.w.ok(me.clone(), Command::WikiWrite(WikiWrite { project: Some(home.clone()), slug: "chores".into(), title: Some("Chores".into()), summary: Some("Who does what".into()), body: "Bins on Tuesday.".into(), ..Default::default() }));
     s.w.ok(me.clone(), Command::ThreadMove(ThreadMove { thread: mine.clone(), project: Some(home.clone()) }));
-    let sealed: CompartmentId = made(&s.w.ok(me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Home wall".into(), sealed: true })));
-    s.w.ok(me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home, compartment: Some(sealed) }));
+    // Sealed as a record from before sealing refused it (`#8067` P2-1)
+    // left it: put in an open compartment, then sealed on disk.
+    let sealed: CompartmentId = made(&s.w.ok(me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Home wall".into(), sealed: false })));
+    s.w.ok(me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: home, compartment: Some(sealed.clone()) }));
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json('true')) WHERE id = ?1", [sealed.as_str()]).unwrap(), 1, "the premise: sealed on disk");
+    drop(raw);
     sealed_words(&refused(read(&s.w, &owners, Some(&s.you), "groceries").unwrap_err()));
     sealed_words(&refused(read(&s.w, &owners, Some(&s.tara), "notes").unwrap_err()));
     sealed_words(&refused(read(&s.w, &owners, Some(&nobody()), "notes").unwrap_err()));

@@ -15099,8 +15099,22 @@ mod sight_among_parity {
 
         // The owner's own thread sealed in reads no assistant row, and the
         // same by the threads named as by the whole record.
+        // Moved there as a record from before such a move was refused
+        // (`#8067` P2-1) left it: the compartment opened on disk for the
+        // move, then sealed again.
+        let path = r.path.clone();
+        let seal_on_disk = |sealed: bool| {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            let changed = raw
+                .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), compartment.as_str()])
+                .unwrap();
+            assert_eq!(changed, 1, "the premise: {compartment} is there");
+        };
+        seal_on_disk(false);
         let owner = r.owner.clone();
         r.apply(owner, "thread.move", json!({ "thread": mine, "project": sealed }));
+        seal_on_disk(true);
         let row = r.thread(&mine);
         let whole = sight_of(&r.store, row.clone()).unwrap();
         assert!(!whole.unowned && !whole.reads_assistant, "the premise: sealed in, it reads no assistant row");

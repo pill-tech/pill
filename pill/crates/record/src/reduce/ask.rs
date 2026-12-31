@@ -3963,8 +3963,8 @@ pub(crate) fn owners_assistant_member(ctx: &Ctx, ask: Option<&Ask>) -> R<Option<
 
 /// The owner a caller acts for as the owner's own assistant thread,
 /// whatever ask it names: the caller is `Workspace::assistant_thread`
-/// itself, live (not archived), no contact's conversation, and the
-/// workspace has an owner (`assistant::owner_member`: the owner with the
+/// itself, live (not archived), no contact's conversation, with no side in
+/// a sealed compartment, and the workspace has an owner (`assistant::owner_member`: the owner with the
 /// lowest id). None for any other caller. Read from the connection alone,
 /// so the store's gate (`store::apply_one`) refuses every other caller
 /// before any ask or notice is read, by the same test the reducer puts.
@@ -3982,6 +3982,11 @@ pub(crate) fn owners_assistant_caller(conn: &rusqlite::Connection, actor: &Actor
         return Ok(None);
     };
     if row.state == ThreadState::Archived || row.contact_conversation() {
+        return Ok(None);
+    }
+    // One with a side in a sealed compartment (left there by a record from
+    // before moves and seals refused it) acts for no one.
+    if !super::assistant::open_thread_on(conn, &row)? {
         return Ok(None);
     }
     Ok(ctx::list::<Member>(conn, "revoked = 0", &[])?

@@ -2641,6 +2641,21 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
             return conflict("the project is archived");
         }
     }
+    // The owner's assistant thread (live) is never moved behind a sealed
+    // wall, by the member and the hub too: from there it would decide on
+    // and watch nothing. Into an open project, or back to Home, it moves.
+    let assistant_sealed_before = if row.project != a.project {
+        if let Some(dest) = &a.project {
+            if super::assistant::unarchived_assistant(ctx)?.is_some_and(|own| own.id == row.id)
+                && super::reach::of_work(ctx, Some(dest))?.sealed()
+            {
+                return conflict(super::assistant::ASSISTANT_KEPT_UNSEALED);
+            }
+        }
+        super::assistant::sealed_live_assistant(ctx)?.is_some()
+    } else {
+        false
+    };
     let held = super::direct::held(ctx, &row)?;
     let before = row.clone();
     if row.project != a.project {
@@ -2788,6 +2803,16 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         );
     }
     if from != row.project {
+        // Nor is it put behind one by a thread above it moving there (a
+        // parent, or its root): refused as moving it would be. One already
+        // sealed (a record from before this was refused) is not this
+        // move's.
+        if !assistant_sealed_before && super::assistant::sealed_live_assistant(ctx)?.is_some() {
+            return conflict(format!(
+                "Moving {} would leave the owner's assistant thread in a sealed compartment",
+                row.title
+            ));
+        }
         // The items it owes, and those of every thread under it, follow
         // their things onto the wall they are on now.
         super::item::rewall_links(ctx, super::item::Rewall::OwedUnder(&row.id))?;
@@ -4814,12 +4839,33 @@ pub(crate) fn thread_unarchive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
 
 /// A settled thread comes back only while its project is live: one of an
 /// archived project stays where it is (Restore, or a member's message).
+/// The owner's assistant thread comes back only outside a sealed wall
+/// (`restored_assistant_unsealed`).
 pub(crate) fn settled_project_live(ctx: &Ctx, row: &Thread) -> R<()> {
     if let Some(project) = &row.project {
         let project: Project = ctx.need(project.as_str())?;
         if project.state == ProjectState::Archived {
             return conflict("its project is archived");
         }
+    }
+    restored_assistant_unsealed(ctx, row)
+}
+
+/// Refused when the settled thread brought back is the owner's assistant
+/// thread with a side (itself, a parent or its root) in a sealed
+/// compartment: sealed while it was archived, it would come back live
+/// behind the wall that moves and seals keep it out of.
+fn restored_assistant_unsealed(ctx: &Ctx, row: &Thread) -> R<()> {
+    // One live there (a record from before this was refused) is not brought
+    // back: what else asks this of it (a composer's draft) is not refused.
+    if row.state != ThreadState::Archived {
+        return Ok(());
+    }
+    let assistant = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread);
+    if assistant.as_ref() == Some(&row.id) && !super::assistant::open_thread_on(ctx.conn, row)? {
+        return conflict(
+            "the owner's assistant thread cannot be restored in a sealed compartment: unseal its project or move the project out first",
+        );
     }
     Ok(())
 }

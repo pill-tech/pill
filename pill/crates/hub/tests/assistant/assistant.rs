@@ -230,6 +230,27 @@ mod sealed_lists {
         Command::AssistantA2aSend(A2aSend { id: None, to, on_behalf: None, kind: A2aKind::Request, text: text.into(), urgent: false, spend: None })
     }
 
+    /// Seals (or opens) a compartment straight on disk, settling nothing:
+    /// as a record from before moves and seals refused putting the owner's
+    /// assistant thread behind a sealed wall left it.
+    fn seal_on_disk(hub: &Hub, compartment: &CompartmentId, sealed: bool) {
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let changed = raw
+            .execute("UPDATE r_compartment SET body = json_set(body, '$.sealed', json(?1)) WHERE id = ?2", rusqlite::params![sealed.to_string(), compartment.as_str()])
+            .unwrap();
+        assert_eq!(changed, 1, "the premise: {compartment} is there");
+    }
+
+    /// The member moves `thread` into `project`, behind `sealed`, as a record
+    /// from before such a move was refused left it: moved while the
+    /// compartment is open, then sealed again on disk.
+    async fn moved_behind_on_disk(hub: &Hub, id: &str, me: &Actor, thread: &ThreadId, project: &ProjectId, sealed: &CompartmentId) {
+        seal_on_disk(hub, sealed, false);
+        apply(hub, id, me.clone(), Command::ThreadMove(ThreadMove { thread: thread.clone(), project: Some(project.clone()) })).await;
+        seal_on_disk(hub, sealed, true);
+    }
+
     fn ids(answer: &Value, key: &str) -> Vec<String> {
         let mut ids: Vec<String> = answer[key].as_array().unwrap_or_else(|| panic!("no {key}: {answer}")).iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
         ids.sort();
@@ -275,7 +296,7 @@ mod sealed_lists {
         let vault = ProjectId::parse(&member.created("project.create", json!({ "name": "Vault" }))).unwrap();
         let later = ProjectId::parse(&member.created("project.create", json!({ "name": "Later" }))).unwrap();
         let sealed: CompartmentId = made(&apply(&hub, &next(), me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })).await);
-        apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) })).await;
+        apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed.clone()) })).await;
         let worker = ThreadId::parse(&member.created("thread.create", json!({ "title": "Print quotes", "project": launch }))).unwrap();
         let secret = ThreadId::parse(&member.created("thread.create", json!({ "title": "Audit", "project": vault }))).unwrap();
         let billing = ThreadId::parse(&member.created("thread.create", json!({ "title": "Billing", "project": later }))).unwrap();
@@ -359,7 +380,8 @@ mod sealed_lists {
         // Moved by the member into the sealed project (before anything lands
         // in it, so no turn of it runs), the assistant thread and a helper
         // under it see none: not even what needs him. The member sees all.
-        apply(&hub, &next(), me.clone(), Command::ThreadMove(ThreadMove { thread: mine.clone(), project: Some(vault.clone()) })).await;
+        // (As a record from before such a move was refused left it.)
+        moved_behind_on_disk(&hub, &next(), &me, &mine, &vault, &sealed).await;
         let under: ThreadId = made(&apply(&hub, &next(), me.clone(), Command::ThreadCreate(thread_under(&mine, None, "Look it up"))).await);
         for (list, key) in [("assistant.subscriptions.list", "subscriptions"), ("assistant.a2a.list", "messages"), ("assistant.audit.list", "changes")] {
             let all = read(me.clone(), list, json!({})).await.unwrap();
@@ -765,8 +787,9 @@ mod sealed_lists {
         assert_eq!(by_sealed.by, Actor::Thread { thread: first.clone() }, "the premise: made by the thread sealed in below");
         let vault = ProjectId::parse(&member.created("project.create", json!({ "name": "Vault" }))).unwrap();
         let sealed: CompartmentId = made(&apply(&hub, &next(), me.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })).await);
-        apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) })).await;
-        apply(&hub, &next(), me.clone(), Command::ThreadMove(ThreadMove { thread: first.clone(), project: Some(vault) })).await;
+        apply(&hub, &next(), me.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed.clone()) })).await;
+        // (As a record from before such a move was refused left it.)
+        moved_behind_on_disk(&hub, &next(), &me, &first, &vault, &sealed).await;
         let under: ThreadId = made(&apply(&hub, &next(), me.clone(), Command::ThreadCreate(thread_under(&first, None, "Look it up"))).await);
         let refused = hub.record.apply(Envelope::new(next(), Actor::Thread { thread: first.clone() }, tier(Tier::ReadOnly))).await.unwrap_err();
         assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains(SEALED_ASSISTANT), "a sealed write: {refused:?}");
