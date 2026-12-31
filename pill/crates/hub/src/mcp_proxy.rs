@@ -16283,7 +16283,7 @@ mod tests {
         let listed = RemotePlan { read_only_tools: Some(Arc::from(strings(&["peek"]))), tier_tools: Some(Arc::from(strings(&["peek"]))), ..read_only.clone() };
         assert_eq!(names(&listed), vec!["peek"], "the Read-only list is the list of reads");
         let mut keyed = standard.clone();
-        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", read_only_tools: None, test_tool: None, test_reaches_only: false }));
+        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", auth_scheme: Default::default(), read_only_tools: None, test_tool: None, test_reaches_only: false }));
         assert_eq!(names(&keyed), vec!["search", "peek"], "an API key's plan too");
         let _ = std::fs::remove_dir_all(&dir);
     }

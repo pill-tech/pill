@@ -1221,6 +1221,43 @@ fn a_remote_mcp_may_send_an_api_key_in_an_allowlisted_header() {
     assert!(IntegrationManifest::from_value(typo).is_err(), "an unknown key is refused when read");
 }
 
+/// The word before a key in `authorization`: `Bearer` unless the manifest
+/// says `api_key` (Elastic's Kibana), never one it writes itself, and never
+/// beside a header that carries the key bare.
+#[test]
+fn a_remote_mcps_key_goes_after_an_allowlisted_scheme() {
+    use integ::ApiKeyAuthScheme::{ApiKey, Bearer};
+    let with = |spec: Value| {
+        let mut manifest = remote_key_manifest();
+        set(&mut manifest, &["auth", "remote_mcp_api_key"], spec);
+        manifest
+    };
+    for (spec, scheme) in [(json!({}), Bearer), (json!({ "auth_scheme": "bearer" }), Bearer), (json!({ "auth_scheme": "api_key" }), ApiKey), (json!({ "header": "authorization", "auth_scheme": "api_key" }), ApiKey)] {
+        let manifest = parse(with(spec.clone()));
+        assert_eq!(manifest.check(None, true), Ok(()), "{spec}");
+        let key = manifest.remote_mcp_api_key(None).unwrap();
+        assert_eq!((key.header, key.auth_scheme), ("authorization", scheme), "{spec}");
+    }
+    assert_eq!((Bearer.word(), ApiKey.word()), ("Bearer", "ApiKey"));
+    for header in ["x-api-key", "api-key", "x-browser-use-api-key"] {
+        for scheme in ["bearer", "api_key"] {
+            says(&wrong(with(json!({ "header": header, "auth_scheme": scheme }))), "auth.remote_mcp_api_key.auth_scheme is only for header authorization");
+        }
+    }
+    for word in [json!("basic"), json!("ApiKey"), json!("Bearer"), json!("api_key\r\nx-evil: 1"), json!(""), json!(1)] {
+        assert!(IntegrationManifest::from_value(with(json!({ "auth_scheme": word }))).is_err(), "{word}");
+    }
+    // Left out, a manifest is written back as it was.
+    assert!(serde_json::to_value(parse(with(json!({})))).unwrap()["auth"]["remote_mcp_api_key"].get("auth_scheme").is_none());
+
+    // Kibana's own fixed header goes beside it, as any vendor's does.
+    let mut kibana = with(json!({ "auth_scheme": "api_key" }));
+    set(&mut kibana, &["runtime", "remote_mcp_headers"], json!({ "kbn-xsrf": "true" }));
+    let kibana = parse(kibana);
+    assert_eq!(kibana.check(None, true), Ok(()));
+    assert_eq!(kibana.remote_mcp_endpoints(None, &BTreeMap::new()).unwrap()[0].headers, BTreeMap::from([("kbn-xsrf".to_owned(), "true".to_owned())]));
+}
+
 /// A bundle of hosted servers behind one sign-in (Google Workspace's):
 /// `runtime.remote_mcp_servers` instead of `remote_mcp_url`, each filled
 /// for a profile in the manifest's order, the first the one the sign-in is
@@ -6675,6 +6712,9 @@ fn the_audit_script_and_schema_refuse_the_headers_the_validator_does() {
         quoted.captures_iter(body).map(|c| c[1].to_owned()).collect()
     };
     assert_eq!(list("REMOTE_KEY_HEADERS"), integ::REMOTE_MCP_API_KEY_HEADERS);
+    let schemes = [integ::ApiKeyAuthScheme::Bearer, integ::ApiKeyAuthScheme::ApiKey].map(|scheme| (serde_json::to_value(scheme).unwrap(), scheme.word()));
+    assert!(script.contains(&format!("const REMOTE_KEY_SCHEMES = {{ {} }};", schemes.iter().map(|(name, word)| format!("{}: '{word}'", name.as_str().unwrap())).collect::<Vec<_>>().join(", "))));
+    assert_eq!(schema_json()["$defs"]["remote_mcp_api_key_spec"]["properties"]["auth_scheme"]["enum"], json!(schemes.map(|(name, _)| name)));
     assert_eq!(list("REMOTE_HEADERS_FORBIDDEN"), integ::REMOTE_MCP_FORBIDDEN_HEADERS);
     assert_eq!(list("REMOTE_HEADER_PREFIXES"), integ::REMOTE_MCP_RESERVED_HEADER_PREFIXES);
     assert!(script.contains(&format!("const REMOTE_HEADERS_MOST = {};", integ::REMOTE_MCP_HEADERS_MOST)));

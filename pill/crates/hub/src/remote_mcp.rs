@@ -106,7 +106,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, IntegrationPermissions, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
+use pill_plugin::integration::{check_cimd_url, check_oauth_extra_params, check_remote_mcp_headers, check_remote_mcp_redirect_uri, check_runtime_public_https, check_token_audience, is_named_token_audience, remote_mcp_api_key_header, ApiKeyAuthScheme, IntegrationPermissions, ReadOnlyEnforcement, RemoteMcpClientRegistration, RemoteMcpOauthClient, TokenEndpointAuthMethod, REMOTE_MCP_OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::ip_is_public;
 use pill_proto::CapabilityTier;
 use serde_json::{json, Map, Value};
@@ -3709,12 +3709,13 @@ impl RpcRefusal {
 
 /// How a request to a hosted MCP server proves itself: a sign-in's
 /// access token as `Authorization: Bearer`, or an API key in the header its
-/// manifest names from [`pill_plugin::integration::REMOTE_MCP_API_KEY_HEADERS`] (`Bearer <key>` in
-/// `authorization`, the key bare in any other). Its `Debug` never shows the
-/// secret.
+/// manifest names from [`pill_plugin::integration::REMOTE_MCP_API_KEY_HEADERS`] (after its
+/// [`ApiKeyAuthScheme`] in `authorization`, the key bare in any other). Its
+/// `Debug` never shows the secret.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct McpAuth<'a> {
     header: &'static str,
+    scheme: ApiKeyAuthScheme,
     secret: &'a str,
 }
 
@@ -3727,19 +3728,23 @@ impl std::fmt::Debug for McpAuth<'_> {
 impl<'a> McpAuth<'a> {
     /// A sign-in's access token, as `Authorization: Bearer <token>`.
     pub fn bearer(token: &'a str) -> McpAuth<'a> {
-        McpAuth { header: "authorization", secret: token }
+        McpAuth { header: "authorization", scheme: ApiKeyAuthScheme::Bearer, secret: token }
     }
 
     /// An API key in `header`, held to [`pill_plugin::integration::REMOTE_MCP_API_KEY_HEADERS`]: a
     /// header off the list is never sent, and the key goes as
-    /// `Authorization: Bearer` instead.
-    pub fn api_key(header: &str, key: &'a str) -> McpAuth<'a> {
-        McpAuth { header: remote_mcp_api_key_header(header).unwrap_or("authorization"), secret: key }
+    /// `Authorization: Bearer` instead. `scheme` is the word before the key
+    /// in `authorization`, and says nothing of any other header.
+    pub fn api_key(header: &str, scheme: ApiKeyAuthScheme, key: &'a str) -> McpAuth<'a> {
+        match remote_mcp_api_key_header(header) {
+            Some(header) => McpAuth { header, scheme, secret: key },
+            None => McpAuth::bearer(key),
+        }
     }
 
-    /// The same header, with another secret (a renewed one).
+    /// The same header and scheme, with another secret (a renewed one).
     pub fn with<'b>(&self, secret: &'b str) -> McpAuth<'b> {
-        McpAuth { header: self.header, secret }
+        McpAuth { header: self.header, scheme: self.scheme, secret }
     }
 
     pub fn header(&self) -> &'static str {
@@ -3753,7 +3758,7 @@ impl<'a> McpAuth<'a> {
     /// The header as it is sent.
     fn pair(&self) -> (String, String) {
         if self.header == "authorization" {
-            ("authorization".to_owned(), format!("Bearer {}", self.secret))
+            ("authorization".to_owned(), format!("{} {}", self.scheme.word(), self.secret))
         } else {
             (self.header.to_owned(), self.secret.to_owned())
         }
@@ -8528,20 +8533,45 @@ mod tests {
     #[test]
     fn an_api_key_is_sent_in_its_allowlisted_header_alone() {
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
-        let bearer = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("Authorization", "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
+        let bearer = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("Authorization", ApiKeyAuthScheme::Bearer, "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
         assert_eq!(bearer.header("authorization"), Some("Bearer bu_secret_1234"));
-        let named = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("X-Browser-Use-API-Key", "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
+        let named = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("X-Browser-Use-API-Key", ApiKeyAuthScheme::Bearer, "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
         assert_eq!((named.header("x-browser-use-api-key"), named.header("authorization")), (Some("bu_secret_1234"), None));
         for off in ["cookie", "host", "transfer-encoding", "mcp-session-id"] {
-            let request = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key(off, "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
+            let request = mcp_post_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key(off, ApiKeyAuthScheme::Bearer, "bu_secret_1234")), &BTreeMap::new(), None, None, &message).unwrap();
             assert_eq!((request.header(off), request.header("authorization")), (None, Some("Bearer bu_secret_1234")), "{off}");
         }
-        let deleted = mcp_delete_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "bu_secret_1234")), &BTreeMap::new(), "s-1").unwrap();
+        let deleted = mcp_delete_request("https://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "bu_secret_1234")), &BTreeMap::new(), "s-1").unwrap();
         assert_eq!(deleted.header("x-api-key"), Some("bu_secret_1234"));
-        let shown = format!("{:?} {:?}", McpAuth::api_key("x-api-key", "bu_secret_1234"), bearer);
+        let shown = format!("{:?} {:?}", McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "bu_secret_1234"), bearer);
         assert!(!shown.contains("bu_secret_1234"), "{shown}");
-        assert!(mcp_post_request("http://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), &BTreeMap::new(), None, None, &message).is_err(), "never over plain HTTP");
-        assert!(mcp_post_request("https://10.0.0.1/v3/mcp", Some(McpAuth::api_key("x-api-key", "k")), &BTreeMap::new(), None, None, &message).is_err(), "never to a private address");
+        assert!(mcp_post_request("http://api.example.com/v3/mcp", Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "k")), &BTreeMap::new(), None, None, &message).is_err(), "never over plain HTTP");
+        assert!(mcp_post_request("https://10.0.0.1/v3/mcp", Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "k")), &BTreeMap::new(), None, None, &message).is_err(), "never to a private address");
+    }
+
+    /// A key's scheme is said in `authorization` alone, on every request made
+    /// with it and with a renewed secret; a header off the list never carries
+    /// one, and its `Debug` never shows the key.
+    #[test]
+    fn an_api_key_goes_after_its_scheme_in_authorization_alone() {
+        const AT: &str = "https://kibana.example.com/api/agent_builder/mcp";
+        const KEY: &str = "ZWxhc3RpYy1pZDplbGFzdGljLWtleQ==";
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        let xsrf = BTreeMap::from([("kbn-xsrf".to_owned(), "true".to_owned())]);
+        let auth = McpAuth::api_key("authorization", ApiKeyAuthScheme::ApiKey, KEY);
+        let posted = mcp_post_request(AT, Some(auth), &xsrf, None, None, &message).unwrap();
+        assert_eq!((posted.header("authorization"), posted.header("kbn-xsrf")), (Some(format!("ApiKey {KEY}").as_str()), Some("true")));
+        assert_eq!(posted.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("authorization")).count(), 1);
+        let ended = mcp_delete_request(AT, Some(auth), &xsrf, "s-1").unwrap();
+        assert_eq!((ended.header("authorization"), ended.header("kbn-xsrf")), (Some(format!("ApiKey {KEY}").as_str()), Some("true")));
+        let renewed = mcp_post_request(AT, Some(auth.with("another")), &xsrf, None, None, &message).unwrap();
+        assert_eq!(renewed.header("authorization"), Some("ApiKey another"));
+        let bare = mcp_post_request(AT, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::ApiKey, KEY)), &xsrf, None, None, &message).unwrap();
+        assert_eq!((bare.header("x-api-key"), bare.header("authorization")), (Some(KEY), None));
+        let off = mcp_post_request(AT, Some(McpAuth::api_key("cookie", ApiKeyAuthScheme::ApiKey, KEY)), &xsrf, None, None, &message).unwrap();
+        assert_eq!((off.header("cookie"), off.header("authorization")), (None, Some(format!("Bearer {KEY}").as_str())));
+        assert!(!format!("{auth:?} {posted:?}").contains(KEY));
+        assert_eq!(scrub_text(&format!("unable to authenticate with ApiKey {KEY}"), &[KEY.to_owned()]), "unable to authenticate with ApiKey [redacted]");
     }
 
     /// A manifest's fixed headers, as a hosted server's messages carry them.
@@ -8562,7 +8592,7 @@ mod tests {
             [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("authorization", "Bearer at-1"), ("mcp-session-id", "srv-1"), ("mcp-protocol-version", "2025-06-18"), ("x-split-writes", "true")]
         );
         assert_eq!(posted.url, AT, "its address as it was");
-        let ended = mcp_delete_request(AT, Some(McpAuth::api_key("x-api-key", "key-1")), &fixed(), "srv-1").unwrap();
+        let ended = mcp_delete_request(AT, Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "key-1")), &fixed(), "srv-1").unwrap();
         assert_eq!((ended.header("x-split-writes"), ended.header("x-api-key"), ended.header("mcp-session-id")), (Some("true"), Some("key-1"), Some("srv-1")));
         assert_eq!(probe_request(AT).headers.len(), 2, "finding the sign-in sends none");
     }
@@ -8577,7 +8607,7 @@ mod tests {
         let mut bad: Vec<BTreeMap<String, String>> = ["authorization", "Authorization", "x-api-key", "host", "content-type", "accept", "cookie", "transfer-encoding", "mcp-session-id", "MCP-Protocol-Version", "proxy-x", "sec-x", "X-Vendor"].iter().map(|name| one(name, "on")).collect();
         bad.extend([one("x-a", "1\r\nx-evil: 1"), one("x-a", "{token}"), one("x-a", ""), one("x-a\r\nx-evil", "1"), (0..17).map(|n| (format!("x-vendor-{n}"), "on".to_owned())).collect()]);
         for headers in &bad {
-            for auth in [None, Some(McpAuth::bearer("at-1")), Some(McpAuth::api_key("x-api-key", "key-1"))] {
+            for auth in [None, Some(McpAuth::bearer("at-1")), Some(McpAuth::api_key("x-api-key", ApiKeyAuthScheme::Bearer, "key-1"))] {
                 assert!(mcp_post_request(AT, auth, headers, Some("srv-1"), Some("2025-06-18"), &ping).is_err(), "{headers:?}");
                 assert!(mcp_delete_request(AT, auth, headers, "srv-1").is_err(), "{headers:?}");
             }
