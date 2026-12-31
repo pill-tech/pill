@@ -1320,6 +1320,8 @@ test("M1: with What changes? open the keys never say Enter Answer; Enter puts th
     await app.run(`${SEND}.click()`);
     const UNDO = `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) button')].find((b) => /^Undo/.test(b.textContent.trim()))`;
     await app.until(`!!${UNDO}`, 15_000);
+    // The toast is up at the press, before the hub has the answer.
+    for (let i = 0; i < 40 && askState(app, pinned) === "open"; i++) await sleep(250);
     assert.notEqual(askState(app, pinned), "open", "the request sent");
     await app.run(`${UNDO}.click()`);
     await app.until(`${SHOWN} === ${J(pinned)} && ${IN_QUEUE} && ${FIELD}?.value === 'Say Monday.'`, 20_000);
@@ -1492,6 +1494,7 @@ test("the last ask, answered, kept for an optional secret its answer brings in: 
     // By its button: with a secret on the page, Enter goes to the secret's field and never sends (`focusSecretIn`).
     await app.run(`${view(id)}.querySelector('.akb .btn.pri').click()`);
     await app.until(`!!${view(id)}?.querySelector('[data-part="key"] .vf-f[data-key="bot_key"] :is(input, textarea)') && ${next}?.disabled === false`, 20_000);
+    for (let i = 0; i < 40 && askState(app, id) !== "answered"; i++) await sleep(250);
     assert.equal(askState(app, id), "answered");
     // Past the moment the queue would have moved on by itself: it stays, its secret there to give.
     await sleep(800);
