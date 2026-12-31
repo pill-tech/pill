@@ -195,6 +195,8 @@ pub struct Git {
     reading: bool,
     /// A folder of ours it may write as well as those ([`Git::writing`]).
     writing: Option<PathBuf>,
+    /// Files of ours it may read as well ([`Git::reading_file`]).
+    read_files: Vec<PathBuf>,
     /// The objects a repository of ours borrows for one bundle, held open
     /// ([`Git::bundle_detached`]): all it reads beside `writing`.
     borrows: Option<Arc<pill_git_confine::Folder>>,
@@ -1708,7 +1710,7 @@ pub fn local_origin_path(url: &str, repo_root: &Path) -> Option<PathBuf> {
 
 impl Git {
     pub fn new(bin: impl Into<PathBuf>) -> Git {
-        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, borrows: None, ends_gently: false }
+        Git { bin: bin.into(), wait: GIT_WAIT, retry_delays: RETRY_DELAYS.to_vec(), retry_budget: RETRY_BUDGET, total_wait: None, cancel: None, own: None, within: None, reading: false, writing: None, read_files: Vec::new(), borrows: None, ends_gently: false }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Git {
@@ -1760,18 +1762,18 @@ impl Git {
 
     /// Kept to the folder `own` (a path as it really is), where someone else
     /// may write: refused in a repository that is not in it (nor it in the
-    /// repository), and git writes in that repository alone, whatever a link
-    /// put in a folder's place leads to by the time git goes there. The system
-    /// holds it to that where it can (`walls`).
+    /// repository), and git writes in that repository alone, and reads in it
+    /// and in `own` alone, whatever a link put in a folder's place leads to by
+    /// the time git goes there. The system holds it to that where it can
+    /// (`walls`).
     pub fn within(mut self, own: &Path) -> Git {
         self.within = Some(own.to_path_buf());
         self
     }
 
     /// [`Git::within`] for a git that only reads there, and whose words are
-    /// passed on (a branch published, what a repository holds): it reads in
-    /// `own` and the repository `own` is of alone, so none of another
-    /// repository's is said to be this one's, whatever a link put in a
+    /// passed on (a branch published, what a repository holds): none of
+    /// another repository's is said to be this one's, whatever a link put in a
     /// folder's place leads to by then. It writes in none of them.
     pub fn reading_within(self, own: &Path) -> Git {
         Git { reading: true, ..self.within(own) }
@@ -1781,6 +1783,19 @@ impl Git {
     fn writing(&self, at: &Path) -> Result<Git, String> {
         let at = at.canonicalize().map_err(|e| format!("{}: {e}", at.display()))?;
         Ok(Git { writing: Some(at), ..self.clone() })
+    }
+
+    /// The same git, which may read the file at `path` too, one of ours: that
+    /// one alone, and nothing of the folder it is in (where other threads'
+    /// bundles are staged).
+    fn reading_file(&self, path: &Path) -> Result<Git, String> {
+        let at = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        if !at.is_file() {
+            return Err(format!("{}: not a regular file", path.display()));
+        }
+        let mut git = self.clone();
+        git.read_files.push(at);
+        Ok(git)
     }
 
     /// The same git, let finish whatever it was given to cancel it: for a
@@ -1844,11 +1859,13 @@ impl Git {
         // In a repository of someone else's (a thread's folder, which an
         // Isolated VM's guest may write), git is kept from its config, which
         // may name programs to run. (`isolated`: the hub's own cache.)
+        // (Those run to look for other repositories there are kept as it is.)
+        let wall = |bin: &Path, reads: &[&pill_git_confine::Folder], writes: &[&pill_git_confine::Folder]| walls::reading_only(bin, reads, &[], writes);
         let held = match cwd {
             Some(dir) if !isolated => Some(
                 match &self.within {
-                    Some(within) if self.reading => pill_git_confine::hold_reading(&bin, within, dir, args),
-                    Some(within) => pill_git_confine::hold_within(&bin, within, dir, args),
+                    Some(within) if self.reading => pill_git_confine::hold_reading_walled(&bin, within, dir, args, &wall),
+                    Some(within) => pill_git_confine::hold_within_walled(&bin, within, dir, args, &wall),
                     None => pill_git_confine::hold(&bin, dir, args),
                 }
                 .map_err(|e| format!("git {what}: {e}"))?,
@@ -1861,8 +1878,10 @@ impl Git {
         let ours = || self.writing.as_deref().map(|at| pill_git_confine::Folder::open(at).map_err(|e| format!("git {what}: {}: {e}", at.display()))).transpose();
         let borrowed = self.borrows.as_deref().filter(|_| isolated).map(std::slice::from_ref);
         let reads = held.as_ref().and_then(|held| held.reads()).or(borrowed);
+        // (An `init` alone is told none to read in: it is run in a folder of
+        // ours, which no one else can reach.)
         let mut command = match (held.as_ref().and_then(|held| held.writes()), reads) {
-            (writes, Some(reads)) => walls::reading_only(&bin, &reads.iter().collect::<Vec<_>>(), &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
+            (writes, Some(reads)) => walls::reading_only(&bin, &reads.iter().collect::<Vec<_>>(), &self.read_files, &writes.into_iter().flatten().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
             (Some(writes), None) => walls::writing_only(&bin, &writes.iter().chain(&ours()?).collect::<Vec<_>>()).map_err(|e| format!("git {what}: {e}"))?,
             (None, None) => Command::new(&bin),
         };
@@ -2391,6 +2410,9 @@ impl Git {
     fn bundle_detached(&self, root: &Path, branch: &str, commit: &str, base: &str, room: &Path, out: &Path) -> Result<Ran, String> {
         // (Both of the one repository.)
         let common = pill_git_confine::common_folder(root, self.within.as_deref())?;
+        // (Looked at here too: git goes on to what those borrow, and only one
+        // that is kept in what it reads is kept from that.)
+        pill_git_confine::borrows_none(&common)?;
         let objects = common.inner(OsStr::new("objects")).map_err(|e| format!("the repository's objects: {e}"))?;
         let borrowed = objects.path().to_str().filter(|path| !path.contains('\n')).ok_or("the repository's objects are in a folder Git cannot borrow from")?.to_owned();
         let bare = room.join("bare");
@@ -2925,12 +2947,13 @@ impl Git {
             self.move_shallow(root, &new_roots, bridge.drop_shallow_roots)?;
             bridged = true;
         }
-        let bundle = req.bundle.to_string_lossy().into_owned();
-        let verified = self.git(root, &["bundle", "verify", &bundle])?;
+        let bundle = req.bundle.to_string_lossy();
+        let reads_bundle = self.reading_file(req.bundle)?;
+        let verified = reads_bundle.git(root, &["bundle", "verify", &bundle])?;
         if !verified.ok {
             return Err(format!("the bundle does not fit this repository: {}", said(&verified.stderr)));
         }
-        let heads = self.git_ok(root, &["bundle", "list-heads", &bundle])?.text();
+        let heads = reads_bundle.git_ok(root, &["bundle", "list-heads", &bundle])?.text();
         let wanted = format!("refs/heads/{}", req.branch);
         let carried = heads.lines().filter_map(|line| line.split_once(' ')).find(|(_, name)| name.trim() == wanted).map(|(sha, _)| sha.trim().to_owned());
         match carried {
@@ -2944,7 +2967,7 @@ impl Git {
         // tag it holds is never moved (`git fetch` refuses to clobber it).
         let force = if req.target_ref.starts_with(GIT_HANDOFF_REF_PREFIX) || req.target_ref.starts_with("refs/remotes/") { "+" } else { "" };
         let refspec = format!("{force}{wanted}:{}", req.target_ref);
-        let fetched = self.fetch_bundle(root, &bundle, &refspec)?;
+        let fetched = self.fetch_bundle(root, req.bundle, &refspec)?;
         let mut just_cut: Vec<String> = Vec::new();
         if !fetched.ok {
             let failed = format!("the handoff could not be fetched: {}", said(&fetched.stderr));
@@ -2954,7 +2977,7 @@ impl Git {
             if !can_shallow {
                 return Err(failed);
             }
-            just_cut = self.fetch_past_hidden_parents(root, req, &bundle, &refspec, failed)?;
+            just_cut = self.fetch_past_hidden_parents(root, req, &refspec, failed)?;
         }
         let landed = self.resolve(root, req.target_ref).ok_or("the handoff ref is not there after the fetch")?;
         if landed != req.expected_commit {
@@ -3003,10 +3026,11 @@ impl Git {
 
     /// Fetches `refspec` from a bundle (a file, which git fetches from only
     /// when told it may: `bundle` is a path of ours, never one the repository
-    /// names): no hook run, and no submodule
-    /// fetched (one that fails after the ref moved would fail the fetch).
-    fn fetch_bundle(&self, root: &Path, bundle: &str, refspec: &str) -> Result<Ran, String> {
-        self.git(root, &["-c", NO_HOOKS, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--quiet", bundle, refspec])
+    /// names): no hook run, no submodule fetched (one that fails after the ref
+    /// moved would fail the fetch), and no `FETCH_HEAD` written, which git
+    /// writes over as it is (a hard link put there leads to another file).
+    fn fetch_bundle(&self, root: &Path, bundle: &Path, refspec: &str) -> Result<Ran, String> {
+        self.reading_file(bundle)?.git(root, &["-c", NO_HOOKS, "-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--quiet", &bundle.to_string_lossy(), refspec])
     }
 
     /// After a fetch into a repository that may be shallow failed
@@ -3018,7 +3042,7 @@ impl Git {
     /// again, the boundary is put back as it was, unless the handoff's ref
     /// landed at its commit all the same: that commit needs the new roots.
     /// Says the roots it put in when the fetch went through.
-    fn fetch_past_hidden_parents(&self, root: &Path, req: &ApplyRequest<'_>, bundle: &str, refspec: &str, failed: String) -> Result<Vec<String>, String> {
+    fn fetch_past_hidden_parents(&self, root: &Path, req: &ApplyRequest<'_>, refspec: &str, failed: String) -> Result<Vec<String>, String> {
         let cuts = self.hidden_parent_cuts(root, req.bundle, req.expected_commit).map_err(|why| recovery_failed(&failed, &why))?;
         let held: HashSet<String> = self.shallow_roots(root).map_err(|why| recovery_failed(&failed, &why))?.into_iter().collect();
         let to_add: Vec<String> = cuts.into_iter().filter(|sha| !held.contains(sha)).collect();
@@ -3026,7 +3050,7 @@ impl Git {
             return Err(failed);
         }
         self.move_shallow(root, &to_add, &[]).map_err(|why| recovery_failed(&failed, &why))?;
-        let why = match self.fetch_bundle(root, bundle, refspec) {
+        let why = match self.fetch_bundle(root, req.bundle, refspec) {
             Ok(ran) if ran.ok => return Ok(to_add),
             Ok(ran) => format!("the handoff could not be fetched, even with the parents its publisher's shallow history left out cut off: {}", said(&ran.stderr)),
             Err(why) => why,
@@ -7233,6 +7257,23 @@ mod tests {
                 assert!(held.has_base && held.head_commit.as_ref() == Some(base), "{case}: {held:?}");
                 assert_eq!(hostile.ran(), Default::default(), "what is held, {case}");
             }
+            // One whose `HEAD` is missing, as a partial clone's may be: plain git
+            // runs its `ssh` as soon as that is read.
+            let (config, main) = (root.join(".git/config"), root.join(".git/refs/heads/main"));
+            let whole = [&config, &main].map(|at| std::fs::read(at).unwrap());
+            hostile.lose_head();
+            hostile.plain(&["rev-parse", "--verify", "HEAD^{commit}"]);
+            assert!(hostile.ran().contains("ssh"), "plain git looks for it, {case}: {:?}", hostile.ran());
+            hostile.forget();
+            for git in [&git, &Git::new("git").reading_within(root)] {
+                let held = git.check_base(root, base);
+                assert!(!held.as_ref().is_ok_and(|held| held.head_commit.is_some()), "{case}: {held:?}");
+                assert!(git.has_connected_commit(root, base), "{case}");
+                assert_eq!(hostile.ran(), Default::default(), "what is held of one with no `HEAD`, {case}");
+            }
+            for (at, was) in [&config, &main].into_iter().zip(whole) {
+                std::fs::write(at, was).unwrap();
+            }
             let req = ApplyRequest { folder: root, branch: "feat/n", bundle: &bundle, bundle_sha256: &sha256_file(&bundle).unwrap(), bridge: None, target_ref, expected_commit: &info.commit, checkout: true, reads_only: false };
             let applied = git.apply(&req).unwrap_or_else(|why| panic!("{case}: {why}"));
             assert_eq!(hostile.ran(), Default::default(), "the landing, {case}");
@@ -7257,6 +7298,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether the system holds git to its folders here.
+    #[cfg(unix)]
+    fn walled() -> bool {
+        #[cfg(target_os = "linux")]
+        return pill_platform::confinement::linux::abi() >= 1;
+        #[cfg(not(target_os = "linux"))]
+        return cfg!(target_os = "macos");
+    }
+
+    /// The file or folder at `at` moved aside, where there is one, and a link to
+    /// `to` in its place.
+    #[cfg(unix)]
+    fn swap(at: &Path, to: &Path) {
+        if at.symlink_metadata().is_ok() {
+            std::fs::rename(at, at.with_extension("aside")).unwrap();
+        }
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    /// A program at `at`, written by a process of its own.
+    #[cfg(unix)]
+    fn script(at: &Path, body: &str) {
+        pill_git_confine::testing::write_program(at, body);
+    }
+
+    /// `itm_01MABDC2B09NBEGSG1MQGXGKJK`: the gits that look for other
+    /// repositories before a `status` or a checkout, after this one was looked
+    /// through, are held by the system too. Something of its Git folder, or all
+    /// of it, swapped for a link just before the first of them has none of the
+    /// other repository read. (Not held, each of them reads it.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_before_other_repositories_are_looked_for_tells_nothing() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let status = ["status", "--porcelain"];
+        let checkout = ["checkout", "--quiet", "--no-recurse-submodules", "feat", "--"];
+        type Swap = fn(&Path, &Path);
+        let cases: [(&str, &[&str], Swap, &str); 6] = [
+            ("the index", &status, |git_dir, theirs| swap(&git_dir.join("index"), &theirs.join("index")), "hidden-file"),
+            ("the index", &checkout, |git_dir, theirs| swap(&git_dir.join("index"), &theirs.join("index")), "hidden-file"),
+            ("refs and what it borrows", &checkout, |git_dir, theirs| {
+                swap(&git_dir.join("refs/heads/feat"), &theirs.join("refs/heads/feat"));
+                std::fs::write(git_dir.join("objects/info/alternates"), format!("{}\n", theirs.join("objects").display())).unwrap();
+            }, "hidden-file"),
+            ("refs and objects", &checkout, |git_dir, theirs| {
+                swap(&git_dir.join("refs"), &theirs.join("refs"));
+                swap(&git_dir.join("objects"), &theirs.join("objects"));
+            }, "HIDDEN"),
+            ("the working tree", &status, |git_dir, theirs| swap(git_dir.parent().unwrap(), theirs.parent().unwrap()), "hidden-file"),
+            ("the working tree", &checkout, |git_dir, theirs| swap(git_dir.parent().unwrap(), theirs.parent().unwrap()), "hidden-untracked"),
+        ];
+        for (what, args, swapped, words) in cases {
+            for kept in [true, false] {
+                let (scratch, _) = repo("looked-for");
+                let root = scratch.0.canonicalize().unwrap();
+                let (own, log) = (root.join("own"), root.join("log"));
+                for dir in [&own, &log] {
+                    std::fs::create_dir(dir).unwrap();
+                }
+                let (at, outside) = (own.join("repo"), root.join("outside"));
+                for dir in [&at, &outside] {
+                    sh(&root, &["init", "-q", dir.to_str().unwrap()]);
+                    commit(dir, "f", b"one\n", "first");
+                    sh(dir, &["branch", "feat"]);
+                }
+                sh(&outside, &["checkout", "-q", "feat"]);
+                let hidden = commit(&outside, "hidden-file", b"the member's\n", "hidden");
+                std::fs::create_dir(outside.join("hidden-untracked")).unwrap();
+                sh(&outside.join("hidden-untracked"), &["init", "-q"]);
+                // What each is answered is noted, where a test alone lets it.
+                let (bin, said) = (root.join("noting-git"), log.join("said"));
+                script(&bin, &format!("case \" $* \" in *\" ls-files \"*|*\" ls-tree \"*|*\" rev-parse \"*) git \"$@\" 2>&1 | tr '\\0' '\\n' >> '{}' ;; esac\nexec git \"$@\"", said.display()));
+                let note = pill_git_confine::Folder::open(&log).unwrap();
+                let met = std::cell::Cell::new(false);
+                let wall = |bin: &Path, reads: &[&pill_git_confine::Folder], writes: &[&pill_git_confine::Folder]| {
+                    if !met.replace(true) {
+                        swapped(&at.join(".git"), &outside.join(".git"));
+                    }
+                    if kept { walls::reading_only(bin, reads, &[], &[writes, &[&note]].concat()) } else { Ok(Command::new(bin)) }
+                };
+                let held = pill_git_confine::hold_within_walled(&bin, &own, &at, args, &wall).map(drop);
+                assert!(met.get(), "{what}, {args:?}: it was met");
+                let said = std::fs::read_to_string(&said).unwrap();
+                let words = words.replace("HIDDEN", &hidden);
+                assert_eq!(said.contains(&words), !kept, "{what}, {args:?}, kept {kept}, `{words}`: {said}");
+                if kept {
+                    assert!(!said.contains("hidden") && !said.contains(&hidden), "{what}, {args:?}: {said}");
+                    assert!(!held.is_err_and(|why| why.contains("hidden") || why.contains(&hidden)), "{what}, {args:?}");
+                }
+            }
+        }
+    }
+
+    /// Each git a run here starts is held to its folders, those that look for
+    /// other repositories first among them: one that can read a file outside
+    /// says so.
+    #[cfg(unix)]
+    #[test]
+    fn every_git_run_in_a_threads_folder_is_kept_from_what_is_outside() {
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let (scratch, at) = repo("each-git");
+        commit(&at, "f", b"one\n", "first");
+        let root = scratch.0.canonicalize().unwrap();
+        let (own, secret, bin) = (root.join("repo"), root.join("secret"), root.join("asking-git"));
+        std::fs::write(&secret, "the member's\n").unwrap();
+        for (step, args) in [("ls-files", &["status", "--porcelain"][..]), ("status", &["status", "--porcelain"]), ("ls-tree", &["checkout", "--quiet", "main", "--"]), ("rev-parse", &["checkout", "--quiet", "main", "--"]), ("checkout", &["checkout", "--quiet", "main", "--"]), ("index-pack", &["index-pack", "--stdin"])] {
+            script(&bin, &format!("case \" $* \" in *\" {step} \"*) if cat '{}' >/dev/null 2>&1; then echo 'read outside' >&2; exit 7; fi ;; esac\nexec git \"$@\"", secret.display()));
+            // An empty pack.
+            let mut pack = b"PACK\0\0\0\x02\0\0\0\0".to_vec();
+            pack.extend([0x02, 0x9d, 0x08, 0x82, 0x3b, 0xd8, 0xa8, 0xea, 0xb5, 0x10, 0xad, 0x6a, 0xc7, 0x5c, 0x82, 0x3c, 0xfd, 0x3e, 0xd3, 0x1e]);
+            let run = |git: Git| git.run(Some(&own), &os(args), Input::Bytes(pack.clone()), Output::Capture, &[], false);
+            let kept = run(Git::new(&bin).within(&own)).unwrap_or_else(|why| panic!("{step}: {why}"));
+            assert!(kept.ok, "{step}: {}", kept.stderr);
+            assert!(!run(Git::new(&bin)).is_ok_and(|ran| ran.ok), "{step}: kept to no folder, it is read");
+        }
+    }
+
+    /// A file a git may read beside its folders is one file, by its path as it
+    /// really is: refused where it is a folder, or nothing. What is beside it is
+    /// not read, nor listed.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_is_given_one_file_and_nothing_beside_it() {
+        let (scratch, at) = repo("one-file");
+        commit(&at, "f", b"one\n", "first");
+        let root = scratch.0.canonicalize().unwrap();
+        let (own, staging) = (root.join("repo"), root.join("staging"));
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["in-mine", "in-theirs"] {
+            std::fs::write(staging.join(name), name).unwrap();
+        }
+        std::os::unix::fs::symlink("in-mine", staging.join("link")).unwrap();
+        let git = Git::new(root.join("reading-git")).within(&own);
+        assert!(git.reading_file(&staging).is_err() && git.reading_file(&staging.join("none")).is_err());
+        assert_eq!(git.reading_file(&staging.join("link")).unwrap().read_files, [staging.join("in-mine")]);
+        assert!(git.read_files.is_empty(), "that one alone may");
+        if !walled() {
+            eprintln!("SKIPPED: nothing here holds git to its folders");
+            return;
+        }
+        let dir = staging.display();
+        script(&root.join("reading-git"), &format!("case \" $* \" in *\" rev-parse \"*) cat '{dir}/in-mine' '{dir}/in-theirs' 2>/dev/null; ls '{dir}' 2>/dev/null; exit 0 ;; esac\nexec git \"$@\""));
+        let said = |git: &Git| git.git(&own, &["rev-parse", "HEAD"]).unwrap().text();
+        assert_eq!(said(&git.reading_file(&staging.join("link")).unwrap()), "in-mine");
+        assert_eq!(said(&git), "");
+        assert_eq!(said(&Git::new(root.join("reading-git"))), "in-minein-theirsin-mine\nin-theirs\nlink\n");
+    }
+
+    /// The objects a repository of ours borrows to bundle a commit are of one
+    /// that borrows none itself, however that git is kept: it would go on to
+    /// those.
+    #[test]
+    fn a_commit_is_bundled_from_no_repository_that_borrows() {
+        let (scratch, own) = repo("borrows");
+        let base = commit(&own, "f", b"one\n", "first");
+        let head = commit(&own, "f", b"two\n", "second");
+        let (room, info) = (scratch.0.join("room"), own.join(".git/objects/info"));
+        let made = |name: &str| {
+            let room = room.join(name);
+            std::fs::create_dir_all(&room).unwrap();
+            Git::default().bundle_detached(&own, "feat", &head, &base, &room.canonicalize().unwrap(), &room.join("bundle"))
+        };
+        assert!(made("whole").unwrap().ok);
+        std::fs::create_dir_all(&info).unwrap();
+        std::fs::write(info.join("alternates"), format!("{}\n", scratch.0.join("other/objects").display())).unwrap();
+        assert!(made("borrowing").is_err_and(|why| why.contains("borrows objects")));
+        assert!(!room.join("borrowing/bare").exists(), "nothing is made for it");
     }
 
     /// The scratch repository a bundle is looked into in is one git can be run
