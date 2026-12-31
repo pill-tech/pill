@@ -40,11 +40,15 @@ if (window.parent === window) {
   });
 }
 
+/** What an element says of itself: a form answers with its field of that name (`<input name="children">`) if asked plainly. */
+const ask = <K extends keyof Element>(e: Element, what: K): Element[K] => Reflect.get(Element.prototype, what, e);
+/** What stands in a box as it is laid out: for a thing that has no box (`display: contents`), what stands in that. */
+const inside = (a: Element): Element[] => [...ask(a, "children")].flatMap((e) => (getComputedStyle(e).display === "contents" ? inside(e) : e));
 /** From where to where a thing is drawn: a figure by what it holds, as its own box (which ends at `own`) may be its column's. */
 const span = (e: Element) => {
   const r = e.getBoundingClientRect();
   const held = e instanceof PillFigure && e.firstElementChild;
-  return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom, own: r.right };
+  return { e, l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom, own: r.right };
 };
 /** What `make` says of a thing, asked of each once. */
 const once = <T>(make: (e: Element) => T) => {
@@ -63,31 +67,46 @@ const loose = (e: HTMLElement): boolean => {
  * Whether a box that scrolls was made to sideways alone. How full it is does not tell, and a browser says `auto` of both
  * its ways whichever its page wrote; but its width's may be `visible` only where nothing is said of its height's. To ask
  * makes a box for a moment one that does not scroll, which ends a smooth scroll in it, so an empty copy is asked, in
- * copies of all it stands in, none of them drawn. One of the page's own elements is a plain one there, as a copy would
- * start its work again; and none has its `on…`, as a `<body>` gives those to its window, over what is there since. Only
- * where the page's sheet does not say of the copy what it says of the box (it goes by what stands beside it) is the box
- * itself asked, and its `style` put back to the letter. Once for good, each.
+ * copies of all it stands in, none of them drawn. One of the page's own elements is of SVG's names there: a sheet's rules
+ * hold for it as for the page's, but nothing starts in it, as a copy would its work again. And none has its `on…`, as a
+ * `<body>` gives those to its window, over what is there since. Where the page's sheet does not say of the copy what it
+ * says of the box, it goes by what stands beside it or in it: another is asked, with bare copies of those (a name, a
+ * class: a whole one would let go of a radio button, or fetch). Only where that is not it either is the box itself asked,
+ * and its `style` put back to the letter. Once for good, each.
  */
 const sideways = once((a) => {
   const { overflow, overflowY } = getComputedStyle(a);
   if (overflowY === "hidden") return true;
-  const copy = (e: Element) => {
-    const to = document.createElementNS(e.namespaceURI, e.localName.includes("-") ? "div" : e.localName) as HTMLElement;
-    for (const at of [...e.attributes]) if (!at.name.startsWith("on")) to.setAttributeNode(at.cloneNode() as Attr);
+  const copy = (e: Element, bare = false) => {
+    const name = ask(e, "localName");
+    const to = document.createElementNS(customElements.get(name) || name === "iframe" ? NS : ask(e, "namespaceURI"), name) as HTMLElement;
+    for (const at of ask(e, "attributes")) if (bare ? /^(class|id|role|data-.*|aria-.*)$/.test(at.name) : !(at.name.startsWith("on") && at.name in to)) to.setAttributeNode(at.cloneNode() as Attr);
     return to;
   };
-  const one = copy(a);
-  let top = one;
-  for (let e = a.parentElement!; e !== root; e = e.parentElement!) {
-    const up = copy(e);
-    up.append(top);
-    top = up;
+  const held = (e: Element): Element => {
+    const to = copy(e, true);
+    to.append(...[...ask(e, "children")].map(held));
+    return to;
+  };
+  let same = false;
+  let alone = false;
+  for (const more of [false, true]) {
+    if (same) break;
+    const one = copy(a);
+    if (more) one.append(...[...ask(a, "children")].map(held));
+    let top = one;
+    for (let e = a; e.parentElement !== root; ) {
+      const [was, put] = [e, top];
+      e = e.parentElement!;
+      top = copy(e);
+      top.append(...(more ? [...ask(e, "children")].map((s) => (s === was ? put : copy(s, true))) : [put]));
+    }
+    top.hidden = true;
+    root.append(top);
+    same = getComputedStyle(one).overflow === overflow;
+    alone = same && loose(one);
+    top.remove();
   }
-  top.hidden = true;
-  root.append(top);
-  const same = getComputedStyle(one).overflow === overflow;
-  let alone = same && loose(one);
-  top.remove();
   if (!same) {
     const was = a.getAttribute("style");
     alone = loose(a as HTMLElement);
@@ -115,18 +134,21 @@ const fit = () => {
   // By a figure and what holds it: how far its line runs past the sides, and over itself; and which of them are let be.
   const first = new Map<string, number>();
   const letBe = new Set<string>();
+  // Those made smaller as they run past what holds them.
+  const tight = new Set<PillFigure>();
   size(all, "");
   const { body } = document;
   const places = new Map<Element, [number, number]>();
   for (const f of all) for (let e = f.parentElement; e && !places.has(e); e = e.parentElement) places.set(e, [e.scrollLeft, e.scrollTop]);
   // What is asked of the room it has, from a thing outward: to the box it scrolls in; and nothing in one that scrolls
   // sideways, as what is in that may be as wide as it likes.
+  const flat = (e: Element) => /^(inline|contents)$/.test(getComputedStyle(e).display);
   const holders = once((a): Element[] | null => {
     if (a === root) return [];
     const own = getComputedStyle(a);
     if (a !== body && /auto|scroll/.test(own.overflowX)) return sideways(a) ? null : [];
     const out = holders(a.parentElement!);
-    return out && !/^(inline|contents)$/.test(own.display) ? [a, ...out] : out;
+    return out && !flat(a) ? [a, ...out] : out;
   });
   const tall = root.style.minHeight;
   for (let turn = 0; turn < 8; turn++) {
@@ -139,10 +161,12 @@ const fit = () => {
       const box = a.getBoundingClientRect();
       // Its sides go with what is in it, where that is scrolled sideways: one that cuts off its sides may be, by its page.
       const gone = a.scrollLeft;
+      const all = inside(a).filter((e) => e.localName !== "pill-chart").map(drawn).sort((x, y) => x.l - y.l);
       return {
+        all,
         l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - gone,
         r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight) - gone,
-        held: [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(drawn).sort((x, y) => x.l - y.l),
+        held: all.filter((s) => !/absolute|fixed/.test(getComputedStyle(s.e).position)),
       };
     });
     all.forEach((f, n) => {
@@ -157,17 +181,34 @@ const fit = () => {
         const { l, r, held } = room(a);
         const line = held.filter(beside);
         // Past its near side and its far side; and over the one before.
-        const sides = Math.max(0, l - Math.min(...line.map((s) => s.l))) + Math.max(0, Math.max(...line.map((s) => s.r)) - r);
+        const near = Math.max(0, l - Math.min(...line.map((s) => s.l)));
+        const end = Math.max(0, Math.max(...line.map((s) => s.r)) - r);
         const laps = line.reduce((sum, s, i) => sum + (i ? Math.max(0, line[i - 1]!.r - s.l) : 0), 0);
         let over = 0;
-        [sides, laps].forEach((far, i) => {
+        // Whether what runs past may be scrolled to: in a box that scrolls, and nothing stands on that side of it on the
+        // way out to that box (a column's), which it would be drawn over; nor one beside it, on either side, that is made
+        // smaller, as the last of some columns is one of them. By all that is as high as it, a short word at its top too.
+        const free = () =>
+          !within.includes(body) &&
+          within.slice(up).every((b) => {
+            let out = b.parentElement!;
+            while (flat(out)) out = out.parentElement!;
+            const { all, held } = room(out);
+            const [at, high] = [drawn(b), drawn(a)];
+            // How far to the right of it a thing stands: from its edge; or where its page lays both out, and they are drawn
+            // over one another as their columns are too narrow for their own padding, from its middle.
+            const off = (s: typeof at) => (s.l > at.r - 1 ? 1 : s.r < at.l + 1 ? -1 : held.includes(s) ? Math.sign(Math.round(s.l + s.r - at.l - at.r)) : 0);
+            return !all.some((s) => s.r > s.l && s.t + 1 < high.b && s.b - 1 > high.t && !s.e.contains(a) && ((end > 0.5 && off(s) > 0) || (near > 0.5 && off(s) < 0) || [...tight].some((t) => s.e.contains(t))));
+          });
+        [near + end, laps].forEach((far, i) => {
           const which = `${n} ${up} ${i}`;
           if (!turn) first.set(which, far);
-          // At their least: still over one another at all; or past a side by most of what it was. Or past one at all in a
-          // box that scrolls, as it would still have to be scrolled, only smaller: but not where another thing stands
-          // beside it on the way out to that box (a column's), as what runs past is then drawn over that one.
-          const strip = () => !within.includes(body) && within.slice(up).every((b) => room(b.parentElement!).held.filter(beside).length < 2);
-          if (turn === 1 && far > Math.max(0.5, i || strip() ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
+          // At their least: still over one another at all; or past a side by most of what it was. Or past one at all where it
+          // may be scrolled to, as it would still have to be, only smaller.
+          if (turn === 1) {
+            if (far > Math.max(0.5, i || free() ? 0 : first.get(which)! / 2)) letBe.add(which);
+            else if (!i && first.get(which)! > 0.5) tight.add(f);
+          }
           if (!letBe.has(which)) over += far;
         });
         if (over > 0.5) {
