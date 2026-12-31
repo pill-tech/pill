@@ -196,7 +196,7 @@ export const inbox: Translated<typeof en> = {
   "refs.view": "檢視不能附在這則留言上。",
   "notice": "通知",
   "notice.notDismissed": "未忽略通知，請檢查連線後再試一次。",
-  "notice.ofThisDevice": "此通知與此裝置有關，請在其他裝置上忽略。",
+  "notice.earlierDevice": "只有更早配對的裝置才能忽略此通知。",
   "notice.signOutDevice": "將裝置登出",
   "notice.signOutName": "將{name}登出？",
   "notice.signOutLead": "再次登入需要重新配對。",

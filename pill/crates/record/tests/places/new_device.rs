@@ -21,12 +21,31 @@ fn pair(w: &mut World, name: &str, n: u8) -> DeviceId {
     made(&w.ok(w.member(), command("device.pair", json!({ "name": name, "public_key": digest(n) }))))
 }
 
-/// `command` from the owner, sent by `device`.
-fn from_device(w: &mut World, device: &DeviceId, command: Command) -> Result<Applied, Rejected> {
+/// `command` from the owner, who showed the hub `shown`.
+fn shown(w: &mut World, shown: Shown, command: Command) -> Result<Applied, Rejected> {
     let m = w.member();
     let mut envelope = w.envelope(m, command);
-    envelope.shown = Shown::Device(device.clone());
+    envelope.shown = shown;
     w.store.apply(&envelope, w.now)
+}
+
+/// `command` from the owner, sent by `device`.
+fn from_device(w: &mut World, device: &DeviceId, command: Command) -> Result<Applied, Rejected> {
+    shown(w, Shown::Device(device.clone()), command)
+}
+
+fn revoke(device: &DeviceId) -> Command {
+    command("device.revoke", json!({ "device": device }))
+}
+
+/// Every way of putting `of`'s notice away is refused `by`, for `why`.
+fn never_puts_away(w: &mut World, by: &Shown, of: &DeviceId, why: &str) {
+    for sent in putting_away(&about(w, of)) {
+        let name = sent.name();
+        let refused = shown(w, by.clone(), sent).unwrap_err();
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(why)), "{name} by {by:?}: {refused:?}");
+        assert!(!about(w, of).past, "{name} by {by:?}");
+    }
 }
 
 fn notices(w: &World) -> Vec<Notice> {
@@ -102,18 +121,106 @@ fn a_new_device_never_puts_away_its_own_notice() {
     let phone = pair(&mut w, "Phone", 0x02);
     let tablet = pair(&mut w, "Tablet", 0x03);
     let (phones, tablets) = (about(&w, &phone), about(&w, &tablet));
-    for sent in putting_away(&phones) {
-        let refused = from_device(&mut w, &phone, sent).unwrap_err();
-        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("dismiss it on another one")), "{refused:?}");
-        assert!(!about(&w, &phone).past);
-    }
-    // Another device's is any other notice to it.
+    never_puts_away(&mut w, &Shown::Device(phone.clone()), &phone, "about this device, so dismiss it on an earlier one");
+    // A later device's is any other notice to it.
     let [dismiss, ..] = putting_away(&tablets);
     from_device(&mut w, &phone, dismiss).unwrap();
     assert!(about(&w, &tablet).past);
     let [dismiss, ..] = putting_away(&phones);
     from_device(&mut w, &laptop, dismiss).unwrap();
     assert!(about(&w, &phone).past);
+}
+
+/// A device let in by a program that got in could pair one more, and have each
+/// put the other's notice away.
+#[test]
+fn a_device_paired_since_never_puts_away_an_earlier_ones_notice() {
+    let mut w = World::new();
+    let laptop = pair(&mut w, "Laptop", 0x01);
+    let (second, third) = (pair(&mut w, "Second", 0x02), pair(&mut w, "Third", 0x03));
+    never_puts_away(&mut w, &Shown::Device(third.clone()), &second, "dismiss it on a device paired before it");
+    // The second gone, its own notice with it, the third's still waits for the laptop.
+    from_device(&mut w, &second, revoke(&second)).unwrap();
+    assert!(about(&w, &second).past);
+    never_puts_away(&mut w, &Shown::Device(third.clone()), &third, "about this device");
+    // Nor by one signed out, whatever it had sent just before.
+    never_puts_away(&mut w, &Shown::Device(second), &third, "no longer has access");
+    let [_, withdraw, _] = putting_away(&about(&w, &third));
+    from_device(&mut w, &laptop, withdraw).unwrap();
+    assert!(about(&w, &third).past);
+}
+
+#[test]
+fn an_earlier_device_puts_a_notice_away_every_way() {
+    for way in 0..3 {
+        let mut w = World::new();
+        let laptop = pair(&mut w, "Laptop", 0x01);
+        let phone = pair(&mut w, "Phone", 0x02);
+        let sent = putting_away(&about(&w, &phone)).into_iter().nth(way).unwrap();
+        from_device(&mut w, &laptop, sent).unwrap();
+        assert!(about(&w, &phone).past, "way {way}");
+    }
+}
+
+/// The oldest device left may be told of by a notice: any puts it away, or it
+/// would stand for good.
+#[test]
+fn a_notice_with_no_earlier_device_left_is_never_stuck() {
+    for by_the_newer in [false, true] {
+        let mut w = World::new();
+        let laptop = pair(&mut w, "Laptop", 0x01);
+        let (phone, tablet) = (pair(&mut w, "Phone", 0x02), pair(&mut w, "Tablet", 0x03));
+        w.ok(w.member(), revoke(&laptop));
+        // The tablet's still has an earlier one, the phone.
+        never_puts_away(&mut w, &Shown::Device(tablet.clone()), &tablet, "about this device");
+        let [dismiss, ..] = putting_away(&about(&w, &phone));
+        from_device(&mut w, if by_the_newer { &tablet } else { &phone }, dismiss).unwrap();
+        assert!(about(&w, &phone).past);
+    }
+}
+
+/// The local key pairs a device by a link, so it never puts away the word of
+/// it, whichever device is signed in; any other notice it does.
+#[test]
+fn the_local_key_never_puts_away_the_notice_of_a_new_device() {
+    let mut w = World::new();
+    let laptop = pair(&mut w, "Laptop", 0x01);
+    let phone = pair(&mut w, "Phone", 0x02);
+    never_puts_away(&mut w, &Shown::LocalKey, &phone, pill_record::DEVICE_ONLY);
+    // With the earlier one gone too: the phone's own to dismiss.
+    w.ok(w.member(), revoke(&laptop));
+    never_puts_away(&mut w, &Shown::LocalKey, &phone, pill_record::DEVICE_ONLY);
+    let other: NoticeId = made(&w.ok(w.member(), command("notice.post", json!({ "text": "The backup is done." }))));
+    shown(&mut w, Shown::LocalKey, command("notice.dismiss", json!({ "notice": other }))).unwrap();
+}
+
+#[test]
+fn a_device_signed_out_takes_its_notice_with_it() {
+    let mut w = World::new();
+    let laptop = pair(&mut w, "Laptop", 0x01);
+    let (phone, tablet) = (pair(&mut w, "Phone", 0x02), pair(&mut w, "Tablet", 0x03));
+    let done = from_device(&mut w, &laptop, revoke(&phone)).unwrap();
+    assert!(about(&w, &phone).past && !about(&w, &tablet).past, "its own alone");
+    let withdrawn: Vec<_> = done.events.iter().filter(|event| event.kind == EventKind::NoticeWithdrawn).collect();
+    assert_eq!(withdrawn.len(), 1);
+    assert_eq!(withdrawn[0].row, RowRef::new(RowKind::Notice, about(&w, &phone).id.as_str()));
+    // An app that dismisses it as well, as one for an older hub does, is not refused.
+    let [dismiss, ..] = putting_away(&about(&w, &phone));
+    assert!(from_device(&mut w, &laptop, dismiss).unwrap().events.is_empty());
+    // One dismissed before is left as it was.
+    let [dismiss, ..] = putting_away(&about(&w, &tablet));
+    from_device(&mut w, &laptop, dismiss).unwrap();
+    let done = from_device(&mut w, &laptop, revoke(&tablet)).unwrap();
+    assert!(!done.events.iter().any(|event| event.kind == EventKind::NoticeWithdrawn));
+}
+
+#[test]
+fn a_device_whose_name_shows_nothing_is_called_unnamed() {
+    let mut w = World::new();
+    pair(&mut w, "Laptop", 0x01);
+    let device = pair(&mut w, "\u{200b}\u{202e}\u{2066}", 0x02);
+    let text = plain_body(&about(&w, &device).text);
+    assert!(text.contains("\nUnnamed device is signed in as The owner."), "{text:?}");
 }
 
 #[test]

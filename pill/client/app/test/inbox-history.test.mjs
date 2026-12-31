@@ -431,7 +431,7 @@ test("the design rules: no mid-dot (but between the filters that are on) or stat
 
 test("a past notice is read only: its sheet says Dismissed and offers no Dismiss; Notice Focus reads the record first", () => {
   const sheet = source("asks/NoticeDetailSheet.tsx");
-  assert.match(sheet, /<Show when=\{!past\(\) && props\.onDismiss\}/);
+  assert.match(sheet, /<Show when=\{!past\(\) && !kept\(\) && props\.onDismiss\}/);
   assert.match(sheet, /Dismissed/);
   const focus = source("asks/NoticeView.tsx");
   assert.match(focus, /const had = keptNotice\(id\);\s*if \(had\) setFetched\(\(\) => had\);\s*void fetchNotice\(id\)/, "a kept past copy at once, the record read afresh either way");

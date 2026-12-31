@@ -104,7 +104,7 @@ test("one notice sheet for every Inbox: wide on the desktop and the tablet, its 
   assert.match(sheet, /<Words text=\{body\(\)\} id=\{`mbi-n-\$\{str\(n\(\)\?\.id\)\}`\} class="mbi-words" hubImages project=\{props\.project \|\| undefined\} noteTo=\{picturesNoteTo\(\)\} \/>/);
   assert.match(sheet, />\s*Open thread\s*</);
   // Dismiss while the notice is active and the list can dismiss it; a past one (Inbox History) reads only, with Close.
-  assert.match(sheet, /<Show when=\{!past\(\) && props\.onDismiss\} fallback=\{<Btn onClick=\{props\.onClose\}>Close<\/Btn>\}>/);
+  assert.match(sheet, /<Show when=\{!past\(\) && !kept\(\) && props\.onDismiss\} fallback=\{<Btn onClick=\{props\.onClose\}>Close<\/Btn>\}>/);
   // The main button, except beside the one link a notice of Pill's is for (`noticePrimaryLink`), which then is, and while
   // a reply is written in the foot's own line: Send is the one filled then.
   assert.match(sheet, /const primary = createMemo\(\(\) => noticePrimaryLink\(n\(\)\)\);/);

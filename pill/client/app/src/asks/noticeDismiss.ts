@@ -73,8 +73,8 @@ let batch: Batch | null = null;
 
 /** Said when a dismissal did not reach the hub: the notice is back in the list. */
 export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed");
-/** The hub refuses a member one dismissal alone: a new device's, of the notice about itself. */
-export const NOTICE_OF_THIS_DEVICE = (): string => t("inbox.notice.ofThisDevice");
+/** The hub refuses a member one dismissal alone: of a new device's notice, from that device or one paired since. */
+export const NOTICE_FOR_EARLIER_DEVICE = (): string => t("inbox.notice.earlierDevice");
 
 /** The notices' card in the kit's stack: dismissals in a row change it in place. */
 const NOTICE_TOAST = "notice-dismiss";
@@ -132,7 +132,7 @@ function flushNotices(b: Batch | null = batch): void {
     backInList(failed);
     // Said in the one toast, unless a later dismissal's Undo stands there: the notices are back in the list either way.
     if (batch) return;
-    if (refused) toast({ text: NOTICE_OF_THIS_DEVICE(), tone: "fault" });
+    if (refused) toast({ text: NOTICE_FOR_EARLIER_DEVICE(), tone: "fault" });
     else toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
   };
   for (const id of b.ids) {

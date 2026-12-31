@@ -354,6 +354,9 @@ pub(crate) fn tell_of_device(ctx: &mut Ctx, device: &Device) -> R<()> {
     let safe = |text: &str| plain_markdown::escaped(&untrusted(text, 80));
     let about: Vec<String> = [&device.os, &device.client].into_iter().map(|text| safe(text)).filter(|text| !text.is_empty()).collect();
     let mut said = safe(&device.name);
+    if said.is_empty() {
+        said = "Unnamed device".to_owned();
+    }
     if !about.is_empty() {
         said = format!("{said} ({})", about.join(", "));
     }
@@ -605,6 +608,9 @@ pub(crate) fn revokes_last_device<'a>(ctx: &Ctx, commands: impl Iterator<Item = 
 /// Why the last device is not revoked for one who is not signed in on it.
 pub const LAST_DEVICE_REFUSED: &str = "a device is already paired with this hub, and this is the last one: it is signed out in Pill, on that device. If it is lost, stop the hub and run `pill-hub reset-devices` on its machine";
 
+/// Why what a device sent just before it was revoked is refused.
+pub(super) const NO_ACCESS_NOW: &str = "the device that sent this no longer has access";
+
 /// Whether the revoke done now is on another's word than a signed-in
 /// device's: the hub's local key alone, a thread's turn on the member's
 /// direct word, or a yes his assistant thread gave for him, however long
@@ -640,7 +646,7 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     // Sent by a device just before it was revoked itself.
     if let Shown::Device(sender) = &ctx.shown {
         if ctx.get::<Device>(sender.as_str())?.is_none_or(|sender| sender.revoked) {
-            return not_allowed("the device that sent this no longer has access");
+            return not_allowed(NO_ACCESS_NOW);
         }
     }
     if on_anothers_word(ctx)? && revokes_last_device(ctx, std::iter::once(&Command::DeviceRevoke(a.clone())), Some(&member))? {
@@ -649,5 +655,7 @@ pub(crate) fn device_revoke(ctx: &mut Ctx, a: &OnDevice) -> R<Output> {
     row.revoked = true;
     ctx.put(&mut row)?;
     ctx.emit_shown(EventKind::DeviceRevoked, ctx::row_ref(&row), json!({}));
+    // There is nothing left to sign out, however it was done.
+    super::ask::withdraw_hub_notice(ctx, format!("{NEW_DEVICE_NOTICE}{}", row.id), "the device was signed out")?;
     Ok(Output::Done)
 }

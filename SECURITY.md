@@ -1515,6 +1515,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   - a routine whose watcher, script or gate is given secrets: making one, or changing any of the three
     (`routine.create`, `routine.update`);
 - making a standing approval, or changing what one covers (`rule.add`, `rule.edit`);
+- putting away a notice that is yours alone to dismiss (`notice.dismiss`, `notice.withdraw`, or `notice.post` in its
+  place): that a new device signed in, that the Vault password was changed, or that a payment you denied was not
+  cancelled, or is not known to be. Any other notice is not held;
 - revoking the last paired device (`device.revoke`), which would open all of the above again.
 
 Those kept to the hub's own machine are refused altogether when the hub runs no node there.
@@ -1551,8 +1554,11 @@ What still protects you:
 
 - The device it pairs is listed with the others in Settings. The link, the approval, any change to the connection
   and any device revoked are in the workspace's history (`pill-hub get events`), marked `"local_key": true` when
-  they were done with the local key while a device was paired. Nothing notifies you of them. Revoke a device you
-  do not know from one you do. If it revoked yours first, `pill-hub reset-devices` (below) signs every device out.
+  they were done with the local key while a device was paired.
+- You are told of every device paired after the first: a notice in your Inbox, with a button to sign it out, and a
+  notification on your phones (below). Nothing notifies you of a link made, a change to the connection or a device
+  revoked. Revoke a device you do not know from one you do. If it revoked yours first, `pill-hub reset-devices`
+  (below) signs every device out.
 - Where other people use the same machine, run the hub as a user of its own:
   `sudo bash install.sh --hub --service-user <name>`. Programs of other users cannot open the socket or read
   `local.key`. The hub's own node and the agents it runs are still the hub's user: to keep agents apart from it,
@@ -1634,8 +1640,10 @@ A hub with no paired device takes everything in the list, so a first launch and 
 first one with no extra step.
 
 You are told of every device paired after the first, in your Inbox (with a button to sign it out) and by
-a notification on your phones. The new device cannot put that notice away while another is signed in,
-and no agent can.
+a notification on your phones. While a device paired before the new one is signed in, only such a device can put
+that notice away: not the new device, nor any paired after it. The hub's local key cannot while any device is
+paired, and no agent ever can. Signing the new device out, wherever that is done, puts its notice away. With every
+earlier device signed out, any device still signed in can dismiss it.
 
 **All devices lost.** Pair a new one from the hub's machine, then revoke the lost ones from it. Or sign them
 all out at once: stop the hub and run `pill-hub reset-devices --data <data folder>` on its machine. It revokes every

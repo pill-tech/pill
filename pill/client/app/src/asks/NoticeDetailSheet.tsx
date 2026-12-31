@@ -26,7 +26,7 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice } from "./SignOutNewDevice";
+import { SignOutNewDevice, useNotDismissable } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
@@ -37,6 +37,7 @@ import type { DeliverablePinRecord } from "../deliverables/types";
 import "./notice-sheet.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
 import "./ask-stage.css";
 
 /** The 16px mark a meta line starts with: its project's icon, or Home's (or the icon it is given). */
@@ -114,6 +115,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
   // A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: it says so in its meta
   // line, and has nothing to dismiss.
   const past = () => isPastNotice(n());
+  // The hub's notice of a new device, on that device or one paired since: Close alone, and why in a line under its words.
+  const notDismissable = useNotDismissable();
+  const kept = () => !past() && notDismissable(n());
   const from = useNoticeFrom(n, () => props.project, () => props.showProject);
   const at = () => Number(n()?.at ?? 0) || null;
   // Its title in the head, and its words under it less that line: nothing said twice (`noticeSheetParts`).
@@ -194,9 +198,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
             )}
           </Show>
           <Show when={!past()}>
-            <SignOutNewDevice notice={n()} class="u-btn" onDone={props.onClose} />
+            <SignOutNewDevice notice={n()} class="u-btn danger" onDone={props.onClose} />
           </Show>
-          <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
+          <Show when={!past() && !kept() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
             {(dismiss) => (
               <Btn kind={primary() || (replies() && comment.draft().trim()) ? undefined : "pri"} onClick={() => n() && dismiss()(str(n()!.id))}>
                 {t("asks.w.dismiss")}
@@ -232,6 +236,9 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
       </p>
       <Show when={body()}>
         <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />
+      </Show>
+      <Show when={kept()}>
+        <p class="mbi-kept">{t("inbox.notice.earlierDevice")}</p>
       </Show>
       <Show when={links().length > 0}>
         <section class="mbi-links" aria-label={t("asks.not.links")}>

@@ -196,7 +196,7 @@ export const inbox: Translated<typeof en> = {
   "refs.view": "视图不能附在这条评论上。",
   "notice": "通知",
   "notice.notDismissed": "未忽略通知，请检查连接后重试。",
-  "notice.ofThisDevice": "此通知与此设备有关，请在其他设备上忽略。",
+  "notice.earlierDevice": "只有更早配对的设备才能忽略此通知。",
   "notice.signOutDevice": "让设备退出登录",
   "notice.signOutName": "让{name}退出登录？",
   "notice.signOutLead": "再次登录需要重新配对。",

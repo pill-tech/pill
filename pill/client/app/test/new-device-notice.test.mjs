@@ -20,6 +20,33 @@ test("only the hub's own notice names a new device", async () => {
   assert.equal(newDeviceOf(null), null);
 });
 
+test("a new device's notice is dismissed on a device paired before it, while one is signed in", async () => {
+  const { cannotDismissNewDevice } = await load("asks/newDevice");
+  const device = (id, created_rev, revoked = false) => ({ id, created_rev, revoked });
+  const [laptop, phone, tablet] = [device("dev_a", 10), device("dev_b", 20), device("dev_c", 30)];
+  const all = [tablet, laptop, phone];
+  const about = (id) => ({ from: { kind: "hub" }, key: `new-device:${id}` });
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_a", all), false, "the one there before");
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_b", all), true, "itself");
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_c", all), true, "one paired since");
+  assert.equal(cannotDismissNewDevice(about("dev_c"), "dev_b", all), false);
+  const out = [device("dev_a", 10, true), phone, tablet];
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_b", out), false, "none left from before it");
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_c", out), false);
+  assert.equal(cannotDismissNewDevice(about("dev_c"), "dev_c", out), true, "the phone was there before it");
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_c", [laptop, device("dev_b", 20, true), tablet]), false, "signed out already");
+  // Any other notice, and what is not known here yet: the hub says.
+  assert.equal(cannotDismissNewDevice({ from: { kind: "hub" }, key: "vault-password:on:1:1" }, "dev_b", all), false);
+  assert.equal(cannotDismissNewDevice(null, "dev_b", all), false);
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "", all), false);
+  assert.equal(cannotDismissNewDevice(about("dev_b"), "dev_b", []), false);
+});
+
+test("until the devices are in, a list holds a new device's notice back from Dismiss and Clear all", () => {
+  assert.match(read("asks/SignOutNewDevice.tsx"), /newDeviceOf\(notice\) !== null && \(known\(\) \? cannotDismissNewDevice\(notice, selfDevice\(\), devices\(\)\) : unknown\)/);
+  for (const list of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) assert.deepEqual([...new Set(read(list).match(/useNotDismissable\([^)]*\)(?=;)/g))], ["useNotDismissable(true)"], list);
+});
+
 test("both of a notice's screens offer the sign-out, and only while it is active", () => {
   assert.match(read("asks/NoticeDetailSheet.tsx"), /<Show when=\{!past\(\)\}>\s*<SignOutNewDevice /);
   assert.match(read("asks/NoticeView.tsx"), /<SignOutNewDevice /);
@@ -28,5 +55,5 @@ test("both of a notice's screens offer the sign-out, and only while it is active
 test("a dismissal the hub refuses is not blamed on the connection", () => {
   const dismiss = read("asks/noticeDismiss.ts");
   assert.match(dismiss, /res\.rejected\?\.why === "not_allowed"\) refused = true;/);
-  assert.match(dismiss, /if \(refused\) toast\(\{ text: NOTICE_OF_THIS_DEVICE\(\),/);
+  assert.match(dismiss, /if \(refused\) toast\(\{ text: NOTICE_FOR_EARLIER_DEVICE\(\),/);
 });

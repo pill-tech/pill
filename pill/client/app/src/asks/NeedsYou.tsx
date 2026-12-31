@@ -61,6 +61,7 @@ import type { InboxTab } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
 import { noticeAttachLine, noticeLinks, noticePrimaryLink } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
+import { useNotDismissable } from "./SignOutNewDevice";
 import { useNoticeProject } from "./noticeProject";
 import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } from "../settings/integrations/AccessRequestCard";
 import { MobileInbox } from "./MobileInbox";
@@ -485,7 +486,7 @@ export { NOTICE_NOT_DISMISSED, dismissNotice } from "./noticeDismiss";
  * alone too) whole in its sheet (`NoticeDetailSheet`, with its links, Open thread and Dismiss). Who sent it and when stand on the asks' own columns; Dismiss
  * stands where a tick does.
  */
-function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; cursor: boolean; onDismiss: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
+function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; showProject: boolean; before: (project: string) => number; cursor: boolean; /** Not given: not this device's to dismiss (`useNotDismissable`). */ onDismiss?: (id: string) => void; onRead: (id: string) => void }): JSX.Element {
   const m = useModel();
   const n = () => props.notice;
   const id = () => str(n().id);
@@ -554,9 +555,13 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
           <bdi>{ago(Number(n().at ?? 0) || null)}</bdi>
         </span>
       </button>
-      <button type="button" class="u-ib ib akno-x" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
-        <Ic i="i-x" class="ic s" />
-      </button>
+      <Show when={props.onDismiss}>
+        {(dismiss) => (
+          <button type="button" class="u-ib ib akno-x" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => dismiss()(id())}>
+            <Ic i="i-x" class="ic s" />
+          </button>
+        )}
+      </Show>
     </li>
   );
 }
@@ -603,9 +608,11 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
   const fold = () => foldOf(props.notices.length, shownWhole(props.where, k), SHOWN, LEAST);
   const shown = () => props.notices.slice(0, fold().shown);
   const dismiss = (id: string) => dismissNoticeRow(props.notices, id);
+  const notDismissable = useNotDismissable(true);
+  const clearable = () => props.notices.filter((n) => !notDismissable(n));
   const clear = () => {
     dropNotices(
-      props.notices.map((n) => str(n.id)),
+      clearable().map((n) => str(n.id)),
       "cleared",
       noticeFocusBack,
     );
@@ -623,15 +630,17 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
             </span>
           </button>
         </h2>
-        <button type="button" class="btn akno-ca" onClick={clear}>
-          {t("asks.clearAll")}
-        </button>
+        <Show when={clearable().length > 0}>
+          <button type="button" class="btn akno-ca" onClick={clear}>
+            {t("asks.clearAll")}
+          </button>
+        </Show>
       </div>
       <Show when={isOpen()}>
         <div id="g-notices">
           <ul class="al akrl akno-l" data-reflow="">
             <For each={shown()} keyed={(n) => str(n.id)}>
-              {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={dismiss} onRead={props.onRead} />}
+              {(n) => <NoticeRow where={props.where} notice={n()} project={props.projectOf(n())} showProject={props.showProject} before={props.before} cursor={props.cursor === str(n().id)} onDismiss={notDismissable(n()) ? undefined : dismiss} onRead={props.onRead} />}
             </For>
           </ul>
           <Show when={fold().hidden > 0}>
@@ -917,6 +926,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   /** Whether a row is drawn now: not folded away with its group, nor behind its "Show more". */
   const drawnNow = (id: string) => shownNotices().includes(id) || openGroups().some((g) => g.asks.slice(0, foldOf(g.asks.length, shownWhole(where, g.k), SHOWN, LEAST).shown).some((a) => str(a.id) === id));
   const isNotice = (id: string) => notices().some((n) => str(n.id) === id);
+  const notDismissable = useNotDismissable(true);
   // The keyboard put on the list a frame on, as it is drawn by then. A busy machine's frame comes late, over half a
   // second at times: with an ask or a notice opened meanwhile the keyboard is that one's (its title, its Snooze menu, a
   // field being written in), and never taken back to the list.
@@ -1057,6 +1067,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
       } else if (k === "e" && picked && !e.repeat && isNotice(picked)) {
         // A notice is dismissed, with Undo, and the cursor steps on.
         e.preventDefault();
+        if (notDismissable(notices().find((n) => str(n.id) === picked))) return;
         const i = ids.indexOf(picked);
         const next = ids[i + 1] ?? ids[i - 1] ?? null;
         dismissNoticeRow(notices(), picked);

@@ -80,13 +80,14 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
-import { SignOutNewDevice } from "./SignOutNewDevice";
+import { SignOutNewDevice, useNotDismissable } from "./SignOutNewDevice";
 import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
 import "./ask-expand.css";
 import "./ask-stage.css";
 
@@ -700,6 +701,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
    */
   const replies = () => !past() && !!fromThread();
   /** `line`: the notice's own foot, where the reply is a line that is always there; else a file's foot over the window. */
+  const notDismissable = useNotDismissable();
   const actions = (here: boolean, line = false) => (
     <>
       <Show when={here && line && replies() && fromThread()}>
@@ -724,10 +726,12 @@ export function NoticeView(props: { id: string }): JSX.Element {
         </Show>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
-          <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
-            {t("asks.w.dismiss")}
-          </button>
-          <SignOutNewDevice notice={notice()} class="btn" onDone={toInbox} />
+          <Show when={!notDismissable(notice())} fallback={<p class="akn-kept">{t("inbox.notice.earlierDevice")}</p>}>
+            <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
+              {t("asks.w.dismiss")}
+            </button>
+          </Show>
+          <SignOutNewDevice notice={notice()} class="btn akn-out" onDone={toInbox} />
         </Show>
         {/* About a file, so never on a plain notice. Its place is kept while the files its row says it has are still read or
             their read failed, not to be pressed: Start would have no file to name, and do nothing. */}

@@ -195,7 +195,7 @@ export const inbox = english("inbox", {
   "refs.view": "Views can't go on this comment.",
   "notice": "Notice",
   "notice.notDismissed": "The notice was not dismissed. Check the connection and try again.",
-  "notice.ofThisDevice": "This notice is about this device. Dismiss it on another one.",
+  "notice.earlierDevice": "Only a device paired earlier can dismiss this.",
   "notice.signOutDevice": "Sign out device",
   "notice.signOutName": "Sign out {name}?",
   "notice.signOutLead": "It has to be paired again to sign in.",
