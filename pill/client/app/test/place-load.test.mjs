@@ -1,7 +1,8 @@
 // A place's load as the record counts it against `at_once` (`running_on_place`): a top-level assistant main thread
 // (`is_assistant_main_thread`) never takes a slot, so no page reads "Full" or "76 of 75" while the record still admits
 // regular threads, and a cloud sandbox's run, at no place, never fills a machine. Pure: `queue/placeLoad.ts` and
-// `queue/waits.ts` read with no page; the place page and the picker read as text for the shared count.
+// `queue/waits.ts` read with no page; the place page and the picker read as text for the shared count (drawn, they are
+// `place-load-render.test.mjs`).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

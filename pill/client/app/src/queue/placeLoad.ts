@@ -38,7 +38,8 @@ export const runningOnPlace = (running: readonly Row[], place: string, ownAssist
 
 /**
  * Queue entries waiting for a place's room, as the hub says each waits (`waits_for`). Never read from the threads: one
- * in the queue has no place until it is let in, whether it waits for this machine, a cloud sandbox or a role.
+ * in the queue keeps the `place` of its last turn (none if that ran in a cloud sandbox, or it has yet to run), whatever
+ * it waits for now: this machine, a cloud sandbox or a role.
  */
 export const waitingOnPlace = (entries: readonly Row[], place: string): number =>
   entries.filter((e) => str(obj(e.waits_for).kind) === "place" && str(obj(e.waits_for).place) === place).length;
