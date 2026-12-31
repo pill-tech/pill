@@ -249,7 +249,7 @@ fn refused_batch(run: &IntegrationRunSpec, argv: &[String], stdin: Option<&[u8]>
 /// Looked at before each run, as a run of this machine's own may write where it
 /// likes: a link is refused, and anything else in them is written over.
 pub(super) fn own_settings(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, folder: &Path) -> Result<(), String> {
-    if run.integration_id != AGENT_BROWSER {
+    if run.integration_id.trim() != AGENT_BROWSER {
         return Ok(());
     }
     let file = private_dirs_under(folder, SETTINGS_DIR)?.join(SETTINGS);
