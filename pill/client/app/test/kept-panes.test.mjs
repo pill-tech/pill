@@ -146,7 +146,7 @@ test("a pane out of sight keeps its classes, is inert and hidden, and is never d
   assert.match(thread, /class="th pane"\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
   const css = source("thread/thread-lineage.css");
   assert.match(css, /^\[data-parked\]:not\(\[data-parked="ready"\]\)\{display:none !important\}$/m, "where the browser cannot skip what is in it");
-  assert.match(css, /@supports \(content-visibility:hidden\)\{\s*\.app>\.th\[data-parked\]\{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;/);
+  assert.match(css, /@supports \(content-visibility:hidden\)\{\s*\.app>\.th\[data-parked\]\{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;z-index:-1 !important;/, "under the screen on show, whose own gestures it would else take the moves of (kept-pane-touch-browser.test.mjs)");
   assert.match(source("App.tsx"), /<ThreadPane id=\{shownThread\(\)\} \/>/);
   // The frame's own look at its panes hears a kept one put back: no part of the frame comes or goes then.
   assert.match(source("shell/viewport.ts"), /attributeFilter: \["class", "data-screen"\]/);

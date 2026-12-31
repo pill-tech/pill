@@ -94,9 +94,12 @@ button.lnr-x:hover{background:var(--u-hover,var(--control));color:var(--u-text,v
 [data-parked]:not([data-parked="ready"]){display:none !important}
 /* Where the browser can skip what is in it instead, its box stands behind the thread on screen, in the same place and as
    big, its turns neither styled, laid out nor painted, and all that was worked out for them kept: back on screen they are
-   only painted. Out of the grid's flow, so it takes no room, and no press is its. */
+   only painted. Out of the grid's flow, so it takes no room, and no press is its. Under that screen by its `z-index`: a
+   positioned box is over one that is not, and Chromium asks the topmost box where a finger lands whether anything there
+   may refuse its moves, drawn or not. Over the screen, this one said no, and every gesture on that screen that listens
+   on its own element (a file pulled away, a card held) found its moves past refusing. */
 @supports (content-visibility:hidden){
-  .app>.th[data-parked]{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;background:transparent !important;border-color:transparent !important;box-shadow:none !important;outline:none !important}
+  .app>.th[data-parked]{display:flex !important;content-visibility:hidden;position:absolute !important;inset:0 !important;pointer-events:none !important;z-index:-1 !important;background:transparent !important;border-color:transparent !important;box-shadow:none !important;outline:none !important}
 }
 .th .run-asked .sys-body{padding-inline-start:24px}
 /* "Asked by …": right to left its from arrow stands at the words' right, mirrored so it still points at them (as the
