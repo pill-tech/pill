@@ -293,6 +293,10 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     // by it: never chosen by its own code.
     "sidebar_page.customize",
     "sidebar_page.delete",
+    // No command or read of the record's: the hub's own tool, an agent's
+    // alone (`crate::sidebar_pages::patch`). Refused by name should it ever
+    // be made one.
+    "sidebar_page.patch",
     "sidebar_page.ready_ack",
     "sidebar_page.report_error",
     "sidebar_page.revert",
@@ -1765,6 +1769,21 @@ mod tests {
             assert_eq!(resolve(said), Some((NAME, false)), "{said}");
         }
         assert!(!carried_for_a_thread(NAME));
+    }
+
+    /// A View never edits a page, its own or another: the tool that does is
+    /// none a View's bridge finds, by either name, for a member's View or a
+    /// thread's call through one.
+    #[test]
+    fn a_page_never_patches_a_page() {
+        const NAME: &str = "sidebar_page.patch";
+        assert_eq!(crate::sidebar_pages::PATCH_TOOL, NAME.replace('.', "_"));
+        for said in [NAME, crate::sidebar_pages::PATCH_TOOL] {
+            assert_eq!(resolve(said), None, "{said}");
+            assert_eq!((command_scope(said), read_scope(said)), (None, None), "{said}");
+            assert!(!pill_proto::SIDEBAR_PAGE_SENDS.contains(&said) && !carried_for_a_thread(said), "{said}");
+        }
+        assert!(BLOCKED_COMMANDS.contains(&NAME), "refused by name too");
     }
 
     #[test]

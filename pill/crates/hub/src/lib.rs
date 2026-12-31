@@ -208,6 +208,7 @@ pub mod sidebar_page_bridge;
 pub mod sidebar_page_customize;
 pub mod sidebar_pages;
 pub mod sidebar_page_lint;
+pub mod sidebar_page_sections;
 pub mod sidebar_page_smoke;
 pub mod since;
 pub mod stale_work;

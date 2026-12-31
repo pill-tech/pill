@@ -4053,10 +4053,11 @@ impl WayIn {
             (Some(thread), Command::SidebarPageUpsert(_), Some(files)) => built_on_heap(|| files.runs_in(&self.record, thread)).await.map_err(|error| Rejected::Failed { error })?,
             _ => Default::default(),
         };
-        let staged = crate::sidebar_pages::stage(&self.record, &self.sidebar_pages, &envelope.actor, &mut envelope.command, runs).await?;
+        let staged = crate::sidebar_pages::stage_sent(&self.record, &self.sidebar_pages, Some(&envelope.id), &envelope.actor, &mut envelope.command, runs).await?;
         // A new bundle smoke checked, new actions preflighted on their nodes,
-        // before the record publishes them.
-        if let Some(staged) = &staged {
+        // before the record publishes them. Never one it took before, which
+        // it only answers again.
+        if let Some(staged) = staged.as_ref().filter(|staged| !staged.told_again()) {
             crate::record::begin_call().await;
             crate::sidebar_page_actions::before_publish(self.page_actions.get(), &self.record, &envelope.actor, &envelope.shown, &envelope.command, staged).await?;
         }

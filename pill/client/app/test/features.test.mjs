@@ -40,6 +40,23 @@ test("a View is named in a message only where the hub both takes a reference to 
   }
 });
 
+test("an agent is told of a View's sections only by the word a hub that has them says, the hello's and the hub's own", () => {
+  const said = (features) => ((globalThis.__features.status = features && { features }), F.viewSectionsOffered());
+  try {
+    assert.equal(said(null), false, "before the first welcome");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a hub from before them");
+    assert.equal(said([...WIRE, "feat:view_sections"]), false, "no part of the app, with a stage");
+    assert.equal(said([...WIRE, "view_sections"]), true);
+  } finally {
+    globalThis.__features.status = null;
+  }
+  const frames = readFileSync(resolve(HERE, "../../sync/src/frames.ts"), "utf8");
+  assert.ok(frames.includes(`export const VIEW_SECTIONS = "${F.VIEW_SECTIONS_FEATURE}";`));
+  assert.match(frames, /export const FEATURES[^\n]*\bVIEW_SECTIONS\b/, "said in the hello: a hub welcomes with what both sides say");
+  assert.ok(readFileSync(resolve(HERE, "../../../crates/proto/src/client.rs"), "utf8").includes(`VIEW_SECTIONS_FEATURE: &str = "${F.VIEW_SECTIONS_FEATURE}"`));
+  assert.ok(!hubTable().some((f) => f.id === F.VIEW_SECTIONS_FEATURE));
+});
+
 test("the ids are the hub's own, one for one and in its order", () => {
   const ids = hubTable().map((f) => f.id);
   assert.ok(ids.length > 0);

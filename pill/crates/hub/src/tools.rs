@@ -2196,7 +2196,8 @@ pub fn with_idempotency_key(input: &mut Value, tool: &str) {
 /// `crate::deliverable_providers`), and a harness's sign-in and
 /// updates on the member's machines and his sign-ins for Views
 /// (`harness_sign_in`, `harness_updates`, `sidebar_page_auth`:
-/// `crate::sign_in_tools`). Only the ones named, where
+/// `crate::sign_in_tools`), and edits of a View's page (`sidebar_page_patch`:
+/// `crate::sidebar_pages`). Only the ones named, where
 /// `only` names some (as `consult.model`, `integration.*`, `deliverable.patch`).
 pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     let mut tools = Vec::new();
@@ -2245,6 +2246,12 @@ pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     // `tool_find`; each the one entry for the setting it sends
     // (`pill_proto::SENT_THROUGH_HUB_TOOLS`).
     tools.extend(crate::sign_in_tools::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, crate::sign_in_tools::configured_name(&tool.name)))));
+    // Edits of a View's page (`crate::sidebar_pages::patch`), sent as the
+    // thread's own publish of it: never core, found with `tool_find`; the
+    // hub's own, so no View's bridge carries it.
+    if only.is_none_or(|only| named(only, "sidebar_page.patch")) {
+        tools.push(crate::sidebar_pages::patch_spec());
+    }
     // A cloud sandbox's screen, started, driven and stopped
     // (`crate::sandbox_screens`): never core, found with `tool_find`, never
     // a contact's conversation's ([`allowed`]) nor a reader's, and only on a
@@ -2864,6 +2871,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "sidebar_page_dataset_put",
     "sidebar_page_badge_set",
     "sidebar_page_customize",
+    "sidebar_page_patch",
     "sidebar_page_action_preflight",
     // Pill's built-in workflow guides, read on demand
     // (`crate::workflow_guides`): never core, found with `tool_find`.
@@ -7718,11 +7726,16 @@ impl Catalog {
 
     /// The tools of a hub that does not offer an edited built-in View's
     /// updates ([`crate::sidebar_pages::STOCK_VIEW_EDITS_FEATURE`]):
-    /// `sidebar_page_upsert` says nothing of `takes_update`, which it refuses.
+    /// `sidebar_page_upsert` says nothing of `takes_update`, nor
+    /// `sidebar_page_patch` of `onto`, which each refuses.
     pub fn without_stock_view_edits(mut self) -> Catalog {
         for list in [&mut self.list, &mut self.sandbox_list] {
-            for tool in list.iter_mut().filter(|tool| tool.name == "sidebar_page_upsert") {
-                without_properties(&mut tool.input, &["takes_update"]);
+            for tool in list.iter_mut() {
+                match tool.name.as_str() {
+                    "sidebar_page_upsert" => without_properties(&mut tool.input, &["takes_update"]),
+                    crate::sidebar_pages::PATCH_TOOL => without_properties(&mut tool.input, &["onto"]),
+                    _ => {}
+                }
             }
         }
         self.digest = digest_of(&self.list);
@@ -9358,6 +9371,23 @@ impl Tools {
             let (content, error) = Box::pin(crate::sign_in_tools::call(&self.way, &frame.thread, &frame.call, &frame.tool, &arguments)).await;
             return (content, error, ArgsWrong::None);
         }
+        // Edits of a View's page: made by the hub, then sent as the thread's
+        // own publish of the whole (`crate::sidebar_pages::patch`), which
+        // begins the call as it is sent, as any command's is. One given up on
+        // already does nothing. Only where this hub offers it.
+        if frame.tool == crate::sidebar_pages::PATCH_TOOL {
+            if !self.catalog().list.iter().any(|tool| tool.name == frame.tool) {
+                return (String::new(), Some(self.refused(&frame.thread, caller, &frame.tool).await), ArgsWrong::None);
+            }
+            if start.cancelled() {
+                std::future::pending::<()>().await;
+            }
+            let arguments = if arguments.is_null() { json!({}) } else { arguments };
+            return match Box::pin(crate::sidebar_pages::patch(&self.way, &frame.thread, &frame.call, start.shown("sidebar_page.upsert"), arguments)).await {
+                Ok(answer) => (answer.to_string(), None, ArgsWrong::None),
+                Err((why, wrong)) => (String::new(), Some(why), wrong),
+            };
+        }
         // A card made, changed, turned off or listed: done by the hub, which
         // keeps cards itself (`crate::cards`). Only where this hub offers it.
         if crate::cards::is_tool(&frame.tool) {
@@ -10787,9 +10817,11 @@ pub(crate) mod tests {
         assert_eq!(on.schemas, off.schemas);
         assert_ne!(on.digest, off.digest);
         let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
-        assert_eq!(differ, ["sidebar_page_upsert"]);
+        assert_eq!(differ, ["sidebar_page_upsert", crate::sidebar_pages::PATCH_TOOL]);
         let says = |catalog: &Catalog| serde_json::to_string(&catalog.list).unwrap().contains("takes_update");
         assert!(says(&on) && !says(&off));
+        let onto = |catalog: &Catalog| catalog.list.iter().any(|tool| tool.name == crate::sidebar_pages::PATCH_TOOL && tool.input["properties"].get("onto").is_some());
+        assert!(onto(&on) && !onto(&off));
         // What the hub alone fills is in neither.
         for hidden in ["takes_base", "from_sandbox"] {
             assert!(!serde_json::to_string(&on.list).unwrap().contains(hidden), "{hidden}");
@@ -17902,7 +17934,7 @@ pub(crate) mod tests {
         assert_eq!(named("thread_create", "read"), 0, "`read` is no part of `thread`");
     }
 
-    /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the seventeen
+    /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the
     /// `sidebar_page_*` tools every tier is offered, and those of Home, the
     /// owner and a project's Hive beside them (a View's bridge call and
     /// dataset, lazy reads since TP-2, `sidebar_page_auth` and the delete;
@@ -17935,6 +17967,7 @@ pub(crate) mod tests {
                 "sidebar_page_dataset_put",
                 "sidebar_page_badge_set",
                 "sidebar_page_customize",
+                crate::sidebar_pages::PATCH_TOOL,
                 "sidebar_page_allow_paths",
                 "sidebar_page_action_preflight",
                 "sidebar_page_contract_store_list",

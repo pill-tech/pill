@@ -1473,6 +1473,125 @@ mod tests {
         desk.done();
     }
 
+    /// Edits patched onto a newer version are made on its own page, with the
+    /// slots each side changed; one both changed is told, and nothing made.
+    /// Worked out again for the version it was made on, it is the same.
+    #[tokio::test]
+    async fn a_patch_onto_an_update_brings_its_slots() {
+        use crate::sidebar_pages::{as_of, patched};
+        const WRITES: &[ViewContractSlotSpec] = &[ViewContractSlotSpec { contract: "finance.transactions@2", ..LEDGER }, LIMITS];
+        let (one, two) = (shipping("1.0.0", LONG, &[LEDGER]), shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]));
+        let desk = Desk::with("patch-onto", one).await;
+        let pages = desk.pages(two);
+        let asked = |version: u32, onto: Option<&str>, find: &str| pill_proto::SidebarPagePatchArgs {
+            page: desk.page.clone(),
+            expected_version: version,
+            note: None,
+            onto: onto.map(str::to_owned),
+            edits: vec![pill_proto::SidebarPagePatchEdit { section: None, find: find.into(), replace: "limit = 50".into() }],
+        };
+        desk.edit(&pages, html(long(&[("limit = 100", "limit = 50")]))).await.unwrap();
+        let before = desk.row().await;
+        let (up, lines) = patched(&pages, &before, asked(2, Some("1.1.0"), "limit = 100")).unwrap();
+        assert_eq!((up.html.as_deref(), up.takes_update.as_deref(), up.expected_version), (Some(long(&[("All accounts", "Every account"), ("limit = 100", "limit = 50")])), Some("1.1.0"), Some(2)));
+        assert_eq!((up.contracts.clone(), lines), (Some(two[0].contracts()), vec![[12, 12]]));
+        desk.edit(&pages, up.clone()).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.origin.clone(), row.contracts.len()), (3, Some(two[0].carried_origin()), 2));
+        // The version it was made on, as it was then: the same publish.
+        let was = as_of(&row, 2).unwrap();
+        assert_eq!((&was.bundle_sha256, &was.contracts, &was.origin.as_ref().unwrap().template_version, was.version), (&before.bundle_sha256, &before.contracts, &"1.0.0".to_owned(), 2));
+        assert_eq!(patched(&pages, &was, asked(2, Some("1.1.0"), "limit = 100")).unwrap().0, up);
+        assert!(as_of(&row, 9).is_none());
+
+        // With nothing kept of the slots it was made with, only those the
+        // version has already are known to be right for its page.
+        let mut lost = before.clone();
+        let base = lost.origin.as_mut().unwrap();
+        base.base_contracts = None;
+        let bundle = base.base_sha256.clone();
+        lost.versions.retain(|version| version.bundle_sha256 != bundle);
+        assert_eq!(lost.base_contracts(), None);
+        let refused = patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).unwrap_err();
+        assert!(refused.contains("the slots this View was made with are not kept") && refused.contains("`sidebar_page_upsert`, its `contracts` and `takes_update`"), "{refused}");
+        lost.contracts = Vec::new();
+        assert!(patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).is_err());
+        lost.contracts = two[0].contracts();
+        let (up, _) = patched(&pages, &lost, asked(2, Some("1.1.0"), "limit = 100")).unwrap();
+        assert_eq!((up.contracts, up.takes_update.as_deref()), (None, Some("1.1.0")));
+
+        // Of the live page, its slots are left as they are.
+        let (up, _) = patched(&pages, &row, asked(3, None, "limit = 50")).unwrap();
+        assert_eq!((up.contracts, up.takes_update), (None, None));
+        for (onto, why) in [("1.0.0", "`onto` is `1.1.0`"), ("2", "`onto` is `1.1.0`")] {
+            let refused = patched(&pages, &row, asked(3, Some(onto), "a")).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        assert!(patched(&pages.clone().with_kit(&[]), &row, asked(3, Some("1.1.0"), "a")).unwrap_err().contains("does not offer"));
+        assert!(patched(&desk.pages(one), &row, asked(3, Some("1.0.0"), "a")).unwrap_err().contains("older than the `1.1.0`"));
+
+        // One slot changed by both.
+        let slot = ViewContractSlot { optional: true, ..LEDGER.to_slot() };
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(vec![slot, LIMITS.to_slot()]), ..Default::default() }).await.unwrap();
+        let three = shipping("1.2.0", LONG, WRITES);
+        let refused = patched(&desk.pages(three), &desk.row().await, asked(4, Some("1.2.0"), "limit = 100")).unwrap_err();
+        assert!(refused.contains("each changed the slot `ledger`"), "{refused}");
+        desk.done();
+    }
+
+    /// A publish sent again once the View moved on is held to the View as it
+    /// was at the version it was made on, and answered as it was; one that is
+    /// new, or made on the live version, is held to the View as it is now.
+    #[tokio::test]
+    async fn a_publish_sent_again_is_held_to_the_view_it_was_made_on() {
+        use crate::sidebar_pages::{as_of, patched, stage_sent};
+        let (one, two) = (shipping("1.0.0", LONG, &[LEDGER]), shipping("1.1.0", long(&[("All accounts", "Every account")]), &[LEDGER, LIMITS]));
+        let desk = Desk::with("sent-again", one).await;
+        let pages = desk.pages(two);
+        desk.edit(&pages, html(long(&[("limit = 100", "limit = 50")]))).await.unwrap();
+        let asked = |replace: &str| pill_proto::SidebarPagePatchArgs {
+            page: desk.page.clone(),
+            expected_version: 2,
+            note: None,
+            onto: Some("1.1.0".into()),
+            edits: vec![pill_proto::SidebarPagePatchEdit { section: None, find: "limit = 100".into(), replace: replace.into() }],
+        };
+        let (up, _) = patched(&pages, &desk.row().await, asked("limit = 50")).unwrap();
+        desk.edit(&pages, up.clone()).await.unwrap();
+        // Then a slot goes, and the calls of it.
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(vec![LIMITS.to_slot()]), ..html("<main class=\"u-page\"><h2>Budget</h2></main><script>pill.ready();</script>") }).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.version, row.contracts.len()), (4, 1));
+
+        let staged = |id: Option<&'static str>, up: SidebarPageUpsert| {
+            let (record, pages, me) = (desk.record.clone(), pages.clone(), desk.me.clone());
+            async move {
+                let mut command = pill_proto::Command::SidebarPageUpsert(up);
+                let staged = stage_sent(&record, &pages, id, &me, &mut command, Default::default()).await?.unwrap();
+                Ok::<_, pill_proto::Rejected>((staged.told_again(), command))
+            }
+        };
+        let was = as_of(&row, 2).unwrap();
+        let (told, command) = staged(Some("edit-2"), patched(&pages, &was, asked("limit = 50")).unwrap().0).await.unwrap();
+        assert!(told);
+        let applied = desk.record.apply(pill_proto::Envelope::new("edit-2", desk.me.clone(), command)).await.unwrap();
+        assert!(applied.replayed && matches!(applied.output, pill_proto::Output::SidebarPage { version: 3, .. }), "{applied:?}");
+        // Other edits under its id are another command.
+        let (told, command) = staged(Some("edit-2"), patched(&pages, &was, asked("limit = 75")).unwrap().0).await.unwrap();
+        assert!(told);
+        assert!(matches!(desk.record.apply(pill_proto::Envelope::new("edit-2", desk.me.clone(), command)).await, Err(pill_proto::Rejected::IdReused { .. })));
+
+        // A page that calls its slot, sent alone: held to what is declared.
+        let calls = |version: u32| SidebarPageUpsert { page: Some(desk.page.clone()), expected_version: Some(version), ..html("<main class=\"u-page\"><h2>Budget</h2></main><script>pill.contract.call('ledger', 'list'); pill.ready();</script>") };
+        assert!(staged(Some("edit-2"), calls(3)).await.unwrap().0);
+        for (id, version) in [(None, 3), (Some("never-sent"), 3), (Some("edit-2"), 4), (Some("edit-2"), 9)] {
+            let refused = staged(id, calls(version)).await.unwrap_err().to_string();
+            assert!(refused.contains("[undeclared-port]"), "{id:?} {version}: {refused}");
+        }
+        assert_eq!(desk.row().await, row);
+        desk.done();
+    }
+
     /// A View whose template a release dropped goes back to the version it
     /// was made of, from what the hub kept of it, and to no other bundle.
     #[tokio::test]
