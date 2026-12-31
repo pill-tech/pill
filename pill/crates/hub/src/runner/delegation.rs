@@ -2009,6 +2009,9 @@ impl Runner {
     ///   overload (529, 503, other 5xx: in `retrying`, held, its claims as
     ///   they were) or waiting on a lease or a sign-in, that its usage-limit
     ///   watch does not hold (that watch's periodic look keeps those).
+    /// - A turn run again after a passing fault that waits to be handed over
+    ///   ([`Runner::resume_epochs`]), minutes in a provider's outage: its
+    ///   claims as it faulted, or one lapsing meanwhile would fence it.
     /// - A thread waiting on a job queued or running now whose end wakes it
     ///   (`notify_on_end`), until the job ends. An archived thread, which no
     ///   job's end wakes, is left be.
@@ -2037,6 +2040,11 @@ impl Runner {
                 self.queue_parked_claim_renewals(claimed, thread, Some(held.claims.as_slice()), now, margin, lease);
             }
         }
+        for (thread, epoch) in &self.resume_epochs {
+            if !watched(thread) {
+                self.queue_parked_claim_renewals(claimed, thread, Some(epoch.claims.as_slice()), now, margin, lease);
+            }
+        }
         let retried = |thread: &ThreadId| self.retrying.get(thread).is_some_and(|held| held.held);
         let waiting: HashSet<&ThreadId> = self.lease_held.keys().chain(self.signin_held.keys()).collect();
         for thread in &waiting {
@@ -2050,7 +2058,7 @@ impl Runner {
             .filter_map(|item| item.claim.as_ref())
             .filter(|claim| claim.lease_until > now && claim.lease_until.saturating_sub(now) <= margin)
             .map(|claim| &claim.thread)
-            .filter(|thread| !waiting.contains(thread) && !retried(thread) && !watched(thread))
+            .filter(|thread| !waiting.contains(thread) && !retried(thread) && !watched(thread) && !self.resume_epochs.contains_key(*thread))
             .collect();
         if due_other.is_empty() {
             return;
