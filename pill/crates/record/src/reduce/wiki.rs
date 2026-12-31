@@ -210,8 +210,13 @@ fn marked_path(path: &str) -> R<&str> {
 /// What a caller is told of the entry at `at` of its `list`, refused for what
 /// may hold a key: which one it is, as it is never said back.
 fn in_entry<T>(list: &str, at: usize, read: R<T>) -> R<T> {
+    placed(read, || format!("entry {} of `{list}`", at + 1))
+}
+
+/// `read`, its refusal of what was given led by where that is.
+fn placed<T>(read: R<T>, place: impl FnOnce() -> String) -> R<T> {
     match read {
-        Err(Stop::No(Rejected::Invalid { reason })) => invalid(format!("entry {} of `{list}`: {reason}", at + 1)),
+        Err(Stop::No(Rejected::Invalid { reason })) => invalid(format!("{}: {reason}", place())),
         read => read,
     }
 }
@@ -1635,7 +1640,7 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
         };
         // Its own watched paths, or the page's when it names none, so it
         // is still flagged when what it describes changes.
-        let watch = if part.watch_paths.is_empty() { page.watch_paths.clone() } else { paths(&part.watch_paths)? };
+        let watch = if part.watch_paths.is_empty() { page.watch_paths.clone() } else { placed(paths(&part.watch_paths), || format!("part `{to}`"))? };
         let commits: Vec<String> = part.source_commits.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
         if part.source_threads.len() > WIKI_LIST_MOST || commits.len() > WIKI_LIST_MOST {
             return invalid(format!("a part names at most {WIKI_LIST_MOST} source threads and commits"));
@@ -1748,7 +1753,9 @@ pub(crate) fn split(ctx: &mut Ctx, a: &WikiSplit) -> R<Output> {
             stale_at: page.stale_at,
             needs_review: page.needs_review,
             review_paths: page.review_paths.clone(),
-            review_commits: page.review_commits.clone(),
+            // One the part names itself is its own, by its short or its full
+            // SHA: it stays when the page's marks are withdrawn.
+            review_commits: page.review_commits.iter().filter(|seen| !part.commits.iter().any(|own| same_commit(seen, own))).cloned().collect(),
             review_paths_cut: page.review_paths_cut,
             archived: false,
             updated_by: ctx.actor.clone(),
