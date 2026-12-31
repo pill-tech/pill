@@ -1098,7 +1098,7 @@ export const settings: Translated<typeof en> = {
   "sandboxNames.untitledThread": "未命名的会话",
 
   "agentManagedSandboxes.agentManaged": "由智能体管理",
-  "agentManagedSandboxes.agentManaged2": "{integrationName}，由智能体管理，{activeWords}",
+  "agentManagedSandboxes.agentManaged2": "{integrationName}，由智能体管理，{servers}",
   "agentManagedSandboxes.servers": "服务器",
   "agentManagedSandboxes.couldntLoadServers": "无法加载服务器",
   "agentManagedSandboxes.noneAttached": "没有已挂接的服务器",
@@ -1117,7 +1117,8 @@ export const settings: Translated<typeof en> = {
   "agentManaged.outboundJoin": "主动加入",
   "agentManaged.persistent": "长期",
   "agentManaged.ephemeral": "临时",
-  "agentManaged.active": "{n}个活跃",
+  "agentManaged.servers.one": "{n}台服务器",
+  "agentManaged.servers.many": "{n}台服务器",
   "agentManaged.disconnect": "断开{label}？",
   "agentManaged.pillLosesAccessServerKeeps": "Pill 将失去访问权限。在你从{integrationName}中删除之前，服务器会继续运行，仍可能产生费用。",
   "agentManaged.server": "该服务器",

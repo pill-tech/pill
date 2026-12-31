@@ -2306,8 +2306,10 @@ pub const READS_THAT_WRITE: &[&str] = &["render.image", "fleet.check", "sandbox.
 /// `view_offer.*` are a View offer's (Foundations F4-A,
 /// [`VIEW_OFFER_READS`]): evaluated, shown, answered and previewed by the
 /// host chrome alone for the member it runs for; and a built-in View's
-/// newer version, listed (`view_offer.updates`) and taken by the member's
-/// own press (`view_offer.update`, which publishes it).
+/// newer version, listed (`view_offer.updates`), looked at
+/// (`view_offer.update_check`) and taken by the member's own press
+/// (`view_offer.update`, which publishes it), or one put back as shipped
+/// (`view_offer.reset`, which does too).
 pub const APP_ONLY_READS: &[&str] = &[
     "files.stream_ticket",
     "files.upload_ticket",
@@ -2337,6 +2339,8 @@ pub const APP_ONLY_READS: &[&str] = &[
     "view_offer.preview_bundle",
     "view_offer.updates",
     "view_offer.update",
+    "view_offer.update_check",
+    "view_offer.reset",
     // Metered media renders (NI-W7): the thread card and the Tray read
     // them; a thread reads its own with `media_render_status`.
     "media_renders.list",
@@ -2368,9 +2372,9 @@ pub const SECRET_HISTORY_READ: &str = "secret.history";
 /// member's app asks whether a reviewed stock View was earned for a scope,
 /// shows its one card and answers it, its state kept in the hub's private
 /// `view_offers.db` ([`crate::view_offers`]); and reads which built-in
-/// Views have a newer version, and takes one. Never a tool, never in a
+/// Views have a newer version, takes one, and puts one back as shipped. Never a tool, never in a
 /// thread's list, never carried by a View's generic bridge.
-pub const VIEW_OFFER_READS: &[&str] = &["view_offer.evaluate", "view_offer.current", "view_offer.respond", "view_offer.preview_bundle", "view_offer.updates", "view_offer.update"];
+pub const VIEW_OFFER_READS: &[&str] = &["view_offer.evaluate", "view_offer.current", "view_offer.respond", "view_offer.preview_bundle", "view_offer.updates", "view_offer.update", "view_offer.update_check", "view_offer.reset"];
 /// pill.link cards' reads, among [`APP_ONLY_READS`] (PC-3): a card as the
 /// In-app chat draws it (`cards.get`), a project's or the Assistant's
 /// shared links (`cards.list`), and the member's own *Share as pill.link*,

@@ -43,6 +43,23 @@ test("who asks for an unlock is one line of what is seen, as on a card's share; 
   assert.deepEqual(Object.keys(facts("Atlas", { action: "card_fill", amount: 4200 })), ["Merchant", "For", "Asked by"]);
 });
 
+test("an unlock's item as the hub last said it: by its label, else its card, else its name; and what a yes is for then", () => {
+  const was = { name: "AIRLINE_LOGIN", label: "Airline", secret_kind: "password", action: "login_fill" };
+  const drawn = (more) => [F.unlockItem({ ...was, ...more }), W.actionWords({ ...was, ...more }.action)];
+  assert.deepEqual(drawn({}), ["Airline", "Sign in"]);
+  const card = { secret_kind: "card", card_label: "Visa 4242", action: "card_fill" };
+  assert.deepEqual(drawn({ ...card, label: "Airline card" }), ["Airline card", "Fill card"]);
+  // Its label taken away: a card is said by its brand and last digits, anything else by its name.
+  for (const label of [null, undefined, ""]) {
+    assert.deepEqual(drawn({ ...card, label }), ["Visa 4242", "Fill card"], String(label));
+    assert.deepEqual(drawn({ label, secret_kind: "api_key", action: "secret_env" }), ["Airline login", "Give to a job"], String(label));
+  }
+  // Drawn from the hub's last word alone: the spec the form came with is read for what stands before any answer.
+  const form = code("secret-form/VaultUnlockForm.tsx");
+  assert.match(form, /if \(again\) setTold\(again\);/);
+  assert.equal(form.match(/props\.spec\b/g).length, 2, "in `spec()`, and for the tries before any answer");
+});
+
 test("the link's page: one shape under the band for every vault form, and no focus ring, as in the app", () => {
   assert.match(code("design/vault-password.css"), /\.vf-page\[data-vault\] \.vf-band \+ \.vf-card \{\s*border-start-start-radius: 0;\s*border-start-end-radius: 0;/);
   assert.ok(!/border-start-start-radius|--vf-room/.test(code("design/card-share.css")), "said once");

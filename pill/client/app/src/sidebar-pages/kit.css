@@ -802,7 +802,7 @@ html[data-pointer="coarse"] .u-bar-q > .u-input { min-height: var(--u-tap); }
 .u-ago { min-width: 4ch; color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; }
 .u-wrow:hover { background: var(--u-panel); }
 .u-wrow[aria-selected="true"], .u-wrow[aria-selected="true"]:hover { --u-text-3: var(--u-text-2); background: var(--u-step); }
-.u-wrow:focus-visible { --u-text-3: var(--u-text-2); --u-ok: var(--_ok-lit); --u-warn: var(--_warn-lit); --u-fault: var(--_fault-lit); --u-info: var(--_info-lit); --u-merged: var(--_merged-lit); --u-added: var(--_added-lit); --u-deleted: var(--_deleted-lit); background: var(--_lit); }
+.u-wrow:focus-visible, .u-wrow[aria-selected="true"]:focus-visible { --u-text-3: var(--u-text-2); --u-ok: var(--_ok-lit); --u-warn: var(--_warn-lit); --u-fault: var(--_fault-lit); --u-info: var(--_info-lit); --u-merged: var(--_merged-lit); --u-added: var(--_added-lit); --u-deleted: var(--_deleted-lit); background: var(--_lit); }
 .u-wrow[data-unread] > .u-wrow-t { font-weight: 600; }
 /* A row the keyboard comes to stops clear of the heading that stays over it. A list too long to draw at once places its
    rows itself (pill.ui.groupedList). */

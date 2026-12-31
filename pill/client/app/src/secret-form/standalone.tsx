@@ -9,7 +9,7 @@ import { takeSecretLink } from "../home/relayLink";
 import { htmlLangFor } from "../i18n/detect";
 import { resolveStaticLocale, speakWith } from "../i18n/standalone";
 import type { Catalog, LazyLocale } from "../i18n/types";
-import { SecretForm } from "./SecretForm";
+import { SecretForm, narrowWindow } from "./SecretForm";
 import { installTips } from "../kit/tooltip";
 import { say } from "./say";
 import sprite from "../design/sprite.svg?raw";
@@ -55,14 +55,13 @@ async function speakDevice(): Promise<void> {
 
 const asked = new URLSearchParams(location.search).get("mode");
 const mode: "ink" | "paper" = asked === "paper" || asked === "ink" ? asked : matchMedia("(prefers-color-scheme: light)").matches ? "paper" : "ink";
-const phone = matchMedia("(max-width: 600px)").matches;
 document.documentElement.dataset.mode = mode;
 // Pill Default's grounds alone here: each mode's is its own tone (design/vault.css draws the wordmark by it).
 document.documentElement.dataset.ground = mode;
-document.documentElement.dataset.uAt = phone ? "phone" : "desk";
+const phone = narrowWindow((narrow) => void (document.documentElement.dataset.uAt = narrow ? "phone" : "desk"));
 document.body.insertAdjacentHTML("afterbegin", sprite);
 installTips();
-const draw = () => void render(() => <SecretForm parts={parts} mode={mode} phone={phone} />, document.getElementById("root")!);
+const draw = () => void render(() => <SecretForm parts={parts} mode={mode} phone={phone()} />, document.getElementById("root")!);
 // Said by the build itself, so one that offers no other language holds none of this.
 if (__PILL_SECRETS_I18N__) void speakDevice().then(draw);
 else draw();

@@ -16,6 +16,8 @@ import { liveNode } from "./integrations-live-node.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FAKE = resolve(here, "../../../crates/node/src/integrations/telegram_auth/fake_telethon.py");
+/** The release its manifest pins, which the node wants of the install. */
+const PINNED = JSON.parse(readFileSync(resolve(here, "../../../plugins/integrations/telegram/pill-plugin.json"), "utf8")).install.version;
 /** What tells a hub to leave Telegram's sign-in in the app out. */
 export const LEFT_OUT = { PILL_HUB_FEATURES: "-telegram_in_app_login" };
 /**
@@ -80,7 +82,7 @@ done
         join(bin, "uv"),
         `#!/bin/sh
 case " $* " in
-  *" tool list "*) echo 'telegram-mcp v3.5.33'; echo '- telegram-mcp' ;;
+  *" tool list "*) echo 'telegram-mcp v${PINNED}'; echo '- telegram-mcp' ;;
   *" tool install "*)
     at="$UV_TOOL_DIR/telegram-mcp"
     mkdir -p "$at/bin" "$UV_TOOL_BIN_DIR"

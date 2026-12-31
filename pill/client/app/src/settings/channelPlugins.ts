@@ -248,12 +248,24 @@ export function channelState(channel: Row, check?: { state?: unknown } | null): 
  */
 const MOVING = /(?<![\w.+:-])\d+(?:\.\d+)?(?=\s*(?:times?|ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b)/gi;
 
+const still = (reason: unknown): string => str(reason).replace(MOVING, "#");
+
+/**
+ * What is wrong, in the words said last: a failed check's own, until the hub says the same with its count or wait moved
+ * on. `heard`: the hub's words as that check was asked.
+ */
+export const faultWords = (check: { reason?: string; heard?: string } | null | undefined, hub: { reason?: unknown } | null | undefined): string => {
+  const said = str(hub?.reason);
+  if (check?.reason == null) return said;
+  return said !== check.heard && still(said) === still(check.reason) ? said : check.reason;
+};
+
 /**
  * The fault the hub reports of a channel it runs, as one word that changes when another arrives; "" while there is none.
  * Its time of checking is left out, and what its words count: a check moves those, the same fault found again too.
  */
 export const faultOf = (channel: Row, check?: { state?: unknown; since?: unknown; reason?: unknown } | null): string =>
-  !placedAway(channel) && channelState(channel, check).fault ? [str(check?.state), String(check?.since ?? ""), str(check?.reason).replace(MOVING, "#")].join("\n") : "";
+  !placedAway(channel) && channelState(channel, check).fault ? [str(check?.state), String(check?.since ?? ""), still(check?.reason)].join("\n") : "";
 
 /**
  * When the hub's last check found that fault, moved by each that finds it again; "" while there is none, once a check was

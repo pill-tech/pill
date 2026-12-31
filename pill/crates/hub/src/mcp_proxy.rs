@@ -2186,7 +2186,9 @@ impl McpHub {
     /// hub's public HTTPS client, no redirect, within `within`. Reads only:
     /// no tool is called, but for an API key's one read-only check call
     /// (`auth.test_mcp_tool`), held to its Read-only allowlist.
-    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, within: Duration) -> RemoteHealth {
+    /// Its key is proved by its service's own check too, where `site` is one
+    /// ([`crate::remote_mcp_key::site_check`]), as the member's test proves it.
+    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, site: Option<&crate::remote_mcp_key::KeySite>, within: Duration) -> RemoteHealth {
         let Some(transport) = self.transport() else { return RemoteHealth::Away("the hub has no HTTPS client for hosted servers".into()) };
         let deadline = tokio::time::Instant::now() + within;
         let late = || RemoteHealth::Away(format!("it did not answer within {}s (timeout)", within.as_secs()));
@@ -2207,8 +2209,14 @@ impl McpHub {
             let auth = plan.auth.clone();
             let check = check.clone();
             async move {
-                let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy)));
-                tokio::time::timeout_at(deadline, probe).await.map(|listed| listed.map(|tools| tools.len() as u64))
+                let probe = async {
+                    let listed = crate::remote_mcp_oauth::probe_session(&transport, &url, auth.credential(bearer.as_deref()), &headers, check.as_ref().map(|(tool, policy)| (tool, policy))).await?;
+                    if let (Some(site), Some(_), Some(key)) = (site, &auth.api_key, bearer.as_deref()) {
+                        crate::remote_mcp_key::site_check(&transport, site, key).await?;
+                    }
+                    Ok::<u64, String>(listed.len() as u64)
+                };
+                tokio::time::timeout_at(deadline, probe).await
             }
         };
         // A server that signs in with nothing is called with no token.
@@ -13851,7 +13859,7 @@ mod tests {
                 store.save(&key, &signed_in_elsewhere("at-other"), now_ms()).unwrap();
             }
         });
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::SignedOut(why) if why.contains("another server")), "{said:?}");
         assert_eq!(bearers(&mid.script), Vec::<Option<String>>::new(), "nothing sent to the old server");
         assert!(mid.script.seen().iter().all(|request| request.header("authorization") != Some("Bearer at-other")), "the other server's token went nowhere");
@@ -13870,7 +13878,7 @@ mod tests {
         mid.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
         mid.script.on("POST", REMOTE, 202, &[], String::new());
         mid.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools.to_string());
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2));
         let sent = bearers(&mid.script);
         assert!(!sent.is_empty() && sent.iter().all(|bearer| bearer.as_deref() == Some("Bearer at-newer")), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -14202,26 +14210,26 @@ mod tests {
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let within = Duration::from_secs(5);
         // Not signed in at all.
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(_)));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::SignedOut(_)));
         // Run out, and the token endpoint answers 503: away.
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 503, &[("content-type", "text/plain")], "upstream unavailable".into());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("503")));
         // Asked again at once: told the same as no news, its token endpoint
         // left alone.
         let asked = || script.seen().iter().filter(|request| request.url == TOKENS_AT).count();
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Waiting { why, .. } if why.contains("503")));
         assert_eq!(asked(), 1);
         // The member's own test asks all the same, once.
         hub.ask_sign_in_anew(&plan.token_key);
         script.on("POST", TOKENS_AT, 502, &[], String::new());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("502")));
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
         assert_eq!((asked(), hub.renewal_waits()[&plan.token_key].failures), (2, 2), "left alone for longer still");
         hub.ask_sign_in_anew(&plan.token_key);
         // Refused with `invalid_grant`: signed out, in its words.
         script.on("POST", TOKENS_AT, 400, &[("content-type", "application/json")], serde_json::json!({ "error": "invalid_grant" }).to_string());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::SignedOut(why) if why.contains("invalid_grant")));
+        assert!(matches!(hub.probe_remote(&plan, None, within).await, RemoteHealth::SignedOut(why) if why.contains("invalid_grant")));
         // A good token the server refuses: renewed once, tried again.
         store.save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
         script.on("POST", REMOTE, 401, &[], String::new());
@@ -14231,7 +14239,7 @@ mod tests {
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
         script.on("POST", REMOTE, 202, &[], String::new());
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools.to_string());
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2));
         assert_eq!(store.load(&plan.token_key).unwrap().0.access_token, "at-2", "renewed once");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14267,7 +14275,7 @@ mod tests {
         };
         let answer = |result: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "result": result });
         listed(Some((200, answer(serde_json::json!({ "content": [{ "type": "text", "text": "[]" }] })))));
-        assert_eq!(hub.probe_remote(&plan, within).await, RemoteHealth::Ok(2), "proved by its check");
+        assert_eq!(hub.probe_remote(&plan, None, within).await, RemoteHealth::Ok(2), "proved by its check");
         // Its check failing in its own words: away, never signed out.
         let failed = [
             ("isError", Some((200, answer(serde_json::json!({ "content": [{ "type": "text", "text": "upstream timeout" }], "isError": true }))))),
@@ -14276,17 +14284,54 @@ mod tests {
         ];
         for (what, call) in failed {
             listed(call);
-            let said = hub.probe_remote(&plan, within).await;
+            let said = hub.probe_remote(&plan, None, within).await;
             assert!(matches!(&said, RemoteHealth::Away(why) if why.starts_with("its check (")), "{what}: {said:?}");
         }
         // A 403 (a firewall, a plan, billing): away too.
         listed(Some((403, serde_json::json!({}))));
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::Away(why) if why.ends_with("answered 403")), "{said:?}");
         // Refused outright (`401`): nothing renews a key, so signed out.
         listed(Some((401, serde_json::json!({}))));
-        let said = hub.probe_remote(&plan, within).await;
+        let said = hub.probe_remote(&plan, None, within).await;
         assert!(matches!(&said, RemoteHealth::SignedOut(_)), "{said:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key its service's own check proves is held to it by the health
+    /// check too, once its server took the check call: refused there
+    /// (`401`), it is signed out; a `403` or an outage there is away.
+    #[tokio::test]
+    async fn a_health_probe_holds_a_key_to_its_services_own_check() {
+        use pill_proto::integrations_exec::{HttpProbe, HttpProbeAlsoOk, HttpProbeHeader};
+        const SITE: &str = "https://api.example.com/v1/value";
+        let (hub, _node, _sent, dir) = a_hub("remote-probe-site").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let entry = crate::integrations::catalog().get("browser-use-cloud").expect("shipped").clone();
+        let auth = crate::integrations::remote_mcp_auth(&entry, None).unwrap();
+        let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
+        let http = HttpProbe { url: SITE.into(), password_env: "BROWSER_USE_API_KEY".into(), header: Some(HttpProbeHeader { name: "X-Api-Key".into(), bearer: false }), also_ok: vec![HttpProbeAlsoOk { status: 400, body_contains: "bad-request".into() }], ..HttpProbe::default() };
+        let site = crate::remote_mcp_key::KeySite { http, billed_2xx: true };
+        for (status, body, expected) in [(200, r#"{"price":1}"#, "away"), (400, r#"{"error":"resource/bad-request"}"#, "ok"), (403, r#"{"error":"billing/subscription-inactive"}"#, "away"), (503, "", "away"), (401, r#"{"error":"auth/api-key-invalid"}"#, "signed out")] {
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &crate::remote_mcp_key::kept_key("bu_0123456789abcdef", REMOTE).unwrap(), now_ms()).unwrap();
+            let json = [("content-type", "application/json")];
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string());
+            script.on("POST", REMOTE, 202, &[], String::new());
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-list-0", "result": { "tools": [{ "name": "list_browser_profiles", "inputSchema": { "type": "object" } }] } }).to_string());
+            script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "result": { "content": [] } }).to_string());
+            script.on("GET", SITE, status, &json, body.to_owned());
+            let said = hub.probe_remote(&plan, Some(&site), Duration::from_secs(5)).await;
+            let found = match &said {
+                RemoteHealth::Ok(1) => "ok",
+                RemoteHealth::Away(_) => "away",
+                RemoteHealth::SignedOut(_) => "signed out",
+                _ => "another",
+            };
+            assert_eq!(found, expected, "{status}: {said:?}");
+            assert!(!format!("{said:?}").contains("bu_0123456789abcdef"));
+        }
+        assert_eq!(script.seen().iter().filter(|request| request.url == SITE).count(), 5, "once for each check");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -14309,7 +14354,7 @@ mod tests {
             script.on("POST", REMOTE, 200, &[("content-type", "application/json")], init.to_string());
             script.on("POST", REMOTE, 202, &[], String::new());
             script.on("POST", REMOTE, 200, &[("content-type", "application/json")], tools);
-            assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "signs in: {signs_in}");
+            assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "signs in: {signs_in}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -14343,7 +14388,7 @@ mod tests {
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
-        let said = hub.probe_remote(&plan, Duration::from_millis(150)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_millis(150)).await;
         assert!(matches!(&said, RemoteHealth::Unanswered { why, .. } if why.contains("its renewal goes on")), "{said:?}");
         // The renewal went on to its end and kept what the server rotated.
         let mut kept = None;
@@ -14504,7 +14549,7 @@ mod tests {
         let turn = hub.refreshing.lock().unwrap().entry(plan.token_key.clone()).or_default().clone();
         let held = turn.lock().await;
         let started = hub.record.now();
-        let said = hub.probe_remote(&plan, Duration::from_millis(50)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_millis(50)).await;
         let RemoteHealth::Unanswered { at_ms, until, .. } = said else { panic!("{said:?}") };
         assert_eq!(at_ms, started);
         clock.advance(30_000);
@@ -14512,17 +14557,17 @@ mod tests {
         assert!(over > Duration::from_secs(60) && over <= Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS), "{over:?}");
         assert!(mid.script.seen().is_empty(), "not sent yet");
         // One that joins it, and is there as it fails: the very same stamp.
-        let (said, ()) = tokio::join!(hub.probe_remote(&plan, Duration::from_secs(20)), async { drop(held) });
+        let (said, ()) = tokio::join!(hub.probe_remote(&plan, None, Duration::from_secs(20)), async { drop(held) });
         let wait = hub.renewal_waits().get(&plan.token_key).map(|wait| (wait.at_ms, wait.until)).unwrap();
         assert!(matches!(&said, RemoteHealth::Unanswered { why, until, at_ms } if why.contains("503") && (*at_ms, *until) == wait), "{said:?}");
         assert_eq!(wait.0, started, "as it was started, not as it was sent");
-        assert!(matches!(hub.probe_remote(&plan, Duration::from_secs(20)).await, RemoteHealth::Waiting { at_ms, .. } if at_ms == started));
+        assert!(matches!(hub.probe_remote(&plan, None, Duration::from_secs(20)).await, RemoteHealth::Waiting { at_ms, .. } if at_ms == started));
         assert_eq!(mid.script.seen().len(), 1);
 
         // Nothing sent, as a move copies the hub: no request to tell of.
         hub.renewal_waits().clear();
         hub.keys.closed_for_copy().await;
-        let said = hub.probe_remote(&plan, Duration::from_secs(20)).await;
+        let said = hub.probe_remote(&plan, None, Duration::from_secs(20)).await;
         assert!(matches!(&said, RemoteHealth::Away(why) if why.contains(crate::record::UNSETTLED)), "{said:?}");
         hub.keys.opened_after_copy();
         assert_eq!(mid.script.seen().len(), 1);
@@ -14763,7 +14808,7 @@ mod tests {
         script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-init".into(), &opened));
         script.on("POST", REMOTE, 202, &[], String::new());
         script.on("POST", REMOTE, 200, &json_type, answer("pill-hub-probe-list-0".into(), &in_two));
-        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
+        assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2));
 
         hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone() });
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -15922,7 +15967,7 @@ mod tests {
         let listed = RemotePlan { read_only_tools: Some(Arc::from(strings(&["peek"]))), tier_tools: Some(Arc::from(strings(&["peek"]))), ..read_only.clone() };
         assert_eq!(names(&listed), vec!["peek"], "the Read-only list is the list of reads");
         let mut keyed = standard.clone();
-        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", read_only_tools: None, test_tool: None }));
+        keyed.auth.api_key = Some(Box::new(pill_plugin::integration::RemoteMcpApiKey { secret: "key".into(), env: "KEY".into(), header: "authorization", read_only_tools: None, test_tool: None, test_reaches_only: false }));
         assert_eq!(names(&keyed), vec!["search", "peek"], "an API key's plan too");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -19455,7 +19500,7 @@ mod tests {
         let server = Arc::new(Strict::new(vec![vec![reads("a")], vec![reads("b")]], |_, _| says("ok")));
         *server.takes.lock().unwrap() = Some("at-2-0123456789".into());
         let (dir, _record, _me, hub, plan, _key, _node) = speaking("mcp-proxy-stateless-health", &server, true).await;
-        assert_eq!(hub.probe_remote(&plan, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "renewed once refused");
+        assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(5)).await, RemoteHealth::Ok(2), "renewed once refused");
         server.assert_stateless(|_| false);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -19485,7 +19530,7 @@ mod tests {
             assert_eq!(ask(serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list" })).await["error"]["code"], -32601);
             let own = hub.session_tool_call(&key.0, "better-stack", None, Some(plan.clone()), "list_items", args.clone()).await.unwrap();
             assert_eq!(serde_json::from_str::<serde_json::Value>(&text(&own)).unwrap(), args);
-            assert_eq!(hub.probe_remote(&plan, Duration::from_secs(10)).await, RemoteHealth::Ok(4));
+            assert_eq!(hub.probe_remote(&plan, None, Duration::from_secs(10)).await, RemoteHealth::Ok(4));
             if alone {
                 let answering = async {
                     let ask = open_ask_of(&record, &key.0).await;

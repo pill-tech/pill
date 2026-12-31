@@ -939,6 +939,8 @@ enum Step {
 struct Scripted {
     inner: Arc<MemoryByteSource>,
     steps: Mutex<VecDeque<Step>>,
+    /// By when the last write-back was told to have it staged.
+    until: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Scripted {
@@ -957,13 +959,14 @@ impl DeliverableByteSource for Scripted {
     fn can_write(&self, deliverable: &Deliverable) -> bool {
         self.inner.can_write(deliverable)
     }
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        *self.until.lock().unwrap() = Some(until);
         let step = self.steps.lock().unwrap().pop_front().unwrap_or(Step::Write);
         Box::pin(async move {
             match step {
-                Step::Write => self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version).await,
+                Step::Write => self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until).await,
                 Step::After(first) => {
-                    let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version).await;
+                    let written = self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until).await;
                     first().await;
                     written
                 }
@@ -978,7 +981,7 @@ impl DeliverableByteSource for Scripted {
 }
 
 fn scripted(w: &World) -> Arc<Scripted> {
-    let scripted = Arc::new(Scripted { inner: w.bytes.clone(), steps: Mutex::new(VecDeque::new()) });
+    let scripted = Arc::new(Scripted { inner: w.bytes.clone(), steps: Mutex::new(VecDeque::new()), until: Mutex::new(None) });
     w.hub.tools.deliverables().set_byte_source(scripted.clone());
     w.bytes.set_writable(true);
     scripted
@@ -1046,6 +1049,18 @@ async fn the_write_seam_rolls_back_proposes_under_a_late_lease_and_never_loops_o
     script.then(Step::Refuse(ByteSourceError::WriteBackendUnavailable));
     let unwired = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap();
     assert_eq!((&unwired["outcome"], &unwired["reason"]), (&json!("proposed"), &json!("source_not_writable")), "{unwired}");
+
+    // Its machine too slow to take it: told by when, counted from the
+    // call's start, then nothing written or proposed, and to try again.
+    script.then(Step::Refuse(ByteSourceError::Late));
+    let (count, began) = (w.deliverable(&plan).await.revision_count, tokio::time::Instant::now());
+    let late = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap_err();
+    assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{late}");
+    assert!(late["message"].as_str().is_some_and(|why| why.contains("nothing was written") && why.contains("deliverable_propose")), "{late}");
+    let until = script.until.lock().unwrap().expect("a write-back");
+    let within = pill_hub::deliverables::STAGED_WITHIN;
+    assert!(until >= began + within && until <= tokio::time::Instant::now() + within, "counted from the call's start");
+    assert_eq!((w.deliverable(&plan).await.revision_count, w.bytes.writes()), (count, writes));
 
     // And a clean write: committed over the base.
     let committed = w.call(&writer, "deliverable_patch", json!({ "deliverable": plan, "base_revision": r3, "patches": set_b2(5.0, 100.0), "summary": "Five" })).await.unwrap();
@@ -1600,8 +1615,8 @@ impl DeliverableByteSource for GatedByteSource {
     fn can_write(&self, deliverable: &Deliverable) -> bool {
         self.inner.can_write(deliverable)
     }
-    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
-        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version)
+    fn write_back<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, bytes: &'a [u8], expected_sha256: &'a str, expected_external_version: Option<&'a str>, until: tokio::time::Instant) -> BoxFut<'a, Result<WrittenBack, ByteSourceError>> {
+        self.inner.write_back(actor, deliverable, bytes, expected_sha256, expected_external_version, until)
     }
     fn undo_write<'a>(&'a self, actor: &'a Actor, deliverable: &'a Deliverable, written: &'a WrittenBack, before: &'a [u8]) -> BoxFut<'a, Result<String, ByteSourceError>> {
         self.inner.undo_write(actor, deliverable, written, before)

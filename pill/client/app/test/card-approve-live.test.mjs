@@ -240,7 +240,7 @@ test("a card's share is answered on the form that ships, over a real hub's /e2e"
           };
           if (confirm) await page.click(".vf-acts .u-btn.pri");
           const words = () => page.evaluate(`document.querySelector(".vf-main").innerText.replace(/\\s+/g, " ")`);
-          const rows = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll(".cs-kv > div")].map((r) => [r.querySelector("dt").textContent, r.querySelector("dd").textContent]))`);
+          const rows = () => page.evaluate(`Object.fromEntries([...document.querySelectorAll(".cs-kv:not([aria-hidden]) > div")].map((r) => [r.querySelector("dt").textContent, r.querySelector("dd").textContent]))`);
           const press = (choice) => page.click(`[data-choice="${choice}"]`);
           /** A press as a hand makes it, near an answer's top edge: down where it stands, and up there, wherever it went. */
           const pressAtEdge = async (choice) => {

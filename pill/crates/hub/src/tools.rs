@@ -7702,6 +7702,19 @@ impl Catalog {
         self
     }
 
+    /// The tools of a hub that does not offer an edited built-in View's
+    /// updates ([`crate::sidebar_pages::STOCK_VIEW_EDITS_FEATURE`]):
+    /// `sidebar_page_upsert` says nothing of `takes_update`, which it refuses.
+    pub fn without_stock_view_edits(mut self) -> Catalog {
+        for list in [&mut self.list, &mut self.sandbox_list] {
+            for tool in list.iter_mut().filter(|tool| tool.name == "sidebar_page_upsert") {
+                without_properties(&mut tool.input, &["takes_update"]);
+            }
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer cards of blocks
     /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
     /// them, nor it or `card_update` of the card kit, and both are as they
@@ -10728,6 +10741,23 @@ pub(crate) mod tests {
         assert_eq!(off.list.iter().collect::<Vec<_>>(), rest);
         assert!(!off.commands.contains_key(VIEW_CUSTOMIZE_TOOL) && !off.schemas.contains_key(VIEW_CUSTOMIZE_TOOL));
         assert!(!serde_json::to_string(&off.list).unwrap().contains(VIEW_CUSTOMIZE_TOOL), "no other tool names it");
+    }
+
+    /// Where an edited built-in View's updates are not offered, publishing
+    /// says nothing of taking one, and every other tool is as it was.
+    #[test]
+    fn publishing_says_takes_update_only_where_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_stock_view_edits());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, ["sidebar_page_upsert"]);
+        let says = |catalog: &Catalog| serde_json::to_string(&catalog.list).unwrap().contains("takes_update");
+        assert!(says(&on) && !says(&off));
+        // What the hub alone fills is in neither.
+        for hidden in ["takes_base", "from_sandbox"] {
+            assert!(!serde_json::to_string(&on.list).unwrap().contains(hidden), "{hidden}");
+        }
     }
 
     /// Where cards of blocks and the card kit are not offered, `card_create`

@@ -13,7 +13,6 @@ export const memory: Translated<typeof en> = {
   "count.moreSessions.noMany": "{n}個工作階段",
 
   "memory.reading": "正在讀取",
-  "memory.offline": "離線",
   "memory.notRead": "未讀取",
   "memory.reading2": "正在讀取，已完成{done}/{n}",
   "memory.imported": "已匯入",

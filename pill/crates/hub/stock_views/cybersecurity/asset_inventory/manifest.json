@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "cybersecurity.asset_inventory",
-  "template_version": "1.0.1",
+  "template_version": "2.0.0",
   "niche": "cybersecurity",
   "title": "Asset Inventory",
   "icon": "database",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "inventory", "contract": "storage.table@1", "mode": "read_write", "optional": false, "fallback": "project_store" },
     { "slot": "findings", "contract": "security.findings@1", "mode": "read_only", "optional": true, "fallback": "project_store" }

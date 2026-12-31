@@ -148,16 +148,24 @@ impl Block {
     }
 
     /// What of `kept` (`SidebarPage::custom`'s values) holds for this
-    /// version, by its settings' ids now. One not here is at its default:
+    /// version, by its settings' ids now. One kept under several of a
+    /// setting's ids, chosen on versions that called it otherwise, is as it
+    /// was chosen last (`revs`, `SidebarPageCustom::revs`); of two as old, its
+    /// own id's, then its earlier ones as listed. Put back last, it is at its
+    /// default, whatever older is kept. One not here is at its default:
     /// nothing was chosen, or what was is no value of it any more. A `set`
     /// that lost some of its options keeps the others. Nothing kept is
     /// changed: a value this version has no use for is there for one that
     /// does.
-    pub fn chosen(&self, kept: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    pub fn chosen(&self, kept: &BTreeMap<String, Value>, revs: &BTreeMap<String, u64>) -> BTreeMap<String, Value> {
         let mut out = BTreeMap::new();
         for control in &self.controls {
-            // Its own id first, then its earlier ones as they are listed.
-            let Some(value) = std::iter::once(&control.id).chain(&control.was).find_map(|name| kept.get(name)) else { continue };
+            let said = std::iter::once(&control.id).chain(&control.was).filter(|name| kept.contains_key(*name) || revs.contains_key(*name));
+            let last = said.map(|name| (revs.get(name).copied().unwrap_or(0), kept.get(name))).reduce(|last, next| {
+                let later = next.0 > last.0 || (next.0 == last.0 && last.1.is_none());
+                if later { next } else { last }
+            });
+            let Some((_, Some(value))) = last else { continue };
             if control.takes.check(value).is_ok() {
                 out.insert(control.id.clone(), value.clone());
                 continue;
@@ -403,6 +411,11 @@ mod tests {
         serde_json::from_value(of).unwrap()
     }
 
+    /// Kept from before the order they were chosen in was.
+    fn unsaid() -> BTreeMap<String, u64> {
+        BTreeMap::new()
+    }
+
     /// The settings the tests here choose among.
     fn board() -> Block {
         block(json!([
@@ -449,16 +462,39 @@ mod tests {
     fn a_renamed_setting_keeps_its_value_and_is_put_back_whole() {
         let board = board();
         let kept = values(json!({ "tab": "proof" }));
-        assert_eq!(board.chosen(&kept), values(json!({ "start": "proof" })));
+        assert_eq!(board.chosen(&kept, &unsaid()), values(json!({ "start": "proof" })));
         for name in ["start", "tab", "first"] {
             assert_eq!(board.settle(values(json!({ name: "all" }))), Ok(values(json!({ "start": "all", "tab": null, "first": null }))), "{name}: kept by its own id alone");
             assert_eq!(board.settle(values(json!({ name: null }))), Ok(values(json!({ "start": null, "tab": null, "first": null }))), "{name}: put back whole");
         }
         let both = values(json!({ "tab": "proof", "start": "all" }));
-        assert_eq!(board.chosen(&both), values(json!({ "start": "all" })), "its own id's first");
-        assert_eq!(board.chosen(&values(json!({ "tab": "all", "first": "proof" }))), values(json!({ "start": "all" })), "then its earlier ones, as listed");
+        assert_eq!(board.chosen(&both, &unsaid()), values(json!({ "start": "all" })), "its own id's first");
+        assert_eq!(board.chosen(&values(json!({ "tab": "all", "first": "proof" })), &unsaid()), values(json!({ "start": "all" })), "then its earlier ones, as listed");
         assert!(board.settle(both).unwrap_err().contains("named twice"));
         assert!(board.settle(values(json!({ "start": "all", "tab": null }))).unwrap_err().contains("named twice"));
+    }
+
+    /// Chosen under its id now, then under an earlier one on a version brought
+    /// back: the later choice holds once updated again, and so does a later
+    /// reset to its default.
+    #[test]
+    fn the_later_choice_of_a_renamed_setting_holds() {
+        let board = board();
+        let revs = |of: Value| -> BTreeMap<String, u64> { serde_json::from_value(of).unwrap() };
+        let kept = values(json!({ "start": "all", "tab": "proof" }));
+        for (at, holds) in [
+            (json!({ "start": 1, "tab": 2 }), json!({ "start": "proof" })),
+            (json!({ "start": 2, "tab": 1 }), json!({ "start": "all" })),
+            (json!({ "tab": 1 }), json!({ "start": "proof" })),
+            (json!({ "start": 1 }), json!({ "start": "all" })),
+            (json!({ "start": 1, "tab": 1 }), json!({ "start": "all" })),
+            // Put back since, under an id with no value now.
+            (json!({ "start": 1, "tab": 2, "first": 3 }), json!({})),
+            (json!({ "start": 3, "tab": 2, "first": 3 }), json!({ "start": "all" })),
+        ] {
+            assert_eq!(board.chosen(&kept, &revs(at.clone())), values(holds), "{at}");
+        }
+        assert_eq!(board.chosen(&BTreeMap::new(), &revs(json!({ "start": 1 }))), BTreeMap::new());
     }
 
     /// What an update drops is kept and does not hold: the setting's default
@@ -468,9 +504,9 @@ mod tests {
         let board = board();
         let kept = values(json!({ "start": "late", "columns": ["gone", "owner"], "stale_days": 400, "sort": "age", "compact": true }));
         let before = kept.clone();
-        assert_eq!(board.chosen(&kept), values(json!({ "columns": ["owner"], "compact": true })));
-        assert_eq!(board.chosen(&values(json!({ "columns": ["gone"] }))), BTreeMap::new(), "none of them left: the default");
-        assert_eq!(board.chosen(&values(json!({ "columns": [] }))), values(json!({ "columns": [] })), "none chosen is a choice");
+        assert_eq!(board.chosen(&kept, &unsaid()), values(json!({ "columns": ["owner"], "compact": true })));
+        assert_eq!(board.chosen(&values(json!({ "columns": ["gone"] })), &unsaid()), BTreeMap::new(), "none of them left: the default");
+        assert_eq!(board.chosen(&values(json!({ "columns": [] })), &unsaid()), values(json!({ "columns": [] })), "none chosen is a choice");
         assert_eq!(kept, before);
         // One dropped may be let go of, and nothing else; a name no setting
         // could have is refused either way.

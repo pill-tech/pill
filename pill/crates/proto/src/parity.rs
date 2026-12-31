@@ -212,6 +212,8 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Read, "view_offer.preview_bundle", ClientTransport, VIEW_OFFER, &[]),
     entry(Surface::Read, "view_offer.updates", ClientTransport, VIEW_OFFER, &[]),
     entry(Surface::Read, "view_offer.update", ClientTransport, VIEW_OFFER, &[]),
+    entry(Surface::Read, "view_offer.update_check", ClientTransport, VIEW_OFFER, &[]),
+    entry(Surface::Read, "view_offer.reset", ClientTransport, VIEW_OFFER, &[]),
     entry(Surface::Read, "media_renders.list", CoveredAlias, RENDER_APP, &["media_render_status"]),
     entry(Surface::Read, "media_renders.get", CoveredAlias, RENDER_APP, &["media_render_status"]),
     entry(Surface::Read, "deliverables.signature_status", ClientTransport, "where a Deliverable's DocuSign envelopes stand, for the app's own badge: a thread reads an envelope through the integration", &["integration_exec"]),
@@ -671,12 +673,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 131 exactly: 45 record commands (`HUMAN_ONLY_COMMANDS`), 17
-        // unrecorded commands, 34 app reads, 18 `Wanted` frames, 15 client
+        // 133 exactly: 45 record commands (`HUMAN_ONLY_COMMANDS`), 17
+        // unrecorded commands, 36 app reads, 18 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 131, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 133, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

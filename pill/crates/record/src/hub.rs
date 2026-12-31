@@ -10984,6 +10984,7 @@ fn open_hub_thread(
         project: Some(project.id.clone()),
         title: title.to_owned(),
         named_by: NamedBy::Hive,
+        title_by_hub: false,
         role: role.map(|r| r.id),
         model,
         harness,

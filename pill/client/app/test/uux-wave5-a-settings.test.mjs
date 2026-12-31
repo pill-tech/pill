@@ -317,7 +317,10 @@ test("Settings 5: Memory's pages: the index, search, the machines, what was impo
   // Look again stays mounted while it looks, its busy state the quiet word; a status region always there (UX-25).
   assert.match(page, /name="On your machines"\s+class="mmdt"\s+action=\{\{ label: "Look again", busy: d\.looking\(\) \? "Looking" : undefined, onPress: \(\) => void d\.load\(true\) \}\}>\s*<span class="sr" role="status">\s*\{d\.looking\(\) \? "Looking" : ""\}\s*<\/span>/);
   assert.match(page, /<LSection name="Imported" action=\{\{ label: "Upload sessions", onPress: \(\) => props\.go\("memory", \["upload"\]\) \}\}>/);
-  for (const w of ["Nothing new found", "No past sessions found", "Nothing imported yet", "Uploaded", "Not checked", "Offline"]) assert.ok(page.includes(w), w);
+  for (const w of ["Nothing new found", "No past sessions found", "Nothing imported yet", "Uploaded", "Not checked"]) assert.ok(page.includes(w), w);
+  // A machine that is away is said as its State on Places says it: Updating, Reconnecting or Offline (placesWords.ts).
+  assert.match(page, /const away = \(node: unknown, name\?: unknown\) => awayWord\(machineHealth\(health\(\), \{ id: node, name \}\)\);/);
+  assert.match(page, /value=\{m\.connected === false \? awaySaid\(away\(m\.node, m\.name\)\) : "Not checked"\}/);
   const ix = fn(memory, "IndexSection");
   for (const w of ['name="Status"', 'name="Indexed"', 'name="Waiting"', 'name="Not read"', "indexWord(r())"]) assert.ok(ix.includes(w), w);
   for (const w of ["Not answering", "Up to date", "Checking"]) assert.ok(fn(memory, "indexWord").includes(w), w);

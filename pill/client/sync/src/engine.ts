@@ -435,6 +435,9 @@ function frontAt(pieces: Piece[], seq: number): number {
   return at >= 0 ? at : pieces.findIndex((p) => p.seq >= seq);
 }
 
+/** Whether a read carries what is the paired hub's alone: a View's sign-in as it is connected, with its key, tokens or cookies. */
+const givesSignIn = (f: Cmd | Get): boolean => f.t === "get" && f.what === "sidebar_page_auth" && f.action?.op === "connect";
+
 /** The most thread rows one `get` `threads` asks for whole. */
 const FILL_MOST = 200;
 
@@ -694,6 +697,12 @@ export class Engine {
    * then, and the hub may have gone back to a version that knows no such read.
    */
   private jobsLine = false;
+  /**
+   * This line's welcome was read and named no other hub than the one this device is paired with (`sawHubKey`), so what
+   * is that hub's alone (the device's token, its push registration, a View's sign-in) may be said on it: false from a
+   * new line's hello until then, as `jobsLine`. `welcomed` does not do: it stays true on a line moved to without a drop.
+   */
+  private hubSeen = false;
   /** Whether the line is taken as on a slow link: as measured, or as the person says. */
   private lowBandwidth: LowBandwidth;
   /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
@@ -1779,6 +1788,7 @@ export class Engine {
     this.quietCatchUp = false;
     this.binaryLine = false;
     this.jobsLine = false;
+    this.hubSeen = false;
     this.deliverablesLine = false;
     this.line.takesBytes = false;
     this.paceLine = false;
@@ -1840,6 +1850,13 @@ export class Engine {
     }
     for (const turn of turns) {
       const f = turn.item.frame;
+      // Never sent, and not to be before this line's welcome: refused, as one asked for now is (`ask`).
+      if (f.t === "get" && givesSignIn(f)) {
+        const page = this.requests.get(f.req);
+        this.requests.delete(f.req);
+        if (page !== undefined) this.post({ op: "reply", req: page, failed: "offline" });
+        continue;
+      }
       if (f.t === "get" && (this.requests.has(f.req) || this.filling.has(f.req))) this.greetUp(out, turn.key, f);
     }
     // One waits its turn: a read receipt after everything that went, so it goes as soon as the hub has read them.
@@ -1882,6 +1899,7 @@ export class Engine {
     if (state !== "open") {
       // A new line is connecting until its own welcome. `caughtUp` stays: the copy is still drawn from offline.
       this.welcomed = false;
+      this.hubSeen = false;
       // What was held back from the line is not to be had with none.
       this.noneHeld();
       // A catch-up cut short: what it brought is saved now (its revisions say what it lacks), not left to the next one.
@@ -2030,6 +2048,8 @@ export class Engine {
         this.device = frame.device ?? null;
         this.features = Array.isArray(frame.features) ? frame.features.filter((f): f is string => typeof f === "string") : [];
         this.notificationsV1 = this.features.includes("notifications_v1");
+        // `sawHubKey` let it by, above, and `features` are this line's from here on.
+        this.hubSeen = true;
         // Taken only where this hub proved its key end to end on this very line.
         const proven = (this.line.socket as { provenKey?: string | null } | null)?.provenKey;
         if (proven) {
@@ -3158,9 +3178,9 @@ export class Engine {
     this.line.send({ t: "deliverables", watch: this.deliverables !== null, ...(project ? { project } : {}) });
   }
 
-  /** Says the kept push registration on the line, as `sayFocus`. */
+  /** Says the kept push registration on the line, as `sayFocus`, but never before its welcome: it carries the device's push token. */
   private sayPushReg() {
-    if (!this.pushReg || !this.notificationsV1 || !this.line.open) return;
+    if (!this.pushReg || !this.notificationsV1 || !this.hubSeen || !this.line.open) return;
     this.line.send({ t: "register_push", ...this.pushReg });
   }
 
@@ -3381,7 +3401,8 @@ export class Engine {
         if (this.notificationsV1 && this.line.open) this.line.send({ t: "unregister_push" });
         break;
       case "device_key_add":
-        if (this.line.open && this.features?.includes(WEB_TOKEN_HARDENING)) this.line.send({ t: "device_key_add", public_key: message.public_key, token: message.token });
+        // It carries the device's own token: only to the hub this line's welcome showed, not one yet to say which it is.
+        if (this.line.open && this.hubSeen && this.features?.includes(WEB_TOKEN_HARDENING)) this.line.send({ t: "device_key_add", public_key: message.public_key, token: message.token });
         else this.post({ op: "device_key_kept", kept: { error: "the hub is not reached, or keeps no device keys" } });
         break;
       case "auth":
@@ -3638,6 +3659,11 @@ export class Engine {
     const bad = badIdOf(f);
     if (bad !== null) {
       this.post({ op: "reply", req: page, failed: `${INVALID_ID}: ${bad}` });
+      return null;
+    }
+    // Only to the hub this line's welcome showed, as `device_key_add`.
+    if (!this.hubSeen && givesSignIn(f)) {
+      this.post({ op: "reply", req: page, failed: "offline" });
       return null;
     }
     this.requests.set(req, page);

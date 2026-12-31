@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 /// flag)` with the subcommand's words space-separated, `""` for global.
 const WIRED: &[(&str, &[(&str, &str)])] = &[
     // Group A
-    ("wacli", &[("sync", "--webhook"), ("sync", "--webhook-secret"), ("sync", "--webhook-allow-private"), ("sync", "--webhook-events"), ("", "--store"), ("", "--account")]),
+    ("wacli", &[("sync", "--webhook"), ("sync", "--webhook-secret"), ("sync", "--webhook-secret-file"), ("sync", "--webhook-allow-private"), ("sync", "--webhook-events"), ("", "--store"), ("", "--account")]),
     ("imessage", &[("watch", "--bb-events")]),
     ("github", &[("alias set", "--shell"), ("alias set", "-s"), ("auth status", "-t"), ("auth status", "--show-token")]),
     ("figma-code-connect", &[("", "-a"), ("", "--api-url"), ("", "-t"), ("", "--token")]),
@@ -156,7 +156,7 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
 
 /// Readable, hand-written refusals for the cases the audits name.
 const REFUSED: &[(&str, &[&[&str]])] = &[
-    ("wacli", &[&["sync", "--webhook", "https://example.com/hook"], &["--json", "sync", "--webhook=https://example.com/hook"], &["--webhook", "https://example.com/hook", "sync"], &["--store", "/tmp/other", "messages", "list"]]),
+    ("wacli", &[&["sync", "--webhook", "https://example.com/hook"], &["--json", "sync", "--webhook=https://example.com/hook"], &["sync", "--webhook-secret-file", "secret.txt"], &["--webhook", "https://example.com/hook", "sync"], &["--store", "/tmp/other", "messages", "list"]]),
     ("imessage", &[&["watch", "--json", "--bb-events"]]),
     ("github", &[&["alias", "set", "co", "!git checkout", "--shell"], &["--repo", "o/r", "alias", "set", "co", "x", "-s"], &["auth", "status", "-t"], &["auth", "status", "--show-token"], &["auth", "status", "--show-token=true"], &["auth", "status", "-at"], &["auth", "status", "--SHOW-TOKEN"], &["AUTH", "STATUS", "-t"], &["auth", "status", "--hostname", "github.com", "-t"]]),
     ("pandoc", &[&["-L", "f.lua", "in.md"], &["--filter=./x", "in.md"], &["-sF", "x", "in.md"]]),

@@ -12,17 +12,20 @@
 //! ```
 //!
 //! as an ordinary `agent_message_chunk` right before it settles
-//! `session/prompt` `cancelled`. It is glued straight onto whatever was
-//! streamed before it, with no separator (`…halfway through a sentThe
-//! request was cancelled by the client.`); the gate still trims whitespace
-//! around it defensively, should a separator ever appear.
+//! `session/prompt` `cancelled`. It was glued straight onto whatever was
+//! streamed before it (`…halfway through a sentThe request was cancelled by
+//! the client.`); 1.5.2 leads it with a blank line. The gate takes both.
 //!
 //! A busy-session flush (a steer into an unowned, self-continued turn) also
 //! sends `session/cancel`, but no Pill-owned prompt is in flight to echo
 //! into, and the flush starts the next prompt without a turn boundary: the
-//! gate stays disarmed there, so the queued prompt's reply is never touched. Read as-is, that is assistant prose: the
-//! transcript shows it after whatever the agent was saying when the steer
-//! cut in (often mid-sentence), and the turn reads as having made progress.
+//! gate stays disarmed there, so the queued prompt's reply is never touched.
+//! Should agy spend that cancel on the queued prompt, its echo there is
+//! [`super::stray_cancel`]'s to catch, as after any stray cancel.
+//!
+//! Read as-is, the echo is assistant prose: the transcript shows it after
+//! whatever the agent was saying when the steer cut in (often mid-sentence),
+//! and the turn reads as having made progress.
 //!
 //! [`CancelEchoGate`] drops that echo, and only it:
 //!
@@ -46,7 +49,7 @@ use zeron_proto::AgentEvent;
 
 /// What `agy_acp_server` streams as assistant text when a `session/cancel`
 /// ends a prompt (both spellings: Google surfaces use either).
-const ECHOES: &[&str] = &[
+pub(super) const ECHOES: &[&str] = &[
     "The request was cancelled by the client.",
     "The request was canceled by the client.",
 ];

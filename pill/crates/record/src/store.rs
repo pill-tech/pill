@@ -3646,6 +3646,13 @@ impl SqliteStore {
         Ok(crate::registry::summary(&self.conn, thread)?)
     }
 
+    /// Whether anyone but the hub gave a thread's registration a title of
+    /// its own, never one only carried on by a registration that named
+    /// none: see `reduce::registry::has_non_hub_registration_title`.
+    pub fn has_non_hub_registration_title(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        Ok(crate::reduce::registry::has_non_hub_registration_title(&self.conn, thread.as_str())?)
+    }
+
     /// The open threads of `project` (neither parked nor archived), each
     /// with what its registration says it works on and its
     /// [`RegistrationSummary`](crate::registry::RegistrationSummary), in

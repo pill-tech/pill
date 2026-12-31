@@ -1,241 +1,255 @@
-<main class="u-page ac ac-close-board" id="ac" data-layout="full">
-<header class="ac-top" id="ac-top"></header>
-<div class="ac-note" id="ac-note" role="status" hidden></div>
-<div class="ac-split" id="ac-split">
-<section class="u-split-list ac-list" id="ac-list" aria-label="Close Board register"><div class="ac-tool"><div id="ac-filter"></div></div><ul class="ac-rows" id="ac-rows" role="listbox" aria-label="Close Board"></ul></section>
-<aside class="u-split-detail ac-insp" id="ac-insp" aria-label="Selected"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["blocked","Blocked"],["review","Review"],["stale","Stale"],["open","To do"]],"default":"all"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["steps","Dependencies"],["receipts","Sign-off receipts"]],"default":["steps","receipts"]}
+]}
+</script>
+<main class="u-page u-wb sk ac ac-close-board" id="ac" data-layout="full">
+<div id="ac-split">
+<section class="u-split-list u-pane" id="ac-list" aria-label="Close Board register">
+<div class="u-bar">
+<div id="ac-tabs"></div>
+<div class="u-bar-q" id="ac-find" hidden><input class="u-input" id="ac-q" type="search" aria-label="Search steps" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="ac-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="ac-csv" aria-label="Export close board CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="ac-src"></div><div class="sk-attn" id="ac-note" hidden></div><div class="ac-mxw" id="ac-mx"></div><div class="ac-rows" id="ac-rows" role="listbox" aria-label="Close Board"></div><p class="u-empty" id="ac-none" hidden>Nothing matches</p></div>
+</section>
+<section class="u-split-detail u-pane" id="ac-insp" aria-label="Selected step">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="ac-back" aria-label="Back to all steps"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="ac-sign"></span><h2 class="u-bar-t" id="ac-title"></h2><button type="button" class="u-ib" id="ac-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="ac-foot" data-foot><div class="u-acts ac-acts" id="ac-acts"></div></div>
+<div class="u-pane-body" id="ac-pane" data-pad><div class="ac-ents" id="ac-ents" hidden></div><div id="ac-body"></div></div>
+</section>
 </div>
 </main>
 <style>
-/* Accounting Views: a letterhead (whose books, their figures, the switch), one quiet line when something needs a person,
-   then the ledger and its inspector filling the frame. One text edge at 12px. Figures are exact decimals in tabular
-   numerals on one right edge, one currency at a time; a total is ruled over, a closing total ruled twice under; state
-   is a word, never a fill. */
-.u-page.ac { gap: 0; padding-top: 12px; padding-bottom: 0; font-variant-numeric: tabular-nums; word-spacing: 0.07em; --ac-fs: 13.5px; --ac-line: color-mix(in srgb, var(--u-text-2) 55%, var(--u-ground)); }
-
-/* Letterhead: name and scope, figures, switch, on two shared lines. */
-.ac-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 14px 32px; padding: 2px 0 16px 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-scope { display: flex; flex-direction: column; gap: 9px; min-width: 0; max-width: 300px; }
-.ac-scope > b { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
-.ac-meta { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-meta > span { white-space: nowrap; }
-.ac-ctl { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-self: start; padding-top: 4px; }
-.ac-seg > button { font-size: 12.5px; }
-.ac-kpis { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 12px 24px; min-width: 0; padding-top: 1px; }
-.ac-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: start; font: inherit; }
-button.ac-kpi { cursor: pointer; }
-html[data-pointer="coarse"] button.ac-kpi { min-height: var(--u-tap); }
-.ac-k { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
-.ac-v { color: var(--u-text); font-size: 18px; line-height: 24px; font-weight: 500; white-space: nowrap; }
-.ac-v[data-tone="zero"] { color: var(--u-text-2); }
-button.ac-kpi:hover .ac-k, button.ac-kpi:focus-visible .ac-k, button.ac-kpi[aria-pressed="true"] .ac-k { color: var(--u-text); }
-button.ac-kpi[aria-pressed="true"] .ac-k { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
-.ac-op { margin-inline: -11px; color: var(--u-text-2); font-size: 16px; line-height: 24px; }
-
-/* The one line: its word, concise figures, a quiet look and Discuss. Borderless; the hairline below is the frame's. */
-.ac-note { display: flex; align-items: center; gap: 4px 16px; min-width: 0; min-height: 44px; padding: 5px 0 5px 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-note[hidden] { display: none; }
-.ac-note-k { flex: none; color: var(--u-fault); font: 600 12.5px/18px var(--u-sans); }
-.ac-note-f { min-width: 0; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; white-space: nowrap; }
-.ac-note-f { flex: none; }
-.ac-note-k + .ac-note-f { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.ac-note-f > b { margin-inline-start: 2px; color: var(--u-text); font-weight: 500; }
-.ac-note-k + .ac-note-f > b { margin: 0; }
-.ac-note-a { display: inline-flex; flex: none; gap: 4px; margin-inline-start: auto; }
-.ac-note-a > .u-btn.quiet { color: var(--u-text-2); }
-.ac-note-a > .u-btn.quiet:hover { color: var(--u-text); }
-
-/* Ledger: tabs and a flat search on one line, then rows on one text edge. */
-.ac-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; container-type: inline-size; container-name: ac-list; }
-.ac-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
-.ac-tool .u-filterbar { flex-wrap: nowrap; gap: 0 8px; padding-inline-start: 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-tool .u-filterbar-tabs { order: 1; flex: 0 1 auto; margin-bottom: -1px; }
-.ac-tool .u-filterbar-tab { min-height: 48px; }
-.ac-tool .u-filterbar-q { order: 2; flex: 0 1 220px; margin-inline-start: auto; }
-.ac-tool .u-filterbar-clear { order: 3; padding: 0 10px; color: var(--u-text-2); }
-.ac-tool .u-filterbar-count { display: none; }
-.ac-tool .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.ac-tool .u-input:hover, .ac-tool .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
-.ac-tool .u-filterbar-kbd { inset-inline-end: 6px; border: 0; }
-@container ac-list (max-width: 620px) {
-  .ac-tool .u-filterbar { flex-wrap: wrap; padding-bottom: 8px; border-bottom: 0; }
-  .ac-tool .u-filterbar-tabs { flex: 1 0 100%; margin-bottom: 8px; border-bottom: 1px solid var(--u-rule); }
-  .ac-tool .u-filterbar-tab { min-height: 40px; }
-  .ac-tool .u-filterbar-q { flex: 1 1 0; max-width: none; margin-inline-start: -12px; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-.ac-rows { list-style: none; margin: 0; padding: 4px 0 32px; display: flex; flex-direction: column; font-size: var(--ac-fs); line-height: 20px; }
-.ac-row, .ac-head, .ac-grp, .ac-line, .ac-tot { display: grid; grid-template-columns: var(--ac-cols); align-items: baseline; column-gap: 16px; padding-inline: 12px; }
-.ac-head { padding-block: 10px 6px; }
-.ac-head > *, .ac-head > .ac-num { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-.ac-row { align-content: center; min-height: 40px; padding-block: 8px; border-radius: 12px; cursor: pointer; }
-.ac-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
-.ac-row[aria-selected="true"] { background: var(--u-panel); }
-.ac-row:focus-visible { background: var(--u-step); }
-.ac-n { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.ac-n > * { min-width: 0; max-width: 100%; }
-.ac-head > .ac-span2 { grid-column: span 2; }
-.ac-nt { color: var(--u-text); font-weight: 500; overflow-wrap: anywhere; }
-.ac-nb { white-space: nowrap; }
-.ac-ns { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-ns > span { white-space: nowrap; }
-.ac-id { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); white-space: nowrap; }
-.ac-num { color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
-.ac-dim, .ac-num.ac-dim { color: var(--u-text-2); font-weight: 400; }
-.ac-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
-.ac-side > .ac-sub { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-/* Statement structure: a group's name, a computed line, a ruled total, a closing total ruled twice. */
-.ac-grp { padding-block: 22px 4px; font-weight: 600; }
-.ac-grp > * { grid-column: 1 / -1; }
-.ac-grp:first-child, .ac-head + .ac-grp { padding-top: 10px; }
-.ac-line { padding-block: 10px; }
-.ac-tot { margin-top: 2px; font-weight: 600; }
-.ac-tot > * { padding-block: 9px 7px; }
-.ac-tot + .ac-tot { margin-top: 12px; }
-.ac-tot > .ac-num { border-top: 1px solid var(--ac-line); font-weight: 600; }
-.ac-tot > .ac-num.ac-dim { font-weight: 500; }
-.ac-tot > .ac-num:empty { border-top-color: transparent; }
-.ac-tot[data-close] > .ac-num { border-bottom: 3px double var(--ac-line); }
-.ac-tot[data-close] > .ac-num:empty { border-bottom-color: transparent; }
-.ac-foot { margin-top: 14px; }
-.ac-none { padding: 28px 12px; color: var(--u-text-2); }
-.ac-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 20px; }
-
-/* State, said in words: no fill, no outline, no dot. */
-.ac-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
-.ac-tok[data-tone="ink"] { color: var(--u-text); }
-.ac-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector: identity, the one figure, one strong action; then ruled sections, sums set as sums. */
-.ac-insp { min-width: 0; padding: 0 14px 32px 28px; }
-.ac-ih { position: sticky; top: 0; z-index: 2; gap: 8px; padding-top: 14px; padding-bottom: 18px; background: var(--u-ground); }
-.ac-ih .u-insp-meta { min-height: 32px; }
-.ac-ih .u-insp-meta > span { white-space: nowrap; }
-.ac-ih .ac-more { margin-inline-start: auto; margin-inline-end: -8px; padding: 0 10px; font-family: var(--u-sans); }
-.ac-ih .u-insp-acts { padding-top: 6px; }
-.ac-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--u-text-2); font-size: 13px; line-height: 20px; }
-.ac-big > b { color: var(--u-text); font: 500 26px/32px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
-.ac-aside { max-width: 70%; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: end; overflow-wrap: break-word; }
-.ac-insp .u-insp-links { margin-inline: -10px; }
-.ac-insp .u-insp-link { grid-template-columns: 9ch minmax(0, 1fr) auto; padding: 0 10px; border-radius: 12px; }
-.ac-insp .u-insp-kv > [data-span] { grid-column: 1 / -1; }
-.ac-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); }
-.ac-check[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.ac-check > .ac-check-k { color: var(--u-text); font-weight: 600; line-height: 20px; }
-.ac-check > .ac-check-f { grid-column: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; }
-.ac-check > .ac-check-f b { color: var(--u-text); font-weight: 500; }
-.ac-check > .ac-check-a { grid-column: 2; grid-row: 1; margin-block: -6px; }
-.ac-check > .ac-check-a > .u-btn { padding: 0 10px; margin-inline-end: -10px; }
-.ac-check:has(> .ac-check-a) > .ac-check-f { grid-column: 1 / -1; }
-.ac-tbl { width: calc(100% + 20px); margin-inline: -10px; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
-.ac-tbl th { padding: 0 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: start; }
-.ac-tbl td { padding: 7px 0; vertical-align: baseline; }
-.ac-tbl tr > :first-child { padding-inline-start: 10px; border-start-start-radius: 8px; border-end-start-radius: 8px; }
-.ac-tbl tr > :last-child { padding-inline-end: 10px; border-start-end-radius: 8px; border-end-end-radius: 8px; }
-.ac-tbl th + th, .ac-tbl td + td { padding-inline-start: 14px; }
-.ac-tbl .ac-num { text-align: end; }
-.ac-tbl .ac-sub { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-tbl tr[data-pick] { cursor: pointer; }
-.ac-tbl tr[data-pick]:hover > td, .ac-tbl tr[data-pick]:focus-visible > td { background: var(--u-panel); }
-.ac-tbl tfoot td { border-radius: 0; font-weight: 600; }
-.ac-tbl tfoot .ac-num { position: relative; }
-.ac-tbl tfoot .ac-num::before { content: ""; position: absolute; inset-inline: 14px 0; top: 0; border-top: 1px solid var(--ac-line); }
-.ac-tbl tfoot .ac-num:last-child::before { inset-inline-end: 10px; }
-.ac-tbl tr > .ac-act { padding-block: 3px; padding-inline-end: 0; vertical-align: top; }
-.ac-tbl .ac-act > .u-btn { min-height: 28px; padding: 0 10px; }
-/* A sum: its lines, then the result under one rule that spans the figures alone. */
-.ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 0; font-size: 13px; line-height: 20px; }
-.ac-sum > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 16px; align-items: baseline; }
-.ac-sum dt { padding-block: 4px; color: var(--u-text-2); }
-.ac-sum dt > .ac-sub { display: block; font-size: 12px; line-height: 16px; }
-.ac-sum dd { margin: 0; padding-block: 4px; padding-inline-start: 8px; color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
-.ac-sum > [data-total] > dt { padding-top: 8px; color: var(--u-text); font-weight: 600; }
-.ac-sum > [data-total] > dd { margin-top: 4px; border-top: 1px solid var(--ac-line); font-weight: 600; }
-.ac-sum > [data-after] > * { padding-top: 10px; }
-
-/* Narrow: the ledger alone; an item opens on its own screen, a bar at the top and its actions at the foot. */
-.ac-pbar, .ac-pfoot { display: none; }
-.ac[data-narrow] .ac-top { grid-template-columns: minmax(0, 1fr) auto; }
-.ac[data-narrow] .ac-kpis { grid-column: 1 / -1; grid-row: 2; }
-.ac[data-narrow] .ac-ctl { grid-column: 2; grid-row: 1; }
-.ac[data-narrow] .ac-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.ac[data-narrow] .ac-list { padding-inline-end: 0; }
-.ac[data-narrow] .ac-row, .ac[data-narrow] .ac-head, .ac[data-narrow] .ac-grp, .ac[data-narrow] .ac-line, .ac[data-narrow] .ac-tot { grid-template-columns: var(--ac-cols) 8px; }
-html[data-pointer="coarse"] .ac[data-narrow] .ac-row { min-height: 48px; }
-.ac[data-narrow] .ac-chev { display: inline; align-self: center; }
-.ac[data-narrow] .ac-insp { padding: 0 0 8px; }
-.ac[data-narrow] .ac-ih { position: static; padding-top: 18px; }
-.ac[data-narrow] .ac-ih .u-insp-meta { min-height: 0; }
-.ac[data-narrow] .ac-ih .u-insp-meta > .ac-id { display: none; }
-.ac[data-narrow] .ac-ih .ac-more, .ac[data-narrow] .ac-acts { display: none; }
-.ac[data-narrow] .ac-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.ac[data-narrow] .ac-pbar > .ac-pid { font: 600 13px/1 var(--u-mono); }
-.ac[data-narrow] .ac-pbar > :first-child { justify-self: start; }
-.ac[data-narrow] .ac-pbar > :last-child { justify-self: end; }
-.ac[data-narrow] .ac-pfoot { display: flex; flex-wrap: nowrap; }
-.ac[data-narrow] .ac-pfoot > .u-btn { flex: 0 0 auto; }
-.ac[data-narrow] .ac-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.ac[data-narrow][data-detail] .ac-top, .ac[data-narrow][data-detail] .ac-note { display: none; }
-.u-page.ac[data-narrow][data-detail] { padding-top: 0; }
-/* A short item still fills the frame, so its actions rest at the foot rather than under its last line. */
-html:has(.ac[data-narrow][data-detail]) { height: 100%; }
-body:has(> .ac[data-narrow][data-detail]) { display: flex; flex-direction: column; }
-.ac[data-narrow][data-detail], .ac[data-narrow][data-detail] .ac-split { flex: 1 0 auto; }
-.ac[data-narrow][data-detail] .ac-split { align-items: stretch; }
-.ac[data-narrow][data-detail] .ac-insp { display: flex; flex-direction: column; padding-bottom: 0; }
-.ac[data-narrow][data-detail] .ac-pfoot { margin-top: auto; margin-bottom: 0; }
-.ac[data-narrow] .ac-tbl .ac-act > .u-btn { min-height: var(--u-tap); }
-
-/* Phone: one column; a row keeps its name and its figure, its state under the figure. */
-.u-page.ac[data-compact] { --ac-fs: 15px; }
-.ac[data-compact] .ac-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 14px; }
-.ac[data-compact] .ac-scope { flex: 0 1 auto; gap: 3px; max-width: 100%; }
-.ac[data-compact] .ac-ctl { order: 1; flex: 0 0 auto; align-self: center; padding: 0; }
-.ac[data-compact] .ac-ctl > .ac-seg > button { padding: 0 11px; font-size: 13.5px; }
-.ac[data-compact] .ac-kpis { order: 2; flex: 1 0 100%; padding: 0; display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px 14px; }
-.ac[data-compact] .ac-v { font-size: 15px; line-height: 20px; }
-.ac[data-compact] .ac-kpi { gap: 2px; }
-.ac[data-compact] .ac-op { display: none; }
-.ac[data-compact] .ac-note { flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; }
-.ac[data-compact] .ac-note-f { white-space: normal; }
-.ac[data-compact] .ac-tool .u-filterbar { padding-inline-start: 0; }
-.ac[data-compact] .ac-tool .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 6px; }
-.ac[data-compact] .ac-tool .u-filterbar-tab { gap: 4px; min-height: 44px; font-size: 13px; }
-.ac[data-compact] .ac-tool .u-filterbar-q { margin-inline-start: 0; }
-.ac[data-compact] .ac-row, .ac[data-compact] .ac-head, .ac[data-compact] .ac-grp, .ac[data-compact] .ac-line, .ac[data-compact] .ac-tot { grid-template-columns: var(--ac-cols-n, var(--ac-cols)) 8px; column-gap: 12px; padding-inline: 0; }
-.ac[data-compact] .ac-head > .ac-span2[data-mid] { grid-column: auto; }
-.ac[data-compact] .ac-row { min-height: 52px; padding-block: 10px; border-radius: 0; }
-.ac[data-compact] .ac-row:hover, .ac[data-compact] .ac-row[aria-selected="true"] { background: transparent; }
-.ac[data-compact] .ac-row:active { background: var(--u-panel); }
-.ac[data-compact] [data-wide] { display: none; }
-[data-narrow-only] { display: none; }
-.ac[data-compact] [data-narrow-only] { display: inline; }
-.ac[data-compact] .ac-ns[data-narrow-only] { display: flex; }
-.ac[data-compact] .ac-tbl, .ac[data-compact] .ac-sum { font-size: 14px; }
-
-/* The matrix: one column an entity, words on one edge; a signed cell carries a tick, the open one an ink line as a
-   chosen tab does. A step says what it waits on beside its name. */
-.ac:not([data-compact]) .ac-rows .ac-n { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
-.ac-cell { justify-self: start; min-width: 0; padding-bottom: 2px; border-bottom: 2px solid transparent; }
-.ac-cell:hover { border-bottom-color: var(--ac-line); }
-.ac-cell[data-on] { border-bottom-color: var(--u-text); }
-.ac-tok[data-state="signed"]::after { content: ""; display: inline-block; width: 3px; height: 7px; margin-inline: 7px 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1.5px) rotate(42deg); }
-.ac-ent { display: flex; padding-top: 2px; }
-.ac-cells-n { flex-wrap: wrap; gap: 4px 16px; padding-top: 4px; }
-.ac[data-compact] .ac-cells-n[data-narrow-only] { display: flex; }
-.ac-cell-n { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; line-height: 16px; }
-.ac[data-compact] .ac-cell-n > .ac-tok { font-size: 13px; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Close Board's own. The matrix scrolls in its own frame, its heads and steps staying; a tint is only on what needs a look. */
+/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's rows. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+#ac-list[data-mode="matrix"] > .u-pane-body { display: flex; flex-direction: column; overflow: hidden; }
+.ac-mxw { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.ac-mxw > .sk-mx { min-width: calc(200px + 88px * var(--ac-n, 3)); }
+.ac-mxw thead th { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
+.ac-mxw tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); overflow-wrap: anywhere; }
+.ac-mxw thead th:first-child { inset-inline-start: 0; z-index: 3; width: 38%; }
+.ac-mxw tbody tr { cursor: pointer; }
+.sk-cell[data-fine]:not([data-tone="muted"]) b { color: var(--u-text); }
+.sk-cell[aria-disabled], .sk-cell[aria-disabled]:hover { background: none; cursor: default; }
+.sk-row { grid-template-columns: var(--_lead-w) minmax(0, 1fr); }
+.sk-row .sk-t { white-space: normal; }
+.ac-says { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.ac-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.ac-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.ac-dots > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-row:focus-visible [data-tone="merged"] { color: var(--_merged-lit); }
+.ac-steps > .u-insp-link { grid-template-columns: minmax(6ch, max-content) minmax(0, 1fr) auto; }
+.ac-ents { margin-bottom: 14px; }
+.ac-note { margin-top: 8px; line-height: 20px; }
+.ac-go { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"period":{"label":"Nov 2026","from":"2026-11-01","to":"2026-11-30"},"as_of":"2026-12-02","copied_from":"Oct 2026","links":{"discussion":"November close","outcome":"Close November books"},"entities":[{"id":"US","name":"Halden & Rowe Inc","currency":"USD","lock":"Open"},{"id":"DE","name":"Halden & Rowe GmbH","currency":"EUR","lock":"Open"},{"id":"UK","name":"Halden & Rowe Ltd","currency":"GBP","lock":"Open"}],"steps":[{"id":"CL-01","title":"Bank reconciliation","depends":[]},{"id":"CL-02","title":"Card and processor clearing","depends":[]},{"id":"CL-03","title":"Receivables aging tie-out","depends":["CL-01"]},{"id":"CL-04","title":"Payables aging tie-out","depends":["CL-01"]},{"id":"CL-05","title":"Accruals and prepaids","depends":[]},{"id":"CL-06","title":"Fixed assets and depreciation","depends":[]},{"id":"CL-07","title":"Payroll tie-out","depends":["CL-01"]},{"id":"CL-08","title":"Intercompany balances","depends":["CL-03","CL-04"]},{"id":"CL-09","title":"FX revaluation","depends":["CL-08"]},{"id":"CL-10","title":"Sales tax and VAT workpaper","depends":["CL-03"]},{"id":"CL-11","title":"Flux review","depends":["CL-05","CL-06","CL-07","CL-09"]},{"id":"CL-12","title":"Trial balance review","depends":["CL-11"]}],"cells":[{"step":"CL-01","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Bank rec Nov · Operating","rev":3,"task":"CL-01 US","updated":"2026-12-01 09:30","receipts":[],"blocker":null,"note":"Difference 3.12 interest; 4,200.00 duplicate debit pending reversal"},{"step":"CL-01","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Bank rec Nov · EUR","rev":3,"task":"CL-01 DE","updated":"2026-12-02 16:40","receipts":[{"by":"A. Rowe","at":"2026-12-01 17:05","rev":2}],"note":"Statement replaced by Wise r3 after sign-off"},{"step":"CL-01","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Bank rec Nov · GBP","rev":1,"task":"CL-01 UK","updated":"2026-12-01 15:10","receipts":[{"by":"J. Halden","at":"2026-12-01 15:22","rev":1}]},{"step":"CL-02","entity":"US","state":"blocked","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Stripe clearing Nov","rev":2,"task":"CL-02 US","updated":"2026-12-01 10:22","receipts":[],"blocker":"Processing fee 30.00 has no entry"},{"step":"CL-02","entity":"DE","state":"na","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":null,"rev":0,"task":"CL-02 DE","receipts":[]},{"step":"CL-02","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Card clearing Nov","rev":1,"task":"CL-02 UK","updated":"2026-12-01 14:00","receipts":[{"by":"J. Halden","at":"2026-12-01 14:31","rev":1}]},{"step":"CL-03","entity":"US","state":"in_progress","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"AR aging tie-out Nov","rev":1,"task":"CL-03 US","updated":"2026-12-01 11:48","receipts":[]},{"step":"CL-03","entity":"DE","state":"review","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"AR aging tie-out Nov","rev":2,"task":"CL-03 DE","updated":"2026-12-02 09:15","receipts":[]},{"step":"CL-03","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"AR aging tie-out Nov","rev":1,"task":"CL-03 UK","updated":"2026-12-01 16:02","receipts":[{"by":"J. Halden","at":"2026-12-01 16:20","rev":1}]},{"step":"CL-04","entity":"US","state":"blocked","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 US","updated":"2026-12-01 12:05","receipts":[],"blocker":"Possible duplicate bill B-3311 · 1,640.00"},{"step":"CL-04","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 DE","updated":"2026-12-01 13:12","receipts":[{"by":"A. Rowe","at":"2026-12-01 13:40","rev":1}]},{"step":"CL-04","entity":"UK","state":"review","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"AP aging tie-out Nov","rev":1,"task":"CL-04 UK","updated":"2026-12-02 10:01","receipts":[]},{"step":"CL-05","entity":"US","state":"signed","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Accruals Nov","rev":2,"task":"CL-05 US","updated":"2026-11-30 18:20","receipts":[{"by":"A. Rowe","at":"2026-12-01 08:45","rev":2}]},{"step":"CL-05","entity":"DE","state":"in_progress","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Accruals Nov","rev":1,"task":"CL-05 DE","updated":"2026-12-02 11:30","receipts":[]},{"step":"CL-05","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Accruals Nov","rev":1,"task":"CL-05 UK","updated":"2026-12-01 12:10","receipts":[{"by":"J. Halden","at":"2026-12-01 12:44","rev":1}]},{"step":"CL-06","entity":"US","state":"signed","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Asset schedule FA-3","rev":4,"task":"CL-06 US","updated":"2026-11-30 17:02","receipts":[{"by":"A. Rowe","at":"2026-11-30 17:30","rev":4}]},{"step":"CL-06","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Asset schedule FA-DE","rev":2,"task":"CL-06 DE","updated":"2026-11-30 16:00","receipts":[{"by":"A. Rowe","at":"2026-11-30 16:25","rev":2}]},{"step":"CL-06","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Asset schedule FA-UK","rev":1,"task":"CL-06 UK","receipts":[]},{"step":"CL-07","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Payroll tie-out P-22, P-23","rev":1,"task":"CL-07 US","updated":"2026-12-01 13:58","receipts":[]},{"step":"CL-07","entity":"DE","state":"signed","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Payroll tie-out Nov","rev":1,"task":"CL-07 DE","updated":"2026-12-01 10:40","receipts":[{"by":"A. Rowe","at":"2026-12-01 11:02","rev":1}]},{"step":"CL-07","entity":"UK","state":"in_progress","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Payroll tie-out Nov","rev":1,"task":"CL-07 UK","updated":"2026-12-02 09:40","receipts":[]},{"step":"CL-08","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 US","receipts":[]},{"step":"CL-08","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 DE","receipts":[]},{"step":"CL-08","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Intercompany Nov","rev":1,"task":"CL-08 UK","receipts":[]},{"step":"CL-09","entity":"US","state":"na","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":null,"rev":0,"task":"CL-09 US","receipts":[]},{"step":"CL-09","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"FX revaluation Nov","rev":1,"task":"CL-09 DE","receipts":[]},{"step":"CL-09","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"FX revaluation Nov","rev":1,"task":"CL-09 UK","receipts":[]},{"step":"CL-10","entity":"US","state":"review","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Sales tax Nov","rev":1,"task":"CL-10 US","updated":"2026-12-01 15:20","receipts":[]},{"step":"CL-10","entity":"DE","state":"in_progress","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"VAT return Nov workpaper","rev":2,"task":"CL-10 DE","updated":"2026-12-02 12:00","receipts":[]},{"step":"CL-10","entity":"UK","state":"signed","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"VAT workpaper Nov","rev":3,"task":"CL-10 UK","updated":"2026-12-02 08:55","receipts":[{"by":"J. Halden","at":"2026-12-01 17:48","rev":2}],"note":"Box 6 corrected after sign-off"},{"step":"CL-11","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Flux review Nov","rev":1,"task":"CL-11 US","receipts":[]},{"step":"CL-11","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Flux review Nov","rev":1,"task":"CL-11 DE","receipts":[]},{"step":"CL-11","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Flux review Nov","rev":1,"task":"CL-11 UK","receipts":[]},{"step":"CL-12","entity":"US","state":"open","preparer":"M. Okafor","reviewer":"A. Rowe","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 US","receipts":[]},{"step":"CL-12","entity":"DE","state":"open","preparer":"L. Brandt","reviewer":"A. Rowe","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 DE","receipts":[]},{"step":"CL-12","entity":"UK","state":"open","preparer":"S. Patel","reviewer":"J. Halden","workpaper":"Trial balance Nov","rev":1,"task":"CL-12 UK","receipts":[]}]}/*sample:end*/;
-var root = document.documentElement;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var byId = function (id) { return document.getElementById(id); };
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
-var tok = function (text, tone) { var t = el("span", "ac-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
 var later = function (p, onErr) { try { return Promise.resolve(p).catch(function () { if (onErr) onErr(); }); } catch (e) { if (onErr) onErr(); return Promise.resolve(); } };
 
 /* Money: exact decimal strings in, whole minor units in between, exact strings out; never a float sum. Minor units
@@ -264,7 +278,6 @@ var money = function (c, o) {
 };
 /* A contract's integer minor units (`amount_minor`) as the exact decimal text the View keeps. */
 var decimalOf = function (minor, ccy) { var n = Math.round(Number(minor) || 0); return money(n, { ccy: ccy }).replace(/,/g, "").replace("\u2212", "-"); };
-var amt = function (c, cls, o) { var s = el("span", "ac-num" + (cls ? " " + cls : ""), money(c, o)); return s; };
 var dateOf = function (d) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || "")); if (!m) return String(d || ""); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1] + " " + (+m[3]); };
 var daysBetween = function (a, b) { return Math.round((Date.parse(String(b).slice(0, 10) + "T00:00:00Z") - Date.parse(String(a).slice(0, 10) + "T00:00:00Z")) / 86400000); };
 var today = function () { return new Date().toISOString().slice(0, 10); };
@@ -419,189 +432,26 @@ var pick = function (title, options) {
   });
 };
 
-/* The shell every accounting View shares: summary strip, note, register and inspector, phone master-detail. */
-var Shell = function (o) {
-  var page = byId("ac"), list = byId("ac-rows"), insp = byId("ac-insp"), splitEl = byId("ac-split");
-  var S = { q: "", tab: o.tabs()[0].id, sel: null };
-  var split = pill.ui.splitPane(splitEl, { label: o.label, detail: innerWidth < 1200 ? 380 : o.detail || 440, min: 320, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
-  var narrow = function () { return splitEl.hasAttribute("data-stack"); };
-  /* Narrow: one pane at a time. Compact: a phone's width, where a row's state goes under its figure. */
-  var markNarrow = function () {
-    if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
-    if (narrow() && innerWidth < 600) page.setAttribute("data-compact", ""); else page.removeAttribute("data-compact");
-  };
-  markNarrow();
-  addEventListener("resize", markNarrow);
-  var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".ac-row[data-key]")); };
-  var mark = function () { items().forEach(function (x) { var on = x.getAttribute("data-key") === S.sel; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; }); };
-  var drawList = function () {
-    list.textContent = "";
-    o.list(list, S);
-    var all = items();
-    if (!all.length && !list.children.length) list.append(el("li", "ac-none", o.none || "Nothing matches"));
-    if (!all.some(function (x) { return x.getAttribute("data-key") === S.sel; }) && !narrow()) S.sel = all.length ? all[0].getAttribute("data-key") : null;
-    all.forEach(function (x) { x.setAttribute("role", "option"); if (!x.querySelector(".ac-chev")) x.append(el("span", "ac-chev", "\u203a")); });
-    mark();
-  };
-  var drawInsp = function () {
-    insp.textContent = "";
-    if (!S.sel) { insp.append(el("p", "ac-none", o.empty || "Pick a row")); return; }
-    var bar = el("div", "ac-pbar");
-    var more = button("\u22ef", "quiet", function () { if (o.more) o.more(S.sel); }); more.setAttribute("aria-label", "More");
-    bar.append(button("\u2039 " + o.back, "quiet", function () { back(); }), el("span", "ac-pid", o.pid ? o.pid(S.sel) : S.sel), more);
-    insp.append(bar);
-    o.inspect(insp, S.sel, S);
-    var foot = o.foot ? o.foot(S.sel) : [];
-    if (foot.length) { var f = el("div", "u-actionbar ac-pfoot"); foot.forEach(function (b) { f.append(b); }); insp.append(f); }
-  };
-  var esc = function (v) { return window.CSS && typeof CSS.escape === "function" ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"); };
-  var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = S.sel ? list.querySelector('.ac-row[data-key="' + esc(S.sel) + '"]') : null; if (s) s.focus(); };
-  var select = function (key, openIt) {
-    S.sel = key; mark(); drawInsp();
-    if (insp.scrollTo) insp.scrollTo({ top: 0 });
-    if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
-  };
-  list.addEventListener("click", function (e) { var r = e.target && e.target.closest && e.target.closest(".ac-row[data-key]"); if (r) select(r.getAttribute("data-key"), true); });
-  var step = function (by) {
-    var all = items(); if (!all.length) return;
-    var at = all.findIndex(function (x) { return x.getAttribute("data-key") === S.sel; });
-    var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
-    select(to.getAttribute("data-key"), false); to.focus(); to.scrollIntoView({ block: "nearest" });
-  };
-  list.addEventListener("keydown", function (e) {
-    if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
-    else if (e.key === "Enter") { e.preventDefault(); if (S.sel) select(S.sel, true); }
-  });
-  document.addEventListener("keydown", function (e) {
-    var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "j") { e.preventDefault(); step(1); }
-    else if (e.key === "k") { e.preventDefault(); step(-1); }
-    else if (e.key === "d" && S.sel && o.discuss) { e.preventDefault(); o.discuss(S.sel); }
-  });
-  var bar = pill.ui.filterBar(byId("ac-filter"), {
-    label: o.label, placeholder: o.search, shortcut: "/", tabs: o.tabs(), active: S.tab,
-    onChange: function (s) { S.q = s.query; var t = s.tab || S.tab; if (t !== S.tab) { S.tab = t; if (o.onTab) o.onTab(t); } drawList(); drawInsp(); }
-  });
-  var self = {
-    S: S, narrow: narrow, select: select, back: back,
-    setTab: function (t) { S.tab = t; bar.update({ active: t }); drawList(); drawInsp(); },
-    redraw: function () {
-      var tabs = o.tabs();
-      if (!tabs.some(function (t) { return t.id === S.tab; })) S.tab = tabs[0].id;
-      bar.update({ tabs: tabs, active: S.tab }); if (o.top) o.top(); drawList(); drawInsp(); split.update({}); markNarrow();
-    },
-    list: drawList, inspect: drawInsp
-  };
-  findLinks(function () { drawInsp(); });
-  return self;
+/* ---- the detail's parts ---- */
+var facts = function (into, pairs) {
+  var dl = skEl("dl", "sk-dl");
+  pairs.forEach(function (p) { var dd = skEl("dd"); if (Array.isArray(p[1])) dd.append(skDots(skEl("div", "ac-dots"), p[1])); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1]; dl.append(skEl("dt", null, p[0]), dd); });
+  into.append(dl);
 };
-
-/* Inspector parts: header (identity, the one figure, one strong action), sections, a borderless two-column ledger,
-   sums set as sums, Linked in Pill rows. */
-var head = function (insp, meta, title, acts, more, figure) {
-  var h = el("header", "u-insp-head ac-ih"), l = el("div", "u-insp-meta");
-  meta.forEach(function (m) { if (m) l.append(typeof m === "string" ? el("span", null, m) : m); });
-  if (more) { var b = button("\u22ef", "quiet ac-more", more); b.setAttribute("aria-label", "More"); l.append(b); }
-  h.append(l, words(el("h2", "u-insp-title"), title));
-  if (figure) { var f = el("p", "ac-big"); f.append(el("b", null, figure[0]), el("span", null, figure[1])); h.append(f); }
-  if (acts.length) { var a = el("div", "u-insp-acts ac-acts"); acts.forEach(function (x) { a.append(x); }); h.append(a); }
-  insp.append(h); return h;
-};
-var section = function (insp, label, aside) {
-  var s = el("section", "u-insp-sec"), hd = el("div", "u-insp-sec-h");
-  hd.append(el("span", "u-insp-lab", label));
-  if (aside !== undefined && aside !== null) hd.append(typeof aside === "string" ? el("span", "ac-aside", aside) : aside);
-  s.append(hd); insp.append(s); return s;
-};
-/* A sum: [label, figure, { sub, total, after }] a line; a total is ruled over its figure. */
-var sums = function (into, label, lines) {
-  var dl = el("dl", "ac-sum"); dl.setAttribute("aria-label", label);
-  lines.forEach(function (x) {
-    if (!x) return;
-    var o = x[2] || {}, w = el("div"), dt = el("dt", null, x[0]);
-    if (o.sub) dt.append(el("span", "ac-sub", o.sub));
-    if (o.total) w.setAttribute("data-total", ""); if (o.after) w.setAttribute("data-after", "");
-    w.append(dt, el("dd", null, x[1])); dl.append(w);
-  });
-  into.append(dl); return dl;
-};
-var ledger = function (into, pairs) {
-  var dl = el("dl", "u-insp-kv");
-  pairs.forEach(function (p) { if (!p) return; var w = el("div"); if (p[2]) w.setAttribute("data-span", ""); var dd = el("dd"); if (p[1] && p[1].nodeType) dd.append(p[1]); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : String(p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
-  into.append(dl); return dl;
-};
-var linkRows = function (rows) {
-  var box = el("div", "u-insp-links");
-  rows.forEach(function (l) {
-    var b = el("button", "u-insp-link"); b.type = "button";
-    b.append(el("span", null, l[0]), el("span", null, l[1]), l[2] && l[2].nodeType ? l[2] : el("span", null, "\u203a"));
-    b.addEventListener("click", l[3]);
-    box.append(b);
-  });
-  return box;
-};
-var linked = function (insp) {
+var linked = function (into) {
   var rows = [];
   if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle || "Discussion", null, function () { later(pill.open({ kind: "thread", id: LINKS.thread })); }]);
   if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle || "Outcome", null, function () { later(pill.open({ kind: "outcome", id: LINKS.outcome })); }]);
   if (!rows.length) return;
-  section(insp, "Linked in Pill").append(linkRows(rows));
+  var box = skEl("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = skEl("button", "u-insp-link"); b.type = "button";
+    b.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14)); b.addEventListener("click", l[3]); box.append(b);
+  });
+  skSec(into, "Linked in Pill").append(box);
 };
-var factSpan = function (cls, f) { var x = el("span", cls); x.append(document.createTextNode(f[0]), el("b", null, f[1])); return x; };
-/* One thing on this item that needs a look: a hairline at its start, its word, its facts, at most one quiet action. */
-var check = function (into, label, facts, tone, action) {
-  var c = el("div", "ac-check"), fs = el("div", "ac-check-f"); if (tone) c.setAttribute("data-tone", tone);
-  facts.forEach(function (f) { fs.append(factSpan(null, f)); });
-  c.append(el("span", "ac-check-k", label), fs);
-  if (action) { var a = el("span", "ac-check-a"); a.append(action); c.append(a); }
-  into.append(c); return c;
-};
-/* A letterhead figure: its label over it; a zero recedes (`zero`), nothing else is toned. */
-var kpi = function (label, value, zero, onClick, pressed) {
-  var k = el(onClick ? "button" : "div", "ac-kpi"); if (onClick) { k.type = "button"; k.setAttribute("aria-pressed", String(!!pressed)); k.addEventListener("click", onClick); }
-  var v = el("span", "ac-v", value); if (zero) v.setAttribute("data-tone", "zero");
-  k.append(el("span", "ac-k", label), v); return k;
-};
-var seg = function (into, label, options, active, onPick) {
-  var g = el("div", "u-seg ac-seg"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
-  options.forEach(function (op) { var b = el("button", null, op[1]); b.type = "button"; b.setAttribute("aria-pressed", String(op[0] === active)); b.addEventListener("click", function () { onPick(op[0]); }); g.append(b); });
-  into.append(g); return g;
-};
-/* The letterhead: whose books and what of (then where from), their figures, and a place for the switches. */
-var letterhead = function (into, title, scope, source, figures) {
-  into.textContent = "";
-  var s = el("div", "ac-scope"), m = el("div", "ac-meta"), k = el("div", "ac-kpis"), c = el("div", "ac-ctl");
-  scope.concat(source).forEach(function (x) { if (x) m.append(typeof x === "string" ? el("span", null, x) : x); });
-  s.append(el("b", null, title), m);
-  figures.forEach(function (f) { if (f) k.append(typeof f === "string" ? el("span", "ac-op", f) : f); });
-  into.append(s, k, c); return c;
-};
-var sourceWords = function (bound, word0) { return [bound ? tok(word0, "ink") : tok("Sample"), bound && partialAny() ? tok("Partial", "fault") : null]; };
-var note = function (into, label, facts, actions) {
-  into.textContent = ""; into.removeAttribute("hidden");
-  into.append(el("span", "ac-note-k", label));
-  facts.forEach(function (f) { into.append(factSpan("ac-note-f", f)); });
-  var a = el("span", "ac-note-a"); (actions || []).forEach(function (b) { a.append(b); }); into.append(a);
-};
-/* Rows and the ledger's own structure: column heads, a group's name, a computed line, a ruled total. */
-var row = function (key, cells, state) { var li = el("li", "ac-row"); li.setAttribute("data-key", key); if (state) li.setAttribute("data-state", state); cells.forEach(function (c) { li.append(c); }); return li; };
-/* A name with its document numbers (INV-2037, PO-7731) kept whole at a line's end. */
-var words = function (into, text) { String(text == null ? "" : text).split(/(\b[A-Z]{1,5}(?:-[A-Z]+)?-\d[\w-]*)/).forEach(function (t, i) { if (t) into.append(i % 2 ? el("span", "ac-nb", t) : document.createTextNode(t)); }); return into; };
-var name = function (title, subs) { var n = el("div", "ac-n"); n.append(words(el("span", "ac-nt"), title)); if (subs && subs.length) { var s = el("span", "ac-ns"); subs.forEach(function (x) { if (x) s.append(typeof x === "string" ? el("span", null, x) : x); }); n.append(s); } return n; };
-var wide = function (node) { node.setAttribute("data-wide", ""); return node; };
 var matches = function (q, parts) { q = String(q || "").trim().toLowerCase(); return !q || parts.join(" ").toLowerCase().indexOf(q) >= 0; };
-var frameRow = function (cls, cells) { var li = el("li", cls); li.setAttribute("role", "presentation"); cells.forEach(function (c) { li.append(typeof c === "string" ? el("span", null, c) : c); }); return li; };
-var numHead = function (label) { return el("span", "ac-num", label); };
-/* A figure with what is said under it: `subs` everywhere, `states` under it on a phone alone (a desk has its column). */
-var figCell = function (figure, subs, states) {
-  var c = el("span", "ac-side"); c.append(figure);
-  (subs || []).forEach(function (x) { if (x) c.append(el("span", "ac-sub", x)); });
-  (states || []).forEach(function (x) { x.setAttribute("data-narrow-only", ""); c.append(x); });
-  return c;
-};
-var stateCell = function (toks) { var c = el("span", "ac-side"); toks.forEach(function (t) { c.append(t); }); return wide(c); };
+
 
 /* ---- Close Board: close steps down, entities across; only a person signs off, and a sign-off holds its revision ---- */
 var ENTS = SAMPLE.entities, STEPS = SAMPLE.steps, CELLS = SAMPLE.cells.map(function (c) { var o = {}; for (var k in c) o[k] = c[k]; o.receipts = (c.receipts || []).slice(); return o; });
@@ -612,14 +462,18 @@ var SCOPE = { period: SAMPLE.period.label, month: SAMPLE.period.from.slice(0, 7)
    table alone, never by the project's shared work items. */
 var live = function () { return !!LIVE.signoffs && CELLS.length && CELLS[0].bound; };
 var WORD = { open: "Open", in_progress: "Working", blocked: "Blocked", review: "Review", signed: "Signed", stale: "Stale", na: "\u2014" };
-var TONE = { open: "quiet", in_progress: "quiet", blocked: "fault", review: "ink", signed: "quiet", stale: "fault", na: "quiet" };
 var stepOf = function (id) { return STEPS.filter(function (s) { return s.id === id; })[0]; };
 var entOf = function (id) { return ENTS.filter(function (e) { return e.id === id; })[0]; };
 var cellOf = function (step, ent) { return CELLS.filter(function (c) { return c.step === step && c.entity === ent; })[0]; };
 var lastSign = function (c) { return c.receipts.length ? c.receipts[c.receipts.length - 1] : null; };
 /* A sign-off older than the workpaper it covered is stale: the receipt stays, the cell needs fresh review. */
 var stateOf = function (c) { if (!c) return "na"; var s = lastSign(c); if (c.state === "signed" && s && s.rev < c.rev) return "stale"; return c.state; };
-var cellTok = function (c) { var st = stateOf(c); var t = tok(WORD[st], TONE[st]); t.setAttribute("data-entity", c ? c.entity : ""); t.setAttribute("data-state", st); return t; };
+/* A state's icon and tone: a hue only for what needs a look, or what is signed off for good. */
+var SIGN = { blocked: ["alert-circle", "fault"], stale: ["alert-triangle", "warn"], review: ["eye", "info"], signed: ["check-circle", "merged"], in_progress: ["clock", "muted"], open: [null, "muted"], na: [null, "muted"] };
+var URGENT = ["blocked", "stale", "review"];
+var needs = function (st) { return URGENT.indexOf(st) >= 0; };
+var signOf = function (st, size) { return SIGN[st][0] ? skIcon(SIGN[st][0], SIGN[st][1], WORD[st], size) : skIcon("minus-circle", "muted", st === "na" ? "Not applicable" : WORD[st], size); };
+var stateWord = function (st) { var t = skEl("span", "u-tone", WORD[st]); if (SIGN[st][1] !== "muted") t.setAttribute("data-tone", SIGN[st][1]); return t; };
 var counts = function () {
   var n = { signed: 0, live: 0, review: 0, blocked: 0, stale: 0 };
   CELLS.forEach(function (c) { var s = stateOf(c); if (s === "na") return; n.live++; if (s === "signed") n.signed++; if (s === "review") n.review++; if (s === "blocked") n.blocked++; if (s === "stale") n.stale++; });
@@ -627,50 +481,96 @@ var counts = function () {
 };
 var byAt = function (a, b) { return String(a.at) < String(b.at) ? -1 : String(a.at) > String(b.at) ? 1 : 0; };
 
-/* ---- the letterhead and its line ---- */
-var top = byId("ac-top"), noteEl = byId("ac-note");
+/* ---- over the matrix: where it is from, how far the close is, and the first sign-off its workpaper has outrun ---- */
+var noteEl = byId("ac-note"), listEl = byId("ac-list"), mxEl = byId("ac-mx"), rowsEl = byId("ac-rows"), noneEl = byId("ac-none"), splitEl = byId("ac-split"), body = byId("ac-body"), moreBtn = byId("ac-more");
+var S = { q: "", tab: skPrefs.now.start || "all", sel: null, sections: skPrefs.now.sections };
 var drawTop = function () {
-  var n = counts(), locked = ENTS.filter(function (e) { return e.lock === "Locked"; }).length;
-  var on = function (t) { return !!view && view.S.tab === t; }, go = function (t) { return function () { view.setTab(t); drawTop(); }; };
-  letterhead(top, "Close " + SCOPE.period, [word(ENTS.length, "entity", "entities"), word(STEPS.length, "step", "steps"), SCOPE.from ? "Steps from " + SCOPE.from : null], sourceWords(live(), "Bound"),
-    [kpi("Signed off", n.signed + "/" + n.live, false, go("all"), false), kpi("Ready for review", String(n.review), !n.review, go("review"), on("review")), kpi("Blocked", String(n.blocked), !n.blocked, go("blocked"), on("blocked")),
-      kpi("Needs fresh review", String(n.stale), !n.stale, go("stale"), on("stale")), kpi("Ledgers locked", locked + "/" + ENTS.length, !locked)]);
-  var stale = CELLS.filter(function (c) { return stateOf(c) === "stale"; });
-  if (!stale.length) { noteEl.setAttribute("hidden", ""); return; }
-  var c = stale[0], s = stepOf(c.step), r = lastSign(c);
-  note(noteEl, "Needs fresh review", [["", c.step + " " + s.title + " · " + c.entity], ["Signed ", "r" + r.rev], ["Workpaper ", "r" + c.rev]].concat(stale.length > 1 ? [["More ", String(stale.length - 1)]] : []),
-    [button("Inspect", "quiet", function () { ENT = c.entity; view.select(c.step, true); }), button("Discuss", "soft", function () { discussCell(c); }, "message")]);
+  var n = counts(), locked = ENTS.filter(function (e) { return e.lock === "Locked"; }).length, src = byId("ac-src"), c = null;
+  src.textContent = "";
+  var tag = !live() ? ["Sample", "muted"] : partialAny() ? ["Partial", "warn"] : null;
+  if (tag) { c = skEl("span", "u-chip", tag[0]); c.setAttribute("data-tone", tag[1]); c.setAttribute("data-tint", ""); src.append(c); }
+  src.append(skDots(skEl("span"), [live() ? "Live" : "", n.signed + " of " + n.live + " signed off", locked + " of " + ENTS.length + " ledgers locked", SCOPE.period, SCOPE.from ? "Steps from " + SCOPE.from : ""].filter(Boolean)));
+  var stale = CELLS.filter(function (x) { return stateOf(x) === "stale"; }), x = stale[0], r = x && lastSign(x);
+  skAttn(noteEl, x ? {
+    verb: "Inspect", title: stepOf(x.step).title + " needs fresh review", note: x.entity + " \u00b7 Signed r" + r.rev + " \u00b7 Workpaper r" + x.rev + " \u00b7 " + x.step + (stale.length > 1 ? " \u00b7 " + (stale.length - 1) + " more" : ""), icon: "alert-triangle", tone: "warn",
+    open: function () { select(x.step, x.entity, true); }, discuss: function () { discussCell(x); }
+  } : null);
 };
 
-/* ---- the matrix: steps down, entities across, each cell its state in a word; the open cell stands on a tone step ---- */
+/* ---- the matrix: steps down, entities across, each cell its state in a word; at 640px or less, a list of its steps ---- */
 var TABS = [["all", "All"], ["blocked", "Blocked"], ["review", "Review"], ["stale", "Stale"], ["open", "To do"]];
 var inTab = function (s, t) {
   if (t === "all") return true;
   return ENTS.some(function (e) { var st = stateOf(cellOf(s.id, e.id)); return t === "open" ? st === "open" || st === "in_progress" : st === t; });
 };
-var markCell = function (id) {
-  Array.prototype.forEach.call(byId("ac-rows").querySelectorAll(".ac-row[data-key]"), function (li) {
-    Array.prototype.forEach.call(li.querySelectorAll(".ac-cell"), function (c) { if (li.getAttribute("data-key") === id && c.getAttribute("data-entity") === ENT) c.setAttribute("data-on", ""); else c.removeAttribute("data-on"); });
+var asList = function () { return (listEl.clientWidth || innerWidth) <= 640; };
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
+var rowEls = function () { return Array.prototype.slice.call(listEl.querySelectorAll(".ac-row[data-key]")); };
+var keyOf = function (r) { return r.getAttribute("data-key"); };
+var mark = function () {
+  var all = rowEls(), stop = all.filter(function (r) { return keyOf(r) === S.sel; })[0] || all[0];
+  all.forEach(function (r) {
+    var on = keyOf(r) === S.sel;
+    if (r.tagName === "TR") Array.prototype.forEach.call(r.querySelectorAll(".sk-cell"), function (c) { c.setAttribute("aria-current", String(on && c.getAttribute("data-entity") === ENT)); });
+    else { r.setAttribute("aria-selected", String(on)); r.tabIndex = r === stop ? 0 : -1; }
   });
 };
-var drawList = function (ul, S) {
-  var n = ENTS.length;
-  ul.style.setProperty("--ac-cols", "3.2em minmax(0, 1fr) repeat(" + n + ", 5.6em)");
-  ul.style.setProperty("--ac-cols-n", "minmax(0, 1fr)");
+/** One step for one entity. `loud`: over a third of them would be tinted, so an icon alone says what needs a look. */
+var cellNode = function (s, e, loud) {
+  var st = stateOf(cellOf(s.id, e.id)), b = skEl("button", "sk-cell"); b.type = "button";
+  b.setAttribute("data-entity", e.id); b.setAttribute("data-tone", SIGN[st][1]); b.setAttribute("aria-label", s.title + ", " + e.id + ", " + (st === "na" ? "Not applicable" : WORD[st]));
+  if (loud || !needs(st)) b.setAttribute("data-fine", "");
+  if (st === "na") { b.setAttribute("aria-disabled", "true"); b.tabIndex = -1; }
+  b.append(SIGN[st][0] ? skIcon(SIGN[st][0], SIGN[st][1]) : skEl("span"), skEl("b", null, WORD[st])); return b;
+};
+var drawList = function () {
   var rows = STEPS.filter(function (s) { return inTab(s, S.tab) && matches(S.q, [s.id, s.title].concat(ENTS.map(function (e) { var c = cellOf(s.id, e.id); return c ? [c.preparer, c.reviewer, c.workpaper, WORD[stateOf(c)]].join(" ") : ""; }))); });
-  if (!rows.length) return;
-  ul.append(frameRow("ac-head", [wide(el("span", null, "ID")), "Step"].concat(ENTS.map(function (e) { return wide(el("span", "ac-cell-h", e.id)); }))));
-  rows.forEach(function (s) {
-    var deps = s.depends.length ? "After " + s.depends.join(", ") : null;
-    /* Phone: the entities' states sit under the step, each named; a desk gives each entity its own column. */
-    var compact = el("span", "ac-cells-n"), sid = el("span", "ac-id", s.id); compact.setAttribute("data-narrow-only", ""); sid.setAttribute("data-narrow-only", "");
-    ENTS.forEach(function (e) { var c = cellOf(s.id, e.id), w = el("span", "ac-cell-n"); w.setAttribute("data-entity", e.id); w.append(el("span", "ac-dim", e.id)); w.append(cellTok(c)); compact.append(w); });
-    var nm = name(s.title, [sid, deps]); nm.append(compact);
-    var li = row(s.id, [wide(el("span", "ac-id", s.id)), nm].concat(ENTS.map(function (e) { var w = wide(el("span", "ac-cell")); w.setAttribute("data-entity", e.id); w.append(cellTok(cellOf(s.id, e.id))); return w; })));
-    li.addEventListener("click", function (ev) { var t = ev.target && ev.target.closest && ev.target.closest("[data-entity]"); if (t && t.getAttribute("data-entity")) ENT = t.getAttribute("data-entity"); }, true);
-    ul.append(li);
+  var list = asList(), has = function (r) { return r.id === S.sel; };
+  mxEl.textContent = ""; rowsEl.textContent = ""; listEl.setAttribute("data-mode", list ? "list" : "matrix");
+  noneEl.hidden = !!rows.length; mxEl.hidden = list || !rows.length; rowsEl.hidden = !list || !rows.length;
+  if (!rows.some(has) && !narrow()) S.sel = rows.length ? rows[0].id : null;
+  if (S.sel && !stepOf(S.sel)) S.sel = null;
+  if (list) rows.forEach(function (s) {
+    var r = skEl("div", "sk-row ac-row"), n = skEl("span"), states = ENTS.map(function (e) { return stateOf(cellOf(s.id, e.id)); });
+    var worst = URGENT.concat("in_progress", "open", "signed", "na").filter(function (st) { return states.indexOf(st) >= 0; })[0] || "na";
+    r.setAttribute("role", "option"); r.setAttribute("data-key", s.id);
+    n.append(skEl("span", "sk-t", s.title), skDots(skEl("span", "ac-says ac-dots"), ENTS.map(function (e, i) { var w = skEl("span", null, e.id + " "); w.setAttribute("data-entity", e.id); w.append(stateWord(states[i])); return w; })));
+    r.append(signOf(worst), n); rowsEl.append(r);
   });
+  else if (rows.length) {
+    var live0 = CELLS.filter(function (c) { return stateOf(c) !== "na"; }), loud = live0.filter(function (c) { return needs(stateOf(c)); }).length * 3 > live0.length;
+    var t = skEl("table", "sk-mx"), hr = skEl("tr"), th = skEl("thead"), tb = skEl("tbody"), head = function (words) { var h = skEl("th", null, words); h.scope = "col"; hr.append(h); };
+    t.setAttribute("aria-label", "Close steps by entity"); t.style.setProperty("--ac-n", String(ENTS.length));
+    head("Step"); ENTS.forEach(function (e) { head(e.id); }); th.append(hr);
+    rows.forEach(function (s) {
+      var tr = skEl("tr", "ac-row"), h = skEl("th", null, s.title); tr.setAttribute("data-key", s.id); h.scope = "row";
+      h.append(skDots(skEl("small", "ac-dots"), [s.id].concat(s.depends.length ? "After " + s.depends.join(", ") : []))); tr.append(h);
+      ENTS.forEach(function (e) { var td = skEl("td"); td.append(cellNode(s, e, loud)); tr.append(td); });
+      tb.append(tr);
+    });
+    t.append(th, tb); mxEl.append(t);
+  }
+  mark();
 };
+/* A press on a cell, or on an entity's word in the list, is of that entity; anywhere else on the row, of the one last read. */
+listEl.addEventListener("click", function (ev) {
+  var at = ev.target && ev.target.closest ? ev.target : null, r = at && at.closest(".ac-row[data-key]"), e = r && at.closest("[data-entity]");
+  if (r) select(keyOf(r), e ? e.getAttribute("data-entity") : ENT, true);
+});
+var focusRow = function () { var f = mxEl.querySelector('[aria-current="true"]') || rowsEl.querySelector('[aria-selected="true"]'); if (f) { f.focus(); f.scrollIntoView({ block: "nearest" }); } };
+var step = function (by) {
+  var all = rowEls(); if (!all.length) return;
+  var at = all.findIndex(function (r) { return keyOf(r) === S.sel; }); if (at < 0) at = all.indexOf(document.activeElement);
+  select(keyOf(all[Math.max(0, Math.min(all.length - 1, at + by))]), ENT, false); focusRow();
+};
+listEl.addEventListener("keydown", function (e) {
+  var t = e.target, across = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!t.closest || !t.closest(".ac-row")) return;
+  if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
+  else if (across && t.closest(".sk-cell")) { var i = ENTS.findIndex(function (x) { return x.id === t.getAttribute("data-entity"); }), to = ENTS[i + across]; if (to) { e.preventDefault(); select(keyOf(t.closest(".ac-row")), to.id, false); focusRow(); } }
+  else if (e.key === "Enter" && t.matches(".sk-row")) { e.preventDefault(); select(keyOf(t), ENT, true); }
+});
 
 /* ---- the cell ---- */
 var discussCell = function (c) {
@@ -704,59 +604,106 @@ var signOff = function (c) {
     write("signoffs", "patch", "s-" + freshKey(), { cells: { kind: "signoff", step: c.step, entity: c.entity, by: receipt.by, at: receipt.at, rev: c.rev, workpaper: c.workpaper || null } }, "0").then(function (r) { if (r.ok) done(); });
   });
 };
-var inspect = function (insp, id) {
-  var s = stepOf(id); if (!s) return;
+var linkRows = function (into, title, steps) {
+  var box = skEl("div", "u-insp-links ac-steps");
+  steps.forEach(function (x) {
+    var b = skEl("button", "u-insp-link"), end = skEl("span", "ac-go"); b.type = "button";
+    end.append(stateWord(stateOf(cellOf(x.id, ENT))), skIcon("chevron-right", null, null, 14));
+    b.append(skEl("span", null, x.id), skEl("span", null, x.title), end); b.addEventListener("click", function () { select(x.id, ENT, true); }); box.append(b);
+  });
+  skSec(into, title, String(steps.length)).append(box);
+};
+var shows = function (id) { return !S.sections || S.sections.indexOf(id) >= 0; };
+var entTabs = null;
+var inspect = function (into, id) {
+  var s = stepOf(id);
   /* A board may leave out a step for an entity it does not apply to: the first entity the step has a cell for, else
      the step stands as not applicable, with nothing to sign. */
-  if (!cellOf(id, ENT)) { var has = ENTS.filter(function (x) { return cellOf(id, x.id); })[0]; if (has) ENT = has.id; }
-  var c = cellOf(id, ENT);
-  if (!c) {
-    head(insp, [el("span", "ac-id", s.id), SCOPE.period, tok(WORD.na, TONE.na)], s.title, [], null); markCell(id);
-    ledger(section(insp, "Not applicable"), [["Entities", "None"], ["Depends on", s.depends.join(", ") || null]]);
-    return;
-  }
-  var e = entOf(ENT), st = stateOf(c), r = lastSign(c);
-  var h = head(insp, [el("span", "ac-id", s.id), SCOPE.period, tok(WORD[st], TONE[st])], s.title,
-    [button("Discuss", "pri", function () { discussCell(c); }, "message"), button("Sign off", "quiet", function () { signOff(c); })],
-    function () { more(c); });
-  var acts = h.querySelector(".ac-acts"); if (acts && st !== "review" && st !== "stale") acts.lastChild.setAttribute("disabled", "");
-  var sw = el("div", "ac-ent"), g = seg(sw, "Entity", ENTS.map(function (x) { return [x.id, x.id + " " + WORD[stateOf(cellOf(id, x.id))]]; }), ENT, function (k) { if (cellOf(id, k)) { ENT = k; view.inspect(); } });
-  ENTS.forEach(function (x, i) { if (!cellOf(id, x.id)) g.children[i].setAttribute("disabled", ""); });
-  h.insertBefore(sw, h.querySelector(".ac-acts")); markCell(id);
-  var s0 = section(insp, e.name, e.currency);
-  if (st === "stale") check(s0, "Needs fresh review", [["Signed ", "r" + r.rev], ["Workpaper ", "r" + c.rev], ["By ", r.by]], "fault");
-  if (st === "blocked") check(s0, "Blocked", [["", c.blocker]], "fault");
-  ledger(s0, [["Workpaper", c.workpaper ? c.workpaper + "\u00a0· r" + c.rev : null, true], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Updated", c.updated || null], ["Ledger lock", e.lock], c.task ? ["Task", c.task + (c.task_state ? " · " + c.task_state.replace(/_/g, " ") : "")] : null]);
-  if (c.note) s0.append(el("p", "ac-dim", c.note));
-  if (s.depends.length) section(insp, "Depends on", String(s.depends.length)).append(linkRows(s.depends.map(function (d) { return [d, stepOf(d).title, cellTok(cellOf(d, ENT)), function () { view.select(d, true); }]; })));
+  if (!cellOf(id, ENT)) { var has = ENTS.filter(function (x) { return cellOf(id, x.id); })[0]; if (has) { ENT = has.id; mark(); } }
+  var c = cellOf(id, ENT), st = stateOf(c), e = entOf(ENT), mine = ENTS.filter(function (x) { return cellOf(id, x.id); }).map(function (x) { return { id: x.id, label: x.id + " " + WORD[stateOf(cellOf(id, x.id))] }; });
+  byId("ac-sign").append(signOf(st)); byId("ac-title").textContent = s.title; moreBtn.setAttribute("aria-label", "More for " + id);
+  byId("ac-ents").hidden = !c; moreBtn.hidden = byId("ac-foot").hidden = !c;
+  if (!c) { into.append(skDots(skEl("p", "sk-lead"), [id, SCOPE.period, "Not applicable"])); facts(skSec(into, "Details"), [["Entities", "None"], ["Depends on", s.depends.join(", ") || null]]); return; }
+  if (!entTabs) entTabs = pill.ui.tabs(byId("ac-ents"), { label: "Entity", tabs: mine, active: ENT, onChange: function (k) { ENT = k; mark(); drawInsp(); } });
+  entTabs.update({ tabs: mine, active: ENT });
+  if (st === "review" || st === "stale") acts[1].removeAttribute("disabled"); else acts[1].setAttribute("disabled", "");
+  var r = lastSign(c), before = pending(c);
+  into.append(skDots(skEl("p", "sk-lead"), [id, e.name, e.currency, SCOPE.period].filter(Boolean)));
+  if (st === "stale") facts(skCall(into, "warn", "alert-triangle", "Needs fresh review"), [["Signed", ["r" + r.rev, r.by]], ["Workpaper", "r" + c.rev]]);
+  if (st === "blocked") skCall(into, "fault", "alert-circle", "Blocked").append(skEl("span", null, c.blocker || "No reason given"));
+  if (before.length && (st === "review" || st === "stale")) skCall(into, "info", "clock", "Waiting on").append(skDots(skEl("span"), before.map(function (d) { return d.step + " " + WORD[stateOf(d)]; })));
+  var s0 = skSec(into, "Details");
+  facts(s0, [["Workpaper", c.workpaper ? [c.workpaper, "r" + c.rev] : null], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Updated", c.updated || null], ["Ledger lock", e.lock]].concat(c.task ? [["Task", [c.task].concat(c.task_state ? c.task_state.replace(/_/g, " ") : [])]] : []));
+  if (c.note) s0.append(skEl("p", "ac-note u-muted", c.note));
   var after = STEPS.filter(function (x) { return x.depends.indexOf(id) >= 0; });
-  if (after.length) section(insp, "Needed by", String(after.length)).append(linkRows(after.map(function (x) { return [x.id, x.title, cellTok(cellOf(x.id, ENT)), function () { view.select(x.id, true); }]; })));
-  var s2 = section(insp, "Sign-off receipts", String(c.receipts.length));
-  if (!c.receipts.length) s2.append(el("p", "ac-dim", "None yet"));
-  else { var tl = el("div"); s2.append(tl); pill.ui.timeline(tl, { label: "Sign-offs for " + id + " " + ENT, events: c.receipts.map(function (x, i) { return { id: "r" + i, at: stampOf(x.at), title: "Signed off at r" + x.rev, detail: x.by + (x.rev < c.rev ? " · before r" + c.rev : "") }; }) }); }
-  var before = pending(c);
-  if (before.length && (st === "review" || st === "stale")) check(s2, "Waiting on", [["", before.map(function (d) { return d.step + " " + WORD[stateOf(d)]; }).join(" · ")]], null);
-  linked(insp);
+  if (shows("steps") && s.depends.length) linkRows(into, "Depends on", s.depends.map(stepOf).filter(Boolean));
+  if (shows("steps") && after.length) linkRows(into, "Needed by", after);
+  if (shows("receipts")) {
+    var s2 = skSec(into, "Sign-off receipts", String(c.receipts.length));
+    if (!c.receipts.length) s2.append(skEl("p", "u-muted", "None yet"));
+    else pill.ui.timeline(s2, { label: "Sign-offs for " + id + " " + ENT, events: c.receipts.map(function (x, i) { return { id: "r" + i, at: stampOf(x.at), title: "Signed off at r" + x.rev, detail: x.by + (x.rev < c.rev ? " · before r" + c.rev : "") }; }) });
+  }
+  linked(into);
 };
+var exportCsv = function () { csv("close-board-" + SCOPE.month + ".csv", [["Step", "Title"].concat(ENTS.map(function (e) { return e.id; }))].concat(STEPS.map(function (x) { return [x.id, x.title].concat(ENTS.map(function (e) { return WORD[stateOf(cellOf(x.id, e.id))]; })); }))); };
 var more = function (c) {
-  later(pill.menu([{ id: "copy", label: "Copy cell summary" }, { id: "csv", label: "Export close board CSV" }])).then(function (id) {
+  skMenu(moreBtn, [{ id: "copy", label: "Copy cell summary" }, { id: "csv", label: "Export close board CSV" }]).then(function (id) {
     var s = stepOf(c.step), r = lastSign(c);
     if (id === "copy") copy(c.step + " · " + s.title + " · " + c.entity + " · " + SCOPE.period + " · " + WORD[stateOf(c)] + " · " + (c.workpaper || "") + " r" + c.rev + (r ? " · signed r" + r.rev + " by " + r.by : ""), "Summary copied");
-    else if (id === "csv") csv("close-board-" + SCOPE.month + ".csv", [["Step", "Title"].concat(ENTS.map(function (e) { return e.id; }))].concat(STEPS.map(function (x) { return [x.id, x.title].concat(ENTS.map(function (e) { return WORD[stateOf(cellOf(x.id, e.id))]; })); })));
+    else if (id === "csv") exportCsv();
   });
 };
+/** The actions stay as cells are walked; each is of the one chosen. */
+var withCell = function (run) { return function () { var c = S.sel && cellOf(S.sel, ENT); if (c) run(c); }; };
+var acts = [skButton("Discuss", "pri", withCell(discussCell), { icon: "message" }), skButton("Sign off", "quiet", withCell(signOff))];
+acts.forEach(function (b) { byId("ac-acts").append(b); });
+moreBtn.addEventListener("click", withCell(more));
+byId("ac-csv").addEventListener("click", exportCsv);
 
-var view = null;
-view = Shell({
-  label: "Close board", detail: 460, back: "All steps", search: "Search steps",
-  tabs: function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: t[0] === "all" ? undefined : STEPS.filter(function (s) { return inTab(s, t[0]); }).length }; }); },
-  top: drawTop, onTab: drawTop, list: drawList, inspect: inspect,
-  pid: function (id) { return cellOf(id, ENT) ? id + " " + ENT : id; },
-  more: function (id) { var c = cellOf(id, ENT); if (c) more(c); },
-  foot: function (id) { var c = cellOf(id, ENT); if (!c) return []; var st = stateOf(c); var so = button("Sign off", "quiet", function () { signOff(c); }); if (st !== "review" && st !== "stale") so.setAttribute("disabled", ""); return [button("Discuss", "pri", function () { discussCell(c); }, "message"), so]; },
-  discuss: function (id) { var c = cellOf(id, ENT); if (c) discussCell(c); }
+/* ---- the frame of it all ---- */
+var split = pill.ui.splitPane(splitEl, { label: "Close board", detail: innerWidth < 1200 ? 380 : 460, min: 320, max: 600, fill: true, stack: 860, show: "list", onBack: function () {
+  // Back to the cell, once the kit has looked for a row.
+  Promise.resolve().then(focusRow);
+} });
+var drawInsp = function () {
+  // A section the member folded stays folded as the detail is drawn again.
+  var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  body.textContent = ""; byId("ac-sign").textContent = "";
+  if (!S.sel) {
+    byId("ac-title").textContent = "Pick a step"; byId("ac-ents").hidden = moreBtn.hidden = byId("ac-foot").hidden = true;
+    // The step open on one pane is gone from its source: back to the list, the keyboard too if it was in here.
+    if (narrow() && splitEl.getAttribute("data-show") === "detail") {
+      var had = document.activeElement, first = rowEls()[0]; split.show("list");
+      if (first && had && had.closest && had.closest("#ac-insp")) (first.querySelector(".sk-cell") || first).focus();
+    }
+    return;
+  }
+  inspect(body, S.sel);
+  Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
+};
+var select = function (id, ent, openIt) {
+  S.sel = id; if (ent) ENT = ent; mark(); drawInsp();
+  byId("ac-pane").scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) byId("ac-back").focus(); }
+};
+var tabList = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: t[0] === "all" ? undefined : STEPS.filter(function (s) { return inTab(s, t[0]); }).length }; }); };
+var tabs = pill.ui.tabs(byId("ac-tabs"), { label: "Close board", tabs: tabList(), active: S.tab, onChange: function (t) { S.tab = t; drawList(); drawInsp(); } });
+skSearch({ field: byId("ac-find"), tabs: byId("ac-tabs"), input: byId("ac-q"), button: byId("ac-search"), onInput: function (q) { S.q = q; drawList(); drawInsp(); } });
+document.addEventListener("keydown", function (e) {
+  var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "j") { e.preventDefault(); step(1); }
+  else if (e.key === "k") { e.preventDefault(); step(-1); }
+  else if (e.key === "d" && S.sel && cellOf(S.sel, ENT)) { e.preventDefault(); discussCell(cellOf(S.sel, ENT)); }
 });
-view.redraw();
+var view = { redraw: function () { tabs.update({ tabs: tabList(), active: S.tab }); drawTop(); drawList(); drawInsp(); split.update({}); } };
+var was = "", shape = function () { return asList() + "," + narrow(); };
+addEventListener("resize", function () { var now = shape(); if (now !== was) { was = now; drawList(); drawInsp(); } });
+// A setting changed while it is open: that one alone, so what was filtered here since stays.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) S.tab = p.start; S.sections = p.sections; prefs = p; view.redraw(); });
+findLinks(function () { drawInsp(); });
+view.redraw(); was = shape();
 pill.ready();
 
 /* The sample's own sign-offs, kept in this View's store; never applied over a bound board. */

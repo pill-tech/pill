@@ -1290,6 +1290,7 @@ test("M1: with What changes? open the keys never say Enter Answer; Enter puts th
     const HINT = `(${view(pinned)}?.querySelector('.akv-end > .rq-kh')?.textContent.replace(/\\s+/g, ' ') ?? '')`;
     const PRI = `${view(pinned)}?.querySelector('.akp-answers .btn.pri')`;
     const FIELD = `${view(pinned)}?.querySelector('.akp-req textarea')`;
+    const SEND = `${view(pinned)}?.querySelector('.akp-req-acts > button[data-answers="no"]')`;
     const button = (sel, text) => `[...${view(pinned)}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
 
     step("a session over the pinned ask: Enter Answer");
@@ -1310,6 +1311,33 @@ test("M1: with What changes? open the keys never say Enter Answer; Enter puts th
     await sleep(300);
     assert.equal(askState(app, pinned), "open", "nothing sent");
     assert.ok(!/Enter/.test(await app.run(HINT)), "still no Enter while it is open");
+
+    // Sent with words, then undone: What changes? is drawn again with its send filled (`.btn.pri`), the one state where a
+    // hint that read any filled button would say Enter Answer. Cancel drops the words, so only an Undo gets here.
+    step("sent with words, then Undo: What changes? open again, its send filled, still no Enter");
+    await app.run(`(() => { const f = ${FIELD}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(f, 'Say Monday.'); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await app.until(`${SEND}?.classList.contains('pri')`, 5000);
+    await app.run(`${SEND}.click()`);
+    const UNDO = `[...document.querySelectorAll('.u-toast-item:not([data-leaving]) button')].find((b) => /^Undo/.test(b.textContent.trim()))`;
+    await app.until(`!!${UNDO}`, 15_000);
+    assert.notEqual(askState(app, pinned), "open", "the request sent");
+    await app.run(`${UNDO}.click()`);
+    await app.until(`${SHOWN} === ${J(pinned)} && ${IN_QUEUE} && ${FIELD}?.value === 'Say Monday.'`, 20_000);
+    for (let i = 0; i < 40 && askState(app, pinned) !== "open"; i++) await sleep(250);
+    assert.equal(askState(app, pinned), "open", "taken back");
+    // Its send can be pressed and the keys are drawn (Snooze), so a missing Enter is the hint's own answer.
+    await untilDrawn(app, `!!${SEND}?.classList.contains('pri') && !${SEND}.disabled && /Snooze/.test(${HINT}) && !/Enter/.test(${HINT})`);
+    // Read again on a change in the ask, with the send filled: still nothing said.
+    await app.run(`(() => { const s = document.createElement('span'); ${view(pinned)}.querySelector('.akv-a').append(s); s.remove(); return true; })()`);
+    await untilDrawn(app, `__drawn.frames > 3`);
+    assert.ok(await app.run(`${SEND}.classList.contains('pri') && !${SEND}.disabled`), "the send still filled");
+    assert.ok(!/Enter/.test(await app.run(HINT)), "no Enter with words in What changes?");
+    await settled(app, pinned);
+    await blur(app);
+    await press(app, "Enter");
+    await app.until(`document.activeElement === ${FIELD}`, 3000);
+    await sleep(300);
+    assert.equal(askState(app, pinned), "open", "Enter never sends the words again");
 
     step("Cancel: What changes? closed, Enter Answer again");
     await app.run(button(".akp-req-acts > button", "Cancel"));

@@ -52,6 +52,16 @@ using `BROWSER_USE_API_KEY`.
   reaches whatever sites it is pointed at; that cannot be listed ahead (from
   another machine, the public web alone: below).
 
+## Kept at v0.45.0 (2026-12-31)
+
+v0.45.1 was read in its source and its linux_x64 binary run (SHA-256 `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). It is not taken yet:
+
+- **It would stop a browser held on macOS** ("A browser for another machine or a sandbox", below). v0.45.0 reads where Chrome listens from `DevToolsActivePort`, which on macOS the node writes, naming its own port. v0.45.1 takes the first of that file and Chrome's own line on stderr (`DevTools listening on ws://...`; `native/cdp/chrome.rs`, `wait_for_devtools_endpoint`), and Chrome says its line first. That names Chrome's own port, which Seatbelt lets nothing in the sandbox connect to. Run with a stand-in Chrome that says one port on stderr and another in the file: v0.45.0 connected to the file's, v0.45.1 to the one on stderr. Not run on a Mac.
+- **What else must come with it:**
+  - `poppy join <url> --authorizer <command>` runs any command line through a shell, and signs the browser in to a site: to be blocked, as `plugin` is.
+  - `--capabilities` and `--max-sessions` take a value, and `--observe` and `--smooth-scrolling` may: to be added to what reads its command line (`pill_proto::agent_browser`), with `poppy` among its commands.
+  - `--cdp-headers=<value>` is read in one word too. It is refused in that form already.
+
 ## Residual risks
 
 - `multi_profile: false`: the node keeps each profile's sockets apart

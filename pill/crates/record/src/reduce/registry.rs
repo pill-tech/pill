@@ -347,6 +347,29 @@ pub(crate) fn has_non_hub_desc(conn: &Connection, thread: &str) -> R<bool> {
         .query_row(params![thread, hub], |row| row.get::<_, bool>(0))?)
 }
 
+/// Whether anyone but the hub (a thread or the member) gave a registration
+/// a title of its own: a revision of theirs whose title is not the one
+/// before it, or the first of all. One left out, or said again as it
+/// stood, carries the title before it on, whoever gave that one: from the
+/// thread's first words or the hub's name for it, nobody chose it, however
+/// many such revisions follow and whatever the thread is named since. On
+/// the thread's own primary-key range.
+pub(crate) fn has_non_hub_registration_title(conn: &Connection, thread: &str) -> R<bool> {
+    let hub = serde_json::to_string(&Actor::Hub)?;
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(\
+             SELECT 1 FROM thread_registry_history h \
+             WHERE h.thread_id = ?1 AND h.by_json != ?2 \
+             AND h.title IS NOT (\
+               SELECT p.title FROM thread_registry_history p \
+               WHERE p.thread_id = ?1 AND p.seq < h.seq \
+               ORDER BY p.seq DESC LIMIT 1\
+             ))",
+        )?
+        .query_row(params![thread, hub], |row| row.get::<_, bool>(0))?)
+}
+
 /// The states a project's open thread is in: every one but parked and
 /// archived ([`is_open_state`]). `OPEN_THREADS_WITH_REGISTRATIONS` names
 /// these alone, by their text.
@@ -578,7 +601,7 @@ pub(crate) fn thread_answers_for(conn: &Connection, sender: &ThreadId, row: &Thr
 /// member named it. Returns the revision it stands at and whether it is new.
 fn write(ctx: &mut Ctx, row: &mut Thread, fields: RegFields, reason: Option<RegReason>) -> R<(u32, bool)> {
     let by = ctx.actor.clone();
-    write_with(ctx, row, fields, reason, &by, true, false)
+    write_with(ctx, row, fields, reason, &by, true, true, false)
 }
 
 /// Marks the event of a registration the record wrote from words typed in
@@ -592,8 +615,11 @@ pub(crate) const TYPED: &str = "typed";
 /// [`write`], its revision kept as `by`'s, syncing the thread's title only
 /// when `sync_title`: a thread the record registers itself keeps its title
 /// and who named it, so the small model still names a thread named from
-/// its words. `typed`: its event is marked [`TYPED`], for words of a message
-/// [`typed_in`] the thread alone.
+/// its words. `titled`: the caller gave the title itself, rather than
+/// leaving the one registered; then it is the thread's own even where it
+/// reads as the hub's did. `typed`: its event is marked [`TYPED`], for words
+/// of a message [`typed_in`] the thread alone.
+#[allow(clippy::too_many_arguments)]
 fn write_with(
     ctx: &mut Ctx,
     row: &mut Thread,
@@ -601,6 +627,7 @@ fn write_with(
     reason: Option<RegReason>,
     by: &Actor,
     sync_title: bool,
+    titled: bool,
     typed: bool,
 ) -> R<(u32, bool)> {
     let id = row.id.to_string();
@@ -719,15 +746,24 @@ fn write_with(
     };
     // The sidebar shows what the thread says it does, unless the member
     // named it.
-    if sync_title && row.named_by != NamedBy::Member && row.title != fields.title {
-        row.title = fields.title.clone();
-        row.named_by = NamedBy::Hive;
-        ctx.put(row)?;
-        ctx.emit(
-            EventKind::ThreadRenamed,
-            ctx::row_ref(&*row),
-            json!({ "title": row.title, "named_by": row.named_by }),
-        );
+    if sync_title && row.named_by != NamedBy::Member {
+        let by_hub = matches!(by, Actor::Hub);
+        if row.title != fields.title {
+            row.title = fields.title.clone();
+            row.named_by = NamedBy::Hive;
+            row.title_by_hub = by_hub;
+            ctx.put(row)?;
+            ctx.emit(
+                EventKind::ThreadRenamed,
+                ctx::row_ref(&*row),
+                json!({ "title": row.title, "named_by": row.named_by }),
+            );
+        } else if titled && !by_hub && (row.named_by == NamedBy::Auto || row.title_by_hub) {
+            // The very title it had, now chosen: no rename to tell of.
+            row.named_by = NamedBy::Hive;
+            row.title_by_hub = false;
+            ctx.put(row)?;
+        }
     }
     let mut detail = json!({
         "project": row.project,
@@ -808,7 +844,11 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
         _ => fields_of(&title, &short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
     };
     let note = fields.cut.clone();
-    let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, !summary_only, false)?;
+    // Left out, the registered title names the thread only where someone
+    // gave it: never one taken from the first message or from the hub's
+    // name for the thread, which nobody chose.
+    let sync_title = !summary_only && (titled || (before.is_some() && has_non_hub_registration_title(ctx.conn, id.as_str())?));
+    let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, sync_title, titled, false)?;
     Ok(Output::Registered { thread: id, seq, changed, note })
 }
 
@@ -1048,7 +1088,7 @@ fn auto_register(ctx: &mut Ctx) -> R<()> {
                     continue;
                 }
                 let Some(fields) = auto_fields(&row, &msg.text) else { continue };
-                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, true)?;
+                write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, true)?;
             }
             None => {
                 let current = load(ctx.conn, &id)?;
@@ -1096,7 +1136,7 @@ fn reregister(ctx: &mut Ctx, row: &mut Thread, current: Option<&ThreadRegistrati
         purge(ctx.conn, row.id.as_str())?;
     }
     if let Some(fields) = wanted {
-        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false, true)?;
+        write_with(ctx, row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, true)?;
     }
     Ok(())
 }
@@ -1145,7 +1185,7 @@ fn at_first_turn(ctx: &mut Ctx) -> R<()> {
             None if row.project.is_some() => {
                 // Never marked typed: these may be the hub's words.
                 if let Some(fields) = first_turn_fields(ctx.conn, &row)? {
-                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false)?;
+                    write_with(ctx, &mut row, fields, Some(RegReason::Initial), &Actor::Hub, false, false, false)?;
                 }
             }
             None => {}

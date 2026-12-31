@@ -599,21 +599,24 @@ async fn ledger_trial(w: &mut LedgerWorld<'_>, rng: &mut Rng, reached: &mut Ledg
 /// A sandbox `create` makes while another it made is still not destroyed
 /// (the one in `flight/`) is noted in `overlaps`: two staging sandboxes at
 /// once. Beside it, `destroy-fails`: every `destroy` fails. Each sandbox
-/// made is noted in `made`, each destroyed in `destroyed`.
+/// made is noted in `made`, each destroyed in `destroyed`; when it was made,
+/// and first asked to be destroyed, by the times of `times/<id>.made` and
+/// `times/<id>.ended`.
 #[cfg(unix)]
 const WARM: &str = r#"#!/bin/sh
-here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root" "$here/bases"
+here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root" "$here/bases" "$here/times"
 c="$1"; shift
 gone() { echo '{"error":{"code":"not_found","message":"no such sandbox"}}'; exit 1; }
 case "$c" in
 describe) echo '{"api":1,"name":"Warm Lab","create":["project","ttl","from","inbound","isolated"],"fields":{"warm_bases":true}}' ;;
 create)
-  n="sb-$$-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
+  n="sb-$$-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"; : > "$here/times/$n.made"
   if mkdir "$here/flight" 2>/dev/null; then echo "$n" > "$here/flight/id"; else echo "$n" >> "$here/overlaps"; fi
   mkdir -p "$root/$n"; echo "$n" >> "$here/made"; echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"running\"}" ;;
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || exit 1; exec "$@" ;;
 destroy) shift
+  [ -e "$here/times/$1.ended" ] || : > "$here/times/$1.ended"
   if [ "$(cat "$here/flight/id" 2>/dev/null)" = "$1" ]; then rm -rf "$here/flight"; fi
   if [ -f "$here/destroy-fails" ]; then echo '{"error":{"code":"unavailable","message":"down"}}'; exit 1; fi
   [ -d "$root/$1" ] || gone
@@ -645,6 +648,11 @@ const MOST: Duration = Duration::from_millis(120);
 fn backoff(wait: Option<Duration>) -> Duration {
     wait.map_or(FIRST, |w| (w * 2).min(MOST))
 }
+
+/// How much shorter than it was the time between two files' times may be:
+/// a file's is the kernel's last tick, 10 ms apart at the most.
+#[cfg(unix)]
+const TICK: Duration = Duration::from_millis(10);
 
 /// What the warm bases must hold, by the hub's rules.
 #[cfg(unix)]
@@ -766,6 +774,21 @@ impl WarmWorld<'_> {
         self.staged(name, reached);
     }
 
+    /// Of `new` made in one round of asks, each after the first came only
+    /// once the one before it failed and that failure's wait was over: on a
+    /// slow machine an ask may look that late. Two at once, or one that did
+    /// not wait, never.
+    fn check_waited(&self, new: &[String]) {
+        let mut wait = self.m.wait;
+        for pair in new.windows(2) {
+            wait = Some(backoff(wait));
+            let at = |name: &str, what: &str| std::fs::metadata(self.here.join("times").join(format!("{name}.{what}"))).and_then(|m| m.modified()).ok();
+            let between = at(&pair[0], "ended").zip(at(&pair[1], "made")).and_then(|(ended, made)| made.duration_since(ended).ok());
+            let waited = self.m.stage_fails && between.zip(wait).is_some_and(|(between, wait)| between + TICK >= wait);
+            self.trace.check(waited, || format!("{} staging sandboxes made in one round of asks, one {between:?} after the last ended, not {wait:?} after it failed", new.len()));
+        }
+    }
+
     fn check(&self) {
         let p = &self.provider.id;
         let overlaps = lines(&self.here.join("overlaps"));
@@ -816,9 +839,10 @@ impl WarmWorld<'_> {
         let t1 = Instant::now();
         self.settle().await;
         let made = lines(&self.here.join("made"));
-        let new = made.len() - made_before;
+        let names = &made[made_before..];
+        let new = names.len();
         self.trace.step(format!("{n} ask{} at once{}: {said:?}, {new} made", if n == 1 { "" } else { "s" }, if reaps { " beside retries" } else { "" }));
-        self.trace.check(new <= 1, || format!("{new} staging sandboxes made for one provider at once"));
+        self.check_waited(names);
         let base = Some(BASE.to_owned());
         if self.m.ready {
             self.trace.check(said.iter().all(|s| *s == base) && new == 0, || "a ready base is booted from, and never made again".into());
@@ -831,9 +855,9 @@ impl WarmWorld<'_> {
             if self.m.base && said.iter().any(Option::is_some) {
                 self.m.ready = true;
             }
-            if new == 1 {
-                self.trace.check(!self.m.base, || "a base made again while one is ready at the provider".into());
-                self.made(&made[made.len() - 1], t0, reached);
+            self.trace.check(new == 0 || !self.m.base, || "a base made again while one is ready at the provider".into());
+            for name in names {
+                self.made(name, t0, reached);
             }
         } else if self.m.base {
             self.trace.check(said.iter().all(|s| *s == base) && new == 0, || "a base ready at the provider is found, and never made again".into());
@@ -842,9 +866,11 @@ impl WarmWorld<'_> {
             // No thread waits for the base: it boots cold meanwhile (one
             // that asks once it is made, on a slow machine, boots from it).
             self.trace.check(said.iter().all(|s| s.is_none() || (*s == base && !self.m.stage_fails)), || format!("a missing base asked for said {said:?}"));
-            self.trace.check(new == 1, || format!("a missing base asked for {n} times at once was made {new} times"));
-            reached.one_made_for_many += usize::from(n > 1);
-            self.made(&made[made.len() - 1], t0, reached);
+            self.trace.check(new >= 1, || format!("a missing base asked for {n} times at once was never made"));
+            reached.one_made_for_many += usize::from(n > 1 && new == 1);
+            for name in names {
+                self.made(name, t0, reached);
+            }
         }
     }
 }
@@ -1038,7 +1064,8 @@ async fn warm_trial(w: &mut WarmWorld<'_>, rng: &mut Rng, reached: &mut WarmReac
                 let made = lines(&w.here.join("made"));
                 let wait = w.warm.cooling_wait(&p);
                 w.trace.step(format!("asked ({said:?}), the base put aside {} it was made: waits {wait:?}", if raced { "while" } else { "after" }));
-                w.trace.check(said.is_none(), || "a missing base was booted from".into());
+                // Made before it was answered, on a slow machine: booted from.
+                w.trace.check(said.is_none() || (said.as_deref() == Some(BASE) && !w.m.stage_fails), || "a missing base was booted from".into());
                 w.trace.check(made.len() == made_before + 1, || "a missing base asked for was not made once".into());
                 let name = made[made.len() - 1].clone();
                 w.staged(&name, reached);

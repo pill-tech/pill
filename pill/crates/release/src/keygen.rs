@@ -10,13 +10,13 @@
 //! The program is, in order:
 //!
 //! 1. `PILL_SSH_KEYGEN`, when set and not empty;
-//! 2. on macOS, Homebrew's, the first of [`HOMEBREW`] that exists;
+//! 2. on macOS, Homebrew's, the first of [`HOMEBREW`] that is an executable
+//!    file;
 //! 3. `ssh-keygen` on `PATH`.
 //!
-//! One given by name alone (3, or a bare name in 1) is looked up here, in
-//! the absolute folders on `PATH`, and run by the path found: left to the
-//! system, an empty or relative entry would run one from the folder
-//! `pill-release` was started in.
+//! One given by name alone (3, or a bare name in 1) is looked up in the
+//! absolute folders on `PATH` alone, and run by the path found
+//! ([`crate::programs`]).
 //!
 //! Checking a signature needs none of this: [`crate::sshsig`] checks
 //! YubiKey signatures itself, and any `ssh-keygen -Y verify` checks them
@@ -24,6 +24,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+use crate::programs::{located, runs};
 
 /// The variable naming the `ssh-keygen` to sign with.
 pub const ENV: &str = "PILL_SSH_KEYGEN";
@@ -58,32 +60,6 @@ pub fn resolve(env: Option<&OsStr>, macos: bool, path: Option<&OsStr>, runs: imp
 /// The `ssh-keygen` to sign with on this machine: run it by this very path.
 pub fn ssh_keygen() -> Result<PathBuf, String> {
     resolve(std::env::var_os(ENV).as_deref(), cfg!(target_os = "macos"), std::env::var_os("PATH").as_deref(), runs)
-}
-
-/// Whether `path` is a file that may be run. One that may not is passed over
-/// on `PATH`, as the system does.
-fn runs(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    path.is_file()
-}
-
-/// Where `program` runs from: itself when it names a path, else the first
-/// match in the absolute folders on `path` (a `PATH` value); an empty or
-/// relative one would be looked up from the folder this happens to run in.
-pub fn located(program: &Path, path: Option<&OsStr>, runs: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    if program.components().count() > 1 {
-        return Some(program.to_path_buf());
-    }
-    let mut name = program.to_path_buf();
-    if cfg!(windows) && name.extension().is_none() {
-        name.set_extension("exe");
-    }
-    std::env::split_paths(path?).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&name)).find(|p| runs(p))
 }
 
 /// What to say when signing with `program`, as [`ssh_keygen`] gave it,
@@ -158,14 +134,6 @@ mod tests {
     fn elsewhere_it_is_ssh_keygen_on_path() {
         let (dir, program) = folder("a");
         assert_eq!(resolve(None, false, Some(dir.as_os_str()), |_| true), Ok(program));
-    }
-
-    #[test]
-    fn a_program_is_located_in_absolute_folders_alone() {
-        let (good, program) = folder("a");
-        let located = |path: OsString| located(Path::new("ssh-keygen"), Some(&path), |_| true);
-        assert_eq!(located(std::env::join_paths(relative()).unwrap()), None);
-        assert_eq!(located(std::env::join_paths(relative().iter().chain([&good])).unwrap()), Some(program));
     }
 
     #[test]

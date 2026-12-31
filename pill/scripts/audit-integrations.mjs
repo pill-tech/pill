@@ -4315,7 +4315,8 @@ function summarize(entries) {
     invalid: entries.filter((e) => e.errors.length).length,
     vulnerable: entries.filter((e) => e.advisory?.hits.length).length,
     lookupFailed: entries.filter((e) => e.advisory?.errors.length).length,
-    osvOnly: entries.filter((e) => e.advisory?.notRead).length,
+    // Not one whose OSV lookup failed too: nothing answered for it.
+    osvOnly: entries.filter((e) => e.advisory?.notRead && !e.advisory.errors.length).length,
     updates: entries.filter((e) => e.update).length,
   };
 }
@@ -4350,7 +4351,7 @@ function advisoryCell(e, offline) {
     if (e.manifest.runtime?.mode === 'remote_mcp') return 'hosted, not tracked';
     return auditedVersion(e) ? 'not tracked' : 'no version to check';
   }
-  const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${h.note})` : ''}`);
+  const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${codeCell(h.note)})` : ''}`);
   const cleared = (a.notAffected ?? []).map((h) => `not affected: [${h.id}](${h.url}) (${h.note})`);
   if (a.errors.length) return `**unknown**: ${a.errors.map(errorCell).join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
   const notRead = a.notRead ? [`GitHub's not read: ${a.notRead}`] : [];
@@ -5019,28 +5020,29 @@ async function selfTest() {
     return { ok: false, status: 404, json: { message: 'Not Found' } };
   };
   const other = 'f'.repeat(40);
-  let tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: tgRev } } }));
-  ok(tp === null, `a lightweight tag v3.5.33 at git_rev passes (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: tgRev } } }));
+  const tgVersion = tgManifest.install.version;
+  let tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'commit', sha: tgRev } } }));
+  ok(tp === null, `a lightweight tag v${tgVersion} at git_rev passes (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: tgRev } } }));
   ok(tp === null, `an annotated tag is dereferenced to its commit (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}3.5.33`]: { object: { type: 'commit', sha: tgRev } } }));
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}${tgVersion}`]: { object: { type: 'commit', sha: tgRev } } }));
   ok(tp === null, `a tag without the v prefix is found too (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: other } } }));
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'commit', sha: other } } }));
   ok(tp?.error?.includes(other) && tp.error.includes('new version'), `a tag at another commit is an error (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: other } } }));
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'tag', sha: 'a'.repeat(40) } }, ['https://api.github.com/repos/chigwell/telegram-mcp/git/tags/' + 'a'.repeat(40)]: { object: { type: 'commit', sha: other } } }));
   ok(tp?.error?.includes(other), `an annotated tag at another commit is an error (${JSON.stringify(tp)})`);
   tp = await gitTagProblem(tgManifest, tagHttp({}));
-  ok(tp?.error?.includes('no tag v3.5.33'), `a missing tag is an error, never a pass (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: new Error('ECONNRESET') }));
+  ok(tp?.error?.includes(`no tag v${tgVersion}`), `a missing tag is an error, never a pass (${JSON.stringify(tp)})`);
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: new Error('ECONNRESET') }));
   ok(tp?.lookup && !tp.error, `an unread tag is a failed lookup (${JSON.stringify(tp)})`);
-  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'tag', sha: 'a'.repeat(40) } } }));
+  tp = await gitTagProblem(tgManifest, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'tag', sha: 'a'.repeat(40) } } }));
   ok(tp?.lookup, `an unreadable tag object is a failed lookup (${JSON.stringify(tp)})`);
   ok(await gitTagProblem({ id: 'dev.pill.x', install: { strategy: 'uv', package_spec: 'x', version: '1.0.0' } }, tagHttp({})) === null, 'a PyPI install has no tag to bind');
   const tagEntries = [{ folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] }];
-  await gitTagChecks(tagEntries, tagHttp({ [`${REF}v3.5.33`]: { object: { type: 'commit', sha: other } } }));
+  await gitTagChecks(tagEntries, tagHttp({ [`${REF}v${tgVersion}`]: { object: { type: 'commit', sha: other } } }));
   ok(tagEntries[0].errors.length === 1 && summarize(tagEntries).invalid === 1 && exitCode(summarize(tagEntries), { offline: false, failOnAdvisory: false }) === 1, 'a tag mismatch makes the entry invalid (exit 1)');
   const tagDown = [{ folder: 'telegram', manifest: tgManifest, errors: [], warnings: [] }];
-  await gitTagChecks(tagDown, tagHttp({ [`${REF}v3.5.33`]: new Error('ECONNRESET') }));
+  await gitTagChecks(tagDown, tagHttp({ [`${REF}v${tgVersion}`]: new Error('ECONNRESET') }));
   ok(!tagDown[0].errors.length && exitCode(summarize(tagDown), { offline: false, failOnAdvisory: false }) === 4, 'an unread tag exits 4, never 0');
   // P1-1 (#21780): built-ins sharing a program pin the same install.
   const ncFiles = JSON.parse(readFileSync(join(ROOT, 'nextcloud-files', 'pill-plugin.json'), 'utf8'));
@@ -5412,13 +5414,23 @@ async function selfTest() {
   ]) ok(httpProblem({ status: 403, json: { message: said } }) === `HTTP 403 (${want})`, `an error leaves out addresses and ids, and nothing else (${httpProblem({ status: 403, json: { message: said } })})`);
   {
     // Whatever is left is code in both cells of the public issue.
-    const said = 'see https://x.test #7 o/r#12 **b** &#64;name';
+    const said = `see https://x.test #7 o/r#12 **b** &#64;name ${'x'.repeat(150)}`;
     const cells = [entry('c', { name: 'C' })];
     cells[0].upstreamError = `https://api.github.com/x: ${httpProblem({ status: 403, json: { message: said } })}`;
     await advisories(cells, async (url) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : { ok: false, status: 403, json: { message: said } }));
     const line = markdown(cells, false).split('\n').find((l) => l.startsWith('| C |'));
     const bare = line.replace(/`[^`]*`/g, '');
-    ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code in the upstream and advisory cells (${line})`);
+    ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code, and whole, in the upstream and advisory cells (${line})`);
+    ok(errorCell('x'.repeat(500)) === `\`${'x'.repeat(400)}\``, 'an error keeps its first 400 characters');
+  }
+  // So is what an advisory says of its versions, when it cannot be read.
+  for (const [field, about] of [['patched_versions', 'patched versions'], ['vulnerable_version_range', 'range term']]) {
+    const said = 'see @someone #7 | https://y.test';
+    const e = entry('c', { name: 'C' });
+    await advisories([e], async (url) => ({ ok: true, status: 200, json: url.includes('osv.dev') ? { results: [{}] } : [{ ghsa_id: 'GHSA-1', html_url: 'https://github.com/advisories/GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'c' }, [field]: said }] }], next: null }));
+    const line = markdown([e], false).split('\n').find((l) => l.startsWith('| C |'));
+    const bare = line.replace(/`[^`]*`/g, '').replace('[GHSA-1](https://github.com/advisories/GHSA-1)', '');
+    ok(e.advisory.hits[0]?.note.includes(said) && line.includes(`\`cannot read the ${about} "see @someone #7 https://y.test"\``) && !/https?:|#|@/.test(bare) && bare.split('|').length === 8, `an advisory's unreadable ${about} is code in its cell (${line})`);
   }
   // An IP allow list refuses the token, not the request: only that refusal
   // is asked again without it, and then so is the rest of that owner.
@@ -5524,6 +5536,13 @@ async function selfTest() {
     }
     r = await look(answers(404, { vulns: [{ id: 'OSV-1' }] }));
     ok(r.code === 2 && r.cell.includes('OSV-1') && r.cell.includes('not public'), 'an OSV advisory on a private upstream still counts');
+    {
+      // With OSV down as well nothing answered, so it is failed and no more.
+      const e = entry('a');
+      r = await look(async (url) => (url.includes('osv.dev') ? { ok: false, status: 500, json: null } : answers(404)(url)), e);
+      const s = summarize([e]);
+      ok(r.code === 4 && r.a.notRead && s.lookupFailed === 1 && s.osvOnly === 0, `a private upstream OSV failed for is not counted as answered (${s.lookupFailed} failed, ${s.osvOnly} by OSV alone)`);
+    }
     ok((await look(answers(404), entry('a'), {})).code === 4 && (await look(answers(404), entry('b'))).code === 4, 'any other 404 is a failed lookup');
     ok((await look(answers(404), entry('a', { upstream_repo: 'https://github.com/o/moved' }))).code === 4, 'a 404 from another repository than the rule names is a failed lookup');
     ok((await look(answers(403))).code === 4 && (await look(answers(500))).code === 4 && (await look(down)).code === 4, 'another error on a private upstream is a failed lookup');

@@ -3188,6 +3188,160 @@ mod tests {
         }
     }
 
+    /// #37836: a repository the thread's writer made to lead out of the
+    /// thread's own folder, by each way git has (a `.git` or `commondir` file,
+    /// a working tree the config names, a borrowed store, a link or a hard link
+    /// in the Git folder), as it is and with no race: a publish, a base check and a fetch
+    /// tell nothing of the repository outside and change nothing in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_made_to_lead_out_tells_and_changes_nothing_outside() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new("leads-out");
+        let (own, outside) = (&f.own, f.root.join("src"));
+        let git_of = |name: &str| own.join(name).join(".git");
+        let out = |inside: &str| outside.join(".git").join(inside);
+        sh(&outside, &["remote", "add", "origin", "https://example.com/hidden.git"]);
+        let victim = f.root.join("victim");
+        std::fs::write(&victim, "kept\n").unwrap();
+        let mut bads: Vec<&str> = Vec::new();
+
+        // The `.git` of a folder, or the `commondir` in one, another's.
+        std::fs::create_dir_all(own.join("gitfile")).unwrap();
+        std::fs::write(git_of("gitfile"), format!("gitdir: {}\n", out("").display())).unwrap();
+        std::fs::create_dir_all(git_of("common")).unwrap();
+        std::fs::write(git_of("common").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(git_of("common").join("commondir"), format!("{}\n", out("").display())).unwrap();
+        bads.extend(["gitfile", "common"]);
+
+        // A working tree the config names: outside, or one whose `.git` is
+        // another's.
+        std::fs::create_dir_all(own.join("hop-tree")).unwrap();
+        std::fs::write(git_of("hop-tree"), format!("gitdir: {}\n", out("").display())).unwrap();
+        for (name, tree) in [("worktree", outside.clone()), ("hop", own.join("hop-tree"))] {
+            repo_with_origin(&own.join(name), None);
+            sh(&own.join(name), &["config", "core.worktree", tree.to_str().unwrap()]);
+            bads.push(name);
+        }
+
+        // A store borrowed from outside, with a branch at a commit of it: by
+        // its path, by one in between, quoted, and by names git reads whole
+        // (a space or a `\r` at the end).
+        symlink(out("objects"), own.join("store ")).unwrap();
+        symlink(out("objects"), own.join("store\r")).unwrap();
+        repo_with_origin(&own.join("mid"), None);
+        std::fs::write(git_of("mid").join("objects/info/alternates"), format!("{}\n", out("objects").display())).unwrap();
+        for (name, line) in [
+            ("alt", out("objects").display().to_string()),
+            ("alt-mid", "../../../mid/.git/objects".to_owned()),
+            ("alt-quoted", format!("\"{}\"", out("objects").display())),
+            ("alt-space", own.join("store ").display().to_string()),
+            ("alt-cr", own.join("store\r").display().to_string()),
+        ] {
+            repo_with_origin(&own.join(name), None);
+            std::fs::write(git_of(name).join("objects/info/alternates"), format!("{line}\n")).unwrap();
+            std::fs::create_dir_all(git_of(name).join("refs/heads/feat")).unwrap();
+            std::fs::write(git_of(name).join("refs/heads/feat/n"), format!("{}\n", f.c1)).unwrap();
+            std::fs::write(git_of(name).join("refs/heads/main"), format!("{}\n", f.b0)).unwrap();
+            bads.push(name);
+        }
+
+        // A link in the Git folder that leads out: to what is read, to what a
+        // fetch writes, and to nothing yet.
+        for (name, inside, to) in [
+            ("config", "config", out("config")),
+            ("refs", "refs", out("refs")),
+            ("heads", "refs/heads", out("refs/heads")),
+            ("dangling", "refs/pill", out("refs/pill")),
+            ("objects", "objects", out("objects")),
+            ("pack", "objects/pack", out("objects/pack")),
+            ("loose", "objects/ab/cdef0123456789abcdef0123456789abcdef01", out("HEAD")),
+            ("logs", "logs", out("logs")),
+            ("fetch-head", "FETCH_HEAD", victim.clone()),
+            ("shallow", "shallow", victim.clone()),
+            ("packed-refs", "packed-refs", victim.clone()),
+        ] {
+            repo_with_origin(&own.join(name), None);
+            let at = git_of(name).join(inside);
+            let _ = std::fs::remove_dir_all(&at);
+            let _ = std::fs::remove_file(&at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            symlink(&to, &at).unwrap();
+            bads.push(name);
+        }
+        // A file a fetch writes in as it is, a log or `FETCH_HEAD`, that is one
+        // outside too, by a hard link.
+        for (name, inside) in [("hard-log", "logs/refs/pill/handoffs/feat/n"), ("hard-head-log", "logs/HEAD"), ("hard-fetch-head", "FETCH_HEAD")] {
+            repo_with_origin(&own.join(name), None);
+            let at = git_of(name).join(inside);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::hard_link(&victim, &at).unwrap();
+            bads.push(name);
+        }
+
+        // Each way is one: by git alone, these have the commit outside.
+        for led in ["gitfile", "common", "alt", "alt-mid", "alt-quoted", "alt-space", "alt-cr"] {
+            assert_eq!(sh(&own.join(led), &["rev-parse", "refs/heads/feat/n^{commit}"]), f.c1, "{led}");
+        }
+        assert_eq!(sh(&own.join("hop-tree"), &["rev-parse", "feat/n"]), f.c1);
+
+        let before = all_of(&outside);
+        for bad in bads {
+            for commit in [None, Some(f.c1.clone())] {
+                let order = GitBundleExport { id: "e".into(), thread: thread(), folder: Some(bad.into()), branch: Some("feat/n".into()), commit, base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false };
+                let said = export_by(git(), &f.dir, own, &order);
+                assert!(said.is_err(), "{bad}: published {said:?}");
+            }
+            let order = GitBundleCheckBase { id: "b".into(), thread: thread(), folder: Some(bad.into()), base_commit: f.b0.clone(), prerequisites: vec![f.c1.clone()] };
+            let said = check_base_by(git(), own, &order);
+            if let Ok(said) = &said {
+                assert!(!said.has_base && said.known_commits.is_empty() && said.head_commit.is_none() && said.origin_url.is_none(), "{bad}: told {said:?}");
+            }
+            for (checkout, target_ref) in [(false, format!("{GIT_HANDOFF_REF_PREFIX}feat/n")), (false, "refs/heads/landed".to_owned()), (true, format!("{GIT_HANDOFF_REF_PREFIX}feat/n"))] {
+                let done = within_for_fetch(own, Some(bad)).and_then(|target| apply_to(&f.dir, own, &target, false, &f.order(&f.bundle_sha256, checkout, &f.c1, &target_ref)));
+                assert!(done.is_err(), "{bad}: fetched into {target_ref}: {done:?}");
+                assert_eq!(all_of(&outside), before, "{bad}: nothing outside is made or changed ({done:?})");
+                assert_eq!(std::fs::read_to_string(&victim).unwrap(), "kept\n", "{bad}: nor written through a link ({done:?})");
+            }
+        }
+    }
+
+    /// A worktree of the member's checkout, as a thread has it, whose `.git`
+    /// is made to name the checkout's own Git folder, or another worktree's.
+    #[cfg(unix)]
+    #[test]
+    fn a_worktrees_git_file_forged_to_name_anothers_is_refused() {
+        let f = Fixture::new("forged");
+        let member = f.root.join("member");
+        sh(&f.root, &["clone", "-q", "-b", "main", f.root.join("src").to_str().unwrap(), "member"]);
+        std::fs::create_dir_all(f.root.join("thread")).unwrap();
+        let (tree, other) = (f.root.join("thread/tree"), f.root.join("thread/other"));
+        for (branch, at) in [("pill/t", &tree), ("pill/o", &other)] {
+            sh(&member, &["worktree", "add", "-q", "-b", branch, at.to_str().unwrap()]);
+        }
+        let check = |own: &Path, folder: Option<&str>| check_base_by(git(), own, &GitBundleCheckBase { id: "b".into(), thread: thread(), folder: folder.map(str::to_owned), base_commit: f.b0.clone(), prerequisites: vec![] });
+        assert!(check(&tree, None).unwrap().has_base, "its own is read");
+        let export = |own: &Path, folder: Option<&str>| export_by(git(), &f.dir, own, &GitBundleExport { id: "e".into(), thread: thread(), folder: folder.map(str::to_owned), branch: None, commit: Some(f.b0.clone()), base: None, max_bytes: GIT_HANDOFF_BUNDLE_MOST, skip_dirty: false });
+        let kept = std::fs::read_to_string(tree.join(".git")).unwrap();
+        let before = all_of(&member);
+        let mut order = f.good();
+        order.bridge = None;
+        let forgeries = [member.join(".git"), member.join(".git/worktrees/other")];
+        for forged in &forgeries {
+            for (own, folder) in [(tree.clone(), None), (tree.clone(), Some("sneak")), (f.own.clone(), Some("sneak"))] {
+                let at = folder.map_or(own.clone(), |folder| own.join(folder));
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::write(at.join(".git"), format!("gitdir: {}\n", forged.display())).unwrap();
+                let what = format!("{} in {}", forged.display(), at.display());
+                assert!(check(&own, folder).is_err(), "{what}: checked");
+                assert!(export(&own, folder).is_err(), "{what}: published");
+                assert!(within_for_fetch(&own, folder).and_then(|target| apply_to(&f.dir, &own, &target, false, &order)).is_err(), "{what}: fetched into");
+                assert_eq!(all_of(&member), before, "{what}: nothing of the member's is changed");
+                std::fs::write(tree.join(".git"), &kept).unwrap();
+            }
+        }
+    }
+
     /// The same by chance: a folder swapped for a link and back all the while.
     #[cfg(unix)]
     #[test]

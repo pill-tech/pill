@@ -59,6 +59,9 @@ pub struct SidebarPages {
     /// Whether Views' settings are offered here
     /// ([`VIEW_CUSTOMIZE_FEATURE`]).
     customize: bool,
+    /// Whether an edited built-in View's updates, and its reset, are
+    /// ([`STOCK_VIEW_EDITS_FEATURE`]).
+    stock_edits: bool,
 }
 
 impl SidebarPages {
@@ -72,23 +75,32 @@ impl SidebarPages {
             gc: Arc::default(),
             kit: pill_proto::SIDEBAR_PAGE_KIT_LEAST,
             customize: false,
+            stock_edits: false,
         }
     }
 
     /// The same, offering the kit a hub that says `features` does: the
     /// newest where it says [`VIEWS_KIT_3_FEATURE`], else
     /// [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`]. Views' settings with it, where
-    /// it says [`VIEW_CUSTOMIZE_FEATURE`].
+    /// it says [`VIEW_CUSTOMIZE_FEATURE`], and edited built-in Views' updates,
+    /// where [`STOCK_VIEW_EDITS_FEATURE`].
     pub fn with_kit(mut self, features: &[String]) -> SidebarPages {
         let says = |id: &str| features.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(id));
         self.kit = if says(VIEWS_KIT_3_FEATURE) { pill_proto::SIDEBAR_PAGE_KIT_VERSION } else { pill_proto::SIDEBAR_PAGE_KIT_LEAST };
         self.customize = says(VIEW_CUSTOMIZE_FEATURE);
+        self.stock_edits = says(STOCK_VIEW_EDITS_FEATURE);
         self
     }
 
     /// Whether Views' settings are offered here.
     pub fn customizes(&self) -> bool {
         self.customize
+    }
+
+    /// Whether an edited built-in View is offered updates here, and any one a
+    /// reset.
+    pub fn updates_edited(&self) -> bool {
+        self.stock_edits
     }
 
     /// The newest kit a View may be published with here.
@@ -121,6 +133,11 @@ impl SidebarPages {
         self.stock().get(blob).copied()
     }
 
+    /// The newest version of a template this release ships.
+    pub fn stock_template(&self, template_id: &str) -> Option<&'static crate::stock_views::StockViewSpec> {
+        self.stock().values().filter(|spec| spec.template_id == template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default()).copied()
+    }
+
     /// Whether a bundle can be served: kept, or a stock View's this release
     /// ships (an embedded one never copied to say so).
     fn has_bundle(&self, blob: &str) -> bool {
@@ -132,7 +149,7 @@ impl SidebarPages {
     /// View, or one whose template no longer ships.
     pub fn move_refusal(&self, page: &pill_proto::SidebarPage, home: bool) -> Option<String> {
         let origin = page.origin.as_ref()?;
-        let spec = self.stock().values().filter(|spec| spec.template_id == origin.template_id).max_by_key(|spec| pill_proto::sidebar_page_semver(spec.template_version).unwrap_or_default())?;
+        let spec = self.stock_template(&origin.template_id)?;
         crate::stock_views::scope_refusal(spec, home)
     }
 
@@ -252,6 +269,15 @@ impl Staged {
         pages.touch(blob)
     }
 
+    /// Has the stock bundle a View's edits were carried to kept once the
+    /// command is taken, though it is live nowhere: the next update is worked
+    /// out from it, whatever a later release ships.
+    fn keep_base(&mut self, pages: &Pages, spec: &crate::stock_views::StockViewSpec) {
+        if !self.touch(pages, &crate::stock_views::bundle_sha256(spec)) {
+            self.stage(pages, spec.html.to_owned());
+        }
+    }
+
     /// Whether it holds anything to write.
     pub fn is_empty(&self) -> bool {
         self.writes.is_empty() && self.touches.is_empty()
@@ -349,12 +375,48 @@ pub fn prepare(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>, com
 /// slots, its live bundle and the kit that is stamped with ([`stage`] reads
 /// it, only for a publish the caller may make there). What a publish that
 /// leaves out its `contracts` or its bundle is linted against, and takes its
-/// kit from.
+/// kit from; and what the View was made of, for one that takes an update or
+/// is reset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptView {
     pub slots: Vec<String>,
     pub bundle_sha256: String,
     pub kit_version: u32,
+    /// The stock View it was made of, its own slots said
+    /// ([`pill_proto::SidebarPage::base_contracts`]).
+    pub origin: Option<pill_proto::SidebarPageOrigin>,
+    /// It sits on Home's sidebar.
+    pub home: bool,
+}
+
+/// `takes_update` settled: the version of a View's template it names, as this
+/// release ships it, forked, with its own slots. The one it ships, or none: a
+/// View never says it is of a version nobody here can check.
+fn settle_update(pages: &SidebarPages, staged: &mut Staged, up: &mut pill_proto::SidebarPageUpsert, kept: Option<&KeptView>) -> Result<(), Rejected> {
+    let Some(version) = &up.takes_update else { return Ok(()) };
+    if !pages.updates_edited() {
+        return Err(Rejected::not_allowed(STOCK_VIEW_EDITS_NOT_OFFERED));
+    }
+    if up.html.is_none() && up.bundle_sha256.is_empty() {
+        return Err(refused("`takes_update` says which built-in version the page you send carries the edits to: send its `html` too"));
+    }
+    // No View there this caller may publish to: the record's to say.
+    let Some(kept) = kept else { return Ok(()) };
+    let Some(origin) = &kept.origin else { return Err(refused("`takes_update` is for a View made from a built-in one: publish without it")) };
+    let Some(spec) = pages.stock_template(&origin.template_id) else { return Err(refused(format!("`takes_update`: this hub ships no `{}` any more: publish without it", origin.template_id))) };
+    if *version != spec.template_version {
+        return Err(refused(format!("`takes_update` is `{}`, the version of `{}` this hub ships", spec.template_version, spec.template_id)));
+    }
+    // Rolled back past the version it is made of, this hub has no update for it.
+    if pill_proto::sidebar_page_semver(spec.template_version).map_err(refused)? < pill_proto::sidebar_page_semver(&origin.template_version).map_err(refused)? {
+        return Err(refused(pill_proto::sidebar_page_update_older(spec.template_version, &origin.template_version)));
+    }
+    if let Some(why) = crate::stock_views::scope_refusal(spec, kept.home).or_else(|| crate::stock_views::kit_refusal(spec, pages.kit)) {
+        return Err(refused(why));
+    }
+    staged.keep_base(&pages.bundles, spec);
+    up.takes_base = Some(spec.carried_origin());
+    Ok(())
 }
 
 /// [`prepare`], knowing the View the publish lands on (`kept`): a new
@@ -390,18 +452,35 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 if !matches!(actor, Actor::Hub) {
                     return Err(Rejected::not_allowed("a View's stock origin is the hub's alone to set: publish without `origin`"));
                 }
-                let Some(spec) = pages.stock_spec(&origin.base_sha256).filter(|spec| spec.template_id == origin.template_id && spec.template_version == origin.template_version) else {
+                let spec = pages.stock_spec(&origin.base_sha256).filter(|spec| spec.template_id == origin.template_id && spec.template_version == origin.template_version);
+                // No longer shipped: only a View put back to what it was made
+                // of itself, from what is kept of that.
+                let own = kept.filter(|_| up.reset).and_then(|kept| kept.origin.as_ref()).filter(|own| own.same_base(origin)).and_then(|own| own.base_contracts.clone());
+                let Some(slots) = spec.map(crate::stock_views::StockViewSpec::contracts).or(own) else {
                     return Err(refused(format!("{}@{} names no stock View this release ships", origin.template_id, origin.template_version)));
                 };
-                // Its bundle and its contracts exactly the template's: a
-                // stock origin never rides on another bundle or other slots.
-                if up.bundle_sha256 != origin.base_sha256 || up.html.is_some() {
-                    return Err(refused(format!("{}@{} is published by its stock bundle's hash alone", origin.template_id, origin.template_version)));
+                if let (Some(spec), false) = (spec, origin.is_built_in()) {
+                    // A member's edits, carried to this version: their page is
+                    // linted and run as any is, and the version's own bundle
+                    // and slots kept beside it.
+                    if up.html.is_none() || up.contracts.is_none() || origin.base_contracts.as_ref() != Some(&slots) {
+                        return Err(refused(format!("edits carried to {}@{} are sent as a page, with its slots and the template's own", origin.template_id, origin.template_version)));
+                    }
+                    if let Some(refusal) = crate::stock_views::kit_refusal(spec, pages.kit) {
+                        return Err(refused(refusal));
+                    }
+                    staged.keep_base(&pages.bundles, spec);
+                } else {
+                    // Its bundle and its contracts exactly the template's: a
+                    // stock origin never rides on another bundle or other slots.
+                    if up.bundle_sha256 != origin.base_sha256 || up.html.is_some() {
+                        return Err(refused(format!("{}@{} is published by its stock bundle's hash alone", origin.template_id, origin.template_version)));
+                    }
+                    if up.contracts.as_ref() != Some(&slots) {
+                        return Err(refused(format!("{}@{} declares its template's own contract slots, exactly", origin.template_id, origin.template_version)));
+                    }
                 }
-                if up.contracts.as_ref() != Some(&spec.contracts()) {
-                    return Err(refused(format!("{}@{} declares its template's own contract slots, exactly", origin.template_id, origin.template_version)));
-                }
-                if up.page.is_none() {
+                if let (Some(spec), true) = (spec, up.page.is_none()) {
                     let home = up.home || up.project.is_none();
                     if let Some(refusal) = crate::stock_views::scope_refusal(spec, home) {
                         return Err(refused(refusal));
@@ -413,6 +492,10 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 return Err(Rejected::not_allowed("a View's `kit` is the hub's alone to say, read from its bundle: publish without `kit`"));
             }
             up.kit = None;
+            if (up.takes_base.is_some() || up.reset) && !matches!(actor, Actor::Hub) {
+                return Err(Rejected::not_allowed("`takes_base` and `reset` are the hub's alone to send: publish without them"));
+            }
+            up.takes_base = None;
             // A `path` is read into `html` on the way in, from the
             // publishing thread's own machine (`WayIn::read_sidebar_page_path`);
             // one still here was never read.
@@ -422,12 +505,14 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
             // A pin: no bundle, no actions, nothing to lint or stage (so no
             // smoke check or preflight follows: `staged.html` stays none).
             if up.deliverable.is_some() || up.wiki_page.is_some() {
-                if up.html.is_some() || up.expected_sha256.is_some() || !up.bundle_sha256.is_empty() || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
+                let carries = up.html.is_some() || up.expected_sha256.is_some() || !up.bundle_sha256.is_empty() || up.takes_update.is_some();
+                if carries || up.actions.as_ref().is_some_and(|a| !a.is_empty()) || up.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
                     let what = if up.deliverable.is_some() { "deliverable" } else { "wiki doc" };
                     return Err(refused(format!("a pinned {what} carries no `html` or `actions` (nor `expected_sha256`): pin it alone, or publish a View of its own")));
                 }
                 return Ok(staged);
             }
+            settle_update(pages, &mut staged, up, kept)?;
             // The bundle exactly as tested: its hash checked before it is
             // linted, so a mismatch is told first and nothing is staged.
             if let Some(expected) = up.expected_sha256.take() {
@@ -812,14 +897,16 @@ async fn settle_custom(record: &Record, pages: &SidebarPages, actor: &Actor, cha
 /// The View a publish lands on, read from the record, when [`prepare_kept`]
 /// needs it: for its slots, a bundle sent without `contracts`, or the other
 /// way round; for its kit, anything sent without a bundle, or with the one it
-/// has. Only where the
+/// has; and for what it was made of, one that takes an update or is reset.
+/// Only where the
 /// record would take this caller's publish there
 /// (`sidebar_page_publish_target`): no caller learns of a View it may not
-/// publish to. A new View, a pin or a stock View's publish has none.
+/// publish to. A new View, a pin or a stock View's publish has none, but for
+/// a reset.
 async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<Option<KeptView>, Rejected> {
     let Command::SidebarPageUpsert(up) = command else { return Ok(None) };
     let pin = up.deliverable.is_some() || up.wiki_page.is_some();
-    if pin || up.origin.is_some() {
+    if pin || (up.origin.is_some() && !up.reset) {
         return Ok(None);
     }
     let target = pill_proto::SidebarPageUpsert { page: up.page.clone(), id: up.id.clone(), project: up.project.clone(), home: up.home, slug: up.slug.clone(), ..Default::default() };
@@ -834,7 +921,13 @@ async fn kept_view(record: &Record, actor: &Actor, command: &Command) -> Result<
                     store.all::<pill_proto::SidebarPage>()?.into_iter().find(|page| page.project == project && page.slug == slug)
                 }
             };
-            Ok(page.filter(|page| !page.is_pin()).map(|page| KeptView { slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(), bundle_sha256: page.bundle_sha256, kit_version: page.kit_version }))
+            Ok(page.filter(|page| !page.is_pin()).map(|page| KeptView {
+                slots: page.contracts.iter().map(|slot| slot.slot.clone()).collect(),
+                origin: page.origin.clone().map(|origin| pill_proto::SidebarPageOrigin { base_contracts: page.base_contracts().map(<[_]>::to_vec), ..origin }),
+                home: page.project.is_none(),
+                bundle_sha256: page.bundle_sha256,
+                kit_version: page.kit_version,
+            }))
         })
         .await
         .map_err(|err| Rejected::Failed { error: err.to_string() })
@@ -903,14 +996,18 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 let (pages, blob) = (way.sidebar_pages.clone(), bundle.clone());
                 let block = if bundle.is_empty() { None } else { tokio::task::spawn_blocking(move || pages.settings(&blob)).await.map_err(|err| err.to_string())? };
                 if let Some(block) = block {
-                    let kept = page["custom"]["values"].as_object().map(|values| values.clone().into_iter().collect()).unwrap_or_default();
-                    let at = page["custom_rev"].as_u64().unwrap_or_default().max(page["custom"]["rev"].as_u64().unwrap_or_default());
-                    page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&kept), "rev": at });
+                    let kept: Option<pill_proto::SidebarPageCustom> = page.get("custom").and_then(|custom| serde_json::from_value(custom.clone()).ok());
+                    let (values, revs, rev) = kept.map(|kept| (kept.values, kept.revs, kept.rev)).unwrap_or_default();
+                    let at = page["custom_rev"].as_u64().unwrap_or_default().max(rev);
+                    page["customize"] = json!({ "controls": block.controls(), "values": block.chosen(&values, &revs), "rev": at });
                 }
             } else if let Some(row) = page.as_object_mut() {
                 // Chosen while they were offered: nothing is said of them now.
                 row.remove("custom");
                 row.remove("custom_rev");
+                for version in row.get_mut("versions").and_then(Value::as_array_mut).into_iter().flatten() {
+                    version.as_object_mut().map(|version| version.remove("custom"));
+                }
             }
             if html {
                 let way = with.way.ok_or("a page's bundle is read on the hub")?;
@@ -1042,6 +1139,14 @@ pub const VIEW_OPEN_LINKS_FEATURE: &str = "view_open_links";
 /// them none is changed, whoever asks, and a read and the guide say nothing
 /// of them. A block a View declares them in is held to its rule either way.
 pub const VIEW_CUSTOMIZE_FEATURE: &str = "view_customize";
+
+/// An edited built-in View's updates, and Reset to built-in
+/// (`pill_proto::features`): where the hub does not offer them no edited View
+/// is listed among the updates, none is reset, and no publish `takes_update`.
+pub const STOCK_VIEW_EDITS_FEATURE: &str = "stock_view_edits";
+
+/// The refusal to each of those there.
+pub const STOCK_VIEW_EDITS_NOT_OFFERED: &str = "this hub does not offer an edited built-in View's updates, or a reset";
 
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
@@ -2356,7 +2461,7 @@ mod tests {
         };
         // The View keeps slot `ledger` and a bundle that calls it.
         let kept_bundle = pages.bundles.put(&calling("ledger")).unwrap();
-        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone(), kit_version: 2 };
+        let kept = KeptView { slots: vec!["ledger".into()], bundle_sha256: kept_bundle.clone(), kit_version: 2, ..Default::default() };
 
         // A new bundle, `contracts` left out: held to the slots it keeps.
         let why = prepare_kept(&pages, &member(), &none, Some(&kept), &mut up(Some(calling("rows")), "", None)).unwrap_err().to_string();
@@ -2377,7 +2482,7 @@ mod tests {
         // Only its contract calls: an old bundle's other findings never
         // refuse a change of its slots.
         let old = pages.bundles.put("<main class=\"u-page\"><input name=\"q\"></main><script>pill.contract.call('ledger', 'list'); pill.ready();</script>").unwrap();
-        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old, kit_version: 1 };
+        let older = KeptView { slots: vec!["ledger".into()], bundle_sha256: old, kit_version: 1, ..Default::default() };
         assert!(prepare_kept(&pages, &member(), &none, Some(&older), &mut up(None, "", Some(vec![slot("ledger"), slot("limits")]))).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }

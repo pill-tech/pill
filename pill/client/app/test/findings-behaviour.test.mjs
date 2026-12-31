@@ -64,15 +64,30 @@ function stub({ rows = [], answers = [], write = { ok: true, rev: "r2" }, stored
   return { pill, asked };
 }
 
-const rowsShown = (v) => v.doc.querySelectorAll(".fx-row").length;
-const srcText = (v) => v.doc.getElementById("fx-src-w").textContent;
+// What it draws, asked by name: its list is the kit's (`pill.ui.groupedList`), its tabs over the list `fx-tabs`.
+const list = (v) => v.ui.groupedLists[0];
+const rows = (v) => list(v).groups.flatMap((g) => g.rows);
+const rowsShown = (v) => rows(v).length;
+const srcText = (v) => v.doc.getElementById("fx-src").textContent;
+const tabs = (v) => v.ui.tabs.find((t) => t.el.id === "fx-tabs");
+const acts = (v) => v.doc.getElementById("fx-acts").children.filter((b) => !b.hidden);
+const title = (v) => v.doc.getElementById("fx-title").textContent;
+/** The detail's first line, which names the finding by its id; empty when none is chosen. */
+const lead = (v) => (v.doc.getElementById("fx-body").hidden ? "" : v.doc.querySelector(".sk-lead").textContent);
+/** Words typed into the search, and a tab pressed. */
+const filter = (v, { query, tab }) => {
+  const q = v.doc.getElementById("fx-q");
+  q.value = query;
+  q.dispatchEvent(new HEvent("input"));
+  tabs(v).pick(tab);
+};
 
 test("sample: says Sample, shows its 13 clusters, offers Assign; no source read past 100 a page", async () => {
   const { pill, asked } = stub();
   const v = await runBundle(HTML, pill);
   assert.equal(rowsShown(v), FINDINGS.length);
   assert.match(srcText(v), /^Sample/, "made-up data says so");
-  assert.ok([...v.doc.querySelectorAll(".u-insp-acts .u-btn")].some((b) => b.textContent === "Assign"));
+  assert.ok(acts(v).some((b) => b.textContent === "Assign"));
   assert.ok(asked.list.every((i) => i.limit <= LIST_MOST));
 });
 
@@ -106,22 +121,23 @@ test("live purity: the page store never sets a source's states or adds rows; no 
     assert.equal(rowsShown(v), 3, "live before the store answers");
     asked.release();
     await settle();
-    const ids = [...v.doc.querySelectorAll(".fx-row")].map((r) => r.getAttribute("data-id"));
-    assert.deepEqual(ids.sort(), ["f1", "f2", "f3"], "no split row from the sample's store");
-    assert.equal(v.doc.querySelector('.fx-row[data-id="f1"]').getAttribute("data-state"), "Open", "the source's state, not the store's");
-    assert.equal(v.doc.querySelector('.fx-row[data-id="f3"]').getAttribute("data-state"), "Accepted", "accepted is its own state");
+    const ids = rows(v).map((r) => r.id);
+    assert.deepEqual([...ids].sort(), ["f1", "f2", "f3"], "no split row from the sample's store");
+    assert.deepEqual([...list(v).groups.map((g) => g.label)], ["Open", "Done"], "nothing waits on a decision, so there is no `Other`");
+    assert.equal(rows(v).find((r) => r.id === "f1").icon.label, "Open", "the source's state, not the store's");
+    assert.equal(rows(v).find((r) => r.id === "f3").icon.label, "Accepted", "accepted is its own state");
     // Its inspector: no Assign (the sample's people), no sample history, no sample links.
-    const acts = [...v.doc.querySelectorAll(".u-insp-acts .u-btn")].map((b) => b.textContent);
-    assert.ok(!acts.includes("Assign"), JSON.stringify(acts));
+    const words = acts(v).map((b) => b.textContent);
+    assert.ok(!words.includes("Assign"), JSON.stringify(words));
     assert.equal(v.doc.querySelectorAll(".u-insp-link").length, 0);
     const events = v.ui.timelines.at(-1).events;
     assert.ok(!events.some((e) => /Imported from|Sample triage/.test(e.title)), JSON.stringify(events));
-    // No unknown-impact KPI inflated by rows that say nothing of impact.
-    assert.match(v.doc.getElementById("fx-kpis").textContent, /0Unknown impact/);
+    // No unknown-impact count inflated by rows that say nothing of impact.
+    assert.equal(tabs(v).opts.tabs.find((t) => t.id === "unknown").count, 0);
     // A live save keeps owners and history only.
     v.doc.dispatchEvent(new HEvent("keydown", { key: "j" }));
     asked.menuPick = "Mitigated";
-    v.doc.querySelector(".u-insp-acts").children.find((b) => /State/.test(b.textContent)).click();
+    acts(v).find((b) => /State/.test(b.textContent)).click();
     await settle();
     for (const s of asked.stores) {
       assert.deepEqual(Object.keys(s).sort(), ["live_log", "log"], "live, only the member's own history, apart from the sample's");
@@ -169,7 +185,7 @@ test("a triage says what happened: ok changes it; unknown_outcome may have saved
     const { pill, asked } = stub({ rows: [item(1)], write: answer });
     const v = await runBundle(HTML, pill);
     asked.menuPick = "Mitigated";
-    v.doc.querySelector(".u-insp-acts").children.find((b) => /State/.test(b.textContent)).click();
+    acts(v).find((b) => /State/.test(b.textContent)).click();
     await settle();
     assert.equal(asked.writes.length, 1);
     const w = JSON.parse(JSON.stringify(asked.writes[0]));
@@ -178,7 +194,7 @@ test("a triage says what happened: ok changes it; unknown_outcome may have saved
     assert.match(w.opts.key, /^w[0-9a-f]{24}$/, "a fresh idempotency key, never the row id");
     assert.ok(asked.toasts.some((t) => said.test(t)), `${JSON.stringify(answer)}: ${JSON.stringify(asked.toasts)}`);
     assert.equal(asked.list.length, lists, `${JSON.stringify(answer)} lists again: ${lists > 1}`);
-    if (!answer.ok) assert.equal(v.doc.querySelector('.fx-row[data-id="f1"]').getAttribute("data-state"), "Open", "never shown as done");
+    if (!answer.ok) assert.equal(rows(v).find((r) => r.id === "f1").icon.label, "Open", "never shown as done");
   }
 });
 
@@ -186,7 +202,7 @@ test("every sample finding's brief fits pill.discuss (DISCUSS_MOST) and carries 
   const { pill, asked } = stub();
   const v = await runBundle(HTML, pill);
   for (const f of FINDINGS) {
-    v.doc.querySelector(`.fx-row[data-id="${f.id}"]`).click();
+    list(v).select(f.id);
     v.doc.dispatchEvent(new HEvent("keydown", { key: "d" }));
   }
   assert.equal(asked.discuss.length, FINDINGS.length);
@@ -203,69 +219,62 @@ test("every sample finding's brief fits pill.discuss (DISCUSS_MOST) and carries 
 test("a filter that hides the selected finding moves the selection, and the inspector follows it", async () => {
   const { pill } = stub();
   const v = await runBundle(HTML, pill);
-  const title = () => v.doc.querySelector(".u-insp-title").textContent;
-  const selected = () => v.doc.querySelector('.fx-row[aria-selected="true"]');
-  const first = title();
-  assert.ok(v.doc.querySelector(".u-insp-meta").textContent.includes(selected().getAttribute("data-id")));
-  const bar = v.ui.filterBars[0];
+  const first = title(v);
+  assert.ok(lead(v).includes(list(v).selected));
   // Refuted hides the selected (Disputed) finding.
-  bar.opts.onChange({ query: "", tab: "refuted" });
+  filter(v, { query: "", tab: "refuted" });
   await settle();
-  const now = selected();
+  const now = list(v).selected;
   assert.ok(now, "a row is selected");
-  assert.notEqual(title(), first, "the inspector moved off the hidden finding");
-  assert.ok(v.doc.querySelector(".u-insp-meta").textContent.includes(now.getAttribute("data-id")), "the inspector shows the selected row");
+  assert.notEqual(title(v), first, "the inspector moved off the hidden finding");
+  assert.ok(lead(v).includes(now), "the inspector shows the selected row");
 });
 
 test("a filter that matches nothing leaves no finding in the inspector; clearing it selects again", async () => {
   const { pill } = stub();
   const v = await runBundle(HTML, pill);
-  assert.ok(v.doc.querySelector(".u-insp-title"), "a finding is shown first");
-  const bar = v.ui.filterBars[0];
-  bar.opts.onChange({ query: "no such finding anywhere", tab: "all" });
+  assert.ok(lead(v), "a finding is shown first");
+  filter(v, { query: "no such finding anywhere", tab: "all" });
   await settle();
-  assert.equal(v.doc.querySelectorAll(".fx-row").length, 0);
-  assert.equal(v.doc.querySelector(".u-insp-title"), null, "no stale finding on screen");
+  assert.equal(rowsShown(v), 0);
+  assert.equal(lead(v), "", "no stale finding on screen");
   assert.match(v.doc.getElementById("fx-insp")?.textContent ?? v.text(), /Pick a finding/);
-  bar.opts.onChange({ query: "", tab: "all" });
+  filter(v, { query: "", tab: "all" });
   await settle();
-  const sel = v.doc.querySelector('.fx-row[aria-selected="true"]');
-  assert.ok(sel && v.doc.querySelector(".u-insp-meta").textContent.includes(sel.getAttribute("data-id")));
+  const sel = list(v).selected;
+  assert.ok(sel && lead(v).includes(sel));
 });
 
-test("a KPI is a tab: the inspector follows the selection it moves, and the bar shows its tab", async () => {
+test("a count is a tab: the inspector follows the selection it moves, and the bar shows its tab", async () => {
   const { pill } = stub();
   const v = await runBundle(HTML, pill);
-  const kpi = (label) => v.doc.getElementById("fx-kpis").children.find((b) => b.textContent.endsWith(label));
-  const selected = () => v.doc.querySelector('.fx-row[aria-selected="true"]');
-  const shows = () => v.doc.querySelector(".u-insp-meta")?.textContent ?? "";
-  const first = selected().getAttribute("data-id");
+  const first = list(v).selected;
   // Unknown impact holds one finding, not the selected (Disputed) one: the selection moves and the inspector with it.
-  kpi("Unknown impact").click();
+  tabs(v).pick("unknown");
   await settle();
-  const now = selected();
-  assert.ok(now && now.getAttribute("data-id") !== first, "the selection moved");
-  assert.ok(shows().includes(now.getAttribute("data-id")), "the inspector shows the selected row");
-  assert.equal(v.ui.filterBars[0].opts.active, "unknown", "the bar's tab follows the KPI");
+  const now = list(v).selected;
+  assert.ok(now && now !== first, "the selection moved");
+  assert.ok(lead(v).includes(now), "the inspector shows the selected row");
+  assert.equal(tabs(v).active, "unknown", "the bar's tab is the one pressed");
 });
 
-test("a KPI with nothing in it leaves no finding in the inspector; a sample save keeps the live history", async () => {
+test("a tab with nothing in it leaves no finding in the inspector; a sample save keeps the live history", async () => {
   const live_log = { f9: [{ id: "l1", at: "2026-12-20T10:00:00Z", title: "Live triage", detail: "" }] };
   const { pill, asked } = stub({ stored: { log: {}, live_log } });
   const v = await runBundle(HTML, pill);
   await settle();
-  // Nothing matches the search; a KPI then picks its tab over that nothing.
-  v.ui.filterBars[0].opts.onChange({ query: "no such finding anywhere", tab: "all" });
+  // Nothing matches the search; a tab is then pressed over that nothing.
+  filter(v, { query: "no such finding anywhere", tab: "all" });
   await settle();
-  v.doc.getElementById("fx-kpis").children.find((b) => b.textContent.endsWith("Unknown impact")).click();
+  tabs(v).pick("unknown");
   await settle();
-  assert.equal(v.doc.querySelector(".u-insp-title"), null, "no stale finding on screen");
+  assert.equal(lead(v), "", "no stale finding on screen");
   assert.match(v.doc.getElementById("fx-insp").textContent, /Pick a finding/);
   // Any sample save keeps the live history it did not write.
-  v.ui.filterBars[0].opts.onChange({ query: "", tab: "all" });
+  filter(v, { query: "", tab: "all" });
   await settle();
   asked.menuPick = "Mitigated";
-  v.doc.querySelector(".u-insp-acts").children.find((b) => /State/.test(b.textContent)).click();
+  acts(v).find((b) => /State/.test(b.textContent)).click();
   await settle();
   assert.ok(asked.stores.length > 0, "a save happened");
   for (const s of asked.stores) assert.deepEqual(s.live_log, live_log);

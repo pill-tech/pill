@@ -735,6 +735,7 @@ export const actions = english("actions", {
   "tool.itemHold": "Change who holds a task",
   "tool.itemWait": "Make a task wait",
   "tool.itemStuck": "Mark a task stuck",
+  "tool.itemUpdate": "Update a task's title or body",
   "tool.itemRank": "Move a task within its outcome",
   "tool.itemPark": "Park a task",
   "tool.itemResume": "Resume a parked task",

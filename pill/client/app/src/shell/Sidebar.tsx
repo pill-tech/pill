@@ -97,6 +97,7 @@ import { diagnosisOf, fixBrief, forAgent } from "./fix";
 import type { Diagnosis } from "./fix";
 import { inboxCountAt, inboxCounts } from "./inbox";
 import { integrationRows } from "../settings/integrations/rows";
+import { placeState } from "../settings/placesWords";
 import type { InboxCounts } from "./inbox";
 import { columnNavShown, inAppRowShown } from "./columnNav";
 import { useInAppOn, useInAppUnread } from "../chat/inAppData";
@@ -3141,14 +3142,6 @@ function RolesRow(props: { project: string }): JSX.Element {
 }
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-
-/**
- * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
- * fault; an older hub says neither, so a machine that is not up is offline.
- */
-export function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
-  return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
-}
 
 const PLACE_WORDS = { up: "shell.health.up", updating: "shell.health.updating", reconnecting: "shell.health.reconnecting" } as const;
 

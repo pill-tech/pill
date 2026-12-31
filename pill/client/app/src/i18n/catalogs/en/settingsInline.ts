@@ -1389,6 +1389,8 @@ export const settingsInline = english("settingsInline", {
   "extensionPairSetup.linkCopiedWorksOnceMinutes.one": "Link copied. It works once, for {n} minute.",
   "extensionPairSetup.linkCopiedWorksOnceMinutes.many": "Link copied. It works once, for {n} minutes.",
   "extensionPairSetup.linkCouldNotCopiedMake": "The link could not be copied. Make a new one.",
+  "extensionPairSetup.storeCouldNotOpened": "{label} could not be opened. Try again.",
+  "extensionPairSetup.linkCouldNotMade": "The link could not be made. Try again.",
   "extensionPairSetup.testPassedReadyConnect": "Test passed. {name} is ready to connect.",
   "extensionPairSetup.didNotOpenWindowCheck": "{name} did not open a window. Check that it is open on {hostName}, then test again.",
   "extensionPairSetup.couldNotConnectedStartAgain": "{b} could not be connected. Start again.",

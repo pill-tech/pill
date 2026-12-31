@@ -286,8 +286,9 @@ async function main() {
   if (isSecretPage(location)) {
     const parts = takeSecretLink(location, (url) => history.replaceState(null, "", url));
     document.body.insertAdjacentHTML("afterbegin", sprite);
-    const [{ SecretForm }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets(), localeSettled()]);
-    render(() => <SecretForm parts={parts} mode={themeMode()} phone={window.matchMedia("(max-width: 600px)").matches} />, mount());
+    const [{ SecretForm, narrowWindow }] = await Promise.all([import("./secret-form/SecretForm"), lateSheets(), localeSettled()]);
+    const phone = narrowWindow();
+    render(() => <SecretForm parts={parts} mode={themeMode()} phone={phone()} />, mount());
     return;
   }
   document.body.insertAdjacentHTML("afterbegin", sprite);

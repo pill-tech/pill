@@ -90,6 +90,21 @@ export function faultOf(e: unknown): Fault {
   return wrong(say("fault.unreachable"), true);
 }
 
+/**
+ * Whether the window is a phone's width, now and whenever it crosses it: a page turned, resized or zoomed after it opened is
+ * laid out as one opened so. `told` hears it at once and at each turn. For the page's whole life: never let go of.
+ */
+export function narrowWindow(told?: (narrow: boolean) => void): () => boolean {
+  const query = matchMedia("(max-width: 600px)");
+  const [narrow, setNarrow] = createSignal(query.matches);
+  told?.(query.matches);
+  query.addEventListener("change", (e) => {
+    setNarrow(e.matches);
+    told?.(e.matches);
+  });
+  return narrow;
+}
+
 export interface SecretFormProps {
   /** The link's parts, taken out of the address already; null when the page was opened with none (a reload). */
   parts: SecretLinkParts | null;

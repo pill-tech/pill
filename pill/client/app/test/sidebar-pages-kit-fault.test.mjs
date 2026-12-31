@@ -66,11 +66,11 @@ test("the ink is one token, said once on :root, mixed from the fault's and the t
 test("every kind of kit row takes it in focus, and only in focus: a list's, a table's, a long table's", () => {
   const takes = RULES.filter(([, body]) => declOf(body, "--u-fault") === `var(${LIT})`);
   // Kit 3's two-line row (`.u-wrow`) among them; its group's heading (`.u-group-t`) is drawn on the tone and holds no red.
-  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible", ".u-wrow:focus-visible"]);
+  assert.deepEqual(takes.map(([sel]) => sel), [":is(.u-row, .u-table tbody tr, .u-vt-row):focus-visible", '.u-wrow:focus-visible, .u-wrow[aria-selected="true"]:focus-visible']);
   // Those are all the rows the kit draws on that tone; a new one must take the ink too.
   const lit = RULES.filter(([, body]) => /:\s*var\(--_lit\)/.test(body)).flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
   assert.ok(lit.length >= 5, lit.join(" | "));
-  const KIT3 = [".u-wrow:focus-visible", ".u-group-h:focus-visible > .u-group-t"];
+  const KIT3 = [".u-wrow:focus-visible", '.u-wrow[aria-selected="true"]:focus-visible', ".u-group-h:focus-visible > .u-group-t"];
   assert.deepEqual(lit.filter((s) => /^\.u-(?:wrow|group)/.test(s)).sort(), [...KIT3].sort());
   // An agent's card in Light has it for its buttons' own step, no row's tone: a red word on one there is a danger button's, lifted as far.
   const CARD = 'html[data-mode="light"] .u-agent';

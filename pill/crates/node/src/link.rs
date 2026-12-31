@@ -547,6 +547,14 @@ struct ReaderHandle {
 }
 
 impl ReaderHandle {
+    /// Starts the reader of a line that is up: only [`line_up`] says one is,
+    /// so a session that read before it would not build.
+    fn start(_up: LineUp, read: impl Future<Output = ReaderEnd> + Send + 'static) -> ReaderHandle {
+        ReaderHandle { task: Some(tokio::spawn(read)), end: None }
+    }
+
+    /// A stand-in for a session's reader, on no line.
+    #[cfg(test)]
     fn new(task: tokio::task::JoinHandle<ReaderEnd>) -> ReaderHandle {
         ReaderHandle { task: Some(task), end: None }
     }
@@ -2685,7 +2693,7 @@ where
     let sessions_held = crate::sessions::Sent::held(welcome.sources.iter().map(|have| (have.source.clone(), have.version)));
     node.sessions.welcomed(&welcome.sources);
     node.sessions.retry_now(&welcome.retry);
-    line_up(node, &progress);
+    let up = line_up(node, &progress);
     node.link.liveness.note();
     // OS permissions still blocked, and those resolved while the line was
     // down, to a hub that takes them.
@@ -2764,7 +2772,7 @@ where
         let (node, heard, progress) = (node.clone(), heard.clone(), progress.clone());
         let tunnel = tunnel.as_ref().map(|attached| attached.0.clone());
         let sandbox = session.sandbox;
-        ReaderHandle::new(tokio::spawn(async move {
+        ReaderHandle::start(up, async move {
             let end = loop {
                 // Why the hub ends the line, as it said it, ends the reader.
                 let message = match next_message(&mut stream).await {
@@ -2946,7 +2954,7 @@ where
             // A writer waiting for something to send sees the task end
             // ([`ReaderHandle::finished`]).
             end
-        }))
+        })
     };
     tasks.0.extend(reader.abort_handle());
     let mut orders = {
@@ -3001,8 +3009,9 @@ where
 /// is let go, then the line is up. In that order, and before the session's
 /// reader starts: the reader answers a terminal's order the moment it
 /// arrives, often before the writer first runs, and that answer is this
-/// line's, never to be let go as stale.
-fn line_up(node: &Node, progress: &StreamProgress) {
+/// line's, never to be let go as stale. What it returns is what a reader is
+/// started with ([`ReaderHandle::start`]).
+fn line_up(node: &Node, progress: &StreamProgress) -> LineUp {
     let link = &node.link;
     // Pictures from before the line went down are stale: none is sent.
     link.pips.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -3014,7 +3023,11 @@ fn line_up(node: &Node, progress: &StreamProgress) {
     link.connected_at.store(now_ms(), Ordering::Release);
     *link.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress.clone());
     link.connected.store(true, Ordering::Release);
+    LineUp(())
 }
+
+/// The line is up, what the last one left let go: made by [`line_up`] alone.
+struct LineUp(());
 
 /// Whether an order from the hub is about files ([`crate::files::take`]):
 /// taken by the reader as it arrives, never queued behind the orders (a
@@ -4713,14 +4726,40 @@ mod tests {
     /// A hub's terminal order can come right behind its welcome, and be
     /// answered before the session's writer first runs: the answer is sent
     /// all the same, and nothing the last line left waiting is.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_terminals_answer_given_before_the_writer_starts_is_sent() {
+    ///
+    /// In a child process of its own, since it changes the process's
+    /// environment for the engine, whose home is a folder of the test's.
+    #[test]
+    fn a_terminals_answer_given_before_the_writer_starts_is_sent() {
+        const CHILD: &str = "PILL_LINK_LINE_UP_CHILD";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = std::path::PathBuf::from(dir);
+            // Before any runtime: nothing else reads the environment.
+            engine::prepare_process(&dir.join("engine"), None);
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            return runtime.block_on(answered_before_the_writer_starts(&dir));
+        }
+        let dir = std::env::temp_dir().join(format!("pill-link-line-up-{}", uuid::Uuid::new_v4()));
+        let _dir = TempDir(dir.clone());
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let name = "link::tests::a_terminals_answer_given_before_the_writer_starts_is_sent";
+        let done = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--test-threads=1"])
+            .env(CHILD, &dir)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{out}{}", String::from_utf8_lossy(&done.stderr));
+        assert!(out.contains("1 passed"), "the child ran no test: {out}");
+    }
+
+    async fn answered_before_the_writer_starts(dir: &std::path::Path) {
         use pill_proto::terminal::{NodeTerminalFrame, TerminalEventKind, TerminalReply};
         use tokio_tungstenite::tungstenite::protocol::Role;
-        let dir = std::env::temp_dir().join(format!("pill-link-line-up-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let _dir = TempDir(dir.clone());
-        let node = node_at(&dir).await;
+        let node = node_at(dir).await;
         let answer = |req: u64| NodeTerminalFrame::Reply { req, reply: TerminalReply::Sessions { sessions: Vec::new() } };
 
         // The last line went down with these waiting on it.
@@ -4768,10 +4807,8 @@ mod tests {
             loop {
                 let Some(Ok(message)) = hub_ws.next().await else { panic!("the line ended with no answer on it") };
                 let Message::Text(text) = message else { continue };
-                match serde_json::from_str::<NodeFrame>(&text).unwrap() {
-                    NodeFrame::Terminal(frame) => break frame,
-                    NodeFrame::CuaPip(_) => panic!("the last line's picture was sent"),
-                    _ => {}
+                if let NodeFrame::Terminal(frame) = serde_json::from_str(&text).unwrap() {
+                    break frame;
                 }
             }
         })

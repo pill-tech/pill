@@ -12,7 +12,8 @@
 // - a locked login replaced from its ask with the password typed there, on its page and on its card, after a wrong one
 //   and with the line down, before it is sent and after; on a hub from before that, refused in the ask as it was;
 //   under a finger nothing of its question moves at the press, and a long name wraps clear of Close;
-// - a link's unlock through a wrong password, an answer lost and many tries with others, and a link's first setup;
+// - a link's unlock through a wrong password, its item changed meanwhile, an answer lost and many tries with others, and a
+//   link's first setup;
 // - a card saved on file: allowed in one press with no password, and with it; its risk there word for word and over its
 //   answers on a phone too, whatever its merchant is called; locked, no card's end; on a link, the same;
 // - no error in the console, none uncaught, on the app's page or a link's;
@@ -22,7 +23,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DROP, HOLD, J, LET_GO, LONG, NEXT, PASSWORD, UNDROP, UNLOCKED, askCardSave, askLogin, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keepLong, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, replaceLogin, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
+import { DROP, HOLD, J, LET_GO, LONG, NEXT, PASSWORD, UNDROP, UNLOCKED, askCardSave, askLogin, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keepLong, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, replaceLogin, rows, saveOver, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
 
 const text = (app, sel) => app.run(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 const THIRD = "the longest vault password";
@@ -436,6 +437,53 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
         await page.close();
       }
       assert.equal((await answered(app, ask)).value.kind, "yes");
+    });
+
+    await t.test("a link open while its item changed: a wrong password shows it as it is now", async () => {
+      const ask = askUnlock(app, thread, "Ship the release", { secret: "DEPLOY_KEY", action: "secret_env", reason: "Publish the release", target: "deploy job" });
+      const page = await app.page(linkFor(app, { mode: "vault_unlock", ask, part: "u" }, thread), { width: 390, height: 844 });
+      const item = () => page.run("[...document.querySelectorAll('.vf-card .vf-item :is(.vf-item-n, .u-chip)')].map((x) => x.textContent)");
+      const value = "sk-live-0123456789abcdef";
+      try {
+        await page.until("!!document.querySelector('.vf-card[data-mode=vault_unlock] .vpf-in')", 20_000);
+        assert.deepEqual(await item(), ["Deploy key", "API key", "Give to a job"]);
+        saveOver(app, "DEPLOY_KEY", "generic", "Release signing", value);
+        await page.run(type(".vf-card .vpf-in", "not it at all"));
+        await sleep(50);
+        await page.run(press(".vf-card", "Unlock & Allow"));
+        await page.until("document.querySelector('.vf-card .vpf-why')?.innerText.includes('2 tries left')", 20_000);
+        assert.deepEqual(await item(), ["Release signing", "Secret", "Give to a job"]);
+        await page.run(type(".vf-card .vpf-in", PASSWORD));
+        await sleep(50);
+        await page.run(press(".vf-card", "Unlock & Allow"));
+        await page.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 20_000);
+      } finally {
+        await page.close();
+        saveOver(app, "DEPLOY_KEY", "api_key", "Deploy key", value);
+      }
+      assert.equal((await answered(app, ask)).value.kind, "yes");
+    });
+
+    await t.test("a link open while its item became a card with no label: said by the card, and what a yes is for with it", async () => {
+      const ask = askUnlock(app, thread, "Whatever it is by then", { secret: "DEPLOY_KEY", action: "use", reason: "Publish the release", target: "deploy job" });
+      const page = await app.page(linkFor(app, { mode: "vault_unlock", ask, part: "u" }, thread), { width: 390, height: 844 });
+      const item = () => page.run("[...document.querySelectorAll('.vf-card .vf-r:has(.vf-item) :is(dt, .vf-item-n, .u-chip)')].map((x) => x.textContent)");
+      try {
+        await page.until("!!document.querySelector('.vf-card[data-mode=vault_unlock] .vpf-in')", 20_000);
+        assert.deepEqual(await item(), ["Item", "Deploy key", "API key", "Give to a job"]);
+        saveOver(app, "DEPLOY_KEY", "card", undefined, J({ cardholder: "A Member", number: "4242 4242 4242 4242", exp_month: 12, exp_year: 2030, cvv: "987" }));
+        await page.run(type(".vf-card .vpf-in", "not it at all"));
+        await sleep(50);
+        await page.run(press(".vf-card", "Unlock & Allow"));
+        await page.until("document.querySelector('.vf-card .vpf-why')?.innerText.includes('2 tries left')", 20_000);
+        assert.deepEqual(await item(), ["Card", "Visa 4242", "Fill card"]);
+        await page.run(press(".vf-card", "Deny"));
+        await page.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 20_000);
+      } finally {
+        await page.close();
+        saveOver(app, "DEPLOY_KEY", "api_key", "Deploy key", "sk-live-0123456789abcdef");
+      }
+      assert.equal((await answered(app, ask)).value.kind, "no");
     });
 
     await t.test("a link's last wrong password spends it", async () => {

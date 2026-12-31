@@ -265,7 +265,7 @@ const READS_OPEN: &[&str] = &[
     "threads.index", "threads.search",
     "usage.dashboard", "usage.settings", "usage.thread",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
-    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",
     "wiki.asset_list", "wiki.asset_read", "wiki.history", "wiki.index", "wiki.read", "wiki.search",
 ];
 
@@ -417,7 +417,7 @@ const NO_SCHEMA: &[&str] = &[
     "media_renders.get", "media_renders.list",
     "secret.history",
     "view_contract.bind", "view_contract.bindings_list", "view_contract.close", "view_contract.commit", "view_contract.open", "view_contract.prepare", "view_contract.read", "view_contract.unbind", "view_contract.write",
-    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.respond", "view_offer.update", "view_offer.updates",
+    "view_offer.current", "view_offer.evaluate", "view_offer.preview_bundle", "view_offer.reset", "view_offer.respond", "view_offer.update", "view_offer.update_check", "view_offer.updates",
 ];
 
 /// Every command but those the hub alone sends: the record's, and the hub's

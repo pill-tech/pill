@@ -366,10 +366,10 @@ html[data-u-at="phone"] .us-row-v > .us-row-o {
 .us-row > .us-row-e > .ic[data-turns="all"]:is([dir=rtl],[dir=rtl] *) > use {
   translate: -1.7px;
 }
-/* The plain values of a group that has a chevron or a More. Off the phone a choice's arrow is in its own pill, so it is none; and
+/* The plain values of a group that has a chevron or a More, one in code (a server's address, a tool) among them. Off the phone a choice's arrow is in its own pill, so it is none; and
    a value with a More or a button beside its row (`.us-more-r`) ends before that. */
-.us-rows:not(.us-checks):has(> li > .us-row > .us-row-go, > li > .us-row:not(.us-long) > .us-row-e > .ic:not(.us-pick-c), > li > .us-more, > li > .us-row > .us-row-e > .us-more) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> .us-row-v:last-child),
-html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e > .ic) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> .us-row-v:last-child) {
+.us-rows:not(.us-checks):has(> li > .us-row > .us-row-go, > li > .us-row:not(.us-long) > .us-row-e > .ic:not(.us-pick-c), > li > .us-more, > li > .us-row > .us-row-e > .us-more) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> :is(.us-row-v, code, .um-int-tool):last-child),
+html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e > .ic) > li:not(.us-more-r) > .us-row:not(.us-press) > .us-row-e:has(> :is(.us-row-v, code, .um-int-tool):last-child) {
   margin-inline-end: var(--u-row-mark);
 }
 .us-row-e > :is(.u-btn, .btn):not(.pri, .danger) {

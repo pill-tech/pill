@@ -1393,7 +1393,7 @@ const layoutOf = ({ page = ".us-page", col = ".us-page .us-col", facts = "Integr
     // to the name's line, us-row-lvl).
     facts: lis.filter((li) => li !== stateLi && !li.classList.contains('us-row-x')).map((li) => {
       const marked = [...li.closest('.us-rows').querySelectorAll(':scope > li > .us-row > .us-row-go, :scope > li > .us-row > .us-row-e > .ic')].some((c) => R(c).width > 0 && (phone || !c.closest('.us-long')));
-      const n = li.querySelector('.us-row-n'), v = li.querySelector('.us-row-v'), e = li.querySelector('.us-row-e');
+      const n = li.querySelector('.us-row-n'), v = li.querySelector('.us-row-v') ?? li.querySelector('.us-row-e > :is(code, .um-int-tool)'), e = li.querySelector('.us-row-e');
       return { k: nameOf(li), start: R(n).left - C.left, end: v ? C.right - R(marked ? v : e).right : null, set: marked ? 16 : 0, level: v ? Math.abs(mid(R(v)) - (li.querySelector('.us-row-s') && !li.classList.contains('us-row-lvl') ? mid(R(li.querySelector('.us-row-t'))) : words(n))) : null, top: R(li).top };
     }),
     test: btn && { inRow: btn.closest('li') === stateLi && !!btn.closest('.us-row-e'), h: R(btn).height, right: C.right - R(btn).right, left: R(btn).left - C.left, mid: mid(R(btn)) - mid(R(stateLi.querySelector('.us-row-s') ? stateLi.querySelector('.us-row-t') : stateName)), sameLine: R(btn).top < R(stateName).bottom },

@@ -20,7 +20,7 @@
 //!   (on one node, at once) fetch it once ([`Cache`]'s lock per bundle).
 //!   Each file is kept as soon as it is fetched and checked, by its hash,
 //!   in `<data>/skill_cache/blobs/<sha256>` ([`BLOBS`]): a fetch cut off
-//!   (a turn's [`LAY_OUT_WITHIN`], a dropped line) goes on from there the
+//!   (a turn's time, [`fetch_all`], or a dropped line) goes on from there the
 //!   next time, a file shared by two skills (or two versions of one) is
 //!   fetched once, and up to [`BLOB_FETCH_AT_ONCE`] files of a bundle are
 //!   fetched at once. A bundle's file and its blob are one file on the disk
@@ -89,9 +89,14 @@ pub const CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub const STAGE_KEPT: Duration = Duration::from_secs(10 * 60);
 /// How often the cache is swept with nothing fetched.
 const SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
-/// How long laying out one turn's skills may wait on the hub, all of them
-/// together: past it, those not fetched yet are left out of that turn.
+/// How long laying out one turn's skills waits on a hub that sends nothing
+/// of any of them: past it, those not fetched yet are left out of that turn.
+/// More than [`PIECE_WITHIN`], so a piece not answered is asked for again.
 pub const LAY_OUT_WITHIN: Duration = Duration::from_secs(30);
+/// How long laying out one turn's skills may take in all, however steadily
+/// they come: a node with none of them yet, far from the hub, gets there in
+/// its first turn, and no turn waits longer.
+pub const LAY_OUT_MAX_WITHIN: Duration = Duration::from_secs(120);
 /// How many bundles one turn fetches at once.
 pub const FETCH_AT_ONCE: usize = 4;
 /// The file in a cached bundle's folder that names its hash, and whose age
@@ -107,12 +112,12 @@ const BLOB_STAGE: &str = ".tmp-";
 /// How many files of one bundle are fetched at once (the hub reads at
 /// most four for a node at once, and holds sixteen waiting: more asked than
 /// read keeps the next ones there, not a round trip away).
-pub const BLOB_FETCH_AT_ONCE: usize = 8;
+pub const BLOB_FETCH_AT_ONCE: usize = 10;
 /// How many pieces this node asks the hub for at once, every turn's
 /// fetches together: under what the hub holds waiting for a node
 /// (sixteen, which its attachments' reads share), so turns fetching at
 /// once are never all told the hub is busy.
-pub const PIECES_AT_ONCE: usize = 12;
+pub const PIECES_AT_ONCE: usize = 14;
 /// How many of a bundle's files must be lacking for it to be asked for
 /// whole, in one archive: one alone is fetched by itself.
 pub const PACKED_FROM: usize = 2;
@@ -1035,11 +1040,95 @@ pub fn shares_folder(paths: &crate::harness_tools::Paths, row: &crate::store::Th
     !crate::harness_tools::owned_by(paths, Path::new(&row.folder), &[row.thread.as_str()])
 }
 
+/// When the fetches of one turn's skills began, and when anything last came
+/// of any of them.
+struct Progress {
+    began: Instant,
+    last: Mutex<Instant>,
+}
+
+impl Progress {
+    fn new() -> Progress {
+        let began = Instant::now();
+        Progress { began, last: Mutex::new(began) }
+    }
+
+    fn came(&self) {
+        *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Ends once the turn is to wait no longer, saying why: nothing came for
+    /// [`LAY_OUT_WITHIN`], or [`LAY_OUT_MAX_WITHIN`] went by.
+    async fn out_of_time(&self) -> String {
+        let end = self.began + LAY_OUT_MAX_WITHIN;
+        loop {
+            let quiet = *self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner) + LAY_OUT_WITHIN;
+            let now = Instant::now();
+            if now >= end {
+                return format!("the turn's skills did not all come within {} s", LAY_OUT_MAX_WITHIN.as_secs());
+            }
+            if now >= quiet {
+                return format!("nothing of the turn's skills came from the hub for {} s", LAY_OUT_WITHIN.as_secs());
+            }
+            tokio::time::sleep_until(quiet.min(end)).await;
+        }
+    }
+}
+
+/// Each of `skills`, in the order given, with the folder of the cache it is
+/// in and whether it was fetched now ([`Cache::ensure_fetched`]), or why it
+/// is not there. Up to [`FETCH_AT_ONCE`] at a time, one still coming never
+/// holding back the next. They share one time: it goes on while any piece of
+/// any of them comes (of a file, or of an archive, which keeps none of its
+/// files until it is whole) or one is found whole, and ends as
+/// [`Progress::out_of_time`] says. What came whole by then is kept, so the
+/// next turn goes on from there.
+async fn fetch_all<F, Fut, B, BFut, H>(cache: &Cache, skills: &[ResolvedSkill], fetch: F, packed: B, heard: H) -> Vec<(ResolvedSkill, Result<(PathBuf, bool), String>)>
+where
+    F: Fn(ReadSkillBlob) -> Fut,
+    Fut: Future<Output = Result<SkillBlobPiece, String>>,
+    B: Fn(ReadSkillBundle) -> BFut,
+    BFut: Future<Output = Result<SkillBundlePiece, String>>,
+    H: Fn() -> Option<Instant>,
+{
+    use futures::StreamExt;
+    let progress = Progress::new();
+    let (progress, fetch, packed, heard) = (&progress, &fetch, &packed, &heard);
+    // A hub that only says it is busy, or refuses, sends nothing.
+    let file = move |req| {
+        let piece = fetch(req);
+        async move { piece.await.inspect(|piece| if !piece.busy && piece.error.is_none() { progress.came() }) }
+    };
+    let whole = move |req| {
+        let piece = packed(req);
+        async move { piece.await.inspect(|piece| if !piece.busy && piece.error.is_none() { progress.came() }) }
+    };
+    let mut got: Vec<_> = futures::stream::iter(skills.iter().cloned().enumerate())
+        .map(|(n, skill)| async move {
+            let came = tokio::select! {
+                biased;
+                came = cache.ensure_fetched(&skill, file, whole, heard) => came,
+                why = progress.out_of_time() => Err(why),
+            };
+            if came.is_ok() {
+                progress.came();
+            }
+            (n, skill, came)
+        })
+        .buffer_unordered(FETCH_AT_ONCE)
+        .collect()
+        .await;
+    // As given: the first of two of one name is the one laid out.
+    got.sort_by_key(|(n, ..)| *n);
+    got.into_iter().map(|(_, skill, came)| (skill, came)).collect()
+}
+
 /// The hub's skills a turn is given, laid out for its thread before it
 /// runs. Each is fetched into the cache if it is not there, up to
-/// [`FETCH_AT_ONCE`] at a time and all within [`LAY_OUT_WITHIN`] (one that
-/// cannot be is left out of the turn and said; a copy laid out before that
-/// is still as it should be is kept). Then exactly those are laid out in
+/// [`FETCH_AT_ONCE`] at a time and for as long as they keep coming
+/// ([`fetch_all`]; one that cannot be is left out of the turn and said; a
+/// copy laid out before that is still as it should be is kept). Then exactly
+/// those are laid out in
 /// the running harness's folder of skills ([`crate::harness_tools::put_hub_skills`]):
 /// in the thread's working folder when it is its alone, else in its own
 /// folder of them ([`shares_folder`]), where its harness is pointed
@@ -1051,7 +1140,6 @@ pub fn shares_folder(paths: &crate::harness_tools::Paths, row: &crate::store::Th
 /// A turn given none, with none left to take away ([`nothing_to_lay_out`]),
 /// is done at once: the disk is looked at, nothing is locked or waited for.
 pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[ResolvedSkill]) -> LayOutResult {
-    use futures::StreamExt;
     if skills.is_empty() && nothing_to_lay_out(row, &node.shared.settings(), &node.shared.config.paths(), node.shared.is_sandbox_server(), node.shared.hub_skills()) {
         // The cache is still swept in its time, the turn not waiting on it.
         if node.skill_cache.sweep_due() {
@@ -1060,27 +1148,23 @@ pub async fn lay_out(node: &Arc<Node>, row: &crate::store::ThreadRow, skills: &[
         }
         return LayOutResult::default();
     }
-    let deadline = tokio::time::Instant::now() + LAY_OUT_WITHIN;
-    let got: Vec<((ResolvedSkill, Option<PathBuf>), bool)> = futures::stream::iter(skills.iter().cloned())
-        .map(|skill| async move {
-            match tokio::time::timeout_at(deadline, node.skill_cache.ensure_fetched(&skill, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.heard_at())).await {
-                Ok(Ok((dir, fetched))) => ((skill, Some(dir)), fetched),
-                Ok(Err(why)) => {
-                    tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");
-                    ((skill, None), false)
-                }
-                Err(_) => {
-                    tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn was not fetched within {} s", LAY_OUT_WITHIN.as_secs());
-                    ((skill, None), false)
-                }
-            }
-        })
-        .buffered(FETCH_AT_ONCE)
-        .collect()
-        .await;
+    let got = fetch_all(&node.skill_cache, skills, |req| ask_hub(node, req), |req| ask_hub_bundle(node, req), || node.link.heard_at()).await;
     // Only a bundle fetched from the hub now has the cache swept at once.
-    let fetched_any = got.iter().any(|(_, fetched)| *fetched);
-    let fetched: Vec<(ResolvedSkill, Option<PathBuf>)> = got.into_iter().map(|(given, _)| given).collect();
+    let mut fetched_any = false;
+    let mut fetched: Vec<(ResolvedSkill, Option<PathBuf>)> = Vec::with_capacity(got.len());
+    for (skill, came) in got {
+        let dir = match came {
+            Ok((dir, now)) => {
+                fetched_any |= now;
+                Some(dir)
+            }
+            Err(why) => {
+                tracing::warn!(thread = %row.thread, skill = %skill.slug, "a skill the hub gave the turn could not be fetched: {why}");
+                None
+            }
+        };
+        fetched.push((skill, dir));
+    }
     let (paths, settings) = (node.shared.config.paths(), node.shared.settings());
     let (sandbox_server, hub_skills) = (node.shared.is_sandbox_server(), node.shared.hub_skills());
     // The thread's Antigravity sessions, whose brains alone go back from

@@ -5,7 +5,7 @@
 // are no part of it) and are turned to the UTF-16 the page counts in.
 
 import { cellParas, holdsSymbol, trackedRuns, unxml, utf16Offset, wordAt, type DrawnRun, type EngineChange, type EngineDocBlock, type LinkedPiece, type StruckRuns } from "./docModel";
-import { codePointOffset, textDiff } from "./officeOps";
+import { codePointOffset, respan, spansText, textDiff, type CellWrite } from "./officeOps";
 import type { DocBlock, DocComment, DocTable, OfficePatch, RevisionKind, TrackedChanges, TrackedRevision } from "./officeTypes";
 import "../../i18n/catalogs/en/deliverables";
 import { localeNow } from "../../i18n/current";
@@ -831,12 +831,17 @@ function placesOf(text: readonly string[], d: { start: number; end: number; inse
  *  - Another person's insertion is theirs: an edit that reaches into it is left for the engine to refuse (`blocked`).
  *
  * Not tracking, words of yours stay tracked while the edit is inside them alone; any other edit is a plain one.
+ *
+ * `round`: `g` is one stretch of its paragraph, beside a symbol (`planCell`). Words of yours are then typed again beside
+ * the ones withdrawn, before those go: with nothing left to hold their place, the engine puts them past the symbol.
  */
-function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: Stamp): { ops: OfficePatch[]; rewrite: Rewrite | null; blocked: boolean } {
+function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: Stamp, round?: Round): { ops: OfficePatch[]; edit: Written | null; rewrite: Rewrite | null; blocked: boolean } {
   const first = textDiff(g.text, after);
-  if (!first) return { ops: [], rewrite: null, blocked: false };
+  if (!first) return { ops: [], edit: null, rewrite: null, blocked: false };
   const text = [...g.text];
-  const reachedBy = (d: { start: number; end: number }) => g.added.filter((a) => (d.start === d.end ? a.from < d.start && d.start < a.to : a.from < d.end && d.start < a.to)).sort((a, b) => a.from - b.from);
+  /** Your own words typed on where they end at a symbol, or start at one: put in beside them, others would land past it. */
+  const typedOn = (a: Ground["added"][number], x: number) => track && a.own && ((!!round?.after && x === a.to && x === text.length) || (!!round?.before && x === a.from && x === 0));
+  const reachedBy = (d: { start: number; end: number }) => g.added.filter((a) => (d.start === d.end ? (a.from < d.start && d.start < a.to) || typedOn(a, d.start) : a.from < d.end && d.start < a.to)).sort((a, b) => a.from - b.from);
   const places = (g.added.length ? placesOf(text, first) : [first]).map((d) => ({ d, reached: reachedBy(d) }));
   const mayRewrite = ({ d, reached }: (typeof places)[number]) => reached.every((a) => a.own) && (track || (reached.length === 1 && reached[0]!.from <= d.start && d.end <= reached[0]!.to));
   const { d, reached } = places.find((p) => !p.reached.length) ?? places.find(mayRewrite) ?? places[0]!;
@@ -860,20 +865,71 @@ function wordsOps(at: InPlace, g: Ground, after: string, track: boolean, who: St
   }
 
   const said: Tracked = track || mine ? { track_changes: true, author: who.author, date: who.date } : {};
+  const base = round?.start ?? 0;
   const range = (from: number, to: number, insert: string): OfficePatch => {
     const expect = left.slice(from, to).join("");
     return at.cell
-      ? { op: "docx_replace_table_cell_text_range", block_index: at.block, row: at.cell.row, col: at.cell.col, para_index: at.cell.para, start: from, end: to, expect_text: expect, new_text: insert, ...said }
+      ? { op: "docx_replace_table_cell_text_range", block_index: at.block, row: at.cell.row, col: at.cell.col, para_index: at.cell.para, start: base + from, end: base + to, expect_text: expect, new_text: insert, ...said }
       : { op: "docx_replace_text_range", block_index: at.block, start: from, end: to, expect_text: expect, new_text: insert, ...said };
   };
   const put = words.join("");
   const ops: OfficePatch[] = mine ? [{ op: "docx_reject_revisions", revision_ids: reached.map((a) => a.id), author: who.author }] : [];
-  if (start < end || put) {
+  if (mine && round && start === end && put) {
+    // Before them; after them where what comes before is a symbol, and words before that would take the new ones.
+    const beside = Array.from({ length: text.length + 1 }, (_, x) => x).filter((x) => without(x) === start);
+    const x = round.before && base > 0 && beside[0] === 0 ? beside[beside.length - 1]! : beside[0]!;
+    ops.unshift(range(x, x, put));
+  } else if (start < end || put) {
     const stops = [start, ...[...new Set(g.struck.map(without))].filter((s) => s > start && s < end).sort((a, b) => a - b), end];
     for (let k = stops.length - 2; k >= 0; k--) ops.push(range(stops[k]!, stops[k + 1]!, k === 0 ? put : ""));
   }
   const edit = { start: d.start, end: d.end, length: len(d.insert) };
-  return { ops, rewrite: mine ? { at, ids: reached.map((a) => a.id), from: start, words: put, edits: [edit], after } : null, blocked: reached.length > 0 && !mine };
+  return { ops, edit, rewrite: mine ? { at, ids: reached.map((a) => a.id), from: start, words: put, edits: [edit], after } : null, blocked: reached.length > 0 && !mine };
+}
+
+/** Where a stretch of a paragraph starts (code points), and whether a symbol stands right before it and right after. */
+interface Round {
+  start: number;
+  before: boolean;
+  after: boolean;
+}
+
+/**
+ * A table cell that holds a symbol, written in place (`cellSpanOps`): each of its stretches as a paragraph is, from the
+ * end back, so your own words not accepted yet are put right in every line of it and on their own side of each symbol.
+ * An insertion that goes on past its stretch is not one to type again there. Null where the cell reads otherwise now.
+ */
+function planCell({ block, row, col, spans, next }: CellWrite, doc: RedlineDoc, who: Stamp): RedlinePlan | null {
+  if (doc.tables.find((t) => t.block_index === block)?.cells?.[row]?.[col] !== spansText(spans)) return null;
+  const track = doc.tracked_changes?.track_revisions_enabled === true;
+  const plan: RedlinePlan = { ops: [], rewrites: [], withdrawn: [], struck: [], blocked: false };
+  const after = spansText(respan(spans, next));
+  /** What was written in each paragraph, which each rewrite in it answers for. */
+  const written = new Map<number, Written[]>();
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i]!;
+    const to = s.start + len(s.text);
+    const [was, on] = [spans[i - 1], spans[i + 1]];
+    const at: InPlace = { block, cell: { row, col, para: s.para } };
+    const g = groundOf(doc.tracked_changes?.revisions ?? [], at, s.text, who.author);
+    const ground: Ground = {
+      text: s.text,
+      added: g.added.filter((a) => a.from < to && s.start < a.to).map((a) => ({ ...a, from: Math.max(a.from, s.start) - s.start, to: Math.min(a.to, to) - s.start, own: a.own && s.start <= a.from && a.to <= to })),
+      struck: g.struck.map((x) => x - s.start),
+    };
+    const round: Round = { start: s.start, before: was?.para === s.para && was.start + len(was.text) === s.start, after: on?.para === s.para && on.start === to };
+    const w = wordsOps(at, ground, next[i]!, track, who, round);
+    if (!w.edit) continue;
+    plan.ops.push(...w.ops);
+    plan.blocked ||= w.blocked;
+    const by = len(next[i]!) - len(s.text);
+    for (const r of plan.rewrites) if (r.at.cell?.para === s.para) r.from += by;
+    const edits = put(written, s.para, (): Written[] => []);
+    edits.push({ ...w.edit, start: s.start + w.edit.start, end: s.start + w.edit.end });
+    if (w.rewrite) plan.rewrites.push({ ...w.rewrite, from: s.start + w.rewrite.from, edits, after });
+  }
+  plan.struck = plan.ops;
+  return plan;
 }
 
 type RedlineDoc = { blocks: readonly DocBlock[]; tables: readonly DocTable[]; tracked_changes?: TrackedChanges | null; comments?: readonly DocComment[] | null };
@@ -882,9 +938,9 @@ type RedlineDoc = { blocks: readonly DocBlock[]; tables: readonly DocTable[]; tr
  * An edit as it is staged: tracked and stamped while changes are being tracked, and written so the engine takes it
  * where the paragraph already holds changes (`wordsOps`). Everything the editor stages passes through here, so no way of
  * editing words (typing, Enter, Replace, a cell) goes round Track. What Word would track and the engine writes plainly
- * (formatting, tables, pictures) is staged as it is.
+ * (formatting, tables, pictures) is staged as it is. `cell`: `ops` are that cell's words written in place (`planCell`).
  */
-export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null | undefined, who: Stamp): RedlinePlan {
+export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null | undefined, who: Stamp, cell?: CellWrite | null): RedlinePlan {
   const track = doc?.tracked_changes?.track_revisions_enabled === true;
   const revisions = doc?.tracked_changes?.revisions ?? [];
   const plan: RedlinePlan = { ops: [], rewrites: [], withdrawn: [], struck: [], blocked: false };
@@ -897,6 +953,8 @@ export function planRedline(ops: readonly OfficePatch[], doc: RedlineDoc | null 
     add([...ops]);
     return plan;
   }
+  const inCell = cell && doc && planCell(cell, doc, who);
+  if (inCell) return inCell;
   /** The paragraphs an earlier edit of this step wrote, and what it rewrote there: what is known of them has moved on. */
   const spent = new Map<string, Rewrite | null>();
   const words = (at: InPlace, before: string, after: string) => {

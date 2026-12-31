@@ -1,7 +1,7 @@
 // Places' words that read from facts alone (UX-24): what a machine's threads say, its hub's name, its slots. Pure, so
 // the list's row, a machine's page and a place's page say each fact the same way, and a test reads them with no page.
 
-import type { PlaceTarget, PlaceTargets } from "@pill/sync";
+import type { PlaceTarget, PlaceTargets, Row } from "@pill/sync";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
 
@@ -86,6 +86,34 @@ export function changeWords(nodes: readonly Bag[], localNode: string | null | un
   const label = machineLabel(own, true);
   const isOwn = (name: string) => name === HUB_PLACE_NAME || (isContainerHost(own) && name.toLowerCase() === own.toLowerCase());
   return (summary) => summary.replace(RAN_ON, (all, before: string, name: string) => (isOwn(name) ? `${before}${label}` : all));
+}
+
+/**
+ * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
+ * fault; an older hub says neither, so a machine that is not up is offline.
+ */
+export function placeState(x: Bag): "up" | "updating" | "reconnecting" | "offline" {
+  return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
+}
+
+/** A machine's row in Health, by its id (a row from an older hub has none: by its name); none while Health says nothing of it. */
+export function machineHealth(health: Bag | null | undefined, machine: Bag): Row | undefined {
+  return ((health?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && machine.id ? x.id === machine.id : x.name === machine.name));
+}
+
+/** Why a machine that is not up is away, a key `awaySaid` says: restarting into its update, not back yet since the hub started, else offline. */
+export function awayWord(health: Bag | undefined): Away {
+  const state = health ? placeState(health) : "offline";
+  return state === "updating" ? "Updating" : state === "reconnecting" ? "Reconnecting" : "Offline";
+}
+
+/**
+ * Of `machines`, those an answer from before said were away, the ones Health says are up now, by id in one string: what a
+ * page asks again on. Empty while none is; the same string while the same ones are, so an answer that changes nothing is
+ * not asked for over and over.
+ */
+export function backUp(health: Bag | null | undefined, machines: readonly Bag[]): string {
+  return machines.filter((m) => machineHealth(health, m)?.up === true).map((m) => s(m.id)).sort().join(" ");
 }
 
 const VM_SUFFIX = ", Isolated VM";

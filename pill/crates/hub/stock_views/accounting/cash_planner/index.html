@@ -1,220 +1,143 @@
-<main class="u-page ac ac-cash-planner" id="ac" data-layout="full">
-<header class="ac-top" id="ac-top"></header>
-<div class="ac-note" id="ac-note" role="status" hidden></div>
-<div class="cp-weeks" id="cp-weeks"></div>
-<div class="ac-split" id="ac-split">
-<section class="u-split-list ac-list" id="ac-list" aria-label="Cash Planner register"><div class="ac-tool"><div id="ac-filter"></div></div><ul class="ac-rows" id="ac-rows" role="listbox" aria-label="Cash Planner"></ul></section>
-<aside class="u-split-detail ac-insp" id="ac-insp" aria-label="Selected"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["weeks","Weeks"],["in","Inflows"],["out","Outflows"],["est","Estimates"],["moved","Moved"]],"default":"weeks"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["flows","Flows"],["assumption","Assumption"]],"default":["flows","assumption"]}
+]}
+</script>
+<main class="u-page u-wb sk ac ac-cash-planner" id="ac" data-layout="full">
+<div id="ac-split">
+<section class="u-split-list u-pane" id="ac-list" aria-label="Cash Planner register">
+<div class="u-bar">
+<div id="ac-tabs"></div>
+<div class="u-bar-q" id="ac-find" hidden><input class="u-input" id="ac-q" type="search" aria-label="Search plan" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="ac-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="ac-csv" aria-label="Export plan CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-bar" id="ac-bar2"><div id="ac-plan"></div><span class="u-grow"></span><div class="sk-src sk-wide" id="ac-src"></div></div>
+<div class="u-pane-body"><div class="sk-src sk-slim" id="ac-src-n"></div><div class="sk-attn" id="ac-note" hidden></div><dl class="sk-figs" id="ac-figs" aria-label="Figures"></dl><div class="cp-weeks" id="cp-weeks"></div><div class="sk-cols" id="ac-cols" aria-hidden="true"></div><div class="ac-rows" id="ac-rows" role="listbox" aria-label="Cash Planner"></div><div class="ac-end" id="ac-sum" hidden></div><p class="u-empty" id="ac-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="ac-insp" aria-label="Selected week or flow">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="ac-back" aria-label="Back to all weeks"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="ac-sign"></span><h2 class="u-bar-t" id="ac-title"></h2><button type="button" class="u-ib" id="ac-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="ac-foot" data-foot><div class="u-acts ac-acts" id="ac-acts"></div></div>
+<div class="u-pane-body" id="ac-body" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Accounting Views: a letterhead (whose books, their figures, the switch), one quiet line when something needs a person,
-   then the ledger and its inspector filling the frame. One text edge at 12px. Figures are exact decimals in tabular
-   numerals on one right edge, one currency at a time; a total is ruled over, a closing total ruled twice under; state
-   is a word, never a fill. */
-.u-page.ac { gap: 0; padding-top: 12px; padding-bottom: 0; font-variant-numeric: tabular-nums; word-spacing: 0.07em; --ac-fs: 13.5px; --ac-line: color-mix(in srgb, var(--u-text-2) 55%, var(--u-ground)); }
-
-/* Letterhead: name and scope, figures, switch, on two shared lines. */
-.ac-top { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 14px 32px; padding: 2px 0 16px 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-scope { display: flex; flex-direction: column; gap: 9px; min-width: 0; max-width: 300px; }
-.ac-scope > b { color: var(--u-text); font: 600 13.5px/18px var(--u-sans); overflow-wrap: anywhere; }
-.ac-meta { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-meta > span { white-space: nowrap; }
-.ac-ctl { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-self: start; padding-top: 4px; }
-.ac-seg > button { font-size: 12.5px; }
-.ac-kpis { display: flex; flex-wrap: wrap; align-items: last baseline; gap: 12px 24px; min-width: 0; padding-top: 1px; }
-.ac-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; text-align: start; font: inherit; }
-button.ac-kpi { cursor: pointer; }
-html[data-pointer="coarse"] button.ac-kpi { min-height: var(--u-tap); }
-.ac-k { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
-.ac-v { color: var(--u-text); font-size: 18px; line-height: 24px; font-weight: 500; white-space: nowrap; }
-.ac-v[data-tone="zero"] { color: var(--u-text-2); }
-button.ac-kpi:hover .ac-k, button.ac-kpi:focus-visible .ac-k, button.ac-kpi[aria-pressed="true"] .ac-k { color: var(--u-text); }
-button.ac-kpi[aria-pressed="true"] .ac-k { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
-.ac-op { margin-inline: -11px; color: var(--u-text-2); font-size: 16px; line-height: 24px; }
-
-/* The one line: its word, concise figures, a quiet look and Discuss. Borderless; the hairline below is the frame's. */
-.ac-note { display: flex; align-items: center; gap: 4px 16px; min-width: 0; min-height: 44px; padding: 5px 0 5px 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-note[hidden] { display: none; }
-.ac-note-k { flex: none; color: var(--u-fault); font: 600 12.5px/18px var(--u-sans); }
-.ac-note-f { min-width: 0; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; white-space: nowrap; }
-.ac-note-f { flex: none; }
-.ac-note-k + .ac-note-f { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.ac-note-f > b { margin-inline-start: 2px; color: var(--u-text); font-weight: 500; }
-.ac-note-k + .ac-note-f > b { margin: 0; }
-.ac-note-a { display: inline-flex; flex: none; gap: 4px; margin-inline-start: auto; }
-.ac-note-a > .u-btn.quiet { color: var(--u-text-2); }
-.ac-note-a > .u-btn.quiet:hover { color: var(--u-text); }
-
-/* Ledger: tabs and a flat search on one line, then rows on one text edge. */
-.ac-list { display: flex; flex-direction: column; min-width: 0; padding-inline-end: 12px; container-type: inline-size; container-name: ac-list; }
-.ac-tool { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
-.ac-tool .u-filterbar { flex-wrap: nowrap; gap: 0 8px; padding-inline-start: 12px; border-bottom: 1px solid var(--u-rule); }
-.ac-tool .u-filterbar-tabs { order: 1; flex: 0 1 auto; margin-bottom: -1px; }
-.ac-tool .u-filterbar-tab { min-height: 48px; }
-.ac-tool .u-filterbar-q { order: 2; flex: 0 1 220px; margin-inline-start: auto; }
-.ac-tool .u-filterbar-clear { order: 3; padding: 0 10px; color: var(--u-text-2); }
-.ac-tool .u-filterbar-count { display: none; }
-.ac-tool .u-input { border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.ac-tool .u-input:hover, .ac-tool .u-input:focus-visible { border-color: transparent; background: var(--u-step); }
-.ac-tool .u-filterbar-kbd { inset-inline-end: 6px; border: 0; }
-@container ac-list (max-width: 620px) {
-  .ac-tool .u-filterbar { flex-wrap: wrap; padding-bottom: 8px; border-bottom: 0; }
-  .ac-tool .u-filterbar-tabs { flex: 1 0 100%; margin-bottom: 8px; border-bottom: 1px solid var(--u-rule); }
-  .ac-tool .u-filterbar-tab { min-height: 40px; }
-  .ac-tool .u-filterbar-q { flex: 1 1 0; max-width: none; margin-inline-start: -12px; }
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-.ac-rows { list-style: none; margin: 0; padding: 4px 0 32px; display: flex; flex-direction: column; font-size: var(--ac-fs); line-height: 20px; }
-.ac-row, .ac-head, .ac-grp, .ac-line, .ac-tot { display: grid; grid-template-columns: var(--ac-cols); align-items: baseline; column-gap: 16px; padding-inline: 12px; }
-.ac-head { padding-block: 10px 6px; }
-.ac-head > *, .ac-head > .ac-num { color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-.ac-row { align-content: center; min-height: 40px; padding-block: 8px; border-radius: 12px; cursor: pointer; }
-.ac-row:hover { background: color-mix(in srgb, var(--u-panel) 60%, transparent); }
-.ac-row[aria-selected="true"] { background: var(--u-panel); }
-.ac-row:focus-visible { background: var(--u-step); }
-.ac-n { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.ac-n > * { min-width: 0; max-width: 100%; }
-.ac-head > .ac-span2 { grid-column: span 2; }
-.ac-nt { color: var(--u-text); font-weight: 500; overflow-wrap: anywhere; }
-.ac-nb { white-space: nowrap; }
-.ac-ns { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-ns > span { white-space: nowrap; }
-.ac-id { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); white-space: nowrap; }
-.ac-num { color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
-.ac-dim, .ac-num.ac-dim { color: var(--u-text-2); font-weight: 400; }
-.ac-side { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; }
-.ac-side > .ac-sub { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-/* Statement structure: a group's name, a computed line, a ruled total, a closing total ruled twice. */
-.ac-grp { padding-block: 22px 4px; font-weight: 600; }
-.ac-grp > * { grid-column: 1 / -1; }
-.ac-grp:first-child, .ac-head + .ac-grp { padding-top: 10px; }
-.ac-line { padding-block: 10px; }
-.ac-tot { margin-top: 2px; font-weight: 600; }
-.ac-tot > * { padding-block: 9px 7px; }
-.ac-tot + .ac-tot { margin-top: 12px; }
-.ac-tot > .ac-num { border-top: 1px solid var(--ac-line); font-weight: 600; }
-.ac-tot > .ac-num.ac-dim { font-weight: 500; }
-.ac-tot > .ac-num:empty { border-top-color: transparent; }
-.ac-tot[data-close] > .ac-num { border-bottom: 3px double var(--ac-line); }
-.ac-tot[data-close] > .ac-num:empty { border-bottom-color: transparent; }
-.ac-foot { margin-top: 14px; }
-.ac-none { padding: 28px 12px; color: var(--u-text-2); }
-.ac-chev { display: none; color: var(--u-text-2); font-size: 18px; line-height: 20px; }
-
-/* State, said in words: no fill, no outline, no dot. */
-.ac-tok { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); white-space: nowrap; }
-.ac-tok[data-tone="ink"] { color: var(--u-text); }
-.ac-tok[data-tone="fault"] { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector: identity, the one figure, one strong action; then ruled sections, sums set as sums. */
-.ac-insp { min-width: 0; padding: 0 14px 32px 28px; }
-.ac-ih { position: sticky; top: 0; z-index: 2; gap: 8px; padding-top: 14px; padding-bottom: 18px; background: var(--u-ground); }
-.ac-ih .u-insp-meta { min-height: 32px; }
-.ac-ih .u-insp-meta > span { white-space: nowrap; }
-.ac-ih .ac-more { margin-inline-start: auto; margin-inline-end: -8px; padding: 0 10px; font-family: var(--u-sans); }
-.ac-ih .u-insp-acts { padding-top: 6px; }
-.ac-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--u-text-2); font-size: 13px; line-height: 20px; }
-.ac-big > b { color: var(--u-text); font: 500 26px/32px var(--u-sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
-.ac-aside { max-width: 70%; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: end; overflow-wrap: break-word; }
-.ac-insp .u-insp-links { margin-inline: -10px; }
-.ac-insp .u-insp-link { grid-template-columns: 9ch minmax(0, 1fr) auto; padding: 0 10px; border-radius: 12px; }
-.ac-insp .u-insp-kv > [data-span] { grid-column: 1 / -1; }
-.ac-check { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 1px 0 1px 14px; border-inline-start: 2px solid var(--u-rule); }
-.ac-check[data-tone="fault"] { border-inline-start-color: color-mix(in srgb, var(--u-fault) 55%, var(--u-rule)); }
-.ac-check > .ac-check-k { color: var(--u-text); font-weight: 600; line-height: 20px; }
-.ac-check > .ac-check-f { grid-column: 1; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--u-text-2); font-size: 12.5px; line-height: 18px; }
-.ac-check > .ac-check-f b { color: var(--u-text); font-weight: 500; }
-.ac-check > .ac-check-a { grid-column: 2; grid-row: 1; margin-block: -6px; }
-.ac-check > .ac-check-a > .u-btn { padding: 0 10px; margin-inline-end: -10px; }
-.ac-check:has(> .ac-check-a) > .ac-check-f { grid-column: 1 / -1; }
-.ac-tbl { width: calc(100% + 20px); margin-inline: -10px; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
-.ac-tbl th { padding: 0 0 4px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; text-align: start; }
-.ac-tbl td { padding: 7px 0; vertical-align: baseline; }
-.ac-tbl tr > :first-child { padding-inline-start: 10px; border-start-start-radius: 8px; border-end-start-radius: 8px; }
-.ac-tbl tr > :last-child { padding-inline-end: 10px; border-start-end-radius: 8px; border-end-end-radius: 8px; }
-.ac-tbl th + th, .ac-tbl td + td { padding-inline-start: 14px; }
-.ac-tbl .ac-num { text-align: end; }
-.ac-tbl .ac-sub { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.ac-tbl tr[data-pick] { cursor: pointer; }
-.ac-tbl tr[data-pick]:hover > td, .ac-tbl tr[data-pick]:focus-visible > td { background: var(--u-panel); }
-.ac-tbl tfoot td { border-radius: 0; font-weight: 600; }
-.ac-tbl tfoot .ac-num { position: relative; }
-.ac-tbl tfoot .ac-num::before { content: ""; position: absolute; inset-inline: 14px 0; top: 0; border-top: 1px solid var(--ac-line); }
-.ac-tbl tfoot .ac-num:last-child::before { inset-inline-end: 10px; }
-.ac-tbl tr > .ac-act { padding-block: 3px; padding-inline-end: 0; vertical-align: top; }
-.ac-tbl .ac-act > .u-btn { min-height: 28px; padding: 0 10px; }
-/* A sum: its lines, then the result under one rule that spans the figures alone. */
-.ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 0; font-size: 13px; line-height: 20px; }
-.ac-sum > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 16px; align-items: baseline; }
-.ac-sum dt { padding-block: 4px; color: var(--u-text-2); }
-.ac-sum dt > .ac-sub { display: block; font-size: 12px; line-height: 16px; }
-.ac-sum dd { margin: 0; padding-block: 4px; padding-inline-start: 8px; color: var(--u-text); font-weight: 500; text-align: end; white-space: nowrap; }
-.ac-sum > [data-total] > dt { padding-top: 8px; color: var(--u-text); font-weight: 600; }
-.ac-sum > [data-total] > dd { margin-top: 4px; border-top: 1px solid var(--ac-line); font-weight: 600; }
-.ac-sum > [data-after] > * { padding-top: 10px; }
-
-/* Narrow: the ledger alone; an item opens on its own screen, a bar at the top and its actions at the foot. */
-.ac-pbar, .ac-pfoot { display: none; }
-.ac[data-narrow] .ac-top { grid-template-columns: minmax(0, 1fr) auto; }
-.ac[data-narrow] .ac-kpis { grid-column: 1 / -1; grid-row: 2; }
-.ac[data-narrow] .ac-ctl { grid-column: 2; grid-row: 1; }
-.ac[data-narrow] .ac-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.ac[data-narrow] .ac-list { padding-inline-end: 0; }
-.ac[data-narrow] .ac-row, .ac[data-narrow] .ac-head, .ac[data-narrow] .ac-grp, .ac[data-narrow] .ac-line, .ac[data-narrow] .ac-tot { grid-template-columns: var(--ac-cols) 8px; }
-html[data-pointer="coarse"] .ac[data-narrow] .ac-row { min-height: 48px; }
-.ac[data-narrow] .ac-chev { display: inline; align-self: center; }
-.ac[data-narrow] .ac-insp { padding: 0 0 8px; }
-.ac[data-narrow] .ac-ih { position: static; padding-top: 18px; }
-.ac[data-narrow] .ac-ih .u-insp-meta { min-height: 0; }
-.ac[data-narrow] .ac-ih .u-insp-meta > .ac-id { display: none; }
-.ac[data-narrow] .ac-ih .ac-more, .ac[data-narrow] .ac-acts { display: none; }
-.ac[data-narrow] .ac-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)); padding: 0 2px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.ac[data-narrow] .ac-pbar > .ac-pid { font: 600 13px/1 var(--u-mono); }
-.ac[data-narrow] .ac-pbar > :first-child { justify-self: start; }
-.ac[data-narrow] .ac-pbar > :last-child { justify-self: end; }
-.ac[data-narrow] .ac-pfoot { display: flex; flex-wrap: nowrap; }
-.ac[data-narrow] .ac-pfoot > .u-btn { flex: 0 0 auto; }
-.ac[data-narrow] .ac-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.ac[data-narrow][data-detail] .ac-top, .ac[data-narrow][data-detail] .ac-note { display: none; }
-.u-page.ac[data-narrow][data-detail] { padding-top: 0; }
-/* A short item still fills the frame, so its actions rest at the foot rather than under its last line. */
-html:has(.ac[data-narrow][data-detail]) { height: 100%; }
-body:has(> .ac[data-narrow][data-detail]) { display: flex; flex-direction: column; }
-.ac[data-narrow][data-detail], .ac[data-narrow][data-detail] .ac-split { flex: 1 0 auto; }
-.ac[data-narrow][data-detail] .ac-split { align-items: stretch; }
-.ac[data-narrow][data-detail] .ac-insp { display: flex; flex-direction: column; padding-bottom: 0; }
-.ac[data-narrow][data-detail] .ac-pfoot { margin-top: auto; margin-bottom: 0; }
-.ac[data-narrow] .ac-tbl .ac-act > .u-btn { min-height: var(--u-tap); }
-
-/* Phone: one column; a row keeps its name and its figure, its state under the figure. */
-.u-page.ac[data-compact] { --ac-fs: 15px; }
-.ac[data-compact] .ac-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 14px; }
-.ac[data-compact] .ac-scope { flex: 0 1 auto; gap: 3px; max-width: 100%; }
-.ac[data-compact] .ac-ctl { order: 1; flex: 0 0 auto; align-self: center; padding: 0; }
-.ac[data-compact] .ac-ctl > .ac-seg > button { padding: 0 11px; font-size: 13.5px; }
-.ac[data-compact] .ac-kpis { order: 2; flex: 1 0 100%; padding: 0; display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 10px 14px; }
-.ac[data-compact] .ac-v { font-size: 15px; line-height: 20px; }
-.ac[data-compact] .ac-kpi { gap: 2px; }
-.ac[data-compact] .ac-op { display: none; }
-.ac[data-compact] .ac-note { flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; }
-.ac[data-compact] .ac-note-f { white-space: normal; }
-.ac[data-compact] .ac-tool .u-filterbar { padding-inline-start: 0; }
-.ac[data-compact] .ac-tool .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 6px; }
-.ac[data-compact] .ac-tool .u-filterbar-tab { gap: 4px; min-height: 44px; font-size: 13px; }
-.ac[data-compact] .ac-tool .u-filterbar-q { margin-inline-start: 0; }
-.ac[data-compact] .ac-row, .ac[data-compact] .ac-head, .ac[data-compact] .ac-grp, .ac[data-compact] .ac-line, .ac[data-compact] .ac-tot { grid-template-columns: var(--ac-cols-n, var(--ac-cols)) 8px; column-gap: 12px; padding-inline: 0; }
-.ac[data-compact] .ac-head > .ac-span2[data-mid] { grid-column: auto; }
-.ac[data-compact] .ac-row { min-height: 52px; padding-block: 10px; border-radius: 0; }
-.ac[data-compact] .ac-row:hover, .ac[data-compact] .ac-row[aria-selected="true"] { background: transparent; }
-.ac[data-compact] .ac-row:active { background: var(--u-panel); }
-.ac[data-compact] [data-wide] { display: none; }
-[data-narrow-only] { display: none; }
-.ac[data-compact] [data-narrow-only] { display: inline; }
-.ac[data-compact] .ac-ns[data-narrow-only] { display: flex; }
-.ac[data-compact] .ac-tbl, .ac[data-compact] .ac-sum { font-size: 14px; }
-
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* Cash Planner's own. Figures are exact decimals in ink, on one right edge; a week under the reserve is said by its word,
+   its icon and the ink of its level. */
+.sk { --sk-cols: var(--ac-cols); --ac-line: color-mix(in srgb, var(--u-text-2) 55%, var(--u-ground)); }
+/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+@container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row, .ac-line { --sk-cols: var(--ac-cols-n); } }
+@container u-page (max-width: 350px) { .ac-id { display: none; } .sk-figs { align-items: end; } }
+/* On a phone the last facts give way whole, never the first by halves. */
+@container u-page (max-width: 480px) { .ac-row .sk-m { flex-wrap: wrap; height: 16px; } }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sk-sign:empty { display: none; }
+.sk-m .u-sep { margin-inline-end: 3px; }
 /* The 13 weeks: one level a week, the reserve dashed across. A short week says so by its line alone. */
-.cp-weeks { position: relative; display: grid; grid-template-columns: repeat(var(--n, 13), minmax(0, 1fr)); gap: 3px; padding: 28px 132px 12px 12px; border-bottom: 1px solid var(--u-rule); }
+.cp-weeks { position: relative; display: grid; grid-template-columns: repeat(var(--n, 13), minmax(0, 1fr)); gap: 3px; padding: 12px 140px 12px 20px; }
 .cp-bar { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; padding: 0; border: 0; background: none; color: var(--u-text-2); cursor: pointer; }
 span.cp-bar { cursor: default; }
 .cp-plot { position: relative; display: flex; align-items: flex-end; height: 84px; }
@@ -223,38 +146,159 @@ span.cp-bar { cursor: default; }
 .cp-bar[data-below] .cp-fill { border-top-color: var(--u-fault); }
 .cp-bar:hover .cp-fill, .cp-bar:focus-visible .cp-fill { background: color-mix(in srgb, var(--u-text) 12%, transparent); }
 .cp-bar[data-on] .cp-fill { background: color-mix(in srgb, var(--u-text) 18%, transparent); }
-.cp-v { position: absolute; z-index: 2; bottom: 100%; left: 50%; transform: translateX(-50%); padding-bottom: 5px; color: var(--u-text); font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; visibility: hidden; }
-.cp-bar[data-low] .cp-v, .cp-bar[data-on] .cp-v { visibility: visible; }
-.cp-bar[data-below] .cp-v { bottom: auto; top: 4px; }
 .cp-base { position: absolute; inset-inline: 0; bottom: var(--h); border-top: 1px solid var(--u-text-2); }
 .cp-n { font-size: 12px; line-height: 16px; text-align: center; }
 .cp-bar[data-on] .cp-n { color: var(--u-text); font-weight: 600; }
-.cp-reserve { position: absolute; z-index: 1; inset-inline: 12px 132px; bottom: calc(34px + var(--y)); border-top: 1px dashed var(--u-text-2); pointer-events: none; }
+.cp-reserve { position: absolute; z-index: 1; inset-inline: 20px 140px; bottom: calc(34px + var(--y)); border-top: 1px dashed var(--u-text-2); pointer-events: none; }
 .cp-reserve > span, .cp-key { color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .cp-reserve > span { position: absolute; inset-inline-start: calc(100% + 10px); top: -9px; }
-.cp-key { position: absolute; inset-block: 24px 12px; inset-inline-end: 0; width: 122px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.cp-key { position: absolute; inset-block: 8px 12px; inset-inline-end: 8px; width: 122px; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
 .cp-ka { margin-top: auto; }
 .cp-kb::before { content: ""; display: inline-block; width: 14px; margin-inline-end: 7px; border-top: 1px solid currentColor; vertical-align: 4px; }
-.ac[data-detail] .cp-weeks { display: none; }
-.ac[data-compact] .cp-weeks { gap: 2px; padding: 48px 0 12px; }
-.ac[data-compact] .cp-w, .ac[data-compact] .cp-v { display: none; }
-.ac[data-compact] .cp-reserve { position: static; border: 0; }
-.ac[data-compact] .cp-reserve::before { content: ""; position: absolute; inset-inline: 0; bottom: calc(34px + var(--y)); border-top: 1px dashed var(--u-text-2); }
-.ac[data-compact] .cp-reserve > span { inset-inline-start: 0; top: 10px; }
-.ac[data-compact] .cp-reserve > span::before { content: ""; display: inline-block; width: 14px; margin-inline-end: 7px; border-top: 1px dashed currentColor; vertical-align: 4px; }
-.ac[data-compact] .cp-key { inset-block: 10px auto; width: auto; flex-direction: row; gap: 14px; }
+/* A week in one line, its number where a flow has its icon. */
+.cp-lead { align-self: start; }
+.cp-lead > pill-icon { display: block; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+@container u-page (min-width: 641px) {
+  [data-tab="weeks"] .sk-row, .sk-cols:has(+ [data-tab="weeks"]) { grid-template-columns: 24px minmax(0, 1fr) var(--sk-cols); }
+  html:not([data-pointer="coarse"]) [data-tab="weeks"] .sk-row { min-height: 36px; }
+}
+.cp-no { color: var(--u-text-2); font: 500 12px/20px var(--u-mono); }
+/* A phone, or a list beside its detail as narrow: a level a week, the reserve and the baseline named over them. */
+@container u-page (max-width: 640px) {
+  .cp-weeks { gap: 2px; padding: 48px 20px 12px; }
+  .cp-w { display: none; }
+  .cp-reserve { inset-inline: 20px; }
+  .cp-reserve > span { inset-inline-start: 0; top: auto; bottom: calc(106px - var(--y)); }
+  .cp-reserve > span::before { content: ""; display: inline-block; width: 14px; margin-inline-end: 7px; border-top: 1px dashed currentColor; vertical-align: 4px; }
+  .cp-key { inset-block: 10px auto; inset-inline-end: 20px; width: auto; flex-direction: row; gap: 14px; }
+}
+.ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; margin: 0; line-height: 20px; }
+.ac-sum dt { color: var(--u-text-2); }
+.ac-sum dt > small { display: block; font-size: 12px; line-height: 16px; }
+.ac-sum dd { margin: 0; }
+.ac-sum > [data-total] { padding-top: 7px; color: var(--u-text); font-weight: 600; }
+.ac-sum > dd[data-total] { border-top: 1px solid var(--ac-line); }
+.ac-sum + .sk-dl { margin-top: 12px; }
+.ac-tbl { width: calc(100% + 16px); margin-inline: -8px; border-spacing: 0; line-height: 20px; }
+.ac-tbl :is(th, td) { padding: 6px 0; vertical-align: baseline; }
+.ac-tbl th { padding-block: 0 4px; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); text-align: start; }
+.ac-tbl th.u-num { text-align: end; }
+.ac-tbl tr > :first-child { padding-inline-start: 8px; border-radius: 12px 0 0 12px; overflow-wrap: anywhere; }
+.ac-tbl tr > :last-child { padding-inline-end: 8px; border-radius: 0 12px 12px 0; }
+.ac-tbl tr > * + * { padding-inline-start: 12px; }
+.ac-tbl small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.ac-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.ac-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.ac-dots > .sk-f:first-child { padding-inline-start: 14px; }
+.ac-tbl tr[data-pick] { cursor: pointer; }
+.ac-tbl tr[data-pick]:hover > td { background: var(--u-panel); }
+.ac-tbl tr[data-pick]:focus-visible > td { background: var(--_lit); }
+.ac-tbl tfoot td { border-radius: 0 !important; font-weight: 600; }
+.ac-tbl tfoot .u-num { border-top: 1px solid var(--ac-line); }
 </style>
 <script>
 (function () {
 "use strict";
 var SAMPLE = /*sample:begin*/{"entity":"Halden & Rowe Inc","account":"1000 Operating account","currency":"USD","as_of":"2026-12-14","opening":{"date":"2026-11-30","amount":"38526.40","source":"Books · 1000 balance Nov 30"},"reserve":"30000.00","actual_through":2,"links":{"discussion":"Weekly cash review","outcome":"Keep a 30k cash reserve"},"weeks":[{"n":1,"from":"2026-11-30","to":"2026-12-06"},{"n":2,"from":"2026-12-07","to":"2026-12-13"},{"n":3,"from":"2026-12-14","to":"2026-12-20"},{"n":4,"from":"2026-12-21","to":"2026-12-27"},{"n":5,"from":"2026-12-28","to":"2027-01-03"},{"n":6,"from":"2027-01-04","to":"2027-01-10"},{"n":7,"from":"2027-01-11","to":"2027-01-17"},{"n":8,"from":"2027-01-18","to":"2027-01-24"},{"n":9,"from":"2027-01-25","to":"2027-01-31"},{"n":10,"from":"2027-02-01","to":"2027-02-07"},{"n":11,"from":"2027-02-08","to":"2027-02-14"},{"n":12,"from":"2027-02-15","to":"2027-02-21"},{"n":13,"from":"2027-02-22","to":"2027-02-28"}],"flows":[{"id":"F-01","week":1,"date":"2026-12-01","name":"December rent · Calder Works","kind":"out","amount":"4200.00","basis":"actual","owner":"M. Okafor","assumption":"Standing order","ref":"ACH 89120"},{"id":"F-02","week":1,"date":"2026-12-01","name":"Accrued payroll Nov 16–30","kind":"out","amount":"9600.00","basis":"actual","owner":"M. Okafor","assumption":"Payroll register P-23","ref":"GUSTO 1201"},{"id":"F-03","week":1,"date":"2026-12-03","name":"Larkspur Health · INV-2041","kind":"in","amount":"12500.00","basis":"actual","owner":"A. Rowe","assumption":"Paid on due date","ref":"Wire LH-0412"},{"id":"F-04","week":1,"date":"2026-12-05","name":"Card statement","kind":"out","amount":"1284.00","basis":"actual","owner":"M. Okafor","assumption":"Ramp autopay","ref":"RAMP 1205"},{"id":"F-05","week":2,"date":"2026-12-09","name":"Tessel Studio · INV-2040","kind":"in","amount":"4450.00","basis":"actual","owner":"A. Rowe","assumption":"Paid after second reminder","ref":"ACH TS-77"},{"id":"F-06","week":2,"date":"2026-12-12","name":"Ines Varga · B-3318","kind":"out","amount":"3150.00","basis":"actual","owner":"M. Okafor","assumption":"Paid on due date","ref":"ACH 89311"},{"id":"F-07","week":3,"date":"2026-12-15","name":"Payroll Dec 1–15","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-08","week":3,"date":"2026-12-18","name":"Halvard Electric · B-3305","kind":"out","amount":"1610.00","basis":"estimate","owner":"M. Okafor","assumption":"Overdue; pay this week","ref":null},{"id":"F-09","week":3,"date":"2026-12-18","name":"Northgate Print · B-3309","kind":"out","amount":"1640.00","basis":"estimate","owner":"M. Okafor","assumption":"After call-back on known number","ref":null},{"id":"F-10","week":4,"date":"2026-12-21","name":"Pellam Books · INV-2042","kind":"in","amount":"4800.00","basis":"estimate","owner":"A. Rowe","assumption":"Pays one day after due date","ref":null},{"id":"F-11","week":4,"date":"2026-12-23","name":"Software renewals","kind":"out","amount":"420.00","basis":"estimate","owner":"M. Okafor","assumption":"Card, two annual seats","ref":null},{"id":"F-12","week":5,"date":"2026-12-31","name":"Payroll Dec 16–31","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-13","week":5,"date":"2027-01-01","name":"January rent · Calder Works","kind":"out","amount":"4200.00","basis":"estimate","owner":"M. Okafor","assumption":"Standing order","ref":null},{"id":"F-14","week":5,"date":"2027-01-02","name":"Card statement","kind":"out","amount":"1900.00","basis":"estimate","owner":"M. Okafor","assumption":"Three-month average","ref":null},{"id":"F-15","week":6,"date":"2027-01-06","name":"Larkspur Health · phase 2 deposit","kind":"in","amount":"15000.00","basis":"estimate","owner":"A. Rowe","assumption":"Signed SOW; deposit at kickoff Jan 6","ref":null},{"id":"F-16","week":6,"date":"2027-01-08","name":"Quarry Lane Films · INV-2033","kind":"in","amount":"3750.00","basis":"estimate","owner":"A. Rowe","assumption":"Promised after delivery note is sent","ref":null},{"id":"F-17","week":6,"date":"2027-01-08","name":"Contractors · illustration","kind":"out","amount":"2800.00","basis":"estimate","owner":"M. Okafor","assumption":"Two briefs booked","ref":null},{"id":"F-18","week":7,"date":"2027-01-15","name":"Payroll Jan 1–15","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-19","week":7,"date":"2027-01-15","name":"Sales tax remittance","kind":"out","amount":"300.00","basis":"estimate","owner":"M. Okafor","assumption":"INV-2042 tax","ref":null},{"id":"F-20","week":8,"date":"2027-01-20","name":"Fenwick Audio · INV-2039 undisputed","kind":"in","amount":"640.00","basis":"estimate","owner":"A. Rowe","assumption":"Undisputed 640.00 only","ref":null},{"id":"F-21","week":8,"date":"2027-01-22","name":"Card statement","kind":"out","amount":"1900.00","basis":"estimate","owner":"M. Okafor","assumption":"Three-month average","ref":null},{"id":"F-22","week":9,"date":"2027-01-29","name":"Payroll Jan 16–31","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-23","week":9,"date":"2027-01-29","name":"Insurance · annual","kind":"out","amount":"3480.00","basis":"estimate","owner":"M. Okafor","assumption":"Renewal quote Q-2027","ref":null},{"id":"F-24","week":10,"date":"2027-02-01","name":"February rent · Calder Works","kind":"out","amount":"4200.00","basis":"estimate","owner":"M. Okafor","assumption":"Standing order","ref":null},{"id":"F-25","week":10,"date":"2027-02-03","name":"Larkspur Health · phase 2 milestone","kind":"in","amount":"12500.00","basis":"estimate","owner":"A. Rowe","assumption":"Milestone 1 accepted","ref":null},{"id":"F-26","week":10,"date":"2027-02-05","name":"Vossberg Verlag · retainer","kind":"in","amount":"6800.00","basis":"estimate","owner":"A. Rowe","assumption":"USD retainer, signed Nov 28","ref":null},{"id":"F-27","week":11,"date":"2027-02-10","name":"Contractors · type design","kind":"out","amount":"3150.00","basis":"estimate","owner":"M. Okafor","assumption":"One brief booked","ref":null},{"id":"F-28","week":11,"date":"2027-02-12","name":"Card statement","kind":"out","amount":"1900.00","basis":"estimate","owner":"M. Okafor","assumption":"Three-month average","ref":null},{"id":"F-29","week":12,"date":"2027-02-15","name":"Payroll Feb 1–15","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-30","week":12,"date":"2027-02-19","name":"Moreno & Ash · retainer","kind":"in","amount":"6000.00","basis":"estimate","owner":"A. Rowe","assumption":"Renewal in discussion","ref":null},{"id":"F-31","week":13,"date":"2027-02-26","name":"Payroll Feb 16–28","kind":"out","amount":"9600.00","basis":"estimate","owner":"M. Okafor","assumption":"Same as November","ref":null},{"id":"F-32","week":13,"date":"2027-02-26","name":"Pellam Books · licence renewal","kind":"in","amount":"4500.00","basis":"estimate","owner":"A. Rowe","assumption":"Annual, auto-renews","ref":null},{"id":"F-33","week":3,"date":"2026-12-17","name":"Larkspur Health · INV-2043","kind":"in","amount":"12500.00","basis":"estimate","owner":"A. Rowe","assumption":"Sprint 2 invoiced Dec 3, net 14","ref":null},{"id":"F-34","week":4,"date":"2026-12-24","name":"Osric Labs · Q1 retainer","kind":"in","amount":"9000.00","basis":"estimate","owner":"A. Rowe","assumption":"Invoiced Dec 10, net 14","ref":null},{"id":"F-36","week":9,"date":"2027-01-28","name":"Larkspur Health · INV-2045","kind":"in","amount":"12500.00","basis":"estimate","owner":"A. Rowe","assumption":"Sprint 3, net 14","ref":null},{"id":"F-37","week":11,"date":"2027-02-11","name":"Osric Labs · INV-2047","kind":"in","amount":"8000.00","basis":"estimate","owner":"A. Rowe","assumption":"Monthly retainer","ref":null},{"id":"F-38","week":13,"date":"2027-02-24","name":"Larkspur Health · milestone 2","kind":"in","amount":"12500.00","basis":"estimate","owner":"A. Rowe","assumption":"Phase 2 milestone 2","ref":null}],"scenarios":[{"id":"slip","name":"Larkspur deposit slips 3 weeks","moves":[{"flow":"F-15","week":9}]}]}/*sample:end*/;
-var root = document.documentElement;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 var byId = function (id) { return document.getElementById(id); };
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
-var tok = function (text, tone) { var t = el("span", "ac-tok", text); if (tone) t.setAttribute("data-tone", tone); return t; };
 var later = function (p, onErr) { try { return Promise.resolve(p).catch(function () { if (onErr) onErr(); }); } catch (e) { if (onErr) onErr(); return Promise.resolve(); } };
 
 /* Money: exact decimal strings in, whole minor units in between, exact strings out; never a float sum. Minor units
@@ -283,7 +327,6 @@ var money = function (c, o) {
 };
 /* A contract's integer minor units (`amount_minor`) as the exact decimal text the View keeps. */
 var decimalOf = function (minor, ccy) { var n = Math.round(Number(minor) || 0); return money(n, { ccy: ccy }).replace(/,/g, "").replace("\u2212", "-"); };
-var amt = function (c, cls, o) { var s = el("span", "ac-num" + (cls ? " " + cls : ""), money(c, o)); return s; };
 var dateOf = function (d) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || "")); if (!m) return String(d || ""); return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1] + " " + (+m[3]); };
 var daysBetween = function (a, b) { return Math.round((Date.parse(String(b).slice(0, 10) + "T00:00:00Z") - Date.parse(String(a).slice(0, 10) + "T00:00:00Z")) / 86400000); };
 var today = function () { return new Date().toISOString().slice(0, 10); };
@@ -438,59 +481,64 @@ var pick = function (title, options) {
   });
 };
 
-/* The shell every accounting View shares: summary strip, note, register and inspector, phone master-detail. */
+/* The ledger's shell: its bars, rows and detail; one pane at a time on a phone. */
 var Shell = function (o) {
-  var page = byId("ac"), list = byId("ac-rows"), insp = byId("ac-insp"), splitEl = byId("ac-split");
-  var S = { q: "", tab: o.tabs()[0].id, sel: null };
-  var split = pill.ui.splitPane(splitEl, { label: o.label, detail: innerWidth < 1200 ? 380 : o.detail || 440, min: 320, max: 600, fill: true, stack: 860, backButton: false, show: "list" });
+  var list = byId("ac-rows"), splitEl = byId("ac-split"), body = byId("ac-body"), moreBtn = byId("ac-more");
+  var S = { q: "", tab: skPrefs.now.start || o.tabs()[0].id, sel: null, sections: skPrefs.now.sections };
+  var split = pill.ui.splitPane(splitEl, { label: o.label, detail: innerWidth < 1200 ? 380 : o.detail || 440, min: 320, max: 600, fill: true, stack: 860, show: "list" });
   var narrow = function () { return splitEl.hasAttribute("data-stack"); };
-  /* Narrow: one pane at a time. Compact: a phone's width, where a row's state goes under its figure. */
-  var markNarrow = function () {
-    if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow");
-    if (narrow() && innerWidth < 600) page.setAttribute("data-compact", ""); else page.removeAttribute("data-compact");
-  };
-  markNarrow();
-  addEventListener("resize", markNarrow);
   var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".ac-row[data-key]")); };
-  var mark = function () { items().forEach(function (x) { var on = x.getAttribute("data-key") === S.sel; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; }); };
+  var keyOf = function (r) { return r.getAttribute("data-key"); };
+  // One row is Tab's: the one chosen, else the first.
+  var mark = function () {
+    var all = items(), stop = all.filter(function (x) { return keyOf(x) === S.sel; })[0] || all[0];
+    all.forEach(function (x) { x.setAttribute("aria-selected", String(keyOf(x) === S.sel)); x.tabIndex = x === stop ? 0 : -1; });
+  };
   var drawList = function () {
-    list.textContent = "";
+    list.textContent = ""; list.setAttribute("data-tab", S.tab);
     o.list(list, S);
     var all = items();
-    if (!all.length && !list.children.length) list.append(el("li", "ac-none", o.none || "Nothing matches"));
-    if (!all.some(function (x) { return x.getAttribute("data-key") === S.sel; }) && !narrow()) S.sel = all.length ? all[0].getAttribute("data-key") : null;
-    all.forEach(function (x) { x.setAttribute("role", "option"); if (!x.querySelector(".ac-chev")) x.append(el("span", "ac-chev", "\u203a")); });
+    byId("ac-none").hidden = !!all.length; byId("ac-none").textContent = o.none || "Nothing matches";
+    if (all.length) list.setAttribute("role", "listbox"); else list.removeAttribute("role");
+    if (!all.some(function (x) { return keyOf(x) === S.sel; }) && !narrow()) S.sel = all.length ? keyOf(all[0]) : null;
+    if (S.sel && !o.has(S.sel)) S.sel = null;
     mark();
   };
   var drawInsp = function () {
-    insp.textContent = "";
-    if (!S.sel) { insp.append(el("p", "ac-none", o.empty || "Pick a row")); return; }
-    var bar = el("div", "ac-pbar");
-    var more = button("\u22ef", "quiet", function () { if (o.more) o.more(S.sel); }); more.setAttribute("aria-label", "More");
-    bar.append(button("\u2039 " + o.back, "quiet", function () { back(); }), el("span", "ac-pid", o.pid ? o.pid(S.sel) : S.sel), more);
-    insp.append(bar);
-    o.inspect(insp, S.sel, S);
-    var foot = o.foot ? o.foot(S.sel) : [];
-    if (foot.length) { var f = el("div", "u-actionbar ac-pfoot"); foot.forEach(function (b) { f.append(b); }); insp.append(f); }
+    var on = !!S.sel, sign = byId("ac-sign");
+    moreBtn.hidden = byId("ac-foot").hidden = !on;
+    // A section the member folded stays folded as the detail is drawn again.
+    var shut = Array.prototype.map.call(body.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+    body.textContent = ""; sign.textContent = "";
+    if (!on) {
+      byId("ac-title").textContent = o.empty || "Pick a row";
+      // The item open on one pane is gone from its source: back to the list, the keyboard too if it was in here.
+      if (narrow() && splitEl.getAttribute("data-show") === "detail") {
+        var had = document.activeElement, first = items()[0]; split.show("list");
+        if (first && had && had.closest && had.closest("#ac-insp")) first.focus();
+      }
+      return;
+    }
+    o.inspect(body, S.sel, S, sign, byId("ac-title"));
+    Array.prototype.forEach.call(body.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
   };
-  var esc = function (v) { return window.CSS && typeof CSS.escape === "function" ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"); };
-  var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = S.sel ? list.querySelector('.ac-row[data-key="' + esc(S.sel) + '"]') : null; if (s) s.focus(); };
   var select = function (key, openIt) {
     S.sel = key; mark(); drawInsp();
-    if (insp.scrollTo) insp.scrollTo({ top: 0 });
-    if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+    body.scrollTop = 0;
+    if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) byId("ac-back").focus(); }
   };
-  list.addEventListener("click", function (e) { var r = e.target && e.target.closest && e.target.closest(".ac-row[data-key]"); if (r) select(r.getAttribute("data-key"), true); });
+  list.addEventListener("click", function (e) { var r = e.target && e.target.closest && e.target.closest(".ac-row[data-key]"); if (r) select(keyOf(r), true); });
   var step = function (by) {
     var all = items(); if (!all.length) return;
-    var at = all.findIndex(function (x) { return x.getAttribute("data-key") === S.sel; });
+    var at = all.findIndex(function (x) { return keyOf(x) === S.sel; });
+    if (at < 0) at = all.indexOf(document.activeElement);
     var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
-    select(to.getAttribute("data-key"), false); to.focus(); to.scrollIntoView({ block: "nearest" });
+    select(keyOf(to), false); to.focus(); to.scrollIntoView({ block: "nearest" });
   };
   list.addEventListener("keydown", function (e) {
     if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
-    else if (e.key === "Enter") { e.preventDefault(); if (S.sel) select(S.sel, true); }
+    else if (e.key === "Enter") { e.preventDefault(); var r = e.target.closest(".ac-row[data-key]"); if (r) select(keyOf(r), true); }
   });
   document.addEventListener("keydown", function (e) {
     var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
@@ -499,128 +547,121 @@ var Shell = function (o) {
     else if (e.key === "k") { e.preventDefault(); step(-1); }
     else if (e.key === "d" && S.sel && o.discuss) { e.preventDefault(); o.discuss(S.sel); }
   });
-  var bar = pill.ui.filterBar(byId("ac-filter"), {
-    label: o.label, placeholder: o.search, shortcut: "/", tabs: o.tabs(), active: S.tab,
-    onChange: function (s) { S.q = s.query; var t = s.tab || S.tab; if (t !== S.tab) { S.tab = t; if (o.onTab) o.onTab(t); } drawList(); drawInsp(); }
-  });
+  var tabs = pill.ui.tabs(byId("ac-tabs"), { label: o.label, tabs: o.tabs(), active: S.tab, onChange: function (t) { S.tab = t; drawList(); drawInsp(); } });
+  skSearch({ field: byId("ac-find"), tabs: byId("ac-tabs"), input: byId("ac-q"), button: byId("ac-search"), onInput: function (q) { S.q = q; drawList(); drawInsp(); } });
+  moreBtn.addEventListener("click", function () { if (S.sel) o.more(S.sel, moreBtn, narrow()); });
   var self = {
-    S: S, narrow: narrow, select: select, back: back,
-    setTab: function (t) { S.tab = t; bar.update({ active: t }); drawList(); drawInsp(); },
+    S: S, narrow: narrow, select: select,
+    setTab: function (t) { S.tab = t; tabs.update({ active: t }); drawList(); drawInsp(); },
     redraw: function () {
-      var tabs = o.tabs();
-      if (!tabs.some(function (t) { return t.id === S.tab; })) S.tab = tabs[0].id;
-      bar.update({ tabs: tabs, active: S.tab }); if (o.top) o.top(); drawList(); drawInsp(); split.update({}); markNarrow();
-    },
-    list: drawList, inspect: drawInsp
+      var all = o.tabs();
+      if (!all.some(function (t) { return t.id === S.tab; })) S.tab = all[0].id;
+      tabs.update({ tabs: all, active: S.tab }); if (o.top) o.top(); drawList(); drawInsp(); split.update({});
+    }
   };
+  var wasNarrow = narrow();
+  addEventListener("resize", function () { var now = narrow(); if (now !== wasNarrow) { drawList(); drawInsp(); } wasNarrow = now; });
+  // A setting changed while it is open: that one alone, so what was filtered here since stays.
+  var prefs = skPrefs.now;
+  skPrefs.follow(function (p) { if (p.start !== prefs.start) S.tab = p.start; S.sections = p.sections; prefs = p; self.redraw(); });
   findLinks(function () { drawInsp(); });
   return self;
 };
 
-/* Inspector parts: header (identity, the one figure, one strong action), sections, a borderless two-column ledger,
-   sums set as sums, Linked in Pill rows. */
-var head = function (insp, meta, title, acts, more, figure) {
-  var h = el("header", "u-insp-head ac-ih"), l = el("div", "u-insp-meta");
-  meta.forEach(function (m) { if (m) l.append(typeof m === "string" ? el("span", null, m) : m); });
-  if (more) { var b = button("\u22ef", "quiet ac-more", more); b.setAttribute("aria-label", "More"); l.append(b); }
-  h.append(l, words(el("h2", "u-insp-title"), title));
-  if (figure) { var f = el("p", "ac-big"); f.append(el("b", null, figure[0]), el("span", null, figure[1])); h.append(f); }
-  if (acts.length) { var a = el("div", "u-insp-acts ac-acts"); acts.forEach(function (x) { a.append(x); }); h.append(a); }
-  insp.append(h); return h;
-};
-var section = function (insp, label, aside) {
-  var s = el("section", "u-insp-sec"), hd = el("div", "u-insp-sec-h");
-  hd.append(el("span", "u-insp-lab", label));
-  if (aside !== undefined && aside !== null) hd.append(typeof aside === "string" ? el("span", "ac-aside", aside) : aside);
-  s.append(hd); insp.append(s); return s;
-};
-/* A sum: [label, figure, { sub, total, after }] a line; a total is ruled over its figure. */
+/* ---- the detail's parts ---- */
+/* A sum: [label, figure, { sub, total }] a line; a total is ruled over its figure. */
 var sums = function (into, label, lines) {
-  var dl = el("dl", "ac-sum"); dl.setAttribute("aria-label", label);
+  var dl = skEl("dl", "ac-sum"); dl.setAttribute("aria-label", label);
   lines.forEach(function (x) {
-    if (!x) return;
-    var o = x[2] || {}, w = el("div"), dt = el("dt", null, x[0]);
-    if (o.sub) dt.append(el("span", "ac-sub", o.sub));
-    if (o.total) w.setAttribute("data-total", ""); if (o.after) w.setAttribute("data-after", "");
-    w.append(dt, el("dd", null, x[1])); dl.append(w);
+    var o = x[2] || {}, dt = skEl("dt", null, x[0]), dd = skEl("dd", "u-num", x[1]);
+    if (o.sub) dt.append(skEl("small", null, o.sub));
+    if (o.total) { dt.setAttribute("data-total", ""); dd.setAttribute("data-total", ""); }
+    dl.append(dt, dd);
   });
-  into.append(dl); return dl;
+  into.append(dl);
 };
-var ledger = function (into, pairs) {
-  var dl = el("dl", "u-insp-kv");
-  pairs.forEach(function (p) { if (!p) return; var w = el("div"); if (p[2]) w.setAttribute("data-span", ""); var dd = el("dd"); if (p[1] && p[1].nodeType) dd.append(p[1]); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : String(p[1]); w.append(el("dt", null, p[0]), dd); dl.append(w); });
-  into.append(dl); return dl;
+var facts = function (into, pairs) {
+  var dl = skEl("dl", "sk-dl");
+  pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1])); });
+  into.append(dl);
 };
-var linkRows = function (rows) {
-  var box = el("div", "u-insp-links");
-  rows.forEach(function (l) {
-    var b = el("button", "u-insp-link"); b.type = "button";
-    b.append(el("span", null, l[0]), el("span", null, l[1]), l[2] && l[2].nodeType ? l[2] : el("span", null, "\u203a"));
-    b.addEventListener("click", l[3]);
-    box.append(b);
-  });
-  return box;
-};
-var linked = function (insp) {
+var linked = function (into) {
   var rows = [];
   if (LINKS.thread) rows.push(["Discussion", LINKS.threadTitle || "Discussion", null, function () { later(pill.open({ kind: "thread", id: LINKS.thread })); }]);
   if (LINKS.outcome) rows.push(["Outcome", LINKS.outcomeTitle || "Outcome", null, function () { later(pill.open({ kind: "outcome", id: LINKS.outcome })); }]);
   if (!rows.length) return;
-  section(insp, "Linked in Pill").append(linkRows(rows));
+  var box = skEl("div", "u-insp-links");
+  rows.forEach(function (l) {
+    var b = skEl("button", "u-insp-link"); b.type = "button";
+    b.append(skEl("span", null, l[0]), skEl("span", null, l[1]), skIcon("chevron-right", null, null, 14)); b.addEventListener("click", l[3]); box.append(b);
+  });
+  skSec(into, "Linked in Pill").append(box);
 };
-var factSpan = function (cls, f) { var x = el("span", cls); x.append(document.createTextNode(f[0]), el("b", null, f[1])); return x; };
-/* One thing on this item that needs a look: a hairline at its start, its word, its facts, at most one quiet action. */
-var check = function (into, label, facts, tone, action) {
-  var c = el("div", "ac-check"), fs = el("div", "ac-check-f"); if (tone) c.setAttribute("data-tone", tone);
-  facts.forEach(function (f) { fs.append(factSpan(null, f)); });
-  c.append(el("span", "ac-check-k", label), fs);
-  if (action) { var a = el("span", "ac-check-a"); a.append(action); c.append(a); }
-  into.append(c); return c;
-};
-/* A letterhead figure: its label over it; a zero recedes (`zero`), nothing else is toned. */
-var kpi = function (label, value, zero, onClick, pressed) {
-  var k = el(onClick ? "button" : "div", "ac-kpi"); if (onClick) { k.type = "button"; k.setAttribute("aria-pressed", String(!!pressed)); k.addEventListener("click", onClick); }
-  var v = el("span", "ac-v", value); if (zero) v.setAttribute("data-tone", "zero");
-  k.append(el("span", "ac-k", label), v); return k;
-};
-var seg = function (into, label, options, active, onPick) {
-  var g = el("div", "u-seg ac-seg"); g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
-  options.forEach(function (op) { var b = el("button", null, op[1]); b.type = "button"; b.setAttribute("aria-pressed", String(op[0] === active)); b.addEventListener("click", function () { onPick(op[0]); }); g.append(b); });
-  into.append(g); return g;
-};
-/* The letterhead: whose books and what of (then where from), their figures, and a place for the switches. */
-var letterhead = function (into, title, scope, source, figures) {
-  into.textContent = "";
-  var s = el("div", "ac-scope"), m = el("div", "ac-meta"), k = el("div", "ac-kpis"), c = el("div", "ac-ctl");
-  scope.concat(source).forEach(function (x) { if (x) m.append(typeof x === "string" ? el("span", null, x) : x); });
-  s.append(el("b", null, title), m);
-  figures.forEach(function (f) { if (f) k.append(typeof f === "string" ? el("span", "ac-op", f) : f); });
-  into.append(s, k, c); return c;
-};
-var sourceWords = function (bound, word0) { return [bound ? tok(word0, "ink") : tok("Sample"), bound && partialAny() ? tok("Partial", "fault") : null]; };
-var note = function (into, label, facts, actions) {
-  into.textContent = ""; into.removeAttribute("hidden");
-  into.append(el("span", "ac-note-k", label));
-  facts.forEach(function (f) { into.append(factSpan("ac-note-f", f)); });
-  var a = el("span", "ac-note-a"); (actions || []).forEach(function (b) { a.append(b); }); into.append(a);
-};
-/* Rows and the ledger's own structure: column heads, a group's name, a computed line, a ruled total. */
-var row = function (key, cells, state) { var li = el("li", "ac-row"); li.setAttribute("data-key", key); if (state) li.setAttribute("data-state", state); cells.forEach(function (c) { li.append(c); }); return li; };
-/* A name with its document numbers (INV-2037, PO-7731) kept whole at a line's end. */
-var words = function (into, text) { String(text == null ? "" : text).split(/(\b[A-Z]{1,5}(?:-[A-Z]+)?-\d[\w-]*)/).forEach(function (t, i) { if (t) into.append(i % 2 ? el("span", "ac-nb", t) : document.createTextNode(t)); }); return into; };
-var name = function (title, subs) { var n = el("div", "ac-n"); n.append(words(el("span", "ac-nt"), title)); if (subs && subs.length) { var s = el("span", "ac-ns"); subs.forEach(function (x) { if (x) s.append(typeof x === "string" ? el("span", null, x) : x); }); n.append(s); } return n; };
-var wide = function (node) { node.setAttribute("data-wide", ""); return node; };
 var matches = function (q, parts) { q = String(q || "").trim().toLowerCase(); return !q || parts.join(" ").toLowerCase().indexOf(q) >= 0; };
-var frameRow = function (cls, cells) { var li = el("li", cls); li.setAttribute("role", "presentation"); cells.forEach(function (c) { li.append(typeof c === "string" ? el("span", null, c) : c); }); return li; };
-var numHead = function (label) { return el("span", "ac-num", label); };
-/* A figure with what is said under it: `subs` everywhere, `states` under it on a phone alone (a desk has its column). */
-var figCell = function (figure, subs, states) {
-  var c = el("span", "ac-side"); c.append(figure);
-  (subs || []).forEach(function (x) { if (x) c.append(el("span", "ac-sub", x)); });
-  (states || []).forEach(function (x) { x.setAttribute("data-narrow-only", ""); c.append(x); });
-  return c;
+
+/* ---- over the rows and in them ---- */
+var chip = function (words, tone) { var c = skEl("span", "u-chip", words); c.setAttribute("data-tone", tone); c.setAttribute("data-tint", ""); return c; };
+/* Where the rows are from: at the second bar's end on a desk, over the rows on a phone. */
+var source = function (bound, words, warn) {
+  [byId("ac-src"), byId("ac-src-n")].forEach(function (s) {
+    s.textContent = "";
+    if (!bound) s.append(chip("Sample", "muted")); else if (partialAny()) s.append(chip("Partial", "warn"));
+    if (warn) s.append(chip(warn, "warn"));
+    s.append(skDots(skEl("span"), [bound ? "Live" : ""].concat(words).filter(Boolean)));
+  });
 };
-var stateCell = function (toks) { var c = el("span", "ac-side"); toks.forEach(function (t) { c.append(t); }); return wide(c); };
+/* The figures over the rows, `[label, figure, quiet, sign before it]`: a zero is quiet, none has a hue. */
+var figures = function (list) {
+  var dl = byId("ac-figs"); dl.textContent = ""; dl.removeAttribute("data-wide");
+  list.forEach(function (f) {
+    var w = skEl("div"), d = skEl("dd");
+    if (f[3]) d.append(skEl("span", "u-muted", f[3] + " "));
+    d.append(f[1]); if (f[2]) d.setAttribute("data-zero", "");
+    if (d.textContent.length > 11) dl.setAttribute("data-wide", "");
+    w.append(skEl("dt", null, f[0]), d); dl.append(w);
+  });
+};
+/* A column of figures, by the type's own size: 0.61 of it each. */
+var fit = function (words, least) { return "max(" + (least || 96) + "px, calc(var(--u-fs) * " + (words.reduce(function (n, w) { return Math.max(n, w.length); }, 1) * 0.61).toFixed(2) + "))"; };
+/* The columns after the name, on a desk and on a phone, and their heads. */
+var columns = function (wide, slim, heads) {
+  var s = byId("ac").style, h = byId("ac-cols"); s.setProperty("--ac-cols", wide.join(" ")); s.setProperty("--ac-cols-n", slim.join(" "));
+  h.textContent = ""; h.hidden = false; heads.forEach(function (c) { h.append(skEl("span", c[1] || null, c[0])); });
+};
+var num = function (text, cls) { return skEl("span", "u-num" + (cls ? " " + cls : ""), text); };
+/* A word in its tone. */
+var wordOf = function (text, tone, cls) { var w = skEl("span", "sk-w" + (cls ? " " + cls : ""), text); if (tone) w.setAttribute("data-tone", tone); return w; };
+/* A figure with what a phone says under it. */
+var under = function (figure, words) { var e = skEl("span", "sk-e"); e.append(num(figure)); words.forEach(function (w) { if (w) e.append(w); }); return e; };
+/* A row: what leads it (an icon, a code), its name and facts, its cells. A fact is its words, or `[words, class]`. */
+var rowOf = function (key, lead, title, said, cells) {
+  var r = skEl("div", "sk-row ac-row"), n = skEl("span", "u-clip"), t = skEl("span", "sk-t", title), m = skEl("span", "sk-m");
+  r.setAttribute("role", "option"); r.setAttribute("data-key", key); t.title = title; n.append(t);
+  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[1] === "ac-id" ? skEl("span", "u-mono", w[0]) : w[0]); m.append(s); });
+  if (m.children.length) n.append(m);
+  r.append(lead, n); cells.forEach(function (c) { r.append(c); }); return r;
+};
+/* A table in the detail, its figures on one edge; a row with a `pick` opens it. */
+var table = function (into, label, heads, rows, foot) {
+  var t = skEl("table", "ac-tbl"), tr = function (cells, tag) { var x = skEl("tr"); cells.forEach(function (c, i) { var td = skEl(tag, i ? "u-num" : null); td.append(c); x.append(td); }); return x; };
+  t.setAttribute("aria-label", label);
+  if (heads) { var th = skEl("thead"); th.append(tr(heads, "th")); t.append(th); }
+  var tb = skEl("tbody");
+  rows.forEach(function (r) {
+    var x = tr(r.cells, "td"), go = function () { view.select(r.pick, true); };
+    x.setAttribute("data-pick", r.pick); x.tabIndex = 0;
+    x.addEventListener("click", go); x.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    tb.append(x);
+  });
+  t.append(tb);
+  if (foot) { var tf = skEl("tfoot"); tf.append(tr(foot, "td")); t.append(tf); }
+  into.append(t);
+};
+var twoLines = function (title, sub) { var s = skEl("span", null, title); s.append(skDots(skEl("small", "ac-dots"), sub.filter(Boolean))); return s; };
+var still = function (b, off) { if (off) b.setAttribute("disabled", ""); else b.removeAttribute("disabled"); };
+/* The actions stay as rows are walked; each is of the row chosen. */
+var withRow = function (run) { return function (button) { if (view.S.sel) run(view.S.sel, button); }; };
+var shows = function (id) { return !view.S.sections || view.S.sections.indexOf(id) >= 0; };
 
 /* ---- Cash Planner: 13 weeks of one account in one currency; actuals locked, estimates labelled, scenarios kept apart ---- */
 var WEEKS = SAMPLE.weeks, FLOWS = SAMPLE.flows.slice(), OPEN = cents(SAMPLE.opening.amount), RESERVE = cents(SAMPLE.reserve);
@@ -656,79 +697,86 @@ var moved = function (f) { return SC.moves.some(function (m) { return m.flow ===
 var keepView = function () { later(pill.store.set(VIEWKEY, { on: on }, { scope: "member" })); };
 var keepMoves = function () { if (!live()) stash(STORE, { moves: SC.moves }); };
 
-/* ---- the letterhead, its line, and the 13 weeks as one level a week against the reserve ---- */
-var top = byId("ac-top"), noteEl = byId("ac-note"), chartEl = byId("cp-weeks");
+/* ---- over the rows: the plan, its figures, the first week below the reserve, and the 13 weeks as one level a week ---- */
+var noteEl = byId("ac-note"), chartEl = byId("cp-weeks"), planTabs = null;
 var drawTop = function () {
+  if (!planTabs) planTabs = pill.ui.tabs(byId("ac-plan"), { label: "Plan", tabs: [{ id: "base", label: "Baseline" }, { id: "scen", label: "Scenario" }], active: on ? "scen" : "base", onChange: function (k) { on = k === "scen"; keepView(); compute(); view.redraw(); } });
+  planTabs.update({ active: on ? "scen" : "base" });
+  source(live(), [PLAN.account, PLAN.currency]);
   var lo = lowest(P), bl = below(P), last = P[P.length - 1], net = last.close - OPEN;
-  var figs = [kpi("Opening " + dateOf(PLAN.opening_date), PLAN.known ? money(OPEN) : "\u2014"), kpi("Lowest close \u00b7 W" + lo.n, money(lo.close)), kpi("Below reserve", word(bl.length, "week", "weeks"), !bl.length), kpi("Closing W" + last.n, money(last.close)), kpi("Net " + word(P.length, "week", "weeks"), money(net, { plus: true }))];
+  var figs = [["Opening " + dateOf(PLAN.opening_date), PLAN.known ? money(OPEN) : "\u2014"], ["Lowest close W" + lo.n, money(lo.close)], ["Below reserve", word(bl.length, "week", "weeks"), !bl.length], ["Closing W" + last.n, money(last.close)], ["Net " + word(P.length, "week", "weeks"), money(net, { plus: true })]];
   /* Burn over the named weeks, and runway only for a burn that rounds to something. */
   var burn = net < 0 ? Math.round(-net / P.length) : 0;
-  if (burn > 0) figs.push(kpi("Avg weekly burn", money(burn)), kpi("Runway after W" + last.n, (last.close > 0 ? Math.floor(last.close / burn) : 0) + " wk"));
-  var ctl = letterhead(top, PLAN.account, [PLAN.entity, PLAN.currency], sourceWords(live(), "Bound"), figs);
-  seg(ctl, "Plan", [["base", "Baseline"], ["scen", "Scenario"]], on ? "scen" : "base", function (k) { on = k === "scen"; keepView(); compute(); view.redraw(); });
-  drawChart(lo);
-  if (!bl.length) { noteEl.setAttribute("hidden", ""); return; }
+  if (burn > 0) figs.push(["Avg weekly burn", money(burn)], ["Runway after W" + last.n, (last.close > 0 ? Math.floor(last.close / burn) : 0) + " wk"]);
+  figures(figs);
+  drawChart();
   var first = bl[0], cause = SC.moves.map(function (m) { return flowOf(m.flow); }).filter(Boolean)[0];
-  note(noteEl, "Below reserve", [["First ", "W" + first.n + " · " + label(first.w)], ["Close ", money(first.close)], ["Short ", money(RESERVE - first.close)]].concat(on && cause ? [["Moved ", cause.id + " W" + cause.week + " \u2192 W" + weekOf(cause, true)]] : []),
-    [button("Inspect", "quiet", function () { view.setTab("weeks"); view.select("w:" + first.n, true); }), button("Discuss", "soft", function () { discussPlan(); }, "message")]);
+  skAttn(noteEl, first ? {
+    verb: "Inspect", title: "Below reserve in W" + first.n, note: "Short " + money(RESERVE - first.close) + " \u00b7 Close " + money(first.close) + (on && cause ? " \u00b7 " + cause.id + " moved W" + cause.week + " \u2192 W" + weekOf(cause, true) : "") + " \u00b7 " + label(first.w), icon: "alert-circle", tone: "fault",
+    open: function () { view.setTab("weeks"); view.select("w:" + first.n, true); }, discuss: discussPlan
+  } : null);
 };
 /* Each week a level: its closing balance as a line over a faint column, solid once actual; the reserve dashed across;
-   on a scenario the baseline's own level stays as a thin line. Only the lowest week and the open one say their figure. */
+   on a scenario the baseline's own level stays as a thin line. The figures over it, its row and its detail say the amounts. */
 var PLOT = 84;
-var drawChart = function (lo) {
+var drawChart = function () {
   var c = chartEl; c.textContent = ""; c.setAttribute("role", "group"); c.setAttribute("aria-label", "Closing balance by week" + (on ? ", scenario" : ""));
   c.style.setProperty("--n", String(P.length));
   var max = Math.max.apply(null, P.concat(BASE).map(function (r) { return r.close; }).concat([RESERVE || 0])) || 1;
   var h = function (v) { return Math.max(0, Math.round(v / max * PLOT)) + "px"; };
   P.forEach(function (r, i) {
-    var tag = view && view.narrow() ? "span" : "button", b = el(tag, "cp-bar"); if (tag === "button") b.type = "button";
+    var tag = (view && view.narrow()) || document.documentElement.getAttribute("data-pointer") === "coarse" ? "span" : "button", b = skEl(tag, "cp-bar"); if (tag === "button") b.type = "button";
     b.setAttribute(tag === "button" ? "aria-label" : "title", "W" + r.n + " closing " + money(r.close) + (short(r.close) ? ", below reserve" : ""));
     b.setAttribute("data-key", "w:" + r.n);
     if (short(r.close)) b.setAttribute("data-below", "");
     if (r.n <= ACTUAL) b.setAttribute("data-actual", "");
-    if (r.n === lo.n) b.setAttribute("data-low", "");
     if (view && view.S.sel === "w:" + r.n) b.setAttribute("data-on", "");
-    var plot = el("span", "cp-plot"), f = el("span", "cp-fill"); f.style.setProperty("--h", h(r.close)); f.append(el("span", "cp-v", money(r.close))); plot.append(f); b.append(plot);
-    if (on && BASE[i].close !== r.close) { var g = el("span", "cp-base"); g.style.setProperty("--h", h(BASE[i].close)); plot.append(g); }
-    var n = el("span", "cp-n"); n.append(el("span", "cp-w", "W"), document.createTextNode(String(r.n))); b.append(n);
+    var plot = skEl("span", "cp-plot"), f = skEl("span", "cp-fill"); f.style.setProperty("--h", h(r.close)); plot.append(f); b.append(plot);
+    if (on && BASE[i].close !== r.close) { var g = skEl("span", "cp-base"); g.style.setProperty("--h", h(BASE[i].close)); plot.append(g); }
+    var n = skEl("span", "cp-n"); n.append(skEl("span", "cp-w", "W"), String(r.n)); b.append(n);
     if (tag === "button") b.addEventListener("click", function () { view.setTab("weeks"); view.select("w:" + r.n, true); });
     c.append(b);
   });
-  var key = el("div", "cp-key"); if (on) key.append(el("span", "cp-kb", "Baseline")); if (ACTUAL) key.append(el("span", "cp-ka", "Actuals to W" + ACTUAL)); c.append(key);
+  var key = skEl("div", "cp-key"); if (on) key.append(skEl("span", "cp-kb", "Baseline")); if (ACTUAL) key.append(skEl("span", "cp-ka", "Actuals to W" + ACTUAL)); c.append(key);
   if (RESERVE === null) return;
-  var line = el("div", "cp-reserve"); line.style.setProperty("--y", h(RESERVE)); line.append(el("span", null, "Reserve " + money(RESERVE))); c.append(line);
+  var line = skEl("div", "cp-reserve"); line.style.setProperty("--y", h(RESERVE)); line.append(skEl("span", null, "Reserve " + money(RESERVE))); c.append(line);
 };
 
 /* ---- the worksheet: weeks as opening-to-close lines, or their flows ---- */
 var TABS = [["weeks", "Weeks"], ["in", "Inflows"], ["out", "Outflows"], ["est", "Estimates"], ["moved", "Moved"]];
-var basisTok = function (f) { return tok(f.basis === "actual" ? "Actual" : "Estimate"); };
-var drawList = function (ul, S) {
+var ACTUAL_IS = ["Actual", "check", "muted"], ESTIMATE = ["Estimate", "clock", "muted"];
+var weekState = function (r) { return short(r.close) ? ["Below reserve", "alert-circle", "fault"] : r.n <= ACTUAL ? ACTUAL_IS : ESTIMATE; };
+var flowState = function (f) { return moved(f) ? ["W" + f.week + " \u2192 W" + weekOf(f, true), "arrow-right", "info"] : f.basis === "actual" ? ACTUAL_IS : ESTIMATE; };
+var signOf = function (s) { return skIcon(s[1], s[2], s[0]); };
+var stateWord = function (s, cls) { return wordOf(s[0], s[2] === "muted" ? null : s[2], cls); };
+var drawList = function (into, S) {
+  byId("ac-cols").hidden = true;
   if (S.tab === "weeks") {
-    ul.style.setProperty("--ac-cols", "2.4em minmax(0, 1fr) auto minmax(7em, max-content) minmax(7em, max-content) minmax(7.6em, max-content)");
-    ul.style.setProperty("--ac-cols-n", "2.2em minmax(0, 1fr) auto");
     var weeks = P.filter(function (r) { return matches(S.q, ["W" + r.n, label(r.w), money(r.close)]); });
     if (!weeks.length) return;
-    ul.append(frameRow("ac-head", ["Week", el("span"), wide(numHead("Basis")), wide(numHead("In")), wide(numHead("Out")), numHead("Close")]));
+    var flow = fit(P.map(function (r) { return money(Math.max(r.inflow, r.outflow), { plus: true }); }), 80), close = fit(P.map(function (r) { return money(r.close); }));
+    columns(["96px", flow, flow, close], [close], [[""], ["Week"], ["Basis", "u-num sk-wide"], ["In", "u-num sk-wide"], ["Out", "u-num sk-wide"], ["Close", "u-num"]]);
     weeks.forEach(function (r) {
-      var base = on && BASE[r.n - 1].close !== r.close ? "Baseline " + money(BASE[r.n - 1].close) : null;
-      var word0 = function () { return short(r.close) ? tok("Below reserve", "fault") : tok(r.n <= ACTUAL ? "Actual" : "Estimate"); };
-      /* Phone: the basis sits under the dates, the baseline under the close. */
-      var nm = name(label(r.w)), sub = el("span", "ac-ns"); sub.setAttribute("data-narrow-only", ""); sub.append(word0()); nm.append(sub);
-      ul.append(row("w:" + r.n, [el("span", "ac-dim", "W" + r.n), nm, stateCell([word0()]), wide(r.inflow ? amt(r.inflow, "ac-dim", { plus: true }) : amt(0, "ac-dim")), wide(amt(-r.outflow, "ac-dim")), figCell(amt(r.close), [base])]));
+      var s = weekState(r), base = on && BASE[r.n - 1].close !== r.close ? "Baseline " + money(BASE[r.n - 1].close) : null;
+      /* On a desk its number stands in the icon's place: `Basis` says its state. */
+      var lead = skEl("span", "cp-lead"), icon = signOf(s), row; icon.classList.add("sk-slim"); lead.append(skEl("span", "cp-no sk-wide", "W" + r.n), icon);
+      row = rowOf("w:" + r.n, lead, label(r.w), [base ? [base] : null, ["W" + r.n, "sk-slim"]],
+        [stateWord(s, "sk-wide"), num(r.inflow ? money(r.inflow, { plus: true }) : money(0), (r.inflow ? "u-muted" : "u-dim") + " sk-wide"), num(money(-r.outflow), (r.outflow ? "u-muted" : "u-dim") + " sk-wide"), under(money(r.close), [stateWord(s, "sk-slim")])]);
+      if (!base) row.querySelector(".sk-m").classList.add("sk-slim");
+      into.append(row);
     });
     return;
   }
-  ul.style.setProperty("--ac-cols", "minmax(0, 1fr) auto 3em minmax(7.6em, max-content)");
-  ul.style.setProperty("--ac-cols-n", "minmax(0, 1fr) auto");
   var list = FLOWS.filter(function (f) {
     var t = S.tab === "in" ? f.kind === "in" : S.tab === "out" ? f.kind !== "in" : S.tab === "est" ? f.basis !== "actual" : moved(f);
     return t && matches(S.q, [f.id, f.name, f.owner, f.assumption, f.ref || "", money(cents(f.amount))]);
   }).sort(function (a, b) { return weekOf(a, on) - weekOf(b, on) || (a.date < b.date ? -1 : 1); });
   if (!list.length) return;
-  ul.append(frameRow("ac-head", ["Flow", wide(numHead("Basis")), wide(numHead("Week")), numHead("Amount")]));
+  var amount = function (f) { return money(signed(f), { plus: true }); }, A0 = fit(list.map(amount));
+  columns(["96px", "48px", A0], [A0], [[""], ["Flow"], ["Basis", "u-num sk-wide"], ["Week", "u-num sk-wide"], ["Amount", "u-num"]]);
   list.forEach(function (f) {
-    var from = moved(f) ? tok("W" + f.week + " \u2192 W" + weekOf(f, true), "ink") : null;
-    ul.append(row("f:" + f.id, [name(f.name, [el("span", "ac-id", f.id), dateOf(f.date), f.owner]), stateCell([basisTok(f), from].filter(Boolean)), wide(el("span", "ac-num ac-dim", "W" + weekOf(f, on))), figCell(amt(signed(f), null, { plus: true }), null, [moved(f) ? tok("W" + f.week + " \u2192 W" + weekOf(f, true), "ink") : basisTok(f)])]));
+    var s = flowState(f);
+    into.append(rowOf("f:" + f.id, signOf(s), f.name, [f.owner, dateOf(f.date), [f.id, "ac-id"]], [stateWord(s, "sk-wide"), num("W" + weekOf(f, on), "u-muted sk-wide"), under(amount(f), [stateWord(s, "sk-slim")])]));
   });
 };
 
@@ -759,10 +807,9 @@ var discussFlow = function (f) {
     prompt: "Anything to add about " + f.id + "?"
   });
 };
-var moveFlow = function (f) {
+var moveFlow = function (f, button) {
   if (f.basis === "actual") { say(f.id + " is an actual and stays where it landed"); return; }
-  var opts = WEEKS.filter(function (w) { return w.n > ACTUAL; }).map(function (w) { return { id: String(w.n), label: "W" + w.n + " \u00b7 " + label(w) + (w.n === f.week ? " (baseline)" : "") }; });
-  pick("Move " + f.id + " in " + SC.name, opts).then(function (v) {
+  skMenu(button, WEEKS.filter(function (w) { return w.n > ACTUAL; }).map(function (w) { return { id: String(w.n), label: "W" + w.n + " \u00b7 " + label(w), hint: w.n === f.week ? "Baseline" : "", checked: w.n === weekOf(f, true) }; })).then(function (v) {
     if (!v) return;
     var n = Number(v);
     var apply = function () { SC.moves = SC.moves.filter(function (m) { return m.flow !== f.id; }); if (n !== f.week) SC.moves.push({ flow: f.id, week: n }); on = true; keepView(); compute(); view.redraw(); say(f.id + " \u2192 W" + n + " in " + SC.name); };
@@ -775,43 +822,39 @@ var undoMove = function (f) {
   if (!live()) { apply(); keepMoves(); return; }
   putRow("plan", f._row, f.id, { scenario_week: null }).then(function (r) { if (r.ok) apply(); });
 };
-var inspectWeek = function (insp, r) {
-  head(insp, [el("span", "ac-id", "W" + r.n), label(r.w), short(r.close) ? tok("Below reserve", "fault") : tok(r.n <= ACTUAL ? "Actual" : "Estimate")], "Week of " + dateOf(r.w.from),
-    [button("Discuss", "pri", function () { discussWeek(r); }, "message"), button("Export CSV", "quiet", exportCsv)], function () { more(); }, [money(r.close), PLAN.currency + " at close"]);
-  sums(section(insp, "Cash", on ? SC.name : "Baseline"), "Cash in W" + r.n, [["Opening", money(r.open)], ["Inflows", money(r.inflow, { plus: true })], ["Outflows", money(-r.outflow)], ["Closing", money(r.close), { total: true }],
-    RESERVE === null ? null : ["Reserve", money(RESERVE), { after: true }], RESERVE === null ? null : ["Against reserve", money(r.close - RESERVE, { plus: true })], on ? ["Baseline closing", money(BASE[r.n - 1].close)] : null]);
-  var s1 = section(insp, "Flows", String(r.flows.length));
-  if (!r.flows.length) s1.append(el("p", "ac-dim", "None this week"));
-  else {
-    var t = el("table", "ac-tbl"); t.setAttribute("aria-label", "Flows in W" + r.n);
-    var tb = el("tbody");
-    r.flows.forEach(function (f) {
-      var tr = el("tr"), c1 = el("td"); tr.setAttribute("data-pick", "f:" + f.id); tr.tabIndex = 0;
-      words(c1, f.name).append(el("span", "ac-sub", f.id + " · " + dateOf(f.date) + " · " + (f.basis === "actual" ? "Actual" : "Estimate") + (moved(f) && on ? " · from W" + f.week : "")));
-      tr.append(c1, el("td", "ac-num", money(signed(f), { plus: true })));
-      var go = function () { view.select("f:" + f.id, true); };
-      tr.addEventListener("click", go); tr.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
-      tb.append(tr);
-    });
-    t.append(tb); s1.append(t);
+var bigOf = function (into, figure, after) { var b = skEl("p", "sk-big", figure); b.append(" ", skEl("small", null, after)); into.append(b); };
+var leadOf = function (into, s, words) { var t = skEl("span", "u-tone", s[0]); if (s[2] !== "muted") t.setAttribute("data-tone", s[2]); into.append(skDots(skEl("p", "sk-lead"), [words[0], t].concat(words.slice(1)))); };
+var inspectWeek = function (into, r) {
+  bigOf(into, money(r.close), PLAN.currency + " at close");
+  leadOf(into, weekState(r), ["W" + r.n, label(r.w), PLAN.entity]);
+  if (short(r.close)) facts(skCall(into, "fault", "alert-circle", "Below reserve"), [["Short", money(RESERVE - r.close)], ["Reserve", money(RESERVE)]]);
+  sums(skSec(into, "Cash", on ? SC.name : "Baseline"), "Cash in W" + r.n, [["Opening", money(r.open)], ["Inflows", money(r.inflow, { plus: true })], ["Outflows", money(-r.outflow)], ["Closing", money(r.close), { total: true }]]
+    .concat(RESERVE === null || short(r.close) ? [] : [["Reserve", money(RESERVE)], ["Over reserve", money(r.close - RESERVE)]], on ? [["Baseline closing", money(BASE[r.n - 1].close)]] : []));
+  if (shows("flows")) {
+    var s1 = skSec(into, "Flows", String(r.flows.length));
+    if (!r.flows.length) s1.append(skEl("p", "u-muted", "None this week"));
+    else table(s1, "Flows in W" + r.n, null, r.flows.map(function (f) {
+      return { pick: "f:" + f.id, cells: [twoLines(f.name, [f.id, dateOf(f.date), f.basis === "actual" ? "Actual" : "Estimate", moved(f) && on ? "from W" + f.week : null]), money(signed(f), { plus: true })] };
+    }));
   }
-  linked(insp);
+  linked(into);
 };
-var inspectFlow = function (insp, f) {
-  var mv = button("Move", "quiet", function () { moveFlow(f); }); if (f.basis === "actual") mv.setAttribute("disabled", "");
-  head(insp, [el("span", "ac-id", f.id), f.kind === "in" ? "Inflow" : "Outflow", basisTok(f)], f.name, [button("Discuss", "pri", function () { discussFlow(f); }, "message"), mv], function () { more(); }, [money(signed(f), { plus: true }), PLAN.currency]);
-  var s0 = section(insp, "Flow", f.basis === "actual" ? "Locked" : null);
-  if (f.basis !== "actual" && moved(f)) check(s0, SC.name, [["W" + f.week + " \u2192 ", "W" + weekOf(f, true)]], null, button("Undo", "quiet", function () { undoMove(f); }));
-  ledger(s0, [["Date", f.date], ["Week", "W" + f.week], ["Scenario week", moved(f) ? "W" + weekOf(f, true) : null], ["Basis", f.basis === "actual" ? "Actual" : "Estimate"], ["Owner", f.owner], ["Reference", f.ref]]);
-  var s1 = section(insp, "Assumption"); s1.append(el("p", null, f.assumption));
-  linked(insp);
+var inspectFlow = function (into, f) {
+  bigOf(into, money(signed(f), { plus: true }), PLAN.currency);
+  leadOf(into, flowState(f), [f.id, f.kind === "in" ? "Inflow" : "Outflow", PLAN.entity]);
+  facts(skSec(into, "Flow", f.basis === "actual" ? "Locked" : null), [["Date", f.date], ["Week", "W" + f.week], ["Scenario week", moved(f) ? "W" + weekOf(f, true) : null], ["Basis", f.basis === "actual" ? "Actual" : "Estimate"], ["Owner", f.owner], ["Reference", f.ref]].filter(function (p) { return p[1]; }));
+  if (shows("assumption")) skSec(into, "Assumption").append(skEl("p", null, f.assumption));
+  linked(into);
 };
 var exportCsv = function () {
   csv("cash-plan-" + (on ? SC.id : "baseline") + "-" + PLAN.as_of + ".csv", [["Week", "From", "To", "Opening", "Inflows", "Outflows", "Closing", "Currency"]].concat(P.map(function (r) { return ["W" + r.n, r.w.from, r.w.to, money(r.open), money(r.inflow), money(r.outflow), money(r.close), PLAN.currency]; })));
 };
-var more = function () {
-  later(pill.menu([{ id: "csv", label: "Export plan CSV" }, { id: "copy", label: "Copy plan summary" }, { id: "reset", label: "Reset scenario", danger: true, disabled: !SC.moves.length }])).then(function (id) {
-    if (id === "csv") exportCsv();
+/* At 350px the third action hides, so with one pane the menu has it too. */
+var more = function (key, button, narrow) {
+  var f = key[0] === "f" ? find(key) : null;
+  skMenu(button, [{ id: "csv", label: "Export plan CSV" }, { id: "copy", label: "Copy plan summary" }].concat(narrow && f && moved(f) ? [{ id: "undo", label: "Undo move" }] : [], ["-", { id: "reset", label: "Reset scenario", danger: true, disabled: !SC.moves.length }])).then(function (id) {
+    if (id === "undo") undoMove(f);
+    else if (id === "csv") exportCsv();
     else if (id === "copy") { var lo = lowest(P); copy(PLAN.account + " · " + (on ? SC.name : "Baseline") + " · opening " + money(OPEN) + " · lowest W" + lo.n + " " + money(lo.close) + " · reserve " + money(RESERVE) + " · below " + below(P).length + " wk", "Summary copied"); }
     else if (id === "reset") later(ask({ title: "Reset " + SC.name + "?", body: "Every moved flow goes back to its baseline week.", confirm: "Reset", danger: true })).then(function (ok) {
       if (!ok) return;
@@ -822,17 +865,25 @@ var more = function () {
 };
 var find = function (key) { return key[0] === "w" ? P[Number(key.slice(2)) - 1] : flowOf(key.slice(2)); };
 
+var discussKey = function (key) { var x = find(key); if (!x) return; if (key[0] === "w") discussWeek(x); else discussFlow(x); };
+var withFlow = function (run) { return withRow(function (key, button) { var f = key[0] === "f" && find(key); if (f) run(f, button); }); };
+var acts = [skButton("Discuss", "pri", withRow(discussKey), { icon: "message" }), skButton("Move", "quiet", withFlow(moveFlow), { menu: true }), skButton("Undo move", "quiet", withFlow(undoMove))];
+acts.forEach(function (b) { byId("ac-acts").append(b); });
+byId("ac-csv").addEventListener("click", exportCsv);
+
 compute();
 var view = null;
 view = Shell({
-  label: "Cash plan", detail: 420, back: "All weeks", search: "Search plan",
+  label: "Cash plan", detail: 420,
   tabs: function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: t[0] === "moved" ? FLOWS.filter(moved).length : undefined }; }); },
-  top: drawTop, list: drawList,
-  pid: function (key) { return key[0] === "w" ? "W" + key.slice(2) : key.slice(2); },
-  inspect: function (insp, key) { var x = find(key); if (!x) return; if (key[0] === "w") inspectWeek(insp, x); else inspectFlow(insp, x); var bars = document.querySelectorAll(".cp-bar"); Array.prototype.forEach.call(bars, function (b) { if (b.getAttribute("data-key") === key) b.setAttribute("data-on", ""); else b.removeAttribute("data-on"); }); },
-  more: function () { more(); },
-  foot: function (key) { var x = find(key); if (!x) return []; if (key[0] === "w") return [button("Discuss", "pri", function () { discussWeek(x); }, "message"), button("Export", "quiet", exportCsv)]; var mv = button("Move", "quiet", function () { moveFlow(x); }); if (x.basis === "actual") mv.setAttribute("disabled", ""); return [button("Discuss", "pri", function () { discussFlow(x); }, "message"), mv]; },
-  discuss: function (key) { var x = find(key); if (!x) return; if (key[0] === "w") discussWeek(x); else discussFlow(x); }
+  has: function (key) { return !!find(key); }, top: drawTop, list: drawList, more: more, discuss: discussKey,
+  inspect: function (into, key, S, sign, title) {
+    var x = find(key), w = key[0] === "w"; sign.append(signOf(w ? weekState(x) : flowState(x)));
+    title.textContent = w ? "Week of " + dateOf(x.w.from) : x.name; byId("ac-more").setAttribute("aria-label", "More for " + (w ? "W" + x.n : x.id));
+    acts[1].hidden = w; still(acts[1], !w && x.basis === "actual"); acts[2].hidden = w || !moved(x);
+    if (w) inspectWeek(into, x); else inspectFlow(into, x);
+    Array.prototype.forEach.call(document.querySelectorAll(".cp-bar"), function (b) { if (b.getAttribute("data-key") === key) b.setAttribute("data-on", ""); else b.removeAttribute("data-on"); });
+  }
 });
 view.redraw();
 pill.ready();

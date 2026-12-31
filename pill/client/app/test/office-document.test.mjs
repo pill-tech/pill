@@ -120,7 +120,7 @@ test("splits and new paragraphs: never inside a surrogate pair; plain text after
 
 test("the view stages typed operations only and keeps RTL text's direction", () => {
   const src = code("DocumentEditor.tsx");
-  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "cellEditOps(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
+  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "planCellEdit(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
   assert.match(src, /props\.api\.stage\(/);
   assert.match(src, /dir="auto"/);
   assert.match(src, /class="dlv-paper dlv-doc dlv-office-doc"/);
@@ -473,7 +473,7 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   const xml = (bytes) => zipEntries(bytes).find((e) => e.name === "word/document.xml").data.toString("utf8");
   /** A cell as the file has it: its words, `*` for each symbol, `|` a line break, `/` between paragraphs. */
   const reads = (bytes, r, c) => {
-    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1];
+    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1].split("</w:tc>")[0];
     return cell.split("</w:p>").slice(0, -1).map((q) => [...q.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:sym |<w:br\/>/g)].map((m) => m[1] ?? (m[0] === "<w:br/>" ? "|" : "*")).join("")).join("/");
   };
   const table = await draw(file);
@@ -482,7 +482,7 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
     const cells = cellsOf(bytes);
     const spans = M.cellSpans(drawn, r, c, cells[r].length, cells[r][c]);
     assert.ok(spans, `${r}:${c} is written in place`);
-    const ops = O.cellSpanOps(0, r, c, spans, after);
+    const ops = O.cellSpanOps(O.cellWrite(0, r, c, spans, after));
     return ops.length ? glue.apply_operations(bytes, JSON.stringify(ops)) : bytes;
   };
 
@@ -500,6 +500,11 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
     // Put right on both sides of it before the box saved itself: it stays between the same words.
     [0, 0, "Yes!  No way", "Yes! * No way"],
     [0, 0, "Yess  Go", "Yess * Go"],
+    // Changed right up to it on one side and further on on the other: a new word stays whole on the side it was put.
+    [0, 0, "Yes!  So No", "Yes! * So No"],
+    [0, 0, "Yes ok  No no", "Yes ok * No no"],
+    [0, 0, "Yes  So Now", "Yes * So Now"],
+    [0, 0, "Yep  No", "Yep * No"],
     [0, 0, "", "*"],
     [0, 1, "Passed", "*Passed"],
     [0, 2, "It is Done", "*It is Done"],
@@ -515,9 +520,33 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   ])
     assert.equal(reads(type(file, r, c, after), r, c), want, `${r}:${c} ${JSON.stringify(after)}`);
 
+  // An edit up to a symbol or a line's end stays on the side it was typed, whatever letters it has in common with the other
+  // (`*` and `|` stand in the cell as they are read back).
+  const one = (cell) => {
+    const inner = cell.split(/([*|])/).map((x) => (x === "*" ? TICK : x === "|" ? BR : x && words(x))).join("");
+    return docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>${tr(tc(p(inner)))}</w:tbl>${p(words("After"))}${section(11906, 16838)}`, Buffer.alloc(0));
+  };
+  for (const [cell, want] of [
+    ["57*44", "57*74"],
+    ["12*50", "25*50"],
+    ["Yes *50", "Yes *1.5"],
+    ["10*20|5*50", "10*59|5*50"],
+    ["two*|two three", "not*|two three"],
+    // One word written over by two, the last of them starting (or the first ending) as the old one did.
+    ["Yes *no", "Yes *ok not"],
+    ["Yes *50", "Yes *1 5"],
+    ["55* 15", "65 17* 15"],
+    // Changed on both sides, with no space on one of them.
+    ["Yes *no", "Yes, *no not"],
+  ]) {
+    const was = one(cell);
+    assert.equal(reads(was, 0, 0), cell);
+    assert.equal(reads(type(was, 0, 0, want.replace(/[*|]/g, ""), await draw(was)), 0, 0), want, `${cell} typed over`);
+  }
+
   // The box holds no line breaks, so a cell of more than one line that nobody typed in, or one already saved, is no edit.
   const lines = cellsOf(file)[1][0];
-  assert.deepEqual(O.cellSpanOps(0, 1, 0, M.cellSpans(table, 1, 0, 3, lines), lines.replaceAll("\n", "")), []);
+  assert.deepEqual(O.cellSpanOps(O.cellWrite(0, 1, 0, M.cellSpans(table, 1, 0, 3, lines), lines.replaceAll("\n", ""))), []);
   // A cell without one is written whole, as ever; so is one the drawing says nothing of.
   assert.equal(M.cellSpans(table, 1, 1, 3, "plain"), null);
   assert.deepEqual([M.cellSpans(null, 0, 0, 3, "Yes  No"), M.cellSpans(undefined, 0, 0, 3, "Yes  No"), M.cellSpans(table, 9, 0, 3, "")], [null, null, null]);
@@ -531,14 +560,41 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   for (const [r, c, first, then, want] of [[0, 1, "Pas", "Passed", "*Passed"], [0, 2, "It is Done", "It is all Done", "*It is all Done"], [1, 0, "One twothree  fours", "One and twothree  fours", "One and */two|three * fours"], [1, 2, "aXc", "aXYc", "a*XY*c"]])
     assert.equal(reads(type(type(file, r, c, first), r, c, then), r, c), want, `${r}:${c} typed on`);
 
-  // While changes are tracked a cell of one line is written whole (docs-redline-ui.test.mjs types on in one); one of more
-  // lines is written in place there too, the engine tracking no whole cell of them.
-  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", true), O.tableCellOps(0, 0, 0, "Yes  No", "Maybe"));
-  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", false), O.cellSpanOps(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe"));
-  assert.deepEqual([true, false].map((t) => M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Yes  No", t)), [[], []]);
+  const edit = (r, c, before, after, tracking) => M.planCellEdit({ block: 0, row: r, col: c }, table, 3, before, after, tracking);
+  // The drawing never catching up: where the symbols stand is known from what was last written, however many saves ago it was drawn.
+  for (const [r, c, ...typed] of [
+    [0, 0, "Yes No", "YesNo", "Yes so No", "No", "So no", "Yes, so no"],
+    [1, 0, "One two", "Onetwo three", "two", "two four", "One two four", "four"],
+    [1, 2, "abXc", "aXc", "Xc", "Xbc", "c", "abc"],
+  ]) {
+    let [b, left] = [file, null];
+    for (const after of typed) {
+      const { ops, left: now } = M.planCellEdit({ block: 0, row: r, col: c }, table, cellsOf(b)[r].length, cellsOf(b)[r][c], after, false, left);
+      b = glue.apply_operations(b, JSON.stringify(ops));
+      left = now;
+      assert.equal(cellsOf(b)[r][c].replaceAll("\n", ""), after, JSON.stringify(typed));
+      const cells = cellsOf(b);
+      assert.deepEqual(left, M.cellSpans(await draw(b), r, c, cells[r].length, cells[r][c]), `${JSON.stringify(typed)}: ${after}, as drawn anew`);
+    }
+  }
+  // Asked at every key whether the box holds anything new: by its words alone, never lining them up.
+  const asked = [];
+  const edited = (before, after) => M.cellEdited(before, after, () => (asked.push(after), edit(1, 0, before, after, false)));
+  const long = "word ".repeat(400);
+  assert.deepEqual([edited(long, `${long}x`), edited("Yes  No", "Yes  Now"), edited("Yes  No", "Yes  No"), edited(lines, lines), asked.length], [true, true, false, false, 0]);
+  assert.deepEqual([edited(lines, lines.replaceAll("\n", "")), asked.length], [false, 1], "only the line breaks the box drops");
+
+  // While changes are tracked a cell of one line is written whole (docs-redline-ui.test.mjs types on in one), with the same
+  // edit in place at hand should that be refused; one of more lines is written in place there too: whole, the engine
+  // strikes every line of it and puts the words back as one.
+  const inPlace = O.cellWrite(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe");
+  assert.deepEqual(edit(0, 0, "Yes  No", "Maybe", true), { ops: O.tableCellOps(0, 0, 0, "Yes  No", "Maybe"), inPlace, left: null });
+  assert.deepEqual(edit(1, 1, "plain", "words", true), { ops: O.tableCellOps(0, 1, 1, "plain", "words"), inPlace: null, left: null });
+  assert.deepEqual(edit(0, 0, "Yes  No", "Maybe", false), { ops: O.cellSpanOps(inPlace), inPlace, left: [{ para: 0, start: 0, text: "Maybe" }, { para: 0, start: 5, text: "" }] });
+  assert.deepEqual([true, false].map((t) => edit(0, 0, "Yes  No", "Yes  No", t).ops), [[], []]);
   const who = { author: "Me", date: "2026-12-30T00:00:00Z" };
   const doc = { ...glue.inspect_document(file).document, tables: [tableOf(file)], tracked_changes: { track_revisions_enabled: true, revisions: [] } };
-  const tracked = RL.redlineOps(M.cellEditOps({ block: 0, row: 1, col: 0 }, table, 3, lines, "Ones two!three  4", true), doc, who);
+  const tracked = RL.redlineOps(edit(1, 0, lines, "Ones two!three  4", true).ops, doc, who);
   assert.ok(tracked.length > 1 && tracked.every((o) => o.track_changes));
   const redlined = glue.apply_operations(file, JSON.stringify(tracked));
   assert.equal(cellsOf(redlined)[1][0].replaceAll("\n", ""), "Ones two!three  4");
@@ -548,12 +604,14 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
 
 test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
   const src = code("DocumentEditor.tsx");
-  assert.match(src, /const ops = writeCell\(e, before, after\);/);
-  assert.match(src, /return before === null \? \[\] : writeCell\(e, before, words\);/);
-  assert.match(src, /before !== null && writeCell\(c, before, cellDraftNow\)\.length > 0/);
-  assert.match(src, /held === null \|\| !writeCell\(c, held, cellDraftNow\)\.length/);
+  assert.match(src, /const \{ ops, inPlace, left \} = writeCell\(e, before, after\);\s*if \(!ops\.length\) return;\s*return props\.api\.stage\("Edit cell", ops, entered, inPlace\)/);
+  assert.match(src, /return stageCell\(e, before, after, entered\);/);
+  assert.match(src, /before === null \? undefined : stageCell\(e, before, words, entered\);/);
+  assert.match(src, /if \(was === null \|\| !cellUnsaved\(e, was, words\)\) return null;/);
+  assert.match(src, /before !== null && cellUnsaved\(c, before, cellDraftNow\)/);
+  assert.match(src, /held === null \|\| !cellUnsaved\(c, held, cellDraftNow\)/);
   // Written as `OfficeView` stages it: tracked only where the hub offers the review and the file tracks.
-  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;\s*return cellEditOps\(at, [^\n]+, before, after, tracking\);/);
+  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;[^}]*return planCellEdit\(at, [^\n]+, before, after, tracking, left\);/);
   assert.match(code("OfficeView.tsx"), /const who = untrack\(redline\) \? stamp\(\) : null;/);
 });
 

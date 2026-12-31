@@ -1537,12 +1537,9 @@ async fn an_accounts_key_is_tried_before_its_row_is_written_and_kept_only_if_it_
     assert_eq!(client.get("secrets", json!({})), json!([]), "no key kept");
 
     // An address nobody answers at: refused, and trying later may work. Its
-    // port held (bound, never listening) until the add is refused, so no
-    // other test can take it meanwhile.
-    let held = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
-    held.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
-    let closed = held.local_addr().unwrap().as_socket().unwrap();
-    let away = add_with(&mut client, account("an-account", format!("http://{closed}")), "the-right-key").expect_err("an address nobody answers at");
+    // port is held until the add is refused.
+    let held = HeldPort::new();
+    let away = add_with(&mut client, account("an-account", format!("http://{}", held.addr())), "the-right-key").expect_err("an address nobody answers at");
     drop(held);
     let away = away.to_string();
     assert!(away.contains(r#""field":"address""#) && away.contains(r#""retry_later":true"#), "{away}");

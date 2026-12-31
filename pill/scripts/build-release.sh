@@ -123,6 +123,9 @@
 # (reproducible, and so every stable release) never reads it: libkrun is
 # built clean.
 #
+# CARGO_BUILD_JOBS is 3 for a macos build unless it is set (see below); it
+# changes how much memory the build takes, never its bytes.
+#
 # PILL_RELEASE_PLAN_ONLY=1 prints what would be built (the mode, codegen
 # units, targets and the node's targets, arches packed, each arch's
 # Isolated VM helpers, the path maps rustc and the C and C++ compilers are
@@ -850,6 +853,10 @@ if [ "$mac_part" = join ]; then
     "$(gnu_tar)" --no-same-owner -xpf "$part" -C "$out"
   done
 fi
+# With a job a CPU, the one rustc that compiles pill-hub reached 14.2 GiB on a
+# Mac and its resource guard stopped the build; at 3 jobs it peaked at some
+# 9.7 GiB. A CARGO_BUILD_JOBS the caller set is kept.
+if [ "$os" = macos ]; then export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"; fi
 i=0
 for t in ${build_targets[@]+"${build_targets[@]}"}; do
   nt="${node_targets[$i]}"
@@ -868,7 +875,8 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
   # rustc 1.100.1 (identical SHA-256 across independent checkouts; not
   # checked again on 1.101.0) and keeps pill-hub peak RSS at ~9.4-10.5 GiB
   # instead of >16 GiB OOM on public 16 GB Linux runners at CGU=1. Cap Linux
-  # builds at 2 jobs so pill-hub never shares 16 GB RAM with 3 peers.
+  # builds at 3 jobs below 24 GiB so pill-hub never shares 16 GB RAM with
+  # more peers (macOS: above).
   # pill-node (lto="thin", below) keeps
   # CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
   (

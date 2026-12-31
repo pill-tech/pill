@@ -889,8 +889,15 @@ $(e lrwxr-xr-x "$nc/MacOS/alias -> pill-node"; e lrwxr-xr-x "$nc/Frameworks/libk
 $(e lrwxr-xr-x "$nc/Frameworks -> Resources/fw")"
   listed "$how's: a hard link, by its own name" "MacOS/pill-shim (hrwxr-xr-x) as a hard link" "$good
 $(e hrwxr-xr-x "$nc/MacOS/pill-shim link to $nc/MacOS/pill-node")"
+  # bsdtar 3.7.2's of a pax hard link whose header gives a size: no h.
+  listed "$how's: a hard link listed as a file, 0644" "MacOS/pill-shim (-rw-r--r--) as a hard link" "$good
+$(e -rw-r--r-- "$nc/MacOS/pill-shim link to $nc/MacOS/pill-node")"
+  listed "$how's: ... and 0755, a dylib too" "MacOS/pill-shim (-rwxr-xr-x) as a hard link, Frameworks/libkrun.dylib (-rwxr-xr-x) as a hard link" "$good
+$(e -rwxr-xr-x "$nc/MacOS/pill-shim link to $nc/MacOS/pill-node"; e -rwxr-xr-x "$nc/Frameworks/libkrun.dylib link to $nc/Frameworks/libkrun.1.dylib")"
+  listed "$how's: a symbolic link with link to in its name" "MacOS/a link to b (lrwxr-xr-x) as a symbolic link" "$good
+$(e lrwxr-xr-x "$nc/MacOS/a link to b -> pill-node")"
   listed "$how's: links to a program from outside the app are not the app's" "" "$good
-$(e lrwxr-xr-x "$nt/node -> $nc/MacOS/pill-node"; e hrwxr-xr-x "$nt/node2 link to $nc/MacOS/pill-node")"
+$(e lrwxr-xr-x "$nt/node -> $nc/MacOS/pill-node"; e hrwxr-xr-x "$nt/node2 link to $nc/MacOS/pill-node"; e -rwxr-xr-x "$nt/node3 link to $nc/MacOS/pill-node")"
   listed "$how's: another release's app is not this one's" "programs (tar -tv lists none in Contents/MacOS) unreadably" "$(e -rwxr-xr-x "pill-v9.9.9-macos-aarch64/PillNode.app/Contents/MacOS/pill-node")"
 done
 listed "a listing that cannot be read is no pass" "programs (tar -tv lists none in Contents/MacOS) unreadably" "$nc/MacOS/pill-node"

@@ -16857,13 +16857,13 @@ mod tests {
         use said::{FindQuery, FindScope};
 
         /// The most pages of the database ([`pages_read`]) that may be read
-        /// over the 250,000-piece thread by a write with nothing due (it
-        /// reads none), by a page of Find (2,093; 6,059 were the busy thread
-        /// beside it read too), and by a page for a word so common that every
-        /// entry holds it (1,648 for `a`, 6,139 for `th`).
-        const WRITE_PAGES: i64 = 100;
+        /// over the 250,000-piece thread by a write with nothing due (none),
+        /// by a page of Find (it reads 2,093; 6,059 were the busy thread
+        /// beside it read too), and by a page for each word so common that
+        /// every entry holds it (1,648 for `a`, 6,139 for `th`).
+        const WRITE_PAGES: i64 = 0;
         const FIND_PAGES: i64 = 4_000;
-        const COMMON_PAGES: i64 = 12_000;
+        const COMMON_PAGES: [(&str, i64); 2] = [("a", 2_500), ("th", 9_000)];
 
         /// Never cut short by the clock, only by what is counted, so a busy
         /// machine gives the same pages as an idle one. The clock's own cut:
@@ -17104,7 +17104,7 @@ mod tests {
         /// elsewhere:
         ///
         /// ```text
-        /// cd pill && cargo test --release -p pill-hub --lib transcripts::tests::find::a_page_of
+        /// cd pill && cargo test --release -p pill-hub --lib -- transcripts::tests::find::a_page_of
         /// ```
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_page_of_a_quarter_million_piece_thread_takes_under_50_ms() {
@@ -17162,7 +17162,10 @@ mod tests {
             let (page, pages) = pages_read(&conn, || said::find(&conn, &ask).unwrap());
             assert_eq!(page, first);
             eprintln!("thread.find over 250,000 pieces: {best:?}, {pages} pages");
-            assert!(pages <= FIND_PAGES, "a page read {pages} pages");
+            // At least one for each entry given: fewer, and the count is
+            // broken (`mmap` reads, say, are not in it), its bound holding
+            // nothing.
+            assert!((page.hits.len() as i64..=FIND_PAGES).contains(&pages), "a page read {pages} pages");
             assert!(!held || best < Duration::from_millis(50), "a page took {best:?}");
             // Paged on: the next 50, after the last.
             let next = store.find(&FindQuery { cursor: first.next, ..ask.clone() }).unwrap();
@@ -17170,7 +17173,7 @@ mod tests {
             assert_eq!(next.hits[0].seq, first.hits[49].seq - 1_000);
             assert_eq!((next.total_matches, next.total_exact), (250, true));
             // Short and common: every entry of both threads holds them.
-            for common in ["a", "th"] {
+            for (common, most_pages) in COMMON_PAGES {
                 let ask = query(common, &[&origin]);
                 let mut best = Duration::MAX;
                 let mut page = None;
@@ -17186,7 +17189,7 @@ mod tests {
                 // The newest entry with a word starting so (the one before
                 // the last, whose words do not).
                 assert!(page.hits.iter().all(|hit| hit.scope == 0) && page.hits[0].seq == 249_999, "{common}: {}", page.hits[0].seq);
-                assert!(pages <= COMMON_PAGES, "`{common}` read {pages} pages");
+                assert!((page.hits.len() as i64..=most_pages).contains(&pages), "`{common}` read {pages} pages, over {most_pages} or too few to be counted");
                 assert!(!held || best < Duration::from_millis(100), "`{common}` took {best:?}");
             }
             // Memory's words all wanted: matched by the index itself, chunk by
@@ -17302,9 +17305,9 @@ mod tests {
 
         /// A phrase of several words over an edited thread: a first page's
         /// totals are counted on its own walk, exact, every match once,
-        /// whether the page holds every hit or is full (the full one pinned
-        /// on its own, over repeated reads, never by a later page); a later
-        /// page's totals the same where counted, never more.
+        /// whether the page holds every hit or is full (the full one read
+        /// once and checked on its own, never by a later page); a later
+        /// page's totals are the same.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_first_pages_totals_are_exact_on_its_own_walk() {
             let dir = scratch("find-one-walk");
@@ -17396,6 +17399,20 @@ mod tests {
                 }
                 assert_eq!(seen, vec![5, 4, 3, 2, 1], "{needle}");
             }
+            // Each time cuts its own part. No time to count: a full page,
+            // its totals only what it read (one past its last hit)...
+            let seqs = |page: &said::FindPage| page.hits.iter().map(|hit| hit.seq).collect::<Vec<_>>();
+            let mut ask = FindQuery { limit: 2, ..query("plover", &[&thread]) };
+            ask.times = said::FindTimes { scan: Duration::MAX, count: Duration::ZERO };
+            let page = store.find(&ask).unwrap();
+            assert_eq!((seqs(&page), page.has_more, page.total_exact, page.total_matches), (vec![5, 4], true, false, 3), "{page:?}");
+            // ...and the page after it full too.
+            let page = store.find(&FindQuery { cursor: page.next, ..ask.clone() }).unwrap();
+            assert_eq!((seqs(&page), page.has_more, page.total_exact, page.total_matches), (vec![3, 2], true, false, 2), "{page:?}");
+            // No time to read the page: one hit, and every match counted.
+            ask.times = said::FindTimes { scan: Duration::ZERO, count: Duration::MAX };
+            let page = store.find(&ask).unwrap();
+            assert_eq!((seqs(&page), page.has_more, page.total_exact, page.total_matches), (vec![5], true, false, 5), "{page:?}");
             let _ = std::fs::remove_dir_all(&dir);
         }
 

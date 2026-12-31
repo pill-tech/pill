@@ -173,7 +173,7 @@ fn flag_on(argv: &[String], flag: &str) -> bool {
     argv.iter().take_while(|word| *word != "--").any(|word| word == flag || word.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')).is_some_and(truthy))
 }
 
-/// How a call of wacli v0.28.0 uses the running sync's socket
+/// How a call of wacli v0.31.0 uses the running sync's socket
 /// ([`SEND_SOCK`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Delegate {
@@ -199,7 +199,7 @@ pub(crate) fn delegate_of(run: &IntegrationRunSpec, argv: &[String]) -> Delegate
         | (Some("poll"), Some("vote"))
         | (Some("profile"), Some("picture-info"))
         | (Some("media"), Some("download"))
-        | (Some("messages"), Some("edit"))
+        | (Some("messages"), Some("edit" | "pin"))
         | (Some("chats"), Some("archive" | "unarchive" | "pin" | "unpin" | "mute" | "unmute" | "mark-read" | "mark-unread"))
         | (Some("contacts"), Some("save" | "check")) => Delegate::OrLock,
         _ => Delegate::None,
@@ -212,7 +212,7 @@ pub(crate) fn delegate_of(run: &IntegrationRunSpec, argv: &[String]) -> Delegate
 ///
 /// What is asked over it is done by the sync, which is in no sandbox: it
 /// opens the file a `send file` names itself, so Pill's check of the call's
-/// words is all that holds that path, and the socket takes any send or edit.
+/// words is all that holds that path, and the socket takes any send, edit or delete.
 /// So a read-only run is never given it for a call that could do without:
 /// `sync health` alone, which has no other way.
 pub(crate) fn delegate_socket(runner: &Runner, run: &IntegrationRunSpec, argv: &[String], profile_dir: &Path) -> Option<PathBuf> {
@@ -236,13 +236,16 @@ fn delegate_socket_for(runner: &Runner, run: &IntegrationRunSpec, argv: &[String
     Some(store.join(SEND_SOCK)).filter(|socket| crate::integration_egress::socket_is_its_own(socket))
 }
 
-/// What a call needs of the sync, as wacli v0.28.0 takes its store's lock:
+/// What a call needs of the sync, as wacli v0.31.0 takes its store's lock:
 /// a read-only one, nothing; `auth logout`, its stop; a write that takes
 /// the lock itself, a pause. Handed to a running sync over its socket
 /// ([`delegate_of`]), so needing nothing: `send`, `presence`, `poll vote`,
-/// `profile picture-info`, `media download`, `messages edit`, `chats`
+/// `profile picture-info`, `media download`, `messages edit` and `pin`, `chats`
 /// archive, pin, mute and mark-read and their opposites, `contacts save` and
 /// `check`. Lock-free reads (`poll show`) need nothing either, `sync health` (which asks the running sync) included.
+/// `messages delete` and `revoke`, and `groups info`, may be handed over too,
+/// but not every one (`--delete-media`, a message the store does not have): each
+/// still pauses it, and then takes the lock itself.
 /// Where the sandbox cannot let a call from elsewhere reach that socket
 /// alone (Linux), one that would be handed over needs a pause instead.
 pub(crate) fn need_of(run: &IntegrationRunSpec, argv: &[String]) -> Need {
@@ -1002,6 +1005,8 @@ mod tests {
         assert_eq!(need(&["sync", "--once"]), Need::Pause);
         assert_eq!(need(&["store", "cleanup"]), Need::Pause);
         assert_eq!(need(&["messages", "purge", "--chat", "x"]), Need::Pause);
+        assert_eq!(need(&["messages", "pin", "--chat", "x", "--id", "y"]), Need::Nothing, "the running sync is handed it");
+        assert_eq!(need(&["messages", "delete", "--chat", "x", "--id", "y", "--for-me", "--delete-media"]), Need::Pause, "it takes the lock itself");
         assert_eq!(need(&["groups", "rename", "--jid", "x"]), Need::Pause);
         assert_eq!(need(&["groups", "participants", "add", "--jid", "x"]), Need::Pause);
         for sub in ["set-picture", "remove-picture", "set-about", "set-name", "get-about", "business"] {
@@ -1019,7 +1024,7 @@ mod tests {
     }
 
     /// Every call handed to the running sync over its socket.
-    const HANDED_OVER: [&[&str]; 18] = [
+    const HANDED_OVER: [&[&str]; 20] = [
         &["send", "text", "--to", "1", "--message", "hi"],
         &["--json", "--lock-wait", "5s", "send", "text", "--to", "1", "--message", "hi"],
         &["--lock-wait=5s", "send", "file", "--to", "1"],
@@ -1028,6 +1033,8 @@ mod tests {
         &["profile", "picture-info", "--jid", "x"],
         &["--json", "media", "download", "--chat", "x", "--id", "1"],
         &["messages", "edit", "--chat", "x", "--id", "1"],
+        &["messages", "pin", "--chat", "x", "--id", "1"],
+        &["messages", "pin", "--chat", "x", "--id", "1", "--unpin"],
         &["chats", "archive", "--jid", "x"],
         &["chats", "unarchive", "--jid", "x"],
         &["chats", "pin", "--jid", "x"],
@@ -1059,11 +1066,14 @@ mod tests {
         &["contacts", "import-system", "--dry-run"],
     ];
     /// Calls that need the sync out of the way.
-    const PAUSED: [&[&str]; 8] = [
+    const PAUSED: [&[&str]; 11] = [
         &["history", "backfill", "--chat", "x"],
         &["sync", "--once"],
         &["store", "cleanup"],
         &["messages", "delete", "--id", "1"],
+        &["messages", "delete", "--id", "1", "--for-me", "--delete-media"],
+        &["messages", "revoke", "--id", "1"],
+        &["groups", "info", "--jid", "x"],
         &["groups", "rename", "--jid", "x"],
         &["media", "retry"],
         &["profile", "set-about", "x"],

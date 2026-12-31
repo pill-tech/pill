@@ -4415,10 +4415,16 @@
           "header",
           "read_only_enforcement",
           "read_only_tools",
-          "allow_custom_host"
+          "allow_custom_host",
+          "test_reaches_only"
         ]
       },
       "properties": {
+        "test_reaches_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "`true`: this way's `test_mcp_tool` never reads the key (the server answers it for anyone, and its only call that reads one is billed or changes something), so a test that passes says the server was reached, never that it took the key. Left out: `test_mcp_tool` proves the key."
+        },
         "allow_custom_host": {
           "type": "boolean",
           "default": false,

@@ -17,6 +17,7 @@ import {
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
 import { useHealth, useRows } from "../sync";
+import { awaySaid, awayWord, machineHealth } from "./placesWords";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { Confirm, Sheet } from "../kit/Sheet";
@@ -98,12 +99,14 @@ export function useOwnerMachines() {
   const health = useHealth();
   const machines = createMemo(() => nodes().filter(isMachine));
   const online = (n: Row) => {
-    const h = ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && x.id === n.id);
+    const h = machineHealth(health(), n);
     return h ? h.up === true : n.online === true;
   };
+  /** Its line's state in a word: "Online", else why it is away, as its State on Places says it. */
+  const lineWord = (n: Row) => (online(n) ? t("settings.places.online") : awaySaid(awayWord(machineHealth(health(), n))));
   const nameOf = (id: string | undefined) => (id ? str(machines().find((n) => n.id === id)?.name) || t("settingsInline.skills.machine") : "");
   const isMac = (n: Row) => /mac|darwin/i.test(str(n.os));
-  return { machines, online, nameOf, isMac };
+  return { machines, online, lineWord, nameOf, isMac };
 }
 
 /** Where a source syncs from: the cloud, by the hub itself, or its first machine. */
@@ -300,7 +303,7 @@ export function MachinePicks(props: {
   /** Left out where the sheet's own main button pairs one. */
   onPair?: () => void;
 }): JSX.Element {
-  const { machines, online, isMac } = useOwnerMachines();
+  const { machines, online, lineWord, isMac } = useOwnerMachines();
   const macOnly = () => !machineTakes(props.way, false);
   const offered = createMemo(() => machines().filter((n) => machineTakes(props.way, isMac(n))));
   return (
@@ -330,7 +333,7 @@ export function MachinePicks(props: {
                   <Ic i={isMac(n) ? "i-laptop" : "i-server"} class="u-ic" />
                   <span class="vt-pick-t">
                     <span class="vt-pick-n">{str(n.name) || t("settingsInline.projectPage.machine")}</span>
-                    <span class="vt-pick-l">{online(n) ? props.says?.(n) ?? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
+                    <span class="vt-pick-l">{(online(n) && props.says?.(n)) || lineWord(n)}</span>
                   </span>
                   <Tick on={on()} />
                 </button>
@@ -527,7 +530,7 @@ function ProviderSettings(props: { source: VaultSource; edit: (edit: SourceEdit)
 
 /** The machines a source syncs on, first first: each of the owner's machines, in or out, moved up or down. */
 function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => Promise<Wrote> }): JSX.Element {
-  const { machines, online, isMac } = useOwnerMachines();
+  const { machines, lineWord, isMac } = useOwnerMachines();
   const s = () => props.source;
   const listed = createMemo(() => {
     const pool = s().machine_pool;
@@ -567,7 +570,7 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
                 name={str(n.name) || t("settingsInline.projectPage.machine")}
                 line={
                   <span class="vt-pl">
-                    <span>{online(n) ? t("settings.places.online") : t("settings.deviceConnections.offline")}</span>
+                    <span>{lineWord(n)}</span>
                     <Show when={inPool() && many()}>
                       <span>{at() === 0 ? t("settings.vaultSources.triedFirst") : t("settings.vaultSources.triedNth", { nth: nth(at() + 1) })}</span>
                     </Show>

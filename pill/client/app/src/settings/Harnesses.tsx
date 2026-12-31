@@ -27,7 +27,7 @@ import { choiceOf } from "../roles/Roles";
 import { Picker } from "../thread/Picker";
 import { chipSpeedWord } from "../kit/modelPick";
 import { ModelPricesPart, priceFor } from "../usage/UsageSettings";
-import { send, the, useRow, useRows, useRowsLoaded } from "../sync";
+import { send, the, useHealth, useRow, useRows, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
 import { Ic, Pg, cap, now, str } from "../ui";
 import { Btn } from "../kit/Button";
@@ -46,6 +46,8 @@ import { backgroundCompactionOn, codeModeOn } from "./authModel";
 import type { HarnessVersions } from "./authModel";
 import { clearsAny, harnessCascade, onlyIn } from "./harnessCascade";
 import type { HarnessCascade } from "./harnessCascade";
+import { machineAwayWord } from "./nodeStorageModel";
+import { awaySaid, awayWord, backUp, machineHealth } from "./placesWords";
 import { accountAlone, accountCapable, accountLabel, accountPageHarness, apiProvidersFor, harnessId, hasToggle, isApiProvider, offWords, ownSignInOnly, pillRouterCapable, pillRouterMeta, providerLabel, runsBare, setAuthArgs, signedIn, hadSignIn, isLeased, isLeasedSuperseded, LEASED_PROVIDER_LABEL, LEASED_WORDS, providerOf, namedAsProvider, pillRouterSwitches, pillRouterRoutable, runnable, harnessRowWords } from "./harnessAuth";
 import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow, waysKey } from "./harnessAuth";
 import type { Auth, AuthMode } from "./harnessAuth";
@@ -477,10 +479,13 @@ export function shownVersion(said: string | null | undefined): string {
   return whole ? `v${whole[1]}` : t;
 }
 
-/** The one thing a machine's row ends with (section 7.12, Models, "A harness on each machine"). */
-export function machineEnd(m: MachineUpdate): MachineEnd {
+/**
+ * The one thing a machine's row ends with (section 7.12, Models, "A harness on each machine"). `away`: why one that is not
+ * online is away, as its State on Places says it ("Updating").
+ */
+export function machineEnd(m: MachineUpdate, away = awaySaid()): MachineEnd {
   const latest = shownVersion(m.latest_version);
-  if (m.state === "offline" || m.online === false) return { kind: "word", words: t("settings.deviceConnections.offline") };
+  if (m.state === "offline" || m.online === false) return { kind: "word", words: away };
   if (m.state === "unsupported" || m.supported === false) return { kind: "newer" };
   switch (m.state) {
     case "current":
@@ -641,6 +646,10 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       void ask("status");
     },
   );
+  // A machine read while it was away and up since (its update over) is asked again: its row never stays "Offline".
+  const health = useHealth();
+  const back = createMemo(() => backUp(health(), machines().filter((m) => m.state === "offline" || m.online === false).map((m) => ({ id: m.node, name: m.name }))));
+  createEffect(back, (some) => void (some && ask("status")));
   // While a machine updates or checks, how it goes is read again now and then; nothing is checked or applied by itself.
   // On a memo: an effect's apply runs on every run of its source, and the interval would be armed again at each read.
   const busyNow = createMemo(() => machines().some((m) => m.state === "updating" || m.state === "checking"));
@@ -716,7 +725,7 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       <Show when={machines().length} fallback={<Show when={base() !== null}><p class="u-set-none">{t("settings.places.noMachinesYet")}</p></Show>}>
         <ul class="u-list" aria-labelledby={id}>
           <For each={machines()} keyed={(m) => m.node}>
-            {(m) => <MachineRow m={m()} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
+            {(m) => <MachineRow m={m()} away={machineAwayWord(awayWord(machineHealth(health(), { id: m().node, name: m().name })))} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
           </For>
         </ul>
       </Show>
@@ -770,8 +779,8 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
 }
 
 /** One machine under "Installation": its name over the version installed there, and what its state calls for at its end. */
-function MachineRow(props: { m: MachineUpdate; label: string; sending?: boolean; onUpdate: () => void; onCancel: () => void; onRetry: () => void; onManual: () => void; onNewer: () => void }): JSX.Element {
-  const end = createMemo(() => machineEnd(props.m));
+function MachineRow(props: { m: MachineUpdate; away: string; label: string; sending?: boolean; onUpdate: () => void; onCancel: () => void; onRetry: () => void; onManual: () => void; onNewer: () => void }): JSX.Element {
+  const end = createMemo(() => machineEnd(props.m, props.away));
   // Updating: why it waits, when it does (Track 2A drains running threads first, never stops them); else how long to
   // expect.
   const second = () => {

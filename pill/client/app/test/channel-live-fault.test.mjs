@@ -43,7 +43,11 @@ async function open(health, channel = LINE) {
       fault: createMemo(() => C.faultOf(row(), check())),
       foundAt: createMemo(() => C.faultFoundAt(row(), check())),
       can: () => true,
-      ask: () => new Promise((done) => asked.push(done)),
+      // With the hub's words as it was asked, as `ChannelPage` keeps them.
+      ask: () => {
+        const heard = check()?.reason ?? "";
+        return new Promise((done) => asked.push((got) => done(got && { ...got, heard })));
+      },
       failed: () => told.push("failed"),
     });
     page.read = () => {
@@ -56,7 +60,7 @@ async function open(health, channel = LINE) {
       const got = live.checked();
       if (got?.ok) return "Connected";
       const word = C.pageStateWord(row(), got ? { state: "down" } : check(), live.checking());
-      return C.channelState(row(), got ? { state: "down" } : check()).fault ? `${word}: ${got?.reason ?? check().reason}` : word;
+      return C.channelState(row(), got ? { state: "down" } : check()).fault ? `${word}: ${C.faultWords(got, check())}` : word;
     };
     page.press = async () => (void live.check(false), settle());
     page.hub = async (h, c) => (h && setCheck(h), c && setRow(c), settle());
@@ -302,6 +306,106 @@ test("the same fault found again after Try again passed is a fault again, asked 
   r.close();
 });
 
+// This test and the two after it: itm_01MB5S98XTHYAE1WHGJPZA31TF.
+test("a fault's count reads as it was last said, by the check or the hub, and the field the check named stays", async () => {
+  const words = (s) => `Linq is rate limiting this account; reads resume in ${s} s`;
+  const waits = (s, at) => ({ state: "degraded", since: 7, reason: words(s), checked_at: at, fault_at: at });
+  const p = await open(waits(42, 1));
+  await p.answer({ ...bad("base_url"), reason: words(40) });
+  assert.equal(p.says(), `Needs attention: ${words(40)}`, "the check's own, said after the hub's");
+  for (const [s, at] of [[30, 2], [7, 3]]) {
+    await p.hub(waits(s, at));
+    assert.equal(p.says(), `Needs attention: ${words(s)}`, "the hub's, once they move");
+    assert.equal(p.read(), "Change web address");
+    assert.equal(p.waiting(), 0, "with nothing asked");
+  }
+
+  await p.press();
+  await p.answer({ ...bad("base_url"), reason: words(5) });
+  assert.equal(p.says(), `Needs attention: ${words(5)}`, "Try again reads what it just heard");
+  await p.hub({ ...waits(7, 3), checked_at: 4, fault_at: undefined });
+  assert.equal(p.says(), `Needs attention: ${words(5)}`, "a first good check, which keeps the hub's old words, says nothing new");
+  p.close();
+
+  // Words that say more than the hub's are the check's, however the hub's move.
+  const q = await open(waits(42, 1));
+  await q.answer({ ...bad("base_url"), reason: "That address is not Linq's." });
+  await q.hub(waits(7, 2));
+  assert.equal(q.says(), "Needs attention: That address is not Linq's.");
+  q.close();
+});
+
+test("a pass is asked for again when the hub found the fault again since it was asked, and the second counts", async () => {
+  const found = (at) => ({ ...BLOCKED, checked_at: at, fault_at: at });
+  const p = await open(found(10));
+  await p.answer(bad("base_url"));
+  await p.press();
+  await p.hub(found(20));
+  await p.answer(PASSED);
+  assert.equal(p.waiting(), 1, "it may have looked before the hub did");
+  assert.equal(p.says(), `Checking: ${BLOCKED.reason}`, "never Connected over a fault found since");
+  await p.answer(PASSED);
+  assert.equal(p.says(), "Connected", "asked after the hub found it, for the member");
+  assert.equal(p.waiting(), 0);
+  assert.deepEqual(p.told, []);
+  p.close();
+
+  // The second does not pass: that is the answer, and is told, as the member asked.
+  const q = await open(found(10));
+  await q.answer(bad("base_url"));
+  await q.press();
+  await q.hub(found(20));
+  await q.answer(PASSED);
+  await q.answer(bad("base_url"));
+  assert.equal(q.read(), "Change web address");
+  assert.deepEqual(q.told, ["failed"]);
+  q.close();
+
+  // One that failed needs no second: it agrees with the hub.
+  const r = await open(found(10));
+  await r.answer(bad("base_url"));
+  await r.press();
+  await r.hub(found(20));
+  await r.answer(bad("base_url"));
+  assert.equal(r.waiting(), 0);
+  assert.equal(r.read(), "Change web address");
+  r.close();
+
+  // Nor one nobody asked for, whose pass clears nothing; nor one the hub's good check came in on.
+  const s = await open(found(10));
+  await s.hub(found(20));
+  await s.answer(PASSED);
+  assert.equal(s.waiting(), 0);
+  assert.equal(s.says(), `Needs attention: ${BLOCKED.reason}`);
+  await s.press();
+  await s.hub({ ...BLOCKED, checked_at: 30 });
+  await s.answer(PASSED);
+  assert.equal(s.waiting(), 0);
+  assert.equal(s.says(), "Connected");
+  s.close();
+});
+
+test("a fault found again through both checks stands: a plugin that says it every few seconds never holds the page at Checking", async () => {
+  const found = (at) => ({ ...BLOCKED, checked_at: at, fault_at: at });
+  const p = await open(found(10));
+  await p.answer(bad("base_url"));
+  await p.press();
+  await p.hub(found(20));
+  await p.answer(PASSED);
+  await p.hub(found(30));
+  await p.answer(PASSED);
+  assert.equal(p.waiting(), 0, "asked again once");
+  assert.equal(p.says(), `Needs attention: ${BLOCKED.reason}`);
+  assert.equal(p.read(), "Try again", "not the field of an answer from before both passes");
+  assert.deepEqual(p.told, []);
+
+  // The member's next is its own: a pass with nothing found since counts.
+  await p.press();
+  await p.answer(PASSED);
+  assert.equal(p.says(), "Connected");
+  p.close();
+});
+
 test("a second check that fails once the hub is well again is dropped", async () => {
   const p = await open(BLOCKED);
   await p.press(); // A save, while the page's own check is out.
@@ -353,6 +457,8 @@ test("the channel page reads its check from there", () => {
   const page = lines.slice(lines.indexOf("\nfunction ChannelPage("), lines.indexOf("\nfunction PluginPage("));
   assert.match(page, /const \{ checked, checking, check \} = liveCheck<PageCheck>\(\{\s*fault: createMemo\(\(\) => faultOf\(props\.c, health\(\)\)\),\s*foundAt: createMemo\(\(\) => faultFoundAt\(props\.c, health\(\)\)\),/);
   assert.match(page, /else void check\(false\);/, "Try again asks");
+  assert.match(page, /const heard = str\(health\(\)\?\.reason\);\s*const now = savedHere/);
+  assert.match(page, /: faultWords\(checked\(\), health\(\)\)\);/);
   // The hub's yes to a save may come before the row it changed: until then the check is sent what was saved.
   assert.match(page, /const now = savedHere && savedHere\.over === props\.c\.rev \? savedHere\.settings : settings\(\);\s*const out = await act\("channel\.check", resumeCheck\(\{[^}]*\}, now\)\.args\);/);
   assert.match(page, /savedHere = \{ over, settings: now \};\s*afterSave\(\);/);

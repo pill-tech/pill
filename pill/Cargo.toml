@@ -63,12 +63,12 @@ debug = true
 # crate of its own, and optimising one is slow (a hub test file: 148 s at
 # opt-level 2, 6 s at 0) while the tests take as long to run.
 #
-# The hub's usage tests time the dashboard and the write path against
-# budgets for optimised code. In a test build (debug assertions on) they
-# print the times and check every result, but hold no budget: budgets_held()
-# in crates/hub/src/usage/tests.rs. The lane that holds them is
-# `cargo test --release -p pill-hub --lib usage::tests::`. PILL_PERF_TESTS=1
-# holds them in a test build too, and at opt-level 0 fails them by design.
+# The hub's usage tests (the dashboard, the write path) and Find's test over
+# 250,000 pieces (src/transcripts.rs) hold time budgets. In a test build
+# (debug assertions on) they print the times and check every result, but hold
+# no budget. budgets_held() in crates/hub/src/usage/tests.rs has the release
+# lane that does, and PILL_PERF_TESTS=1, which holds them in a test build too
+# (the usage budgets are for optimised code, and may fail there).
 [profile.test]
 debug = "line-tables-only"
 

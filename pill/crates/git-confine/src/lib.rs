@@ -583,8 +583,10 @@ pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Som
 /// through a link as if what it leads to were there. `common` and `git_dir`
 /// are its two folders, held open. Refused as well where that is not told by
 /// `until`: how long it takes is up to whoever wrote the links in them.
-fn contained(repo: &Repo, common: &Folder, git_dir: &Folder, until: Instant) -> Result<(), String> {
-    looked_through(repo, common, git_dir, false, until)?;
+/// (`alone`: git is to write in no other folder, so no file it may write is
+/// another's too, [`Look::through`].)
+fn contained(repo: &Repo, common: &Folder, git_dir: &Folder, until: Instant, alone: bool) -> Result<(), String> {
+    looked_through(repo, common, git_dir, false, until, alone)?;
     // (git finds none of those other folders in ours: said here all the same.)
     head_in_refs(common, git_dir, until)?;
     borrows_none(common)
@@ -640,7 +642,7 @@ fn unfit(at: &Path, why: &str) -> String {
 /// for its own folders too, held open all along: a look at one that was taken
 /// away meets nothing, whatever was put in its place. So each is to be the one
 /// at its path still ([`in_place`]) once a look is done.
-fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool, until: Instant) -> Result<(), String> {
+fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool, until: Instant, alone: bool) -> Result<(), String> {
     let mut own = vec![common];
     if repo.git_dir != repo.common_dir {
         own.push(git_dir);
@@ -648,7 +650,7 @@ fn looked_through(repo: &Repo, common: &Folder, git_dir: &Folder, nested: bool, 
     let (mut looks, mut wait) = (1, LOOK_AGAIN);
     loop {
         let mut look = Look { own: &own, nested, until, looked: 0 };
-        match own.iter().try_for_each(|base| look.through(base, 0, false)) {
+        match own.iter().try_for_each(|base| look.through(base, 0, false, alone)) {
             Ok(()) => return own.iter().try_for_each(|base| in_place(base)),
             Err(Unlooked::Gone(_)) if looks < LOOKS_MOST => {}
             Err(Unlooked::Gone(why) | Unlooked::Refused(why)) => return Err(why),
@@ -670,6 +672,9 @@ fn in_place(held: &Folder) -> Result<(), String> {
     };
     if same { Ok(()) } else { Err(not_told(held.path(), &"another folder was put in its place as it was looked through")) }
 }
+
+/// Said of a file that is another folder's too.
+const SHARED: &str = "is a hard link, to a file that may be another folder's too";
 
 /// Why a look did not end well.
 enum Unlooked {
@@ -713,11 +718,20 @@ impl Look<'_> {
     /// that ignores case (a Mac's, Windows's) opens `REFS` as `refs`. Each is
     /// opened in the one it is in, once that one's list is closed: no more are
     /// open at a time than this one is deep.
-    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool) -> Result<(), Unlooked> {
+    ///
+    /// `alone`: refused where a file has another name too (a hard link), which
+    /// may be in any folder. git adds to a log that is there, whatever its
+    /// config says of logs, and writes over a `FETCH_HEAD`: the file itself,
+    /// not one put in its place, and the system, which holds git to its folders
+    /// by their paths, lets it. (Not so in `objects`, where a local clone has
+    /// such files and git writes over none, nor in what Git LFS keeps.)
+    fn through(&mut self, folder: &Folder, depth: usize, no_links: bool, alone: bool) -> Result<(), Unlooked> {
         #[cfg(test)]
         tests::met(folder.path(), false);
         self.in_time()?;
-        let mut folders: Vec<(OsString, bool)> = Vec::new();
+        let mut folders: Vec<(OsString, bool, bool)> = Vec::new();
+        // (One gone by now is written by no one.)
+        let shared = |folder: &Folder, name: &OsStr| alone && folder.names(name).is_ok_and(|names| names > 1);
         // (One more than may be looked at: it is refused for that one.)
         for (name, kind) in folder.entries(ENTRIES_MOST + 1 - self.looked).map_err(|e| Unlooked::at(folder.path(), &e))? {
             // (For each: a link may take long to be followed.)
@@ -739,7 +753,8 @@ impl Look<'_> {
             match kind {
                 Kind::Folder => {
                     let no_links = no_links || named("logs") || named("worktrees");
-                    folders.push((name, no_links));
+                    let alone = alone && !named("objects") && !named("lfs");
+                    folders.push((name, no_links, alone));
                 }
                 // A link to a file of its own is one git may have made (an old
                 // `HEAD`).
@@ -747,10 +762,14 @@ impl Look<'_> {
                     let at = folder.path().join(&name);
                     #[cfg(test)]
                     tests::met(&at, false);
-                    if no_links || own_file(self.own, &at).is_none() {
+                    let Some((in_folder, file)) = own_file(self.own, &at).filter(|_| !no_links) else {
                         return Err(unfit(&at, "is a link that leads out of its repository").into());
+                    };
+                    if shared(&in_folder, &file) {
+                        return Err(unfit(&at, SHARED).into());
                     }
                 }
+                Kind::File if shared(folder, &name) => return Err(unfit(&folder.path().join(&name), SHARED).into()),
                 // (git's own file watcher leaves a socket there.)
                 Kind::File | Kind::Socket => {}
                 // (A pipe is waited on for ever.)
@@ -759,9 +778,9 @@ impl Look<'_> {
         }
         #[cfg(test)]
         tests::met(folder.path(), true);
-        for (name, no_links) in folders {
+        for (name, no_links, alone) in folders {
             let inner = folder.inner(&name).map_err(|e| Unlooked::at(&folder.path().join(&name), &e))?;
-            self.through(&inner, depth + 1, no_links)?;
+            self.through(&inner, depth + 1, no_links, alone)?;
         }
         Ok(())
     }
@@ -1749,7 +1768,7 @@ impl Confined {
         let linked = repo.git_dir != repo.common_dir;
         let git_dir = if linked { Folder::open(&repo.git_dir) } else { common.try_clone() }.map_err(|e| not_told(&repo.git_dir, &e))?;
         let work_tree = repo.work_tree.as_deref().map(|at| Folder::open(at).map_err(|e| not_told(at, &e))).transpose()?;
-        contained(&repo, &common, &git_dir, until)?;
+        contained(&repo, &common, &git_dir, until, keep.is_some() && !reading)?;
         let outer = Private::make()?;
         let own = outer.0.join(".git");
         std::fs::create_dir(&own).map_err(|e| format!("{}: {e}", own.display()))?;
@@ -2057,7 +2076,7 @@ impl Confined {
             names_back(&repo, held, Some(top.path()), Above::until(until))?;
         }
         let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
-        looked_through(&repo, &common, &git_dir, true, until)?;
+        looked_through(&repo, &common, &git_dir, true, until, false)?;
         head_in_refs(&common, &git_dir, until)?;
         let config = repo.common_dir.join("config");
         let bytes = match common.read(OsStr::new("config"), CONFIG_MOST) {
@@ -3168,8 +3187,9 @@ pub fn hold<S: AsRef<OsStr>>(git: &Path, dir: &Path, args: &[S]) -> Result<Held,
 
 /// [`hold`] for a caller that keeps to the folder `within` (a path as it
 /// really is), which `dir` was in when it looked: refused where the repository
-/// `dir` is in now is not in `within` (nor `within` in it), and git is to write
-/// in the folders of [`Held::writes`] alone. An `init` makes nothing but the
+/// `dir` is in now is not in `within` (nor `within` in it), or a file git may
+/// write there is another folder's too (a hard link), and git is to write in
+/// the folders of [`Held::writes`] alone. An `init` makes nothing but the
 /// repository, in `dir` as it is by its own path.
 pub fn hold_within<S: AsRef<OsStr>>(git: &Path, within: &Path, dir: &Path, args: &[S]) -> Result<Held, String> {
     held_in(git, dir, args, &[], None, Some(Keep { within, reading: false }))

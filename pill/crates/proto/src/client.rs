@@ -3994,7 +3994,7 @@ mod tests {
                 "places": [{"kind": "hub", "id": null, "name": "the hub", "up": true, "away_since": null},
                     {"kind": "node", "id": "nod_01JD0000000000000000000006", "name": "a laptop", "up": false, "away_since": 1794873000000u64}],
                 "checks": [{"of": {"kind": "channel", "channel": "iMessage"}, "state": "degraded", "reason": "slow to answer",
-                    "since": 1794870000000u64, "checked_at": 1794873540000u64, "next_check_at": 1794873840000u64,
+                    "since": 1794870000000u64, "checked_at": 1794873540000u64, "fault_at": 1794873540000u64, "next_check_at": 1794873840000u64,
                     "hours": [null, null, "good", "good", "degraded"]}]}})),
         ]
     }

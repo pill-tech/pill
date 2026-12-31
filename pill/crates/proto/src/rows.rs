@@ -6347,6 +6347,12 @@ pub struct Thread {
     /// Who gave it its title. Hive does not rename over a member's name.
     #[serde(default)]
     pub named_by: NamedBy,
+    /// True when the hub itself (the Naming model or first-turn fallback)
+    /// gave `title`, while `named_by` remains `NamedBy::Hive` for
+    /// rollback compatibility. Cleared whenever a member or agent gives
+    /// the thread a title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_by_hub: bool,
     /// The ask this thread was opened to discuss, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskId>,
@@ -11168,6 +11174,31 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who named a thread is one word on the wire and in its row, one of
+    /// the three every build reads: a title the hub gave is told apart by
+    /// a field of its own (`title_by_hub`), left out while false, which a
+    /// build from before it skips and a row from before it lacks.
+    #[test]
+    fn who_named_a_thread_is_one_of_three_words_and_a_title_of_the_hubs_a_field_of_its_own() {
+        for (by, word) in [(NamedBy::Auto, "auto"), (NamedBy::Member, "member"), (NamedBy::Hive, "hive")] {
+            assert_eq!(serde_json::to_value(by).unwrap(), serde_json::json!(word), "{by:?}");
+            assert_eq!(serde_json::from_value::<NamedBy>(serde_json::json!(word)).unwrap(), by, "{word}");
+        }
+        assert_eq!(NamedBy::default(), NamedBy::Auto);
+
+        // A row from before the field: not known to be the hub's.
+        let before = serde_json::json!({ "id": "thr_01JD0000000000000000000001", "title": "Walrus party", "named_by": "hive", "state": "asleep", "origin": { "kind": "member", "member": "mem_01JD0000000000000000000003" }, "rev": 1, "created_rev": 1 });
+        let mut row: Thread = serde_json::from_value(before).unwrap();
+        assert!(!row.title_by_hub);
+        let kept = serde_json::to_value(&row).unwrap();
+        assert!(kept.get("title_by_hub").is_none(), "left out while false: {kept}");
+        // The hub's: said beside `hive`, and read back.
+        row.title_by_hub = true;
+        let kept = serde_json::to_value(&row).unwrap();
+        assert_eq!((&kept["named_by"], &kept["title_by_hub"]), (&serde_json::json!("hive"), &serde_json::json!(true)));
+        assert_eq!(serde_json::from_value::<Thread>(kept).unwrap(), row);
+    }
 
     /// A holder, a proof or a wait refused in words says the caller's back
     /// cut and made plain, and what to say instead whole, all within the 256

@@ -51,11 +51,50 @@ function cpuEach(fn, ms) {
 const GROWTH = 50;
 /** CPU ms only a runaway passes. */
 const RUNAWAY = 15_000;
+/** The same, read by `calmGrowth`: a linear walk takes up to 28x there, and one quadratic enough to pass `GROWTH` 48x or more. */
+const CALM = 35;
+
+/**
+ * How many times the CPU `big` takes over `small`, with V8's collector kept out of it: in a process of its own, whose
+ * young heap is large enough to hold nearly all the full size allocates, swept before each read and not during it.
+ */
+function calmGrowth(small, big) {
+  const read = `
+    import { readFileSync } from "node:fs";
+    const { shellRuns } = await import(process.argv[1]);
+    const [small, big] = JSON.parse(readFileSync(0, "utf8"));
+    const cpu = (text, runs) => {
+      gc();
+      const from = process.cpuUsage();
+      for (let i = 0; i < runs; i++) shellRuns(text);
+      const { user, system } = process.cpuUsage(from);
+      return (user + system) / 1000;
+    };
+    const each = (ms) => {
+      let spent = 0;
+      let runs = 0;
+      for (; spent < ms; runs += 8) spent += cpu(small, 8);
+      return spent / runs;
+    };
+    each(100); // Warm, as in staysLinear.
+    const tenths = [];
+    const fulls = [];
+    for (let i = 0; i < 3; i++) tenths.push(each(20)), fulls.push(cpu(big, 1));
+    console.log(Math.min(...fulls) / Math.min(...tenths));`;
+  const flags = ["--expose-gc", "--single-threaded-gc", "--min-semi-space-size=256", "--max-semi-space-size=256", "--input-type=module"];
+  const tool = new URL("../tools/list-unit-tests.mjs", import.meta.url).href;
+  const { status, stdout, stderr } = spawnSync(process.execPath, [...flags, "-e", read, tool], { input: JSON.stringify([small, big]), encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  return Number(stdout);
+}
 
 /**
  * Each `[size, text(n), want]`: `shellRuns` reads `text` right at its full size and at a tenth of it, and its CPU time
  * grows with the text, not with its square. Read against itself, so a slow or busy machine moves both sides: the
  * fastest of each, read again (five times at most) only while the growth reads high, as when the collector paused.
+ *
+ * Growth that stays high is not yet a quadratic walk: V8 hardly collects a tenth that fits its young heap, but pays to
+ * keep all the full size holds. So it is read once more without the collector, and must then be under `CALM`.
  */
 function staysLinear(cases) {
   let worst = 0;
@@ -79,7 +118,12 @@ function staysLinear(cases) {
       growth = best / each;
       spent += ms;
     }
-    assert.ok(growth < GROWTH, `${what}: ten times the text takes ${growth.toFixed(1)}x the CPU`);
+    if (growth >= GROWTH) {
+      const calm = calmGrowth(small, big);
+      const read = `${what}: ten times the text takes ${growth.toFixed(1)}x the CPU, ${calm.toFixed(1)}x without the collector`;
+      assert.ok(calm < CALM, read);
+      console.log(`perf: ${read}`);
+    }
     worst = Math.max(worst, growth);
   }
   console.log(`perf: ${cases.length} hostile texts, ten times the size at most ${worst.toFixed(1)}x the CPU, ${spent.toFixed(0)}ms at full size`);

@@ -12960,12 +12960,14 @@ async fn run_session(session: Session) {
                     // where neither a stop nor an interrupt is behind it no
                     // one stopped it (a steer's preempt, or a stray cancel
                     // the prompt was watched for): a refusal still set here
-                    // (an MCP start our own cancel aborted was cleared
-                    // above) fails the turn as on `end_turn`. Read as
-                    // stopped, it would go unseen and the steers the prompt
-                    // carried be dropped with it. So does one the cancel's
-                    // error answered (`refused_under_cancel_err`), its raw
-                    // error set aside.
+                    // fails the turn as on `end_turn`. Read as stopped, it
+                    // would go unseen and the steers the prompt carried be
+                    // dropped with it. An MCP start our own cancel aborted
+                    // was cleared above, but not where the prompt sent once
+                    // more after a stray cancel is aborted again: no longer
+                    // watched, it fails the turn too. So does a refusal the
+                    // cancel's error answered (`refused_under_cancel_err`),
+                    // its raw error set aside.
                     let cancelled_unstopped =
                         !interrupted && !stopped && status == DoneStatus::Interrupted;
                     let refused = match refusal {

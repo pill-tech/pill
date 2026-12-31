@@ -12,7 +12,6 @@ export const memory = english("memory", {
   "count.moreSessions.noMany": "{n} sessions",
 
   "memory.reading": "Reading",
-  "memory.offline": "Offline",
   "memory.notRead": "Not read",
   "memory.reading2": "Reading {done} of {n}",
   "memory.imported": "Imported",

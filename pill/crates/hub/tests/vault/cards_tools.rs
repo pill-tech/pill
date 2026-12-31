@@ -1849,6 +1849,36 @@ async fn an_always_from_before_marks_were_kept_still_stands() {
     blanket_turns(&s, &atlas, false).await;
 }
 
+/// #72493 R1: such an *Always* with no mark, undone and pressed again once
+/// another was used, is no more the one that turned blanket approval on:
+/// undoing the other turns it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unmarked_always_pressed_again_never_holds_blanket_approval_on() {
+    let s = start("cards-always-unmarked-again").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let mut asks = Vec::new();
+    for title in ["Early", "Later"] {
+        let ask = asked(&s, &worker, "card_create", stat(title)).await;
+        answer(&s, &ask, "always").await;
+        asks.push(ask);
+    }
+    let [early, later] = &asks[..] else { panic!("{asks:?}") };
+    call(&s, &worker, "card_create", merge(stat("Early"), json!({ "approval": early }))).await.unwrap();
+    mark(&cards_db(&s.hub.config), early, "NULL");
+    call(&s, &worker, "card_create", merge(stat("Later"), json!({ "approval": later }))).await.unwrap();
+    let card = kept_titled(&s, "Early");
+    take_back(&s, early).await;
+    wait("its own link, down", SOON, || (!is_public(&s, &card)).then_some(()));
+    heard().await;
+    assert!(blanket_on(&s, &atlas).await, "the later one stands");
+    answer(&s, early, "always").await;
+    heard().await;
+    assert!(blanket_on(&s, &atlas).await, "the later one stands still");
+    take_back(&s, later).await;
+    blanket_turns(&s, &atlas, false).await;
+}
+
 /// #65677 Minor 1: one given beside a *Keep in-app only* while blanket
 /// approval was on already was carried out all the same, though it changed
 /// nothing: it holds it on once the one that turned it on is undone.
@@ -1959,6 +1989,43 @@ async fn a_new_card_never_withdraws_the_ask_of_another_with_its_title() {
             assert!(second["card"]["visibility"] == "public_link" && second["card"]["id"] != made["card"]["id"], "{second}");
             assert!(!second.to_string().contains("withdrawn"), "nothing else waited: {second}");
         }
+    }
+}
+
+/// #72218 Minor 2: asks for two cards of one title, raised at once, are two
+/// asks that read apart, each opening its own card, new or there already. The
+/// very same call made again is its first ask still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asks_for_two_cards_of_one_title_at_once_read_apart() {
+    let s = start("cards-same-title-at-once").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let numbers = |value: u32| json!({ "title": "Status", "template": "stat", "data": { "value": value }, "visibility": "public_link" });
+    let page = |words: &str| json!({ "title": "Status", "html": format!("<p>{words}</p>"), "visibility": "public_link" });
+    let mut inside = Vec::new();
+    for _ in 0..2 {
+        let made = call(&s, &worker, "card_create", json!({ "title": "Status", "template": "stat", "data": { "value": 7 } })).await.unwrap();
+        inside.push(json!({ "card": made["card"]["id"], "visibility": "public_link" }));
+    }
+    let context = async |ask: &str| ask_row(&s, ask).await.brief.context;
+    for (what, tool, one, two) in [("stat", "card_create", numbers(1), numbers(2)), ("page", "card_create", page("Atlas"), page("Borealis")), ("kept", "card_update", inside[0].clone(), inside[1].clone())] {
+        let first = asked(&s, &worker, tool, one.clone()).await;
+        let second = asked(&s, &worker, tool, two.clone()).await;
+        assert_ne!(first, second, "{what}: two asks");
+        assert_eq!(asked(&s, &worker, tool, one.clone()).await, first, "{what}: a retry is the first still");
+        let (says, other) = (context(&first).await, context(&second).await);
+        assert!(says != other && says.contains("Card ref: ") && other.contains("Card ref: "), "{what}: {says} / {other}");
+        if what == "stat" {
+            assert!(says.contains("It shows \"1.00\"") && other.contains("It shows \"2.00\""), "{says} / {other}");
+        }
+        let mut cards = Vec::new();
+        for (share, ask) in [(one, &first), (two, &second)] {
+            answer(&s, ask, "allow_once").await;
+            let made = call(&s, &worker, tool, merge(share, json!({ "approval": ask }))).await.unwrap();
+            assert_eq!(made["card"]["visibility"], "public_link", "{what}: {made}");
+            cards.push(made["card"]["id"].clone());
+        }
+        assert_ne!(cards[0], cards[1], "{what}");
     }
 }
 
@@ -2362,7 +2429,7 @@ async fn an_answer_not_carried_out_takes_the_link_down_at_the_next_start() {
     let made = call(&s, &worker, "card_create", stat("Used first")).await.unwrap();
     let used = made["card"]["id"].as_str().unwrap().to_owned();
     // An answer no approval is kept for yet: heard, and nothing done.
-    let options = json!([{ "id": "allow_once", "label": "Allow once", "consequence": "A public link." }, { "id": "in_app_only", "label": "Keep in-app only", "consequence": "No link." }, { "id": "decline", "label": "Decline", "consequence": "Nothing changes." }]);
+    let options = json!([{ "id": "allow_once", "label": "Allow once", "consequence": "A public link." }, { "id": "in_app_only", "label": "Keep in-app", "consequence": "No link." }, { "id": "decline", "label": "Decline", "consequence": "Nothing changes." }]);
     let raise = json!({ "title": "Share \"Payroll\" as a public link?", "to": s.owner, "context": "A worker asks whether a card's public link may change; keeping it in-app takes the link down.", "parts": [{ "id": "share", "kind": "choice", "question": "Share this card publicly?", "options": options }] });
     let mut asks = Vec::new();
     for (title, choice) in [("Payroll", "in_app_only"), ("Shared since", "in_app_only"), ("Declined", "decline"), ("Allowed since", "in_app_only"), ("Used first", "in_app_only")] {

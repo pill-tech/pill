@@ -45,7 +45,13 @@ fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
     const SAME_APP: &str = " with the same app.";
     let catalog = bundled();
     let telegram = catalog.get("telegram").unwrap();
-    let raw: Value = serde_json::from_str(include_str!("../../../../../client/app/test/fixtures/telegram-before-in-app-login.json")).unwrap();
+    // The release each pins is no part of that: the older one is read as if
+    // it pinned today's, in its install and in the command its step gives.
+    let older = include_str!("../../../../../client/app/test/fixtures/telegram-before-in-app-login.json");
+    let pin = |install: &Value| ["version", "git_rev"].map(|key| install[key].as_str().unwrap().to_owned());
+    let (was, now) = (pin(&serde_json::from_str::<Value>(older).unwrap()["install"]), pin(&telegram.raw.read()["install"]));
+    let mut raw: Value = serde_json::from_str(&older.replace(&was[1], &now[1])).unwrap();
+    raw["install"]["version"] = json!(now[0]);
     let old = Entry { id: "telegram".into(), manifest: serde_json::from_value(raw.clone()).unwrap(), raw: raw.into(), package_dir: None };
     let mut served = catalog_entry(&before_in_app_login(telegram));
     // What it is installed with since, whichever way it signs in: its

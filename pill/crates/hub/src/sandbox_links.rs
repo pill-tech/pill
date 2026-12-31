@@ -9114,6 +9114,120 @@ pub(crate) mod tests {
         crate::sandbox_git::tests::exec_ready_script(path, text);
     }
 
+    /// The folder of a test that runs [`BOOTSTRAP`], whose stand-in servers
+    /// are detached and so outlive it unless they are stopped. Dropped, at
+    /// the test's end or as it panics, it stops each one that wrote its
+    /// process id here ([`BootstrapDir::pid_line`]) and only then deletes the
+    /// folder: a shell still waiting there would lose its `sleep` and the
+    /// file that ends it at once, and start processes without end.
+    #[cfg(unix)]
+    struct BootstrapDir(PathBuf);
+
+    #[cfg(unix)]
+    impl BootstrapDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("pill-bootstrap-{tag}-{}-{}", std::process::id(), crate::now_ms()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// A stand-in's line that writes its process id, before it says it
+        /// is ready.
+        fn pid_line(&self) -> String {
+            format!("echo $$ >> \"{}/server.pid\"\n", self.0.display())
+        }
+
+        /// A stand-in's lines that keep it running until it is told to
+        /// stop: never past its folder, a `sleep` that fails, or some 30
+        /// seconds.
+        fn stay_lines(&self) -> String {
+            let dir = self.0.display();
+            format!("n=0\nwhile [ \"$n\" -lt 600 ] && [ -d \"{dir}\" ] && [ ! -e \"{dir}/stay\" ]; do sleep 0.05 || exit 1; n=$((n + 1)); done\n")
+        }
+
+        fn pids(&self) -> Vec<i32> {
+            let text = std::fs::read_to_string(self.0.join("server.pid")).unwrap_or_default();
+            text.lines().filter_map(|line| line.trim().parse().ok()).filter(|pid| *pid > 1).collect()
+        }
+
+        /// Whether a process runs a program of this folder, by its command
+        /// line: not one that has ended and waits to be reaped, nor another
+        /// given the same id since.
+        fn runs(dir: &Path, pid: i32) -> bool {
+            let line = if cfg!(target_os = "linux") {
+                std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+            } else {
+                std::process::Command::new("ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]).output().map(|out| out.stdout).unwrap_or_default()
+            };
+            String::from_utf8_lossy(&line).contains(&*dir.to_string_lossy())
+        }
+    }
+
+    #[cfg(unix)]
+    impl std::ops::Deref for BootstrapDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for BootstrapDir {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("stay"), "");
+            let mut left = self.pids();
+            for signal in [None, Some(libc::SIGTERM), Some(libc::SIGKILL)] {
+                left.retain(|pid| Self::runs(&self.0, *pid));
+                if let Some(signal) = signal {
+                    for pid in &left {
+                        // SAFETY: a plain signal, to a process this folder's
+                        // test started.
+                        unsafe { libc::kill(*pid, signal) };
+                    }
+                }
+                let until = std::time::Instant::now() + Duration::from_millis(1500);
+                while !left.is_empty() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                    left.retain(|pid| Self::runs(&self.0, *pid));
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A stand-in server never outlives its test's folder: not one that
+    /// stops when told, nor one that heeds neither that nor SIGTERM, though
+    /// the test panics.
+    #[cfg(unix)]
+    #[test]
+    fn a_bootstrap_tests_folder_goes_after_the_servers_in_it() {
+        for heeds in [true, false] {
+            let dir = BootstrapDir::new("guard");
+            let kept = dir.to_path_buf();
+            let server = dir.join("server.sh");
+            let rest = if heeds { dir.stay_lines() } else { "trap '' TERM\nn=0\nwhile [ \"$n\" -lt 300 ]; do sleep 0.1 || exit 1; n=$((n + 1)); done\n".to_owned() };
+            std::fs::write(&server, format!("{}{rest}", dir.pid_line())).unwrap();
+            let mut child = std::process::Command::new("sh").arg(&server).spawn().unwrap();
+            let pid = child.id() as i32;
+            for _ in 0..250 {
+                if dir.pids() == [pid] {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(dir.pids(), [pid]);
+            assert!(BootstrapDir::runs(&kept, pid));
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _dir = dir;
+                panic!("as a failed assertion does");
+            }));
+            assert!(ended.is_err());
+            assert!(!BootstrapDir::runs(&kept, pid) && !kept.exists(), "heeds {heeds}: gone, and its folder after it");
+            assert_eq!(child.wait().unwrap().success(), heeds, "one that heeds stops by itself, one that does not is killed");
+        }
+    }
+
     /// The bootstrap, run here with `path` its whole `PATH`: its exit code
     /// and what it said.
     #[cfg(unix)]
@@ -9247,8 +9361,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn the_bootstrap_runs_the_pill_node_put_in_first_and_says_127_with_none() {
-        let dir = std::env::temp_dir().join(format!("pill-bootstrap-{}-{}", std::process::id(), crate::now_ms()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = BootstrapDir::new("first");
         let tools = tools_only(&dir, &["sh", "mkdir", "cat", "chmod", "grep", "setsid", "nohup", "sleep"]);
         let starts = tools.join("setsid").exists() && tools.join("nohup").exists();
         let home = dir.join("home");
@@ -9262,7 +9375,7 @@ pub(crate) mod tests {
 
         // One put in: found first, though not on the PATH given.
         let ran = home.join("ran");
-        program(&home.join("bin/pill-node"), &format!("#!{}\necho \"$@\" >> \"{}\"\n", tools.join("sh").display(), ran.display()));
+        program(&home.join("bin/pill-node"), &format!("#!{}\n{}echo \"$@\" >> \"{}\"\n", tools.join("sh").display(), dir.pid_line(), ran.display()));
         let (code, said) = bootstrap_here(&dir, &tools_path, &home);
         // With no `setsid`/`nohup` to start it, the server never starts: said (3).
         assert_eq!(code, Some(if starts { 0 } else { 3 }), "{said}");
@@ -9334,7 +9447,6 @@ pub(crate) mod tests {
         std::fs::remove_file(dir.join("systemctl-log")).unwrap();
         assert_eq!(bootstrap_here(&dir, &with_systemd, &home).0, Some(0));
         assert!(std::fs::read_to_string(dir.join("systemctl-log")).unwrap().contains("restart pill-sandboxd"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Given the hub's release, the bootstrap never starts (or restarts) a
@@ -9344,14 +9456,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn the_bootstrap_starts_no_pill_node_of_another_release() {
-        let dir = std::env::temp_dir().join(format!("pill-bootstrap-release-{}-{}", std::process::id(), crate::now_ms()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = BootstrapDir::new("release");
         let tools = tools_only(&dir, &["sh", "mkdir", "cat", "chmod", "grep", "setsid", "nohup", "sleep"]);
         let starts = tools.join("setsid").exists() && tools.join("nohup").exists();
         let (home, image) = (dir.join("home"), dir.join("image"));
         let ran = dir.join("ran");
         let node = |path: &Path, version: &str| {
-            program(path, &format!("#!{sh}\ncase \"$1\" in --version) echo \"pill-node {version} (engine unknown.0)\"; exit 0 ;; esac\necho \"{version} $*\" >> \"{ran}\"\n", sh = tools.join("sh").display(), ran = ran.display()));
+            program(path, &format!("#!{sh}\ncase \"$1\" in --version) echo \"pill-node {version} (engine unknown.0)\"; exit 0 ;; esac\n{pid}echo \"{version} $*\" >> \"{ran}\"\n", sh = tools.join("sh").display(), pid = dir.pid_line(), ran = ran.display()));
         };
         let path = format!("{}:{}", image.display(), tools.display());
         let wait_ran = || {
@@ -9399,7 +9510,6 @@ pub(crate) mod tests {
         let (code, said) = bootstrap_for(&dir, &with_systemd, &home, &dir.join("sysd"), &[], "0.1.1-redpill.13");
         assert_eq!(code, Some(2), "{said}");
         assert!(!std::fs::read_to_string(dir.join("systemctl-log")).unwrap_or_default().contains("restart"), "the unit is not restarted on another release");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R4: an upgrade of an older `pill-node` that failed without naming
@@ -9595,8 +9705,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_bootstrap_waits_for_the_server_it_ends_before_it_starts_the_new_one() {
-        let dir = std::env::temp_dir().join(format!("pill-bootstrap-wait-{}-{}", std::process::id(), crate::now_ms()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = BootstrapDir::new("wait");
         let needed = ["bash", "setsid", "nohup", "pkill", "pgrep", "flock", "sleep"];
         let tools = tools_only(&dir, &[&["sh", "mkdir", "cat", "chmod", "grep"][..], &needed[..]].concat());
         if !needed.iter().all(|t| tools.join(t).exists()) {
@@ -9608,7 +9717,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let (lock, held, result) = (home.join("node.lock"), home.join("old-holds"), home.join("new-took"));
         // The new pill-node: takes the lock without waiting, as a node does.
-        program(&home.join("bin/pill-node"), &format!("#!{}\nexec 9>\"$LOCK\"\nif flock -n 9; then echo took > \"$RESULT\"; else echo busy > \"$RESULT\"; fi\n", tools.join("sh").display()));
+        program(&home.join("bin/pill-node"), &format!("#!{}\n{}exec 9>\"$LOCK\"\nif flock -n 9; then echo took > \"$RESULT\"; else echo busy > \"$RESULT\"; fi\n", tools.join("sh").display(), dir.pid_line()));
 
         // None running: no wait at all.
         let started = std::time::Instant::now();
@@ -9630,7 +9739,7 @@ pub(crate) mod tests {
         // The old one: its command line `pill-node sandbox-server …`, the
         // lock held, and about a second to stop once asked.
         let old_script = dir.join("old.sh");
-        std::fs::write(&old_script, "exec 9>\"$LOCK\"\nflock -n 9 || exit 3\necho held > \"$HELD\"\ntrap 'sleep 0.9; exit 0' TERM\nwhile :; do sleep 0.05; done\n").unwrap();
+        std::fs::write(&old_script, format!("{}exec 9>\"$LOCK\"\nflock -n 9 || exit 3\ntrap 'sleep 0.9; exit 0' TERM\necho held > \"$HELD\"\n{}", dir.pid_line(), dir.stay_lines())).unwrap();
         let mut old = std::process::Command::new(tools.join("bash"))
             .args(["-c", "exec -a 'pill-node sandbox-server' bash \"$0\"", old_script.to_str().unwrap()])
             .env_clear()
@@ -9653,7 +9762,6 @@ pub(crate) mod tests {
         assert!(waited >= Duration::from_millis(700) && waited < Duration::from_secs(12), "waited for the old one to go: {waited:?}");
         assert!(old.try_wait().unwrap().is_some() || old.wait().is_ok());
         assert_eq!(wait_result().trim(), "took", "the new one took the lock the old one let go");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The bootstrap waits for the server it starts: one that says it
@@ -9668,8 +9776,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn the_bootstrap_says_a_server_that_stops_as_it_starts_and_keeps_its_port_from_ephemeral_use() {
-        let dir = std::env::temp_dir().join(format!("pill-bootstrap-ready-{}-{}", std::process::id(), crate::now_ms()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = BootstrapDir::new("ready");
         let tools = tools_only(&dir, &["sh", "mkdir", "cat", "chmod", "grep", "setsid", "nohup", "sleep"]);
         if !(tools.join("setsid").exists() && tools.join("nohup").exists() && tools.join("sleep").exists()) {
             eprintln!("skipped: this machine lacks setsid, nohup or sleep");
@@ -9706,15 +9813,17 @@ pub(crate) mod tests {
 
         // Says it listens, and stays: the wait ends at once, 0, and the
         // port is not reserved twice.
-        let stay = dir.join("stay");
-        program(&home.join("bin/pill-node"), &format!("#!{sh}\nprintf '127.0.0.1:41932\\n' > \"$PILL_SANDBOX_READY_FILE\"\nwhile [ ! -e \"{}\" ]; do sleep 0.05; done\n", stay.display()));
+        program(&home.join("bin/pill-node"), &format!("#!{sh}\n{}printf '127.0.0.1:41932\\n' > \"$PILL_SANDBOX_READY_FILE\"\n{}", dir.pid_line(), dir.stay_lines()));
         let started = std::time::Instant::now();
         let (code, said) = bootstrap_here(&dir, &tools_path, &home);
-        std::fs::write(&stay, "").unwrap();
         assert_eq!(code, Some(0), "{said}");
         assert!(started.elapsed() < Duration::from_secs(3), "no wait past its ready file: {:?}", started.elapsed());
         assert_eq!(std::fs::read_to_string(dir.join("reserved-ports")).unwrap().trim(), "8080,41932");
-        let _ = std::fs::remove_dir_all(&dir);
+        // Detached, it is still there; it does not outlive this test.
+        let (kept, pids) = (dir.to_path_buf(), dir.pids());
+        assert!(matches!(pids[..], [pid] if BootstrapDir::runs(&kept, pid)), "{pids:?}");
+        drop(dir);
+        assert!(!BootstrapDir::runs(&kept, pids[0]) && !kept.exists(), "the server left with the folder");
     }
 
     /// A woken sandbox is dialled briefly before its bootstrap, never for a

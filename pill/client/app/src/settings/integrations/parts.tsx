@@ -91,7 +91,7 @@ export function ToolSays(props: { entry: Entry }): JSX.Element {
   const t = () => toolSays(props.entry);
   return (
     <Show when={t().name} fallback={<Show when={t().program}>{(p) => <code>{p()}</code>}</Show>}>
-      <Show when={t().program} fallback={<>{t().name}</>}>
+      <Show when={t().program} fallback={<span class="um-int-tool">{t().name}</span>}>
         <span class="um-int-tool">
           {t().name}
           <code>{t().program}</code>

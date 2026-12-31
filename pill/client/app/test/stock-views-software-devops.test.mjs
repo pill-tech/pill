@@ -14,7 +14,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
-import { Doc, El, FakeEvent } from "./sidebar-pages-dom.mjs";
+import { FakeEvent } from "./sidebar-pages-dom.mjs";
 import { HEvent, runBundle } from "./stock-view-harness.mjs";
 
 const { lintPage } = await load("sidebar-pages/lint");
@@ -27,8 +27,6 @@ const PILL = resolve(HERE, "../../..");
 const NICHE = resolve(PILL, "crates/hub/stock_views/software_devops");
 const SLUGS = ["incident_room", "release_readiness", "service_catalog"];
 const read = (slug, file) => readFileSync(resolve(NICHE, slug, file), "utf8");
-/** The kit each is made for: those on kit 3 (wiki `stock-views-kit-3-retrofit`) are at 2.0.0, and run on the shared harness. */
-const KIT = { incident_room: 3, release_readiness: 2, service_catalog: 2 };
 const KEYS = ["contracts", "icon", "kit", "layout", "niche", "scope", "spec", "summary", "template_id", "template_version", "title", "workflow_id"];
 /** The eight frozen F2 majors (`proto::view_contracts::STARTER_CONTRACTS`). */
 const FROZEN = ["work.items@1", "crm.pipeline@1", "security.findings@1", "accounting.ledger@1", "storage.table@1", "storage.kv@1", "media.assets@1", "comms.inbox@1"];
@@ -60,7 +58,7 @@ test("each manifest is the closed 12-key shape: spec 2, its kit, project scope, 
     const e = EXPECT[slug];
     assert.deepEqual(Object.keys(m).sort(), KEYS, slug);
     assert.equal(m.spec, 2);
-    assert.equal(m.kit, KIT[slug]);
+    assert.equal(m.kit, 3);
     if (m.kit === 3) assert.equal(m.template_version, "2.0.0");
     assert.equal(m.template_id, `software_devops.${slug}`);
     assert.match(m.template_id, /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/);
@@ -92,15 +90,14 @@ test("each bundle embeds sample.json exactly, passes the kit's lint and uses tok
     const html = read(slug, "index.html");
     const css = between(html, "<style>", "</style>");
     assert.deepEqual(JSON.parse(between(html, "/*sample:begin*/", "/*sample:end*/")), sampleOf(slug), `${slug}: the embedded sample is sample.json`);
-    assert.deepEqual(lintPage(html, { kit: KIT[slug] }), [], slug);
+    assert.deepEqual(lintPage(html, { kit: 3 }), [], slug);
     assert.ok(Buffer.byteLength(html) < BUNDLE_MOST, `${slug} fits a bundle`);
     assert.doesNotMatch(html, /<h1|box-shadow|gradient|#[0-9a-f]{3,8}\b|https?:|position:\s*fixed|\d+(?:d|s|l)?vh\b|navigator\.clipboard|innerHTML|\beval\(|orange/i, slug);
     assert.doesNotMatch(html, /\p{Extended_Pictographic}/u, `${slug}: no emoji`);
-    if (KIT[slug] === 3) assert.match(html, /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk sv" id="sv" data-layout="full">/, `${slug}: its settings, then one page`);
-    else assert.match(html, /^<main class="u-page sv" id="sv" data-layout="full">/);
-    const bar = KIT[slug] === 3 ? ["pill.ui.tabs(", "pill.ui.groupedList("] : ["pill.ui.filterBar("];
-    for (const call of [...bar, "pill.ready()", "pill.discuss(", "pill.contract.call(slot, op, input)", "pill.contract.subscribe(slot", 'pill.call("record.rows", args)', "pill.ui.splitPane(", "pill.store.set(", "pill.open("]) assert.ok(html.includes(call), `${slug} calls ${call}`);
-    // Real ISO times, no fault fill, no dashed or 1px outline, escaped ids: on either kit.
+    assert.match(html, /^<script type="application\/json" id="pill-customize">[^<]*<\/script>\n<main class="u-page u-wb sk sv" id="sv" data-layout="full">/, `${slug}: its settings, then one page`);
+    // Service Catalog is a ledger: its rows are the sheet's own, never the kit's list.
+    for (const call of ["pill.ui.tabs(", ...(slug === "service_catalog" ? [] : ["pill.ui.groupedList("]), "pill.ready()", "pill.discuss(", "pill.contract.call(slot, op, input)", "pill.contract.subscribe(slot", 'pill.call("record.rows", args)', "pill.ui.splitPane(", "pill.store.set(", "pill.open("]) assert.ok(html.includes(call), `${slug} calls ${call}`);
+    // Real ISO times, no fault fill, no dashed or 1px outline, escaped ids.
     assert.doesNotMatch(css, /color-mix\(in srgb, var\(--u-fault\)/, `${slug}: no fault fill`);
     assert.doesNotMatch(css, /dashed/, `${slug}: no dashed outline`);
     assert.doesNotMatch(html, /Just now/, `${slug}: real ISO times`);
@@ -109,34 +106,13 @@ test("each bundle embeds sample.json exactly, passes the kit's lint and uses tok
     const drawn = css.replace(/@media \(forced-colors: active\) \{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
     assert.doesNotMatch(drawn, /(?:^|[;{\s])border(?:-color)?:\s*1px solid/m, `${slug}: no 1px box outline`);
     assert.doesNotMatch(css, /inset 0 0 0 1px/);
-    if (KIT[slug] === 3) {
-      // A detail of bars, one callout panel and folding sections; its actions quiet beside Discuss; no 2px rule, no typed sign.
-      for (const cls of ["u-bar", "u-bar-back", "u-bar-t", "u-acts", "u-pane-body", "u-insp-links", "u-insp-link"]) assert.match(html, new RegExp(`"[^"]*\\b${cls}\\b[^"]*"`), `${slug} draws ${cls}`);
-      for (const call of ["skCall(", "skSec(", "skAttn(", "skSearch(", "skMenu("]) assert.ok(html.split("/*parts:end*/")[1].includes(call), `${slug} uses ${call}`);
-      assert.doesNotMatch(html, /border-inline-start/, `${slug}: no rule down a callout's side`);
-      assert.doesNotMatch(html, /\\u203a|\\u2039|\\u25be|\\u22ef|[\u203a\u2039\u25be\u22ef]/, `${slug}: a chevron is an icon`);
-      assert.match(html, /skButton\("Discuss", "pri"/);
-      assert.match(html, /skButton\(a\.label, "quiet"/, `${slug}: its other actions are quiet`);
-      continue;
-    }
-    // The kit's minimal inspector, a 2px rule at a callout's start, and no box: no card or panel class, no 1px outline
-    // round a row, cell, token or control, and every control and token a capsule (owner rule, pill geometry).
-    for (const cls of ["u-insp-head", "u-insp-meta", "u-insp-title", "u-insp-acts", "u-insp-sec", "u-insp-kv", "u-insp-links", "u-insp-link"]) assert.ok(html.includes(`"${cls}"`), `${slug} draws ${cls}`);
-    assert.match(html, /\.sv-call \{[^}]*border-inline-start: 2px solid var\(--u-text-2\)/);
-    assert.doesNotMatch(html, /(?<![-\w])u-(?:panel|card)\b/, `${slug}: no kit panel or card`);
-    // A contract list asks 100 rows at most (VIEW_CONTRACT_LIST_MOST); pill.data.list is another API (1 to 10000).
-    // --u-fault is one word or a 2px rule, never a fill; no dashed outlines; real times, never "Just now" (#45811).
-    for (const sel of ["\\.sv-kpi", "\\.sv-tool \\.u-filterbar-q > \\.u-input"]) assert.match(css, new RegExp(`${sel} \\{[^}]*border-radius: var\\(--u-r-pill\\)`), `${slug}: ${sel} is a capsule`);
-    assert.match(css, /\.sv-tool \.u-filterbar-q > \.u-input \{[^}]*border-color: transparent/, `${slug}: the search box has no outline`);
-    // Severity, state and gaps are words in stepped ink: no rule of a token fills, rounds or outlines it (owner, Group B).
-    const tokens = [...css.matchAll(/([^{}]*\.sv-tok[^{}]*)\{([^}]*)\}/g)];
-    assert.ok(tokens.length >= 4, `${slug}: tokens are styled`);
-    for (const [, sel, body] of tokens) assert.doesNotMatch(body, /background|border|padding/, `${slug}: ${sel.trim()} is ink alone`);
-    // The kit's .u-sr is absolute: what holds one is positioned, or its words stretch the page past its scrolling pane.
-    if (html.includes('"u-sr"')) assert.match(css, /\.sc-n \{ position: relative;/, `${slug}: screen reader words stay in their pane`);
-    // Beside the one primary Discuss the inspector's actions are quiet; a decision's own, inline, are soft.
-    assert.match(html, /button\(a\.label, "quiet", a\.run, a\.icon\)/, `${slug}: header actions are quiet`);
-    assert.match(html, /"soft"/, `${slug}: a decision's own actions are soft tone-step buttons`);
+    // A detail of bars, one callout panel and folding sections; its actions quiet beside Discuss; no 2px rule, no typed sign.
+    for (const cls of ["u-bar", "u-bar-back", "u-bar-t", "u-acts", "u-pane-body", "u-insp-links", "u-insp-link"]) assert.match(html, new RegExp(`"[^"]*\\b${cls}\\b[^"]*"`), `${slug} draws ${cls}`);
+    for (const call of ["skCall(", "skSec(", "skAttn(", "skSearch(", "skMenu("]) assert.ok(html.split("/*parts:end*/")[1].includes(call), `${slug} uses ${call}`);
+    assert.doesNotMatch(html, /border-inline-start/, `${slug}: no rule down a callout's side`);
+    assert.doesNotMatch(html, /\\u203a|\\u2039|\\u25be|\\u22ef|[\u203a\u2039\u25be\u22ef]/, `${slug}: a chevron is an icon`);
+    assert.match(html, /skButton\("Discuss", "pri"/);
+    assert.match(html, /skButton\(a\.label, "quiet"/, `${slug}: its other actions are quiet`);
   }
 });
 
@@ -273,15 +249,6 @@ test("every item's Discuss brief is within the bridge's caps and names the item"
 // stub `pill` whose contract refuses any list over 100 rows (`VIEW_CONTRACT_LIST_MOST`), pages by cursor, takes or
 // refuses writes as told and tells slot events; `pill.call("record.rows")` answers the bridge's real envelope.
 
-const ATTR = /^\[([^\]=]+)="([^"]*)"\]$/;
-El.prototype.querySelector = function (sel) {
-  const m = ATTR.exec(sel.trim());
-  const all = this.querySelectorAll(m ? `[${m[1]}]` : sel);
-  return (m ? all.filter((e) => e.getAttribute(m[1]) === m[2]) : all)[0] ?? null;
-};
-El.prototype.focus = function () { this.ownerDocument.activeElement = this; };
-El.prototype.scrollIntoView = function () {};
-if (!("lastChild" in El.prototype)) Object.defineProperty(El.prototype, "lastChild", { get() { return this.children.at(-1) ?? null; } });
 const flush = async (n = 16) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const click = (el) => el.dispatchEvent(new FakeEvent("click"));
 const buttons = (root, words) => root.querySelectorAll("button").filter((b) => b.textContent.includes(words));
@@ -306,48 +273,32 @@ const ENVELOPE = {
   outcomes: [["Release paths tested end to end", "Alerts only fire for real problems"], ["Signed artifacts live"]],
 };
 
-/** A kit 3 bundle run on the shared harness (its own markup), read through the same names as the others. */
-async function runKit3(slug, pill, seen, narrow) {
+/** A bundle run on the shared harness (its own markup), read through a few names. */
+async function openView(slug, pill, seen, narrow) {
   const clock = { now: () => Date.now(), set: (f, ms) => seen.timers.push({ f, ms }), clear() {} };
-  const { doc, win, ui } = await runBundle(read(slug, "index.html"), { ...pill, ui: { timeline: makeUi().timeline } }, { narrow, clock });
+  const { doc, win, ui } = await runBundle(read(slug, "index.html"), { ...pill, ui: { timeline: makeUi().timeline } }, { narrow, clock, width: narrow ? 390 : 1440 });
   win.crypto = globalThis.crypto;
   const $ = (id) => doc.getElementById(id);
+  // Its rows as a person sees them: the sheet's own (a matrix's cells, a ledger's rows), or the kit's list.
   const [list] = ui.groupedLists;
+  const own = () => $("sv-list").querySelectorAll("[data-id]").filter((e) => !e.closest("[hidden]"));
   const chips = () => $("sv-src").children.filter((c) => c.classList.contains("u-chip"));
   const said = (tone) => chips().filter((c) => c.getAttribute("data-tone") === tone).map((c) => c.textContent);
   return {
-    doc, ui, list, $, insp: $("sv-insp"), ids: new Proxy({}, { get: (_, id) => $(id) }),
-    rows: () => list.groups.reduce((n, g) => n + g.rows.length, 0),
+    doc, ui, list, own, $, insp: $("sv-insp"), ids: new Proxy({}, { get: (_, id) => $(id) }),
+    rows: () => (own().length || !list || list.el.hidden ? own().length : list.groups.reduce((n, g) => n + g.rows.length, 0)),
     // Its chip, its words, then what is missing from it: one line, as the others say it.
     source: () => [...said("muted"), $("sv-src").lastChild.textContent, ...said("warn")].join(" "),
     key: (key) => doc.body.dispatchEvent(new HEvent("keydown", { key })),
     title: () => $("sv-title").textContent,
-    stands: () => $("sv-overview").querySelector(".sk-lead").textContent,
+    stands: () => $("sv-body").querySelector(".sk-lead").textContent,
   };
 }
 
 async function mountBundle(slug, { answer = () => empty(), write = () => ({ ok: true, rev: "2" }), stored = null, choose = null, wide = true } = {}) {
-  const doc = new Doc();
-  doc.createTextNode = (t) => { const n = new El(doc, "#text"); n._text = String(t); return n; };
-  const ids = {};
-  const mk = (tag, id, cls, role) => { const e = doc.createElement(tag); if (id) { e.setAttribute("id", id); ids[id] = e; } if (cls) e.className = cls; if (role) e.setAttribute("role", role); return e; };
-  const main = mk("main", "sv", "u-page sv");
-  const top = mk("header", null, "sv-top"); const src = mk("div", null, "sv-src");
-  src.append(mk("span", "sv-src-t"), mk("button", "sv-csv", "u-btn quiet"));
-  top.append(mk("div", "sv-kpis", "sv-kpis"), src);
-  const split = mk("div", "sv-split", "sv-split");
-  // A desk's frame: the kit's split pane stacks under 860 px (a phone's list alone, no selection moved by a tab).
-  split.clientWidth = wide ? 1200 : 640;
-  const list = mk("section", "sv-list", "u-split-list sv-list"); const tool = mk("div", null, "sv-tool");
-  tool.append(mk("div", "sv-filter")); list.append(tool, mk("ul", "sv-rows", "sv-rows", slug === "release_readiness" ? null : "listbox"));
-  split.append(list, mk("aside", "sv-insp", "u-split-detail sv-insp"));
-  main.append(top, mk("div", "sv-attn", "sv-attn"), split);
-  doc.body.append(main);
-  doc.getElementById = (id) => ids[id] ?? null;
   const seen = { lists: [], writes: [], tools: [], briefs: [], toasts: [], stores: [], picks: [], ready: 0, subs: {}, timers: [] };
   let answerNow = answer;
   const pill = {
-    ui: makeUi(),
     ready() { seen.ready++; },
     discuss(b) { seen.briefs.push(b); return Promise.resolve(true); },
     toast(t) { seen.toasts.push(t); },
@@ -381,20 +332,8 @@ async function mountBundle(slug, { answer = () => empty(), write = () => ({ ok: 
     /** The View's own retries, apart from each page's 15 s read timeout. */
     retries: () => seen.timers.filter((t) => t.ms !== 15000),
   };
-  if (KIT[slug] === 3) {
-    const v = await runKit3(slug, pill, seen, !wide);
-    return { ...held, ...v, seen, discuss: () => { v.key("d"); return seen.briefs.at(-1); } };
-  }
-  const html = read(slug, "index.html");
-  const script = between(html, "<script>\n", "\n</script>");
-  vm.runInNewContext(script, { document: doc, pill, innerWidth: 1440, addEventListener() {}, setTimeout: (f, ms) => { seen.timers.push({ f, ms }); return seen.timers.length; }, clearTimeout() {}, CSS: { escape: (v) => String(v) }, crypto: globalThis.crypto, console });
-  return {
-    ...held, seen, ids, insp: ids["sv-insp"],
-    rows: () => ids["sv-rows"].querySelectorAll("[data-id]").length,
-    source: () => ids["sv-src-t"].textContent,
-    discuss: () => { const e = new FakeEvent("keydown", { key: "d" }); e.target = doc.body; doc.dispatchEvent(e); return seen.briefs.at(-1); },
-    title: () => ids["sv-insp"].querySelectorAll(".u-insp-title")[0]?.textContent ?? null,
-  };
+  const v = await openView(slug, pill, seen, !wide);
+  return { ...held, ...v, seen, discuss: () => { v.key("d"); return seen.briefs.at(-1); } };
 }
 const WRITE_KEY = /^w[0-9a-f]{24}$/;
 
@@ -568,13 +507,13 @@ test("the inspector follows the list: a tab, a search or a reload that moves the
 });
 
 test("Release Readiness: button cells say aria-current, never aria-selected; the Sort reorders the matrix", async () => {
-  const v = await mountBundle("release_readiness", { choose: { pick: "Status" } });
+  const v = await mountBundle("release_readiness", { choose: { menu: "status" } });
   await flush();
-  const cells = v.ids["sv-rows"].querySelectorAll("[data-id]");
+  const cells = v.own();
   assert.ok(cells.length && cells.every((c) => !c.hasAttribute("aria-selected") && c.hasAttribute("aria-current")));
-  const order = () => [...new Set(v.ids["sv-rows"].querySelectorAll("[data-id]").map((c) => c.getAttribute("data-id").split("@")[0]))].slice(0, 2);
+  const order = () => [...new Set(v.own().map((c) => c.getAttribute("data-id").split("@")[0]))].slice(0, 2);
   assert.deepEqual(order(), ["checkout-api", "payments-gw"], "by service, as the data lists them");
-  click(buttons(v.ids["sv-filter"], "Sort")[0]); await flush();
+  click(v.ids["sv-sort"]); await flush();
   assert.deepEqual(order(), ["checkout-api", "ledger-writer"], "by status: the two with a Mismatch first");
 });
 
@@ -693,24 +632,15 @@ test("Release Readiness names a write's cell as service in environment", async (
 test("each inspector says where its item stands once, over its ledgers; Discuss is its one primary, said once", async () => {
   const VITALS = {
     incident_room: "INC-2041 \u00b7 Mitigating \u00b7 SEV1 \u00b7 R. Okafor \u00b7 Next update 09:45 UTC",
-    release_readiness: ["StatusMismatch", "BuildDiffers", "Checks passed0 of 1", "RollbackRecorded"],
-    service_catalog: ["TeamIdentity", "On callS. Lindqvist", "Last review40 days ago", "TierTier 1"],
+    release_readiness: "Mismatch \u00b7 Build differs \u00b7 0 of 1 checks passed \u00b7 Rollback recorded",
+    service_catalog: "auth-service \u00b7 Identity \u00b7 Tier 1 \u00b7 On call S. Lindqvist \u00b7 Last review 40 days ago",
   };
   for (const slug of SLUGS) {
     const v = await mountBundle(slug);
     await flush();
-    if (KIT[slug] === 3) {
-      assert.deepEqual(v.insp.querySelectorAll(".sk-lead").map((p) => p.textContent), [VITALS[slug]], slug);
-      // One bar of actions, a phone's foot too: Discuss is there once.
-      assert.deepEqual(buttons(v.insp, "Discuss").filter((b) => !b.textContent.startsWith("Discussion")).map((b) => [b.textContent, b.className]), [["Discuss", "u-btn pri"]], `${slug}: no second Discuss in a callout`);
-      continue;
-    }
-    const strip = v.insp.querySelectorAll(".sv-vit");
-    assert.equal(strip.length, 1, slug);
-    assert.deepEqual(strip[0].children.map((c) => c.textContent), VITALS[slug], slug);
-    // One in the header, one at a phone's foot (only one of the two is ever shown).
-    const talk = buttons(v.insp, "Discuss").filter((b) => !b.textContent.startsWith("Discussion"));
-    assert.deepEqual(talk.map((b) => [b.textContent, b.className]), [["Discuss", "u-btn pri"], ["Discuss", "u-btn pri"]], `${slug}: no second Discuss in a callout`);
+    assert.deepEqual(v.insp.querySelectorAll(".sk-lead").map((p) => p.textContent), [VITALS[slug]], slug);
+    // One bar of actions, a phone's foot too: Discuss is there once.
+    assert.deepEqual(buttons(v.insp, "Discuss").filter((b) => !b.textContent.startsWith("Discussion")).map((b) => [b.textContent, b.className]), [["Discuss", "u-btn pri"]], `${slug}: no second Discuss in a callout`);
   }
 });
 
@@ -719,12 +649,14 @@ test("Release Readiness: a check still running is quiet, never the fault ink; a 
   const tone = async (checks) => {
     const v = await mountBundle("release_readiness", { answer: () => ({ ok: true, data: { items: [row("api", checks)], next: null }, rev: "g1" }) });
     await flush();
-    const words = v.insp.querySelectorAll(".sv-tok").filter((t) => /^(Pending|Failed|Passed)$/.test(t.textContent));
-    return words.map((t) => [t.textContent, t.getAttribute("data-tone")]);
+    // On the candidate, the kit's ledger (its `running` has no hue of a fault's); on another build, a quiet line apart.
+    const ledger = v.ui.checksLedgers.at(-1)?.opts.checks.map((c) => [c.name, c.state]) ?? [];
+    const apart = v.insp.querySelectorAll(".sv-row").map((r) => [r.querySelector(".u-lrow-s").textContent, r.querySelector("pill-icon").getAttribute("data-tone")]);
+    return plain({ ledger, apart });
   };
-  assert.deepEqual((await tone("CI | abc1234 | running")).at(-1), ["Pending", "quiet"]);
-  assert.deepEqual((await tone("CI | abc1234 | failure")).at(-1), ["Failed", "fault"]);
-  assert.deepEqual((await tone("CI | 0000000 | passed")).at(-1), ["Passed", "quiet"], "passed, but on another build");
+  assert.deepEqual(await tone("CI | abc1234 | running"), { ledger: [["CI", "running"]], apart: [] });
+  assert.deepEqual(await tone("CI | abc1234 | failure"), { ledger: [["CI", "failed"]], apart: [] });
+  assert.deepEqual(await tone("CI | 0000000 | passed"), { ledger: [], apart: [["Passed", "muted"]] }, "passed, but on another build: never in the ledger, which would tick it");
   const L = logicOf("release_readiness");
   const d = L.fromSample(sampleOf("release_readiness"));
   const facts = Object.fromEntries(plain(L.brief(d.items.find((c) => c.id === "checkout-api@prod-us"), d).facts));
@@ -741,7 +673,7 @@ test("on a phone every action is in reach: Incident Room's State at the foot, Se
   assert.deepEqual(plain(ir.ui.menus.at(-1).items.map((i) => i.label ?? i)), ["Copy status update", "Export timeline CSV", "State", "-", "Resolve"]);
   const sc = await mountBundle("service_catalog", { wide: false, choose: { menu: "rev" } });
   await flush();
-  click(sc.insp.querySelectorAll(".sv-pbar")[0].querySelectorAll("button")[1]); await flush();
+  click(sc.ids["sv-more"]); await flush();
   assert.ok(sc.seen.toasts.some((t) => /reviewed$/.test(t)), JSON.stringify(sc.seen.toasts));
 });
 
@@ -825,4 +757,79 @@ test("Incident Room, kit 3: it opens on the member's settings, and a change to o
   doc.dispatchEvent(new HEvent("pill:customize"));
   assert.equal(ui.tabs[0].active, "active", "the tab chosen here stays");
   assert.deepEqual(heads(), ["Impact", "Hypotheses", "Details"]);
+});
+
+/* ---- the other two on kit 3: a matrix, and a ledger ---- */
+
+test("Release Readiness, kit 3: only what needs a look is tinted; Ready is a plain tick; a filter leaves the rest in place, quiet; the arrows walk it", async () => {
+  const v = await mountBundle("release_readiness");
+  await flush();
+  const said = (c) => c.querySelector("b").textContent;
+  for (const c of v.own()) assert.equal(!c.hasAttribute("data-fine"), /^(Mismatch|Failed|Stale check|No proof)$/.test(said(c)), said(c));
+  const ready = v.own().find((c) => said(c) === "Ready").querySelector("pill-icon");
+  assert.deepEqual([ready.getAttribute("name"), ready.getAttribute("data-tone")], ["check-circle", "ok"]);
+  v.ui.tabs[0].pick("mismatch"); await flush();
+  assert.equal(v.own().filter((c) => !c.hasAttribute("data-dim")).length, 2);
+  assert.ok(v.own().filter((c) => c.hasAttribute("data-dim")).every((c) => c.hasAttribute("data-fine")), "what does not match is never tinted");
+  v.ui.tabs[0].pick("all"); await flush();
+  const now = () => v.own().find((c) => c.getAttribute("aria-current") === "true");
+  const first = v.own()[0];
+  click(first);
+  first.dispatchEvent(new HEvent("keydown", { key: "ArrowRight" }));
+  assert.equal(now().getAttribute("data-id"), "checkout-api@canary");
+  now().dispatchEvent(new HEvent("keydown", { key: "ArrowDown" }));
+  assert.equal(now().getAttribute("data-id"), "payments-gw@canary");
+  assert.equal(v.doc.activeElement, now(), "the keyboard goes with it");
+});
+
+test("Release Readiness, kit 3: on a phone each service is a group, each environment a row; Not deployed is in the filter's menu", async () => {
+  const v = await mountBundle("release_readiness", { wide: false, choose: { menu: "pending" } });
+  await flush();
+  const { groups } = v.list;
+  assert.deepEqual(plain([groups.length, groups[0].label, groups[0].count, groups[0].rows.map((r) => r.title)]), [6, "checkout-api \u00b7 a41c9e2", false, ["staging", "canary", "prod-eu", "prod-us"]]);
+  assert.equal(v.own().length, 0, "no matrix");
+  click(v.ids["sv-sort"]); await flush();
+  const menu = v.ui.menus.at(-1).items;
+  assert.deepEqual(plain([menu[0].label, menu[0].hint, menu[1]]), ["Not deployed", "11", "-"]);
+  assert.equal(v.ids["sv-sort"].getAttribute("aria-label"), "Sort and filter: Not deployed");
+  assert.equal(v.rows(), 11);
+});
+
+test("Service Catalog, kit 3: what a service lacks is its icon and a word; its links switch in place, and a row goes to that service", async () => {
+  const v = await mountBundle("service_catalog");
+  await flush();
+  const row = (name) => v.own().find((r) => r.querySelector(".sk-t").textContent === name);
+  const sign = (name) => { const i = row(name).querySelector("pill-icon"); return `${i.getAttribute("name")} ${i.getAttribute("data-tone")}`; };
+  assert.deepEqual([sign("Checkout API"), sign("Webhooks"), sign("Auth service")], ["link warn", "clock warn", "server muted"]);
+  assert.match(row("Checkout API").textContent, /Dangling/);
+  click(row("User preferences"));
+  const links = () => v.$("sv-body").querySelectorAll(".sc-link").map((l) => l.children[0].childNodes[0].textContent);
+  assert.deepEqual(plain(links()), ["Notifications"]);
+  const which = v.ui.tabs.at(-1);
+  assert.deepEqual(plain(which.opts.tabs.map((t) => [t.label, t.count])), [["Depends on", 1], ["Used by", 3]]);
+  which.pick("used");
+  assert.deepEqual(plain(links()), ["Cart service", "Auth service", "Notifications"]);
+  click(v.$("sv-body").querySelectorAll(".sc-link")[1]);
+  assert.equal(v.title(), "Auth service");
+});
+
+test("Release Readiness and Service Catalog, kit 3: every item's detail is words, its builds and digests too, never an object's name", async () => {
+  for (const slug of ["release_readiness", "service_catalog"]) {
+    const v = await mountBundle(slug);
+    await flush();
+    for (const id of plain(v.own().map((e) => e.getAttribute("data-id")))) {
+      click(v.own().find((e) => e.getAttribute("data-id") === id));
+      assert.doesNotMatch(v.insp.textContent, /\[object|undefined|NaN|null/, `${slug} ${id}`);
+    }
+  }
+  const v = await mountBundle("release_readiness");
+  await flush();
+  click(v.own().find((c) => c.getAttribute("data-id") === "checkout-api@prod-us"));
+  const said = v.$("sv-body").querySelector(".sk-call .sk-dl").querySelectorAll("dd").map((d) => d.textContent);
+  assert.equal(said.length, 3);
+  assert.ok(said.every((d) => /^[0-9a-f]{7} [0-9a-f]{12}$/.test(d)), JSON.stringify(plain(said)));
+  const sc = await mountBundle("service_catalog");
+  await flush();
+  click(sc.own().find((r) => /Checkout API/.test(r.textContent)));
+  assert.match(sc.$("sv-body").querySelector(".sk-call").textContent, /Not in catalog1 referenceDepends ongeo-lookup$/);
 });

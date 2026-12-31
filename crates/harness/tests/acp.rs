@@ -4905,6 +4905,62 @@ async fn a_stray_cancel_agy_spends_aborting_its_mcp_start_re_sends_the_prompt_on
     }
 }
 
+/// agy_acp_server 1.5.2's answer to a prompt it spent a stray cancel on: its
+/// cancel echo behind a blank line, with the prompt settled `cancelled`.
+const AGY_STRAY: &str = "\n\nThe request was cancelled by the client.";
+
+/// #57731 M2: the stray cancel met agy's Cascade still running on past the
+/// turn's end, so the steer's prompt ends on it unread: agy streams its cancel
+/// echo and settles `cancelled`. The echo is never shown and confirms no
+/// steer; the prompt goes once more and its answer does. Settled `end_turn`,
+/// the same words are an answer: shown, never sent again.
+#[tokio::test]
+async fn a_stray_cancel_agy_echoes_on_the_next_prompt_re_sends_it_once() {
+    for (settle, sent_again) in [("cancelled", true), ("end_turn", false)] {
+        let run = preempt_run(
+            AcpHarness::antigravity().with_executable(preempt_fixture()),
+            "idle-cancel",
+            &["steer-one"],
+            &[
+                ("FAKE_PREEMPT_STRAY", "say"),
+                ("FAKE_PREEMPT_STRAY_SAY", AGY_STRAY),
+                ("FAKE_PREEMPT_STRAY_SETTLE", settle),
+            ],
+            first_text,
+        )
+        .await;
+        assert_eq!(
+            dones(&run.events),
+            vec![(DoneStatus::Completed, None)],
+            "{settle}: {:?}",
+            run.events
+        );
+        assert_eq!(run.received("cancel").len(), 1, "{settle}: {:?}", run.log);
+        assert_eq!(run.received("stray-spent").len(), 1, "{settle}: {:?}", run.log);
+        let shown = transcript_text(&run.events).matches(CANCEL_ECHO).count();
+        if sent_again {
+            assert_eq!(
+                run.prompts(),
+                vec!["idle-cancel", "steer-one", "steer-one"],
+                "{settle}: {:?}",
+                run.log
+            );
+            assert_eq!(shown, 0, "{settle}: {:?}", run.events);
+            steer_answered_once(&run.events, "steer-one", settle);
+        } else {
+            assert_eq!(
+                run.prompts(),
+                vec!["idle-cancel", "steer-one"],
+                "{settle}: {:?}",
+                run.log
+            );
+            assert_eq!(shown, 1, "{settle}: {:?}", run.events);
+            assert_eq!(run.steered(), 1, "{settle}: {:?}", run.events);
+        }
+        assert_eq!(pids(&run).len(), 1, "{settle}: never retired: {:?}", run.log);
+    }
+}
+
 /// #32736 M4 (stale run): the re-send keeps the message id the spent
 /// attempt's caught words were read under. When the re-sent prompt settles
 /// with no text at all, those words are never read as its reply: the turn
@@ -5180,9 +5236,12 @@ async fn a_stop_of_a_watched_prompt_never_re_sends_it() {
 }
 
 /// Runs `mode` against agy's fake, stopping the turn (or interrupting the
-/// run) before it says `said`; with bounds short enough for a wedge.
+/// run) before it says `said`; with bounds short enough for a wedge. Where agy
+/// exits, `exit_first` has the run read the exit first (the EOF arm), else
+/// either arm may win.
 async fn stopped_mcp_start_run(
     mode: &str,
+    exit_first: bool,
     interrupt: bool,
     settle: &str,
     said: &str,
@@ -5192,11 +5251,15 @@ async fn stopped_mcp_start_run(
     } else {
         StageAct::Stop
     };
+    let mut harness = AcpHarness::antigravity()
+        .with_executable(preempt_fixture())
+        .with_stop_timeout(Duration::from_millis(1000))
+        .with_graces(Duration::from_millis(1000), Duration::from_millis(500));
+    if exit_first {
+        harness = harness.with_exit_read_first();
+    }
     staged_preempt_run(
-        AcpHarness::antigravity()
-            .with_executable(preempt_fixture())
-            .with_stop_timeout(Duration::from_millis(1000))
-            .with_graces(Duration::from_millis(1000), Duration::from_millis(500)),
+        harness,
         mode,
         &[(&usage_frame, act)],
         &[
@@ -5209,6 +5272,16 @@ async fn stopped_mcp_start_run(
     .await
 }
 
+/// The rounds a stop's case runs, each saying whether the exit is read first:
+/// one, but [`EXIT_ROUNDS`] where agy exits.
+fn stop_rounds(mode: &str) -> &'static [bool] {
+    if mode == "cancel-then-exit" {
+        &EXIT_ROUNDS
+    } else {
+        &[false]
+    }
+}
+
 /// #54819 N2: a turn stopped (or a run interrupted) while agy is starting
 /// the session's MCP servers. The stop's own cancel aborted the start, so
 /// agy's words for it (`context canceled`) are never shown as its reply,
@@ -5217,20 +5290,21 @@ async fn stopped_mcp_start_run(
 /// crash, and no leak of the words). The turn ends stopped, once, with no Error. The EOF
 /// arm and the turn arm race for an exit (as in
 /// `an_exit_after_a_preempt_that_aborts_agys_mcp_start_reads_as_no_mcp_failure`),
-/// so those cases run several rounds.
+/// so those cases run [`EXIT_ROUNDS`].
 #[tokio::test]
 async fn a_stop_during_agys_mcp_start_never_shows_the_aborted_start() {
     for interrupt in [false, true] {
-        for (mode, settle, rounds) in [
-            ("refuse-after-cancel", "cancelled", 1),
-            ("refuse-after-cancel", "end_turn", 1),
-            ("cancel-then-exit", "cancelled", 12),
-            ("cancel-then-exit", "end_turn", 12),
-            ("cancel-then-exit", "none", 12),
-            ("refuse-wedge", "", 1),
+        for (mode, settle) in [
+            ("refuse-after-cancel", "cancelled"),
+            ("refuse-after-cancel", "end_turn"),
+            ("cancel-then-exit", "cancelled"),
+            ("cancel-then-exit", "end_turn"),
+            ("cancel-then-exit", "none"),
+            ("refuse-wedge", ""),
         ] {
-            for round in 0..rounds {
-                let run = stopped_mcp_start_run(mode, interrupt, settle, MCP_CANCELLED).await;
+            for (round, &exit_first) in stop_rounds(mode).iter().enumerate() {
+                let run =
+                    stopped_mcp_start_run(mode, exit_first, interrupt, settle, MCP_CANCELLED).await;
                 let case = format!("{mode} {settle} {round}, interrupt: {interrupt}");
                 assert_eq!(
                     dones(&run.events),
@@ -5261,20 +5335,22 @@ async fn a_stop_during_agys_mcp_start_never_shows_the_aborted_start() {
 /// The contrast to the above: a server that failed to start for a cause of
 /// its own (`EOF`) is not the stop's doing. The turn still ends stopped with
 /// no Error, so its words go out as the reply text they are, never dropped
-/// unread. Settled as the agent exits, either arm may read it: several rounds.
+/// unread. Settled as the agent exits, either arm may read it ([`EXIT_ROUNDS`]):
+/// the EOF arm fails no turn a stop or an interrupt ended on them either
+/// (#57731 M1).
 #[tokio::test]
 async fn a_stop_still_shows_an_mcp_start_that_failed_for_a_cause_of_its_own() {
     for interrupt in [false, true] {
-        for (mode, settle, rounds) in [
-            ("refuse-after-cancel", "cancelled", 1),
-            ("refuse-after-cancel", "end_turn", 1),
-            ("cancel-then-exit", "cancelled", 12),
-            ("cancel-then-exit", "end_turn", 12),
-            ("cancel-then-exit", "none", 1),
-            ("refuse-wedge", "", 1),
+        for (mode, settle) in [
+            ("refuse-after-cancel", "cancelled"),
+            ("refuse-after-cancel", "end_turn"),
+            ("cancel-then-exit", "cancelled"),
+            ("cancel-then-exit", "end_turn"),
+            ("cancel-then-exit", "none"),
+            ("refuse-wedge", ""),
         ] {
-            for round in 0..rounds {
-                let run = stopped_mcp_start_run(mode, interrupt, settle, MCP_EOF).await;
+            for (round, &exit_first) in stop_rounds(mode).iter().enumerate() {
+                let run = stopped_mcp_start_run(mode, exit_first, interrupt, settle, MCP_EOF).await;
                 let case = format!("{mode} {settle} {round}, interrupt: {interrupt}");
                 assert_eq!(
                     dones(&run.events),
@@ -5798,8 +5874,9 @@ async fn an_exit_after_a_stray_cancel_aborts_agys_mcp_start_reads_as_no_mcp_fail
 
 /// #57179 M3: any agent may spend the stray cancel on that prompt and exit at
 /// once: Hermes answers "Stopped waiting…" (`end_turn`, which confirmed a
-/// steer it never handled), another settles it `cancelled` with nothing said
-/// (read as a stop, which dropped the steer). Whichever arm reads it, the
+/// steer it never handled), agy streams its cancel echo and another says
+/// nothing, both settling it `cancelled` (read as a stop, which dropped the
+/// steer). Whichever arm reads it, the
 /// turn fails as the crash it is, the steer unconfirmed, and the agent's
 /// answer to the cancel is never shown.
 #[tokio::test]
@@ -5811,6 +5888,7 @@ async fn an_exit_after_a_stray_cancel_is_spent_neither_confirms_nor_drops_the_st
             for (settle, said) in [
                 ("end_turn", HERMES_STRAY),
                 ("cancelled", HERMES_STRAY),
+                ("cancelled", AGY_STRAY),
                 ("cancelled", ""),
             ] {
                 let case = format!("{:?} {settle} {said:?} {round}", agent().id());
@@ -5822,8 +5900,9 @@ async fn an_exit_after_a_stray_cancel_is_spent_neither_confirms_nor_drops_the_st
                 let error = done[0].1.as_deref().unwrap_or_default();
                 assert!(error.contains("exited unexpectedly"), "{case}: {error}");
                 assert_eq!(run.steered(), 0, "{case}: {:?}", run.events);
+                let shown = transcript_text(&run.events);
                 assert!(
-                    !transcript_text(&run.events).contains("Stopped waiting"),
+                    !shown.contains("Stopped waiting") && !shown.contains(CANCEL_ECHO),
                     "{case}: {:?}",
                     run.events
                 );
@@ -6581,10 +6660,11 @@ async fn the_message_after_a_stop_the_turns_end_beat_survives_the_agent_spending
 /// steer then cancels with no prompt in flight and flushes. The agent keeps
 /// that stray cancel, and the steer's prompt after the flush is watched like
 /// any other after one: spent on the cancel, it goes once more, and only its
-/// real answer confirms the steer.
+/// real answer confirms the steer. So with agy, whose Cascade that cancel met
+/// still running: it answers with its cancel echo (`say`, #57731 M2).
 #[tokio::test]
 async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
-    for stray in ["swallow", "error", "cancelled"] {
+    for stray in ["swallow", "error", "cancelled", "say"] {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("received.jsonl");
         let (ctl, steer, _token) = controls();
@@ -6595,7 +6675,16 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
         req.env
             .insert("FAKE_PREEMPT_LOG".into(), log.display().to_string());
         req.env.insert("FAKE_PREEMPT_STRAY".into(), stray.into());
-        let harness = AcpHarness::hermes().with_executable(preempt_fixture());
+        req.env
+            .insert("FAKE_PREEMPT_STRAY_SAY".into(), AGY_STRAY.into());
+        req.env
+            .insert("FAKE_PREEMPT_STRAY_SETTLE".into(), "cancelled".into());
+        let harness = if stray == "say" {
+            AcpHarness::antigravity()
+        } else {
+            AcpHarness::hermes()
+        }
+        .with_executable(preempt_fixture());
         let mut stream = harness.run(req, ctl).await.expect("run starts");
         let mut events = Vec::new();
         let finished = tokio::time::timeout(Duration::from_secs(15), async {
@@ -6639,6 +6728,10 @@ async fn a_steer_after_a_busy_session_cancel_survives_the_agent_spending_it() {
         assert_eq!(
             dones(&events),
             vec![(DoneStatus::Completed, None), (DoneStatus::Completed, None)],
+            "{stray}: {events:?}"
+        );
+        assert!(
+            !transcript_text(&events).contains(CANCEL_ECHO),
             "{stray}: {events:?}"
         );
         steer_answered_once(&events, "steer-one", stray);
@@ -6828,13 +6921,12 @@ async fn an_agent_without_a_restore_is_never_retired_for_a_slow_cancel() {
 const CANCEL_ECHO: &str = "The request was cancelled by the client.";
 
 /// What a cancelled turn streamed: prose cut mid-sentence, then the echo
-/// behind a blank line (defensive: the gate trims a separator should one
-/// ever appear).
+/// behind a blank line, as agy_acp_server 1.5.2 leads it.
 fn cut_off_echo() -> String {
     format!("halfway through a sent\n\n{CANCEL_ECHO}\n")
 }
 
-/// The live wire shape: agy_acp_server glues the echo straight onto the cut
+/// The wire shape first seen live: the echo glued straight onto the cut
 /// prose, with no separator.
 fn glued_echo() -> String {
     format!("halfway through a sent{CANCEL_ECHO}")

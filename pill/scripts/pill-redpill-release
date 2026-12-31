@@ -642,7 +642,9 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk
 # nor one of those three folders as a link. GNU tar's listing and bsdtar's
 # (macOS's) differ in their columns, but in both the mode is first and the
 # path, spaces and all, follows a space; then ` -> ` and a symbolic link's
-# target, or ` link to ` and a hard link's. The path is found by its folder's
+# target, or ` link to ` and a hard link's. A hard link's mode begins with h,
+# but in bsdtar's listing with - where its header gives a size (pax), so it is
+# known by its ` link to `, whatever its mode. The path is found by its folder's
 # name, never by column or as the last word (a link's is its target). A
 # listing with nothing in Contents/MacOS is said too: check_tarballs has
 # found pill-node there by name, so it could not be read.
@@ -659,12 +661,12 @@ node_app_not_programs() { # top
       path = substr($0, at + length(app))
       kind = substr($1, 1, 1); why = "without +x"
       if (kind == "l") { sub(/ -> .*/, "", path); why = "as a symbolic link" }
-      else if (kind == "h") { sub(/ link to .*/, "", path); why = "as a hard link" }
+      else if (sub(/ link to .*/, "", path) || kind == "h") { kind = "h"; why = "as a hard link" }
       else if (kind != "-") why = "as no regular file"
     }
     path ~ /^MacOS\/[^\/]+$/ { programs++ }
     path ~ /^(MacOS|Helpers)\/[^\/]+$/ || path ~ /^Frameworks\/[^\/]+\.dylib$/ || (kind == "l" && path ~ /^(MacOS|Helpers|Frameworks)$/) {
-      if ($1 !~ /^-..x..x..x/) { printf "%s%s (%s) %s", sep, path, $1, why; sep = ", " }
+      if (kind == "h" || $1 !~ /^-..x..x..x/) { printf "%s%s (%s) %s", sep, path, $1, why; sep = ", " }
     }
     END { if (!programs) printf "%sprograms (tar -tv lists none in Contents/MacOS) unreadably", sep }'
 }

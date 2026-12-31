@@ -595,6 +595,19 @@ FAKE
 chmod 755 "$tmp/badtar/tar"
 refused "a tarball packed without its programs' +x" 1 "$top.tar.gz packs PillNode.app wrong" PATH="$tmp/badtar:$fake:$PATH" -- "${common[@]}"
 has "  ... naming one" "$tmp/err" "Contents/MacOS/pill-node is missing or not an executable file"
+# And its signature: a tar that packs one file more than was signed, which
+# check-macos-app.sh has no word on.
+mkdir -p "$tmp/straytar" "$tmp/stray/$top/PillNode.app/Contents/Resources"
+printf 'not signed' >"$tmp/stray/$top/PillNode.app/Contents/Resources/stray"
+cat >"$tmp/straytar/tar" <<FAKE
+#!/bin/bash
+for a; do [ "\$a" != -cf ] || exec "$(command -v "$gtar")" "\$@" -C "$tmp/stray" "$top/PillNode.app/Contents/Resources/stray"; done
+exec "$(command -v "$gtar")" "\$@"
+FAKE
+chmod 755 "$tmp/straytar/tar"
+refused "a tarball whose PillNode.app is not what was signed" 1 "$top.tar.gz: PillNode.app does not verify as unpacked" PATH="$tmp/straytar:$fake:$PATH" -- "${common[@]}"
+has "  ... in codesign's words, of the copy unpacked" "$tmp/err" "/as-packed/$top/PillNode.app: a sealed resource is missing or invalid"
+lacks "  ... which passes check-macos-app.sh" "$tmp/err" "packs PillNode.app wrong"
 unreadable() { chmod 600 "$1/LICENSE"; }
 smalltar "$tmp/changed" unreadable
 refused "a file others cannot read" 1 "not world-readable: " -- "${common[@]}" --in "$tmp/changed"

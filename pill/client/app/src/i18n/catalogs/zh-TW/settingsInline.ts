@@ -1387,6 +1387,8 @@ export const settingsInline: Translated<typeof en> = {
   "extensionPairSetup.linkCopiedWorksOnceMinutes.one": "連結已複製。僅可使用一次，有效期{n}分鐘。",
   "extensionPairSetup.linkCopiedWorksOnceMinutes.many": "連結已複製。僅可使用一次，有效期{n}分鐘。",
   "extensionPairSetup.linkCouldNotCopiedMake": "無法複製連結，請建立新的連結。",
+  "extensionPairSetup.storeCouldNotOpened": "無法開啟{label}，請再試一次。",
+  "extensionPairSetup.linkCouldNotMade": "無法建立連結，請再試一次。",
   "extensionPairSetup.testPassedReadyConnect": "測試已通過。{name}可以連線。",
   "extensionPairSetup.didNotOpenWindowCheck": "{name}未開啟視窗。請確認它在{hostName}上已開啟，然後重新測試。",
   "extensionPairSetup.couldNotConnectedStartAgain": "無法連接{b}，請重新開始。",

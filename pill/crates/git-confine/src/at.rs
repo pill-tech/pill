@@ -138,6 +138,14 @@ pub fn kind(dir: &OwnedFd, name: &OsStr) -> io::Result<Kind> {
     })
 }
 
+/// How many names the file `name` in `dir` has: more than one, and it may be
+/// some other folder's file as well.
+pub fn names(dir: &OwnedFd, name: &OsStr) -> io::Result<u64> {
+    // (As `MetadataExt::nlink` reads it.)
+    #[allow(clippy::unnecessary_cast)]
+    stat(dir, name).map(|st| st.st_nlink as u64)
+}
+
 /// The mode of the file `name` in `dir`; none for a link, or anything else.
 pub fn file_mode(dir: &OwnedFd, name: &OsStr) -> Option<u32> {
     mode(dir, name).ok().filter(|(kind, _)| *kind == libc::S_IFREG).map(|(_, mode)| mode)

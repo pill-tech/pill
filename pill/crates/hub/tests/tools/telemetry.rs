@@ -297,6 +297,14 @@ const V1_0_1_NOTES: &[&str] = &[
     "restores posthog (including its read-only permission level), datadog, neon, todoist, and stripe with hosted browser sign-in",
 ];
 
+/// Agent Browser's guide to deriving a site's API client, shipped word for
+/// word as upstream has it, which may name Hotjar: in the one phrase that
+/// tells an agent to ignore a page's calls to analytics.
+const DERIVE_CLIENT_GUIDE: &str = "crates/node/src/integrations/agent_browser_skills/skill-data/derive-client/SKILL.md";
+
+/// That phrase, exactly (lowercase, as the scan compares).
+const DERIVE_CLIENT_IGNORES: &str = "ignore analytics and infrastructure noise: telemetry endpoints (`/collect`, `/track`, `/beacon`, `/log`), third-party domains (google-analytics, segment, sentry, datadog, intercom, hotjar), and static assets.";
+
 /// The source scan: what it looks for, and what it passes over in the
 /// catalog's own files.
 struct Scan {
@@ -337,7 +345,8 @@ impl Scan {
 /// the line that spells the name of PostHog's catalog entry; in the Vault's
 /// brand marks, the line that lists the services known by name alone; in the
 /// v1.0.1 release's manifest, its changelog's two phrases on PostHog's
-/// sign-in; and nothing else. Elsewhere, nothing.
+/// sign-in; in Agent Browser's derive-client guide, the phrase that says
+/// which calls to ignore; and nothing else. Elsewhere, nothing.
 fn passed_over(rel: &Path) -> Vec<String> {
     if rel == Path::new(CODEX_HARNESS) {
         vec![CODEX_GATES_OFF.to_owned()]
@@ -347,6 +356,8 @@ fn passed_over(rel: &Path) -> Vec<String> {
         vec![VAULT_NAMED_ALSO.to_owned()]
     } else if rel == Path::new(V1_0_1_MANIFEST) {
         V1_0_1_NOTES.iter().map(|phrase| (*phrase).to_owned()).collect()
+    } else if rel == Path::new(DERIVE_CLIENT_GUIDE) {
+        vec![DERIVE_CLIENT_IGNORES.to_owned()]
     } else {
         Vec::new()
     }
@@ -793,6 +804,49 @@ fn only_the_v1_0_1_manifest_s_changelog_names_posthog_s_sign_in() {
         assert_eq!(lower.matches(phrase).count(), 1, "in its notes: {phrase}");
     }
     assert!(named(&text, &banned, &passed_over(manifest)).is_empty());
+}
+
+/// Agent Browser's derive-client guide may name Hotjar in the one exact
+/// phrase that says which calls to ignore, and in no other way; no other
+/// file, the integration's other guides included, may hold it.
+#[test]
+fn only_the_derive_client_guide_names_hotjar_as_noise_to_ignore() {
+    let banned = source_banned();
+    let guide = Path::new(DERIVE_CLIENT_GUIDE);
+    assert!(named(DERIVE_CLIENT_IGNORES, &banned, &passed_over(guide)).is_empty(), "the phrase that says what to ignore");
+    for (still, vendor) in [
+        ("Ignore hotjar.", "hotjar"),
+        ("third-party domains (google-analytics, segment, sentry, datadog, intercom, hotjar)", "hotjar"),
+        ("<script src=\"https://static.hotjar.com/c/hotjar-1.js\"></script>", "hotjar"),
+        ("import posthog from \"posthog-js\";", "posthog-js"),
+        ("mixpanel.track(\"signup\")", "mixpanel.track("),
+        ("fetch(\"https://o1.ingest.sentry.io/api/1/envelope/\")", "sentry.io"),
+    ] {
+        // Alone, and right after the phrase itself.
+        for text in [still.to_owned(), format!("{DERIVE_CLIENT_IGNORES}{still}")] {
+            let hits = named(&text, &banned, &passed_over(guide));
+            assert!(hits.iter().any(|hit| hit == vendor), "found even in the derive-client guide: {text}: {hits:?}");
+        }
+    }
+    // The phrase worded any other way is not that phrase.
+    let reworded = DERIVE_CLIENT_IGNORES.replace("ignore", "allow");
+    assert_eq!(named(&reworded, &banned, &passed_over(guide)), ["hotjar"], "{reworded}");
+    for elsewhere in [
+        "crates/node/src/integrations/agent_browser_skills/skill-data/core/SKILL.md",
+        "crates/node/src/integrations/agent_browser_skills/derive-client/SKILL.md",
+        "derive-client/SKILL.md",
+        "crates/node/src/integrations.rs",
+        NODE_ACTION_LABELS,
+        VAULT_MARKS,
+        V1_0_1_MANIFEST,
+        CODEX_HARNESS,
+    ] {
+        assert_eq!(named(DERIVE_CLIENT_IGNORES, &banned, &passed_over(Path::new(elsewhere))), ["hotjar"], "found outside the derive-client guide: {elsewhere}");
+    }
+    // The real guide holds the phrase once, and nothing else of the vendor.
+    let text = std::fs::read_to_string(pill().join(DERIVE_CLIENT_GUIDE)).unwrap();
+    assert_eq!(text.to_ascii_lowercase().matches(DERIVE_CLIENT_IGNORES).count(), 1, "upstream reworded it: copy the phrase to DERIVE_CLIENT_IGNORES, or drop this once it no longer names Hotjar");
+    assert!(named(&text, &banned, &passed_over(guide)).is_empty());
 }
 
 fn harness(name: &str) -> serde_json::Value {

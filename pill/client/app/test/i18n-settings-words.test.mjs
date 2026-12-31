@@ -21,6 +21,8 @@ const { ago } = await load("kit/say.ts");
 const { since, saysDate, agoWithin } = await load("settings/since.ts");
 const { ruleUse, remoteCommandsFacts } = await load("settings/remoteCommands.ts");
 const { awaySaid, seenLabel } = await load("settings/placesWords.ts");
+const { machineLineState, targetLineState } = await load("settings/projectPlaces.ts");
+const { serverStateWord, serversWords } = await load("settings/agentManaged.ts");
 const { machineAwayWord, retentionOf, workSaid } = await load("settings/nodeStorageModel.ts");
 const { descriptionFault, DESCRIPTION_MAX } = await load("settings/projectPage.ts");
 const { wordsFound } = await load("settings/find.ts");
@@ -186,6 +188,22 @@ test("a count English wrote plain still is: no comma comes with the catalog", ()
   const long = "x".repeat(DESCRIPTION_MAX + 1200);
   assert.ok(descriptionFault(long).includes(String(DESCRIPTION_MAX + 1200)), descriptionFault(long));
   assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 112].map(nth), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "112th"]);
+});
+
+test("a project's place and an Agent-Managed server say how they stand in the language, and only offline is a fault in each", async () => {
+  const away = [{ updating: true }, { reconnecting: true }, {}];
+  const words = () => [
+    ...[undefined, ...away].map(machineLineState).map((s) => [s.word, s.bad]),
+    [targetLineState(false, undefined).word, targetLineState(false, undefined).bad],
+    ...away.map((h) => [serverStateWord({ up: true, state: "running" }, h), false]),
+    ...[1, 2].map((n) => [serversWords(n), false]),
+  ];
+  assert.deepEqual(words(), [["Up", false], ["Updating", false], ["Reconnecting", false], ["Offline", true], ["Not ready", true], ["Updating", false], ["Reconnecting", false], ["Offline", false], ["1 server", false], ["2 servers", false]]);
+  for (const locale of CHINESE) {
+    const said = await inLocale(locale, words);
+    for (const [word] of said) assert.match(word, /^(?:\d\s?)?\p{Script=Han}+$/u, `${locale} ${word}`);
+    assert.deepEqual(said.map(([, bad]) => bad), words().map(([, bad]) => bad), locale);
+  }
 });
 
 test("why a machine is away is said in the language wherever it stands, and never twice beside when it was seen", async () => {

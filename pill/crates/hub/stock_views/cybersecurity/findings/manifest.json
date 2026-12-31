@@ -1,13 +1,13 @@
 {
   "spec": 2,
   "template_id": "cybersecurity.findings",
-  "template_version": "1.0.0",
+  "template_version": "2.0.0",
   "niche": "cybersecurity",
   "title": "Findings",
   "icon": "shield",
   "scope": "project",
   "layout": "full",
-  "kit": 2,
+  "kit": 3,
   "contracts": [
     { "slot": "findings", "contract": "security.findings@1", "mode": "read_write", "optional": false, "fallback": "project_store" }
   ],

@@ -157,13 +157,6 @@ html[data-u-at="desk"] .u-set-col .u-list > li[data-model] > .u-toggle {
 .u-set-v.is-live {
   color: var(--u-text);
 }
-/* Signed in, on the phone: every row's value ends on one edge, whether its row ends in More's dots or in an arrow. */
-html[data-u-at="phone"] .u-set-dev .u-list > li.us-more-r > .us-more {
-  margin-inline-end: -12px;
-}
-html[data-u-at="phone"] .u-set-dev .u-list:has(> .us-more-r) > li:not(.us-more-r) .u-row-e > .u-ic {
-  margin-inline-start: 18px;
-}
 .u-set-acts {
   display: inline-flex;
   flex-wrap: wrap;

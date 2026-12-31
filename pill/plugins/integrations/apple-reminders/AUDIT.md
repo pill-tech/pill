@@ -1,6 +1,6 @@
 # Audit: Apple Reminders (`dev.pill.apple-reminders`)
 
-Audited 2026-12-18.
+Audited 2026-12-18. Moved to v0.4.2 on 2026-12-31: see "v0.4.0 to v0.4.2".
 
 ## Upstream and provenance
 
@@ -8,14 +8,14 @@ Audited 2026-12-18.
 |---|---|
 | Program | `remindctl` (Swift, Apple's public EventKit framework) |
 | Repository | https://github.com/openclaw/remindctl |
-| Pinned release | `v0.4.0`, tag commit `00621172fc269ac2b410b7471e8f5f4d7e7a4928` |
+| Pinned release | `v0.4.2`, published 2026-12-22, tag commit `67666ddfbc9b2e12b3417fc224d23e0ebd14fcaf` |
 | License | `MIT` (`LICENSE`) |
 | Install | `github_release`, macOS only. `remindctl-macos.zip` is one universal build (arm64 + x86_64) holding the single `remindctl` binary, so both Mac platforms pin the same file. |
 
 | Platform | Asset | SHA-256 |
 |---|---|---|
-| `darwin_arm64` | `remindctl-macos.zip` | `d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4` |
-| `darwin_x86_64` | `remindctl-macos.zip` (same universal file) | `d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4` |
+| `darwin_arm64` | `remindctl-macos.zip` | `e8cd200f00670b01aaa72ae63018a4c7bffdd27eb884ee50e418bd3b128b331e` |
+| `darwin_x86_64` | `remindctl-macos.zip` (same universal file) | `e8cd200f00670b01aaa72ae63018a4c7bffdd27eb884ee50e418bd3b128b331e` |
 
 The sum matches GitHub's published asset digest, the release's own `checksums.txt` and a fresh download. The release also publishes `SIGNING-MANIFEST.json` and `ASSET-INVENTORY.json`. Upstream's CI builds both architectures with a macOS 14 deployment target and runs the universal binary natively and under Rosetta.
 
@@ -24,6 +24,16 @@ The sum matches GitHub's published asset digest, the release's own `checksums.tx
 - `execution_locality: macos_node_only`, `os_support: ["macos"]`, `per_machine: true`: EventKit reads the reminders of the Mac it runs on. Threads elsewhere reach it through the hub.
 - `auth.flow: local_permission`. macOS keeps Reminders access under its own Privacy & Security pane. `permissions.os_permissions` and `auth.os_permissions` both declare `reminders`, the pane EventKit's access is kept under, so the setup sheet's row, its button and the setup steps all name the Reminders pane. On a Mac the node reads EventKit's Reminders status before the test and words a refusal as Pill Node and System Settings › Privacy & Security › Reminders, never remindctl's own `remindctl authorize` advice. `test_args` is `list --json`, a read that read-only already allows. The setup sheet's **Allow access** has Pill Node raise the macOS Reminders prompt before this test runs, so the test itself does not (with a hub from before that, the test still does, on first run). It exits 1 when access is denied (EventKit's `requestAccess` fails with `accessDenied`), so setup can't pass without access. `status --json` was not used: it prints the permission state and exits 0 whatever it is.
 - `multi_profile: false`: one Reminders database per macOS user.
+
+## v0.4.0 to v0.4.2 (2026-12-31)
+
+Read as a source diff between the two tags. remindctl runs on a Mac alone, so the new binary was downloaded, hashed and unpacked here but not run.
+
+- **An empty list name or ID is refused** (v0.4.1). Before, `--list ""` fell back to the default list, or matched reminders it should not. An empty title is refused too, and a wrong edit is said before anything is read (v0.4.2). Both triggers pass `--list` only where a list is given, and its pattern takes no blank one.
+- **The full-access prompt has its words** (v0.4.2): the binary's `Info.plist` holds `NSRemindersFullAccessUsageDescription`, which macOS 14 and later ask for, in place of `NSRemindersUsageDescription`. Pill Node still raises the prompt itself, before the test.
+- **The same commands and flags.** `list` still changes lists through `--create`, `--delete`/`-d` and `--rename`/`-r` alone, so the read-only rules hold as they are.
+- **The same output**: the fields the triggers read (`Models.swift`) and the words of a refusal (`Errors.swift`) did not change.
+- **Not checked:** the first prompt on a Mac that never had one, which upstream did not test either.
 
 ## Runtime review
 

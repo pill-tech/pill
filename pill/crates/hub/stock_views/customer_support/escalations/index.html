@@ -1,204 +1,269 @@
-<main class="u-page cs" id="cs" data-layout="full" data-view="customer_support.escalations">
-<header class="cs-top"><div class="cs-kpis" id="cs-kpis" role="group" aria-label="Filter by summary"></div><div class="cs-src" id="cs-src"></div></header>
-<div class="cs-attn" id="cs-attn" role="status" hidden></div>
-<div class="cs-split" id="cs-split">
-<section class="u-split-list cs-list" aria-label="Escalations"><div class="cs-tool"><div id="cs-filter"></div><div class="cs-heads" id="cs-heads" aria-hidden="true"></div></div><div class="cs-rows" id="cs-rows" role="listbox" aria-label="Escalations"></div></section>
-<aside class="u-split-detail u-insp cs-insp" id="cs-insp" aria-label="Selected escalation"></aside>
+<script type="application/json" id="pill-customize">
+{"v":1,"live":true,"controls":[
+ {"id":"start","at":"show","type":"choice","label":"Opens on","options":[["all","All"],["awaiting","Awaiting"],["accepted","Accepted"],["external","External"]],"default":"all"},
+ {"id":"sort","at":"show","type":"choice","label":"Sort by","options":[["stage","Stage"],["promise","Next update"],["deadline","Service deadline"]],"default":"stage"},
+ {"id":"sections","at":"layout","type":"set","label":"Detail sections","options":[["details","Details"],["history","Handoff notes"]],"default":["details","history"]}
+]}
+</script>
+<main class="u-page u-wb sk cs" id="cs" data-layout="full" data-view="customer_support.escalations">
+<div id="cs-split">
+<section class="u-split-list u-pane cs-list" id="cs-list" aria-label="Escalations">
+<div class="u-bar">
+<div id="cs-tabs"></div>
+<div class="u-bar-q" id="cs-find" hidden><input class="u-input" id="cs-q" type="search" aria-label="Search escalations" placeholder="Search" autocomplete="off" spellcheck="false" data-pill-transient></div>
+<span class="u-grow"></span>
+<button type="button" class="u-ib" id="cs-search" aria-label="Search" aria-keyshortcuts="/" aria-expanded="false"><pill-icon name="search"></pill-icon></button>
+<button type="button" class="u-ib" id="cs-sort" aria-label="Sort and filter" aria-haspopup="menu"><pill-icon name="filter"></pill-icon></button>
+<button type="button" class="u-ib sk-wide" id="cs-csv" aria-label="Export CSV"><pill-icon name="download"></pill-icon></button>
+</div>
+<div class="u-pane-body"><div class="sk-src" id="cs-src"></div><div class="sk-attn" id="cs-attn" hidden></div><div class="sk-cols" id="cs-heads" aria-hidden="true" hidden></div><div class="cs-rows" id="cs-rows" aria-label="Escalations"></div><p class="u-empty" id="cs-none" hidden></p></div>
+</section>
+<section class="u-split-detail u-pane" id="cs-insp" aria-label="Selected escalation">
+<div class="u-bar"><button type="button" class="u-ib u-bar-back" id="cs-back" aria-label="Back to all escalations"><pill-icon name="chevron-left"></pill-icon></button><span class="sk-sign" id="cs-sign"></span><h2 class="u-bar-t" id="cs-title"></h2><button type="button" class="u-ib" id="cs-more" aria-label="More" aria-haspopup="menu"><pill-icon name="more"></pill-icon></button></div>
+<div class="u-bar" id="cs-foot" data-foot><div class="u-acts" id="cs-acts"></div></div>
+<div class="u-pane-body" id="cs-body" data-pad></div>
+</section>
 </div>
 </main>
 <style>
-/* Page: summary strip, the one item waiting on someone, then the register and its inspector filling the frame. Every
-   text edge on the left is the page's own gutter; a row's tone reaches past it by --cs-in, its words never do. */
-.u-page.cs { --cs-in: 14px; --cs-col: 100px; gap: 12px; padding-bottom: 0; }
-.cs[data-view="customer_support.answer_gaps"] { --cs-col: 74px; }
-.cs-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 2px 0 12px; border-bottom: 1px solid var(--u-rule); }
-.cs-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }
-.cs-kpi { display: inline-flex; align-items: baseline; gap: 6px; min-height: var(--u-tap); padding: 0; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--u-text-2); font: inherit; cursor: pointer; }
-.cs-kpi > .u-num { color: var(--u-text); font-size: 20px; line-height: 28px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.cs-kpi:hover { color: var(--u-text); }
-.cs-kpi[aria-pressed="true"] { border-bottom-color: var(--u-text); color: var(--u-text); }
-.cs-kpi:focus-visible { background: var(--u-step); }
-.cs-src { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-inline-start: auto; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.cs-src-t { display: inline-flex; flex-wrap: wrap; gap: 0 12px; }
-.cs-src .u-btn { margin-inline-end: -15px; color: var(--u-text-2); }
-.cs-src .u-btn:hover { color: var(--u-text); }
-
-/* The one item waiting: aligned words on the page's own edge and inline actions. No fill, no bar, no box. */
-.cs-attn { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.cs-attn[hidden] { display: none; }
-.cs-attn-k { flex: none; color: var(--u-text); font: 600 13px/20px var(--u-sans); }
-.cs-attn-k > .cs-tok { color: inherit; font: inherit; }
-.cs-attn-id { flex: none; font: 500 12px/20px var(--u-mono); color: var(--u-text-2); }
-/* One line of it: a fact that does not fit goes whole, never cut mid-word. */
-.cs-attn-w { display: flex; flex-wrap: wrap; gap: 0 12px; min-width: 0; max-height: 20px; line-height: 20px; overflow: hidden; white-space: nowrap; color: var(--u-text-2); font-variant-numeric: tabular-nums; }
-.cs-attn-w > .cs-tok { font: inherit; }
-.cs-attn-a { display: flex; gap: 2px; margin-inline-start: auto; margin-inline-end: -15px; flex: none; }
-.cs-attn-a > .u-btn:first-child { color: var(--u-text-2); }
-.cs-attn-a > .u-btn:first-child:hover { color: var(--u-text); }
-
-/* Register: a toolbar, then rows on tone steps. Titles wrap, never cut mid-word. */
-.cs-list { container-type: inline-size; container-name: cs-list; display: flex; flex-direction: column; min-width: 0; margin-inline-start: calc(-1 * var(--cs-in)); padding-inline: var(--cs-in) calc(var(--cs-in) + 8px); }
-.cs-tool { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 10px; margin-inline: calc(-1 * var(--cs-in)); padding: 0 var(--cs-in) 6px; background: var(--u-ground); }
-.cs-tool .u-filterbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px 4px; }
-.cs-tool .u-filterbar-tabs { grid-column: 1 / -1; grid-row: 1; border-bottom: 1px solid var(--u-rule); }
-.cs-tool .u-filterbar-tab { padding: 0; }
-.cs-tool .u-filterbar-q { grid-column: 1; grid-row: 2; max-width: none; }
-.cs-tool .u-filterbar-count { display: none; }
-.cs-tool .u-filterbar-clear { grid-column: 2; grid-row: 2; }
-/* Search: one soft tone step, a pill, no line; a step stronger while it is used. */
-.cs-tool .u-input { padding-inline-start: 36px; border-color: transparent; border-radius: var(--u-r-pill); background: var(--u-panel); }
-.cs-tool .u-input:hover, .cs-tool .u-input:focus { border-color: transparent; background: var(--u-step); }
-.cs-tool .u-filterbar-q > pill-icon { inset-inline-start: 13px; }
-.cs-tool .u-filterbar-q > .u-filterbar-kbd { inset-inline-end: 8px; border-color: transparent; background: var(--u-ground); }
-.cs-sort { grid-column: 3; grid-row: 2; margin-inline-end: -15px; }
-.u-btn.cs-sort { color: var(--u-text-2); }
-.u-btn.cs-sort:hover { color: var(--u-text); }
-.cs-rows { display: flex; flex-direction: column; gap: 2px; margin-inline: calc(-1 * var(--cs-in)); padding-bottom: 16px; }
-.cs-grp { display: flex; align-items: baseline; gap: 8px; padding: 18px var(--cs-in) 6px; color: var(--u-text); font-size: 12px; line-height: 16px; font-weight: 600; }
-.cs-grp:first-child { padding-top: 6px; }
-.cs-grp > .u-num { color: var(--u-text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
-.cs-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 16px; padding: 10px var(--cs-in); border-radius: 12px; cursor: pointer; }
-.cs-row:hover { background: var(--u-step); }
-.cs-row[aria-selected="true"] { background: var(--u-panel); }
-/* The keyboard's focus comes last, so it shows on the one chosen too. */
-.cs-row:focus-visible { background: var(--_lit, var(--u-step)); }
-.cs-row:focus-visible .cs-fw { color: var(--_fault-lit, var(--u-fault)); }
-.cs-row[data-quiet] .cs-rt { color: var(--u-text-2); font-weight: 500; }
-.cs-rm { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.cs-rt { font: 600 13.5px/20px var(--u-sans); color: var(--u-text); overflow-wrap: break-word; text-wrap: pretty; }
-.cs-rs { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.cs-rs .u-mono { font-size: 11.5px; }
-.cs-rc { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.cs-rc > .cs-tok:first-child { font-size: 13px; line-height: 20px; }
-.cs-chev { display: none; align-self: center; width: 8px; color: var(--u-text-2); font-size: 18px; line-height: 1; }
-.cs-none { color: var(--u-text-2); padding: 24px var(--cs-in); }
-.cs-insp > .cs-none { padding-inline: 0; }
-
-/* Columns, on a register wide enough: a head, then a figure over its word, every one on the same right edge. */
-.cs-heads, .cs-row > .cs-cells { display: none; }
-.cs-heads { grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-weight: 500; }
-.cs-cells { display: grid; grid-auto-flow: column; grid-auto-columns: var(--cs-col); column-gap: 8px; }
-.cs-cells > .cs-head { text-align: end; }
-.cs-head { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cs-cell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; color: var(--u-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cs-cell-n, .cs-cell-s { display: flex; gap: 0.3em; font-size: 12px; line-height: 16px; font-weight: 400; }
-.cs-cell-n { font-size: 13px; line-height: 20px; font-weight: 500; }
-.cs-cell[data-tone="rule"] > .cs-cell-n { color: var(--u-text); }
-.cs-cell[data-tone="strong"] > .cs-cell-n { color: var(--u-text); font-weight: 600; }
-.cs-cell[data-tone="loud"] { color: var(--u-text); }
-.cs-cell[data-tone="loud"] > * { font-weight: 600; }
-@container cs-list (min-width: 600px) {
-  .cs[data-cols] .cs-heads, .cs[data-cols] .cs-row > .cs-cells { display: grid; }
-  .cs[data-cols] .cs-rc, .cs[data-cols] .cs-rs > [data-few] { display: none; }
-}
-@container cs-list (max-width: 599.9px) { .cs-rs > [data-more] { display: none; } }
-
-/* State said in words, by weight and tone; never a dot, never a box. */
-.cs-tok { display: inline-flex; align-items: baseline; gap: 0.3em; min-width: 0; color: var(--u-text-2); font: 500 12px/16px var(--u-sans); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.cs-tok[data-tone="rule"] { color: var(--u-text); }
-.cs-tok[data-tone="strong"] { color: var(--u-text); font-weight: 600; }
-.cs-tok[data-tone="fault"] { color: var(--u-text); font-weight: 600; }
-.cs-tok[data-tone="gap"] { font-weight: 400; }
-/* The one word that says something is wrong: the only text in --u-fault. */
-.cs-fw { color: var(--u-fault); font-weight: 600; }
-
-/* Inspector: the kit's minimal side panel (.u-insp-*); its header stays while the sections read down. */
-.cs-insp { padding: 0 14px 24px 24px; }
-/* Only an id is mono; the words beside it are the page's own face. */
-.cs-insp .u-insp-meta { font-family: var(--u-sans); }
-.cs-insp .u-insp-meta > :first-child { font-family: var(--u-mono); }
-.cs-ih { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--u-ground); }
-.cs-ih .u-insp-meta .cs-more { margin-inline: auto -11px; }
-.u-btn.cs-more { min-width: var(--u-tap); padding: 0 10px; color: var(--u-text-2); }
-.cs-lab { display: inline-flex; align-items: baseline; gap: 8px; }
-.cs-lab-n { color: var(--u-text-2); font-weight: 400; font-variant-numeric: tabular-nums; }
-.cs .cs-insp .cs-lab { color: var(--u-text); font-weight: 600; }
-.cs-note { font-weight: 400; }
-/* A quiet action: words on the text edge, underlined as a link is, a tone step only under the pointer. One with an icon
-   is a decision's own action, in ink. */
-.u-btn.cs-act { margin-inline: -13px; padding: 0 12px; color: var(--u-text-2); font-size: 12.5px; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--u-text-2) 40%, transparent); text-underline-offset: 3px; }
-.u-btn.cs-act:hover { color: var(--u-text); text-decoration-color: transparent; }
-.u-btn.cs-act[data-icon] { color: var(--u-text); font-size: var(--u-fs); text-decoration: none; }
-.u-insp-sec-h > .cs-act { margin-block: -8px; }
-
-/* The clocks: two figures on the ledger's own two columns. */
-.cs-figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; margin: 0; padding-bottom: 20px; }
-.cs-figs > div { display: flex; flex-direction: column; min-width: 0; }
-.cs-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-.cs-figs dd { margin: 0; font-variant-numeric: tabular-nums; }
-.cs-fig-n { display: flex; align-items: baseline; gap: 5px; color: var(--u-text); font-size: 22px; line-height: 30px; font-weight: 500; letter-spacing: -0.01em; }
-.cs-fig-n[data-tone="gap"] { color: var(--u-text-2); font-size: 15px; letter-spacing: 0; }
-.cs-fig-u { color: var(--u-text-2); font-size: 13px; font-weight: 400; letter-spacing: 0; }
-.cs-fig-n > .cs-fw { font-size: 13px; letter-spacing: 0; }
-.cs-fig-n > span { line-height: 1; }
-.cs-fig-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
-
-/* A decision waiting: the inspector's first section, its rows aligned on the one text edge, its action in words. */
-.cs-call { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 20px 0; border-top: 1px solid var(--u-rule); }
-.cs-call-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--u-text); font-weight: 600; }
-.cs-call-k > .cs-tok { color: inherit; font: inherit; }
-.cs-call-h > .u-insp-lab { font-weight: 400; font-variant-numeric: tabular-nums; }
-.cs-call-r { display: grid; grid-template-columns: 12ch minmax(0, 1fr); gap: 4px 12px; margin: 0; }
-.cs-call-r dt { color: var(--u-text-2); line-height: 20px; }
-.cs-call-r dd { margin: 0; min-width: 0; line-height: 20px; font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
-.cs-call-a { display: flex; flex-wrap: wrap; gap: 0 24px; margin-bottom: -8px; }
-/* A list in a callout row (case ids, a desk and its person): each item kept whole, wrapping only between items. */
-.cs-nw { white-space: nowrap; }
-
-/* Sub-rows (customers, languages, milestones): aligned lines parted by space alone, never cards. */
-.cs-subs { display: flex; flex-direction: column; gap: 14px; }
-.cs-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; }
-.cs-sub-m { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.cs-sub-t { color: var(--u-text); line-height: 20px; overflow-wrap: break-word; }
-.cs-sub-s { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.cs-sub-s .u-mono { font-size: 11.5px; }
-.cs-sub-a { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 14px; }
-.cs-sub-a > .u-btn.cs-act { margin-block: -6px; }
-
-/* A narrow page: the strip is four figures over their words, and the item waiting reads down; nothing is cut or boxed. */
+/*sheet:begin*/
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* A line breaks between facts. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
+.sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.sk-attn-go > :last-child { color: var(--u-text-2); }
+.sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.sk-attn .sk-t { font-weight: 600; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
+.sk-m > :not(:first-child) { flex: none; }
+.sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
+.sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-figs [data-zero] { color: var(--u-text-3); }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
+.sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-cols > .u-num { font: inherit; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh > :first-child { grid-column: 2; }
+.sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
+.sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
+:is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
+.sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
+.sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.sk-w[data-tone] { color: var(--_ink); }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sign { display: flex; flex: none; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
+.sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
+.sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
+.sk-call-h { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; column-gap: 10px; font-weight: 600; line-height: 20px; }
+.sk-call-h > small { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
+.sk-call > :not(.sk-call-h) { padding-inline-start: 26px; }
+.sk-dl { display: grid; grid-template-columns: minmax(9ch, max-content) minmax(0, 1fr); gap: 4px 16px; margin: 0; line-height: 20px; }
+.sk-dl dt { color: var(--u-text-2); } .sk-dl dd { margin: 0; overflow-wrap: anywhere; }
+.sk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.sk-mx { width: 100%; border-spacing: 2px; padding: 0 14px 16px; table-layout: fixed; }
+.sk-mx th { padding: 4px 8px; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-align: start; vertical-align: bottom; }
+.sk-mx tbody th { color: var(--u-text); font-size: var(--u-fs); font-weight: 600; line-height: 20px; vertical-align: middle; }
+.sk-mx tbody th small { display: block; color: var(--u-text-2); font-size: 12px; font-weight: 500; line-height: 16px; }
+.sk-mx td { padding: 0; }
+.sk-cell { display: grid; grid-template-columns: 14px minmax(0, 1fr); align-items: center; column-gap: 8px; width: 100%; min-height: var(--_wrow); padding: 4px 8px; border: 0; border-radius: 12px; background: none; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: start; cursor: pointer; }
+.sk-cell > pill-icon { width: 14px; height: 14px; }
+.sk-cell b { display: block; font-weight: 500; }
+.sk-cell:not([data-fine]) { background: var(--_tint); }
+.sk-cell:not([data-fine]) b { color: var(--u-text); }
+.sk-cell[data-fine]:hover { background: var(--u-panel); }
+.sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
+.sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
 @container u-page (max-width: 640px) {
-  .cs-top { padding: 0 0 10px; row-gap: 8px; }
-  .cs-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 0 12px; width: 100%; }
-  .cs-kpi { flex-direction: column; align-items: flex-start; justify-self: start; gap: 0; min-width: var(--u-tap); max-width: 100%; padding-bottom: 5px; text-align: start; }
-  .cs-kpi > :last-child { font-size: 12px; line-height: 16px; }
-  .cs-src { margin-inline-start: 0; }
-  .cs-src .u-btn { display: none; }
-  .cs-attn { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; }
-  .cs-attn-w { grid-column: 1 / -1; max-height: none; font-size: 13px; line-height: 18px; white-space: normal; }
-  .cs-attn-a { grid-column: 1 / -1; margin: 0 -15px -10px; }
-  .cs-attn-a > .u-btn { font-size: 14px; }
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
 }
-html[data-frame="phone"] .cs .cs-lab, html[data-frame="phone"] .cs .cs-grp { font-size: 13px; }
-
-/* Stacked: the register alone; an item opens on its own screen under a bar. A phone keeps its actions at the foot. */
-.cs-pbar, .cs-pfoot { display: none; }
-html[data-frame="phone"] .cs .u-filterbar-tabs { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
-html[data-frame="phone"] .cs .u-filterbar-tab { gap: 4px; font-size: 13px; }
-html[data-frame="phone"] .cs .cs-sort { font-size: 14px; }
-.u-page.cs[data-narrow][data-detail] { padding-top: 0; }
-.cs[data-narrow] .cs-split[data-show="detail"] { grid-template-areas: "detail"; row-gap: 0; }
-.cs[data-narrow] .cs-list { margin-inline: calc(-1 * var(--cs-in)); padding-inline: var(--cs-in); }
-.cs[data-narrow] .cs-row { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 12px; }
-.cs[data-narrow] .cs-heads { padding-inline-end: 24px; }
-.cs[data-narrow] .cs-chev { display: inline; }
-.cs[data-narrow] .cs-insp { padding: 0 0 8px; }
-.cs[data-narrow] .cs-ih { position: static; }
-.cs[data-narrow] .cs-ih .u-insp-meta, html[data-frame="phone"] .cs .cs-ih .u-insp-acts { display: none; }
-.cs[data-narrow] .cs-pbar { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin: 0 calc(-1 * var(--u-gutter)) 12px; padding: 0 1px; min-height: 52px; background: var(--u-ground); border-bottom: 1px solid var(--u-rule); }
-.cs[data-narrow] .cs-pbar > .cs-pid { font: 600 13px/1 var(--u-mono); }
-.cs[data-narrow] .cs-pbar > :first-child { justify-self: start; }
-.cs[data-narrow] .cs-pbar > :last-child { justify-self: end; }
-html[data-frame="phone"] .cs .cs-pfoot { display: flex; }
-html[data-frame="phone"] .cs .cs-pfoot > .u-btn { flex: 0 0 auto; }
-html[data-frame="phone"] .cs .cs-pfoot > .u-btn.quiet { margin-inline-end: -15px; color: var(--u-text-2); }
-html[data-frame="phone"] .cs .cs-pfoot > .u-btn.pri { flex: 1 1 auto; }
-.cs[data-narrow][data-detail] .cs-top, .cs[data-narrow][data-detail] .cs-attn { display: none; }
+@container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
+@container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
+/*sheet:end*/
+/* The support Views' own, the same in all four. A row's columns stand on a desk; narrower, one says what matters most. */
+.sk { --sk-cols: var(--cs-cols); }
+/* The list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+.u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
+@container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row { --sk-cols: var(--cs-slim, max(92px, calc(var(--u-fs) * 7))); } }
+@container u-page (max-width: 480px) { .cs-id { display: none; } }
+.u-split[data-stack] .sk-cols { top: var(--_bar); }
+.sk-cols > :nth-child(n+3) { text-align: end; }
+.sk-sign:empty { display: none; }
+.sk-m .u-sep { margin-inline-end: 3px; }
+.sk-gh > :first-child { grid-column: 2 / -1; }
+.sk-gh .u-group-n { margin-inline-start: 8px; }
+.cs-n { max-width: 100%; overflow: hidden; line-height: 20px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.cs-n[data-tone] { color: var(--_ink); }
+html[data-frame="phone"] .cs-row { padding-block: 8px; }
+html[data-frame="phone"] .cs-row .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+/* A line of the detail: an icon, words and a state. */
+.cs-subs { list-style: none; margin: 0; padding: 0; }
+.cs-sub { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 44px; padding-block: 4px; line-height: 20px; }
+.cs-sub[data-plain] { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.cs-sub > span { overflow-wrap: anywhere; }
+.cs-sub small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.cs-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.cs-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.cs-dots > .sk-f:first-child { padding-inline-start: 14px; }
+.cs-sub-a { display: flex; align-items: center; gap: 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.cs-sub-a > .u-btn { margin-inline-end: -12px; padding-inline: 12px; }
+.cs-subs + .sk-acts { margin-top: 8px; }
+.cs-nw { white-space: nowrap; }
+/* Its clocks, at the size of a figure. */
+.sk .cs-clocks { grid-template-columns: repeat(2, max-content); gap: 12px 32px; margin-bottom: 20px; padding: 0; }
+.cs-clocks dd { font: 500 22px/28px var(--u-sans); }
+.cs-clocks dd > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+.cs-clocks dd + dd { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
+/* Its narrow column holds a few words: the name has the rest. */
+.sk { --cs-slim: max(80px, calc(var(--u-fs) * 5)); }
 </style>
 <script>
 (function () {
 "use strict";
 /* The sample rows (this View's sample.json), shown until rows are kept in Pill or a connection fills the slot. */
 var SAMPLE = /*sample:begin*/{"as_of":"2026-12-21T10:40Z","links":{"discussion":"Support rotation, week 51","outcome":"Support desk handoffs"},"rows":[{"id":"CS-48190","subject":"Login loop at two hotel sites","account":"Pinecrest Hotels","stage":"Awaiting acceptance","from":"Tier 2 Americas","to":"Accounts engineering","owner":"J. Kim","proposed":"M. Lindqvist","requested_at":"2026-12-20T17:20Z","accepted_at":null,"promise_at":"2026-12-21T10:00Z","deadline_at":"2026-12-21T15:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 20 16:05","title":"Case opened","detail":"Chat, 2 sites blocked"},{"id":"h2","at":"Dec 20 17:20","title":"Transfer requested","detail":"J. Kim to M. Lindqvist"},{"id":"h3","at":"Dec 20 17:22","title":"Update promised by 10:00","detail":"Told the customer"}]},{"id":"CS-48211","subject":"Payroll export fails for the March cycle","account":"Fieldstone Logistics","stage":"Awaiting acceptance","from":"Tier 1 EMEA","to":"Billing engineering","owner":"L. Moreau","proposed":"K. Adeyemi","requested_at":"2026-12-21T08:40Z","accepted_at":null,"promise_at":"2026-12-21T11:30Z","deadline_at":"2026-12-21T14:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 21 07:58","title":"Case opened","detail":"Email, payroll run Friday"},{"id":"h2","at":"Dec 21 08:40","title":"Transfer requested","detail":"L. Moreau to K. Adeyemi"}]},{"id":"CS-48236","subject":"Data residency question for EU tenants","account":"Orchard Health","stage":"Awaiting acceptance","from":"Tier 1 EMEA","to":"Security desk","owner":"P. Novak","proposed":"Security desk","requested_at":"2026-12-21T09:55Z","accepted_at":null,"promise_at":"2026-12-21T13:00Z","deadline_at":"2026-12-22T09:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 21 09:30","title":"Case opened","detail":"Email from their DPO"},{"id":"h2","at":"Dec 21 09:55","title":"Transfer requested","detail":"P. Novak to Security desk"}]},{"id":"CS-48240","subject":"Refund request on a duplicate annual charge","account":"Copperleaf Retail","stage":"Awaiting acceptance","from":"Tier 1 Americas","to":"Billing","owner":"T. Brooks","proposed":"R. Singh","requested_at":"2026-12-21T10:05Z","accepted_at":null,"promise_at":"2026-12-21T12:30Z","deadline_at":"2026-12-21T18:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 21 09:48","title":"Case opened","detail":"Chat, charge reference supplied"},{"id":"h2","at":"Dec 21 10:05","title":"Transfer requested","detail":"T. Brooks to R. Singh"}]},{"id":"CS-48203","subject":"Export fix not showing in the desktop app","account":"Harbor Dental Group","stage":"Accepted","from":"Tier 1 Americas","to":"Reports engineering","owner":"C. Dubois","proposed":null,"requested_at":"2026-12-21T08:30Z","accepted_at":"2026-12-21T09:05Z","promise_at":"2026-12-21T11:00Z","deadline_at":"2026-12-21T17:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 21 08:30","title":"Transfer requested","detail":"Tier 1 to Reports engineering"},{"id":"h2","at":"Dec 21 09:05","title":"Accepted by C. Dubois","detail":"Reproducing on 4.18.2"}]},{"id":"CS-48177","subject":"Rate limits hit after a plan change","account":"Lumen Analytics","stage":"Accepted","from":"Tier 1 EMEA","to":"Platform team","owner":"A. Haddad","proposed":null,"requested_at":"2026-12-21T06:50Z","accepted_at":"2026-12-21T07:15Z","promise_at":"2026-12-21T14:00Z","deadline_at":"2026-12-22T12:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 21 06:50","title":"Transfer requested","detail":"Tier 1 to Platform team"},{"id":"h2","at":"Dec 21 07:15","title":"Accepted by A. Haddad","detail":"Limits cache suspected"}]},{"id":"CS-48162","subject":"Shared room calendars missing events","account":"Northgate Housing","stage":"Accepted","from":"Tier 2 EMEA","to":"Integrations team","owner":"R. Okafor","proposed":null,"requested_at":"2026-12-20T14:40Z","accepted_at":"2026-12-20T15:30Z","promise_at":"2026-12-21T16:00Z","deadline_at":"2026-12-23T09:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 20 14:40","title":"Transfer requested","detail":"Tier 2 to Integrations team"},{"id":"h2","at":"Dec 20 15:30","title":"Accepted by R. Okafor","detail":"Linked to ENG-1450 follow-up"}]},{"id":"CS-48155","subject":"Bulk user import rejected","account":"Atlas Freight","stage":"Accepted","from":"Tier 1 Americas","to":"Imports team","owner":"J. Moreno","proposed":null,"requested_at":"2026-12-20T10:20Z","accepted_at":"2026-12-20T11:00Z","promise_at":"2026-12-22T10:00Z","deadline_at":"2026-12-22T17:00Z","clock":"Running","waiting_on":null,"history":[{"id":"h1","at":"Dec 20 10:20","title":"Transfer requested","detail":"Tier 1 to Imports team"},{"id":"h2","at":"Dec 20 11:00","title":"Accepted by J. Moreno","detail":"Waiting on a sample file"}]},{"id":"CS-48098","subject":"Sign-in codes delayed for travellers in Brazil","account":"Bluebird Travel","stage":"Waiting externally","from":"Tier 2 Americas","to":"Accounts engineering","owner":"M. Lindqvist","proposed":null,"requested_at":"2026-12-18T13:00Z","accepted_at":"2026-12-18T13:40Z","promise_at":"2026-12-21T15:00Z","deadline_at":null,"clock":"Paused","waiting_on":"Messaging vendor","history":[{"id":"h1","at":"Dec 18 13:40","title":"Accepted by M. Lindqvist","detail":"Carrier delay suspected"},{"id":"h2","at":"Dec 19 10:15","title":"Vendor ticket opened","detail":"Clock paused"}]},{"id":"CS-48120","subject":"Bank transfer not matched to an invoice","account":"Sable & Rowe","stage":"Waiting externally","from":"Tier 1 EMEA","to":"Billing","owner":"R. Singh","proposed":null,"requested_at":"2026-12-19T09:10Z","accepted_at":"2026-12-19T09:45Z","promise_at":"2026-12-22T09:00Z","deadline_at":null,"clock":"Paused","waiting_on":"Customer","history":[{"id":"h1","at":"Dec 19 09:45","title":"Accepted by R. Singh","detail":"Remittance advice requested"},{"id":"h2","at":"Dec 19 09:50","title":"Waiting on the customer","detail":"Clock paused"}]},{"id":"CS-48141","subject":"Custom domain certificate still pending","account":"Kestrel Legal","stage":"Waiting externally","from":"Tier 1 EMEA","to":"Platform team","owner":"A. Haddad","proposed":null,"requested_at":"2026-12-20T08:00Z","accepted_at":"2026-12-20T08:30Z","promise_at":"2026-12-23T09:00Z","deadline_at":null,"clock":"Paused","waiting_on":"Customer","history":[{"id":"h1","at":"Dec 20 08:30","title":"Accepted by A. Haddad","detail":"DNS record missing"},{"id":"h2","at":"Dec 20 08:45","title":"Waiting on the customer","detail":"Clock paused"}]}]}/*sample:end*/;
+/*parts:begin*/
+/* ---- the retrofit's shared parts, the same in every stock View ---- */
+var skEl = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; };
+var skIcon = function (name, tone, label, size) {
+  var i = skEl("pill-icon"); i.setAttribute("name", name);
+  if (tone) i.setAttribute("data-tone", tone);
+  if (label) i.setAttribute("label", label);
+  if (size) i.setAttribute("size", String(size));
+  return i;
+};
+/* A menu under the button that was pressed. Gives the id chosen, or null. */
+var skMenu = function (button, items) {
+  button.setAttribute("aria-expanded", "true");
+  return Promise.resolve().then(function () { return pill.menu({ items: items, anchor: button }); }).catch(function () { return null; }).then(function (id) {
+    button.removeAttribute("aria-expanded");
+    if (document.activeElement === document.body) button.focus();
+    return typeof id === "string" ? id : null;
+  });
+};
+/* An action. `menu`: it opens one, and says so with a chevron. */
+var skButton = function (text, kind, press, o) {
+  var b = skEl("button", "u-btn" + (kind ? " " + kind : "")); b.type = "button";
+  if (o && o.icon) b.append(skIcon(o.icon));
+  b.append(skEl("span", null, text));
+  if (o && o.menu) { b.setAttribute("aria-haspopup", "menu"); b.append(skIcon("chevron-down", null, null, 14)); }
+  if (press) b.addEventListener("click", function () { press(b); });
+  return b;
+};
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
+var skSearch = function (o) {
+  var set = function (on) {
+    o.field.hidden = !on; o.tabs.hidden = on;
+    o.button.setAttribute("aria-expanded", String(on));
+    o.button.setAttribute("aria-label", on ? "Close search" : "Search");
+    o.button.replaceChildren(skIcon(on ? "x" : "search"));
+    if (on) return o.input.focus();
+    if (o.input.value) { o.input.value = ""; o.onInput(""); }
+    o.button.focus();
+  };
+  o.button.addEventListener("click", function () { set(o.field.hidden); });
+  o.input.addEventListener("input", function () { o.onInput(o.input.value); });
+  o.input.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); set(false); } });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
+    e.preventDefault(); set(true);
+  });
+  return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
+};
+/* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
+var skSec = function (into, title, tally) {
+  var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
+  s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
+  t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
+  t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
+  s.append(h, b); into.append(s); return b;
+};
+/* What waits on a decision, first in the detail: one panel, its icon in its tone. */
+var skCall = function (into, tone, icon, title, note) {
+  var c = skEl("section", "u-panel sk-call"), h = skEl("div", "sk-call-h");
+  c.setAttribute("aria-label", title); h.append(skIcon(icon, tone), skEl("span", null, title));
+  if (note) h.append(skEl("small", null, note));
+  c.append(h); into.append(c); return c;
+};
+/* The one thing that needs a look, over the list: a press opens it; Discuss stands beside it. */
+var skAttn = function (into, o) {
+  into.textContent = ""; into.hidden = !o; if (!o) return;
+  var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
+  g.setAttribute("aria-label", o.verb + ": " + o.title);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
+  if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
+};
+/* The View's settings (`pill-customize`): what the member chose, else each one's default. `follow` hears a change. */
+var skPrefs = (function () {
+  var el = document.getElementById("pill-customize"), heard = [];
+  var read = function () {
+    var out = {};
+    try {
+      var c = JSON.parse(el.textContent), v = c.values || {};
+      c.controls.forEach(function (k) { out[k.id] = k.id in v ? v[k.id] : k["default"]; });
+    } catch (e) { /* no block: the View's own defaults */ }
+    return out;
+  };
+  var p = { now: read(), follow: function (fn) { heard.push(fn); } };
+  document.addEventListener("pill:customize", function () { p.now = read(); heard.forEach(function (fn) { fn(p.now); }); });
+  return p;
+})();
+/*parts:end*/
 /* Escalations: explicit handoffs across desks; a transfer stays visible until someone accepts it. Times are UTC. */
 var STAGES = ["Awaiting acceptance", "Accepted", "Waiting externally"];
 var UNTRIAGED = "Not triaged";
@@ -227,23 +292,28 @@ var latestNote = function (r) {
 };
 /* A promise or a deadline as a clock: how long is left or how late it is, then the moment itself. A paused clock counts
    nothing, whatever moment it keeps: it is never running and never late. */
+/* Late is a fault, within two hours a warning. */
+var toneOf = function (d) { return d < 0 ? "fault" : d <= 120 ? "warn" : null; };
+var left = function (d) { return span(d) + (d < 0 ? " late" : ""); };
 var clock = function (label, iso, none, paused) {
-  var m = minOf(iso); if (m === null || paused) return { h: label, n: paused ? "Paused" : none, tone: "gap", s: m === null ? null : at(iso) + " UTC" };
-  var d = m - now(); return { h: label, n: span(d), fw: d < 0 ? "late" : null, s: at(iso) + " UTC" };
+  var m = minOf(iso); if (m === null || paused) return { h: label, n: paused ? "Paused" : none, s: m === null ? null : at(iso) + " UTC" };
+  var d = m - now(); return { h: label, n: left(d), tone: toneOf(d), s: at(iso) + " UTC" };
 };
 var cellClock = function (iso, none, label, paused) {
   var m = minOf(iso), still = paused ? "Paused" : none;
   if (m === null || paused) return { n: still, s: m === null ? null : at(iso), label: label + ": " + still.toLowerCase() + (m === null ? "" : ", " + at(iso) + " UTC") };
-  var d = m - now(); return { n: span(d), fw: d < 0 ? "late" : null, s: at(iso), tone: d < 0 || d <= 60 ? "strong" : "rule", label: label + " " + (d < 0 ? span(d) + " late" : "in " + span(d)) + ", " + at(iso) + " UTC" };
+  var d = m - now(); return { n: left(d), tone: toneOf(d), s: at(iso), label: label + " " + (d < 0 ? span(d) + " late" : "in " + span(d)) + ", " + at(iso) + " UTC" };
 };
+/* A clock that has passed: a promise, or a service deadline that is not paused. */
+var late = function (r) { var p = toPromise(r), d = r.clock === "Paused" ? null : minOf(r.deadline_at); return (p !== null && p < 0) || (d !== null && d < now()); };
 var due2h = function (r) { var p = toPromise(r); return p !== null && p <= 120; };
 var V = {
   slot: "handoffs", store: "escalations_v1", noun: "escalation", nouns: "escalations", label: "Escalations",
   first: "CS-48190", none: "No escalations match", pick: "Pick an escalation",
-  searchShort: "Search escalations", searchLong: "Search case, account, desk, owner\u2026",
   tabs: [["all", "All"], ["awaiting", "Awaiting"], ["accepted", "Accepted"], ["external", "External"]],
   inTab: function (r, t) { return t === "all" || (t === "due" && due2h(r)) || (t === "paused" && r.clock === "Paused") || (t === "awaiting" && r.stage === STAGES[0]) || (t === "accepted" && r.stage === STAGES[1]) || (t === "external" && r.stage === STAGES[2]); },
-  kpis: [["all", "Open"], ["awaiting", "Awaiting acceptance"], ["due", "Updates due in 2h", function (rows) { return rows.filter(due2h).length; }], ["paused", "Clocks paused", function (rows) { return rows.filter(function (r) { return r.clock === "Paused"; }).length; }]],
+  /* What the tabs do not count: each filters too, from the menu. */
+  kpis: [["due", "Updates due in 2h", function (rows) { return rows.filter(due2h).length; }], ["paused", "Clocks paused", function (rows) { return rows.filter(function (r) { return r.clock === "Paused"; }).length; }]],
   sorts: [
     ["stage", "Stage", function (a, b) { return (STAGES.indexOf(a.stage) + 4) % 4 - (STAGES.indexOf(b.stage) + 4) % 4 || pnum(a) - pnum(b); }],
     ["promise", "Next update", function (a, b) { return pnum(a) - pnum(b); }],
@@ -252,37 +322,36 @@ var V = {
   group: function (r) { return r.stage; }, groups: function () { return STAGES.concat([UNTRIAGED]); },
   search: function (r) { return [refOf(r), r.subject, r.account, r.from, r.to, r.owner, r.proposed || ""].join(" "); },
   title: function (r) { return r.subject; },
+  sign: function (r) {
+    return late(r) ? ["alert-circle", "fault", "Late"] : due2h(r) ? ["clock", "warn", "Update due within two hours"] : r.stage === STAGES[0] ? ["user", "info", r.stage] : r.clock === "Paused" ? ["pause", "muted", "Clock paused"] : r.stage === STAGES[1] ? ["check", "muted", r.stage] : ["clock", "muted", r.stage];
+  },
   meta: function (r) {
-    var who = r.stage === STAGES[0] ? j([known(r.owner), r.proposed ? "to " + r.proposed : null], " ") : known(r.owner);
-    return [[refOf(r)], known(r.account), who ? { t: who, few: true } : null, r.stage === STAGES[2] ? (r.waiting_on ? "Waiting on " + r.waiting_on : "Waiting externally") : { t: known(r.to), more: true }, r.clock === "Paused" ? { t: "Clock paused", few: true } : null];
+    var who = r.stage === STAGES[0] && r.proposed ? "To " + r.proposed : known(r.owner);
+    return [known(r.account) || known(r.to) || "No account", { t: who, few: true }, { t: r.stage === STAGES[2] ? (r.waiting_on ? "Waiting on " + r.waiting_on : "Waiting externally") : known(r.to), more: true }, { t: refOf(r), id: true }];
   },
-  side: function (r) {
-    var p = toPromise(r);
-    if (p === null) return [{ t: "No update promised", tone: "gap" }];
-    return [p < 0 ? { t: span(p), fw: "late", tone: "fault", label: "Promised update " + span(p) + " overdue" } : { t: "in " + span(p), tone: p <= 60 ? "strong" : "rule" }, { t: "Update " + at(r.promise_at), label: "Next update promised " + at(r.promise_at) + " UTC" }];
-  },
+  sideHead: "Next update", side: function (r) { return cellClock(r.promise_at, "None", "Next update"); },
   lead: "Case",
   cols: function () {
     return [
-      { h: "Owner", c: function (r) { return { n: known(r.owner) || "\u2013", s: r.stage === STAGES[0] && r.proposed ? "to " + r.proposed : null, tone: known(r.owner) ? "rule" : null, label: known(r.owner) ? "Owner " + r.owner + (r.stage === STAGES[0] && r.proposed ? ", proposed " + r.proposed : "") : "Owner not recorded" }; } },
-      { h: "Next update", c: function (r) { return cellClock(r.promise_at, "None", "Next update"); } },
-      { h: "Deadline", c: function (r) { return cellClock(r.deadline_at, "\u2013", "Service deadline", r.clock === "Paused"); } }
+      { h: "Owner", w: 104, c: function (r) { return { n: known(r.owner) || "\u2013", s: r.stage === STAGES[0] && r.proposed ? "to " + r.proposed : null, label: known(r.owner) ? "Owner " + r.owner + (r.stage === STAGES[0] && r.proposed ? ", proposed " + r.proposed : "") : "Owner not recorded" }; } },
+      { h: "Next update", w: 92, c: function (r) { return cellClock(r.promise_at, "None", "Next update"); } },
+      { h: "Deadline", w: 92, c: function (r) { return cellClock(r.deadline_at, "\u2013", "Service deadline", r.clock === "Paused"); } }
     ];
   },
   source: function () { return [isLive() ? "Times in UTC" : "As of " + at(SAMPLE.as_of) + " UTC"]; },
-  attn: function (rows, api) {
+  attn: function (rows) {
     var r = rows.filter(function (x) { return x.stage === STAGES[0]; }).sort(function (a, b) { return pnum(a) - pnum(b); })[0];
     if (!r) return null;
-    var p = toPromise(r);
-    return { k: "Not accepted", id: refOf(r), w: [p !== null && p < 0 ? { t: "Update " + span(p), fw: "late" } : null, known(r.from) && known(r.to) ? r.from + " to " + r.to : known(r.to) ? "To " + r.to : null, ago(r.requested_at), p !== null && p >= 0 ? "Update due " + at(r.promise_at) : null], acts: [["Inspect", function () { api.pick(r.id, true); }], ["Discuss", function () { api.discuss(r); }, "message"]] };
+    var p = toPromise(r), over = p !== null && p < 0;
+    return { row: r, icon: over ? "alert-circle" : "user", tone: over ? "fault" : "info", title: "Not accepted: " + r.subject, note: [over ? "Update " + span(p) + " late" : p !== null ? "Update due " + at(r.promise_at) : null, known(r.from) && known(r.to) ? r.from + " to " + r.to : known(r.to) ? "To " + r.to : null, ago(r.requested_at), refOf(r)] };
   },
-  idline: function (r) { return [refOf(r), known(r.account)]; },
-  figures: function (r) { return [clock("Next promised update", r.promise_at, "None"), clock("Service deadline", r.deadline_at, "Not supplied", r.clock === "Paused")]; },
+  idline: function (r) { return [refOf(r), known(r.account), r.stage]; },
+  lead0: function (into, r) { figures(into, [clock("Next promised update", r.promise_at, "None"), clock("Service deadline", r.deadline_at, "Not supplied", r.clock === "Paused")]); },
   /* Record acceptance lives in the transfer's own callout; the action row keeps Discuss and Stage on one line. */
-  actions: function (r, api) { return [["Stage \u25be", function () { stageMenu(r, api); }]]; },
+  actions: function (r, api) { return [{ label: "Stage", menu: true, run: function (b) { stageMenu(r, api, b); } }]; },
   callout: function (r, api) {
     if (r.stage !== STAGES[0]) return null;
-    return { head: "Transfer not accepted", lab: ago(r.requested_at), rows: [["From", whole([known(r.from), known(r.owner)])], ["To", whole([known(r.to), r.proposed])], ["Requested", at(r.requested_at) || "Not recorded"]], acts: r.proposed ? [["Record acceptance", function () { accept(r, api); }, null, "file-text"]] : [] };
+    return { tone: "info", icon: "user", head: "Transfer not accepted", lab: ago(r.requested_at), rows: [["From", whole([known(r.from), known(r.owner)])], ["To", whole([known(r.to), r.proposed])], ["Requested", at(r.requested_at) || "Not recorded"]], acts: r.proposed ? [["Record acceptance", function () { accept(r, api); }, null, "check"]] : [] };
   },
   /* A transfer still open says its desks and people in its callout; once taken they are the ledger's. */
   facts: function (r) {
@@ -346,17 +415,24 @@ var move = function (r, to, api) {
   if (to !== STAGES[2] && r.clock === "Paused") f.clock = "Running";
   api.commit(r, f, "Moved to " + to.toLowerCase(), "Recorded in Pill", { cells: f });
 };
-var stageMenu = function (r, api) {
-  api.menu(STAGES.map(function (s) { return { id: s, label: s, disabled: s === r.stage || s === STAGES[0] || (s === STAGES[1] && r.stage === STAGES[0]) }; })).then(function (id) {
-    if (id) move(r, id, api);
-  }).catch(function () {});
+var stageMenu = function (r, api, button) {
+  api.menu(STAGES.map(function (s) { return { id: s, label: s, checked: s === r.stage, disabled: s !== r.stage && (s === STAGES[0] || (s === STAGES[1] && r.stage === STAGES[0])) }; }), button).then(function (id) { if (id) move(r, id, api); });
 };
 
+/* The clocks a detail leads with: a label, its figure, the moment under it. */
+var figures = function (into, all) {
+  var dl = skEl("dl", "sk-figs cs-clocks");
+  all.forEach(function (f) {
+    var w = skEl("div"), n = skEl("dd", "u-tone", f.n); if (f.u) n.append(" ", skEl("small", null, f.u));
+    w.append(skEl("dt", null, f.h), toned(n, f.tone)); if (f.s) w.append(skEl("dd", null, f.s)); dl.append(w);
+  });
+  into.append(dl);
+};
 /* ---- the runtime every support View shares: data, register, inspector, actions ---- */
 var LINKS = {};
 var ROWS = [];
 var MODE = "sample"; /* decided on the first read of the slot; once live, never sample again */
-var state = { q: "", tab: "all", kpi: null, sel: null, sort: V.sorts[0][0], log: {}, patch: {}, partial: 0, partialJoin: false };
+var state = { q: "", tab: skPrefs.now.start || "all", kpi: null, sel: null, sort: skPrefs.now.sort || V.sorts[0][0], sections: skPrefs.now.sections, log: {}, patch: {}, partial: 0, partialJoin: false };
 var memberStore = false; /* sample edits persist only in the viewing member's own store */
 var PAGE_MOST = 5, LOG_MOST = 30;
 function isLive() { return MODE === "live"; }
@@ -365,19 +441,13 @@ function cell(x) { return typeof x === "string" && x.trim() ? x.trim() : null; }
 function dict() { return Object.create(null); }
 /* The host's pickers, menus and confirms, each label clipped to what the bridge takes. */
 function hostSelect(title, options) { return Promise.resolve(pill.select({ title: clip(title, 120), options: options.map(function (o) { return { id: clip(o.id, 200), label: clip(o.label, 200) }; }) })); }
-function hostMenu(items) { return Promise.resolve(pill.menu(items.map(function (i) { var o = { id: clip(i.id, 80), label: clip(i.label, 80) }; if (i.danger) o.danger = true; if (i.disabled) o.disabled = true; return o; }))); }
+/* A menu under its button, or null with nothing in it to choose. */
+function hostMenu(items, button) { return skMenu(button, items.map(function (i) { if (i === "-") return i; var o = { id: clip(i.id, 80), label: clip(i.label, 80) }; ["danger", "disabled", "checked"].forEach(function (k) { if (i[k] !== undefined) o[k] = !!i[k]; }); if (i.hint) o.hint = i.hint; return o; })); }
 function hostConfirm(o) { var x = { title: clip(o.title, 120) }; if (o.body) x.body = clip(o.body, 1000); if (o.confirm) x.confirm = clip(o.confirm, 40); if (o.danger) x.danger = true; return Promise.resolve(pill.confirm(x)); }
 /* Live, a write is confirmed by the host's own sheet; the View asks itself only on the sample. */
 function askFirst(o) { return isLive() ? Promise.resolve(true) : hostConfirm(o).catch(function () { return false; }); }
 function chosen(v) { var one = Array.isArray(v) ? v[0] : v; return typeof one === "string" ? one : one && one.id; }
 function clip(s, n) { s = s === null || s === undefined ? "" : String(s); return s.length > n ? s.slice(0, n - 1) + "\u2026" : s; }
-var el = function (tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
-var icon = function (name) { var i = document.createElement("pill-icon"); i.setAttribute("name", name); i.setAttribute("aria-hidden", "true"); return i; };
-var button = function (label, cls, run, iconName) { var b = el("button", "u-btn" + (cls ? " " + cls : "")); b.type = "button"; if (iconName) b.append(icon(iconName)); b.append(document.createTextNode(label)); b.addEventListener("click", function (e) { e.stopPropagation(); run(); }); return b; };
-var tok = function (s) { var t = el("span", "cs-tok", s.t); if (s.fw) { if (s.t) t.append(document.createTextNode(" ")); t.append(el("span", "cs-fw", s.fw)); } if (s.tone) t.setAttribute("data-tone", s.tone); if (s.label) t.setAttribute("aria-label", s.label); return t; };
-/* A line of facts: words, an id in mono (`[id]`), or a token (`{ t, fw }`); `few` marks one the
-   register's columns say when they show, `more` one a narrow register leaves to the inspector. */
-var parts = function (cls, list) { var w = el("span", cls); list.forEach(function (p) { if (p === null || p === undefined || p === "") return; if (Array.isArray(p)) { w.append(el("span", "u-mono", p[0])); return; } if (typeof p !== "object") { w.append(el("span", null, p)); return; } if (!p.t && !p.fw) return; var t = tok(p); if (p.few) t.setAttribute("data-few", ""); if (p.more) t.setAttribute("data-more", ""); w.append(t); }); return w; };
 var word = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
 var refOf = function (r) { return (r && r.ref) || (r && r.id) || ""; };
 var row = function (id) { return ROWS.filter(function (r) { return r.id === id; })[0] || null; };
@@ -440,256 +510,224 @@ var discuss = function (r) { try { Promise.resolve(pill.discuss(briefOf(V.brief(
 var exportCsv = function (rows, name) { var body = V.csv.rows ? V.csv.rows(rows) : rows.map(V.csv.row); Promise.resolve(pill.export.csv({ filename: name, rows: [V.csv.head].concat(body) })).catch(function () {}); };
 var api = { live: isLive, cell: cell, select: hostSelect, menu: hostMenu, askFirst: askFirst, chosen: chosen, log: log, save: save, set: set, toast: toast, discuss: discuss, commit: commit, writeRow: writeRow, word: word, row: row, rows: function () { return ROWS; }, redraw: function () { redraw(); }, pick: function (id, open) { select(id, open); } };
 
-/* ---- summary strip, source line and the one item waiting ---- */
-var kpis = document.getElementById("cs-kpis");
-var drawKpis = function () {
-  kpis.textContent = "";
-  V.kpis.forEach(function (k) {
-    var n = k[2] ? k[2](ROWS) : count(k[0]);
-    var b = el("button", "cs-kpi"); b.type = "button"; b.setAttribute("aria-pressed", String(state.kpi ? state.kpi === k[0] : state.tab === k[0]));
-    b.append(el("span", "u-num", String(n)), el("span", null, k[1]));
-    b.addEventListener("click", function () { setTab(k[0]); });
-    kpis.append(b);
+/* ---- the bar: tabs, search, and what else sorts or filters ---- */
+var $id = function (id) { return document.getElementById(id); };
+var list = $id("cs-rows"), listEl = $id("cs-list"), none = $id("cs-none"), splitEl = $id("cs-split"), insp = $id("cs-body"), sortBtn = $id("cs-sort"), moreBtn = $id("cs-more");
+var tabsNow = function () { return V.tabs.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
+/* The figures that are no tab: each filters on top of All. */
+var EXTRA = V.kpis;
+var drawBar = function () {
+  var k = EXTRA.filter(function (x) { return x[0] === state.kpi; })[0];
+  bar.update({ tabs: tabsNow(), active: state.tab });
+  sortBtn.setAttribute("aria-pressed", String(!!k)); sortBtn.setAttribute("aria-label", "Sort and filter" + (k ? ": " + k[1] : ""));
+};
+var setTab = function (t) { if (isTab(t)) { state.tab = t; state.kpi = null; } else { state.tab = "all"; state.kpi = t; } drawBar(); drawList(); };
+var bar = pill.ui.tabs($id("cs-tabs"), { label: V.label, tabs: tabsNow(), active: state.tab, onChange: function (t) { setTab(t); } });
+// The tabs hear no change when All is pressed over a figure: they stand there already.
+$id("cs-tabs").addEventListener("click", function () { if (state.kpi) setTab("all"); });
+var search = skSearch({ field: $id("cs-find"), tabs: $id("cs-tabs"), input: $id("cs-q"), button: $id("cs-search"), onInput: function (q) { state.q = q; drawList(); } });
+sortBtn.addEventListener("click", function () {
+  hostMenu(EXTRA.map(function (k) { return { id: "f:" + k[0], label: k[1], hint: String(k[2](ROWS)), checked: (state.kpi || state.tab) === k[0] }; }).concat("-", V.sorts.map(function (s) { return { id: "s:" + s[0], label: s[1], checked: state.sort === s[0] }; })), sortBtn).then(function (id) {
+    if (!id) return;
+    var what = id.slice(2);
+    if (id.charAt(0) === "f") return setTab((state.kpi || state.tab) === what ? "all" : what);
+    state.sort = what; drawList();
   });
-};
-var src = document.getElementById("cs-src");
+});
+$id("cs-csv").addEventListener("click", function () { exportCsv(shown(), V.csv.file); });
+
+/* ---- where the rows are from, and the one item waiting ---- */
+var chip = function (words, tone) { var c = skEl("span", "u-chip", words); c.setAttribute("data-tone", tone); c.setAttribute("data-tint", ""); return c; };
 var drawSrc = function () {
-  src.textContent = "";
-  var p = [isLive() ? "Live" : "Sample data"].concat(V.source(ROWS));
-  if (state.partial) p.push("Partial \u00b7 first " + state.partial + " kept rows");
-  if (state.partialJoin) p.push("Joined rows partial");
-  src.append(parts("cs-src-t", p));
-  src.append(button("Export CSV", "quiet", function () { exportCsv(shown(), V.csv.file); }));
+  var src = $id("cs-src"); src.textContent = "";
+  if (!isLive()) src.append(chip("Sample", "muted"));
+  if (state.partial) src.append(chip("Partial \u00b7 first " + state.partial, "warn"));
+  if (state.partialJoin) src.append(chip("Joined rows partial", "warn"));
+  src.append(skDots(skEl("span"), [isLive() ? "Live" : ""].concat(V.source(ROWS)).filter(Boolean)));
 };
-var attn = document.getElementById("cs-attn");
 var drawAttn = function () {
-  var a = V.attn(ROWS, api);
-  attn.textContent = "";
-  if (!a) { attn.setAttribute("hidden", ""); return; }
-  attn.removeAttribute("hidden");
-  var acts = el("span", "cs-attn-a");
-  a.acts.forEach(function (x) { acts.append(button(x[0], "quiet", x[1], x[2])); });
-  attn.append(parts("cs-attn-k", [a.k]), el("span", "cs-attn-id", a.id), parts("cs-attn-w", a.w), acts);
+  var a = V.attn(ROWS);
+  skAttn($id("cs-attn"), a && { verb: "Inspect", title: a.title, note: a.note.filter(Boolean).join(" \u00b7 "), icon: a.icon, tone: a.tone, open: function () { select(a.row.id, true); }, discuss: function () { discuss(a.row); } });
 };
 
-/* ---- the register ---- */
-var list = document.getElementById("cs-rows");
-/* Columns: on a wide register each fact stands under its own head, a figure over its word; narrower, the same facts are
-   said on the row (`V.side` and the `few` tokens). A View with none, or too many to stand side by side, keeps the row. */
-var heads = document.getElementById("cs-heads");
+/* ---- the list: rows under their columns, or topics by language ---- */
+var toned = function (e, tone) { if (tone && tone !== "muted") e.setAttribute("data-tone", tone); return e; };
+var signOf = function (r) { return skIcon.apply(null, V.sign(r)); };
+/* A fact: words, or `{ t, few, more, id, tone }`: `few` where no column says it, `more` where there is room. */
+var factsLine = function (r) {
+  var m = skEl("span", "sk-m");
+  V.meta(r).forEach(function (f) {
+    if (!f || (typeof f === "object" && !f.t)) return;
+    var s = skEl("span", f.few ? "sk-slim" : f.more ? "sk-wide" : f.id ? "cs-id" : null);
+    if (m.children.length) s.append(skEl("span", "u-sep"), " "); s.append(f.id ? skEl("span", "u-mono", f.t) : f.tone ? toned(skEl("span", "u-tone", f.t), f.tone) : f.t || f); m.append(s);
+  });
+  return m;
+};
+var cellEl = function (c, cls) {
+  var e = skEl("span", "sk-e " + cls); if (c.label) e.setAttribute("aria-label", c.label);
+  e.append(toned(skEl("span", "cs-n", c.n), c.tone)); if (c.s) e.append(toned(skEl("span", "sk-w", c.s), c.stone)); return e;
+};
 var COLS = [];
-var cellEl = function (c) {
-  var e = el("span", "cs-cell"); if (c.tone) e.setAttribute("data-tone", c.tone); if (c.label) e.setAttribute("aria-label", c.label);
-  var line = function (cls, t, fw) { var x = el("span", cls, t); if (fw) { if (t) x.append(document.createTextNode(" ")); x.append(el("span", "cs-fw", fw)); } e.append(x); };
-  line("cs-cell-n", c.n, c.fw); if (c.s || c.sfw) line("cs-cell-s", c.s, c.sfw);
-  return e;
-};
-var drawHeads = function (any) {
-  COLS = any && V.cols ? V.cols() : [];
-  heads.textContent = "";
-  if (!COLS.length) { page.removeAttribute("data-cols"); return; }
-  page.setAttribute("data-cols", "");
-  var w = el("span", "cs-cells"); COLS.forEach(function (c) { w.append(el("span", "cs-head", c.h)); });
-  heads.append(el("span", "cs-head", V.lead), w);
-};
 var rowEl = function (r) {
-  var li = el("div", "cs-row");
-  li.setAttribute("role", "option");
-  li.setAttribute("data-id", r.id);
-  if (V.quiet && V.quiet(r)) li.setAttribute("data-quiet", "");
-  li.setAttribute("aria-selected", String(r.id === state.sel));
-  li.tabIndex = r.id === state.sel ? 0 : -1;
-  var main = el("div", "cs-rm");
-  main.append(el("span", "cs-rt", V.title(r)), parts("cs-rs", V.meta(r)));
-  var side = el("div", "cs-rc");
-  V.side(r).forEach(function (s) { side.append(tok(s)); });
-  li.append(main, side);
-  if (COLS.length) { var cs = el("div", "cs-cells"); COLS.forEach(function (c) { cs.append(cellEl(c.c(r))); }); li.append(cs); }
-  li.append(el("span", "cs-chev", "\u203a"));
-  li.addEventListener("click", function () { select(r.id, true); });
-  return li;
+  var x = skEl("div", "sk-row cs-row"), n = skEl("span", "u-clip"), t = skEl("span", "sk-t", V.title(r));
+  x.setAttribute("role", "option"); x.setAttribute("data-id", r.id); t.title = V.title(r);
+  n.append(t, factsLine(r)); x.append(signOf(r), n);
+  COLS.forEach(function (c) { x.append(cellEl(c.c(r), "cs-cell sk-wide")); });
+  x.append(cellEl(V.side(r), "cs-side sk-slim")); return x;
+};
+var items = function () { return Array.prototype.slice.call(listEl.querySelectorAll(".cs-row")); };
+var idOf = function (x) { return x.getAttribute("data-id"); };
+// One row is Tab's: the one chosen, else the first.
+var mark = function () {
+  var all = items(), stop = all.filter(function (x) { return idOf(x) === state.sel; })[0] || all[0];
+  if (V.mark) return V.mark(all);
+  all.forEach(function (x) { x.setAttribute("aria-selected", String(idOf(x) === state.sel)); x.tabIndex = x === stop ? 0 : -1; });
 };
 var moved = false;
-/* The list, and the inspector too when a filter moved the selection off its row. */
 var drawList = function () { renderList(); if (moved) { moved = false; drawInsp(); } };
 var renderList = function () {
-  var rows = shown();
-  list.textContent = "";
-  drawHeads(rows.length > 0);
-  if (!rows.length) { list.append(el("p", "cs-none", V.none)); return; }
-  if (!rows.some(function (r) { return r.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; moved = true; }
-  if (V.group && state.tab === "all" && state.sort === V.sorts[0][0]) {
-    V.groups().forEach(function (g) {
-      var in_g = rows.filter(function (r) { return V.group(r) === g; });
-      if (!in_g.length) return;
-      var h = el("div", "cs-grp"); h.setAttribute("role", "presentation"); h.append(el("span", null, g), el("span", "u-num", String(in_g.length)));
-      list.append(h);
-      in_g.forEach(function (r) { list.append(rowEl(r)); });
-    });
-    return;
-  }
-  rows.forEach(function (r) { list.append(rowEl(r)); });
+  var rows = shown(), heads = $id("cs-heads");
+  COLS = V.cols(); list.textContent = ""; heads.textContent = "";
+  none.hidden = !!rows.length; none.textContent = V.none; heads.hidden = !!V.draw || !rows.length;
+  if (rows.length && !V.draw) list.setAttribute("role", "listbox"); else list.removeAttribute("role");
+  if (rows.length && !rows.some(function (r) { return r.id === state.sel; }) && !narrow()) { state.sel = rows[0].id; moved = true; }
+  if (V.draw) { V.draw(rows); mark(); return; }
+  $id("cs").style.setProperty("--cs-cols", COLS.map(function (c) { return "max(" + c.w + "px, calc(var(--u-fs) * " + (c.w / 13).toFixed(1) + "))"; }).join(" "));
+  heads.append(skEl("span"), skEl("span", null, V.lead)); COLS.forEach(function (c) { heads.append(skEl("span", "sk-wide", c.h)); }); heads.append(skEl("span", "sk-slim", V.sideHead));
+  if (V.group && state.tab === "all" && !state.kpi && state.sort === V.sorts[0][0]) V.groups().forEach(function (g) {
+    var here = rows.filter(function (r) { return V.group(r) === g; }), h = skEl("div", "sk-gh"), l = skEl("span", null, g);
+    if (!here.length) return;
+    h.setAttribute("role", "presentation"); l.append(skEl("span", "u-group-n", String(here.length))); h.append(l); list.append(h);
+    here.forEach(function (r) { list.append(rowEl(r)); });
+  });
+  else rows.forEach(function (r) { list.append(rowEl(r)); });
+  mark();
 };
-var items = function () { return Array.prototype.slice.call(list.querySelectorAll(".cs-row")); };
+var focusRow = function () { var now = listEl.querySelector('.cs-rows [aria-selected="true"], .sk-cell[aria-current="true"], .u-wrow[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); } };
 var step = function (by) {
-  var all = items(); if (!all.length) return;
-  var at = all.findIndex(function (x) { return x.getAttribute("data-id") === state.sel; });
-  var to = all[Math.max(0, Math.min(all.length - 1, at + by))];
-  select(to.getAttribute("data-id"), false);
-  var now = list.querySelector('.cs-row[aria-selected="true"]'); if (now) { now.focus(); now.scrollIntoView({ block: "nearest" }); }
+  var all = V.order ? V.order() : items().map(idOf);
+  if (!all.length) return;
+  var at = all.indexOf(state.sel); if (at < 0) at = items().indexOf(document.activeElement);
+  select(all[Math.max(0, Math.min(all.length - 1, at + by))], false); focusRow();
 };
-list.addEventListener("keydown", function (e) {
+listEl.addEventListener("click", function (e) {
+  var x = e.target && e.target.closest && e.target.closest(".cs-row"); if (!x) return;
+  if (V.pressed) V.pressed(e.target); select(idOf(x), true);
+});
+listEl.addEventListener("keydown", function (e) {
+  var x = e.target.closest && e.target.closest(".cs-row"); if (!x || (V.across && V.across(e))) return;
   if (e.key === "ArrowDown") { e.preventDefault(); step(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); step(-1); }
-  else if (e.key === "Enter") { e.preventDefault(); if (state.sel) select(state.sel, true); }
+  else if (e.key === "Enter" && !e.target.closest("button")) { e.preventDefault(); select(idOf(x), true); }
 });
 
-/* ---- the inspector ---- */
-var insp = document.getElementById("cs-insp");
-var moreMenu = function (r) {
-  var extra = V.more ? V.more(r, api) : [];
-  var menu = [{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export " + V.noun + " CSV" }].concat(extra.map(function (x) { return { id: x.id, label: x.label, danger: !!x.danger, disabled: !!x.disabled }; }));
-  hostMenu(menu).then(function (id) {
+/* ---- the detail ---- */
+/* Beside Discuss: `{ label, menu, run(button) }`. A button stays while its words do. */
+var acts = [], drawnActs = "";
+var drawActs = function (r) {
+  var at = $id("cs-acts"), all = [{ label: "Discuss", icon: "message", run: function () { discuss(row(state.sel)); } }].concat(r ? V.actions(r, api) : []), as = all.map(function (a) { return a.label; }).join("|");
+  acts = all; if (as === drawnActs) return;
+  drawnActs = as; at.textContent = "";
+  all.forEach(function (a, i) { at.append(skButton(a.label, i ? "quiet" : "pri", function (b) { acts[i].run(b); }, { icon: a.icon, menu: a.menu })); });
+};
+moreBtn.addEventListener("click", function () {
+  var r = row(state.sel); if (!r) return;
+  // At 350px the third action hides, so with one pane the menu has it too.
+  var extra = (narrow() && acts[2] ? [{ id: "act", label: acts[2].label, run: function () { acts[2].run(moreBtn); } }] : []).concat(V.more ? ["-"].concat(V.more(r, api)) : []);
+  hostMenu([{ id: "copy", label: "Copy summary" }, { id: "csv", label: "Export " + V.noun + " CSV" }].concat(extra), moreBtn).then(function (id) {
     if (id === "copy") Promise.resolve(pill.clipboard.write(V.summary(r))).then(function (ok) { toast(ok ? "Summary copied" : "Copy did not work"); });
     else if (id === "csv") exportCsv([r], String(refOf(r)).toLowerCase().replace(/[^a-z0-9_-]+/g, "-") + ".csv");
     else extra.forEach(function (x) { if (x.id === id) x.run(); });
-  }).catch(function () {});
-};
-/* A quiet action inside the inspector, `[label, run, what, icon]`: `what` names its row to a screen reader. */
-var act = function (x) { var b = button(x[0], "quiet cs-act", x[1], x[3]); if (x[2]) b.setAttribute("aria-label", x[0] + ": " + x[2]); if (x[3]) b.setAttribute("data-icon", ""); return b; };
-/* A section: its name and count together, then what it says of all its rows, or the one action on all of them. */
-var section = function (label, n, note, acts) {
-  var s = el("section", "u-insp-sec"), h = el("div", "u-insp-sec-h"), l = el("span", "u-insp-lab cs-lab", label);
-  if (n !== undefined) l.append(el("span", "cs-lab-n", String(n)));
-  h.append(l); if (note) h.append(el("span", "u-insp-lab cs-note", note)); (acts || []).forEach(function (x) { h.append(act(x)); });
-  s.append(h); return s;
-};
-/* The clocks an inspector leads with: a label, its figure at the summary strip's size, the moment under it. */
-var figures = function (list) {
-  var dl = el("dl", "cs-figs");
-  list.forEach(function (f) {
-    var w = el("div"), n = el("dd", "cs-fig-n", f.n); if (f.tone) n.setAttribute("data-tone", f.tone);
-    if (f.u) n.append(el("span", "cs-fig-u", f.u)); if (f.fw) n.append(el("span", "cs-fw", f.fw));
-    w.append(el("dt", null, f.h), n); if (f.s) w.append(el("dd", "cs-fig-s", f.s));
-    dl.append(w);
   });
-  return dl;
+});
+/* `[label, run, what, icon]`: `what` names its row to a screen reader. */
+var act = function (x, kind) { var b = skButton(x[0], kind === undefined ? "quiet" : kind, x[1], { icon: x[3] }); if (x[2]) b.setAttribute("aria-label", x[0] + ": " + x[2]); return b; };
+var pairs = function (into, rows) {
+  var dl = skEl("dl", "sk-dl");
+  rows.forEach(function (f) { var dd = skEl("dd"); if (Array.isArray(f[1])) f[1].forEach(function (v, i) { if (i) dd.append(", "); dd.append(skEl("span", "cs-nw", v)); }); else dd.textContent = String(f[1]); dl.append(skEl("dt", null, f[0]), dd); });
+  into.append(dl);
 };
-var drawSub = function (s) {
-  var li = el("div", "cs-sub");
-  var m = el("div", "cs-sub-m"); m.append(el("span", "cs-sub-t", s.t), parts("cs-sub-s", s.s || []));
-  var a = el("div", "cs-sub-a");
-  (s.toks || []).forEach(function (t) { a.append(tok(t)); });
-  (s.acts || []).forEach(function (x) { a.append(act(x)); });
-  li.append(m, a);
-  return li;
+/* A line of a section: `{ icon, tone, t, s, state, acts }`; with no icon, words alone. */
+var subEl = function (x) {
+  var li = skEl("li", "cs-sub"), w = skEl("span", null, x.t), a = skEl("span", "cs-sub-a"), under = (x.s || []).filter(Boolean);
+  if (under.length) w.append(skDots(skEl("small", "cs-dots"), under));
+  if (!x.icon) { li.setAttribute("data-plain", ""); li.append(w); return li; }
+  if (x.state) a.append(toned(skEl("span", "u-tone", x.state), x.tone));
+  (x.acts || []).forEach(function (y) { a.append(act(y)); });
+  li.append(skIcon(x.icon, x.tone, x.state || x.says), w, a); return li;
 };
+var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
 var drawInsp = function () {
-  insp.textContent = "";
-  var r = row(state.sel);
-  if (!r) { insp.append(el("p", "cs-none", V.pick)); return; }
-  var bar = el("div", "cs-pbar");
-  var more2 = button("\u22ef", "quiet cs-more", function () { moreMenu(r); }); more2.setAttribute("aria-label", "More for " + refOf(r));
-  bar.append(button("\u2039 All " + V.nouns, "quiet", function () { back(); }), el("span", "cs-pid", refOf(r)), more2);
-  var head = el("header", "u-insp-head cs-ih");
-  var line = el("div", "u-insp-meta");
-  V.idline(r).forEach(function (p) { if (p) line.append(el("span", null, p)); });
-  var more = button("\u22ef", "quiet cs-more", function () { moreMenu(r); }); more.setAttribute("aria-label", "More for " + refOf(r));
-  line.append(more);
-  var acts = el("div", "u-insp-acts");
-  var sec = V.actions(r, api);
-  acts.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  sec.forEach(function (x) { acts.append(button(x[0], "quiet", x[1])); });
-  head.append(line, el("h2", "u-insp-title", V.title(r)), acts);
-  insp.append(bar, head);
-  if (V.figures) insp.append(figures(V.figures(r)));
+  var r = row(state.sel), sign = $id("cs-sign");
+  // What the member folded stays folded.
+  var shut = Array.prototype.map.call(insp.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
+  insp.textContent = ""; sign.textContent = ""; $id("cs-title").textContent = r ? V.title(r) : V.pick;
+  moreBtn.hidden = $id("cs-foot").hidden = !r; drawActs(r);
+  if (!r) {
+    // Gone from its source while open on one pane: back to the list.
+    if (narrow() && splitEl.getAttribute("data-show") === "detail") {
+      var had = document.activeElement, first = items()[0]; split.show("list");
+      if (first && had && had.closest && had.closest("#cs-insp")) first.focus();
+    }
+    return;
+  }
+  sign.append(signOf(r)); moreBtn.setAttribute("aria-label", "More for " + refOf(r));
+  insp.append(skDots(skEl("p", "sk-lead"), V.idline(r).filter(Boolean)));
+  if (V.lead0) V.lead0(insp, r);
   var c = V.callout ? V.callout(r, api) : null;
   if (c) {
-    var call = el("section", "cs-call");
-    var ch = el("div", "cs-call-h"); ch.append(parts("cs-call-k", [c.head])); if (c.lab) ch.append(el("span", "u-insp-lab", c.lab));
-    var dl = el("dl", "cs-call-r");
-    c.rows.forEach(function (x) {
-      var dd = el("dd");
-      if (Array.isArray(x[1])) x[1].forEach(function (v, i) { if (i) dd.append(document.createTextNode(", ")); dd.append(el("span", "cs-nw", v)); });
-      else dd.textContent = String(x[1]);
-      dl.append(el("dt", null, x[0]), dd);
-    });
-    call.append(ch, dl);
-    if (c.acts && c.acts.length) { var ca = el("div", "cs-call-a"); c.acts.forEach(function (x) { ca.append(act(x)); }); call.append(ca); }
-    insp.append(call);
+    var box = skCall(insp, c.tone, c.icon, c.head, c.lab); pairs(box, c.rows);
+    if (c.acts && c.acts.length) { var ca = skEl("div", "sk-acts"); c.acts.forEach(function (x) { ca.append(act(x, "")); }); box.append(ca); }
   }
   (V.sections ? V.sections(r, api) : []).forEach(function (s) {
-    /* With nothing in it, a section is its heading and that word, on one line. */
-    var some = s.subs.length > 0, box = section(s.label, some ? s.n : undefined, some ? s.note : s.empty || "None", s.acts);
-    if (some) { var ul = el("div", "cs-subs"); s.subs.forEach(function (x) { ul.append(drawSub(x)); }); box.append(ul); }
-    insp.append(box);
+    var some = s.subs.length > 0, at = skSec(insp, s.label, some ? [s.n === undefined ? "" : String(s.n), s.note].filter(Boolean).join(" \u00b7 ") : s.empty || "None"), ul = skEl("ul", "cs-subs");
+    if (some) { ul.setAttribute("aria-label", s.label); s.subs.forEach(function (x) { ul.append(subEl(x)); }); at.append(ul); }
+    if (s.acts && s.acts.length) { var sa = skEl("div", "sk-acts"); s.acts.forEach(function (x) { sa.append(act(x, "")); }); at.append(sa); }
   });
+  if (shows("details")) pairs(skSec(insp, "Details"), V.facts(r));
   var LK = r.links || LINKS;
   if (LK.thread || LK.outcome) {
-    var ls = section("Linked in Pill");
-    var rowsL = el("div", "u-insp-links");
+    var links = skEl("div", "u-insp-links");
     [["Discussion", LK.threadTitle, "thread", LK.thread], ["Outcome", LK.outcomeTitle, "outcome", LK.outcome]].forEach(function (l) {
       if (!l[3]) return;
-      var b = el("button", "u-insp-link"); b.type = "button";
-      b.append(el("span", null, l[0]), el("span", null, l[1] || l[0]), el("span", null, "\u203a"));
+      var b = skEl("button", "u-insp-link"); b.type = "button";
+      b.append(skEl("span", null, l[0]), skEl("span", null, l[1] || l[0]), skIcon("chevron-right", null, null, 14));
       b.addEventListener("click", function () { Promise.resolve(pill.open({ kind: l[2], id: l[3] })).catch(function () {}); });
-      rowsL.append(b);
+      links.append(b);
     });
-    ls.append(rowsL); insp.append(ls);
+    skSec(insp, "Linked in Pill").append(links);
   }
-  var fs = section("Details");
-  var facts = el("dl", "u-insp-kv");
-  V.facts(r).forEach(function (f) { var w = el("div"); w.append(el("dt", null, f[0]), el("dd", null, f[1])); facts.append(w); });
-  fs.append(facts); insp.append(fs);
-  var evs = historyOf(r);
-  var hs = section(V.historyLabel || "History", undefined, evs.length ? null : "None recorded");
-  if (evs.length) { var tl = el("div"); hs.append(tl); pill.ui.timeline(tl, { label: (V.historyLabel || "History") + " for " + refOf(r), events: evs }); }
-  insp.append(hs);
-  var foot = el("div", "u-actionbar cs-pfoot");
-  foot.append(button("Discuss", "pri", function () { discuss(r); }, "message"));
-  if (sec[0]) foot.append(button(sec[0][0], "quiet", sec[0][1]));
-  insp.append(foot);
+  if (shows("history")) {
+    var evs = historyOf(r), name = V.historyLabel || "History", hs = skSec(insp, name, evs.length ? String(evs.length) : "None recorded");
+    if (evs.length) pill.ui.timeline(hs, { label: name + " for " + refOf(r), events: evs });
+  }
+  Array.prototype.forEach.call(insp.querySelectorAll(".u-isec-t"), function (t) { if (shut.indexOf(t.textContent) >= 0) t.click(); });
 };
 
 /* ---- the frame of it all ---- */
-var page = document.getElementById("cs");
-var split = pill.ui.splitPane(document.getElementById("cs-split"), { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: 860, backButton: false, show: "list" });
-var narrow = function () { return document.getElementById("cs-split").hasAttribute("data-stack"); };
-var markNarrow = function () { if (narrow()) page.setAttribute("data-narrow", ""); else page.removeAttribute("data-narrow"); };
-markNarrow();
-addEventListener("resize", markNarrow);
-var esc = function (s) { return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"); };
-var back = function () { page.removeAttribute("data-detail"); split.show("list"); var s = state.sel && list.querySelector('.cs-row[data-id="' + esc(state.sel) + '"]'); if (s) s.focus(); };
+var split = pill.ui.splitPane(splitEl, { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: V.stack || 860, show: "list", onBack: function () {
+  // Once the kit has looked for a row.
+  Promise.resolve().then(focusRow);
+} });
+var narrow = function () { return splitEl.hasAttribute("data-stack"); };
 var select = function (id, openIt) {
-  state.sel = id;
-  items().forEach(function (x) { var on = x.getAttribute("data-id") === id; x.setAttribute("aria-selected", String(on)); x.tabIndex = on ? 0 : -1; });
-  drawInsp();
-  if (insp.scrollTo) insp.scrollTo({ top: 0 });
-  if (narrow() && openIt) { page.setAttribute("data-detail", ""); split.show("detail"); }
+  state.sel = id; mark();
+  drawInsp(); insp.scrollTop = 0;
+  if (narrow() && openIt) { split.show("detail"); if (document.activeElement !== document.body) $id("cs-back").focus(); }
 };
-var tabsNow = function () { return V.tabs.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
-var bar = pill.ui.filterBar(document.getElementById("cs-filter"), {
-  label: V.label, placeholder: narrow() ? V.searchShort : V.searchLong, shortcut: "/",
-  tabs: tabsNow(), active: "all",
-  onChange: function (s) { var t = s.tab || "all"; if (t !== state.tab) state.kpi = null; state.q = s.query; state.tab = t; drawKpis(); drawList(); }
-});
-/* A summary figure that is a tab selects it; one that is not filters on top of All, its tab bar left on All. */
-var setTab = function (t) { if (isTab(t)) { state.tab = t; state.kpi = null; } else { state.tab = "all"; state.kpi = t; } bar.update({ active: state.tab }); drawKpis(); drawList(); };
-var sortBtn = button("Sort: " + V.sorts[0][1] + " \u25be", "quiet cs-sort", function () {
-  hostSelect("Sort " + V.nouns, V.sorts.map(function (s) { return { id: s[0], label: s[1] }; })).then(function (v) {
-    var id = chosen(v);
-    var s = V.sorts.filter(function (x) { return x[0] === id; })[0]; if (!s) return;
-    state.sort = s[0]; sortBtn.lastChild.textContent = "Sort: " + s[1] + " \u25be"; drawList();
-  }).catch(function () {});
-});
-document.getElementById("cs-filter").append(sortBtn);
-var redraw = function () { moved = false; if (state.sel && !row(state.sel)) state.sel = null; if (!state.sel && ROWS[0] && !narrow()) state.sel = ROWS[0].id; bar.update({ tabs: tabsNow() }); drawKpis(); drawSrc(); drawAttn(); drawList(); moved = false; drawInsp(); split.update({}); markNarrow(); };
+var redraw = function () { moved = false; if (state.sel && !row(state.sel)) state.sel = null; if (!state.sel && ROWS[0] && !narrow()) state.sel = ROWS[0].id; drawBar(); drawSrc(); drawAttn(); drawList(); moved = false; drawInsp(); split.update({}); };
+var shape = function () { return narrow() + "," + (V.shape ? V.shape() : ""); }, was = shape();
+addEventListener("resize", function () { var now = shape(); if (now !== was) { was = now; drawList(); drawInsp(); } });
+// A setting changed while open: that one alone.
+var prefs = skPrefs.now;
+skPrefs.follow(function (p) { if (p.start !== prefs.start) { state.tab = p.start; state.kpi = null; } if (p.sort !== prefs.sort) state.sort = p.sort; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j") { e.preventDefault(); step(1); }
   else if (e.key === "k") { e.preventDefault(); step(-1); }
-  else if (e.key === "d") { var r = row(state.sel); if (r) { e.preventDefault(); discuss(r); } }
+  // An arrow's move is told late in a grouped list: `d` is of the row lit.
+  else if (e.key === "d") { var lit = listEl.querySelector('.u-wrow[aria-selected="true"]'), r = row(lit ? lit.getAttribute("data-key") : state.sel); if (r) { e.preventDefault(); discuss(r); } }
 });
 
 /* ---- the slots: the View's own table decides live; shared slots are joined only by ids its rows name ---- */

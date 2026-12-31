@@ -21,9 +21,13 @@
 //!   read-only. No offer pins, connects, binds a slot or makes a View.
 //! - **Updates.** A built-in View whose template the hub now ships newer, in
 //!   a kit it offers, is said by `view_offer.updates` and brought to it by
-//!   `view_offer.update`, when the member asks: the one way here that
-//!   publishes. Compare-and-set on the View's live version, and never a View
-//!   edited since (forked).
+//!   `view_offer.update`, when the member asks. Where the hub offers it
+//!   (`stock_view_edits`) an edited one is said too, looked at first with
+//!   `view_offer.update_check`, and brought to it with its edits
+//!   (`keep_edits`) where none clashes and the result passes what every
+//!   publish does; and `view_offer.reset` puts any back as shipped. The ways
+//!   here that publish: each compare-and-set on the View's live version, and
+//!   none ever sets an edit aside unasked.
 //! - **One lease.** At most one card per member and scope, and at most one
 //!   unsolicited impression per scope every seven days, shared with every
 //!   other proactive path ([`ViewOffers::try_claim_proactive_lease`]).
@@ -40,7 +44,7 @@ use std::sync::{Arc, Mutex};
 
 use pill_proto::view_offers::{
     ViewOfferAnswer, ViewOfferCard, ViewOfferCurrentArgs, ViewOfferErrorCode, ViewOfferEvaluateArgs, ViewOfferPreviewArgs, ViewOfferRespondArgs, ViewOfferScope, ViewOfferSignals, ViewOfferUpdateArgs,
-    ViewOfferUpdatesArgs,
+    StockViewMerge, StockViewUpdate, StockViewUpdateCheck, ViewOfferResetArgs, ViewOfferUpdateCheckArgs, ViewOfferUpdatesArgs,
 };
 use pill_proto::{Actor, Ask, AskState, ChangeOf, Member, MemberId, PartSpec, Project, ProjectState, Rejected, SidebarPage, Thread, ThreadState};
 use serde_json::{json, Value};
@@ -272,40 +276,144 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         "view_offer.updates" => {
             let _: ViewOfferUpdatesArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            let registry = offers.registry();
-            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry, kit)).collect();
+            let (registry, edits) = (offers.registry(), way.sidebar_pages.updates_edited());
+            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry, kit, edits)).collect();
             Ok(json!({ "updates": updates }))
         }
         "view_offer.update" => {
             let asked: ViewOfferUpdateArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            let refused = |code: ViewOfferErrorCode, message: &str| Ok(json!({ "ok": false, "code": code, "message": message }));
-            let Some(page) = views_of(record, member).await?.into_iter().find(|page| page.id == asked.page) else {
-                return refused(ViewOfferErrorCode::NotFound, "no such View here");
-            };
-            if page.version != asked.expected_version {
-                return refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again");
+            if asked.keep_edits && !way.sidebar_pages.updates_edited() {
+                return Err(crate::sidebar_pages::STOCK_VIEW_EDITS_NOT_OFFERED.into());
             }
-            let registry = offers.registry();
-            let update = crate::stock_views::update_of(&page, registry, kit);
-            let spec = page.origin.as_ref().and_then(|origin| crate::stock_views::find(registry, &origin.template_id));
-            let (Some(update), Some(spec)) = (update, spec) else {
-                return refused(ViewOfferErrorCode::Invalid, "this View has no update to take");
+            let page = match live(record, member, &asked.page, asked.expected_version).await? {
+                Ok(page) => page,
+                Err(refused) => return Ok(refused),
+            };
+            let Some((update, spec)) = update_for(&offers, &way.sidebar_pages, &page) else {
+                return Ok(refused(ViewOfferErrorCode::Invalid, "this View has no update to take"));
+            };
+            let to = update.to.clone();
+            let publish = if !update.edited {
+                spec.upgrade(page.id.clone())
+            } else if !asked.keep_edits {
+                return Ok(refused(ViewOfferErrorCode::Invalid, "this View was edited: keep its edits (`keep_edits`), or reset it"));
+            } else {
+                let (check, carried) = checked(&way.sidebar_pages, &page, spec, update).await?;
+                let Some((html, slots)) = carried else { return Ok(needs_agent(check)) };
+                if html == spec.html && slots == spec.contracts() && page.actions.is_empty() {
+                    // The newer version has every edit already: nothing of
+                    // the member's own is left in it.
+                    spec.upgrade(page.id.clone())
+                } else {
+                    let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..spec.carry(page.id.clone(), html, slots) };
+                    return Ok(match way.publish_stock_view(publish).await {
+                        // Nobody has seen this page yet: said, where it was
+                        // not run either.
+                        Ok((_, checked)) => json!({ "ok": true, "to": to, "checked": checked }),
+                        // It did not run, or a rule the check does not hold it
+                        // to refused it.
+                        Err(Rejected::Invalid { reason }) => needs_agent(StockViewUpdateCheck { merge: StockViewMerge::Refused, why: Some(reason), ..check }),
+                        Err(why) => refusal(why)?,
+                    });
+                }
             };
             // The record compares the version again as it publishes: an edit
             // made since the read above is kept, never set aside.
-            let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..spec.upgrade(page.id) };
+            let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..publish };
             match way.publish_stock_view(publish).await {
-                Ok(_) => Ok(json!({ "ok": true, "to": update.to })),
-                Err(Rejected::Conflict { .. }) => refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again"),
-                // Deleted, or moved to a sidebar its template is not for,
-                // since the read above.
-                Err(Rejected::NotFound { .. }) => refused(ViewOfferErrorCode::NotFound, "no such View here"),
-                Err(Rejected::Invalid { reason }) => refused(ViewOfferErrorCode::Invalid, &reason),
-                Err(why) => Err(why.to_string()),
+                Ok(_) => Ok(json!({ "ok": true, "to": to })),
+                Err(why) => refusal(why),
+            }
+        }
+        "view_offer.update_check" => {
+            let asked: ViewOfferUpdateCheckArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            if !way.sidebar_pages.updates_edited() {
+                return Err(crate::sidebar_pages::STOCK_VIEW_EDITS_NOT_OFFERED.into());
+            }
+            let page = match live(record, member, &asked.page, asked.expected_version).await? {
+                Ok(page) => page,
+                Err(refused) => return Ok(refused),
+            };
+            let Some((update, spec)) = update_for(&offers, &way.sidebar_pages, &page) else {
+                return Ok(refused(ViewOfferErrorCode::Invalid, "this View has no update to take"));
+            };
+            let (check, _) = checked(&way.sidebar_pages, &page, spec, update).await?;
+            Ok(json!({ "ok": true, "check": check }))
+        }
+        "view_offer.reset" => {
+            let asked: ViewOfferResetArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
+            if !way.sidebar_pages.updates_edited() {
+                return Err(crate::sidebar_pages::STOCK_VIEW_EDITS_NOT_OFFERED.into());
+            }
+            let page = match live(record, member, &asked.page, asked.expected_version).await? {
+                Ok(page) => page,
+                Err(refused) => return Ok(refused),
+            };
+            let (reset, to) = match crate::stock_views::reset_of(&page, offers.registry(), kit) {
+                Ok(reset) => reset,
+                Err(why) => return Ok(refused(ViewOfferErrorCode::Invalid, &why)),
+            };
+            let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..reset };
+            match way.publish_stock_view(publish).await {
+                Ok(_) => Ok(json!({ "ok": true, "to": to })),
+                Err(why) => refusal(why),
             }
         }
         _ => Err(format!("`{name}` is no View offer read")),
     }
+}
+
+/// An answer that nothing was done, and why.
+fn refused(code: ViewOfferErrorCode, message: &str) -> Value {
+    json!({ "ok": false, "code": code, "message": message })
+}
+
+/// What the member is told of a publish the hub or the record refused.
+fn refusal(why: Rejected) -> Result<Value, String> {
+    Ok(match why {
+        Rejected::Conflict { .. } => refused(ViewOfferErrorCode::Conflict, MOVED_ON),
+        // Deleted, or moved to a sidebar its template is not for, since it
+        // was read.
+        Rejected::NotFound { .. } => refused(ViewOfferErrorCode::NotFound, NOT_HERE),
+        Rejected::Invalid { reason } => refused(ViewOfferErrorCode::Invalid, &reason),
+        why => return Err(why.to_string()),
+    })
+}
+
+const MOVED_ON: &str = "the View changed since: read it again";
+const NOT_HERE: &str = "no such View here";
+
+/// The answer to an update whose edits did not go onto it by themselves:
+/// nothing was published, and what an agent needs to carry them.
+fn needs_agent(check: StockViewUpdateCheck) -> Value {
+    let mut said = refused(ViewOfferErrorCode::NeedsAgent, "its edits do not go onto the new version by themselves");
+    said["check"] = json!(check);
+    said
+}
+
+/// A View the member sees, live at the version it was read at, or the answer
+/// that it is not.
+async fn live(record: &Record, member: &MemberId, page: &pill_proto::SidebarPageId, version: u32) -> Result<Result<SidebarPage, Value>, String> {
+    let Some(found) = views_of(record, member).await?.into_iter().find(|found| found.id == *page) else {
+        return Ok(Err(refused(ViewOfferErrorCode::NotFound, NOT_HERE)));
+    };
+    if found.version != version {
+        return Ok(Err(refused(ViewOfferErrorCode::Conflict, MOVED_ON)));
+    }
+    Ok(Ok(found))
+}
+
+/// The update a View has, and the stock View it is to.
+fn update_for(offers: &ViewOffers, pages: &crate::sidebar_pages::SidebarPages, page: &SidebarPage) -> Option<(StockViewUpdate, &'static StockViewSpec)> {
+    let registry = offers.registry();
+    let update = crate::stock_views::update_of(page, registry, pages.kit(), pages.updates_edited())?;
+    Some((update, crate::stock_views::find(registry, &page.origin.as_ref()?.template_id)?))
+}
+
+/// [`crate::stock_views::check`], off the async runtime.
+async fn checked(pages: &crate::sidebar_pages::SidebarPages, page: &SidebarPage, spec: &'static StockViewSpec, update: StockViewUpdate) -> Result<(StockViewUpdateCheck, Option<(String, Vec<pill_proto::ViewContractSlot>)>), String> {
+    let (pages, page) = (pages.clone(), page.clone());
+    tokio::task::spawn_blocking(move || crate::stock_views::check(&pages, &page, spec, update)).await.map_err(|err| err.to_string())
 }
 
 /// Every View (never a pin) a member sees, on Home's sidebar or a live

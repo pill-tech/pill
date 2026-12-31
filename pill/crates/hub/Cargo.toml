@@ -72,6 +72,10 @@ thiserror.workspace = true
 # One switch added to a Codex `config.toml` a member wrote, the rest kept as
 # they wrote it (`settings::harness_upgrades`).
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Line diffs of two pages, for a member's edits of a built-in View carried to
+# a newer version (`stock_view_merge`). The version the repository's other
+# workspaces link; it has no dependencies of its own.
+similar = "2.7"
 # `job.output`'s `grep`: a line filter, linear in what it reads; already in
 # the lock through pill-files and pill-plugin.
 regex = "1"

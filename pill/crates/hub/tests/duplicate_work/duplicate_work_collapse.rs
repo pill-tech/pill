@@ -2798,6 +2798,246 @@ async fn parallel_sibling_audits_are_never_told_to_stand_down() {
     world.stop().await;
 }
 
+/// A coordinator and two helpers it starts untitled on one request, on one
+/// model, asked at one instant and running before either is named.
+async fn untitled_twins(world: &mut World) -> (String, String, Vec<String>) {
+    untitled_twins_on(world, [REQUEST, REQUEST]).await
+}
+
+/// [`untitled_twins`], each asked in words of its own.
+async fn untitled_twins_on(world: &mut World, asks: [&str; 2]) -> (String, String, Vec<String>) {
+    let project = world.project("Shop");
+    let coordinator = world.drive(&project, "Release coordinator");
+    world.run(&coordinator, UNRELATED).await;
+    world.clock.advance(MINUTE);
+    let mut pair = Vec::new();
+    for _ in 0..2 {
+        let made = world.as_thread(&coordinator).created("thread.create", json!({ "title": "", "project": project, "harness": "a-harness", "parent": { "thread": coordinator, "as": "helper" } }));
+        pair.push(made);
+    }
+    for (thread, ask) in pair.iter().zip(asks) {
+        world.as_thread(&coordinator).done("thread.send", json!({ "thread": thread, "text": ask }));
+    }
+    for thread in &pair {
+        let turn = world.take_turn(thread, 0).await;
+        assert!(active_block(&turn).is_none(), "asked together: {:?}", turn.message.context);
+    }
+    world.quiet().await;
+    let (harness, model, effort) = SOL;
+    for thread in &pair {
+        world
+            .change_thread(thread, move |row| {
+                row.harness = Some(harness.into());
+                row.model = Some(model.into());
+                row.effort = Some(effort.into());
+            })
+            .await;
+    }
+    (project, coordinator, pair)
+}
+
+/// Who named a thread, and whether that was the hub.
+async fn named_by(world: &World, thread: &str) -> (pill_proto::NamedBy, bool) {
+    let key = thread.to_owned();
+    let row = world.hub.record.read(move |store| store.find::<pill_proto::Thread>(&key)).await.unwrap().expect("the thread's row");
+    (row.named_by, row.title_by_hub)
+}
+
+/// The two threads as the matcher reads them now.
+async fn twin_works(world: &World, project: &str, pair: &[String]) -> (ActiveWork, ActiveWork) {
+    let (of, now, remembered) = (project.parse::<ProjectId>().unwrap(), world.clock.now(), world.hub.remembered_requests().clone());
+    let view = world.hub.record.read(move |store| pill_hub::stale_work::narrow_view(store, &remembered, &of, &[], true, now)).await.unwrap();
+    let work = |thread: &String| view.work.get(&thread_id(thread)).unwrap_or_else(|| panic!("{thread} is not at work")).clone();
+    (work(&pair[0]), work(&pair[1]))
+}
+
+/// The hub names a thread, as its Naming model does once a turn runs.
+async fn hub_names(world: &World, thread: &str, title: &str, round: &str) {
+    let rename = pill_proto::command::Command::ThreadRename(pill_proto::command::ThreadRename { thread: thread_id(thread), title: title.into() });
+    world.hub.record.hub(format!("title-model:{thread}:{round}"), rename).await.unwrap();
+    assert_eq!(named_by(world, thread).await, (pill_proto::NamedBy::Hive, true), "{thread}");
+}
+
+/// Two names for one request, each naming what the other does not.
+const TWIN_NAMES: [&str; 2] = ["Checkout coupon rounding", "Cart coupon totals"];
+
+/// The twins' titles are nobody's choice: they are one request still.
+fn still_one_request(a: &ActiveWork, b: &ActiveWork) {
+    assert!(!a.explicit_title && !b.explicit_title, "nobody chose {:?} nor {:?}", a.title, b.title);
+    assert!(!distinct_sibling_titles(a, b, &none()) && !distinct_sibling_helpers(a, b, &none()));
+    same_request_both_ways(a, b);
+}
+
+/// The twins' titles were each given to them: two slices.
+fn two_slices(a: &ActiveWork, b: &ActiveWork) {
+    assert!(a.explicit_title && b.explicit_title && distinct_sibling_titles(a, b, &none()), "{:?} / {:?}", a.title, b.title);
+    apart_both_ways(a, b);
+}
+
+/// itm_01MAFARKGJNE9G9BT7MHDEAS4G end to end (#51723 Review 1 P2-1): two
+/// helpers a coordinator starts untitled, on one model, on one request, are
+/// named by the hub's Naming model once they run, each its own way. Those
+/// names are nobody's choice (`Thread::title_by_hub`): the two are still
+/// the same request, and one claiming the work stands the other down.
+/// Titles the coordinator gives, or each registers itself, still keep them
+/// apart, though the hub names the threads after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn untitled_siblings_the_naming_model_names_apart_still_collapse() {
+    let mut world = World::start("duplicate-work-hub-named-siblings").await;
+    let (project, coordinator, pair) = untitled_twins(&mut world).await;
+
+    // Named, and registered by the record, from their first words alone.
+    for thread in &pair {
+        assert_eq!(named_by(&world, thread).await, (pill_proto::NamedBy::Auto, false), "{thread}");
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    assert!(same_sibling_parent(&a, &b) && !distinct_execution_target(&a, &b));
+    still_one_request(&a, &b);
+
+    // The model names each its own way: still one request.
+    for (thread, title) in pair.iter().zip(TWIN_NAMES) {
+        hub_names(&world, thread, title, "first").await;
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    assert_eq!([a.title.as_str(), b.title.as_str()], TWIN_NAMES, "their registrations took the names");
+    still_one_request(&a, &b);
+    // The premise: taken as given, the same two titles set them apart.
+    let given = |work: &ActiveWork| ActiveWork { explicit_title: true, ..work.clone() };
+    two_slices(&given(&a), &given(&b));
+
+    // So one claiming the work stands the other down, once.
+    let item = world.item(&project, ITEM, &[]);
+    world.claim(&pair[0], &item);
+    let id = thread_id(&pair[1]);
+    let steer = world
+        .until("the sibling's stand-down", |frame| match frame {
+            HubFrame::Steer(steer) if steer.thread == id && steer.message.text.contains(DUPLICATE) => Some(steer.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(steer.message.text.contains("Stand down"), "{}", steer.message.text);
+    world.quiet().await;
+    assert_eq!((world.stand_downs(&pair[0]).len(), world.stand_downs(&pair[1]).len()), (0, 1));
+
+    // The coordinator giving the very same titles chose them: two slices.
+    for (thread, title) in pair.iter().zip(TWIN_NAMES) {
+        world.as_thread(&coordinator).done("thread.rename", json!({ "thread": thread, "title": title }));
+        assert_eq!(named_by(&world, thread).await, (pill_proto::NamedBy::Hive, false), "{thread}");
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    two_slices(&a, &b);
+
+    // Named by the hub again, they are one again; registering what each
+    // does under a title of its own, they are two, though the hub names
+    // the threads otherwise after.
+    for (thread, title) in pair.iter().zip(TWIN_NAMES) {
+        hub_names(&world, thread, title, "second").await;
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    still_one_request(&a, &b);
+    let own = ["Case 101", "Case 102"];
+    for (n, (thread, title)) in pair.iter().zip(own).enumerate() {
+        world.as_thread(thread).done("thread.register", json!({ "title": title, "short_desc": REQUEST, "focus_paths": [format!("shop/part-{n}.rs")] }));
+        hub_names(&world, thread, "Other hub title", "third").await;
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    assert_eq!([a.title.as_str(), b.title.as_str()], own, "their own registrations keep their titles");
+    two_slices(&a, &b);
+
+    world.stop().await;
+}
+
+/// Review 1 P2-2 (#59993): the twins the hub named apart each register what
+/// they do with no title, as an agent does past its first registration:
+/// neither chose a title, so they are one request still, however many such
+/// updates come, on paths of their own or none. Registering under the
+/// hub's very title chooses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn untitled_registrations_never_set_hub_named_siblings_apart() {
+    let mut world = World::start("duplicate-work-untitled-registrations").await;
+    let (project, _, pair) = untitled_twins(&mut world).await;
+    for (thread, title) in pair.iter().zip(TWIN_NAMES) {
+        hub_names(&world, thread, title, "first").await;
+    }
+
+    for (round, words) in [REQUEST, PARAPHRASE].into_iter().enumerate() {
+        world.clock.advance(SECOND);
+        for (n, thread) in pair.iter().enumerate() {
+            world.as_thread(thread).done("thread.register", json!({ "title": "", "short_desc": words, "focus_paths": [format!("shop/part-{n}-{round}.rs")] }));
+            assert_eq!(named_by(&world, thread).await, (pill_proto::NamedBy::Hive, true), "{thread}, update {round}");
+        }
+        let (a, b) = twin_works(&world, &project, &pair).await;
+        assert_eq!([a.title.as_str(), b.title.as_str()], TWIN_NAMES, "update {round}");
+        still_one_request(&a, &b);
+    }
+    // On no paths: such a thread is no one's duplicate by its words, and
+    // its title is nobody's choice all the same.
+    for thread in &pair {
+        world.as_thread(thread).done("thread.register", json!({ "title": "", "short_desc": REQUEST, "focus_paths": [] }));
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    assert!(a.registered_no_paths && b.registered_no_paths);
+    assert!(!a.explicit_title && !b.explicit_title && !distinct_sibling_titles(&a, &b, &none()));
+
+    // Each registering under the very title the hub gave it chose it.
+    for (n, (thread, title)) in pair.iter().zip(TWIN_NAMES).enumerate() {
+        world.as_thread(thread).done("thread.register", json!({ "title": title, "short_desc": REQUEST, "focus_paths": [format!("shop/part-{n}.rs")] }));
+        assert_eq!(named_by(&world, thread).await, (pill_proto::NamedBy::Hive, false), "{thread}");
+    }
+    let (a, b) = twin_works(&world, &project, &pair).await;
+    two_slices(&a, &b);
+
+    world.stop().await;
+}
+
+/// #60355: the same in the other order. Each twin, asked in other words,
+/// registers with no title before the Naming model answers, so its
+/// registration keeps its first words whatever the hub names the thread;
+/// or one does and the other only after. Nobody chose those words either:
+/// one request still, at once and after another untitled update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn untitled_registrations_before_the_hub_names_never_set_siblings_apart() {
+    // One request in two wordings, and two names for it, each saying a
+    // word the other does not: as titles, they would set the twins apart.
+    const ASKS: [&str; 2] = [REQUEST, "Fix the coupon rounding bug in the cart totals at payment"];
+    const NAMES: [&str; 2] = ["Checkout coupon rounding", "Payment coupon totals"];
+    for (order, before) in [("both before", [true, true]), ("one before", [true, false])] {
+        let mut world = World::start(&format!("duplicate-work-untitled-{}", order.replace(' ', "-"))).await;
+        let (project, _, pair) = untitled_twins_on(&mut world, ASKS).await;
+        let untitled = |world: &World, n: usize, round: usize| {
+            world.as_thread(&pair[n]).done("thread.register", json!({ "title": "", "short_desc": ASKS[n], "focus_paths": [format!("shop/part-{n}-{round}.rs")] }));
+        };
+        for n in (0..2).filter(|n| before[*n]) {
+            untitled(&world, n, 0);
+            assert_eq!(named_by(&world, &pair[n]).await, (pill_proto::NamedBy::Auto, false), "{order}: {n}");
+        }
+        let (a, b) = twin_works(&world, &project, &pair).await;
+        still_one_request(&a, &b);
+
+        for (thread, title) in pair.iter().zip(NAMES) {
+            hub_names(&world, thread, title, "first").await;
+        }
+        let (a, b) = twin_works(&world, &project, &pair).await;
+        assert_ne!(a.title, NAMES[0], "{order}, the premise: its registration keeps its first words");
+        assert_eq!(b.title == NAMES[1], !before[1], "{order}: {}", b.title);
+        still_one_request(&a, &b);
+        // The premise: taken as given, the two titles set them apart.
+        let given = |work: &ActiveWork| ActiveWork { explicit_title: true, ..work.clone() };
+        assert!(distinct_sibling_titles(&given(&a), &given(&b), &none()), "{order}: {:?} / {:?}", a.title, b.title);
+
+        for round in 1..3 {
+            world.clock.advance(SECOND);
+            for (n, thread) in pair.iter().enumerate() {
+                untitled(&world, n, round);
+                assert_eq!(named_by(&world, thread).await, (pill_proto::NamedBy::Hive, true), "{order}: {n}, update {round}");
+            }
+            let (a, b) = twin_works(&world, &project, &pair).await;
+            still_one_request(&a, &b);
+        }
+        world.stop().await;
+    }
+}
+
 // ======================================= bursts (itm_01MAFXSKHYD5857DZAHBZ40MCM)
 
 /// Threads of one project asking for a few kinds of work in several words,

@@ -1059,7 +1059,8 @@ exits "a check that cannot run fails" 1 env TMPDIR="$pn/scratch" here="$pn/stop"
 says_text "  ... saying why" "$tmp/err" "$pnt.tar.gz: check-macos-app: stopped for a reason"
 ps_not "  ... without what passed" "$tmp/err" "ok   one thing"
 exits "a tarball that is not there fails" 1 env TMPDIR="$pn/scratch" here="$here" bash -c '. "$1"; packed_node_app "$2"' _ "$tmp/packed-node-app.sh" "$pn/t/none/$pnt.tar.gz"
-says_text "  ... in tar's words" "$tmp/err" "No such file"
+# GNU tar's words, or bsdtar's (macOS's).
+check "  ... in tar's words" grep -Eq "^build-release.sh: $pnt.tar.gz: .*(No such file|Failed to open)" "$tmp/err"
 pnclean "  ... its folder gone after"
 # package.sh's own tarball (GNU tar, gtar on macOS), its app's modes lost on
 # the way in: packed 0755 again, and passed as packed.

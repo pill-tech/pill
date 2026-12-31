@@ -1,7 +1,8 @@
 // The `secrets.pill.link` form for one unlock (VP-2; wiki `security/vault-password-unlock`): what is asked for (the item,
 // what it is used for and where, a purchase's amount, a card saved on file and what that risks), who asks, then the Vault password (or the recovery key) with
 // Unlock & Allow, or Deny. A wrong one leaves the link good for its other tries, each on a line of its own with the same
-// token, and says how many are left, where the hub tells it. Nothing typed is kept: the field is emptied as the press is taken.
+// token: the form then says how many are left, where the hub tells it, and the item as it is by then. Nothing typed is
+// kept: the field is emptied as the press is taken.
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -26,6 +27,9 @@ export const isSpendUnlock = (spec: Pick<SecretIntakeSpec, "action" | "amount">)
 export const isCardSaveUnlock = (spec: Pick<SecretIntakeSpec, "card_save">): boolean => !!spec.card_save && typeof spec.card_save === "object";
 
 const said = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** The item's own name: its label, else the card it is, else its name as a title. */
+export const unlockItem = (spec: Pick<SecretIntakeSpec, "label" | "card_label" | "name">): string => spec.label || spec.card_label || itemTitle(spec.name);
 
 /** What an unlock is of, as rows: only what the hub said. Who asks may be a thread's title, which its agent words: one line
  *  of what is seen, as on a card's share (`CardApproveForm.tsx`), and no row where nothing of it is. */
@@ -70,15 +74,18 @@ export function VaultUnlockForm(props: {
   const [why, setWhy] = createSignal("");
   /** The last press was a no: what is said is of it. A no is no try, so none are said beside it; the count is kept. */
   const [denied, setDenied] = createSignal(false);
+  /** What is asked for as the hub last said it: a refusal that leaves the link good brings it again, whole, as the item is
+   *  by then. Never a part of it alone: its kind, its names and what a yes is for go together. */
+  const [told, setTold] = createSignal<SecretIntakeSpec | null>(null);
+  const spec = () => told() ?? props.spec;
   /** The tries left as the hub's last answer told them: undefined before any, null where it told none or was lost. */
   const [left, setLeft] = createSignal<number | null | undefined>(undefined);
   const tries = () => triesLeft(left(), props.spec.attempts_remaining);
-  const save = () => isCardSaveUnlock(props.spec);
-  const spend = () => !save() && isSpendUnlock(props.spec);
+  const save = () => isCardSaveUnlock(spec());
+  const spend = () => !save() && isSpendUnlock(spec());
   /** A yes that is more than one use of an item: the heading says what, so no chip says the use. */
   const approves = () => save() || spend();
-  const kind = () => kindOf(props.spec.secret_kind);
-  const item = () => props.spec.label || props.spec.card_label || itemTitle(props.spec.name);
+  const kind = () => kindOf(spec().secret_kind);
 
   const go = async (deny: boolean) => {
     if (busy()) return;
@@ -104,6 +111,7 @@ export function VaultUnlockForm(props: {
       const again = e.spec;
       // Good no more, or never here: said in the form's place. Told to wait, or not read, the link is as good as it was.
       if (no.why !== "wait" && no.why !== "unread" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words ? { word: no.words } : /expired/i.test(e.message) ? { over: "expired" } : { word: say("fault.refused") });
+      if (again) setTold(again);
       if (again) setLeft(again.attempts_remaining ?? null);
       // A no that was not taken is still to be said: never as an unlock's, nor with the password asked for.
       if (deny) return void setWhy(no.words || say("share.refusal.notSent"));
@@ -118,25 +126,25 @@ export function VaultUnlockForm(props: {
         {say(save() ? "unlock.cardSave" : spend() ? "unlock.purchase" : "unlock.title")}
       </h1>
       <Show when={spend()}>
-        <p class="vf-amount vf-num">{moneyWords(props.spec.amount, props.spec.currency)}</p>
+        <p class="vf-amount vf-num">{moneyWords(spec().amount, spec().currency)}</p>
       </Show>
       <dl class="vf-kv">
         <div class="vf-r">
           <dt>{say(kind() === "card" ? "row.card" : "row.item")}</dt>
           <dd class="vf-item">
-            <span class="vf-item-n">{item()}</span>
+            <span class="vf-item-n">{unlockItem(spec())}</span>
             {/* One group: beside the name where both fit, else under it whole. A card's row says its kind already. */}
-            <Show when={kind() !== "card" || (!approves() && actionWords(props.spec.action))}>
+            <Show when={kind() !== "card" || (!approves() && actionWords(spec().action))}>
               <span class="vf-item-c">
                 <Show when={kind() !== "card"}>
                   <span class="u-chip">{kindWord(kind())}</span>
                 </Show>
-                <Show when={!approves() && actionWords(props.spec.action)}>{(w) => <span class="u-chip">{w()}</span>}</Show>
+                <Show when={!approves() && actionWords(spec().action)}>{(w) => <span class="u-chip">{w()}</span>}</Show>
               </span>
             </Show>
           </dd>
         </div>
-        <For each={unlockFacts(props.spec)}>
+        <For each={unlockFacts(spec())}>
           {([k, v]) => (
             <div class="vf-r">
               <dt>{k}</dt>
@@ -144,10 +152,10 @@ export function VaultUnlockForm(props: {
             </div>
           )}
         </For>
-        <Show when={props.spec.expires_at}>
+        <Show when={spec().expires_at}>
           <div class="vf-r">
             <dt>{say("row.link")}</dt>
-            <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
+            <dd class="vf-num">{expiresWords(spec().expires_at, props.now)}</dd>
           </div>
         </Show>
       </dl>

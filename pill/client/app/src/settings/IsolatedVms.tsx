@@ -28,7 +28,7 @@ import { Confirm } from "./Overlay";
 import { useReachRows, usedByWords } from "./Reach";
 import { useTargets } from "./PlaceTargetPicker";
 import { connectionOf } from "./Devices";
-import { RUNS_FAIL, hubLabel } from "./placesWords";
+import { RUNS_FAIL, awaySaid, awayWord, hubLabel, machineHealth } from "./placesWords";
 import { OVER_SAID, RUNS_FAIL_SAID, TIER_NAME, capsOf, cpuOptions, fitCaps, fits, limitsOf, memoryOptions, presetsOf, tierOf, vmCountOptions, vmStand } from "./vmCaps";
 import type { Caps, StandToken, Tier, VmStand } from "./vmCaps";
 import { wholeWriter } from "./writeLane";
@@ -60,7 +60,9 @@ const vms = shared(() => {
   const health = useRow("health", () => "workspace");
   const machines = createMemo(() => rows.rows().filter(isMachine));
   const ws = () => workspace()[0];
-  const online = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name))?.up === true;
+  const online = (n: Row) => machineHealth(health(), n)?.up === true;
+  /** Why one that is not online is away, as its State on Places says it. */
+  const away = (n: Row) => awaySaid(awayWord(machineHealth(health(), n)));
   const defaultTarget = () => str(ws()?.default_target) || null;
 
   const [capacity, setCapacity] = createSignal<Map<string, Row> | null>(null, { ownedWrite: true });
@@ -88,7 +90,7 @@ const vms = shared(() => {
   /** `v`: its settings as a page last sent them, where its row is still behind. */
   const standOf = (n: Row, v: VmView = vmOf(n)): VmStand => vmStand(v, limitsOf(capacityOf(str(n.id))), { isDefault: defaultTarget() === `vm:${str(n.id)}`, online: online(n) });
   const nameOf = (n: Row | null | undefined) => (n && str(n.id) === str(ws()?.local_node) ? hubLabel(str(n.name)) : str(n?.name)) || t("settingsInline.projectPage.machine");
-  return { loaded: rows.loaded, machines, ws, online, defaultTarget, settled, capacityOf, standOf, nameOf };
+  return { loaded: rows.loaded, machines, ws, online, away, defaultTarget, settled, capacityOf, standOf, nameOf };
 });
 
 /** A machine's facts as its row ends: none until what it can give is known. */
@@ -583,7 +585,7 @@ function Overview(props: { go: GoTo }): JSX.Element {
         <LRows>
           <For each={vms().machines()} keyed={(n) => str(n.id)}>
             {(n) => {
-              const facts = (): StandToken[] => (vms().online(n()) ? factsOf(n()) : [{ text: t("settings.deviceConnections.offline") }, ...factsOf(n()).filter((t) => t.text === RUNS_FAIL_SAID())]);
+              const facts = (): StandToken[] => (vms().online(n()) ? factsOf(n()) : [{ text: vms().away(n()) }, ...factsOf(n()).filter((t) => t.text === RUNS_FAIL_SAID())]);
               return (
                 <LRow
                   name={vms().nameOf(n())}
@@ -663,7 +665,7 @@ function says(): string {
   if (w.length > 1) return t("settings.isolatedVms.needAttention", { n: w.length });
   if (w.length) return w[0]!;
   if (all.length > 1) return t("settings.isolatedVms.ofOn", { n: all.filter((n) => d.online(n) && d.standOf(n).state === "on").length, n2: all.length });
-  return d.online(all[0]!) ? d.standOf(all[0]!).tokens.map((t) => t.text).join(factComma()) : t("settings.deviceConnections.offline");
+  return d.online(all[0]!) ? d.standOf(all[0]!).tokens.map((t) => t.text).join(factComma()) : d.away(all[0]!);
 }
 
 /** A machine's rows, as search finds them. */

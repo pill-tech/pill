@@ -585,6 +585,18 @@ async fn a_flood_on_a_slow_line_lags_and_recovers_cleanly() {
         }
     }
     assert!(live, "the flood never ended, or its terminal never went on live");
+    // Live, it stays so: what it says next comes with no `Lagged` before it,
+    // nor behind it (the status answers on the terminal's own lane).
+    let (before, lags) = hub.seen(|seen| (events_of(seen, &flood).count(), told_lagged(seen, &flood)));
+    keys.type_in(&hub, &flood, "echo still-live-$((6*7))\r");
+    let id = flood.clone();
+    hub.wait("the second echo, or told it lagged", SOON, move |seen| {
+        let tail: Vec<TerminalEventKind> = events_of(seen, &id).skip(before).cloned().collect();
+        (text_of(&tail).contains("still-live-42") || told_lagged(seen, &id) > lags).then_some(())
+    })
+    .await;
+    status_of(&hub, &flood).await;
+    assert_eq!(hub.seen(|seen| told_lagged(seen, &flood)), lags, "it lagged again once live");
     assert_eq!(hub.seen(|seen| seen.hellos.len()), 1, "the line was given up after it backed up");
 }
 

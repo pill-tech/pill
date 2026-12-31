@@ -383,7 +383,8 @@ html[data-u-at="desk"] .plc2 .pls-nodes .nds>li.ndr+li.ndr{border-top:0}
 .plc2 .pls-nodes .nds .ndf-k{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .plc2 .pls-nodes .nds .ndf-v{color:var(--u-text);font:var(--u-t-val,var(--u-t-ui));white-space:nowrap}
 .plc2 .pls-nodes .nds .ndf-v.num{font-variant-numeric:tabular-nums}
-.plc2 .pls-nodes .nds>li.ndr.is-off :is(.pnm .an,.ndf-v){color:var(--u-text-2)}
+/* A machine that is away or off keeps its name at full strength, as every other page does: its State says why. */
+.plc2 .pls-nodes .nds>li.ndr.is-off .ndf-v{color:var(--u-text-2)}
 .plc2 .pls-nodes .nds .pac{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;white-space:nowrap}
 /* Narrow (the settings column under 580): each machine one flat row, its facts under its name, each fact's name before
    its value, its actions on a line of their own. */

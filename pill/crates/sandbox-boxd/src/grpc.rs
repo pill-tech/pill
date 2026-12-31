@@ -16,7 +16,7 @@
 //! minute before it expires.
 
 use crate::held;
-use crate::net::{network, next_data, open, HttpClient, Net};
+use crate::net::{network, next_data, open, HttpClient, Net, CONNECT};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::{HeaderMap, Request};
@@ -499,7 +499,7 @@ impl Boxd {
         check_base(&console)?;
         let dir = std::env::var_os(JWT_DIR_VAR).filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let cache = Some(JwtCache::new(jwt_cache_path(&dir, &console, key)));
-        Ok(Boxd { net: Net::new()?, base, console, key: key.to_owned(), jwt: RefCell::new(None), cached: Cell::new(false), cache, taken: Cell::new(false) })
+        Ok(Boxd { net: Net::new(CONNECT)?, base, console, key: key.to_owned(), jwt: RefCell::new(None), cached: Cell::new(false), cache, taken: Cell::new(false) })
     }
 
     /// The JWT kept and held dropped: boxd refused it.
@@ -517,8 +517,9 @@ impl Boxd {
 
     /// Whether boxd may have taken the last call, so one that failed with no
     /// answer may have been done all the same. Not when it never left (the
-    /// key's exchange failed, no connection was made), nor when a web page
-    /// refused it.
+    /// key's exchange failed, or no connection was made within [`CONNECT`]),
+    /// nor when a web page refused it. A call whose own time ran out first,
+    /// still connecting, may have been.
     pub fn may_have_taken(&self) -> bool {
         self.taken.get()
     }
@@ -679,6 +680,35 @@ mod tests {
             let mock = MockApi::start(move |_| reply.clone());
             assert_eq!(asked(&mock.url), want, "{:?}", mock.seen());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connection_that_hangs_is_none_made() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::fd::AsRawFd;
+        // A port that drops what connects to it: its queue cut to the least
+        // and filled, never accepted from.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // SAFETY: a listening socket this test holds, asked to listen again.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let addr = listener.local_addr().unwrap();
+        let queued: Vec<TcpStream> = (0..16).map_while(|_| TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()).collect();
+        assert!(queued.len() < 16, "the port still takes connections");
+        let asked = |connect: Duration, within: Duration| {
+            let mut boxd = Boxd::new(&format!("http://{addr}"), "bxd_test_key_0123456789").unwrap();
+            boxd.net = Net::new(connect).unwrap();
+            boxd.cache = None;
+            *boxd.jwt.borrow_mut() = Some("a.b.c".into());
+            let began = Instant::now();
+            let err = boxd.unary("CreateVm", Vec::new(), within).unwrap_err();
+            assert!(err.is_transient(), "{err}");
+            (boxd.may_have_taken(), began.elapsed())
+        };
+        let (taken, took) = asked(Duration::from_millis(300), Duration::from_secs(20));
+        assert!(!taken && took < Duration::from_secs(10), "{taken} {took:?}");
+        // The call's own time out first: not known, so it may have been.
+        assert!(asked(Duration::from_secs(20), Duration::from_millis(500)).0);
     }
 
     #[test]

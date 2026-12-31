@@ -6,14 +6,17 @@
 // finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `low` (1440x800, mouse), `narrow` (360x740,
 // finger), `slim` (320x568, finger), `short` (740x300, finger, the page at its foot) and `zoomed` (320x256, mouse, at
 // its foot too) when asked for, but for the shots where an answer must stand still as it fails, which are drawn at them
-// always. Each frame is measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom
-// it goes to the largest words on it (the assistant its hub names, with its picture where it has one and no mark where
-// it has none; the hub, where it names none), the hub's id always shown, no corner open under its band, the Vault's
-// forms where the page connected and their fields as tall as their answers, no focus ring and a tone on each button the
-// keyboard reaches; the findings go to `audit.json`, any is a failure (exit 1).
+// always. So are `turned` (360x740), `turned-375` (375x667) and `turned-390` (390x844), a phone opened on its side and
+// then turned upright, and `magnified` (320x256), a desktop window opened at 1280x1024 and then zoomed to 400%: each is
+// laid out as a page opened at that width, keeps what was typed, and goes back as it is turned back. Each frame is
+// measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the largest
+// words on it (the assistant its hub names, with its picture where it has one and no mark where it has none; the hub,
+// where it names none), the hub's id always shown, no corner open under its band, the Vault's forms where the page
+// connected and their fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the
+// findings go to `audit.json`, any is a failure (exit 1).
 //
 //   npx vite build -c vite.secrets.config.ts && CHROME=/path/to/chrome node test/secret-form-shots.mjs --out /tmp/shots
-//     [--frames desk,low,tablet,phone,narrow,slim,short,zoomed] [--modes ink,paper] [--only card,card-filled,card-done]
+//     [--frames desk,low,tablet,phone,narrow,slim,short,zoomed,turned,turned-375,turned-390,magnified] [--modes ink,paper] [--only card,card-filled,card-done]
 //     [--each-focus]: every control drawn with the keyboard on it, not the primary alone
 
 import { spawn } from "node:child_process";
@@ -49,7 +52,12 @@ const FRAMES = [
   { name: "short", key: "short", width: 740, height: 300, finger: true, asked: true, foot: true, back: true },
   // A desktop window at 400%, at its foot too: the keyboard goes back up to answers out of view, over which the line is.
   { name: "zoomed", key: "zoomed", width: 320, height: 256, finger: false, asked: true, foot: true, back: true },
-].filter((f) => list("frames", "desk,low,tablet,phone,narrow,slim,short,zoomed").includes(f.key));
+  // Opened wide (`from`), then turned or zoomed with the form up and its password typed.
+  { name: "turned", key: "turned", width: 360, height: 740, finger: true, asked: true, from: { width: 740, height: 360 } },
+  { name: "turned-375", key: "turned-375", width: 375, height: 667, finger: true, asked: true, from: { width: 667, height: 375 } },
+  { name: "turned-390", key: "turned-390", width: 390, height: 844, finger: true, asked: true, from: { width: 844, height: 390 } },
+  { name: "magnified", key: "magnified", width: 320, height: 256, finger: false, asked: true, foot: true, back: true, from: { width: 1280, height: 1024 } },
+].filter((f) => list("frames", "desk,low,tablet,phone,narrow,slim,short,zoomed,turned,turned-375,turned-390,magnified").includes(f.key));
 /** Whether a shot is drawn at a frame: at one drawn only when asked for, those that must stand still there. */
 const drawnAt = (f, shot) => !f.asked || shot.still || argv.includes("--frames");
 const MODES = list("modes", "ink,paper");
@@ -110,6 +118,7 @@ const UNREAD = "the hub could not read this request: try again";
 const PRESS = (choice) => ({ click: `[data-choice="${choice}"]` });
 const TOLD = { see: '.vf-err:not([hidden]), .vpf-why:not([hidden]), [data-state="fault"]' };
 const CARD_PASSWORD = { type: "not a real one", in: "#cs-password" };
+const NOW_A_CARD = { secret_kind: "card", card_label: "Visa 4242", action: "card_fill", attempts_remaining: 2 };
 const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
 // A key's shape alone: `PRK1` and thirteen groups of four.
@@ -138,6 +147,11 @@ const SHOTS = [
   { name: "unlock", rows: { "Asked by": "Trip planner" }, spec: UNLOCK },
   { name: "unlock-typed", spec: UNLOCK, steps: [TYPED] },
   { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
+  // Its item changed while the link was open: said as it is by then, whole, beside the tries left; one with no label, by its card.
+  { name: "unlock-refreshed", rows: { Card: "Airline cardFill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: "Airline card" } }] },
+  { name: "unlock-refreshed-unnamed", rows: { Card: "Visa 4242Fill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: null } }] },
+  // Kept as last told by an answer that says nothing of it.
+  { name: "unlock-refreshed-untold", rows: { Card: "Airline cardFill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: "Airline card" } }, { ok: false, error: UNREAD }] },
   // Opened with two tries left, one used, then the count not read (`secret_intake.rs`, `spec`): no number is said, not the
   // two it came with nor the one of before; and the hub's next count is said again.
   { name: "unlock-unread", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again", replies: [LAST_TRY, { ok: false, error: UNREAD, spec: { attempts_remaining: null } }] },
@@ -360,6 +374,8 @@ const MEASURE = `(() => {
 /** Each control's looks, by its place among them; and which has the focus, with the ring the browser would draw round it. */
 const LOOKS = `[...document.querySelectorAll(".vf-page :is(button, input, textarea)")].map((c) => { const s = getComputedStyle(c); return s.backgroundColor + " " + s.color; })`;
 const FOCUSED = `(() => { const c = document.activeElement, s = getComputedStyle(c); const at = [...document.querySelectorAll(".vf-page :is(button, input, textarea)")].indexOf(c); return { at, button: c.matches("button"), pri: c.matches(".u-btn.pri"), name: c.getAttribute("aria-label") || c.textContent.trim() || c.id, ring: s.outlineStyle === "none" || !parseFloat(s.outlineWidth) ? "" : s.outline, seen: c.matches(":focus-visible") }; })()`;
+/** Which layout the page is drawn in, by its own class and by its root's word for what floats over it. */
+const LAYOUT = `(document.querySelector(".vf-page").matches(".phn") ? "phone" : "desk") + " " + document.documentElement.dataset.uAt`;
 /** The answer that has the focus, and whether its name is all in the view with nothing drawn over it; none, null. */
 const ANSWER_ON = `(() => { const c = document.activeElement.closest("[data-choice]"); if (!c) return null; const w = c.querySelector("span"), b = w.getBoundingClientRect(); return { id: c.dataset.choice, name: w.textContent, seen: b.top >= 0 && b.bottom <= innerHeight && [b.top + 2, b.bottom - 2].every((y) => [b.left + 4, b.right - 4].every((x) => c.contains(document.elementFromPoint(x, y)))) }; })()`;
 
@@ -410,7 +426,8 @@ for (const finger of [false, true]) {
     };
     said.length = 0;
     for (const d of ["Page", "Runtime", "Log"]) await send(`${d}.enable`);
-    await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
+    const sized = ({ width, height }) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: f.finger });
+    await sized(f.from ?? f);
     if (f.finger) await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${hubInPage})({ jwk: ${J(jwk)}, pub: new Uint8Array(${J([...pub])}), shot: ${J(shot)} })` });
     await send("Page.navigate", { url: link(mode, shot.relay) });
@@ -424,6 +441,22 @@ for (const finger of [false, true]) {
     const stands = () => run(`[".vf-band", ".vf-band-b", ".vf-band-c", ".vf-card"].flatMap((s) => { const b = document.querySelector(s).getBoundingClientRect(); const y = document.querySelector(".vf-page").scrollTop; return s === ".vf-band" ? [b.top + y, b.bottom + y] : [b.top + y]; }).map(Math.round)`);
     let moved = "";
     let pressedAt = NaN;
+    const turns = [];
+    // The page turned under what is on it: its layout follows the width, and a password typed before stays in its field.
+    const turn = async (to, layout) => {
+      const typed = `document.querySelector("#cs-password")?.value`;
+      const before = await run(typed);
+      await sized(to);
+      await sleep(150);
+      const drawn = await run(LAYOUT);
+      if (drawn !== `${layout} ${layout}`) turns.push(`turned to ${to.width} wide, drawn as: ${drawn}`);
+      if ((await run(typed)) !== before) turns.push(`what was typed went as it was turned to ${to.width} wide`);
+    };
+    if (f.from) {
+      const opened = await run(LAYOUT);
+      if (opened !== "desk desk") turns.push(`opened ${f.from.width} wide, drawn as: ${opened}`);
+      if (!shot.steps?.[0]?.type) await turn(f, "phone");
+    }
     if (shot.send) {
       const before = await stands();
       await run(`document.querySelector(".vf-send button").click()`);
@@ -450,6 +483,7 @@ for (const finger of [false, true]) {
       else {
         await run(`document.querySelector(${J(s.in)}).focus()`);
         await send("Input.insertText", { text: s.type });
+        if (f.from && s === shot.steps[0]) await turn(f, "phone");
       }
       await sleep(80);
     }
@@ -538,6 +572,8 @@ for (const finger of [false, true]) {
       if (on.pri || argv.includes("--each-focus")) writeFileSync(file.replace(/\.png$/, on.pri ? "-focus.png" : `-focus-${on.at}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
     }
     if (reached.size < rest.length) findings.push(`the keyboard reaches ${reached.size} of ${rest.length} controls`);
+    if (f.from) await turn(f.from, "desk");
+    findings.push(...turns);
     audit.push({ file, frame: f.name, mode, shot: shot.name, height: fold, band, findings });
     console.log(`shot: ${file} (${fold}px)${findings.length ? `  FINDINGS: ${findings.join("; ")}` : ""}`);
     await raw("Target.closeTarget", { targetId });

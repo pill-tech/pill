@@ -375,6 +375,53 @@ async fn a_section_read_alone_is_whole_past_the_page_cap() {
     let unknown = ready_of(json!({ "role": "nobody" })).expect_err("a role the project does not have");
     assert!(unknown.to_string().contains("no role `nobody` in this project; its roles: "), "{unknown}");
 
+    // The whole state paged by role, held to the page beside so full a
+    // ledger: each answer says how many ready items it still names, and
+    // paging on by its own fields names every one once.
+    let mut all: Vec<String> = held.iter().chain(&lapsed).cloned().collect();
+    for n in 0..24 {
+        let title = format!("Kit {n:02}: bound the read that spills to disk, and say in its answer how to page on from there");
+        let filed = member.done("item.file", json!({ "project": launch, "title": title, "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false }));
+        all.push(filed["output"]["item"].as_str().unwrap_or_else(|| panic!("filed: {filed}")).to_owned());
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let ready = read(&mut hive, "project.check_in_state", json!({ "section": "ready" })).unwrap();
+        if ready["ready_count"] == all.len() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never the check-in's: {ready}");
+        for item in &all {
+            let row = read(&mut member, "record.rows", json!({ "collection": "items", "id": item, "view": "full" })).unwrap()["rows"][0].clone();
+            if let Some(placing) = row["placing"].as_str() {
+                let _ = member.cmd("thread.archive", json!({ "thread": placing }));
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (mut offset, mut seen, mut cut) = (0, Vec::new(), 0);
+    loop {
+        let state = read(&mut hive, "project.check_in_state", json!({ "role": "workhorse", "ready_limit": 24, "ready_offset": offset })).unwrap();
+        assert!(size(&state) <= PAGE, "{} B", size(&state));
+        let markdown = state["digest_markdown"].as_str().unwrap_or_default();
+        let line = markdown.lines().find(|line| line.trim_start().starts_with(pill_record::READY_LINE)).unwrap_or_default();
+        let listed = state["digest"]["ready"].to_string();
+        let named: Vec<&String> = all.iter().filter(|id| line.contains(&format!("`{id}` (")) || listed.contains(id.as_str())).collect();
+        assert!(!named.is_empty(), "a page always moves on: {state}");
+        assert_eq!((&state["ready_total_matching"], &state["ready_offset"]), (&json!(all.len()), &json!(offset)), "{state}");
+        seen.extend(named.iter().map(|id| (*id).clone()));
+        if state["ready_has_more"] == false {
+            break;
+        }
+        assert_eq!(state["ready_limit"], named.len(), "{state}");
+        cut += usize::from(named.len() < 24);
+        offset += named.len();
+    }
+    assert!(cut > 0, "a page was cut");
+    seen.sort();
+    all.sort();
+    assert_eq!(seen, all, "each once, none skipped");
+
     // A word that names no section is refused; so is a sealed project's.
     let unknown = read(&mut hive, "project.check_in_state", json!({ "section": "scorecards" })).expect_err("no such section");
     assert!(unknown.to_string().contains("section") && unknown.to_string().contains("needs_recovery"), "{unknown}");

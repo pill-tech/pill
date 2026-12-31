@@ -12,6 +12,12 @@
 //!   its turn, having done nothing.
 //! - Hermes 0.20 fails it with an internal error.
 //! - An agent may also settle it `cancelled` at once.
+//! - Antigravity (read from agy_acp_server 1.5.2's own code, not captured
+//!   live) keeps none on an idle session: sending a prompt clears it. Where
+//!   its Cascade still ran on as the cancel came, the next prompt first
+//!   drains that run, meets the cancel there and never reaches the model: it
+//!   streams its cancel echo ([`super::cancel_echo`]) and settles
+//!   `cancelled`.
 //!
 //! That next prompt carries the steers (or the member's next message), and a
 //! clean settle, or the reply's text, confirms them (`Steered`): the
@@ -19,14 +25,16 @@
 //!
 //! [`StrayCancelWatch`] watches the one prompt sent right after a stray
 //! cancel. Until it shows anything else, text that may still be one of the
-//! agent's known answers to the cancel ([`STRAY_REPLIES`]) is held back
-//! (from the transcript, and from confirming a steer). The prompt counts as
-//! spent on the cancel ([`StrayCancelWatch::spent`]) when it settled with
-//! nothing but such an answer, or settled `cancelled` or failed with no
-//! progress at all. The run then sends it once more, with the same steers
-//! owing the same boundaries. The cancel is spent by then: the re-send is
-//! not watched.
+//! agent's known answers to the cancel ([`STRAY_REPLIES`], agy's
+//! [`ECHOES`]) is held back (from the transcript, and from confirming a
+//! steer). The prompt counts as spent on the cancel
+//! ([`StrayCancelWatch::spent`]) when it settled with nothing but such an
+//! answer (the echo only where it settled `cancelled`, as agy always does),
+//! or settled `cancelled` or failed with no progress at all. The run then
+//! sends it once more, with the same steers owing the same boundaries. The
+//! cancel is spent by then: the re-send is not watched.
 
+use super::cancel_echo::ECHOES;
 use zeron_proto::AgentEvent;
 
 /// What an agent answers a prompt with when it spends a stray cancel on it.
@@ -74,8 +82,10 @@ impl StrayCancelWatch {
 
     /// The prompt in flight, now settled with `result_ok` and `cancelled`
     /// (its stop reason was `cancelled`), was spent on the stray cancel:
-    /// watched to its end, and it answered only with a known reply, or
-    /// settled `cancelled` or failed with nothing held.
+    /// watched to its end, and it answered only with a known reply (agy's
+    /// echo counts only where it settled `cancelled`: ended otherwise, the
+    /// words are an answer), or settled `cancelled` or failed with nothing
+    /// held.
     pub(crate) fn spent(&self, result_ok: bool, cancelled: bool) -> bool {
         if !self.watching {
             return false;
@@ -84,7 +94,7 @@ impl StrayCancelWatch {
         if held.is_empty() {
             return !result_ok || cancelled;
         }
-        is_reply(held)
+        is_one_of(held, STRAY_REPLIES) || (cancelled && is_one_of(held, ECHOES))
     }
 
     /// The events to emit for `events`, in order: held text is released
@@ -138,7 +148,7 @@ impl StrayCancelWatch {
 /// into one; whitespace after a complete one is still held.
 fn may_be_reply(text: &str) -> bool {
     let text = text.trim_start();
-    STRAY_REPLIES.iter().any(|reply| {
+    STRAY_REPLIES.iter().chain(ECHOES).any(|reply| {
         reply.starts_with(text)
             || text
                 .strip_prefix(reply)
@@ -146,9 +156,9 @@ fn may_be_reply(text: &str) -> bool {
     })
 }
 
-/// `text` (trimmed) is a known reply, its closing period optional.
-fn is_reply(text: &str) -> bool {
-    STRAY_REPLIES
+/// `text` (trimmed) is one of `replies`, its closing period optional.
+fn is_one_of(text: &str, replies: &[&str]) -> bool {
+    replies
         .iter()
         .any(|reply| text == *reply || reply.strip_suffix('.') == Some(text))
 }
@@ -205,6 +215,30 @@ mod tests {
                 .is_empty()
         );
         assert!(watch.spent(true, false), "the closing period is optional");
+    }
+
+    #[test]
+    fn agys_echo_split_at_every_point_spends_only_a_prompt_settled_cancelled() {
+        for echo in ECHOES {
+            let said = format!("\n\n{echo}");
+            for cut in 1..said.len() {
+                let mut watch = watched();
+                let out = watch.pass_all(vec![text(&said[..cut]), text(&said[cut..])]);
+                assert!(out.is_empty(), "cut at {cut}: {out:?}");
+                assert!(watch.spent(true, true), "cut at {cut}");
+                assert!(!watch.spent(true, false), "ended of itself: an answer");
+                assert_eq!(texts(&watch.release()), said, "and shown as one");
+            }
+        }
+    }
+
+    #[test]
+    fn prose_that_opens_as_agys_echo_is_released() {
+        let mut watch = watched();
+        assert!(watch.pass_all(vec![text("The request was ")]).is_empty());
+        let out = watch.pass_all(vec![text("approved.")]);
+        assert_eq!(texts(&out), "The request was approved.");
+        assert!(!watch.spent(true, true));
     }
 
     #[test]

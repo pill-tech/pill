@@ -52,7 +52,7 @@ function holds(compound, { cls, has, states }) {
 function painted(t, states, { narrow = false, light = false, chosen = true, has = chosen ? [t.on] : [] }) {
   const child = t.pseudo ?? (t.paint ? ` > ${t.paint}` : "");
   let won = null;
-  for (const r of VIEWS.get(t.id)) {
+  for (const r of t.kit ? KIT : VIEWS.get(t.id)) {
     const bg = declOf(r.body, "background");
     if (!bg || (child && !r.sel.endsWith(child))) continue;
     const parts = (child ? r.sel.slice(0, -child.length) : r.sel).split(" ");
@@ -105,6 +105,22 @@ test("on kit 3 an ink in a hue is lifted on what is in focus, over what it is at
   for (const [id, rules] of VIEWS) {
     const lit = (tone) => rules.filter((r) => r.sel === `:is(.sk-row, .sk-cell):focus-visible [data-tone="${tone}"]`).map((r) => declOf(r.body, "color"));
     if (rules.some((r) => r.sel === ".sk-cell")) for (const tone of ["fault", "warn", "info"]) assert.deepEqual(lit(tone), [`var(--_${tone}-lit)`], `${id} ${tone}`);
+  }
+});
+
+test("on kit 3 a quiet figure on a ledger row chosen or in focus takes the ink that reads there", () => {
+  const SEL = '.sk-row:is([aria-selected="true"], :focus-visible) .u-dim', DIM = KIT.find((r) => r.sel === ".u-dim");
+  assert.equal(declOf(DIM.body, "color"), "var(--u-text-3)");
+  const ledgers = [...VIEWS].filter(([, rules]) => rules.some((r) => r.sel === ".sk-row"));
+  assert.ok(ledgers.length >= 15, `${ledgers.length} Views`);
+  for (const [id, rules] of ledgers) {
+    const inks = rules.filter((r) => /\.u-dim$/.test(r.sel) && declOf(r.body, "color"));
+    assert.deepEqual(inks.map((r) => [r.sel, declOf(r.body, "color")]), [[SEL, "var(--u-text-2)"]], id);
+    assert.ok(weight(SEL) > weight(DIM.sel), id);
+  }
+  for (const [mode, t] of Object.entries(TOKENS)) for (const tone of ["var(--u-step)", "var(--_lit)"]) {
+    assert.ok(contrast("var(--u-text-2)", tone, t) >= 4.5, `${mode} ${tone}: ${contrast("var(--u-text-2)", tone, t).toFixed(2)}`);
+    assert.ok(contrast("var(--u-text-3)", tone, t) < 4.5, `${mode} ${tone}: the quiet ink reads there now, so the rule may go`);
   }
 });
 

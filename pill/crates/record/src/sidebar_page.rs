@@ -935,8 +935,9 @@ fn id_taken(conn: &Connection, id: &SidebarPageId) -> R<bool> {
 }
 
 /// Every blob a page there now or one of its entries names (bundles and
-/// scripts of every version kept, datasets' last good content): what the
-/// hub may never collect. A deleted page (and its entries) is gone from
+/// scripts of every version kept, the stock bundle each was made of, live
+/// here once or not, datasets' last good content): what the hub may never
+/// collect. A deleted page (and its entries) is gone from
 /// the rows read here, so what it alone named is left to collect, once
 /// past the hub's grace: a blob it shares with a page still there is kept
 /// for that page.
@@ -945,6 +946,7 @@ pub(crate) fn blobs(conn: &Connection) -> R<std::collections::HashSet<String>> {
     for page in ctx::list::<SidebarPage>(conn, "1", &[])? {
         named.insert(page.bundle_sha256.clone());
         named.extend(page.actions.iter().map(|a| a.script_sha256.clone()));
+        named.extend(page.origin.iter().chain(page.versions.iter().filter_map(|version| version.origin.as_ref())).map(|origin| origin.base_sha256.clone()));
         for version in &page.versions {
             named.insert(version.bundle_sha256.clone());
             named.extend(version.actions.iter().map(|a| a.script_sha256.clone()));

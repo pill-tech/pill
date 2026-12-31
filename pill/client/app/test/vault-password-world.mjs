@@ -74,8 +74,15 @@ function raise(app, thread, title, parts) {
   if (!ask?.id) throw new Error(`"${title}" was not asked`);
   return ask.id;
 }
-export const askUnlock = (app, thread, title = "Download the supplier invoices") =>
-  raise(app, thread, title, [{ id: "u", kind: "vault_unlock", secret: "SUPPLIER_LOGIN", action: "login_fill", reason: "Sign in to download the December invoices", target: "portal.supplier.example" }]);
+export const askUnlock = (app, thread, title = "Download the supplier invoices", part = {}) =>
+  raise(app, thread, title, [{ id: "u", kind: "vault_unlock", secret: "SUPPLIER_LOGIN", action: "login_fill", reason: "Sign in to download the December invoices", target: "portal.supplier.example", ...part }]);
+/** Writes over an entry of the locked vault from elsewhere, as another of the owner's screens would. */
+export function saveOver({ hub }, name, kind, label, value) {
+  const { settings_token } = output(cmd(hub, "vault.settings_unlock", { password: PASSWORD }));
+  if (!settings_token) throw new Error("the vault was not unlocked");
+  cmd(hub, "secret.save", { name, kind, label, value, replace: true, settings_token });
+  cmd(hub, "vault.settings_lock", { settings_token });
+}
 export const askSpend = (app, thread, title = "Renew the hosting") =>
   raise(app, thread, title, [{ id: "s", kind: "spend", vendor: "Example Hosting", item: "Hosting, 12 months", amount: 14_900, currency: "USD", how_often: "once", card: "TRAVEL_CARD" }]);
 /** The supplier's login asked for, or the one kept as `name`; `first`: the parts asked before it, its answer waiting on the first's option `login`. */

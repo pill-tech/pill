@@ -269,6 +269,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub answers `view_offer.updates` and `view_offer.update` whatever is
     // said here; one from before refuses them, so the app asks only where said.
     hidden("stock_view_updates", "A built-in View's newer version, offered on its screen and in All views"),
+    // The hub waits for it too (`sidebar_pages::STOCK_VIEW_EDITS_FEATURE`):
+    // unsaid, it lists no edited View among the updates, refuses
+    // `view_offer.update_check`, `view_offer.reset`, `keep_edits` and
+    // `takes_update`, and no agent is told of the last.
+    hidden("stock_view_edits", "An edited built-in View's updates, its edits kept, and Reset to built-in"),
     // Each is made of commands and rows every hub has, whatever is said
     // here: this is only whether the app offers them. The rest of the
     // redesign (the list's groups, a routine's page, its form's order) is
@@ -724,6 +729,18 @@ mod tests {
         for channel in [Stable, Redpill] {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
             assert!(says(channel, Some("view_customize")) && !says(channel, Some("all,-view_customize")), "{channel:?}");
+        }
+    }
+
+    /// Merged ahead of its screens, and apart from the update of an unedited
+    /// View, which may graduate by itself.
+    #[test]
+    fn stock_view_edits_is_a_hidden_feature_on_every_track_until_named() {
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == "stock_view_edits").map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:stock_view_edits");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("stock_view_updates")), "{channel:?}");
+            assert!(says(channel, Some("stock_view_edits")) && !says(channel, Some("all,-stock_view_edits")), "{channel:?}");
         }
     }
 

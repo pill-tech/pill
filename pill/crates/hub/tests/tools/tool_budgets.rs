@@ -684,7 +684,9 @@ mod budget {
         // `expected_sha256`, one line each, measured 2542 B.
         // `custom_icon` (a brand, a file, an SVG or a picture), offered by a
         // hub that draws it (`Catalog::without_view_badges`). Was 2560.
-        ("sidebar_page_upsert", 3072), // 3039
+        // `takes_update`, one line, sent only by a hub that offers it
+        // (`Catalog::without_stock_view_edits`). Was 3072 (3039).
+        ("sidebar_page_upsert", 3200), // 3137
         // Deliverable outcome linking (#44641, 2026-12-21, boat.dev
         // job_01MACNQ96NNCC4JR5HEPM2TJAC): `outcome`'s one line (link, or
         // move with `deliverable`), measured 2125 B. Was under 2 KB. Step 4
@@ -1580,6 +1582,11 @@ mod ceilings {
     // owner 626_248 B, each ceiling to the next 500 B: 238_500 -> 239_000,
     // 245_000 -> 246_000, 557_500 -> 558_500, 550_500 -> 551_500 (551_000
     // left 18 B), 626_000 -> 626_500.
+    // `takes_update` on `sidebar_page_upsert`
+    // (itm_01MB477DEGPKADJPQWAM5HY95K): 98 B, only on a hub that offers
+    // `stock_view_edits`, counted here as the most there is. Added to
+    // `item_update`'s sizes above, every tier stays within its ceiling, so
+    // none moves.
     pub const WORKER_BYTES: usize = 239_000;
     pub const WRITER_TOOLS: usize = 243;
     pub const WRITER_BYTES: usize = 246_000;

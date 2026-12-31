@@ -903,6 +903,7 @@ fn create_thread_minted(
         project: a.project.clone(),
         title: a.title.trim().to_owned(),
         named_by: if project_setup { NamedBy::Hive } else { named_by(&ctx.actor, &a.title) },
+        title_by_hub: false,
         ask: a.ask.clone(),
         role: role_id,
         model,
@@ -2320,15 +2321,19 @@ pub(crate) fn thread_rename(ctx: &mut Ctx, a: &ThreadRename) -> R<Output> {
     by_member_hub_or_thread(ctx, "thread.rename")?;
     let mut row: Thread = ctx.need(a.thread.as_str())?;
     may_manage_thread(ctx, &row, ANSWERS_FOR)?;
-    let by = match &ctx.actor {
-        Actor::Member { .. } => NamedBy::Member,
+    // The hub's own name for it (the Naming model's, or its first turn's)
+    // is kept as Hive's, and marked as nobody's choice.
+    let (by, by_hub) = match &ctx.actor {
+        Actor::Member { .. } => (NamedBy::Member, false),
         _ if row.named_by == NamedBy::Member => {
             return conflict("the member named this thread; only the member renames it")
         }
-        _ => NamedBy::Hive,
+        Actor::Hub => (NamedBy::Hive, true),
+        _ => (NamedBy::Hive, false),
     };
     row.title = a.title.trim().to_owned();
     row.named_by = by;
+    row.title_by_hub = by_hub;
     ctx.put(&mut row)?;
     ctx.emit(
         EventKind::ThreadRenamed,
@@ -8112,6 +8117,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         } else {
             NamedBy::Hive
         },
+        title_by_hub: false,
         ask: None,
         role: role_id,
         // What the tool started it in, until the hub says what it runs on.
@@ -12647,6 +12653,7 @@ pub(crate) fn thread_fork(ctx: &mut Ctx, a: &ThreadFork) -> R<Output> {
         project: source.project.clone(),
         title,
         named_by,
+        title_by_hub: false,
         ask: None,
         role: source.role.clone(),
         model: source.model.clone(),

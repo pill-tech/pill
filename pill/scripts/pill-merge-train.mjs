@@ -117,6 +117,10 @@
 // drift main already carries is healed by the next merge. It also runs the
 // train's AI attribution scan over what main would gain (the merge's own
 // commits and the guard's fixed one): a hit exits 1 and --fix moves nothing.
+// And it lists the checks step 6 would run on that range (planVerification,
+// any lane's Rust included), running none and changing no exit code: a hand
+// merge picks its own, and one that left out pill/agent-skill's put a stale
+// pill-agent.mjs on main (d07ceaed).
 // No board, no lane, no holder; node, git and bash only.
 //
 // An ejected root's item is taken off its `merge-queue:` holds (CliBoard
@@ -164,7 +168,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, hostname, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
@@ -298,7 +302,7 @@ const USAGE = `usage: node pill/scripts/pill-merge-train.mjs --lane A|B|C|C-leaf
        [--git-timeout SECS] [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval SECS] [--log-dir DIR] [--json]
 A live run needs a stable holder: --holder, PILL_MERGE_TRAIN_HOLDER or PILL_THREAD.
        node pill/scripts/pill-merge-train.mjs --roster-guard [--base REF] [--tip REF] [--fix] [--repo DIR] [--json]
-Any merge not made by a lane run (a batch stacked by hand) runs the roster guard before main-push.`;
+Any merge not made by a lane run (a batch stacked by hand) runs the roster guard before main-push, and the checks it lists.`;
 
 /** A batch stopped without blaming any branch: `base-red`, `infra-error`, `main-busy` or `ai-attribution`. */
 export class BatchAbort extends Error {
@@ -1231,14 +1235,17 @@ function markersMessage(paths) {
  * `--roster-guard --fix` on the next merge, or by the next lane run whose
  * batch touches the integrations. `inherited` (`!touched`) is a path
  * heuristic: base..tip changed no integration or generated file, so the drift
- * most likely came in before `base`.
+ * most likely came in before `base`. `checks`: what the train would run on
+ * what main would gain (planVerification: name, cwd, cmd), for whoever made
+ * the merge to hold their own receipts to; the guard runs none of them.
  */
 export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
   const mergeBase = git.try(["merge-base", base, tip]);
   const from = mergeBase.code === 0 ? mergeBase.stdout.trim() : revParse(git, base) || base;
   const files = changedFiles(git, from, tip);
   const touched = touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f));
-  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)) };
+  const checksAt = (commit) => planVerification(changedFiles(git, from, commit), gitTreeFs(git, commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)), checks: checksAt(tip) };
   if (git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code !== 0) {
     return { ...out, ok: true, status: "no-generator", commit: tip, generated: [] };
   }
@@ -1249,7 +1256,7 @@ export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
     return { ...out, ok: false, status: "error", error: err.message, commit: tip, generated: [] };
   }
   if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated: [] };
-  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated: changedFiles(git, tip, commit) };
+  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated: changedFiles(git, tip, commit), checks: checksAt(commit) };
 }
 
 /**
@@ -1351,6 +1358,10 @@ function rosterGuardMain(opts, repo) {
       else if (opts.guardFix) process.stdout.write(`roster-guard: DRIFT: ${what}; not moved (${r.fix?.why}); the fixed commit is ${r.commit}\n`);
       else process.stdout.write(`roster-guard: DRIFT: ${what}; rerun with --fix (or push ${r.commit}, ${tipRef} with them written again)\n`);
     }
+    if (r.checks.length) {
+      process.stdout.write(`roster-guard: the train would run ${r.checks.length} check(s) on ${range}; none is run here: have a green receipt for each before main-push:\n`);
+      for (const c of r.checks) process.stdout.write(`  ${c.name}: (cd ${c.cwd} && ${c.cmd})\n`);
+    }
     if (r.aiError) process.stdout.write(`roster-guard: FAILED: ${r.aiError}\n`);
     else if (r.ai?.length) {
       const end = r.status === "drift" ? r.commit : tip;
@@ -1378,7 +1389,7 @@ export const NATIVE_I18N = Object.freeze({
 /** What holds the web app to the native bridge of the oldest mobile app it is offered to (planVerification). */
 export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
 
-/** The same web app run in an app older than it, over the bridge's registries. In src/, where no other step looks (planVerification). */
+/** The same web app run in an app older than it, over the bridge's registries. A step of its own, so not among its package's node tests (planVerification). */
 export const MOBILE_OLD_APP = Object.freeze({
   pkg: "pill/client/app",
   test: "src/platform/otaCompat.test.mjs",
@@ -1427,6 +1438,9 @@ export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\
  * plans that table's drift guard (MOBILE_READS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
+ * A client package's tests are those in `test/` and those kept in `src/` that
+ * no file in `test/` imports (unwrappedSrcTests): one that changed, and one
+ * that names a changed source.
  * One of pill-link's vectors files (CLIENT_VECTORS) plans the client packages'
  * tests that name it, beside the crypto crate's.
  * A file another crate's tests read at run time (RUNTIME_READS: a
@@ -1492,12 +1506,25 @@ export function planVerification(files, fs, plan = {}) {
     const js = { cwd: pkg, pkg, forceCi, prepPkgs, keys: [`js:${pkg}`] };
     const build = scripts.build ? "npm run build" : scripts.typecheck ? "npm run typecheck" : null;
     if (build) add({ name: `${pkg}: build`, cmd: build, ...js });
-    const tests = new Set(rels.filter((r) => /^test\/.+\.test\.mjs$/.test(r) && fs.exists(`${pkg}/${r}`)));
     const sources = rels.filter((r) => /^src\/.+\.(ts|tsx|js|mjs|jsx)$/.test(r)).map((r) => r.replace(/\.(ts|tsx|js|mjs|jsx)$/, ""));
+    // Each test's text is read once, for the wrappers and for what it names: over a commit a read is a git process.
+    const texts = new Map();
+    const readText = (path) => {
+      if (!texts.has(path)) texts.set(path, fs.readText(path));
+      return texts.get(path);
+    };
+    const srcTests = sources.length > 0 ? unwrappedSrcTests(pkg, { ...fs, readText }) : [];
+    const tests = new Set(rels.filter((r) => (/^test\/.+\.test\.mjs$/.test(r) && fs.exists(`${pkg}/${r}`)) || srcTests.includes(r)));
     if (sources.length > 0) {
+      // First, being few: the limit below is not to drop them.
+      for (const t of srcTests) {
+        if (tests.size >= 24) break;
+        const text = readText(`${pkg}/${t}`) || "";
+        if (sources.some((s) => srcTestNames(t, s).some((n) => text.includes(`"${n}"`) || text.includes(`"${n}.`)))) tests.add(t);
+      }
       for (const t of fs.listDir(`${pkg}/test`).filter((n) => n.endsWith(".test.mjs"))) {
         if (tests.size >= 24) break;
-        const text = fs.readText(`${pkg}/test/${t}`) || "";
+        const text = readText(`${pkg}/test/${t}`) || "";
         if (sources.some((s) => text.includes(`${s}"`) || text.includes(`${s}.`) || text.includes(`${s}'`))) tests.add(`test/${t}`);
       }
     }
@@ -2253,12 +2280,13 @@ export function mobileReadersOf(files) {
 }
 
 /**
- * Whether pill/agent-skill's check reads `file`: anything in the package but Markdown other than SKILL.md, which is
- * bundled into pill-agent.mjs; and client/sync's sources, which are too, with the tsconfig.json and package.json
- * esbuild and tsc read for them (a compiler option there changes the built file).
+ * Whether pill/agent-skill's check reads `file`: anything in the package but its README.md (other Markdown can be
+ * bundled into pill-agent.mjs, as SKILL.md is); and client/sync's sources, which are bundled too, with the tsconfig.json
+ * and package.json esbuild and tsc read for them (a compiler option there changes the built file). That check holds
+ * this to all that is bundled (pill/agent-skill/test/inputs-coverage.test.mjs).
  */
 export function touchesAgentSkill(file) {
-  if (file.startsWith(`${AGENT_SKILL_PKG}/`)) return !file.endsWith(".md") || file === `${AGENT_SKILL_PKG}/SKILL.md`;
+  if (file.startsWith(`${AGENT_SKILL_PKG}/`)) return file !== `${AGENT_SKILL_PKG}/README.md`;
   return file.startsWith("pill/client/sync/src/") || file === "pill/client/sync/tsconfig.json" || file === "pill/client/sync/package.json";
 }
 
@@ -2595,6 +2623,36 @@ export function workspacesUnder(root, fs) {
     if (!out.includes(manifest) && fs.exists(manifest) && /^\[workspace\]/m.test(fs.readText(manifest) || "")) out.push(manifest);
   }
   return out.sort();
+}
+
+/**
+ * A client package's tests kept beside the code they test (`src/`, at any
+ * depth) that no file in its `test/` imports, sorted, as the app's
+ * tools/list-unit-tests.mjs has them: an imported one runs there. Not
+ * MOBILE_OLD_APP's, which has a step of its own.
+ */
+export function unwrappedSrcTests(pkg, fs) {
+  const found = [];
+  const visit = (dir) => {
+    for (const name of fs.listDir(`${pkg}/${dir}`)) {
+      if (name.endsWith(".test.mjs")) found.push(`${dir}/${name}`);
+      // Only a folder's name has no dot: a listing for each file would be a git process each (gitTreeFs).
+      else if (!name.includes(".")) visit(`${dir}/${name}`);
+    }
+  };
+  visit("src");
+  if (found.length === 0) return found;
+  const wrapped = new Set();
+  for (const t of fs.listDir(`${pkg}/test`).filter((n) => n.endsWith(".test.mjs"))) {
+    for (const [, path] of (fs.readText(`${pkg}/test/${t}`) || "").matchAll(/^import\s[^"';]*["']\.\.\/(src\/[^"']+\.test\.mjs)["']/gm)) wrapped.add(path);
+  }
+  return found.filter((t) => !wrapped.has(t) && !(pkg === MOBILE_OLD_APP.pkg && t === MOBILE_OLD_APP.test)).sort();
+}
+
+/** How a test in `src/` names a source (both from the package, the source without its extension): from `src/`, as test/ts.mjs's load() takes it, or from itself. */
+function srcTestNames(test, source) {
+  const own = relative(dirname(test), source);
+  return [source.slice("src/".length), own.startsWith(".") ? own : `./${own}`];
 }
 
 /**

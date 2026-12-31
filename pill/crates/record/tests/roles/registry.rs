@@ -1357,6 +1357,7 @@ fn the_hubs_untitled_update_moves_only_the_description() {
     w.ok(w.member(), Command::ThreadRename(ThreadRename { thread: named.clone(), title: "The member's name".into() }));
     w.ok(Actor::Hub, Command::ThreadRename(ThreadRename { thread: free.clone(), title: "A model's name".into() }));
     let before_free = row(&w, &free);
+    assert_eq!((before_free.title.as_str(), before_free.named_by, before_free.title_by_hub), ("A model's name", NamedBy::Hive, true));
 
     w.pass(5 * MINUTE);
     for (thread, paths) in [(&named, vec!["crates/hub/src/runner.rs"]), (&free, vec!["docs/plan.md"])] {
@@ -1383,11 +1384,191 @@ fn the_hubs_untitled_update_moves_only_the_description() {
     assert_eq!(reg(&w, &named).lineage.note.as_deref(), Some("Started for the launch"), "its lineage note stays");
     assert_eq!((row(&w, &named).title.as_str(), row(&w, &named).named_by), ("The member's name", NamedBy::Member));
     let after_free = row(&w, &free);
-    assert_eq!((after_free.title.as_str(), after_free.named_by), (before_free.title.as_str(), before_free.named_by), "not renamed back, nor taken as Hive's");
+    assert_eq!((after_free.title.as_str(), after_free.named_by, after_free.title_by_hub), (before_free.title.as_str(), before_free.named_by, true), "not renamed back, nor taken as Hive's");
 
     // A thread's own untitled update still names its thread as before.
     w.ok(World::agent(&free), register(&free, "", "Back on the plan.", &["docs/plan.md"]));
-    assert_eq!(row(&w, &free).title, "Agent work title");
+    let back = row(&w, &free);
+    assert_eq!((back.title.as_str(), back.named_by, back.title_by_hub), ("Agent work title", NamedBy::Hive, false), "the title it registered itself");
+}
+
+/// A thread's title, who named it, and whether that was the hub.
+fn named(w: &World, thread: &ThreadId) -> (String, NamedBy, bool) {
+    let row = row(w, thread);
+    (row.title, row.named_by, row.title_by_hub)
+}
+
+fn rename(thread: &ThreadId, title: &str) -> Command {
+    Command::ThreadRename(ThreadRename { thread: thread.clone(), title: title.into() })
+}
+
+/// A thread with no title, named and registered by the record from its
+/// first words.
+fn untitled(w: &mut World, project: &ProjectId, words: &str) -> ThreadId {
+    let thread = w.thread(Some(project), "");
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: thread.clone(), text: words.into(), mentions: Vec::new(), execution_target: None, draft: None }));
+    let row = row(w, &thread);
+    assert_eq!((row.named_by, row.title_by_hub), (NamedBy::Auto, false));
+    thread
+}
+
+/// A title the hub gives (its Naming model's, or its first turn's) is kept
+/// as Hive's, which every build reads, and marked the hub's: by a rename or
+/// a titled registration of its own. It still reaches the registration the
+/// record wrote, and an untitled update of the hub's leaves it the hub's.
+/// An agent's rename is Hive's and a member's his, which the hub never
+/// renames; neither is marked.
+#[test]
+fn a_title_the_hub_gives_is_marked_the_hubs() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = untitled(&mut w, &launch, "Plan the walrus launch party");
+    assert_eq!(reg(&w, &worker).current_title, "Plan the walrus launch party");
+
+    // The small model's name: the hub's, and its untouched registration
+    // takes it, in place.
+    let renamed = w.ok(Actor::Hub, rename(&worker, "Walrus party"));
+    assert_eq!(named(&w, &worker), ("Walrus party".into(), NamedBy::Hive, true));
+    assert_eq!(events_of(&renamed.events, EventKind::ThreadRenamed)[0].detail, serde_json::json!({ "title": "Walrus party", "named_by": "hive" }));
+    assert_eq!((reg(&w, &worker).current_title.as_str(), history(&w, &worker).len()), ("Walrus party", 1));
+
+    // The hub's untitled update of its description renames nothing.
+    w.pass(MINUTE);
+    let mut update = register(&worker, "", "Booking the walrus.", &[]);
+    if let Command::ThreadRegister(a) = &mut update {
+        a.reason = Some(RegReason::Update);
+    }
+    w.ok(Actor::Hub, update);
+    assert_eq!(reg(&w, &worker).current_desc, "Booking the walrus.");
+    assert_eq!(named(&w, &worker), ("Walrus party".into(), NamedBy::Hive, true));
+
+    // A titled registration of the hub's names it as the hub too, the same
+    // title again or not.
+    for _ in 0..2 {
+        w.ok(Actor::Hub, register(&worker, "Walrus booking", "Booking the walrus.", &[]));
+        assert_eq!(named(&w, &worker), ("Walrus booking".into(), NamedBy::Hive, true));
+    }
+
+    // An agent's own name, by either way, is Hive's alone.
+    w.ok(World::agent(&worker), rename(&worker, "Walrus cake"));
+    assert_eq!(named(&w, &worker), ("Walrus cake".into(), NamedBy::Hive, false));
+    w.ok(Actor::Hub, rename(&worker, "Walrus party"));
+    assert_eq!(named(&w, &worker), ("Walrus party".into(), NamedBy::Hive, true));
+    w.ok(World::agent(&worker), register(&worker, "Walrus invites", "Inviting the walrus.", &[]));
+    assert_eq!(named(&w, &worker), ("Walrus invites".into(), NamedBy::Hive, false));
+
+    // The member's is his, over the hub's too: neither a rename nor a
+    // registration of the hub's takes it.
+    w.ok(Actor::Hub, rename(&worker, "Walrus party"));
+    w.ok(w.member(), rename(&worker, "My walrus"));
+    assert_eq!(named(&w, &worker), ("My walrus".into(), NamedBy::Member, false));
+    let refused = w.refused(Actor::Hub, rename(&worker, "Walrus party"));
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused}");
+    w.ok(Actor::Hub, register(&worker, "Walrus booking", "Booking the walrus.", &[]));
+    assert_eq!(named(&w, &worker), ("My walrus".into(), NamedBy::Member, false));
+}
+
+/// Review 1 P2-2: an agent registering what it does with no title chooses
+/// none: over the hub's name for the thread, or the one its first words
+/// gave it (the registration's cut longer than the thread's), the thread
+/// keeps its title and who gave it, at the first such update and the next.
+#[test]
+fn an_untitled_registration_never_makes_a_title_nobody_chose_the_threads_own() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hubs = untitled(&mut w, &launch, "Plan the walrus launch party");
+    w.ok(Actor::Hub, rename(&hubs, "Walrus party"));
+    // A name of the hub's longer than a registered title may be.
+    let long_name = format!("Walrus {}", "party ".repeat(20));
+    let long_hubs = untitled(&mut w, &launch, "Plan the walrus gala");
+    w.ok(Actor::Hub, rename(&long_hubs, &long_name));
+    assert_ne!(reg(&w, &long_hubs).current_title, row(&w, &long_hubs).title, "the premise: cut");
+    let words = untitled(&mut w, &launch, "Plan the walrus launch party with the agency, the printers and everyone who signs off on the budget");
+    assert_ne!(reg(&w, &words).current_title, row(&w, &words).title, "the premise: cut at two lengths");
+
+    for thread in [&hubs, &long_hubs, &words] {
+        let (before, titled) = (named(&w, thread), reg(&w, thread).current_title);
+        for (n, desc) in ["Booking the walrus.", "Inviting the walrus.", "Thanking the walrus."].iter().enumerate() {
+            w.pass(MINUTE);
+            let done = w.ok(World::agent(thread), register(thread, "", desc, &["docs/walrus.md"]));
+            assert!(matches!(done.output, Output::Registered { changed: true, .. }), "{:?}", done.output);
+            assert!(events_of(&done.events, EventKind::ThreadRenamed).is_empty(), "update {n}: never a rename");
+            assert_eq!(named(&w, thread), before, "update {n}");
+            assert_eq!((reg(&w, thread).current_title, reg(&w, thread).current_desc.as_str()), (titled.clone(), *desc));
+        }
+    }
+    assert_eq!(named(&w, &hubs), ("Walrus party".into(), NamedBy::Hive, true));
+    assert_eq!(named(&w, &words).1, NamedBy::Auto, "the small model still names it");
+}
+
+/// #60355: the same where the agent registers with no title before the
+/// small model answers. Its registration, no longer the record's, keeps
+/// the first words the hub's name does not reach; they are no title anyone
+/// gave, so the next untitled update never names the thread back by them.
+/// A title the agent does give is one, and still is once the hub renames
+/// the thread: an untitled update then names it back.
+#[test]
+fn an_untitled_registration_before_the_hub_names_a_thread_never_takes_its_name_back() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let chosen = |w: &World, thread: &ThreadId| w.store.has_non_hub_registration_title(thread).unwrap();
+    let words = "Plan the walrus launch party";
+    let worker = untitled(&mut w, &launch, words);
+    assert!(!chosen(&w, &worker), "the record's alone");
+    w.pass(MINUTE);
+    w.ok(World::agent(&worker), register(&worker, "", "Booking the walrus.", &[]));
+    assert!(w.store.registration_summary(&worker).unwrap().has_non_hub_revision, "the premise: its own now");
+    assert_eq!((named(&w, &worker), chosen(&w, &worker)), ((words.into(), NamedBy::Auto, false), false));
+
+    w.ok(Actor::Hub, rename(&worker, "Walrus party"));
+    assert_eq!(reg(&w, &worker).current_title, words, "the premise: the hub's name does not reach it");
+    for desc in ["Inviting the walrus.", "Thanking the walrus."] {
+        w.pass(MINUTE);
+        let done = w.ok(World::agent(&worker), register(&worker, "", desc, &[]));
+        assert!(events_of(&done.events, EventKind::ThreadRenamed).is_empty(), "{desc}");
+        assert_eq!((named(&w, &worker), chosen(&w, &worker)), (("Walrus party".into(), NamedBy::Hive, true), false), "{desc}");
+    }
+
+    // A title it gives is its own, through an untitled update, the hub's
+    // rename and another.
+    w.ok(World::agent(&worker), register(&worker, "Walrus invites", "Inviting the walrus.", &[]));
+    assert_eq!((named(&w, &worker), chosen(&w, &worker)), (("Walrus invites".into(), NamedBy::Hive, false), true));
+    w.ok(World::agent(&worker), register(&worker, "", "Counting the walruses.", &[]));
+    w.ok(Actor::Hub, rename(&worker, "Walrus party"));
+    assert_eq!((named(&w, &worker), chosen(&w, &worker)), (("Walrus party".into(), NamedBy::Hive, true), true));
+    w.ok(World::agent(&worker), register(&worker, "", "Thanking the walruses.", &[]));
+    assert_eq!(named(&w, &worker), ("Walrus invites".into(), NamedBy::Hive, false));
+
+    // Never registered, and first registered by an agent.
+    let fresh = w.thread(Some(&launch), "First name");
+    assert!(!chosen(&w, &fresh));
+    w.ok(World::agent(&fresh), register(&fresh, "Agent work title", "What the agent does.", &[]));
+    assert!(chosen(&w, &fresh));
+}
+
+/// An agent registering under the very title its thread already has
+/// chooses it: the thread's own from then on, whether the hub or its first
+/// words gave it, with no rename told, for nothing it reads as changed.
+#[test]
+fn registering_under_the_title_it_has_makes_it_the_threads_own_without_a_rename() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let hubs = untitled(&mut w, &launch, "Plan the walrus launch party");
+    w.ok(Actor::Hub, rename(&hubs, "Walrus party"));
+    let words = untitled(&mut w, &launch, "Plan the walrus gala");
+    for (thread, title) in [(&hubs, "Walrus party"), (&words, "Plan the walrus gala")] {
+        let done = w.ok(World::agent(thread), register(thread, title, "Booking the walrus.", &[]));
+        assert!(events_of(&done.events, EventKind::ThreadRenamed).is_empty(), "{title}");
+        assert_eq!(named(&w, thread), (title.into(), NamedBy::Hive, false));
+        // Its own still at an untitled update after.
+        w.ok(World::agent(thread), register(thread, "", "Inviting the walrus.", &[]));
+        assert_eq!(named(&w, thread), (title.into(), NamedBy::Hive, false));
+    }
+    // The member's stays his.
+    let his = w.thread(Some(&launch), "My walrus");
+    w.ok(w.member(), rename(&his, "My walrus"));
+    w.ok(World::agent(&his), register(&his, "My walrus", "Booking the walrus.", &[]));
+    assert_eq!(named(&w, &his), ("My walrus".into(), NamedBy::Member, false));
 }
 
 fn finish(thread: &ThreadId, title: &str, desc: &str, paths: &[&str], expect: Option<u32>) -> Command {

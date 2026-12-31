@@ -244,20 +244,31 @@ test("hostile and huge answers read in time, as data alone", () => {
   assert.equal(many.rows[0][0], "<img src=x onerror=alert(0)>", "text, as it came");
   for (const long of ["[".repeat(200_000), "a,".repeat(200_000), "A  ".repeat(100_000) + "\nx", "**a".repeat(100_000), "[a](https://".repeat(50_000), `${"\t".repeat(200_000)}x`, `x${"… ".repeat(100_000)}x`]) assert.ok(answer(`x${long}`) && answer(`${long}x`));
   assert.ok((process.cpuUsage().user - started) / 1e6 < 8, "no pattern runs away");
-  // Each of these was quadratic or worse, and is linear: a few ms, with room for a slow box.
+  // Each of these was quadratic or worse, and is linear: a few ms, with room for a slow box. What each reads is made
+  // before its clock starts, and the best of three counts: a pause slows one, a pattern that runs away all three.
   const quick = (what, run) => {
-    const at = process.cpuUsage().user;
-    run();
-    const ms = (process.cpuUsage().user - at) / 1000;
+    let ms = Infinity;
+    for (let go = 0; go < 3 && ms >= 150; go++) {
+      const at = process.cpuUsage().user;
+      run();
+      ms = Math.min(ms, (process.cpuUsage().user - at) / 1000);
+    }
     assert.ok(ms < 150, `${what}: ${Math.round(ms)} ms`);
   };
-  quick("an address", () => answer(J({ a: ":".repeat(32_768), b: `${":".repeat(40_000)}!`, c: "a.".repeat(20_000) })));
-  quick("a person", () => [" ".repeat(50_000), `${" ".repeat(50_000)}"x"`, `"${'" '.repeat(25_000)}`, "<".repeat(50_000), `a${" ".repeat(50_000)}<`].map((to) => M.person(`${to}x`)));
-  quick("a letter", () => exec("emails", ["message", "send", `To: ${" ".repeat(50_000)}x\n\nHi`]));
-  quick("a jq's columns", () => ["[".repeat(20_000), "[a] | @tsv ".repeat(2_000), `[${"]".repeat(20_000)}`, "[".repeat(3_990), "@tsv".repeat(990)].map(U.jqColumns));
-  quick("a repository", () => exec("github", ["pr", "list", "--repo", `${"/".repeat(50_000)}x`]));
-  quick("an answer of the hub's, cut", () => U.ranOf(ran("\\".repeat(50_000)).slice(0, 80_001)));
-  quick("rows of many keys", () => answer(J(Array.from({ length: 40 }, (_, r) => Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`k${i}`, r]))))));
+  const address = J({ a: ":".repeat(32_768), b: `${":".repeat(40_000)}!`, c: "a.".repeat(20_000) });
+  const people = [" ".repeat(50_000), `${" ".repeat(50_000)}"x"`, `"${'" '.repeat(25_000)}`, "<".repeat(50_000), `a${" ".repeat(50_000)}<`].map((to) => `${to}x`);
+  const letter = ["message", "send", `To: ${" ".repeat(50_000)}x\n\nHi`];
+  const jqs = ["[".repeat(20_000), "[a] | @tsv ".repeat(2_000), `[${"]".repeat(20_000)}`, "[".repeat(3_990), "@tsv".repeat(990)];
+  const repository = ["pr", "list", "--repo", `${"/".repeat(50_000)}x`];
+  const cut = ran("\\".repeat(50_000)).slice(0, 80_001);
+  const keys = J(Array.from({ length: 40 }, (_, r) => Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`k${i}`, r]))));
+  quick("an address", () => answer(address));
+  quick("a person", () => people.map(M.person));
+  quick("a letter", () => exec("emails", letter));
+  quick("a jq's columns", () => jqs.map(U.jqColumns));
+  quick("a repository", () => exec("github", repository));
+  quick("an answer of the hub's, cut", () => U.ranOf(cut));
+  quick("rows of many keys", () => answer(keys));
   assert.equal(R.present({}, { input: { kind: "mcp", server: "x", tool: "__proto__", input: { constructor: "x" } }, output: "" }).subject.text, "__proto__");
   assert.equal(exec("constructor", ["x"]).raw.command, "constructor x");
 });

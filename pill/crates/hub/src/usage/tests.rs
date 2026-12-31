@@ -647,15 +647,17 @@ fn ticks_bring_a_view_to_what_a_fresh_read_says() {
 /// and what each read and write returns is still checked.
 ///
 /// The lane that holds them is a release run on an idle box, before a
-/// change to `usage/` merges:
+/// change to `usage/`, or to Find or Memory's search in `transcripts.rs`,
+/// merges:
 ///
 /// ```text
-/// cd pill && cargo test --release -p pill-hub --lib usage::tests::
+/// cd pill && cargo test --release -p pill-hub --lib -- usage::tests:: transcripts::tests::find::a_page_of
 /// ```
 ///
-/// `PILL_PERF_TESTS=1` in a test build holds them only as far as that
-/// build is optimised: with `pill-hub` at O0 in tests, it fails them by
-/// design.
+/// `PILL_PERF_TESTS=1` holds them in a test build too, where `pill-hub` is
+/// not optimised: Find's times, most of them SQLite's (optimised there too),
+/// pass on an idle box; the usage budgets are for optimised code, and may
+/// not.
 ///
 /// Any other value of `PILL_PERF_TESTS`, one that isn't UTF-8 too, fails
 /// the run: a typo must not quietly hold, or quietly drop, the budgets.
@@ -679,7 +681,7 @@ fn parse_perf_env_var(var: Result<String, std::env::VarError>, debug_assertions:
         Ok(raw) => parse_perf_env(&raw, debug_assertions),
         Err(std::env::VarError::NotPresent) => parse_perf_env("", debug_assertions),
         Err(std::env::VarError::NotUnicode(raw)) => Err(format!(
-            "PILL_PERF_TESTS={raw:?} is not understood: it isn't UTF-8; use 1, true or yes to hold the usage budgets, 0, false or no not to, or leave it unset"
+            "PILL_PERF_TESTS={raw:?} is not understood: it isn't UTF-8; use 1, true or yes to hold the time budgets, 0, false or no not to, or leave it unset"
         )),
     }
 }
@@ -693,7 +695,7 @@ fn parse_perf_env(raw: &str, debug_assertions: bool) -> Result<bool, String> {
         "1" | "true" | "yes" => Ok(true),
         "0" | "false" | "no" => Ok(false),
         _ => Err(format!(
-            "PILL_PERF_TESTS={raw:?} is not understood: use 1, true or yes to hold the usage budgets, 0, false or no not to, or leave it unset"
+            "PILL_PERF_TESTS={raw:?} is not understood: use 1, true or yes to hold the time budgets, 0, false or no not to, or leave it unset"
         )),
     }
 }

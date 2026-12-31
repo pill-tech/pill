@@ -233,13 +233,40 @@ describe("typing while changes are tracked", () => {
 });
 
 /** One step as `OfficeView` stages it: written, looked at where words of the member's own were withdrawn, kept or not. */
-const step = async (bytes, ops, who = ME) => {
+const step = async (bytes, ops, who = ME, cell = null) => {
   const doc = docOf(bytes);
-  const plan = R.planRedline(ops, doc, who);
+  const plan = R.planRedline(ops, doc, who, cell);
   const now = apply(bytes, plan.ops);
   const looked = plan.rewrites.length + plan.withdrawn.length > 0;
   const kept = !looked || R.rewritesKept(plan, { doc, xml: await D.documentXml(bytes) }, { doc: docOf(now), xml: await D.documentXml(now) }, who.author);
   return { bytes: now, plan, looked, kept };
+};
+/** The table as the drawing engine draws it. */
+const drawnOf = async (bytes) => {
+  const { Engine } = await import("@p10node/office-engine/core");
+  const drawn = [];
+  const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+  try {
+    await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+    await engine.call("docx.start");
+  } finally {
+    engine.dispose();
+  }
+  return drawn.find((b) => b.t === "tbl");
+};
+/** A file of one table of one row, its cells' paragraphs as given, with Track on. */
+const trackedCells = (...inner) => {
+  const cells = inner.map((x) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${x}</w:tc>`).join("");
+  const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid>${"<w:gridCol/>".repeat(inner.length)}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl>${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0));
+  return apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]);
+};
+/** A cell of the first row as its file has it: `*` a symbol, `|` a line's end, `/` a paragraph's, `{+put in}`, `{-struck}`. */
+const cellXml = async (bytes, c) => {
+  const cell = (await D.documentXml(bytes)).split("<w:tc>")[c + 1].split("</w:tc>")[0];
+  return [...cell.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)<|<w:(sym|br|ins|del)\b[^>]*>|<\/w:(ins|del|p)>/g)]
+    .map((m) => m[1] ?? { sym: "*", br: "|", ins: "{+", del: "{-" }[m[2]] ?? { ins: "}", del: "}", p: "/" }[m[3]])
+    .join("")
+    .slice(0, -1);
 };
 const retyped = (bytes, k, after) => step(bytes, O.paragraphTextOps(k, docOf(bytes).blocks[k].text, after));
 
@@ -289,22 +316,8 @@ describe("words of your own put right after they were saved", () => {
   });
 
   test("in a cell of one line that holds a symbol, typed on after a pause: kept, the symbol too, and rejected it reads as it did", async () => {
-    const { Engine } = await import("@p10node/office-engine/core");
     const tick = symbol("Wingdings", "F0FC");
-    const cells = [said("Yes ") + tick + said(" No"), tick, tick + said(" Done")].map((inner) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${para(inner)}</w:tc>`).join("");
-    const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>${para(said("After"))}${section(11906, 16838)}`, Buffer.alloc(0));
-    const file = apply(plain, [{ op: "docx_set_track_revisions", enabled: true }]);
-    const drawnOf = async (bytes) => {
-      const drawn = [];
-      const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
-      try {
-        await engine.open(bytes.slice().buffer, { name: "cells.docx" });
-        await engine.call("docx.start");
-      } finally {
-        engine.dispose();
-      }
-      return drawn.find((b) => b.t === "tbl");
-    };
+    const file = await trackedCells(para(said("Yes ") + tick + said(" No")), para(tick), para(tick + said(" Done")));
     const cell = (b, c) => docOf(b).tables[0].cells[0][c];
     const symbols = async (b) => (await D.documentXml(b)).split("<w:sym ").length - 1;
     for (const [c, ...typed] of [
@@ -318,7 +331,7 @@ describe("words of your own put right after they were saved", () => {
       let b = file;
       const was = cell(b, c);
       for (const after of typed) {
-        const ops = D.cellEditOps({ block: 0, row: 0, col: c }, await drawnOf(b), 3, cell(b, c), after, docOf(b).tracked_changes.track_revisions_enabled);
+        const { ops } = D.planCellEdit({ block: 0, row: 0, col: c }, await drawnOf(b), 3, cell(b, c), after, docOf(b).tracked_changes.track_revisions_enabled);
         const r = await step(b, ops);
         assert.equal(r.kept, true, `${J(typed)}: ${J(after)}`);
         b = r.bytes;
@@ -328,6 +341,57 @@ describe("words of your own put right after they were saved", () => {
       const back = apply(b, [{ op: "docx_reject_revisions", author: ME.author }]);
       assert.deepEqual([cell(back, c), await symbols(back)], [was, 3], `${J(typed)}, rejected`);
     }
+  });
+
+  test("in a cell of more than one line that holds a symbol, your own words put right after a pause: kept, in their own line and on their own side", async () => {
+    const tick = symbol("Wingdings", "F0FC");
+    const br = "<w:r><w:br/></w:r>";
+    const files = {
+      break: trackedCells(para(said("Yes ") + tick + br + said("two"))),
+      paragraphs: trackedCells(para(said("Yes ") + tick) + para(said("two"))),
+      both: trackedCells(para(said("Yes ") + tick + said(" No") + br + said("two"))),
+    };
+    for (const [of, typed, want] of [
+      ["break", ["Later", "Late"], "{-Yes }{+Late}*|{-two}"],
+      ["break", ["Later", "Laters", "Later on"], "{-Yes }{+Later on}*|{-two}"],
+      ["break", ["Yes twoLater", "Yes twoLate"], "Yes *|two{+Late}"],
+      ["break", ["Yes, two", "Yes two"], "Yes *|two"],
+      ["break", ["Yes twoLater", "Yes, twoLater", "Yes, twoLate"], "Yes{+,} *|two{+Late}"],
+      ["paragraphs", ["Later", "Late"], "{-Yes }{+Late}*/{-two}"],
+      ["paragraphs", ["Yes twoLater", "Yes twoLate", "Yes two"], "Yes */two"],
+      ["paragraphs", ["Yes, two too", "Yes; two to"], "Yes{+;} */two{+ to}"],
+      ["both", ["Yes  Nowtwo", "Yes  Notetwo"], "Yes * No{+te}|two"],
+      ["both", ["Yes ,Maybetwo", "Yes ,Maybtwo"], "Yes *{- No}{+,Mayb}|two"],
+    ]) {
+      const file = files[of];
+      const was = docOf(file).tables[0].cells[0][0];
+      let b = file;
+      for (const after of typed) {
+        const before = docOf(b).tables[0].cells[0][0];
+        const { ops, inPlace } = D.planCellEdit({ block: 0, row: 0, col: 0 }, await drawnOf(b), 1, before, after, true);
+        const r = await step(b, ops, ME, inPlace);
+        assert.equal(r.kept, true, `${of} ${J(typed)}: ${J(after)}`);
+        b = r.bytes;
+        assert.equal(docOf(b).tables[0].cells[0][0].replaceAll("\n", ""), after, J(typed));
+      }
+      assert.equal(await cellXml(b, 0), want, `${of} ${J(typed)}`);
+      const back = want.includes("{") ? apply(b, [{ op: "docx_reject_revisions", author: ME.author }]) : b;
+      assert.equal(docOf(back).tables[0].cells[0][0], was, `${J(typed)}, rejected`);
+    }
+  });
+
+  test("a cell of one line that is not to be written whole, for a symbol somebody else put in, is written in place round it", async () => {
+    const theirs = `<w:ins w:id="90" w:author="${MAYA}" w:date="2026-12-20T09:30:00Z">${symbol("Wingdings", "F0FC")}</w:ins>`;
+    const file = trackedCells(para(said("Yes ") + theirs + said(" No")));
+    const { ops, inPlace } = D.planCellEdit({ block: 0, row: 0, col: 0 }, await drawnOf(file), 1, "Yes  No", "Maybe", true);
+    assert.equal(ops[0].op, "docx_set_table_cell_text");
+    await assert.rejects(() => step(file, ops), "whole, the engine refuses it");
+    const r = await step(file, O.cellSpanOps(inPlace), ME, inPlace);
+    assert.equal(r.kept, true);
+    assert.equal(await cellXml(r.bytes, 0), "{-Yes }{+Maybe}{+*}{- No}");
+    // The view stages it so: the cell whole first, and in place only where that is refused.
+    const view = code("deliverables/office/OfficeView.tsx");
+    assert.match(view, /if \(!r\.ok && whole && cell\) \{\s*const spans = cellSpanOps\(cell\);\s*const again = planned\(spans, cell\);\s*const placed = await put\(again\?\.ops \?\? spans, again\);\s*if \(placed\.ok\) r = placed;\s*\}/);
   });
 
   const run = (text, rpr = "") => `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -717,8 +781,8 @@ describe("only where the hub offers it", () => {
     const view = code("deliverables/office/OfficeView.tsx");
     assert.match(view, /const redline = createMemo\(\(\) => hasFeature\("docx_track_changes_ui"\) && inspection\(\)\?\.kind === "docx"\);/);
     assert.match(view, /disclosureItems\(inspection\(\)\?\.capabilities, redline\(\)\)/);
-    assert.match(view, /const who = untrack\(redline\) \? stamp\(\) : null;\s*const plan = who && planRedline\(ops, s\.view\.inspection\.document, who\);/);
-    assert.match(view, /let r = await s\.stage\(\{ label, ops: plan\?\.ops \?\? ops \}, plan && \(plan\.rewrites\.length \|\| plan\.withdrawn\.length\) \? kept : undefined\);/);
+    assert.match(view, /const who = untrack\(redline\) \? stamp\(\) : null;[^;]*;\s*const planned = \(list: OfficePatch\[\], write\?: CellWrite \| null\) => who && planRedline\(list, s\.view\.inspection\.document, who, write\);\s*const plan = planned\(ops, whole \? null : cell\);/);
+    assert.match(view, /s\.stage\(\{ label, ops: list \}, p && \(p\.rewrites\.length \|\| p\.withdrawn\.length\) \? kept\(p\) : undefined\);\s*let r = await put\(plan\?\.ops \?\? ops, plan\);/);
     assert.match(view, /if \(!r\.ok && plan\?\.withdrawn\.length && !plan\.rewrites\.length && [^\n]*s\.stage\(\{ label, ops: plan\.struck \}\);/);
     assert.equal((view.match(/s\.stage\(/g) ?? []).length, 2, "the one way in, and the same step struck instead");
     const editor = code("deliverables/office/DocumentEditor.tsx");

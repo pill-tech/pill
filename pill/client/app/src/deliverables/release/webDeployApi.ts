@@ -3,6 +3,7 @@
 // the member's yes there, never from here), and Roll back runs the rollback to the previous healthy deploy now.
 
 import { hasFeature } from "../../features";
+import { HUB_SAYS } from "../../shell/refusals";
 import { send, status } from "../../sync";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
@@ -69,8 +70,7 @@ export function raisedAskId(out: PromoteRaised | null | undefined): string | nul
 /** A command that did not come through: its few words for the chip, and the hub's own reason (the chip's title). */
 export type Fault = { word: string; reason: string };
 
-/** What the hub puts before a reason of its own as it sends it (`Rejected::Failed`), and before a rollback not run. */
-const HUB_SAYS = /^the store failed: /;
+/** What the hub puts before the reason of a rollback not run, after its own (`HUB_SAYS`). */
 const NOT_RUN = /^the rollback did not go through: /;
 
 /**

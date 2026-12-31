@@ -1450,7 +1450,10 @@ impl Cloned {
 
     async fn pack_now(&self, limits: &SeedLimits, until: tokio::time::Instant) -> Result<(), PackFail> {
         let other = |fail: RunFail| PackFail::Other(fail.into());
-        let left = || until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1)).min(PACK_WITHIN);
+        let left = || {
+            let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
+            if left < PACK_WITHIN { (left, Spell::Left("this seeding")) } else { (PACK_WITHIN, Spell::Limit) }
+        };
         let kept = self.cache.as_ref().zip(self.head.get());
         if let Some((cache, tar)) = kept.and_then(|(cache, head)| Some((cache, cache.load_tar(head)?))) {
             if tar.bytes > limits.most_bytes {
@@ -1474,7 +1477,8 @@ impl Cloned {
         let quiet = std::process::Stdio::null;
         let mut tar = tokio::process::Command::new("tar");
         tar.arg("-cf").arg(&self.packed).arg("-C").arg(from).arg(".").stdin(quiet()).stdout(quiet()).stderr(quiet());
-        let packed = run_within(tar, left(), "packing its clone").await.map_err(other)?;
+        let (within, spell) = left();
+        let packed = run_within(tar, within, spell, "packing its clone").await.map_err(other)?;
         let _ = std::fs::remove_dir_all(&alone);
         if !packed.status.success() {
             return Err(PackFail::Other("its clone could not be packed".into()));
@@ -1494,7 +1498,7 @@ impl Cloned {
     /// be, from what the hub has: none of the other commits its mirror keeps,
     /// nor any ref to them. Git checks each object as it packs it, so a
     /// broken mirror is found here, never sent.
-    async fn head_alone(&self, limits: &SeedLimits, head: &HeadRef, to: &Path, within: Duration) -> Result<(), PackFail> {
+    async fn head_alone(&self, limits: &SeedLimits, head: &HeadRef, to: &Path, (within, spell): (Duration, Spell)) -> Result<(), PackFail> {
         let other = |e: std::io::Error| PackFail::Other(format!("its clone could not be packed: {e}"));
         let _ = std::fs::remove_dir_all(to);
         std::fs::create_dir_all(to.join("objects").join("pack")).map_err(other)?;
@@ -1515,7 +1519,7 @@ impl Cloned {
         std::fs::write(&revs, format!("{}\n", head.oid)).map_err(other)?;
         let mut pack = hub_git(limits, &self.dir);
         pack.arg("-C").arg(&self.bare).args(["pack-objects", "-q", "--revs", "--delta-base-offset"]).arg(to.join("objects").join("pack").join("pack")).stdin(std::fs::File::open(&revs).map_err(other)?);
-        let packed = run_within(pack, within, "packing its clone").await.map_err(|fail| PackFail::Other(fail.into()))?;
+        let packed = run_within(pack, within, spell, "packing its clone").await.map_err(|fail| PackFail::Other(fail.into()))?;
         if !packed.status.success() {
             return Err(self.broken(String::from_utf8_lossy(&packed.stderr).trim().chars().take(300).collect()));
         }
@@ -2344,11 +2348,32 @@ impl From<RunFail> for String {
     }
 }
 
+/// What a time that ran out was, for [`out_of_time`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spell {
+    /// A limit of its own: what ran past it is slow.
+    Limit,
+    /// Only what was left to the one named: no limit, and nothing of how
+    /// slow it was.
+    Left(&'static str),
+}
+
+/// `what` not done `within` its time, said as what that time was
+/// (`spell`), with "timed out", as [`SEEDING_TIMED_OUT`] is.
+fn out_of_time(what: &str, within: Duration, spell: Spell) -> String {
+    match (within.as_secs(), spell) {
+        (0, Spell::Limit) => format!("{what} took longer than a fraction of a second (timed out)"),
+        (secs, Spell::Limit) => format!("{what} took longer than {secs} s (timed out)"),
+        (0, Spell::Left(whose)) => format!("{what} was not done in the fraction of a second {whose} had left (timed out)"),
+        (secs, Spell::Left(whose)) => format!("{what} was not done in the {secs} s {whose} had left (timed out)"),
+    }
+}
+
 /// Runs a command on the hub in a process group of its own, for at most
-/// `within`: every process it started (Git's helpers, `tar`'s) is killed
-/// when it ends, runs out of time or is let go, so none outlives it. Out of
-/// time is said with "timed out", as [`SEEDING_TIMED_OUT`] is.
-async fn run_within(mut command: tokio::process::Command, within: Duration, what: &str) -> Result<std::process::Output, RunFail> {
+/// `within` (`spell`: what that is): every process it started (Git's
+/// helpers, `tar`'s) is killed when it ends, runs out of time or is let go,
+/// so none outlives it. Out of time is said by [`out_of_time`].
+async fn run_within(mut command: tokio::process::Command, within: Duration, spell: Spell, what: &str) -> Result<std::process::Output, RunFail> {
     #[cfg(unix)]
     command.process_group(0);
     command.kill_on_drop(true);
@@ -2356,7 +2381,7 @@ async fn run_within(mut command: tokio::process::Command, within: Duration, what
     let _group = crate::sandboxes::Group::of(child.id());
     match tokio::time::timeout(within, child.wait_with_output()).await {
         Ok(ran) => ran.map_err(|e| RunFail::Local(format!("{what}: {e}"))),
-        Err(_) => Err(RunFail::TimedOut(format!("{what} took longer than {} s (timed out)", within.as_secs()))),
+        Err(_) => Err(RunFail::TimedOut(out_of_time(what, within, spell))),
     }
 }
 
@@ -2374,7 +2399,9 @@ async fn run_within(mut command: tokio::process::Command, within: Duration, what
 /// one refresh of it ([`join_refresh`]): `within` bounds how long this one
 /// waits, never the refresh. Where that is less than a clone may take
 /// ([`SeedLimits::clone`]), running out of it is said as the time this
-/// seeding had left.
+/// seeding had left. With no named folder nothing is cached or shared:
+/// `within` bounds the clone itself, and its first try running out of it is
+/// said as a limit, however short.
 pub async fn clone_on_hub(seed: &Seed, limits: &SeedLimits, within: Duration) -> Result<std::sync::Arc<Cloned>, String> {
     clone_on_hub_with(seed, limits, within, Retry::PROD).await
 }
@@ -2464,11 +2491,8 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
                 };
                 // Only a wait of a clone's whole time says the clone is slow:
                 // a shorter one is what the seeding had left, and no limit.
-                return Err(if within < limits.clone {
-                    format!("{doing} was not done in the {} s this seeding had left (timed out)", within.as_secs())
-                } else {
-                    format!("{doing} took longer than {} s (timed out)", within.as_secs())
-                });
+                let spell = if within < limits.clone { Spell::Left("this seeding") } else { Spell::Limit };
+                return Err(out_of_time(doing, within, spell));
             }
         }
     }
@@ -2830,7 +2854,9 @@ async fn run_git(
             git.env("GIT_ASKPASS", &askpass).env("PILL_GIT_KEY", &key).env("PILL_GIT_USER", &seed.user).env("PILL_GIT_ORIGIN", origin);
         }
         let capped = cap.is_some_and(|cap| cap <= left);
-        let ran = run_within(git, cap.map_or(left, |cap| left.min(cap)), what).await;
+        // What is left to a later try is no limit of Git's.
+        let spell = if attempt > 1 && !capped { Spell::Left("its last try") } else { Spell::Limit };
+        let ran = run_within(git, cap.map_or(left, |cap| left.min(cap)), spell, what).await;
         // The key goes as soon as Git is done with it.
         let _ = std::fs::remove_file(&key);
         let (shared, kind, timed_out) = match ran {
@@ -2888,7 +2914,7 @@ async fn delta_on_hub(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, head: &
     let mut delta = Cloned::new(limits, None)?;
     let mut look = hub_git(limits, &delta.dir);
     look.arg("-C").arg(&cloned.bare).args(["cat-file", "-e", &format!("{base}^{{commit}}")]);
-    let known = run_within(look, left(), "looking for the sandbox's commit").await?.status.success();
+    let known = run_within(look, left(), Spell::Limit, "looking for the sandbox's commit").await?.status.success();
     let bare = if known { cloned.bare.clone() } else { delta.bare.clone() };
     let within = [std::ffi::OsStr::new("-C"), bare.as_os_str()];
     if !known {
@@ -2913,7 +2939,7 @@ async fn delta_on_hub(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, head: &
         .args(["pack-objects", "-q", "--revs", "--thin", "--shallow", "--delta-base-offset", "--stdout"])
         .stdin(std::fs::File::open(&revs).map_err(unread)?)
         .stdout(std::fs::File::options().append(true).open(&delta.packed).map_err(unread)?);
-    let packed = run_within(pack, left(), "packing what changed").await?;
+    let packed = run_within(pack, left(), Spell::Limit, "packing what changed").await?;
     if !packed.status.success() {
         // Not where it is the copy made here that failed.
         if known {
@@ -2969,7 +2995,7 @@ async fn compress(from: &Path, to: &Path, zstd: bool, deadline: std::time::Insta
         let quiet = std::process::Stdio::null;
         let mut run = tokio::process::Command::new("zstd");
         run.args(["-q", "-1", "-T0", "-f", "-o"]).arg(to).arg("--").arg(from).stdin(quiet()).stdout(quiet()).stderr(quiet());
-        match run_within(run, deadline.saturating_duration_since(std::time::Instant::now()), "compressing its clone").await {
+        match run_within(run, deadline.saturating_duration_since(std::time::Instant::now()), Spell::Limit, "compressing its clone").await {
             Ok(out) if out.status.success() => return Some(".tar.zst"),
             // Gzip is slower: no time for it either.
             Err(RunFail::TimedOut(_)) => return None,
@@ -5609,6 +5635,43 @@ exit $rc
         assert!(!entry.mirror().exists());
     }
 
+    /// A time that ran out is said as what it was, never as `0 s`, and in
+    /// words both a clone and a sandbox start are tried again for.
+    #[test]
+    fn a_time_that_ran_out_is_said_as_what_it_was() {
+        let (short, long) = (Duration::from_millis(400), Duration::from_millis(29_900));
+        for (within, spell, said) in [
+            (long, Spell::Limit, "its clone took longer than 29 s (timed out)"),
+            (short, Spell::Limit, "its clone took longer than a fraction of a second (timed out)"),
+            (long, Spell::Left("its last try"), "its clone was not done in the 29 s its last try had left (timed out)"),
+            (short, Spell::Left("this seeding"), "its clone was not done in the fraction of a second this seeding had left (timed out)"),
+        ] {
+            let why = out_of_time("its clone", within, spell);
+            assert_eq!(why, said);
+            assert!(is_transient_git_error(&why) && crate::runner::sandbox_says_transient(&why), "{why}");
+        }
+    }
+
+    /// Packing cut by the seeding's own time says so, never as the most
+    /// packing may take.
+    #[tokio::test]
+    async fn packing_out_of_the_seedings_time_says_what_it_had_left() {
+        let f = Remote::new("pack-time");
+        let seed = seed_of(None);
+        drop(f.fetch(&seed).await.unwrap());
+        // From the mirror, so its `HEAD` is packed alone, by Git.
+        f.commit("again\n");
+        let cloned = f.fetch(&seed).await.unwrap();
+        f.hold("pack-objects");
+        let why = match cloned.pack(&f.limits, tokio::time::Instant::now() + Duration::from_secs(1)).await {
+            Err(PackFail::Other(why)) => why,
+            Err(PackFail::Broken(why)) => panic!("said as broken: {why}"),
+            Ok(()) => panic!("packed while held"),
+        };
+        assert_eq!(why, "packing its clone was not done in the 1 s this seeding had left (timed out)");
+        assert!(crate::runner::sandbox_says_transient(&why), "{why}");
+    }
+
     /// A seeding that runs out of its own time stops nothing: one that
     /// waited beside it, with time, is sent the clone it had begun.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5719,7 +5782,7 @@ exit $rc
         let all = futures_util::future::join_all((0..3).map(|_| clone_on_hub_with(&seed, &limits, Duration::from_secs(60), FAST))).await;
         for got in all {
             let why = got.err().unwrap();
-            assert!(why.starts_with("its clone took longer than") && why.ends_with("s (timed out)"), "{why}");
+            assert!(why.starts_with("its clone took longer than") && why.ends_with(" (timed out)"), "{why}");
         }
         assert_eq!(f.calls(), ["clone"]);
         f.let_go("clone");
@@ -5898,7 +5961,12 @@ exit $rc
                 f.fail("fetch", "503", Some(1));
             }
             let why = clone_on_hub_with(&seed, &within(3), Duration::from_secs(30), FAST).await.err().expect("never the commit before");
-            assert!(why.starts_with("its fetch took longer than"), "{why}");
+            if failed_first {
+                assert!(why.starts_with("its fetch was not done in the ") && why.ends_with(" its last try had left (timed out)"), "a later try's leftover is never said as a limit: {why}");
+            } else {
+                assert!(why.starts_with("its fetch took longer than"), "{why}");
+            }
+            assert!(crate::runner::sandbox_says_transient(&why), "tried again: {why}");
             let calls = f.calls();
             assert_eq!(calls, if failed_first { vec!["ls-remote", "fetch", "fetch"] } else { vec!["ls-remote", "fetch"] });
             assert_eq!(f.entry(&seed).load().unwrap().head.oid, first, "kept");

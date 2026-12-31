@@ -694,8 +694,10 @@ html[data-u-at="phone"] .u-chip.ap-draft {
   color: var(--u-text-2);
   font: var(--u-t-small);
 }
+/* A control Tab goes to is brought in clear of the bar and what fades under it (12), with as much room again. A folded row
+   brings its name's line with it (`--_ap-line`, below). */
 .ap-build-c :is(button, input, select) {
-  scroll-margin-block: calc(var(--_ap-bar) + 300px) 24px;
+  scroll-margin-block: calc(var(--_ap-bar) + 24px + var(--_ap-line, 0px)) 24px;
 }
 /* The card's column first in reading order and last on screen. `data-ap-wide` (Builder.tsx `followPage`) is the width of
    the page's own column, as every switch below and the bar's tools take it: never the window's, of which the sidebar has
@@ -716,8 +718,10 @@ html[data-u-at="phone"] .u-chip.ap-draft {
 html[data-u-at="desk"] .us-page[data-ap-wide] > .u-bar::after {
   display: block;
 }
-/* As Appearance's own where it is narrow: four whole rows, and no height of its own. It starts on the bar's foot, where it
-   is pinned, so it never moves over the Name under it; what fades below it (12) ends where the Name's card starts. */
+/* As Appearance's own where it is narrow: four whole rows, and no height of its own. At rest it starts on the bar's foot,
+   where it is pinned, so it does not move as the page scrolls. While a toast that stays (toast-clear.css) or the offline
+   row holds the column down, it starts lower and rides up to the bar with the Name, never over it. What fades below it
+   (12) ends where the Name's card starts. */
 .us-page:not([data-ap-wide]) {
   .ap-build-pv {
     padding-block: var(--_ap-top) 12px;
@@ -750,6 +754,11 @@ html[data-u-at="desk"] .us-page[data-ap-wide] > .u-bar::after {
     display: none;
   }
 }
+/* A pointer's row fills 8 past the column on each side (settings-lineless.css): the preview covers that too. */
+html[data-u-at="desk"] .us-page:not([data-ap-wide]) .ap-build-pv {
+  margin-inline: -8px;
+  padding-inline: 8px;
+}
 /* The preview lets go while the keys are up, or in a pane with no room for it. */
 @media (min-height: 560px) {
   html:not([data-u-kb]) .us-page:not([data-ap-wide]) .ap-build-pv {
@@ -759,6 +768,10 @@ html[data-u-at="desk"] .us-page[data-ap-wide] > .u-bar::after {
   }
   html:not([data-u-kb]) .us-page:not([data-ap-wide]) .ap-build-pv::after {
     display: block;
+  }
+  /* Clear of the preview too, as high as Builder.tsx `followPage` measures it, its fade (12) and 8 of room. */
+  html:not([data-u-kb]) .us-page:not([data-ap-wide]) .ap-build-c :is(button, input, select) {
+    scroll-margin-top: calc(var(--_ap-bar) + var(--_ap-pv, 300px) + 20px + var(--_ap-line, 0px));
   }
 }
 html[data-u-at="phone"] .ap-build-pv :is(.ap-pv-ag, .ap-pv-acts) {
@@ -948,6 +961,7 @@ button.ap-chip.ap-chip::after {
     min-height: var(--u-tap);
   }
   .us-row.ap-color > .ap-color-e {
+    --_ap-line: calc(var(--u-tap) + 4px);
     flex: 1 0 100%;
     justify-content: flex-end;
   }
@@ -965,6 +979,7 @@ button.ap-chip.ap-chip::after {
       min-height: var(--u-tap);
     }
     .us-row.ap-color > .ap-color-e {
+      --_ap-line: var(--u-tap);
       flex: 1 0 100%;
       justify-content: flex-end;
     }

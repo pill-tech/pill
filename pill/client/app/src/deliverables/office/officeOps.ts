@@ -195,11 +195,13 @@ export interface CellSpan {
 /** The most two texts are compared letter by letter (their lengths multiplied): past it an edit is taken as one. */
 const ALIGN_MOST = 4_000_000;
 const WORD = /[\p{L}\p{N}]/u;
+const BLANK = /\s/;
 
 /**
  * How `next` falls into the stretches `texts` read, one after another, before it was typed: each keeps its own words, so
  * what stands between two of them (a symbol, a line's end) stays between the same words. Words put in between two
  * stretches go on from the first. Where little of what was there is left, all of it goes in the first stretch changed.
+ * An edit that only comes up to the end of a stretch stays on its own side, but where that end stood between two spaces.
  */
 export function restretch(texts: readonly string[], next: string): string[] {
   const d = textDiff(texts.join(""), next);
@@ -209,35 +211,46 @@ export function restretch(texts: readonly string[], next: string): string[] {
   const typed = cps(d.insert).length;
   const [from, to] = [d.start, d.start + typed];
   /**
-   * Where each old letter of what changed is in `next` (-1: gone), the most letters both have in the same order; null
-   * where less than half of all that was there is left.
+   * Where each old letter of what changed is in `next` (-1: gone), the most letters both have in the same order, each as
+   * early as it may be and as late; null where less than half of all that was there is left.
    */
-  const align = (): number[] | null => {
+  const align = (): { early: number[]; late: number[] } | null => {
     const n = d.end - d.start;
-    const held: number[] = Array.from({ length: n }, () => -1);
-    if (n * typed > ALIGN_MOST) return (a.length - n) * 2 < a.length ? null : held;
+    const early: number[] = Array.from({ length: n }, () => -1);
+    const late = [...early];
+    if (n * typed > ALIGN_MOST) return (a.length - n) * 2 < a.length ? null : { early, late };
     const w = typed + 1;
     const best = new Uint16Array((n + 1) * w);
     for (let i = n - 1; i >= 0; i--) for (let j = typed - 1; j >= 0; j--) best[i * w + j] = a[from + i] === b[from + j] ? best[(i + 1) * w + j + 1]! + 1 : Math.max(best[(i + 1) * w + j]!, best[i * w + j + 1]!);
     if ((best[0]! + a.length - n) * 2 < a.length) return null;
     for (let i = 0, j = 0; i < n && j < typed; ) {
-      if (a[from + i] === b[from + j]) held[i++] = from + j++;
+      if (a[from + i] === b[from + j]) early[i++] = from + j++;
       else if (best[(i + 1) * w + j]! >= best[i * w + j + 1]!) i++;
       else j++;
     }
-    return held;
+    for (let i = 0, j = 0; i < n && j < typed; ) {
+      if (best[i * w + j + 1] === best[i * w + j]) j++;
+      else if (a[from + i] === b[from + j]) late[i++] = from + j++;
+      else i++;
+    }
+    return { early, late };
   };
-  // Worked out only for an edit that reaches across the end of a stretch.
+  /** Whether `at` stood between two spaces. Only there does an edit that comes up to it show that its other side changed too. */
+  const spaced = (at: number): boolean => BLANK.test(a[at - 1] ?? "") && BLANK.test(a[at] ?? "");
+  const across = (at: number): boolean => (at > d.start && at < d.end) || (d.start < d.end && (at === d.start || at === d.end) && spaced(at));
   let sum = 0;
-  const across = texts.some((t) => (sum += cps(t).length) > d.start && sum < d.end);
-  const old = across ? align() : [];
+  const old = texts.slice(0, -1).some((t) => across((sum += cps(t).length))) ? align() : { early: [], late: [] };
   const place = (at: number): number => {
-    if (at < d.start) return at;
-    if (at === d.start) return d.start === d.end && at > 0 ? to : at;
-    if (!old) return b.length;
-    if (at >= d.end) return at + typed - (d.end - d.start);
-    const lo = old.slice(0, at - from).reduce((last, x) => (x < 0 ? last : x + 1), from);
-    const hi = old.slice(at - from).find((x) => x >= 0) ?? to;
+    // Where it is with all that was typed on one side of it.
+    const own = !at || at < d.start || (at === d.start && at < d.end) ? at : at + typed - (d.end - d.start);
+    if (!across(at)) return own;
+    const touched = at === d.start || at === d.end;
+    if (!old) return touched ? own : b.length;
+    const lo = old.early.slice(0, at - from).reduce((last, x) => (x < 0 ? last : x + 1), from);
+    // Between the two spaces it stood between, where they are side by side still.
+    if (spaced(at)) for (let k = old.late.slice(at - from).find((x) => x >= 0) ?? to; k >= lo; k--) if (b[k - 1] === a[at - 1] && b[k] === a[at]) return k;
+    if (touched) return own;
+    const hi = old.early.slice(at - from).find((x) => x >= 0) ?? to;
     // As far on as it may be, but never inside a word.
     for (let k = hi; k >= lo; k--) if (!(k > 0 && k < b.length && WORD.test(b[k - 1]!) && WORD.test(b[k]!))) return k;
     return hi;
@@ -246,7 +259,7 @@ export function restretch(texts: readonly string[], next: string): string[] {
   let cut = 0;
   return texts.map((t, i) => {
     was += cps(t).length;
-    const end = i === texts.length - 1 ? b.length : place(was);
+    const end = i === texts.length - 1 ? b.length : Math.max(cut, place(was));
     const own = b.slice(cut, end).join("");
     cut = end;
     return own;
@@ -256,19 +269,63 @@ export function restretch(texts: readonly string[], next: string): string[] {
 /** What a cell's one-line box holds of its words: no line breaks. */
 export const boxLine = (text: string): string => text.replace(/[\r\n]/g, "");
 
+/** What is written in place over a table cell that holds a symbol: its stretches as it reads (`cellSpans`), and what each is to read. */
+export interface CellWrite {
+  block: number;
+  row: number;
+  col: number;
+  spans: readonly CellSpan[];
+  next: readonly string[];
+}
+
+/** `after`, left in the box of a cell of `spans`. The box drops the breaks between the cell's lines: they are kept, never an edit. */
+export const cellWrite = (block: number, row: number, col: number, spans: readonly CellSpan[], after: string): CellWrite => ({ block, row, col, spans, next: restretch(spans.map((s) => s.text), boxLine(after)) });
+
 /**
- * What the box of a cell that holds a symbol stages (`cellSpans`): `after` written over its words a stretch at a time,
- * from the end back so each offset still holds. The engine writes no range across a symbol, and never the whole of a
- * cell that holds one. The cell's box drops the breaks between its lines: they are kept, never an edit.
+ * What that stages: a stretch at a time, from the end back so each offset still holds. The engine writes no range across
+ * a symbol, and never the whole of a cell that holds one.
  */
-export function cellSpanOps(blockIndex: number, row: number, col: number, spans: readonly CellSpan[], after: string): OfficePatch[] {
-  const next = restretch(spans.map((s) => s.text), boxLine(after));
+export function cellSpanOps({ block, row, col, spans, next }: CellWrite): OfficePatch[] {
   return spans
     .flatMap((s, i): OfficePatch[] => {
       const d = textDiff(s.text, next[i]!);
-      return d ? [{ op: "docx_replace_table_cell_text_range", block_index: blockIndex, row, col, para_index: s.para, start: s.start + d.start, end: s.start + d.end, expect_text: d.expect, new_text: d.insert }] : [];
+      return d ? [{ op: "docx_replace_table_cell_text_range", block_index: block, row, col, para_index: s.para, start: s.start + d.start, end: s.start + d.end, expect_text: d.expect, new_text: d.insert }] : [];
     })
     .reverse();
+}
+
+/** The same stretches, reading `texts`. */
+export function respan(spans: readonly CellSpan[], texts: readonly string[]): CellSpan[] {
+  let by = 0;
+  return spans.map((s, i) => {
+    if (s.para !== spans[i - 1]?.para) by = 0;
+    const span = { para: s.para, start: s.start + by, text: texts[i]! };
+    by += cps(span.text).length - cps(s.text).length;
+    return span;
+  });
+}
+
+/** A cell's text by its stretches: a line's end is a letter of its paragraph, and a paragraph's end reads as one. */
+export const spansText = (spans: readonly CellSpan[]): string =>
+  spans.map((s, i) => (i && (spans[i - 1]!.para !== s.para || spans[i - 1]!.start + cps(spans[i - 1]!.text).length < s.start) ? "\n" : "") + s.text).join("");
+
+/**
+ * The cell's stretches once it is written. The engine goes on from the words that end where others are put in, else puts
+ * them before the ones that start there: at the start of a stretch that may be on the other side of its symbol.
+ */
+export function cellLeft({ spans, next }: CellWrite): CellSpan[] {
+  const left = [...next];
+  const ends = (s: CellSpan) => s.start + cps(s.text).length;
+  spans.forEach((s, i) => {
+    const d = textDiff(s.text, next[i]!);
+    if (!d || d.start || d.end) return;
+    const beside = spans.flatMap((x, k) => (x.para === s.para && (s.start ? ends(x) === s.start : x.start === 0) ? [k] : []));
+    const at = s.start ? beside[0] : beside[beside.length - 1];
+    if (at === undefined || at === i) return;
+    left[i] = cps(left[i]!).slice(cps(d.insert).length).join("");
+    left[at] = at < i ? left[at]! + d.insert : d.insert + left[at]!;
+  });
+  return respan(spans, left);
 }
 
 /**

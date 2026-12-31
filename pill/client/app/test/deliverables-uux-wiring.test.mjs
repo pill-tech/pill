@@ -1259,7 +1259,7 @@ describe("Step 4b (#43660 Review 2): commits after a pause's stage, boxes never 
     assert.match(docs, /if \(!v \|\| v\.block !== editNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /if \(!v \|\| v\.block !== cellNow\?\.block\) setHeldBlock\(null\);/);
     assert.match(docs, /return holdWhile\(props\.api\.stage\("Edit text", ops, entered\)\);/);
-    assert.match(docs, /return holdWhile\(props\.api\.stage\("Edit cell", ops, entered\)\);/);
+    assert.match(docs, /const staged = before === null \? undefined : stageCell\(e, before, words, entered\);\s*if \(staged\) return holdWhile\(staged\);/);
     const deck = code(read("deliverables/office/PresentationEditor.tsx"));
     assert.match(deck, /const editHit = createMemo<CanvasShape \| null>\(\(prev\) => selHit\(\) \?\? \(editing\(\) \? \(prev \?\? null\) : null\)\);/);
     assert.match(deck, /<Show when=\{editing\(\) && editHit\(\)\}>/);

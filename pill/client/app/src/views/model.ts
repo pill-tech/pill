@@ -10,7 +10,7 @@
 
 import type { Row } from "@pill/sync";
 import { ICON_NAMES } from "../sidebar-pages/icons";
-import { KIT_LEAST } from "../sidebar-pages/types";
+import { KIT_LEAST, KIT_VERSION } from "../sidebar-pages/types";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
 import type { Say } from "../deliverables/inEnglish";
@@ -279,9 +279,13 @@ export interface StockUpdate {
   to: string;
 }
 
-/** What `view_offer.updates` answered; nothing for anything else. */
+/**
+ * What `view_offer.updates` answered; nothing for anything else, nor one made with a newer kit than this app draws (a
+ * phone's app may be behind its hub). A hub from before it said the kit ships none of kit 3.
+ */
 export function stockUpdatesIn(answer: unknown): StockUpdate[] {
   return arr((answer as Loose)?.updates)
+    .filter((u) => n(u.kit) <= KIT_VERSION)
     .map((u) => ({ page: s(u.page), version: n(u.version), from: s(u.from), to: s(u.to) }))
     .filter((u) => u.page && u.version && u.to);
 }

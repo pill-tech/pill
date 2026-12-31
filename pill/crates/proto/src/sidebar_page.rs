@@ -563,8 +563,10 @@ pub enum SidebarPageOriginState {
 }
 
 /// Where a stock View came from: the signed release's template it was
-/// made of. Set by the hub alone; never changed after, but for its
-/// `state` (built in, or forked on its first edit) and a hub upgrade.
+/// made of. Set by the hub alone; changed after by its `state` (built in, or
+/// forked on its first edit), a hub upgrade, a member's edits carried to a
+/// newer version, and a revert, which goes back to what the version it
+/// brings back was made of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageOrigin {
     /// Dotted lowercase, e.g. `finance.budget`.
@@ -574,6 +576,11 @@ pub struct SidebarPageOrigin {
     /// The stock bundle it was made of (`sha256:<hex>`).
     pub base_sha256: String,
     pub state: SidebarPageOriginState,
+    /// The stock View's own slots, where no kept version may say them
+    /// ([`SidebarPage::base_contracts`]): its edits were carried to a version
+    /// that was never live here, or are of one the page has left since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_contracts: Option<Vec<ViewContractSlot>>,
 }
 
 impl SidebarPageOrigin {
@@ -584,6 +591,12 @@ impl SidebarPageOrigin {
     /// The same lineage, forked.
     pub fn forked(&self) -> SidebarPageOrigin {
         SidebarPageOrigin { state: SidebarPageOriginState::Forked, ..self.clone() }
+    }
+
+    /// Whether both are of one version of one template, whatever was done to
+    /// either since.
+    pub fn same_base(&self, other: &SidebarPageOrigin) -> bool {
+        self.template_id == other.template_id && self.template_version == other.template_version && self.base_sha256 == other.base_sha256
     }
 }
 
@@ -639,12 +652,22 @@ pub struct SidebarPageVersion {
     /// The kit its bundle needs; none on a version from before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kit_version: Option<u32>,
+    /// What it was made of, once the page is of another version of its
+    /// template: a revert goes back to it. None: the page's own `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SidebarPageOrigin>,
+    /// The page's settings as they were when a reset to built-in took them
+    /// with this version: a revert to it brings them back, where none are
+    /// live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<SidebarPageCustom>,
 }
 
 /// What was chosen for a page's settings, by whoever may change the page:
 /// one setup for everyone who sees it. Apart from its bundle, so choosing
 /// makes no version and forks no stock View, and no publish, revert or
-/// upgrade lets go of a value. Which settings there are is the bundle's own
+/// upgrade lets go of a value: a reset to built-in alone does, and keeps
+/// them with the version it took. Which settings there are is the bundle's own
 /// to say (its `pill-customize` block), and the hub's to hold a value to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageCustom {
@@ -658,6 +681,35 @@ pub struct SidebarPageCustom {
     /// [`SidebarPageCustomize::expected_rev`] is compared with
     /// ([`SidebarPage::customized_rev`]).
     pub rev: u64,
+    /// The `rev` each id was last chosen at, or put back at while an older
+    /// value is kept. A setting renamed between versions may be kept under
+    /// both its ids, one chosen on each: the later choice holds. One not
+    /// here is from before this was kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revs: BTreeMap<String, u64>,
+}
+
+impl SidebarPageCustom {
+    /// The most ids put back that are remembered ([`SidebarPageCustom::revs`]).
+    const PUT_BACK_MOST: usize = 32;
+
+    /// Notes the change to its `values` that `rev` made: `set` were chosen
+    /// and `removed` put back. Of those put back, only what an older value
+    /// could come back in place of is remembered.
+    pub fn note(&mut self, set: &[String], removed: &[String]) {
+        for id in set.iter().chain(removed) {
+            self.revs.insert(id.clone(), self.rev);
+        }
+        let oldest = self.values.keys().map(|id| self.revs.get(id).copied().unwrap_or(0)).min();
+        let mut back: Vec<(u64, String)> = self.revs.iter().filter(|(id, _)| !self.values.contains_key(*id)).map(|(id, rev)| (*rev, id.clone())).collect();
+        back.sort();
+        let over = back.len().saturating_sub(Self::PUT_BACK_MOST);
+        for (n, (rev, id)) in back.into_iter().enumerate() {
+            if n < over || oldest.is_none_or(|oldest| rev <= oldest) {
+                self.revs.remove(&id);
+            }
+        }
+    }
 }
 
 /// A page: its manifest. Its bundle and datasets are the hub's, by hash.
@@ -810,19 +862,39 @@ impl SidebarPage {
     }
 
     /// A stock View's base version: the newest kept version that was the
-    /// stock View as its template now ships it (built in, of its base
-    /// bundle). The newest, so a hub upgrade that kept the bundle and
-    /// changed only the slots names the upgrade, never the version before.
+    /// stock View as the template version it is made of shipped it (built in,
+    /// of its base bundle). The newest, and of that template version, so of
+    /// two that kept the bundle and changed only the slots it names its own.
+    /// None too for a View whose edits were carried to a version that was
+    /// never live here.
     pub fn base_version(&self) -> Option<u32> {
         let origin = self.origin.as_ref()?;
-        self.versions.iter().rev().find(|v| v.bundle_sha256 == origin.base_sha256 && v.origin_state == Some(SidebarPageOriginState::BuiltIn)).map(|v| v.version)
+        let base = |v: &&SidebarPageVersion| v.bundle_sha256 == origin.base_sha256 && v.origin_state == Some(SidebarPageOriginState::BuiltIn) && v.origin.as_ref().is_none_or(|of| of.same_base(origin));
+        self.versions.iter().rev().find(base).map(|v| v.version)
     }
 
-    /// Whether a kept version is the stock View as its base version keeps
-    /// it: the same bundle and slots, and no actions.
+    /// The slots of the stock View it was made of: as its origin says them,
+    /// else as its base version keeps them. None where neither does.
+    pub fn base_contracts(&self) -> Option<&[ViewContractSlot]> {
+        let said = self.origin.as_ref()?.base_contracts.as_deref();
+        said.or_else(|| self.base_version().and_then(|n| self.kept(n)).map(|base| base.contracts.as_slice()))
+    }
+
+    /// Whether a kept version is the stock View it was made of: the same
+    /// bundle and slots, and no actions.
     pub fn is_stock_base(&self, version: &SidebarPageVersion) -> bool {
-        let Some(base) = self.base_version().and_then(|n| self.kept(n)) else { return false };
-        version.actions.is_empty() && version.bundle_sha256 == base.bundle_sha256 && version.contracts == base.contracts
+        self.is_as_shipped(&version.bundle_sha256, &version.contracts, &version.actions)
+    }
+
+    /// Whether it is as a stock version shipped, though not built in: brought
+    /// back to it from a later one, and held there until an update is taken.
+    /// Nothing in it was edited.
+    pub fn is_older_stock(&self) -> bool {
+        self.origin.as_ref().is_some_and(|origin| !origin.is_built_in()) && self.is_as_shipped(&self.bundle_sha256, &self.contracts, &self.actions)
+    }
+
+    fn is_as_shipped(&self, bundle: &str, contracts: &[ViewContractSlot], actions: &[SidebarPageAction]) -> bool {
+        actions.is_empty() && self.origin.as_ref().is_some_and(|origin| origin.base_sha256 == bundle) && self.base_contracts() == Some(contracts)
     }
 
     /// One of its live actions, by name.
@@ -1208,6 +1280,20 @@ pub struct SidebarPageUpsert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub expected_version: Option<u32>,
+    /// The built-in version (`2.0.0`) this page carries an edited View's edits to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_update: Option<String>,
+    /// What `takes_update` names, as this release ships it: the hub's alone
+    /// to fill, refused from anyone else. Never offered to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub takes_base: Option<SidebarPageOrigin>,
+    /// With `origin`, the hub's alone: a stock View put back as shipped. It
+    /// always makes a version, though nothing in the bundle may change, and
+    /// the settings go with the version it replaces. Never offered to agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub reset: bool,
     /// The kit its bundle needs, as the hub read it: the hub's alone to
     /// fill, refused from anyone else. Never offered to agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2043,6 +2129,12 @@ pub fn sidebar_page_origin(origin: &SidebarPageOrigin) -> Result<(), String> {
         return Err(format!("a stock View's `base_sha256` is `sha256:` and 64 lowercase hex digits (`{}`)", origin.base_sha256));
     }
     Ok(())
+}
+
+/// The refusal to a `takes_update` older than the version of its template a
+/// View is made of (`had`).
+pub fn sidebar_page_update_older(version: &str, had: &str) -> String {
+    format!("`takes_update` is `{version}`, older than the `{had}` this View is made of: publish without it")
 }
 
 /// The most asks one View (a Sidebar Page) keeps open at once: one raised
@@ -3617,6 +3709,43 @@ mod tests {
         assert_eq!(serde_json::from_value::<SidebarPage>(text).unwrap(), worn);
     }
 
+    /// What a View is made of again after a revert, and the settings a reset
+    /// took, are left out of a version that has neither; and the slots of a
+    /// stock version out of a lineage whose base is kept.
+    #[test]
+    fn a_version_says_its_lineage_and_settings_only_where_it_has_its_own() {
+        let origin = |base_contracts| SidebarPageOrigin { template_id: "finance.budget".into(), template_version: "1.0.0".into(), base_sha256: format!("sha256:{}", "a".repeat(64)), state: SidebarPageOriginState::Forked, base_contracts };
+        let plain = SidebarPageVersion { version: 1, bundle_sha256: format!("sha256:{}", "a".repeat(64)), actions: Vec::new(), at: 1, by_thread: None, note: None, reverted_from: None, contracts: Vec::new(), origin_state: None, kit_version: None, origin: None, custom: None };
+        let text = serde_json::to_value(&plain).unwrap();
+        assert_eq!(text, serde_json::json!({ "version": 1, "bundle_sha256": plain.bundle_sha256, "at": 1 }));
+        assert_eq!(serde_json::from_value::<SidebarPageVersion>(text).unwrap(), plain);
+        assert!(serde_json::to_value(origin(None)).unwrap().get("base_contracts").is_none());
+        let custom = SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("proof"))]), by: Actor::Hub, at: 5, rev: 3, revs: BTreeMap::from([("start".to_owned(), 3)]) };
+        let whole = SidebarPageVersion { origin: Some(origin(Some(Vec::new()))), custom: Some(custom), ..plain };
+        let text = serde_json::to_value(&whole).unwrap();
+        assert_eq!((&text["origin"]["base_contracts"], &text["custom"]["revs"]), (&serde_json::json!([]), &serde_json::json!({ "start": 3 })));
+        assert_eq!(serde_json::from_value::<SidebarPageVersion>(text).unwrap(), whole);
+    }
+
+    /// Ids put back are remembered only while an older value is kept, and
+    /// never without end.
+    #[test]
+    fn a_setting_put_back_is_remembered_no_longer_than_it_matters() {
+        let ids = |of: &[&str]| of.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let mut custom = SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("all"))]), by: Actor::Hub, at: 1, rev: 1, revs: BTreeMap::new() };
+        custom.note(&ids(&["start"]), &ids(&["tab"]));
+        assert_eq!(custom.revs, BTreeMap::from([("start".to_owned(), 1)]), "nothing older than it");
+        for n in 0..100 {
+            custom.rev += 1;
+            custom.note(&[], &[format!("gone_{n:03}")]);
+        }
+        assert_eq!(custom.revs.len(), 33);
+        assert!(custom.revs.contains_key("gone_099") && !custom.revs.contains_key("gone_067"), "the latest of them");
+        custom.rev += 1;
+        custom.note(&ids(&["start"]), &[]);
+        assert_eq!(custom.revs, BTreeMap::from([("start".to_owned(), custom.rev)]));
+    }
+
     /// Settings are left out of a row that has none, so a hub or an app from
     /// before them reads the row it always did; a row from before reads as one
     /// with none.
@@ -3625,7 +3754,7 @@ mod tests {
         let plain = serde_json::to_value(view()).unwrap();
         assert!(plain.get("custom").is_none() && plain.get("custom_rev").is_none(), "{plain}");
         let chosen = SidebarPage {
-            custom: Some(SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("proof")), ("stale_days".to_owned(), Value::from(7))]), by: Actor::Hub, at: 5, rev: 3 }),
+            custom: Some(SidebarPageCustom { values: BTreeMap::from([("start".to_owned(), Value::from("proof")), ("stale_days".to_owned(), Value::from(7))]), by: Actor::Hub, at: 5, rev: 3, revs: BTreeMap::new() }),
             ..view()
         };
         let text = serde_json::to_value(&chosen).unwrap();
@@ -3972,7 +4101,7 @@ mod stock_lineage_tests {
     }
 
     fn origin() -> SidebarPageOrigin {
-        SidebarPageOrigin { template_id: "finance.budget".into(), template_version: "1.2.0".into(), base_sha256: format!("sha256:{}", "b".repeat(64)), state: SidebarPageOriginState::BuiltIn }
+        SidebarPageOrigin { template_id: "finance.budget".into(), template_version: "1.2.0".into(), base_sha256: format!("sha256:{}", "b".repeat(64)), state: SidebarPageOriginState::BuiltIn, base_contracts: None }
     }
 
     #[test]
@@ -4103,6 +4232,8 @@ mod stock_lineage_tests {
             contracts,
             origin_state: state,
             kit_version: None,
+            origin: None,
+            custom: None,
         };
         let (c1, c2) = (vec![slot("ledger", "finance.transactions@1")], vec![slot("ledger", "finance.transactions@2")]);
         let built_in = Some(SidebarPageOriginState::BuiltIn);
@@ -4121,6 +4252,10 @@ mod stock_lineage_tests {
         assert_eq!(page.base_version(), None, "a custom View has no base");
         page.origin = Some(SidebarPageOrigin { template_version: "1.1.0".into(), base_sha256: bundle('a'), state: SidebarPageOriginState::Forked, ..origin() });
         assert_eq!(page.base_version(), Some(3), "the upgrade, never 1.0.0's version of the same bundle");
+        // One told what it was made of is a base of that alone.
+        let mut told = page.clone();
+        told.versions[2].origin = Some(SidebarPageOrigin { template_version: "1.0.0".into(), base_sha256: bundle('a'), ..origin() });
+        assert_eq!(told.base_version(), Some(1));
         // The base as kept: its bundle and its slots, no actions.
         assert!(page.is_stock_base(&page.versions[2]));
         assert!(!page.is_stock_base(&page.versions[0]), "same bundle, the old slots");

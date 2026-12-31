@@ -1349,14 +1349,17 @@ impl Warm {
 
     /// Whether to make `provider`'s base of `target` now, noted as being made
     /// if so: only while it is the one followed, and neither being made,
-    /// ready, nor waiting out a failure. Asked under the lock as the make
-    /// begins, whatever was so before its caller listed the provider's bases:
-    /// a caller that listed for a release left behind since never takes the
-    /// place of the make of the one followed now.
+    /// ready, waiting out a failure, nor at a provider not to be asked again
+    /// yet (another caller found it being saved, or could not list it). Asked
+    /// under the lock as the make begins, whatever was so before its caller
+    /// listed the provider's bases: a make may have begun and ended meanwhile,
+    /// and a caller that listed for a release left behind since never takes
+    /// the place of the make of the one followed now.
     fn begin_make(&self, provider: &SandboxProviderId, target: &Target) -> bool {
         let mut state = self.state();
-        let cooling = state.cooling.get(provider).is_some_and(|c| Instant::now() < c.until);
-        if self.target_in(&state, provider) != *target || state.making.get(provider) == Some(&target.base) || state.ready.contains_key(provider) || cooling {
+        let now = Instant::now();
+        let waits = state.cooling.get(provider).is_some_and(|c| now < c.until) || state.quiet.get(provider).is_some_and(|until| now < *until);
+        if self.target_in(&state, provider) != *target || state.making.get(provider) == Some(&target.base) || state.ready.contains_key(provider) || waits {
             return false;
         }
         state.making.insert(provider.clone(), target.base.clone());
@@ -2485,6 +2488,31 @@ esac
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A thread's look at the bases of a provider of its own (`at`, its folder
+    /// in `dir`), held once it saw them until `list-gate` there is removed.
+    /// Looks after it are not held.
+    #[cfg(unix)]
+    async fn held_look(dir: &std::path::Path, places: &Arc<crate::places::Places>, at: &str, config: WarmConfig) -> (PathBuf, SandboxProvider, Arc<Warm>, tokio::task::JoinHandle<Option<String>>) {
+        let here = dir.join(at);
+        let mut provider = crate::sandbox_git::tests::mock_provider(&keeps_bases(&here));
+        provider.fields.warm_bases = true;
+        provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{at}")).unwrap();
+        std::fs::write(here.join("list-gate"), "").unwrap();
+        let warm = Warm::new(config);
+        let asked = tokio::spawn({
+            let (warm, places, provider) = (warm.clone(), places.clone(), provider.clone());
+            async move { warm.ready_base(&places, &provider).await }
+        });
+        until("the held look", || here.join("listing").exists()).await;
+        (here, provider, warm, asked)
+    }
+
+    /// How many sandboxes the provider in `here` ([`keeps_bases`]) made.
+    #[cfg(unix)]
+    fn made_at(here: &std::path::Path) -> usize {
+        std::fs::read_to_string(here.join("made")).unwrap_or_default().lines().count()
+    }
+
     /// The release followed moves on while a thread's look at the bases of the
     /// one before is still out: that look, once answered, begins no make, so
     /// the new release's is made once and stays the one noted as being made.
@@ -2493,31 +2521,15 @@ esac
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_look_answered_after_the_release_moved_on_begins_no_make() {
-        use crate::sandbox_git::tests::{mock_provider, scratch};
+        use crate::sandbox_git::tests::scratch;
         let dir = scratch("warm-raced");
         let (places, _held) = places_at(&dir);
         let gate = dir.join("gate");
         std::fs::write(&gate, "").unwrap();
         let staging = format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display());
         let config = WarmConfig { base_name: base_name_for("0.1.0", &staging), staging: Some(staging.clone()), miss_quiet: Duration::ZERO, ..follow_config() };
-        // A look at the bases of the provider in `at`, held once it saw them.
-        let look = |at: &str, config: WarmConfig| {
-            let here = dir.join(at);
-            let mut provider = mock_provider(&keeps_bases(&here));
-            provider.fields.warm_bases = true;
-            provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{at}")).unwrap();
-            std::fs::write(here.join("list-gate"), "").unwrap();
-            let warm = Warm::new(config);
-            let asked = tokio::spawn({
-                let (warm, places, provider) = (warm.clone(), places.clone(), provider.clone());
-                async move { warm.ready_base(&places, &provider).await }
-            });
-            (here, provider, warm, asked)
-        };
-        let made = |here: &std::path::Path| std::fs::read_to_string(here.join("made")).unwrap_or_default().lines().count();
 
-        let (here, provider, warm, asked) = look("11", config.clone());
-        until("the first look", || here.join("listing").exists()).await;
+        let (here, provider, warm, asked) = held_look(&dir, &places, "11", config.clone()).await;
         warm.follow(&provider.id, "0.2.0");
         let new = warm.target(&provider.id).base;
         let making = || warm.state().making.get(&provider.id).cloned();
@@ -2529,12 +2541,11 @@ esac
         assert_eq!(warm.ready_base(&places, &provider).await, None);
         std::fs::remove_file(&gate).unwrap();
         until("the new one ready", || warm.state().ready.get(&provider.id) == Some(&new)).await;
-        assert_eq!(made(&here), 1, "made once, and nothing else");
+        assert_eq!(made_at(&here), 1, "made once, and nothing else");
 
-        let made_at = dir.join("made.json");
-        let (here, provider, warm, asked) = look("12", WarmConfig { made: Some(made_at), ..config });
+        let config = WarmConfig { made: Some(dir.join("made.json")), ..config };
+        let (here, provider, warm, asked) = held_look(&dir, &places, "12", config).await;
         let last = base_name_for("0.0.1", &staging);
-        until("the second look", || here.join("listing").exists()).await;
         warm.made.as_ref().unwrap().add(provider.id.as_str(), &last);
         warm.state().fallback.insert(provider.id.clone(), last);
         let target = warm.target(&provider.id);
@@ -2542,7 +2553,40 @@ esac
         std::fs::remove_file(here.join("list-gate")).unwrap();
         assert_eq!(asked.await.unwrap(), Some(target.base), "the one just made ready");
         assert!(!warm.making_now(&provider.id) && warm.state().fallback.is_empty());
-        assert_eq!(made(&here), 0);
+        assert_eq!(made_at(&here), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another thread's make begins and fails, or another look finds the
+    /// provider is not to be asked again yet, while a thread's look is still
+    /// out: that look, once answered, begins no make before the wait is over,
+    /// nor changes how long it is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_look_answered_while_a_wait_set_meanwhile_lasts_begins_no_make() {
+        let dir = crate::sandbox_git::tests::scratch("warm-raced-waits");
+        let (places, _held) = places_at(&dir);
+        let staged = |staging: &str| WarmConfig { base_name: base_name_for("0.1.0", staging), staging: Some(staging.to_owned()), ..follow_config() };
+
+        let (here, provider, warm, asked) = held_look(&dir, &places, "13", staged("exit 1")).await;
+        assert_eq!(warm.ready_base(&places, &provider).await, None);
+        until("the other's make failed", || warm.cooling(&provider.id) && !warm.making_now(&provider.id)).await;
+        std::fs::remove_file(here.join("list-gate")).unwrap();
+        assert_eq!(asked.await.unwrap(), None);
+        assert!(!warm.making_now(&provider.id) && warm.cooling(&provider.id));
+        assert_eq!(warm.cooling_wait(&provider.id), Some(follow_config().backoff_first), "one failure's wait");
+        assert_eq!(made_at(&here), 1, "the one that failed alone");
+
+        let (here, provider, warm, asked) = held_look(&dir, &places, "14", staged("exit 0")).await;
+        warm.quiet_for(&provider.id);
+        std::fs::remove_file(here.join("list-gate")).unwrap();
+        assert_eq!(asked.await.unwrap(), None);
+        assert!(!warm.making_now(&provider.id) && made_at(&here) == 0, "one may be being saved there");
+        // That wait over, the next look makes it.
+        warm.state().quiet.clear();
+        assert_eq!(warm.ready_base(&places, &provider).await, None);
+        until("made after", || warm.state().ready.contains_key(&provider.id)).await;
+        assert_eq!(made_at(&here), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

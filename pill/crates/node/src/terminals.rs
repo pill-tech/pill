@@ -872,15 +872,25 @@ async fn read(node: Weak<Node>, session: Weak<Session>, mut stream: crate::engin
                 // A look at the system's processes, off the async workers.
                 let looked = tokio::time::timeout(ORDER_WAIT, tokio::task::spawn_blocking(move || look(&node_for, &id))).await;
                 let Ok(Ok(Ok(look))) = looked else { continue };
-                let said = seen(&session, look);
-                if !said_anew(&session.last_sent, &said) {
-                    continue;
+                if let Some(status) = status_to_tell(&session, look) {
+                    node.link.terminal(&session.id, status);
                 }
-                let Said { busy, exited, program, cwd, title } = said;
-                node.link.terminal(&session.id, TerminalEventKind::Status { busy, exited, program, cwd, title });
             }
         }
     }
+}
+
+/// What the watched tick tells the hub of how a terminal was seen to stand
+/// (`look`): none when that is what it was last told, or when its viewer
+/// went while it was looked at (the line went down and is up anew, say). It
+/// is then not kept as told, so the next viewer is.
+fn status_to_tell(session: &Session, look: Look) -> Option<TerminalEventKind> {
+    let said = seen(session, look);
+    if !session.forwarding.load(Ordering::Acquire) || !said_anew(&session.last_sent, &said) {
+        return None;
+    }
+    let Said { busy, exited, program, cwd, title } = said;
+    Some(TerminalEventKind::Status { busy, exited, program, cwd, title })
 }
 
 /// Whether `now` differs from what the hub was last told (`last`), which
@@ -1147,6 +1157,41 @@ mod tests {
         assert!(said_anew(&last, &now), "the tick did not say what a look saw first");
         assert!(!said_anew(&last, &now), "said twice");
         assert!(said_anew(&last, &Said::default()), "its end was not said");
+    }
+
+    /// A tick's look that a reconnect or an unsubscribe overtook says
+    /// nothing to a line that has no viewer, and the next viewer is told.
+    #[test]
+    fn a_look_its_viewer_went_during_is_not_told() {
+        let session = Session {
+            id: "t1".into(),
+            opened_in: ("/w".into(), None),
+            meta: Mutex::new(Meta { cwd: "/w".into(), ..Meta::default() }),
+            last_sent: Mutex::new(Said { cwd: Some("/w".into()), ..Said::default() }),
+            forwarding: AtomicBool::new(true),
+            let_go: AtomicU64::new(0),
+            input: mpsc::channel(1).0,
+            size_wanted: Mutex::new(None),
+            resizing: AtomicBool::new(false),
+            size_pending: AtomicBool::new(false),
+            applying_size: Mutex::new(()),
+            reader: Mutex::new(None),
+        };
+        let look = || Look { busy: true, exited: false, program: Some("vim".into()), cwd: None, title: None };
+        let terminals = Terminals::default();
+        let session = Arc::new(session);
+        locked(&terminals.sessions).insert(session.id.clone(), session.clone());
+
+        // Looked at with a viewer; the line is welcomed anew before it is told.
+        let looked = look();
+        terminals.welcomed();
+        assert_eq!(status_to_tell(&session, looked), None, "told to a line that has no viewer");
+        assert!(locked(&session.meta).busy, "what was seen is kept for a list");
+
+        session.forwarding.store(true, Ordering::Release);
+        let told = TerminalEventKind::Status { busy: true, exited: false, program: Some("vim".into()), cwd: Some("/w".into()), title: None };
+        assert_eq!(status_to_tell(&session, look()), Some(told), "the next viewer was not told");
+        assert_eq!(status_to_tell(&session, look()), None, "told twice");
     }
 
     /// Review 2 M-d: a list's look at one terminal gives up well inside the

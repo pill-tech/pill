@@ -3483,6 +3483,12 @@ pub struct RemoteMcpApiKeySpec {
     /// Left out: the address is pinned by the manifest (`select`s alone).
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_custom_host: bool,
+    /// The way's `test_mcp_tool` never reads the key (the server answers it
+    /// for anyone, and its only call that does read one is billed or
+    /// changes something): a test that passes says the server was reached,
+    /// never that it took the key.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub test_reaches_only: bool,
 }
 
 impl RemoteMcpApiKeySpec {
@@ -3519,8 +3525,12 @@ pub struct RemoteMcpApiKey {
     /// way's `tool_allowlist`, else the manifest's
     /// `runtime.tier_tools.read_only`). `None`: tool annotations hold it.
     pub read_only_tools: Option<Vec<String>>,
-    /// The read-only call that proves the key (`auth.test_mcp_tool`).
+    /// The read-only call that proves the key (`auth.test_mcp_tool`), or
+    /// only that the server answers ([`Self::test_reaches_only`]).
     pub test_tool: Option<McpTestTool>,
+    /// `test_tool` never reads the key
+    /// ([`RemoteMcpApiKeySpec::test_reaches_only`]).
+    pub test_reaches_only: bool,
 }
 
 /// Whether `name` may be a tool's name in `read_only_tools`: 1 to 128
@@ -8392,7 +8402,7 @@ impl IntegrationManifest {
         } else {
             self.runtime.tier_tools.as_ref().and_then(|levels| levels.read_only.clone())
         };
-        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned() })
+        Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned(), test_reaches_only: spec.test_reaches_only })
     }
 
     /// One profile's remote-MCP OAuth client: `auth.remote_mcp_oauth` with

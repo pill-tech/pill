@@ -6,7 +6,7 @@
 
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
-import { boxLine, cellSpanOps, codePointOffset, isRtlText, restretch, tableCellOps, tableCellRangeOps, type CellSpan } from "./officeOps";
+import { boxLine, cellLeft, cellSpanOps, cellWrite, codePointOffset, isRtlText, respan, restretch, spansText, tableCellOps, tableCellRangeOps, type CellSpan, type CellWrite } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
@@ -289,57 +289,67 @@ export function cellSymbols(table: EngineDocBlock | null | undefined, row: numbe
 /**
  * The stretches of words in a table cell that holds a symbol, cut at each symbol and at the end of each line: what
  * `cellSpanOps` writes in place. Null for any other cell, written whole (`tableCellOps`). `text` is the cell as it reads
- * now; a drawing still behind it says where its symbols were, and the words typed since fall round them as they were
- * written (`restretch`). In a merged row (`cells` as `cellSymbols` has it) the drawing does not say which cell holds the
- * symbol: the cell is one stretch.
+ * now. A drawing still behind it says where its symbols were: its stretches are the ones last written (`left`) where
+ * they read so, else the words typed since fall round the symbols as they were written (`restretch`). In a merged row
+ * whose drawing does not say which cell holds the symbol (`engineCell`), the cell is one stretch.
  */
-export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): CellSpan[] | null {
+export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string, left?: readonly CellSpan[] | null): CellSpan[] | null {
   const r = table?.rows?.[row];
   const marked = (blocks: readonly EngineDocBlock[]) => blocks.some((p) => p.runs?.some((x) => x.sym));
   if (!r) return null;
-  if (r.cells.length !== cells) return !text.includes("\n") && r.cells.some((c) => marked(c.blocks)) ? [{ para: 0, start: 0, text }] : null;
-  const paras = r.cells[col]?.blocks ?? [];
+  const cell = engineCell(table, row, col, cells);
+  if (!cell) return !text.includes("\n") && r.cells.some((c) => marked(c.blocks)) ? [{ para: 0, start: 0, text }] : null;
+  const paras = cell.blocks;
   if (!marked(paras) || paras.some((p) => p.t !== "p")) return null;
 
-  // Each stretch as drawn, and what ends it: a symbol (nothing in the text), a line break, or its paragraph.
-  const drawn: { para: number; text: string; end: "" | "\n" | "\n\n" }[] = [];
+  const drawn: CellSpan[] = [];
   paras.forEach((p, para) => {
-    let words = "";
-    const cut = (end: "" | "\n" | "\n\n") => {
-      drawn.push({ para, text: words, end });
+    let [words, start] = ["", 0];
+    const cut = (end: number) => {
+      drawn.push({ para, start, text: words });
+      start += [...words].length + end;
       words = "";
     };
     for (const x of p.runs ?? []) {
-      if (x.sym) cut("");
+      if (x.sym) cut(0);
       const lines = textOf({ t: "p", runs: [x] }).split("\n");
       lines.forEach((line, i) => {
         words += line;
-        if (i < lines.length - 1) cut("\n");
+        if (i < lines.length - 1) cut(1);
       });
     }
-    cut(para < paras.length - 1 ? "\n\n" : "");
+    cut(0);
   });
-  const now = restretch(drawn.map((s) => s.text), boxLine(text));
-  if (drawn.map((s, i) => now[i] + s.end.slice(0, 1)).join("") !== text) return null;
-  let start = 0;
-  return drawn.map((s, i) => {
-    const span = { para: s.para, start, text: now[i]! };
-    start = s.end === "\n\n" ? 0 : start + [...span.text].length + s.end.length;
-    return span;
-  });
+  if (spansText(drawn) === text) return drawn;
+  if (left && left.length === drawn.length && left.every((s, i) => s.para === drawn[i]!.para) && spansText(left) === text) return [...left];
+  const now = respan(drawn, restretch(drawn.map((s) => s.text), boxLine(text)));
+  return spansText(now) === text ? now : null;
+}
+
+/** An edit of a table cell: what it stages, and where the cell holds a symbol the same edit in place. */
+export interface CellEdit {
+  ops: OfficePatch[];
+  inPlace: CellWrite | null;
+  /** The cell's stretches once `ops` are written (`cellSpans` takes them back); null where that is not known. */
+  left: CellSpan[] | null;
 }
 
 /**
  * What writes `after` over a table cell that reads `before`: its whole text, or in place where it holds a symbol, which
  * the engine never writes over (`cellSpans`, `cellSpanOps`). While changes are tracked a cell of one line is written
- * whole all the same: struck and put in, the words go round a symbol by themselves, and only as one edit of the cell are
- * your own words not accepted yet put right in their place (`planRedline`). Nothing where the cell already says it.
+ * whole all the same: struck and put in, the words go round a symbol by themselves; `inPlace` is for where the engine
+ * refuses that. Nothing where the cell already says it.
  */
-export function cellEditOps(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean): OfficePatch[] {
-  if (before === after) return [];
-  const spans = tracking && !before.includes("\n") ? null : cellSpans(drawn, at.row, at.col, cells, before);
-  return spans ? cellSpanOps(at.block, at.row, at.col, spans, after) : tableCellOps(at.block, at.row, at.col, before, after);
+export function planCellEdit(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean, left?: readonly CellSpan[] | null): CellEdit {
+  if (before === after) return { ops: [], inPlace: null, left: null };
+  const spans = cellSpans(drawn, at.row, at.col, cells, before, left);
+  const inPlace = spans && cellWrite(at.block, at.row, at.col, spans, after);
+  if (!inPlace || (tracking && !before.includes("\n"))) return { ops: tableCellOps(at.block, at.row, at.col, before, after), inPlace, left: null };
+  return { ops: cellSpanOps(inPlace), inPlace, left: cellLeft(inPlace) };
 }
+
+/** Whether that writes anything (`planCellEdit`), asked at each key: told by the words alone, but where only line breaks differ. */
+export const cellEdited = (before: string, after: string, edit: () => CellEdit): boolean => before !== after && (boxLine(before) !== boxLine(after) || edit().ops.length > 0);
 
 export interface SelectionFormat {
   bold: boolean;

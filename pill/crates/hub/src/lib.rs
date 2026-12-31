@@ -210,6 +210,7 @@ pub mod sidebar_page_lint;
 pub mod sidebar_page_smoke;
 pub mod since;
 pub mod stale_work;
+pub mod stock_view_merge;
 pub mod stock_views;
 pub mod signed_in;
 mod socket;
@@ -1007,6 +1008,7 @@ impl Hub {
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let view_customize = way.offers_feature(sidebar_pages::VIEW_CUSTOMIZE_FEATURE);
+            let stock_edits = way.offers_feature(sidebar_pages::STOCK_VIEW_EDITS_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
@@ -1035,6 +1037,8 @@ impl Hub {
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor is the tool that changes a View's settings, where no screen has them.
                 let catalog = if view_customize { catalog } else { catalog.without_view_customize() };
+                // Nor that a publish may carry a built-in View's edits to a newer version of it.
+                let catalog = if stock_edits { catalog } else { catalog.without_stock_view_edits() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
                 let catalog = if spotlight { catalog } else { catalog.without_spotlight() };
                 // Nor that a bundle of settings may span projects, where no screen groups one.

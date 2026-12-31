@@ -1093,6 +1093,7 @@ mod tests {
             hue: 0,
             title: format!("Thread {n}"),
             named_by: NamedBy::Auto,
+            title_by_hub: false,
             ask: None,
             role: None,
             model: None,

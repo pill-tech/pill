@@ -1098,7 +1098,7 @@ export const settings: Translated<typeof en> = {
   "sandboxNames.untitledThread": "未命名的對話串",
 
   "agentManagedSandboxes.agentManaged": "由代理管理",
-  "agentManagedSandboxes.agentManaged2": "{integrationName}，由代理管理，{activeWords}",
+  "agentManagedSandboxes.agentManaged2": "{integrationName}，由代理管理，{servers}",
   "agentManagedSandboxes.servers": "伺服器",
   "agentManagedSandboxes.couldntLoadServers": "無法載入伺服器",
   "agentManagedSandboxes.noneAttached": "沒有已掛接的伺服器",
@@ -1117,7 +1117,8 @@ export const settings: Translated<typeof en> = {
   "agentManaged.outboundJoin": "主動加入",
   "agentManaged.persistent": "長期",
   "agentManaged.ephemeral": "暫時",
-  "agentManaged.active": "{n}個使用中",
+  "agentManaged.servers.one": "{n}台伺服器",
+  "agentManaged.servers.many": "{n}台伺服器",
   "agentManaged.disconnect": "中斷{label}的連線？",
   "agentManaged.pillLosesAccessServerKeeps": "Pill 將失去存取權限。在你從{integrationName}中刪除之前，伺服器會繼續執行，仍可能產生費用。",
   "agentManaged.server": "該伺服器",

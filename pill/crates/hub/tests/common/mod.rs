@@ -60,6 +60,53 @@ pub fn free_port() -> u16 {
     ports::free_in(ports, u64::from(std::process::id()).wrapping_mul(2_654_435_761) % span, &GIVEN)
 }
 
+/// A loopback port nobody answers at, for as long as this is held: a
+/// connection to it is refused at once, and no other test can take it.
+///
+/// It is the port a live connection was made from. Not one only bound:
+/// Linux refuses a connection there, but macOS says nothing, and it times
+/// out. Nor a listener's just closed: another test may take it, or a
+/// process just started hold a copy of it a moment longer. Bound by hand
+/// before it connects: the system may give a port it picks by itself to
+/// another connection too, and on Linux one from the port to itself is
+/// answered.
+pub struct HeldPort {
+    client: socket2::Socket,
+    /// Where the connection goes. Closed, the connection would end.
+    _peer: std::net::TcpListener,
+}
+
+impl HeldPort {
+    pub fn new() -> HeldPort {
+        let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Self::socket();
+        client.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        client.connect(&peer.local_addr().unwrap().into()).unwrap();
+        HeldPort { client, _peer: peer }
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.client.local_addr().unwrap().as_socket().unwrap()
+    }
+
+    /// Listens on the port from now. The connection holds it until then, so
+    /// no other test can take it in between.
+    pub fn listen(self) -> std::net::TcpListener {
+        let listener = Self::socket();
+        listener.bind(&self.addr().into()).unwrap();
+        listener.listen(128).unwrap();
+        listener.into()
+    }
+
+    /// Its address may be bound again beside it, as [`Self::listen`] does.
+    /// The system still never picks it for another.
+    fn socket() -> socket2::Socket {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket
+    }
+}
+
 /// A loopback port for a [`HubProcess`] to listen on, this test process's
 /// until it exits: also while its hub is stopped, to be started again on it.
 ///

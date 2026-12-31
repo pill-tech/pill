@@ -323,7 +323,10 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   user alone), and are never sent to the hub or written to `~/.aws`.
 - **Hosted MCP servers' sign-ins.** Only for an integration that is a hosted MCP server, the hub
   signs in and calls the server itself, at the address in its manifest and the sign-in addresses
-  that server names, each on the server's own host or one the manifest names. When a sign-in is let
+  that server names, each on the server's own host or one the manifest names. Where a built-in one
+  signs in with an API key that its server's free tools never read, the hub also checks the key with
+  the service itself, at a host the manifest names: when you test the profile, and in the background
+  health check. When a sign-in is let
   go (its integration disconnected, its profile removed or its level lowered), the hub asks the same
   sign-in server to revoke its tokens, where that server names an address for it on one of those
   hosts. One is only deleted here, and stays valid at the service until it lapses or you remove

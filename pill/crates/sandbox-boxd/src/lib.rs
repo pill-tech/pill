@@ -502,7 +502,11 @@ pub fn create(ctx: &Ctx, thread: &str, project: Option<&str>, size: Option<&'sta
 /// looked at. A call with no answer is asked again twice at most, so a boxd
 /// that keeps failing is told at once and the hub moves on. A machine that
 /// may exist when this gives up is destroyed by its name, and `starting` by
-/// it when that fails: never lost.
+/// it when that fails. One gap is left: a `CreateVm` that ran out of time
+/// may still make its machine after `DestroyVm` said there is none, and that
+/// machine is left to its time to live (`ttl_s`, which jobs send). To say
+/// `starting` then would not close it: pill's own `status` and `destroy`
+/// would be told the same a moment later.
 fn make_vm(ctx: &Ctx, labels: &BTreeMap<String, String>, sizing: Option<(u32, u64)>, ttl_s: Option<u64>, image: &str, deadline: &Deadline, end: std::time::Instant) -> Result<Made, Result<Value, Fail>> {
     let mut name = machine_name();
     let mut fresh_left = 1;

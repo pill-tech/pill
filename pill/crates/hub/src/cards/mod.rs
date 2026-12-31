@@ -34,14 +34,14 @@
 //!   turn (`explicit_user_request`) or the scope's blanket approval (a
 //!   project's `allow_public_pill_links`, or the Assistant's for a thread
 //!   outside projects); else the call raises an Inbox ask (*Allow once*,
-//!   *Always allow*, *Keep in-app only*, *Decline*) and is made again with
+//!   *Always allow*, *Keep in-app*, *Decline*) and is made again with
 //!   `approval` once it is answered. An answer opens one card, once. In
 //!   the app the member may set the link's password while approving it
 //!   (`app::APPROVE_READ`): the hub keeps its hash beside the approval and
 //!   puts it on the card; the agent is told there is one, never which. A
 //!   password of the member's is replaced on an answer alone, never on his
 //!   word in the turn. A link that opens while an ask for the same share
-//!   waits withdraws that ask. *Keep in-app only* on an ask about a card
+//!   waits withdraws that ask. *Keep in-app* on an ask about a card
 //!   whose link is out takes the link down from the answer itself
 //!   ([`listen`]), never waiting for the agent to take the answer up. On a
 //!   channel, the agent sends the owner a one-use end-to-end encrypted form
@@ -1575,6 +1575,9 @@ struct Terms<'a> {
     /// The link keeps the end it has: not put out by this, nor given
     /// another. Its time left runs on while the ask waits.
     keeps_expiry: bool,
+    /// What tells the card from another of its title ([`cue`]). Shown to the
+    /// member, never in the digest.
+    cue: &'a str,
 }
 
 impl Terms<'_> {
@@ -1612,6 +1615,35 @@ fn content_digest(payload: &CardPayload, html: Option<&str>) -> Result<String, S
     said.update([0]);
     said.update(html.unwrap_or_default());
     Ok(store::hex(&said.finalize()))
+}
+
+/// How many characters of a card's own words its approval ask says.
+const CUE_MOST: usize = 80;
+
+/// What tells a card from another of the same title in its approval ask: the
+/// words its bubble has beside the title, cut short, and a ref made of `of`
+/// (a new card's [`content_digest`], the id of one there is), as two may say
+/// the same words, or none. Never of the time: the same ask raised again by
+/// a retry reads the same, and is the first one still. The words are the
+/// agent's, so they stay on one line and inside their quotes.
+fn cue(title: &str, words: &[&str], of: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let mut said: Vec<String> = Vec::new();
+    for words in words {
+        let plain: String = words.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).map(|c| if matches!(c, '"' | '\u{201c}' | '\u{201d}') { '\'' } else { c }).collect();
+        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !plain.is_empty() && plain != title.trim() && !said.contains(&plain) {
+            said.push(plain);
+        }
+    }
+    let said = said.join(" \u{b7} ");
+    let said = match said.char_indices().nth(CUE_MOST) {
+        Some((at, _)) => format!("{}\u{2026}", said[..at].trim_end()),
+        None => said,
+    };
+    let shows = if said.is_empty() { String::new() } else { format!("It shows \"{said}\". ") };
+    let code = store::hex(&sha2::Sha256::digest(of.as_bytes()));
+    format!("{shows}Card ref: {}.", &code[..6])
 }
 
 /// The card a call asks to share, as told from another new one whose asks
@@ -1704,21 +1736,22 @@ fn approval_ask(caller: &Caller, terms: &Terms<'_>, expires: Option<Millis>, now
     if caller.may_always() {
         options.push(option(ALWAYS, &format!("Always allow public pill.link shares {scope}"), "Turns on blanket approval: its agents share public links without asking."));
     }
-    options.push(option(IN_APP_ONLY, "Keep in-app only", if out { "Its public link is taken down: the card shows in Pill alone." } else { "The card shows in Pill alone, with no link." }));
+    options.push(option(IN_APP_ONLY, "Keep in-app", if out { "Its public link is taken down: the card shows in Pill alone." } else { "The card shows in Pill alone, with no link." }));
     options.push(option(DECLINE, "Decline", if out { "Nothing changes: its link stays public as it is. Undoing a change already made takes the link down." } else { "Nothing is made." }));
     let always = if caller.may_always() { format!("; Always to stop being asked {scope}") } else { String::new() };
     // A card kept in Pill, put out: a share, whatever card it is.
     let what = if out { "change the public link of" } else { "share" };
     let (title, question, now_is, no) = if out {
-        ("Change the public link of", "Change this card's public link?", " It is already public.", "Keep in-app only to take its link down; Decline to leave its link public as it is. Once a change is made, undoing it takes the link down.")
+        ("Change the public link of", "Change this card's public link?", " It is already public.", "Keep in-app to take its link down; Decline to leave its link public as it is. Once a change is made, undoing it takes the link down.")
     } else {
-        ("Share", "Share this card publicly?", "", "Keep in-app only to show it in Pill alone.")
+        ("Share", "Share this card publicly?", "", "Keep in-app to show it in Pill alone.")
     };
     let as_link = if out { "" } else { " as a public pill.link" };
     let context = format!(
-        "An agent wants to {what} \"{}\" ({}){as_link}.{now_is} Link: {expiry} \u{b7} password: {} \u{b7} preview: {}. Anyone with the link can open it, and it is not end-to-end encrypted. Allow once to go ahead with this card alone{always}; {no}",
+        "An agent wants to {what} \"{}\" ({}){as_link}.{now_is} {} Link: {expiry} \u{b7} password: {} \u{b7} preview: {}. Anyone with the link can open it, and it is not end-to-end encrypted. Allow once to go ahead with this card alone{always}; {no}",
         terms.title,
         terms.kind,
+        terms.cue,
         match (terms.password_by.is_some(), terms.replaces_yours) {
             (true, false) => "on",
             (true, true) => "on, in place of the one you set",
@@ -1830,7 +1863,7 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
     let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())?.ok_or_else(|| format!("{ask} names no ask"))?;
     let given = row.parts.iter().any(|p| p.id == APPROVAL_PART && p.answer.is_some());
     // Of a card there is already, spent on it and never forgotten: its ask is
-    // in the member's Inbox still, and *Keep in-app only* said on it later
+    // in the member's Inbox still, and *Keep in-app* said on it later
     // takes down a link another answer let out since ([`kept_in_app`]).
     let end = || {
         let (key, about) = (ask.clone(), CardId::parse(terms.target).ok());
@@ -2314,7 +2347,7 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 }
 
 /// Carries out on a card what the member's answer on an ask about it says
-/// now, where that is no yes: *Keep in-app only*, on a card there was
+/// now, where that is no yes: *Keep in-app*, on a card there was
 /// already or one this ask's yes made or opened before he changed it; and a
 /// *Decline*, or no answer any more (taken back), where this ask's yes let
 /// the link out ([`store::Approval::opened_at`]), never on one that opened
@@ -2323,7 +2356,7 @@ async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
 /// the time he said so is spent with it; one asked since, as a try that comes
 /// late finds, waits still, answered or not ([`waits_for_public`]). A link the
 /// member said yes to later stays out once that yes is used: after *Keep
-/// in-app only*, or after the yes a *Decline* or an undo takes back. An *Always*
+/// in-app*, or after the yes a *Decline* or an undo takes back. An *Always*
 /// that is his answer no more takes the blanket approval it turned on with
 /// it ([`always_back`]). Either of the two that fails never keeps the other
 /// from being done.
@@ -2380,8 +2413,8 @@ fn said_last(store: &SqliteStore, ask: &AskId) -> Result<Option<Millis>, StoreEr
 }
 
 /// The part of [`kept_in_app`] on the card itself, held by the caller:
-/// whether its link was out and is off now. `keeps`: `ask` says *Keep in-app
-/// only* now; else its yes was taken back. `since`: when he said the one, or
+/// whether its link was out and is off now. `keeps`: `ask` says *Keep
+/// in-app* now; else its yes was taken back. `since`: when he said the one, or
 /// gave the other. `said`: when he said the one, or took the other back.
 /// `told`: as [`withdraw_spent`] takes it.
 #[allow(clippy::too_many_arguments)]
@@ -2428,7 +2461,7 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
     Ok(off)
 }
 
-/// Whether the approval a change names was *Keep in-app only* for this very
+/// Whether the approval a change names was *Keep in-app* for this very
 /// card and carried out already ([`kept_in_app`]), the card in Pill alone
 /// still: the terms it was asked on. Refused, with nothing changed, when it
 /// was spent as the member kept the card in Pill and says something else
@@ -2557,7 +2590,8 @@ async fn mark_always(way: &WayIn, ask: &AskId, given: Option<u64>) {
 /// that same answer still: one pressed again on an ask used before turned
 /// nothing on, the one that turned it on no less. That one alone stands with
 /// no mark too, as from before they were kept: else a hub's first start with
-/// them would turn off what he allowed. One he set himself since stays as he
+/// them would turn off what he allowed. But only the answer given before it
+/// was turned on: one pressed again since is not the one that did. One he set himself since stays as he
 /// set it. An error leaves it on: the caller sees that it is tried again.
 async fn always_back(way: &WayIn, project: Option<&ProjectId>) -> Result<(), String> {
     if !way.has_cards() {
@@ -2579,7 +2613,8 @@ async fn always_back(way: &WayIn, project: Option<&ProjectId>) -> Result<(), Str
                 return Ok(None);
             }
             let mark = carried.iter().find(|(one, _)| *one == ask).map(|(_, said)| *said);
-            if stands(store, &ask, own)?.is_some_and(|(_, given)| mark.is_none_or(|said| given == Some(said))) {
+            let did = |given: Option<u64>| mark.map_or(given <= Some(set.seq), |said| given == Some(said));
+            if stands(store, &ask, own)?.is_some_and(|(_, given)| did(given)) {
                 return Ok(None);
             }
             for (one, said) in &carried {
@@ -2666,7 +2701,7 @@ async fn ended_note(way: &WayIn, ended: &[(AskId, ThreadId)], thread: &ThreadId)
 }
 
 /// Whether the member's own answer on a share is a no: *Decline*, or *Keep
-/// in-app only*.
+/// in-app*.
 fn said_no(row: &Ask, ask: &AskId) -> bool {
     match share_answer(row, ask) {
         Ok((how, _)) => how == Answered::InAppOnly,
@@ -2809,9 +2844,10 @@ async fn create(way: &WayIn, cards: &Cards, caller: &Caller, actor: &Actor, a: C
     let mut members_password = None;
     if visibility == CardVisibility::PublicLink {
         let kind = payload.subkind().unwrap_or(payload.kind());
-        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false, keeps_expiry: false };
         let (shown, html) = (payload.clone(), a.html.clone());
         let content = cards.blocking(move |_| content_digest(&shown, html.as_deref())).await??;
+        let cue = cue(payload.title(), &[&drawn.caption, &drawn.subcaption, drawn.summary.as_deref().unwrap_or_default()], &content);
+        let terms = Terms { target: "new", title: payload.title(), kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by: a.password.as_ref().map(|_| PasswordBy::Agent), replaces_yours: false, og: og_mode, already_public: false, keeps_expiry: false, cue: &cue };
         // A link that never expires needs the member's own word or his
         // answer: blanket approval does not stretch to it.
         match gate(way, cards, caller, a.explicit_user_request, !a.no_expiry, a.approval.as_ref(), &terms, Some(content), expires_at, now).await? {
@@ -3097,7 +3133,10 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             None
         };
         let already_public = link_is_out(&card, now);
-        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none() };
+        // One that cannot be drawn is refused below, as it is drawn again.
+        let (_, caption, subcaption, summary) = faces(&card.payload, now).unwrap_or_default();
+        let cue = cue(card.payload.title(), &[&caption, &subcaption, summary.as_deref().unwrap_or_default()], &target);
+        let terms = Terms { target: &target, title: card.payload.title(), kind: &kind, expires_in_days: a.expires_in_days, no_expiry: a.no_expiry, password_by, replaces_yours, og: og_after, already_public, keeps_expiry: !publishing && new_expiry.is_none(), cue: &cue };
         let expires = new_expiry.unwrap_or(if publishing { expiry_of(None, false, CardVisibility::PublicLink, now)? } else { card.expires_at });
         // Loosening a link that is out, or dropping its expiry, needs the
         // member's word or answer; blanket approval covers a new link alone,
@@ -3196,7 +3235,7 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     let spent = approval.clone();
     let (kept, ended, voided) = cards
         .blocking(move |store| {
-            // Those a *Keep in-app only* spends with its own.
+            // Those a *Keep in-app* spends with its own.
             let voided = if stay_in_app { store.unspent_about(&card.id)? } else { Vec::new() };
             let word = store::Word { approval: spent.as_ref(), yes_at, over: &over, ..store::Word::default() };
             store.put_ending(&card, Some(read), Some(&files), word).map(|(kept, ended)| (kept, ended, voided)).map_err(|err| err.to_string())

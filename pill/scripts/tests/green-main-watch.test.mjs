@@ -1965,12 +1965,13 @@ test("scripts: ci.yml's merge-train-guards runs the drift guards by the names th
   const root = resolve(dirname(SCRIPT), "../..");
   const [, job] = /^  merge-train-guards:\n((?:(?: {4}.*)?\n)+)/m.exec(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
   const guards = [.../^ +guards=\((.+)\)$/m.exec(job)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const workspaces = "#54668 #54823 drift guard";
-  assert.deepEqual(guards, [COMPILED_IN_GUARD.pattern, MOBILE_READS_GUARD.pattern, workspaces]);
-  // The first two patterns are held to their tests' titles in pill-merge-train.test.mjs; the third has no constant there.
+  const unnamed = ["#54668 #54823 drift guard", "#74862 drift guard"];
+  assert.deepEqual(guards, [COMPILED_IN_GUARD.pattern, MOBILE_READS_GUARD.pattern, ...unnamed]);
+  // The first two patterns are held to their tests' titles in pill-merge-train.test.mjs; the others have no constant there.
   assert.equal(COMPILED_IN_GUARD.test, MOBILE_READS_GUARD.test);
   assert.ok(job.includes(` ${COMPILED_IN_GUARD.test} | tee `), "in the file they are in");
-  assert.equal(readFileSync(join(root, COMPILED_IN_GUARD.test), "utf8").split(`\ntest("${workspaces}: `).length - 1, 1, `one test titled ${workspaces}`);
+  const source = readFileSync(join(root, COMPILED_IN_GUARD.test), "utf8");
+  for (const title of unnamed) assert.equal(source.split(`\ntest("${title}: `).length - 1, 1, `one test titled ${title}`);
 });
 
 test("Minor #7: loop mode prunes verify logs past --log-keep or a week old; other files untouched", (t) => {

@@ -2681,7 +2681,7 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     let tight_lines: Vec<&str> = tight_line.iter().chain(token_signal.iter()).map(String::as_str).collect();
     let refit = |most: usize| pill_record::render_within(&digest, &tight_lines, most);
     Ok(match sight.thread {
-        Some(_) => capped_check_in_state(state, THREAD_PAGE_CAP, Some(&refit)),
+        Some(_) => capped_ready_page(state, &digest, THREAD_PAGE_CAP, &refit),
         None => state,
     })
 }
@@ -8840,6 +8840,53 @@ pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option
         drop_markdown(&mut answer, &mut more, &markdown);
     }
     told(&answer, &more, cap, zeros)
+}
+
+/// The characters of its title the one ready item [`capped_ready_page`]
+/// puts back keeps.
+const READY_TITLE_MOST: usize = 60;
+
+/// [`capped_check_in_state`] of a state that may page ready items
+/// (`digest.ready_page`): cut to the cap, its page is the items it still
+/// names, so `ready_offset + ready_limit` is where the next one starts and
+/// `ready_has_more` says there is one. At least one item is named, in a
+/// short row of `digest.ready` when the Markdown has room for none: paging
+/// on always moves.
+fn capped_ready_page(state: Value, digest: &pill_record::CheckInDigest, cap: usize, refit: &dyn Fn(usize) -> String) -> Value {
+    let rows = digest.ready.len();
+    if digest.ready_page.is_none() || rows == 0 || crate::projection::json_bytes(&state) <= cap {
+        return capped_check_in_state(state, cap, Some(refit));
+    }
+    // Rows go from the end of either, so each names the page's first ones.
+    let named = |answer: &Value| {
+        let listed = answer.pointer("/digest/ready").and_then(Value::as_array).map_or(0, Vec::len);
+        listed.max(answer["digest_markdown"].as_str().map_or(0, |text| pill_record::ready_named(digest, text)))
+    };
+    let mut answer = capped_check_in_state(state.clone(), cap, Some(refit));
+    let mut shown = named(&answer);
+    if shown == 0 {
+        let first = &digest.ready[0];
+        let title = pill_proto::registry::cut_at_word(&first.title, READY_TITLE_MOST).unwrap_or_else(|| first.title.clone());
+        let row = json!({ "item": first.item, "title": title, "tag": first.tag, "actionable": first.actionable() });
+        // Beside the digest while the rest is cut, its bytes are counted and
+        // no cut takes it; in the digest it takes fewer.
+        let mut held = state;
+        held["ready_first"] = row;
+        answer = capped_check_in_state(held, cap, Some(refit));
+        let row = answer.as_object_mut().and_then(|map| map.remove("ready_first"));
+        if named(&answer) == 0 {
+            answer["digest"]["ready"] = json!([row]);
+            if let Some(left) = answer.pointer_mut("/more/digest.ready") {
+                *left = json!(rows - 1);
+            }
+        }
+        shown = named(&answer);
+    }
+    if shown < rows {
+        answer["ready_limit"] = json!(shown);
+        answer["ready_has_more"] = json!(true);
+    }
+    answer
 }
 
 /// The Markdown digest left out whole, its bytes counted in `more`.
@@ -19534,6 +19581,117 @@ mod check_in_state_cap {
         for (at, commitment) in capped["ledger"]["commitments"].as_array().into_iter().flatten().enumerate() {
             assert_eq!(commitment.as_str().unwrap(), words(at, "commitment").chars().take(150).collect::<String>());
         }
+    }
+
+    /// `of` ready items paged from `offset` by `limit`, answered to a thread
+    /// as `project.check_in_state` does, its Markdown cut by `refit` (none:
+    /// rendered again within the room, as it is).
+    fn paged(of: &[pill_record::ReadyItem], offset: usize, limit: usize, refit: Option<&dyn Fn(usize) -> String>) -> Value {
+        let mut digest = digest(0, 6);
+        digest.roles = eight_roles();
+        digest.ready = of.iter().skip(offset).take(limit).cloned().collect();
+        digest.ready_count = of.len();
+        digest.ready_page = Some(Default::default());
+        let page = digest.ready_page.as_mut().unwrap();
+        (page.ready_total_matching, page.ready_offset, page.ready_limit) = (of.len(), offset, limit);
+        page.ready_has_more = offset + digest.ready.len() < of.len();
+        let state = json!({
+            "project": "prj_01M9X000000000000000000001",
+            "digest_markdown": pill_record::render_within(&digest, &[], pill_record::DIGEST_MOST_BYTES),
+            "ledger": &digest.ledger,
+            "scorecards": &digest.scorecards,
+            "digest": &digest,
+            "sandbox_queue": null,
+            "ready_total_matching": of.len(),
+            "ready_offset": offset,
+            "ready_limit": limit,
+            "ready_has_more": digest.ready_page.as_ref().unwrap().ready_has_more,
+        });
+        let render = |most: usize| pill_record::render_within(&digest, &[], most);
+        let capped = capped_ready_page(state, &digest, THREAD_PAGE_CAP, refit.unwrap_or(&render));
+        assert!(json_bytes(&capped) <= THREAD_PAGE_CAP, "{} B: {capped}", json_bytes(&capped));
+        capped
+    }
+
+    /// The items a page names, in `digest.ready` or the Ready line.
+    fn page_named(capped: &Value, of: usize) -> Vec<usize> {
+        let line = capped["digest_markdown"].as_str().unwrap_or_default().lines().find(|line| line.trim_start().starts_with(pill_record::READY_LINE)).unwrap_or_default();
+        let listed = capped["digest"]["ready"].to_string();
+        (0..of).filter(|n| line.contains(&format!("`{}` (", item(*n))) || listed.contains(&format!("\"item\":\"{}\"", item(*n)))).collect()
+    }
+
+    /// Pages through `of` as a Hive does, by the fields each answer gives,
+    /// and names every item once, in order: the pages it took.
+    fn pages_through(of: &[pill_record::ReadyItem], limit: usize, refit: Option<&dyn Fn(usize) -> String>) -> usize {
+        let (mut offset, mut seen, mut pages) = (0, Vec::new(), 0);
+        loop {
+            let capped = paged(of, offset, limit, refit);
+            let named = page_named(&capped, of.len());
+            assert!(!named.is_empty(), "a page always moves on: {capped}");
+            seen.extend(named);
+            pages += 1;
+            assert_eq!((&capped["ready_total_matching"], &capped["ready_offset"]), (&json!(of.len()), &json!(offset)), "{capped}");
+            if capped["ready_has_more"] == false {
+                break;
+            }
+            offset += capped["ready_limit"].as_u64().unwrap() as usize;
+        }
+        assert_eq!(seen, (0..of.len()).collect::<Vec<_>>(), "each once, none skipped");
+        pages
+    }
+
+    /// A page of ready items cut to the cap says how many of them it still
+    /// names and that there is more: paging on by the fields it gives sees
+    /// each item once, whether they may be placed (the Ready line keeps its
+    /// first eight longest) or not.
+    #[test]
+    fn a_cut_page_of_ready_items_is_paged_on_without_a_gap() {
+        let placeable: Vec<_> = (0..24).map(ready_item).collect();
+        let mut waiting = placeable.clone();
+        for (n, row) in waiting.iter_mut().enumerate() {
+            row.conflict = Some("lane hub full: the merge train lane is under way".into());
+            // Named in another's words: not itself on that page.
+            row.overlaps = (n + 1 < 24).then(|| item(n + 1));
+        }
+        for of in [placeable, waiting] {
+            let first = paged(&of, 0, 24, None);
+            let named = page_named(&first, 24).len();
+            assert!(named < 24, "the page is cut: {first}");
+            assert_eq!((&first["ready_limit"], &first["ready_has_more"]), (&json!(named), &json!(true)), "{first}");
+            assert!(pages_through(&of, 24, None) > 1);
+            pages_through(&of, 5, None);
+        }
+    }
+
+    /// With no room for a ready item in the Markdown, or no Markdown at all,
+    /// the page's first is said in a short row: paging on never stands still.
+    #[test]
+    fn a_page_with_no_room_for_an_item_still_names_its_first() {
+        let of: Vec<_> = (0..24).map(ready_item).collect();
+        for text in ["", "no Ready line here"] {
+            let refit = move |_: usize| text.to_owned();
+            let capped = paged(&of, 0, 24, Some(&refit));
+            assert!(capped.get("ready_first").is_none(), "{capped}");
+            let rows = capped["digest"]["ready"].as_array().unwrap();
+            assert_eq!((rows.len(), &rows[0]["item"], &rows[0]["actionable"]), (1, &json!(item(0)), &json!(true)), "{capped}");
+            assert_eq!((&capped["ready_limit"], &capped["more"]["digest.ready"]), (&json!(1), &json!(23)), "{capped}");
+            // The last page is one item: whole, or in its short row.
+            pages_through(&of, 24, Some(&refit));
+        }
+    }
+
+    /// A page that names every item it was asked for says so as it was
+    /// asked, and a state asked for no page says nothing of one.
+    #[test]
+    fn a_page_named_whole_keeps_its_limit() {
+        let of: Vec<_> = (0..2).map(ready_item).collect();
+        let capped = paged(&of, 0, 24, None);
+        assert_eq!((&capped["ready_limit"], &capped["ready_has_more"]), (&json!(24), &json!(false)), "{capped}");
+        let mut plain = digest(12, 6);
+        plain.roles = eight_roles();
+        let state = json!({ "digest_markdown": pill_record::render_within(&plain, &[], pill_record::DIGEST_MOST_BYTES), "ledger": &plain.ledger, "digest": &plain });
+        let capped = capped_ready_page(state, &plain, THREAD_PAGE_CAP, &|most| pill_record::render_within(&plain, &[], most));
+        assert!(capped["more"].is_object() && capped.get("ready_limit").is_none() && capped.get("ready_has_more").is_none(), "{capped}");
     }
 
     /// A thread told of a Mac is told of no folder kept out of its

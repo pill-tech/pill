@@ -303,8 +303,8 @@ export interface Reach {
 }
 
 /**
- * Why a machine is away, where the word stands by what Pill read off it (its storage's figures, its drives): named the
- * machine's for an update or a restart, or "Updating" there reads as those being read again.
+ * Why a machine is away, where the word stands by what is on it (its storage's figures, its drives, a folder of past
+ * sessions, a harness): named the machine's for an update or a restart, or "Updating" there reads as those updating.
  */
 export const machineAwayWord = (away: string): string =>
   away === "Updating" ? t("settings.nodeStorageModel.machineUpdating") : away === "Reconnecting" ? t("settings.nodeStorageModel.machineReconnecting") : awaySaid(away);

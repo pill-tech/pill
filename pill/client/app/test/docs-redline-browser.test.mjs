@@ -7,7 +7,8 @@
 //     the file the hub then keeps, read back by the engine.
 //   - Beside a thread, on a tablet and on a phone under a finger: nothing opens by itself, the page keeps its width
 //     under the drawer or the sheet, every target is a finger's 44px, nothing runs past the screen's side.
-//   - A table's cell that holds a symbol, typed over and put right after a pause: kept, and the symbol with it.
+//   - A table's cell that holds a symbol, of one line or two, typed over and put right after a pause: kept, and the
+//     symbol with it.
 //   - Compare and a hub that does not offer it: marks alone, and nothing at all.
 //
 //   CHROME=… node --test test/docs-redline-browser.test.mjs
@@ -593,19 +594,22 @@ test("words put right in what was just saved, and words begun in the review, are
 test("while changes are tracked, a cell that holds a symbol keeps what is typed over it and put right after a pause", { skip, timeout: 240_000 }, async (t) => {
   const w = await start(t, DESKTOP, FEATURE);
   const { run, until, press, key, type } = w;
-  const cell = `${MAIN} td[data-cell="0:0"]`;
-  const box = `${cell} :is(input, textarea)`;
-  const reads = (d) => d.tables[0].cells[0][0];
+  const [cell, lines] = ["0:0", "1:0"].map((at) => `${MAIN} td[data-cell="${at}"]`);
   const refused = () => run(`document.body.innerText.includes("This part can't be edited here")`);
   try {
-    const inner = `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${para(said("Yes ") + symbol("Wingdings", "F0FC") + said(" No"))}</w:tc>`;
-    const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${inner}</w:tr></w:tbl>${Array.from({ length: 12 }, (_, k) => para(said(`Line ${k + 1}`))).join("")}${section(11906, 16838)}`, Buffer.alloc(0));
+    const inner = `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>`;
+    const row = (...paras) => `<w:tr>${inner}${paras.join("")}</w:tc></w:tr>`;
+    const tick = symbol("Wingdings", "F0FC");
+    const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${row(para(said("Yes ") + tick + said(" No")))}${row(para(said("Yes ") + tick), para(said("two")))}</w:tbl>${Array.from({ length: 12 }, (_, k) => para(said(`Line ${k + 1}`))).join("")}${section(11906, 16838)}`, Buffer.alloc(0));
     const { apply_operations } = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
     const id = w.file("Checks.docx", Buffer.from(apply_operations(plain, J([{ op: "docx_set_track_revisions", enabled: true }]))));
     await w.open(id);
     await until(`!!document.querySelector(${J(`${cell} .dlv-doc-sym`)})`);
     // Pressed the second time on the words put in: a press on those struck shows their change, and opens no box.
-    for (const [on, first, then] of [[cell, "Maybee", "Maybe"], [`${cell} .dlv-rl-ins`, "Maybe not", "Later"]]) {
+    for (const [at, on, first, then] of [[cell, cell, "Maybee", "Maybe"], [cell, `${cell} .dlv-rl-ins`, "Maybe not", "Later"], [lines, lines, "Later", "Late"]]) {
+      const box = `${at} :is(input, textarea)`;
+      // The box drops the break between two lines; the file keeps it.
+      const reads = (d) => d.tables[0].cells[at === cell ? 0 : 1][0].replace("\n", "");
       await press(on);
       await until(`document.activeElement?.matches(${J(box)})`);
       await run(`(document.activeElement.select(), true)`);
@@ -617,7 +621,7 @@ test("while changes are tracked, a cell that holds a symbol keeps what is typed 
       await type(then);
       await key("Escape", "Escape", 27);
       await w.kept(id, (d) => reads(d) === then);
-      await until(`!document.querySelector(${J(box)}) && document.querySelectorAll(${J(`${cell} .dlv-doc-sym`)}).length === 1`);
+      await until(`!document.querySelector(${J(box)}) && document.querySelectorAll(${J(`${at} .dlv-doc-sym`)}).length === 1`);
       assert.equal(await refused(), false, then);
     }
   } finally {

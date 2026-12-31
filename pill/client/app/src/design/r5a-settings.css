@@ -32,16 +32,19 @@
 
 /* A search to pick several from hundreds (Except, Some projects): the picked ones as chips in the field, then the
    search; its list opens under it at the field's width and scrolls. */
-.spk{display:flex;align-items:flex-start;gap:4px;width:100%;max-width:420px;min-width:0;padding:2px 2px 2px 4px;border-radius:16px;background:var(--step);box-sizing:border-box}
+.spk{display:flex;align-items:flex-start;gap:4px;width:100%;max-width:420px;min-width:0;padding-block:2px;padding-inline:4px 2px;border-radius:16px;background:var(--step);box-sizing:border-box}
 .spk:focus-within{outline:2px solid var(--text);outline-offset:2px}
 .spk>.spk-f{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;min-height:28px}
-.spk .spk-c{display:inline-flex;align-items:center;gap:2px;max-width:100%;height:24px;margin:2px 0;padding:0 2px 0 10px;border-radius:999px;background:var(--surf);color:var(--text);font:var(--t-ui)}
+.spk .spk-c{display:inline-flex;align-items:center;gap:2px;max-width:100%;height:24px;margin:2px 0;padding-block:0;padding-inline:10px 2px;border-radius:999px;background:var(--surf);color:var(--text);font:var(--t-ui)}
 .spk .spk-c[data-highlighted]{outline:2px solid var(--text);outline-offset:1px}
 .spk .spk-x{display:grid;place-items:center;flex:none;width:20px;height:20px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
 .spk .spk-x:hover{color:var(--text)}
 .spk .spk-i{flex:1 1 96px;min-width:96px;height:28px;padding:0 8px;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui)}
 .spk .spk-i::placeholder{color:var(--text-2)}
 .spk>.spk-t{flex:none;width:28px;height:28px}
+/* Its arrow is the choices' beside it: their tone, 18 in from the pill's end, not its press's middle. */
+.spk>.spk-t>.ic{color:var(--text-2);translate:-2px}
+.spk>.spk-t:is([dir=rtl],[dir=rtl] *)>.ic{translate:2px}
 .bd .spk-p.upop{width:var(--anchor-width,320px);max-width:calc(100vw - 16px);max-height:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;padding:4px;border-radius:12px;background:var(--panel);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);--step:var(--control)} /* taste-skill-ignore: a popup list floats over the page */
 /* Below its field on a phone it stops over the Dock (`--u-dock-room`, the root's: the list is drawn inside the page, where
    `--u-dock` is 0; 0 where there is no Dock or the keys are up), whose labels it cut; a field too low for that opens it
@@ -61,14 +64,17 @@
 .spk-k{display:grid;place-items:center;flex:none;width:16px;height:16px}
 .spk-e{padding:8px 12px;color:var(--text-2);font:var(--t-ui)}
 .spk-e:not([data-empty]){display:none}
-:is(.phn,.phw) .spk{max-width:none}
+:is(.phn,.phw) .spk{max-width:none;border-radius:24px}
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:40px}
 :is(.phn,.phw) .spk>.spk-t{width:40px}
 :is(.phn,.phw) .spk-o{min-height:44px}
-:is(.phn,.phw) .spk .spk-c{height:44px;margin:0;padding-left:14px}
+:is(.phn,.phw) .spk .spk-c{height:44px;margin:0;padding-inline-start:14px}
 :is(.phn,.phw) .spk .spk-x{width:44px;height:44px}
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:44px}
 :is(.phn,.phw) .spk>.spk-t{width:44px}
+/* In a finger's 44 its arrow stands where the choices' beside it do, 18 in from the pill's end, not in the middle. */
+:is(.phn,.phw) .spk>.spk-t>.ic{translate:6px}
+:is(.phn,.phw) .spk>.spk-t:is([dir=rtl],[dir=rtl] *)>.ic{translate:-6px}
 
 /* A sheet opened in a row (Who uses it, Change): its fields keep a sheet's measure, its Cancel and Save stand at
    the row's end, under the row's last column, instead of halfway across the card. */

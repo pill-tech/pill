@@ -29,6 +29,7 @@ import type { ProductFeatureId } from "../../features";
 import { sentByHand } from "../../asks/byHand";
 import { hubMap } from "../../shell/hubMap";
 import { onHubSwitch } from "../../shell/hubSwitch";
+import { HUB_SAYS } from "../../shell/refusals";
 import { shared } from "../shared";
 import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
@@ -2263,7 +2264,8 @@ let pairLink: { link: string; until: number } | null = null;
 /**
  * A step of an extension's setup (`open_store`, `start`, `test`, `revoke`, `cancel`). A `start` whose link the
  * machine put on its own clipboard answers `copiedOnHost`; one it could not answers `linkWaiting`, and the link stays
- * here for `copyPairLink`, which is the only thing that ever reads it.
+ * here for `copyPairLink`, which is the only thing that ever reads it. One refused gives the reason without what the
+ * hub puts before it (`HUB_SAYS`), so a screen reads the hub's or the machine's own sentence.
  */
 export async function pairStep(integration: string, step: PairStep, extra: { profile?: string; browser?: string; browser_id?: string; replace_browser_id?: string; all?: boolean; remove_helper?: boolean } = {}): Promise<PairAnswer> {
   // A link this screen holds that still works is the one copied again: a second "Copy link" makes no new one.
@@ -2272,7 +2274,7 @@ export async function pairStep(integration: string, step: PairStep, extra: { pro
   // to, and never on a guess before the workspace has loaded.
   const proof = (step === "start" || step === "open_store") && (await hubIsHereSoon()) ? await hostProof() : "";
   const a = await call<Record<string, unknown>>("integration.extension_pair", { integration, step, ...extra, ...(proof ? { host_proof: proof } : {}) });
-  if (!a.ok) return a;
+  if (!a.ok) return { ok: false, reason: a.reason.replace(HUB_SAYS, "") };
   const o = a.output;
   if (str(o.kind) === "sign_in_link" && str(o.link)) {
     const until = Number(o.lapses_at ?? 0) || Date.now() + 300_000;

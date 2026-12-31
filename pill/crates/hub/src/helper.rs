@@ -408,6 +408,7 @@ mod tests {
             project: None,
             title: "t".into(),
             named_by: NamedBy::Hive,
+            title_by_hub: false,
             ask: None,
             role: None,
             model: None,

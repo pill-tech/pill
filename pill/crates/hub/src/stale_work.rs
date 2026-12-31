@@ -5186,8 +5186,9 @@ pub struct ActiveWork {
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Its title was given to it (by the member, a thread, or its own
-    /// registration), never only taken from its first message: only then
-    /// do two siblings' titles keep them apart ([`distinct_sibling_titles`]).
+    /// registration), never only taken from its first message nor given by
+    /// the hub's Naming model (`Thread::title_by_hub`): only then do two siblings'
+    /// titles keep them apart ([`distinct_sibling_titles`]).
     pub explicit_title: bool,
 }
 
@@ -5455,8 +5456,8 @@ pub fn title_slice_tokens(title: &str, ignored: &BTreeSet<String>) -> BTreeSet<S
 /// parent's work: each names a token ([`title_slice_tokens`]) the other
 /// does not. `Blind Audit: case-101 (sol)` and `Blind Audit: case-102
 /// (sol)` do; `Totals tests` and `Totals tests too`, one inside the other,
-/// never. Titles taken from a first message never do
-/// ([`ActiveWork::explicit_title`]).
+/// never. Titles taken from a first message, or given by the hub's Naming
+/// model, never do ([`ActiveWork::explicit_title`]).
 pub fn distinct_sibling_titles(a: &ActiveWork, b: &ActiveWork, ignored: &BTreeSet<String>) -> bool {
     slices_apart(&WorkTerms::of(a, &[], ignored), &WorkTerms::of(b, &[], ignored))
 }
@@ -6439,18 +6440,6 @@ fn has_explicit_registration(store: &SqliteStore, thread: &ThreadId) -> bool {
     store.registration_summary(thread).is_ok_and(|summary| summary.has_non_hub_revision)
 }
 
-/// Whether a thread said it works on no paths itself: its registration has
-/// none, and a thread or the member wrote one of its revisions
-/// ([`has_explicit_registration`]). The task paths it inherited from
-/// whoever started it say nothing of this.
-fn registered_no_paths(store: &SqliteStore, thread: &Thread, registration: Option<&pill_proto::ThreadRegistration>) -> bool {
-    let Some(reg) = registration else { return false };
-    if !reg.focus_paths.is_empty() {
-        return false;
-    }
-    has_explicit_registration(store, &thread.id)
-}
-
 /// One thread's [`ActiveWork`], from its row and its registration.
 /// Whether each role read is a project's Hive role, once per view.
 type HiveRoles = HashMap<RoleId, bool>;
@@ -6528,9 +6517,30 @@ fn active_work_of(
     };
     let started_at = registered_at.or(thread.running_since).or_else(|| thread.queued.first().map(|message| message.at)).unwrap_or(Millis::MAX);
     let read_only = crate::runner::reads_only_of(store, thread).unwrap_or(false);
-    let no_paths = registered_no_paths(store, thread, registration);
+    // Whether its registration is its own ([`has_explicit_registration`]),
+    // read at most once, and only where the answer turns on it.
+    let explicit = OnceCell::new();
+    let explicitly_registered = || *explicit.get_or_init(|| has_explicit_registration(store, &thread.id));
+    // It said itself it works on no paths: its own registration has none.
+    // The task paths it inherited from whoever started it say nothing of this.
+    let no_paths = registration.is_some_and(|reg| reg.focus_paths.is_empty()) && explicitly_registered();
+    // A title taken from its words, or given by the hub's Naming model, is
+    // no one's choice: it never tells two siblings apart.
+    let title_chosen = match thread.named_by {
+        pill_proto::NamedBy::Member => true,
+        pill_proto::NamedBy::Hive => !thread.title_by_hub,
+        pill_proto::NamedBy::Auto => false,
+    };
+    // Named by the hub since, a title someone registered is still its own:
+    // never one an untitled registration only carried on. Read only for
+    // such a thread, and not where its registration is known the hub's alone.
+    let reg_title_chosen = || explicit.get() != Some(&false) && store.has_non_hub_registration_title(&thread.id).unwrap_or(false);
     let explicit_title = !title.trim().is_empty()
-        && (thread.named_by != pill_proto::NamedBy::Auto || (registration.is_some_and(|reg| !reg.current_title.trim().is_empty()) && (no_paths || has_explicit_registration(store, &thread.id))));
+        && (title_chosen
+            || (thread.named_by == pill_proto::NamedBy::Hive
+                && thread.title_by_hub
+                && registration.is_some_and(|reg| !reg.current_title.trim().is_empty())
+                && reg_title_chosen()));
     ActiveWork {
         thread_id: thread.id.clone(),
         title,

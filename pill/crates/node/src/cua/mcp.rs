@@ -278,8 +278,17 @@ impl McpClient {
         self.request_line(method, line, wait, cancel).await
     }
 
-    /// One request, written as `line` has it under the id it is given.
-    async fn request_line(&self, method: &str, line: impl FnOnce(u64) -> Zeroizing<String>, wait: Duration, cancel: impl Future<Output = ()>) -> Result<Value, McpError> {
+    /// One request let run until it is answered, or the server goes away: the
+    /// server is never told it is cancelled, not even once nobody waits for
+    /// it any more.
+    pub async fn request_to_end(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        let (_, answered) = self.send(|id| Zeroizing::new(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()))?;
+        answered.await.unwrap_or_else(|_| Err(McpError::Transport(GONE.into()))).map(Said::taken)
+    }
+
+    /// Sends one request, written as `line` has it under the id it is given:
+    /// that id, and where its answer comes.
+    fn send(&self, line: impl FnOnce(u64) -> Zeroizing<String>) -> Result<(u64, oneshot::Receiver<Result<Said, McpError>>), McpError> {
         if self.closed() {
             return Err(McpError::Transport(GONE.into()));
         }
@@ -300,6 +309,12 @@ impl McpClient {
         if self.closed() && locked(&self.pending).remove(&id).is_some() {
             return Err(McpError::Transport(GONE.into()));
         }
+        Ok((id, answered))
+    }
+
+    /// One request, written as `line` has it under the id it is given.
+    async fn request_line(&self, method: &str, line: impl FnOnce(u64) -> Zeroizing<String>, wait: Duration, cancel: impl Future<Output = ()>) -> Result<Value, McpError> {
+        let (id, answered) = self.send(line)?;
         // However the wait ends without an answer (its time up, stopped, or
         // the caller gone: the harness cancelled the call), the request is
         // forgotten and the driver told, so it does not go on acting.

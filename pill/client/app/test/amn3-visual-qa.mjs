@@ -141,7 +141,7 @@ for (const [view, width, height, finger] of VIEWS) {
       const elsewhere = [...document.querySelectorAll('section.us-sec')].filter((s) => s.dataset.secName !== 'Cloud sandboxes').map((s) => s.innerText).join(' ');
       return { rows, elsewhere: /web-prod-1|ci-runner-2|lab-vm-3/.test(elsewhere) };
     })()`);
-    check(`${view}: Hetzner Cloud 2 active, Proxmox 1 active, each Agent Managed`, placed.rows.some((r) => /Hetzner Cloud/.test(r) && /Agent Managed/.test(r) && /2 active/.test(r)) && placed.rows.some((r) => /Proxmox/.test(r) && /1 active/.test(r)), placed.rows);
+    check(`${view}: Hetzner Cloud 2 servers, Proxmox 1 server, each Agent Managed`, placed.rows.some((r) => /Hetzner Cloud/.test(r) && /Agent Managed/.test(r) && /2 servers/.test(r)) && placed.rows.some((r) => /Proxmox/.test(r) && /1 server\b/.test(r)), placed.rows);
     check(`${view}: no server under Machines`, !placed.elsewhere);
     for (const [m, word] of MODES) {
       await setMode(app, m);

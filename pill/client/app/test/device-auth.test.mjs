@@ -529,3 +529,30 @@ test("it waits for a line that has been up a while, and not at all for a hub tha
   for (let i = 0; i < 100 && stored().token; i++) await sleep(10);
   nothingPlain();
 });
+
+test("on a line dialled again a key that is due waits for the welcome, and is not put off by the wait", async () => {
+  hubSessions();
+  kept.set(HUB_KEY, JSON.stringify(PAIRED));
+  const t = tab();
+  assert.equal(await harden(t.with), true);
+  // The key is lost, so another is due at once.
+  t.lost = ["key"];
+  const was = t.keys.length;
+  const saw = watchHarden(t.with, 60_000);
+  const up = { line: "open", device: DEVICE, features: ["feat:web_token_hardening"] };
+  saw({ ...up, sync: { phase: "reconnecting" } });
+  await sleep(60);
+  assert.equal(t.keys.length, was, "not before the hub said which it is");
+  // Another hub answered: said with the line still open, just before it stops. Each of the two says so alone.
+  saw({ ...up, sync: { phase: "offline" } });
+  await sleep(60);
+  assert.equal(t.keys.length, was, "not as the line is about to stop");
+  saw({ ...up, hubKeyChanged: { key: "hub_key", pinned: "a", said: "b", routeId: null, primary: true } });
+  await sleep(60);
+  assert.equal(t.keys.length, was, "nor to another hub");
+  saw({ ...up, sync: { phase: "core" } });
+  for (let i = 0; i < 100 && t.keys.length === was; i++) await sleep(10);
+  assert.equal(t.keys.length, was + 1, "at once when it has");
+  for (let i = 0; i < 100 && t.lost.length; i++) await sleep(10);
+  saw({ ...up, line: "offline" });
+});

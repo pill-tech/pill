@@ -145,7 +145,7 @@ if [ -n "$cgroup" ] && [ "${#cgroup}" -le 18 ] && [ $((cgroup / 1024)) -gt 0 ] &
 fi
 if [ "$mem_kib" -gt 0 ]; then
   if [ "$do_lib" = 1 ] && [ "$mem_kib" -lt 25165824 ]; then
-    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's unit tests: the one rustc that compiles them needs some 16 GiB to itself and is killed out of memory on a large sandbox, even at CARGO_BUILD_JOBS=1; run them on an xlarge sandbox (sandbox: { size: \"xlarge\" }), or --tests alone on a large one" >&2
+    echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's unit tests: the one rustc that compiles them needs some 18 GiB to itself and is killed out of memory on a large sandbox, even at CARGO_BUILD_JOBS=1; run them on an xlarge sandbox (sandbox: { size: \"xlarge\" }), or --tests alone on a large one" >&2
   elif [ "$do_lib" = 0 ] && [ "$mem_kib" -lt 12582912 ]; then
     echo "boat-hub-tests: $((mem_kib / 1048576)) GiB of memory: too small for pill-hub's integration tests: at 8 GB they timed out under the load; run them on a large sandbox (sandbox: { size: \"large\" })" >&2
   fi

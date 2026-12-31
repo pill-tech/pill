@@ -1097,7 +1097,7 @@ export const settings = english("settings", {
   "sandboxNames.untitledThread": "Untitled thread",
 
   "agentManagedSandboxes.agentManaged": "Agent Managed",
-  "agentManagedSandboxes.agentManaged2": "{integrationName}, Agent Managed, {activeWords}",
+  "agentManagedSandboxes.agentManaged2": "{integrationName}, Agent Managed, {servers}",
   "agentManagedSandboxes.servers": "Servers",
   "agentManagedSandboxes.couldntLoadServers": "Couldn't load servers",
   "agentManagedSandboxes.noneAttached": "None attached",
@@ -1116,7 +1116,8 @@ export const settings = english("settings", {
   "agentManaged.outboundJoin": "Outbound join",
   "agentManaged.persistent": "Persistent",
   "agentManaged.ephemeral": "Ephemeral",
-  "agentManaged.active": "{n} active",
+  "agentManaged.servers.one": "{n} server",
+  "agentManaged.servers.many": "{n} servers",
   "agentManaged.disconnect": "Disconnect {label}?",
   "agentManaged.pillLosesAccessServerKeeps": "Pill loses access. The server keeps running and may still be billed until you delete it in {integrationName}.",
   "agentManaged.server": "The server",

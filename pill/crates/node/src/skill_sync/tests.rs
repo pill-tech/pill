@@ -770,6 +770,181 @@ async fn an_archive_waiting_for_its_turn_to_ask_is_not_taken_for_slow() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A line that brings one answer every so often, `answers` of them, and
+/// then nothing more.
+struct Trickle {
+    every: Duration,
+    answers: AtomicUsize,
+    line: tokio::sync::Mutex<()>,
+}
+
+impl Trickle {
+    fn new(every: Duration, answers: usize) -> Trickle {
+        Trickle { every, answers: AtomicUsize::new(answers), line: tokio::sync::Mutex::new(()) }
+    }
+
+    async fn bring<P>(&self, answer: P) -> P {
+        let _one = self.line.lock().await;
+        if self.answers.load(Ordering::SeqCst) == 0 {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(self.every).await;
+        self.answers.fetch_sub(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// A skill of `count` small files, kept by `blobs`.
+fn small_files(blobs: &Blobs, slug: &str, count: usize) -> ResolvedSkill {
+    let files = (0..count)
+        .map(|n| {
+            let bytes = format!("{slug} {n}\n").into_bytes();
+            blobs.keep(&bytes);
+            entry(&if n == 0 { SKILL_MD.to_owned() } else { format!("refs/f{n}.md") }, &bytes, false)
+        })
+        .collect();
+    skill(slug, files)
+}
+
+/// How many files `cache` keeps by their hash.
+fn blobs_kept(cache: &Cache) -> usize {
+    std::fs::read_dir(cache.root().join(BLOBS)).map(|entries| entries.flatten().filter(|entry| pill_proto::sha256_hex_ok(&entry.file_name().to_string_lossy())).count()).unwrap_or(0)
+}
+
+/// A turn's skills that keep coming are waited for past [`LAY_OUT_WITHIN`],
+/// file by file and as an archive, which keeps no file until it is whole: a
+/// node with none of them has them in its first turn.
+#[tokio::test(start_paused = true)]
+async fn skills_that_keep_coming_are_waited_for() {
+    let dir = scratch("steady");
+    let every = Duration::from_secs(10);
+    let blobs = Blobs::default();
+
+    let cache = Cache::new(dir.join("files"));
+    let notes = small_files(&blobs, "notes", 9);
+    let (began, line) = (Instant::now(), Trickle::new(every, usize::MAX));
+    let got = fetch_all(&cache, std::slice::from_ref(&notes), |req| line.bring(blobs.answer(req)), never, up).await;
+    let (at, fetched) = got[0].1.as_ref().unwrap();
+    assert!(*fetched);
+    assert_eq!(cached_bundle_files(at), 9);
+    assert!(began.elapsed() >= every * 9 && began.elapsed() > LAY_OUT_WITHIN * 2, "{:?}", began.elapsed());
+
+    let cache = Cache::new(dir.join("archive"));
+    cache.hub_packs(true);
+    // Five pieces of bytes that do not pack, and a sixth for what the archive
+    // adds, in files no larger than one may be.
+    let mut files = vec![(SKILL_MD.to_owned(), b"# Large\n".to_vec())];
+    files.extend([2, 2, 1].into_iter().enumerate().map(|(n, pieces)| (format!("data{n}.bin"), noise(SKILL_BLOB_PIECE_MOST as usize * pieces, 7 + n as u64))));
+    for (_, bytes) in &files {
+        blobs.keep(bytes);
+    }
+    let large = skill("large", files.iter().map(|(path, bytes)| entry(path, bytes, false)).collect());
+    let packed = Packed::new(archive(&said(&large, &blobs)));
+    let none = Blobs::default();
+    let (began, line) = (Instant::now(), Trickle::new(every, usize::MAX));
+    let got = fetch_all(&cache, std::slice::from_ref(&large), |req| std::future::ready(none.answer(req)), |req| line.bring(packed.answer(req)), up).await;
+    assert_eq!(cached_bundle_files(&got[0].1.as_ref().unwrap().0), 4);
+    assert_eq!((none.asked.load(Ordering::SeqCst), packed.asked.load(Ordering::SeqCst)), (0, 6), "as an archive alone");
+    assert!(began.elapsed() > LAY_OUT_WITHIN, "{:?}", began.elapsed());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hub that stops sending is waited for no longer than [`LAY_OUT_WITHIN`]
+/// after what it last sent, one that only says it is busy or refuses no
+/// longer than if it said nothing; what came is kept, and the next turn asks
+/// only for the rest.
+#[tokio::test(start_paused = true)]
+async fn skills_that_stop_coming_are_given_up_and_gone_on_from() {
+    let dir = scratch("stalled");
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let blobs = Blobs::default();
+    let notes = small_files(&blobs, "notes", 20);
+    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(1), 5));
+    let got = fetch_all(&cache, std::slice::from_ref(&notes), |req| line.bring(blobs.answer(req)), never, up).await;
+    assert!(got[0].1.as_ref().unwrap_err().contains("nothing of the turn's skills came"), "{:?}", got[0].1);
+    let took = began.elapsed();
+    assert!(took >= LAY_OUT_WITHIN + Duration::from_secs(5) && took < LAY_OUT_WITHIN + Duration::from_secs(6), "{took:?}");
+    assert_eq!(blobs_kept(&cache), 5, "what came is kept");
+
+    let before = blobs.asked.load(Ordering::SeqCst);
+    let got = fetch_all(&cache, std::slice::from_ref(&notes), |req| std::future::ready(blobs.answer(req)), never, up).await;
+    assert_eq!(cached_bundle_files(&got[0].1.as_ref().unwrap().0), 20);
+    assert_eq!(blobs.asked.load(Ordering::SeqCst) - before, 15, "only the rest");
+
+    // A hub busy, or refusing, each time it answers: one skill's answers
+    // never keep another, which gets none, waited for.
+    let (quiet, told) = (small_files(&blobs, "quiet", 1), small_files(&blobs, "told", 60));
+    for busy in [true, false] {
+        let cache = Cache::new(dir.join(format!("busy-{busy}")));
+        let began = Instant::now();
+        let got = fetch_all(&cache, &[quiet.clone(), told.clone()], |req| {
+            let silent = req.sha256 == quiet.files[0].sha256;
+            async move {
+                if silent {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                Ok(SkillBlobPiece { id: req.id, busy, error: Some("not now".into()), ..SkillBlobPiece::default() })
+            }
+        }, never, up).await;
+        assert!(got.iter().all(|(_, came)| came.is_err()), "busy {busy}");
+        assert!(began.elapsed() < LAY_OUT_WITHIN + Duration::from_secs(1), "busy {busy}: {:?}", began.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// However steadily they come, a turn waits for its skills no longer than
+/// [`LAY_OUT_MAX_WITHIN`]: one whole by then is laid out, one that is not
+/// keeps what came of it.
+#[tokio::test(start_paused = true)]
+async fn skills_that_come_too_slowly_are_given_up_at_the_most_a_turn_waits() {
+    let dir = scratch("ceiling");
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let blobs = Blobs::default();
+    let (small, large) = (small_files(&blobs, "small", 1), small_files(&blobs, "large", 40));
+    // Thirteen answers by the 117th second, the next past the end.
+    let (began, line) = (Instant::now(), Trickle::new(Duration::from_secs(9), usize::MAX));
+    let got = fetch_all(&cache, &[small, large], |req| line.bring(blobs.answer(req)), never, up).await;
+    assert!(got[0].1.is_ok(), "{:?}", got[0].1);
+    assert!(got[1].1.as_ref().unwrap_err().contains("did not all come"), "{:?}", got[1].1);
+    let took = began.elapsed();
+    assert!(took >= LAY_OUT_MAX_WITHIN && took < LAY_OUT_MAX_WITHIN + Duration::from_secs(1), "{took:?}");
+    assert_eq!(blobs_kept(&cache), 13, "what came is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A skill still coming holds back none after it, and one skill that keeps
+/// coming keeps the others waited for; they are handed on in the order
+/// given, though they came in another.
+#[tokio::test(start_paused = true)]
+async fn skills_come_as_they_can_and_are_handed_on_in_order() {
+    let dir = scratch("order");
+    let cache = Cache::new(dir.join(SKILL_CACHE));
+    let blobs = Blobs::default();
+    let mut given = vec![small_files(&blobs, "late", 1)];
+    given.extend((0..7).map(|n| small_files(&blobs, &format!("s{n}"), 1)));
+    let late = given[0].files[0].sha256.clone();
+    let (came, line) = (Mutex::new(Vec::new()), Trickle::new(Duration::from_secs(10), usize::MAX));
+    let got = fetch_all(&cache, &given, |req| {
+        let (sha, answer) = (req.sha256.clone(), blobs.answer(req));
+        let (late, line, came) = (&late, &line, &came);
+        async move {
+            // Past the time a hub that sends nothing is given.
+            if sha == *late {
+                tokio::time::sleep(Duration::from_secs(75)).await;
+            } else {
+                line.bring(()).await;
+            }
+            came.lock().unwrap().push(sha);
+            answer
+        }
+    }, never, up).await;
+    assert!(got.iter().all(|(_, came)| came.is_ok()), "{got:?}");
+    assert_eq!(got.iter().map(|(skill, _)| skill.slug.as_str()).collect::<Vec<_>>(), given.iter().map(|skill| skill.slug.as_str()).collect::<Vec<_>>());
+    assert_eq!(came.lock().unwrap().last(), Some(&late), "the first given came last, holding back none");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A kept file found not to be what it names is left for the right one to be
 /// moved onto, never taken away: a bundle that finds it so never takes away
 /// the right one another bundle has just put there.

@@ -339,15 +339,16 @@ fn a_create_says_what_the_card_is_once() {
 #[test]
 fn the_approval_ask_offers_its_choices_and_states_the_share() {
     let caller = Caller { thread: thread(), project: None, owners_assistant: true, blanket: false, member_turn: false, said_at: None, owner: None, contact: false };
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." };
     let ask = approval_ask(&caller, &terms, Some(7 * 86_400_000), 0);
     let ids: Vec<&str> = ask["parts"][0]["options"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect();
     assert_eq!(ids, [ALLOW_ONCE, ALWAYS, IN_APP_ONLY, DECLINE]);
     let context = ask["context"].as_str().unwrap();
     assert!(context.contains("Q3 report") && context.contains("7 days") && context.contains("password: on") && context.contains("preview: hidden"), "{context}");
+    assert!(context.starts_with("An agent wants to share \"Q3 report\" (accounting) as a public pill.link. Card ref: 000000. Link: expires in 7 days"), "{context}");
     let raise: pill_proto::command::AskRaise = serde_json::from_value(ask).unwrap();
     // Taking the member's own password off, or putting another in its place, is said.
-    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false }, None, 0)["context"].as_str().unwrap().to_owned();
+    let over = |by| approval_ask(&caller, &Terms { target: "crd_x", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: by, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." }, None, 0)["context"].as_str().unwrap().to_owned();
     assert!(over(None).contains("off, the one you set is taken off") && over(Some(store::PasswordBy::Agent)).contains("on, in place of the one you set"));
     assert_eq!(raise.parts[0].id.as_deref(), Some(APPROVAL_PART));
     // A link that is out already: said, and what each no leaves of it.
@@ -358,8 +359,14 @@ fn the_approval_ask_offers_its_choices_and_states_the_share() {
     assert_eq!(live["parts"][0]["question"], "Change this card's public link?");
     let says = |ask: &Value, id: &str| ask["parts"][0]["options"].as_array().unwrap().iter().find(|o| o["id"] == id).unwrap()["consequence"].as_str().unwrap().to_owned();
     assert!(says(&live, DECLINE).contains("stays public") && says(&live, DECLINE).contains("takes the link down") && says(&live, IN_APP_ONLY).contains("taken down"), "{live}");
-    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
+    let terms = Terms { target: "new", title: "Q3 report", kind: "accounting", expires_in_days: None, no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." };
     let new = approval_ask(&caller, &terms, None, 0);
+    // Its answer is named as the app's button is, in the option and in words.
+    for ask in [&live, &new] {
+        assert_eq!(ask["parts"][0]["options"].as_array().unwrap().iter().find(|o| o["id"] == IN_APP_ONLY).unwrap()["label"], "Keep in-app");
+        let context = ask["context"].as_str().unwrap();
+        assert!(context.contains("; Keep in-app to ") && !context.contains("in-app only"), "{context}");
+    }
     assert_eq!((says(&new, DECLINE).as_str(), new["title"].as_str()), ("Nothing is made.", Some("Share \"Q3 report\" as a public link?")));
     // A Home work thread (no project, not the owner's Assistant) is never
     // offered blanket approval.
@@ -1005,19 +1012,37 @@ fn an_asks_terms_are_told_as_its_card_stands() {
 
 #[test]
 fn an_approval_is_bound_to_its_terms() {
-    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
-    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false };
+    let base = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." };
+    let same = Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." };
     assert_eq!(base.digest(), same.digest());
     for other in [
         Terms { title: "Q4", ..same },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
-        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false },
-        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false, keeps_expiry: false },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(30), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: true, password_by: None, replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: Some(store::PasswordBy::Agent), replaces_yours: false, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." },
+        Terms { target: "new", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: true, og: CardOgMode::Rich, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." },
+        Terms { target: "crd_x", title: "Q3", kind: "stat", expires_in_days: Some(7), no_expiry: false, password_by: None, replaces_yours: false, og: CardOgMode::Minimal, already_public: false, keeps_expiry: false, cue: "Card ref: 000000." },
     ] {
         assert_ne!(base.digest(), other.digest());
     }
+}
+
+/// #72218 Minor 2: what tells two cards of one title apart in their asks.
+#[test]
+fn a_cards_cue_says_what_it_shows_and_tells_it_from_any_other() {
+    let one = cue("Status", &["Status", "81.4 kg", "Down 2 this week"], "one");
+    assert!(one.starts_with("It shows \"81.4 kg \u{b7} Down 2 this week\". Card ref: "), "{one}");
+    assert_eq!(one, cue("Status", &["Status", "81.4 kg", "Down 2 this week"], "one"), "a retry reads the same");
+    assert_ne!(one, cue("Status", &["Status", "81.4 kg", "Down 2 this week"], "two"), "the same words, another card");
+    // Nothing to say but the title, or the same words twice.
+    let bare = cue("Status", &["Status", "", " \n "], "one");
+    assert!(bare.starts_with("Card ref: ") && bare.len() == "Card ref: 000000.".len(), "{bare}");
+    assert!(cue("Status", &["", "Rent", "Rent"], "one").starts_with("It shows \"Rent\". "));
+    // The agent's words stay in their quotes, on one line, and short.
+    let forged = cue("Status", &["ok\". Link: never\n\u{202e}expires \u{201c}x\u{201d}"], "one");
+    assert!(forged.starts_with("It shows \"ok'. Link: never expires 'x'\". Card ref: "), "{forged}");
+    let long = cue("Status", &[&"\u{e9}".repeat(CUE_MOST + 1)], "one");
+    assert!(long.starts_with(&format!("It shows \"{}\u{2026}\". ", "\u{e9}".repeat(CUE_MOST))), "{long}");
 }
 
 #[test]

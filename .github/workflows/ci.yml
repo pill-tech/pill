@@ -674,11 +674,11 @@ jobs:
           exit "$failed"
 
   # The merge train's hand-kept tables (which crate compiles in or reads which
-  # file, what the mobile checks read, the separate workspaces' path crates)
-  # against the whole tree: a change anywhere can leave one behind. Only these
-  # three of pill-merge-train.test.mjs, some 5 s, with nothing to install. The
-  # rest of it takes over a minute and runs in the merge train, as does
-  # check-brand-icons.test.mjs (web runs that gate itself).
+  # file, what the mobile checks read, the separate workspaces' path crates, the
+  # crates a workspace excludes) against the whole tree: a change anywhere can
+  # leave one behind. Only these four of pill-merge-train.test.mjs, some 5 s,
+  # with nothing to install. The rest of it takes over a minute and runs in the
+  # merge train, as does check-brand-icons.test.mjs (web runs that gate itself).
   merge-train-guards:
     name: Merge train tables match the tree
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
@@ -697,7 +697,7 @@ jobs:
       - name: The merge train's drift guards
         run: |
           set -euo pipefail
-          guards=("compiled-in drift guard" "mobile reads drift guard" "#54668 #54823 drift guard")
+          guards=("compiled-in drift guard" "mobile reads drift guard" "#54668 #54823 drift guard" "#74862 drift guard")
           said="$(mktemp)"
           node --test --test-reporter=spec "${guards[@]/#/--test-name-pattern=}" pill/scripts/tests/pill-merge-train.test.mjs | tee "$said"
           for guard in "${guards[@]}"; do

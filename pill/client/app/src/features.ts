@@ -71,6 +71,7 @@ export const PRODUCT_FEATURE_IDS = [
   "composer_superpowers",
   "sent_paste_chips",
   "stock_view_updates",
+  "stock_view_edits",
   "routines_ux_v2",
   "composer_ux_v2",
   "answered_ask_parts",

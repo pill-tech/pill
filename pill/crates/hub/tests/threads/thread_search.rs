@@ -107,6 +107,20 @@ impl World {
         self.find(actor, args.clone()).await.unwrap_or_else(|why| panic!("thread.find {args}: {why}"))
     }
 
+    /// [`Self::finds`], asked again while Find's clock cut the page or its
+    /// totals short (`total_exact` false: the machine stalled, and this is
+    /// the real clock, which only the hub's own tests can switch off).
+    /// Totals never exact, whatever the clock, fail.
+    async fn finds_exactly(&self, actor: &Actor, args: Value) -> Value {
+        for _ in 0..50 {
+            let found = self.finds(actor, args.clone()).await;
+            if found["total_exact"] == true {
+                return found;
+            }
+        }
+        panic!("thread.find {args}: its totals are never exact");
+    }
+
     /// Each hit as (thread's name, relation, seq).
     async fn found_where(&self, actor: &Actor, args: Value) -> Vec<(String, String, u64)> {
         let found = self.finds(actor, args).await;
@@ -844,7 +858,7 @@ async fn thread_find_reads_one_thread_and_on_request_those_linked_within_sight()
         w.say("hive", &format!("heron sighting {n}")).await;
     }
     w.flush().await;
-    let first = w.finds(&me, json!({ "thread": hive, "query": "heron sighting", "limit": 2 })).await;
+    let first = w.finds_exactly(&me, json!({ "thread": hive, "query": "heron sighting", "limit": 2 })).await;
     assert_eq!((hits(&first).len(), first["has_more"].as_bool(), first["total_matches"].as_u64()), (2, Some(true), Some(3)), "{first}");
     assert!(hits(&first)[0]["snippet"].as_str().unwrap().ends_with("sighting] 2"), "{first}");
     let next = w.finds(&me, json!({ "thread": hive, "query": "heron sighting", "limit": 2, "cursor": first["next_cursor"] })).await;

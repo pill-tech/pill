@@ -523,7 +523,7 @@ async fn an_unedited_built_in_view_is_updated_and_an_edited_one_is_left_alone() 
 
     // Only the unedited copy is said, to every member alike.
     let before = page_row(&w.hub, &kept).await;
-    let said = json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": now.template_version }]);
+    let said = json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": now.template_version, "kit": now.kit }]);
     assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], said);
     assert_eq!(read(&mut w.bea, "view_offer.updates", json!({}))["updates"], said);
 
@@ -554,9 +554,14 @@ async fn an_unedited_built_in_view_is_updated_and_an_edited_one_is_left_alone() 
     assert_eq!(update(&mut w.ana_phone, &kept, after.version)["code"], "invalid");
     assert_eq!(page_row(&w.hub, &kept).await, after);
 
-    // Brought back to the older version, it is the member's own: not offered again.
+    // Brought back to the older version, it is held there, with no edits to
+    // lose: told of the newer one again, and it moves only when asked.
     w.ana.done("sidebar_page.revert", json!({ "page": kept, "version": before.version }));
-    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+    let held = page_row(&w.hub, &kept).await;
+    assert!(held.is_older_stock());
+    let said = json!([{ "page": kept, "version": held.version, "from": "0.9.0", "to": now.template_version, "kit": now.kit }]);
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], said);
+    assert_eq!(page_row(&w.hub, &kept).await, held);
 }
 
 /// A version made with kit 3 is offered as an update only by a hub that
@@ -577,7 +582,7 @@ async fn a_kit_3_version_is_offered_only_by_a_hub_that_offers_kit_3() {
 
         let updates = read(&mut w.ana, "view_offer.updates", json!({}))["updates"].clone();
         if offered {
-            assert_eq!(updates, json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": "99.0.0" }]));
+            assert_eq!(updates, json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": "99.0.0", "kit": 3 }]));
         } else {
             assert_eq!(updates, json!([]));
             // Asked for all the same, it is refused and nothing moves.
@@ -712,4 +717,203 @@ async fn an_update_cut_off_mid_publish_still_writes_its_bundle_and_lets_leases_g
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(disk.bundle(&bundle).as_deref(), Some(now.html));
+}
+
+/// The parts a hub offers here: updates, those of edited Views, and settings.
+const EDITS: &str = "stock_view_updates,stock_view_edits,view_customize";
+/// A setting, in the block a page declares it in.
+const TAB: &str = "<script type=\"application/json\" id=\"pill-customize\">{\"v\":1,\"controls\":[{\"id\":\"tab\",\"at\":\"show\",\"type\":\"choice\",\"label\":\"Opens on\",\"options\":[[\"all\",\"All\"],[\"late\",\"Late\"]],\"default\":\"all\"}]}</script>\n";
+
+/// The Delivery Matrix of an earlier release, this release's but for one line
+/// of its styles, and a setting it had: what the update changes.
+fn near_matrix() -> &'static [StockViewSpec] {
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let html = format!("{TAB}{}", swap(now.html, ".dm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }", ".dm-kpis { display: flex; gap: 4px 24px; }"));
+    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html: Box::leak(html.into_boxed_str()), bundle_sha256: "", ..*now }].into_boxed_slice())
+}
+
+/// A page with one line of it otherwise.
+fn swap(html: &str, was: &str, now: &str) -> String {
+    assert_eq!(html.matches(was).count(), 1, "{was}");
+    html.replace(was, now)
+}
+
+const CSV: (&str, &str) = ("id=\"dm-csv\">Export CSV</button>", "id=\"dm-csv\">Save CSV</button>");
+
+async fn install(w: &World, specs: &'static [StockViewSpec], project: &ProjectId, slug: &str) -> SidebarPageId {
+    let pages = pill_hub::sidebar_pages::SidebarPages::new(w.hub.config.data.join("sidebar_pages")).with_stock_views(specs);
+    let made = pill_hub::stock_views::publish(&w.hub.record, &pages, w.hub.way.view_contracts(), None, specs[0].upsert(Some(project.clone()), slug).unwrap()).await.unwrap();
+    let Output::SidebarPage { id, .. } = made.output else { panic!("{:?}", made.output) };
+    id
+}
+
+/// An edited built-in View is told of the newer version, looked at first, and
+/// brought to it with its edits; nothing is taken unasked, and nothing over a
+/// change made meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edited_built_in_view_takes_an_update_with_its_edits() {
+    let mut w = world_with("view-offers-edits", Some(EDITS)).await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let older = near_matrix();
+    let page = install(&w, older, &w.household, "delivery").await;
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(older[0].html, CSV.0, CSV.1) }));
+    let before = page_row(&w.hub, &page).await;
+    let update = json!({ "page": page, "version": 2, "from": "0.9.0", "to": now.template_version, "kit": now.kit, "edited": true });
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([update]));
+
+    // Asked for as an unedited one is: never, its edits would be lost.
+    let at = |version: u32| json!({ "page": page, "expected_version": version });
+    let keeping = |version: u32| json!({ "page": page, "expected_version": version, "keep_edits": true });
+    assert_eq!(read(&mut w.ana, "view_offer.update", at(2))["code"], "invalid");
+    // Looked at: what was changed, and that it goes onto the new version.
+    let check = read(&mut w.ana, "view_offer.update_check", at(2));
+    assert_eq!((&check["ok"], &check["check"]["merge"], &check["check"]["yours"], &check["check"]["to"]), (&json!(true), &json!("clean"), &json!(1), &json!(now.template_version)));
+    assert!(check["check"]["edits"][0]["now"].as_str().unwrap().contains("Save CSV") && check["check"].get("clashes").is_none(), "{check}");
+    // At a version it is not at, or not there.
+    for name in ["view_offer.update_check", "view_offer.update", "view_offer.reset"] {
+        assert_eq!(read(&mut w.ana, name, at(1))["code"], "conflict", "{name}");
+        assert_eq!(read(&mut w.ana, name, json!({ "page": IdGen::new().id::<SidebarPageId>(7), "expected_version": 1 }))["code"], "not_found", "{name}");
+    }
+    assert_eq!(page_row(&w.hub, &page).await, before, "nothing published");
+
+    // Nothing here can run a page: published all the same, and said so.
+    assert_eq!(read(&mut w.ana, "view_offer.update", keeping(2)), json!({ "ok": true, "to": now.template_version, "checked": "static" }));
+    let after = page_row(&w.hub, &page).await;
+    assert_eq!((after.version, after.origin.clone()), (3, Some(now.carried_origin())));
+    assert_eq!(after.versions.last().unwrap().note, Some(format!("Updated to {}, edits kept", now.template_version)));
+    assert_eq!(read(&mut w.ana, "sidebar_page.read", json!({ "page": page, "html": true }))["html"], swap(now.html, CSV.0, CSV.1));
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+    assert_eq!(read(&mut w.ana_phone, "view_offer.update", keeping(2))["code"], "conflict", "the second device");
+    // Undone, it is an edit of 0.9.0 again, and told of the update again.
+    w.ana.done("sidebar_page.revert", json!({ "page": page, "version": 2 }));
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"][0]["edited"], true);
+
+    // Its edits in the new version already: taken as it ships, built in.
+    let same = install(&w, older, &w.studio, "same").await;
+    w.ana.done("sidebar_page.upsert", json!({ "page": same, "html": now.html }));
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": same, "expected_version": 2, "keep_edits": true })), json!({ "ok": true, "to": now.template_version }), "as it ships, there is no new page to check");
+    assert_eq!(page_row(&w.hub, &same).await.origin, Some(now.origin()));
+}
+
+/// Where both changed one part nothing is published, and an agent is given
+/// that part and the member's own changes, never the pages. Carried by hand,
+/// its publish says to which version, and it is offered no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_that_clash_are_an_agents_to_carry() {
+    let mut w = world_with("view-offers-clash", Some(EDITS)).await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let older = near_matrix();
+    let page = install(&w, older, &w.household, "delivery").await;
+    let mine = swap(older[0].html, ".dm-kpis { display: flex; gap: 4px 24px; }", ".dm-kpis { display: flex; gap: 0; }");
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": mine }));
+    let before = page_row(&w.hub, &page).await;
+    let answer = read(&mut w.ana, "view_offer.update", json!({ "page": page, "expected_version": 2, "keep_edits": true }));
+    assert_eq!((&answer["ok"], &answer["code"], &answer["check"]["merge"]), (&json!(false), &json!("needs_agent"), &json!("conflict")), "{answer}");
+    let clash = &answer["check"]["clashes"][0];
+    assert!(clash["yours"].as_str().unwrap().contains("gap: 0;") && clash["theirs"].as_str().unwrap().contains("flex-wrap") && clash["base"].as_str().unwrap().contains("display: flex; gap: 4px"), "{clash}");
+    assert!(answer.to_string().len() < 4_000, "never the pages");
+    assert_eq!(page_row(&w.hub, &page).await, before);
+
+    let resolved = swap(now.html, ".dm-kpis { display: flex; flex-wrap: wrap; gap: 4px 24px; }", ".dm-kpis { display: flex; flex-wrap: wrap; gap: 0; }");
+    let send = |version: &str| json!({ "do": "command", "id": format!("takes-{version}"), "name": "sidebar_page.upsert", "args": { "page": page, "html": resolved, "takes_update": version } });
+    let refused = w.worker.ask(send("9.9.9"));
+    assert!(refused["ok"] == false && refused.to_string().contains(now.template_version), "{refused}");
+    let taken = w.worker.ask(send(now.template_version));
+    assert_eq!(taken["ok"], true, "{taken}");
+    assert_eq!(page_row(&w.hub, &page).await.origin, Some(now.carried_origin()));
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+}
+
+/// Reset to built-in: the newest version as shipped, the edits and the
+/// settings gone with the version before, and Undo brings back both. One
+/// brought back to an earlier stock version has nothing to lose, and takes
+/// the update in one press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_built_in_view_is_reset_and_the_reset_undone() {
+    let mut w = world_with("view-offers-reset", Some(EDITS)).await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let older = near_matrix();
+    let page = install(&w, older, &w.household, "delivery").await;
+    let mine = swap(older[0].html, CSV.0, CSV.1);
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": mine }));
+    w.ana.done("sidebar_page.customize", json!({ "page": page, "set": { "tab": "late" } }));
+    let at = |version: u32| json!({ "page": page, "expected_version": version });
+    assert_eq!(read(&mut w.ana, "view_offer.reset", at(2)), json!({ "ok": true, "to": now.template_version }));
+    let row = page_row(&w.hub, &page).await;
+    assert_eq!((row.version, row.origin.clone(), row.custom.clone()), (3, Some(now.origin()), None));
+    assert_eq!(row.versions.last().unwrap().note, Some(format!("Reset to built-in {}", now.template_version)));
+    assert_eq!(read(&mut w.ana, "view_offer.reset", at(3))["code"], "invalid", "as it shipped already");
+
+    w.ana.done("sidebar_page.revert", json!({ "page": page, "version": 2 }));
+    let back = read(&mut w.ana, "sidebar_page.read", json!({ "page": page, "html": true }));
+    assert_eq!((&back["html"], &back["customize"]["values"], &back["origin"]["template_version"], &back["origin"]["state"]), (&json!(mine), &json!({ "tab": "late" }), &json!("0.9.0"), &json!("forked")));
+
+    // Back to 0.9.0 as it shipped: held there, and one press from the newest.
+    w.ana.done("sidebar_page.revert", json!({ "page": page, "version": 1 }));
+    let update = read(&mut w.ana, "view_offer.updates", json!({}))["updates"][0].clone();
+    assert_eq!((&update["from"], update.get("edited")), (&json!("0.9.0"), None), "{update}");
+    assert_eq!(read(&mut w.ana, "view_offer.update", at(5))["ok"], true);
+    let row = page_row(&w.hub, &page).await;
+    assert_eq!((row.origin.clone(), row.custom.map(|custom| json!(custom.values))), (Some(now.origin()), Some(json!({ "tab": "late" }))), "an update keeps the settings");
+    // Only its settings are its own now: reset all the same.
+    assert_eq!(read(&mut w.ana, "view_offer.reset", at(6))["ok"], true);
+    assert_eq!(page_row(&w.hub, &page).await.version, 7);
+
+    // An archived project's is left as it is.
+    w.ana.done("project.archive", json!({ "project": w.household }));
+    for name in ["view_offer.update_check", "view_offer.update", "view_offer.reset"] {
+        assert_eq!(read(&mut w.ana, name, at(7))["code"], "not_found", "{name}");
+    }
+}
+
+/// A hub that offers unedited Views their updates alone says nothing of an
+/// edited one, and refuses all the rest by name. One that offers no kit 3
+/// gives an edited View no version made with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edited_views_are_updated_and_reset_only_where_the_hub_offers_it() {
+    let mut w = world_with("view-offers-no-edits", Some("stock_view_updates,view_customize")).await;
+    w.hub.way.view_offers().register_stock_registry(pill_hub::stock_views::STOCK_VIEWS);
+    let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+    let older = near_matrix();
+    let page = install(&w, older, &w.household, "delivery").await;
+    w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(older[0].html, CSV.0, CSV.1) }));
+    let before = page_row(&w.hub, &page).await;
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": page, "expected_version": 2 }))["code"], "invalid");
+    for (name, keep) in [("view_offer.update_check", None), ("view_offer.reset", None), ("view_offer.update", Some(true))] {
+        let mut args = json!({ "page": page, "expected_version": 2 });
+        keep.into_iter().for_each(|keep| args["keep_edits"] = json!(keep));
+        assert!(read_refused(&mut w.ana, name, args).contains("does not offer"), "{name}");
+    }
+    let taken = w.ana.ask(json!({ "do": "command", "id": "takes", "name": "sidebar_page.upsert", "args": { "page": page, "html": now.html, "takes_update": now.template_version } }));
+    assert!(taken["ok"] == false && taken.to_string().contains("does not offer"), "{taken}");
+    assert_eq!(page_row(&w.hub, &page).await, before);
+    // One whose update was undone has no edits to lose: told of it again, as
+    // before it was taken, and it takes it again.
+    let undone = install(&w, older, &w.studio, "undone").await;
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": undone, "expected_version": 1 }))["ok"], true);
+    w.ana.done("sidebar_page.revert", json!({ "page": undone, "version": 1 }));
+    assert!(page_row(&w.hub, &undone).await.is_older_stock());
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([{ "page": undone, "version": 3, "from": "0.9.0", "to": now.template_version, "kit": now.kit }]));
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": undone, "expected_version": 3 }))["ok"], true);
+    assert_eq!(page_row(&w.hub, &undone).await.origin, Some(now.origin()));
+
+    for (name, features, offered) in [("view-offers-edits-kit-2", "-views_kit_3,stock_view_edits", false), ("view-offers-edits-kit-3", "views_kit_3,stock_view_edits", true)] {
+        let mut w = world_with(name, Some(features)).await;
+        let html: &'static str = Box::leak(now.html.replacen("class=\"u-page", "class=\"u-wb u-page", 1).into_boxed_str());
+        let three: &'static [StockViewSpec] = Box::leak(vec![StockViewSpec { template_version: "99.0.0", kit: 3, html, bundle_sha256: "", ..*now }].into_boxed_slice());
+        w.hub.way.view_offers().register_stock_registry(three);
+        let page = install(&w, older, &w.household, "delivery").await;
+        w.ana.done("sidebar_page.upsert", json!({ "page": page, "html": swap(older[0].html, CSV.0, CSV.1) }));
+        let updates = read(&mut w.ana, "view_offer.updates", json!({}))["updates"].clone();
+        let check = read(&mut w.ana, "view_offer.update_check", json!({ "page": page, "expected_version": 2 }));
+        if offered {
+            assert_eq!((&updates[0]["kit"], &updates[0]["edited"], &check["check"]["merge"]), (&json!(3), &json!(true), &json!("clean")));
+        } else {
+            assert_eq!((&updates, &check["code"]), (&json!([]), &json!("invalid")));
+        }
+    }
 }

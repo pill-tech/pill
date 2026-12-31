@@ -4,9 +4,18 @@
 // Pure, so the tests import it.
 
 import type { FailoverChain } from "../thread/failover";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
+import { awaySaid, awayWord, placeState } from "./placesWords";
 
 /** Local: the hub's own machine; Machine: any other. */
 export type Badge = "Local" | "Machine" | "Isolated VM" | "Cloud sandbox";
+
+/** A line's state: "Up", why its machine is away, or "Not ready" for a target that takes no runs now. */
+export interface LineState {
+  word: string;
+  bad: boolean;
+}
 
 export interface PlaceLine {
   /** A place's id (`plc_…`), or a target (`vm:…`, `sandbox:…`). */
@@ -17,8 +26,8 @@ export interface PlaceLine {
   chain?: FailoverChain | null;
   badge: Badge;
   on: boolean;
-  /** Up, or the words for why not. */
-  up: boolean;
+  /** How it stands, in a word or two, and whether that is a fault. */
+  state: LineState;
   /** Whether the line moves up and down (machines; a VM or sandbox is chosen, not ordered). */
   ordered: boolean;
 }
@@ -26,6 +35,22 @@ export interface PlaceLine {
 export interface Kept {
   place: string;
   on: boolean;
+}
+
+const UP: LineState = { get word() { return t("settings.projectParts.up"); }, bad: false };
+
+/** A machine's state from its row in Health; one Health says nothing of is not known to be away. Only offline is a fault. */
+export function machineLineState(health: Readonly<Record<string, unknown>> | undefined): LineState {
+  if (!health || placeState(health) === "up") return UP;
+  const away = awayWord(health);
+  return { word: awaySaid(away), bad: away === "Offline" };
+}
+
+/** A target's state: on a machine that updates or reconnects it says that, never "Not ready", which is a fault. */
+export function targetLineState(available: boolean, health: Readonly<Record<string, unknown>> | undefined): LineState {
+  if (available) return UP;
+  const machine = machineLineState(health);
+  return machine.bad || machine === UP ? { word: t("settings.projectParts.notReady"), bad: true } : machine;
 }
 
 /** A list's places as the record keeps them: the ones it names, in order, then the rest of the workspace's. */

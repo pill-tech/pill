@@ -693,6 +693,17 @@ test("Your Browser while the workspace is not loaded: the note after the wait at
       assert.equal(await app.run(`(() => { const a = document.activeElement, s = document.querySelector('.um-int-sheet'); return a !== s && !!s?.contains(a); })()`), true, `${stepName}: the focus is on a control in the sheet`);
     }
 
+    step("a store page that did not open, as the hub sends it: it says what failed, never to open Pill where the member already is");
+    const FAULT = `[...document.querySelectorAll('.u-sheet .u-note.fault')].map((n) => n.innerText.trim()).join(' | ')`;
+    await app.run(`(globalThis.__wbFail["integration.extension_pair"] = "the store failed: chrome did not open the store page", true)`);
+    assert.ok(await press(app, ".u-sheet .um-int-pairrows", /^Open /), "Open store pressed");
+    await until(() => app.run(FAULT), 10_000);
+    assert.equal(await app.run(FAULT), "Chrome Web Store could not be opened. Try again.");
+    assert.ok(await app.run(`!!${ROW("/^Open /")}`), "and it can be pressed again");
+    assert.equal(await app.run(AWAY), false, "nothing says to open Pill on this machine");
+    assert.ok(await until(() => app.run(`[...document.querySelectorAll('[aria-live], [role=status], [role=alert]')].some((n) => n.textContent.trim() === "Chrome Web Store could not be opened. Try again.")`), 5_000), "said aloud too");
+    await app.run(`(delete globalThis.__wbFail["integration.extension_pair"], true)`);
+
     step("Open store, through a reconnect");
     await throughReconnect("/^Open /", "open_store");
     step("Copy link, through a reconnect");

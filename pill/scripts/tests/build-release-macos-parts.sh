@@ -23,6 +23,8 @@
 #     refuse stops the build before anything is compiled;
 #   - a tool whose --version or -v goes on long past the line looked for is
 #     still known by it (GNU tar, and the ld that needs -ld_classic);
+#   - cargo is given 3 jobs, in both workspaces, unless the caller says how
+#     many (CARGO_BUILD_JOBS);
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -140,6 +142,7 @@ while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --manifest-path
 where="$(dirname "$m")"
 echo "cargo ${where##*/pill} $t" >>"$CALLS"
 echo "flags ${where##*/pill} ${RUSTFLAGS-}" >>"$CALLS"
+echo "jobs ${where##*/pill} ${CARGO_BUILD_JOBS-unset}" >>"$CALLS"
 case "$where" in
   */crates/node) bins="pill-node pill-shim pill-printenv" ;;
   *) bins="$FAKE_BINS" ;;
@@ -199,13 +202,15 @@ br() { # <checkout> [VAR=value...] -- <arguments>: build-release.sh, no secret b
   : >"$CALLS"
   env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_MACOS_PART -u PILL_BUILD_VERSION -u PILL_PACKAGE_ALLOW_MISSING -u PILL_ALLOW_MISSING_PROVIDER_SECRETS \
     -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR \
-    -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER -u CARGO_BUILD_JOBS \
     PATH="$fake:$PATH" ${vars[@]+"${vars[@]}"} "$BASH" "$tmp/$c/pill/scripts/build-release.sh" "$@"
 }
 secrets=(PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET=$ag PILL_TELEGRAM_API_ID=$tg_id PILL_TELEGRAM_API_HASH=$tg_hash)
 
 # --------------------------------------------- in one go, and in parts
+jobs_given() { sed -n 's/^jobs //p' "$CALLS" | sort -u | tr '\n' ';'; }
 exits "in one go, as ever" 0 br whole "${secrets[@]}" -- "$version" macos "$tmp/app" "$tmp/o-whole"
+is "  ... 3 jobs by default, in both workspaces" "$(jobs_given)" " 3;/crates/node 3;"
 is "  ... three tarballs" "$(cd "$tmp/o-whole/dist" && echo *)" "pill-v$version-macos-aarch64.tar.gz pill-v$version-macos-universal.tar.gz pill-v$version-macos-x86_64.tar.gz"
 mkdir -p "$tmp/parts"
 for a in aarch64 x86_64; do
@@ -219,6 +224,14 @@ for a in aarch64 x86_64; do
   # As a workflow's artifact brings it: no mode of its own.
   install -m 0600 "$tmp/o-$c/part/pill-v$version-macos-$a-part.tar" "$tmp/parts/"
 done
+while IFS='|' read -r set want; do
+  exits "a part, CARGO_BUILD_JOBS='$set'" 0 br arm "${secrets[@]}" PILL_MACOS_PART=aarch64 CARGO_BUILD_JOBS="$set" -- "$version" macos "$tmp/o-jobs"
+  is "  ... $want jobs, in both workspaces" "$(jobs_given)" " $want;/crates/node $want;"
+done <<'JOBS'
+1|1
+8|8
+|3
+JOBS
 join() { br join PILL_MACOS_PART=join "$@"; }
 exits "joined, with no secret" 0 join -- --parts "$tmp/parts" "$version" macos "$tmp/app" "$tmp/o-join"
 if grep -Eq '^(cargo|rustc|libkrun)' "$CALLS"; then bad "  ... nothing compiled: $(cat "$CALLS")"; else ok "  ... nothing compiled"; fi

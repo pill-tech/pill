@@ -22,13 +22,14 @@ const PRESSED = '[aria-pressed="true"]';
 /** What takes the focus and can be chosen: `sel` its class, `on` how it says so, `paint` the part that takes the tone when
  * it is not itself (`pseudo` when that is one of its own), `box` the part to sample it in when much else stands on it, `inverse` for one drawn in the text's own colour (it dims in focus rather than lights), `red` the
  * words in the fault's ink it may hold (one that starts with an attribute is said of the target itself), `kit3` for one of
- * the sheet every kit 3 stock View carries (fixtures/stock-kit3/sheet.css), whose words in focus are the kit's to say. */
+ * the sheet every kit 3 stock View carries (fixtures/stock-kit3/sheet.css), whose words in focus are the kit's to say, `kit` for a row the
+ * kit itself draws (`pill.ui.groupedList`). */
 export const TARGETS = [
-  { id: "customer_support.account_review", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
-  { id: "customer_support.answer_gaps", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
-  { id: "customer_support.customer_issues", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
-  { id: "customer_support.escalations", sel: ".cs-row", on: SELECTED, red: [".cs-fw"] },
-  { id: "cybersecurity.asset_inventory", sel: ".ai-row", on: SELECTED },
+  { id: "customer_support.account_review", sel: ".sk-row", on: SELECTED, kit3: true },
+  { id: "customer_support.answer_gaps", sel: ".sk-cell", on: CURRENT, kit3: true },
+  { id: "customer_support.customer_issues", sel: ".sk-row", on: SELECTED, kit3: true },
+  { id: "customer_support.escalations", sel: ".sk-row", on: SELECTED, kit3: true },
+  { id: "cybersecurity.asset_inventory", sel: ".u-wrow", on: SELECTED, kit3: true, kit: true },
   { id: "cybersecurity.coverage", sel: ".sk-cell", on: CURRENT, kit3: true },
   { id: "design_creative.assembly_variants", sel: ".av-row", on: SELECTED, red: ['.dv-tok[data-tone="fault"]'] },
   { id: "design_creative.asset_licences", sel: ".dv-row", on: SELECTED, red: ['.dv-tok[data-tone="fault"]'] },

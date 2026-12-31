@@ -88,6 +88,11 @@ impl Folder {
         at::kind(&self.fd, name)
     }
 
+    /// How many names the file `name` in it has, in any folder.
+    pub(crate) fn names(&self, name: &OsStr) -> io::Result<u64> {
+        at::names(&self.fd, name)
+    }
+
     /// What the link `name` in it says.
     pub(crate) fn link(&self, name: &OsStr) -> io::Result<PathBuf> {
         at::read_link(&self.fd, name)
@@ -181,6 +186,11 @@ impl Folder {
 
     pub(crate) fn kind(&self, name: &OsStr) -> io::Result<Kind> {
         Ok(Kind::of(self.path.join(name).symlink_metadata()?.file_type()))
+    }
+
+    /// (Not to be had here: taken for one.)
+    pub(crate) fn names(&self, _name: &OsStr) -> io::Result<u64> {
+        Ok(1)
     }
 
     pub(crate) fn link(&self, name: &OsStr) -> io::Result<PathBuf> {

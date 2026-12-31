@@ -7,6 +7,7 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DeliverableAdapterProps } from "../adapterContract";
 import type { OfficeEditSession, SessionView } from "./editSession";
+import type { CellWrite } from "./officeOps";
 import type { OfficePatch } from "./officeTypes";
 import type { Stamp } from "./redlineModel";
 
@@ -27,9 +28,10 @@ export interface OfficeEditorApi {
   /**
    * Stages one edit (one undo step) and redraws from the result. False when the engine refused it: the reason is
    * already said in the surface's notice line, and nothing changed. `at`: when its words were finished (`asked`), for
-   * words that wait on something before they are staged.
+   * words that wait on something before they are staged. `cell`: a table cell's words written in place, which `ops` are
+   * or, the cell written whole, what is staged instead where that is refused.
    */
-  stage: (label: string, ops: OfficePatch[], at?: number) => Promise<boolean>;
+  stage: (label: string, ops: OfficePatch[], at?: number, cell?: CellWrite | null) => Promise<boolean>;
   /**
    * Undo (`redo` false) or Redo, the same one wherever it is asked (the bar, a menu, a key): an open box's words are
    * staged first, and are what Undo undoes; refused, nothing is undone. Resolves once it has run, never rejects.

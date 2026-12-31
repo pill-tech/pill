@@ -4733,6 +4733,57 @@ const LAST_CHECK_INS_LABEL: &str = "Last check-ins, newest first";
 /// roles themselves come after every section of [`PROTECTED_LAST`].
 const BEFORE_ROLES: &[&str] = &[PLAYBOOKS_LABEL, ACTIVE_OUTCOMES_LABEL, BOARD_ACTIVITY_LABEL, EFFICIENCY_MARKS_LABEL, LAST_CHECK_INS_LABEL, BOARD_LABEL];
 
+/// A ready item as the digest's Ready line says it.
+fn ready_entry(r: &ReadyItem) -> String {
+    let mut text = format!("{} `{}` ({}", r.title, r.item, r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")));
+    text.push_str(&format!("; {}; {}", r.role.as_deref().unwrap_or("any role"), r.tag));
+    if let Some(other) = &r.overlaps {
+        text.push_str(&format!(" with `{other}`, `item_decide_overlap` decides it"));
+    }
+    if let Some(back) = &r.handed_back {
+        text.push_str(&format!("; handed back by {back} ago"));
+    }
+    if r.behind > 0 {
+        text.push_str(&format!("; {} behind", r.behind));
+    }
+    if !r.lanes.is_empty() {
+        text.push_str(&format!("; lanes {}", r.lanes.join(",")));
+    }
+    if let Some(why) = &r.conflict {
+        text.push_str(&format!("; waits: {why}"));
+    }
+    if let Some(why) = &r.worker_conflict {
+        text.push_str(&format!("; a writer waits: {why}"));
+    }
+    text.push(')');
+    // Why is said once, in the Held section.
+    if r.held.is_some() {
+        text.push_str(" [HELD]");
+    }
+    if let Some(why) = &r.hold_note {
+        text.push_str(&format!(" [HOLD NOTE: {why}]"));
+    }
+    text
+}
+
+/// How many of the digest's ready items `markdown`, this digest rendered,
+/// still names in its Ready line: the first so many, as a line gives up its
+/// last entry first. An item another section or another item's words name is
+/// not counted, nor one cut short.
+pub fn ready_named(digest: &CheckInDigest, markdown: &str) -> usize {
+    let label = format!("\n  {READY_LINE}: ");
+    let Some(at) = markdown.find(&label) else { return 0 };
+    let mut rest = &markdown[at + label.len()..];
+    let mut named = 0;
+    for item in &digest.ready {
+        let Some(after) = rest.strip_prefix(ready_entry(item).as_str()) else { break };
+        named += 1;
+        let Some(next) = after.strip_prefix("; ") else { break };
+        rest = next;
+    }
+    named
+}
+
 fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect_last: bool) -> String {
     let head = DIGEST_HEAD.to_owned();
     let mut lines: Vec<Line> = Vec::new();
@@ -4938,41 +4989,7 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
             lines.push(line);
         }
     }
-    let ready: Vec<String> = digest
-        .ready
-        .iter()
-        .map(|r| {
-            let mut text = format!("{} `{}` ({}", r.title, r.item, r.outcome_place.map_or_else(|| "no outcome".to_owned(), |n| format!("outcome #{n}")));
-            text.push_str(&format!("; {}; {}", r.role.as_deref().unwrap_or("any role"), r.tag));
-            if let Some(other) = &r.overlaps {
-                text.push_str(&format!(" with `{other}`, `item_decide_overlap` decides it"));
-            }
-            if let Some(back) = &r.handed_back {
-                text.push_str(&format!("; handed back by {back} ago"));
-            }
-            if r.behind > 0 {
-                text.push_str(&format!("; {} behind", r.behind));
-            }
-            if !r.lanes.is_empty() {
-                text.push_str(&format!("; lanes {}", r.lanes.join(",")));
-            }
-            if let Some(why) = &r.conflict {
-                text.push_str(&format!("; waits: {why}"));
-            }
-            if let Some(why) = &r.worker_conflict {
-                text.push_str(&format!("; a writer waits: {why}"));
-            }
-            text.push(')');
-            // Why is said once, in the Held section.
-            if r.held.is_some() {
-                text.push_str(" [HELD]");
-            }
-            if let Some(why) = &r.hold_note {
-                text.push_str(&format!(" [HOLD NOTE: {why}]"));
-            }
-            text
-        })
-        .collect();
+    let ready: Vec<String> = digest.ready.iter().map(ready_entry).collect();
     if !digest.lanes.is_empty() {
         let lanes: Vec<String> = lane_entries(&digest.lanes).into_iter().take(LANES_MOST).collect();
         lines.push(Line::of("Lanes", lanes, digest.lanes.len()));
@@ -6396,6 +6413,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a digest's Ready line still names, however little room it had:
+    /// its first items, never one only another's words or section name.
+    #[test]
+    fn the_ready_items_a_cut_digest_names_are_counted_as_its_line_says_them() {
+        use super::{ready_named, render_within, CheckInDigest, ReadyPage, DIGEST_MOST_BYTES, READY_LINE};
+        let ready: Vec<_> = (1..=12)
+            .map(|n| {
+                let mut row = waiting(n, None, None);
+                row.title = format!("Item {n}; its `quoted` words ({n})");
+                row.overlaps = Some(waiting(n + 1, None, None).item);
+                row
+            })
+            .collect();
+        let page = ReadyPage { ready_total_matching: 40, ready_offset: 0, ready_limit: 12, ready_has_more: true };
+        let digest = CheckInDigest { ready_count: 40, ready: ready.clone(), ready_page: Some(page), ..Default::default() };
+        let mut counts = std::collections::BTreeSet::new();
+        for most in 0..=DIGEST_MOST_BYTES {
+            let text = render_within(&digest, &[], most);
+            let line = text.lines().find(|line| line.starts_with(&format!("  {READY_LINE}: "))).unwrap_or_default();
+            let named = ready_named(&digest, &text);
+            // The line's own count of what it leaves out, where it is whole.
+            if line.ends_with(']') {
+                assert!(line.contains(&format!("+{} more [filtered", 40 - named)), "{named} at {most} B: {line}");
+            }
+            counts.insert(named);
+        }
+        assert_eq!(counts, (0..=12).collect());
+        assert_eq!((ready_named(&digest, ""), ready_named(&digest, &render_within(&CheckInDigest::default(), &[], DIGEST_MOST_BYTES))), (0, 0));
     }
 
     /// Each of the five frictions fires on what the digest read, and only

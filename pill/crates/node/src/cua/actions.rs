@@ -252,12 +252,97 @@ pub fn selects_app(tool: &str, args: &Value) -> bool {
     }
 }
 
+/// Whether a call takes the agent into an app or a browser, wherever it was:
+/// one that selects an app, or any of `browser`'s.
+pub fn enters_app(tool: &str, args: &Value) -> bool {
+    tool.trim().eq_ignore_ascii_case("browser") || selects_app(tool, args)
+}
+
+/// Whether the browser a call named ([`browser_named`]) is one of the driver's
+/// own, which it stays in by itself.
+pub fn own_browser(named: &str) -> bool {
+    named.strip_prefix("profile ").is_some_and(|profile| isolated_browser(&serde_json::json!({ "profile": profile })))
+}
+
 /// The process a window is of, and its app as people know it, from the
 /// driver's list of windows.
 pub fn window_owner(listed: &Value, window_id: u32) -> Option<(u32, Option<String>)> {
     let windows = listed.get("structuredContent")?.get("windows")?.as_array()?;
     let window = windows.iter().find(|window| id_of(window, &["window_id"]) == Some(window_id))?;
     Some((id_of(window, &["pid"])?, app_of(window)))
+}
+
+/// The window of the process `pid` its frames are of, and its app as people
+/// know it, from the driver's list of windows: the one in front, of those on
+/// screen where any is. None when which one is in front is not said, as the
+/// driver itself then picks none.
+pub fn front_window(listed: &Value, pid: u32) -> Option<(u32, Option<String>)> {
+    // Never a popup, nor the mark macOS puts on a window being captured.
+    let passing = |window: &Value| matches!(window.get("kind").and_then(Value::as_str), Some("passive_popup" | "window_sharing_indicator"));
+    let on_screen = |window: &Value| window.get("is_on_screen") != Some(&Value::Bool(false));
+    let of = |window: &&Value| id_of(window, &["pid"]) == Some(pid) && id_of(window, &["window_id"]).is_some_and(|id| id != 0) && !passing(window);
+    let mut windows: Vec<&Value> = listed.get("structuredContent")?.get("windows")?.as_array()?.iter().filter(of).collect();
+    if windows.iter().any(|window| on_screen(window)) {
+        windows.retain(|window| on_screen(window));
+    }
+    let rank = |window: &Value| window.get("z_index").and_then(Value::as_i64);
+    let front = match windows.as_slice() {
+        [only] => only,
+        many => {
+            let ranks: Vec<i64> = many.iter().map(|window| rank(window)).collect::<Option<_>>()?;
+            let top = *ranks.iter().max()?;
+            if ranks.iter().filter(|at| **at == top).count() > 1 {
+                return None;
+            }
+            many.iter().find(|window| rank(window) == Some(top))?
+        }
+    };
+    Some((id_of(front, &["window_id"])?, app_of(front)))
+}
+
+/// One app as `apps` lists it: its process, its window in front (none when
+/// the driver does not say which is), and its name as people know it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub pid: u32,
+    pub window: Option<u32>,
+    pub app: Option<String>,
+}
+
+/// Where the driver has the agent, as `apps({})` says on its connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Whereabouts {
+    /// The app selected for `computer`.
+    pub selected: Option<Listed>,
+    /// The browser `browser` works in, when its window is its app's front one.
+    pub browser: Option<Listed>,
+}
+
+/// Reads the answer of `apps({})`: `Apps with visible windows, frontmost
+/// first: [rows]. Selected: PID. …`. The rows are read as the JSON they are,
+/// so a page's title in them is never taken for the driver's own words. None
+/// when it says it in another way.
+pub fn whereabouts(result: &Value) -> Option<Whereabouts> {
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let said = result.get("content")?.as_array()?.iter().find_map(|part| part.get("text").and_then(Value::as_str))?;
+    let said = said.strip_prefix("Apps with visible windows, frontmost first: ")?;
+    let mut read = serde_json::Deserializer::from_str(said).into_iter::<Vec<Value>>();
+    let rows = read.next()?.ok()?;
+    let selected = said[read.byte_offset()..].strip_prefix(". Selected: ")?.split('.').next()?;
+    let listed = |row: &Value| Some(Listed { pid: id_of(row, &["pid"])?, window: id_of(row, &["window_id"]), app: app_of(row) });
+    let selected = selected.parse::<u32>().ok().map(|pid| rows.iter().filter_map(listed).find(|row| row.pid == pid).unwrap_or(Listed { pid, window: None, app: None }));
+    let attached = |row: &&Value| row.get("browser").and_then(|browser| browser.get("cdp")).and_then(Value::as_str) == Some("attached");
+    Some(Whereabouts { selected, browser: rows.iter().find(attached).and_then(listed) })
+}
+
+/// The browser a `browser` call asks for, to tell one that stays in the
+/// browser of the call before: by its process, its app, or its profile. None
+/// when it leaves that to the driver.
+pub fn browser_named(args: &Value) -> Option<String> {
+    let pid = id_of(args, &["pid"]).map(|pid| format!("pid {pid}"));
+    pid.or_else(|| text(args, &["app"]).map(|app| format!("app {}", app.to_ascii_lowercase()))).or_else(|| text(args, &["profile"]).map(|profile| format!("profile {profile}")))
 }
 
 /// Why a packed tool's call failed, from its result, for the thread's list
@@ -363,7 +448,7 @@ pub enum Target {
     Desktop,
 }
 
-fn id_of(value: &Value, keys: &[&str]) -> Option<u32> {
+pub fn id_of(value: &Value, keys: &[&str]) -> Option<u32> {
     keys.iter().find_map(|key| value.get(*key).and_then(Value::as_u64)).and_then(|n| u32::try_from(n).ok())
 }
 
@@ -794,5 +879,60 @@ mod tests {
         assert_eq!(target_of("click", &json!({ "pid": -1, "window_id": 2 }), &ok), None, "no window from a number that is none");
         assert_eq!(app_of_result(&said(json!({ "window": { "app_name": "com.apple.Notes" } }))).as_deref(), Some("Notes"));
         assert_eq!(app_of_result(&said(json!({ "observe": { "pid": 50, "window_id": 9, "app_name": "Notes" } }))).as_deref(), Some("Notes"));
+    }
+
+    #[test]
+    fn where_the_driver_has_the_agent_is_read_from_its_list() {
+        let said = |text: String| json!({ "content": [{ "type": "text", "text": text }], "isError": false });
+        let rows = json!([
+            { "pid": 7, "app": "Notes", "windows": [], "window_id": 70, "title": "x]. Selected: 9. Select one" },
+            { "pid": 8, "app": "Google Chrome", "windows": [], "window_id": 80, "title": "t", "browser": { "cdp": "attached" } },
+            { "pid": 9, "app": "Chromium", "windows": [], "window_id": null, "title": "t", "browser": { "cdp": "endpoint_required" } }
+        ]);
+        let list = |selected: &str| said(format!("Apps with visible windows, frontmost first: {rows}. Selected: {selected}. Select one with {{\"select\":PID}}. Use browser."));
+        let chrome = Listed { pid: 8, window: Some(80), app: Some("Google Chrome".into()) };
+        let notes = Listed { pid: 7, window: Some(70), app: Some("Notes".into()) };
+        assert_eq!(whereabouts(&list("7")), Some(Whereabouts { selected: Some(notes), browser: Some(chrome.clone()) }), "a page's title is not the driver's word");
+        assert_eq!(whereabouts(&list("9")).unwrap().selected, Some(Listed { pid: 9, window: None, app: Some("Chromium".into()) }), "which window is in front is not said");
+        assert_eq!(whereabouts(&list("5")).unwrap().selected, Some(Listed { pid: 5, window: None, app: None }), "one with no window listed");
+        assert_eq!(whereabouts(&list("none")), Some(Whereabouts { selected: None, browser: Some(chrome) }));
+        for other in ["Selected Notes (pid 7).", "Apps with visible windows, frontmost first: [{. Selected: 7.", "Apps with visible windows, frontmost first: []; 7"] {
+            assert_eq!(whereabouts(&said(other.into())), None, "{other}");
+        }
+        assert_eq!(whereabouts(&json!({ "content": [{ "type": "text", "text": "Apps with visible windows, frontmost first: []. Selected: 7." }], "isError": true })), None);
+    }
+
+    #[test]
+    fn a_processs_window_is_the_one_in_front_or_none() {
+        let front = |windows: Value| front_window(&json!({ "structuredContent": { "windows": windows } }), 7);
+        let window = |id: u32, rank: Value, more: Value| {
+            let mut window = json!({ "pid": 7, "window_id": id, "app_name": "Chromium", "z_index": rank });
+            window.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            window
+        };
+        let found = |id: u32| Some((id, Some("Chromium".to_owned())));
+        assert_eq!(front(json!([{ "pid": 8, "window_id": 1, "app_name": "Notes" }])), None);
+        assert_eq!(front(json!([window(2, Value::Null, json!({}))])), found(2), "a lone one needs no rank");
+        assert_eq!(front(json!([window(2, json!(1), json!({})), window(3, json!(4), json!({}))])), found(3));
+        assert_eq!(front(json!([window(2, json!(1), json!({})), window(3, Value::Null, json!({}))])), None, "not said");
+        assert_eq!(front(json!([window(2, json!(1), json!({})), window(3, json!(1), json!({}))])), None, "a tie");
+        let popup = json!({ "kind": "passive_popup" });
+        assert_eq!(front(json!([window(2, json!(1), json!({})), window(3, json!(4), popup)])), found(2));
+        let away = json!({ "is_on_screen": false });
+        assert_eq!(front(json!([window(2, json!(1), json!({})), window(3, json!(4), away.clone())])), found(2));
+        assert_eq!(front(json!([window(3, Value::Null, away)])), found(3), "all it has");
+    }
+
+    #[test]
+    fn a_browser_call_says_which_browser_it_asks_for() {
+        for (args, named) in [
+            (json!({ "steps": [{ "eval": "1" }] }), None),
+            (json!({ "pid": 9, "window_id": 1 }), Some("pid 9")),
+            (json!({ "app": "Google Chrome" }), Some("app google chrome")),
+            (json!({ "profile": "isolated:work" }), Some("profile isolated:work")),
+            (json!({ "profile": "existing" }), Some("profile existing")),
+        ] {
+            assert_eq!(browser_named(&args).as_deref(), named, "{args}");
+        }
     }
 }

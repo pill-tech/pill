@@ -162,6 +162,7 @@ use pill_release::github_notes::render_github_release_notes;
 use pill_release::keygen;
 use pill_release::keys::{self, test};
 use pill_release::manifest::{is_native_version, native_floor, web_ui_name, Artifact, Manifest, ProtocolRange, INSTALL_PS1, INSTALL_SH, MANIFEST_SCHEMA, OTA_COMPAT, WEB_UI_KIND};
+use pill_release::programs;
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE, ROOT_SCHEMA};
 use pill_release::slsa::{self, SigstoreRoot, BUNDLE as SLSA_BUNDLE, ROOT_UPDATE, SIGSTORE_ROOT_NAMESPACE};
 use pill_release::sshsig::{sign_ed25519, PublicKey};
@@ -325,8 +326,9 @@ fn sign_file(args: &Args, file: &Path, namespace: &str, channel: &str) -> Result
     let redpill = channel == keys::REDPILL_CHANNEL;
     let needed = if redpill { "--key (the Redpill signing key's file) or --test-key is needed" } else { "--key (the YubiKey's key handle) or --test-key is needed" };
     let key = args.one("key").ok_or(needed)?;
-    let _ = std::fs::remove_file(&sig_path);
+    // Before the signature there is goes: with nothing to sign with, it stays.
     let program = keygen::ssh_keygen()?;
+    let _ = std::fs::remove_file(&sig_path);
     if redpill {
         eprintln!("pill-release: signing with {} and the Redpill signing key", program.display());
     } else {
@@ -391,7 +393,8 @@ impl<'a> Slsa<'a> {
 
     /// Asks `gh` for `path`'s provenance: GitHub's, or `bundle`'s.
     fn check(&self, path: &Path, name: &str, bundle: Option<&Path>) -> Result<(), String> {
-        let mut verify = Command::new("gh");
+        let gh = programs::find("gh").map_err(|err| format!("gh attestation verify: {err}"))?;
+        let mut verify = Command::new(gh);
         verify.args(["attestation", "verify"]).arg(path).args(["--repo", self.repo, "--signer-workflow", &self.workflow]);
         if let Some(commit) = self.commit {
             verify.args(["--source-digest", commit]);
@@ -532,7 +535,7 @@ fn check_node_build(state: &TrustState, node: &Manifest, bundle: Option<&Path>) 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let most = slsa::MOST.to_string();
     let agent = concat!("pill-release/", env!("CARGO_PKG_VERSION"));
-    let out = Command::new("curl")
+    let out = Command::new(programs::find("curl")?)
         // `-q` is only heard first: what a `.curlrc` says is not for this.
         .args(["-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--max-time", "60", "--max-filesize", &most, "--user-agent", agent, "--url", url])
         .output()
@@ -840,7 +843,7 @@ fn oldest_app(args: &Args, commit: Option<&str>, wanted: Option<String>) -> Resu
 /// repository is the one at `root`, not one the environment names.
 fn git(root: &Path, asked: &[&str], input: &str) -> Result<Vec<u8>, String> {
     let failed = |why: String| format!("git {} failed in {}, so the oldest app the release is for is not known: {why}", asked[0], root.display());
-    let mut command = Command::new("git");
+    let mut command = Command::new(programs::find("git").map_err(failed)?);
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_INDEX_FILE"] {
         command.env_remove(name);
     }
@@ -963,11 +966,11 @@ fn pass_on(from: impl Read, mut to: impl Write, seen: &mpsc::Sender<u64>) {
     end(&mut line, b"");
 }
 
-/// Runs an `aws s3 cp`, giving `seen` the bytes it has uploaded as it says
-/// them, no more often than [`UPLOAD_EVERY`]. One that says none is only
-/// waited for.
-fn run_upload(step: &[String], mut seen: impl FnMut(u64)) -> std::io::Result<ExitStatus> {
-    let mut child = Command::new(&step[0]).args(&step[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+/// Runs an `aws s3 cp` with the program `aws`, giving `seen` the bytes it has
+/// uploaded as it says them, no more often than [`UPLOAD_EVERY`]. One that says
+/// none is only waited for.
+fn run_upload(aws: &Path, step: &[String], mut seen: impl FnMut(u64)) -> std::io::Result<ExitStatus> {
+    let mut child = Command::new(aws).args(&step[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     let (send, said) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -1639,6 +1642,14 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
     let sizes: Vec<(String, u64)> = if progress { steps.iter().map(|step| step_progress(step, bucket)).collect() } else { Vec::new() };
     let total_bytes: u64 = sizes.iter().map(|(_, bytes)| bytes).sum();
     let mut done_bytes = 0;
+    // Every program found before the first step runs: one that is missing
+    // leaves nothing half published.
+    let mut found = BTreeMap::new();
+    for step in steps.iter().filter(|_| !dry) {
+        if !found.contains_key(&step[0]) {
+            found.insert(&step[0], programs::find(&step[0])?);
+        }
+    }
     for (n, step) in steps.iter().enumerate() {
         println!("{}", step.join(" "));
         if dry {
@@ -1651,9 +1662,10 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
             }
         };
         say(n, done_bytes);
+        let program = &found[&step[0]];
         let ran = match size {
-            Some((_, bytes)) if step[0] == "aws" => run_upload(step, |in_file| say(n, done_bytes + in_file.min(*bytes))),
-            _ => Command::new(&step[0]).args(&step[1..]).status(),
+            Some((_, bytes)) if step[0] == "aws" => run_upload(program, step, |in_file| say(n, done_bytes + in_file.min(*bytes))),
+            _ => Command::new(program).args(&step[1..]).status(),
         };
         let status = ran.map_err(|err| format!("{}: {err}", step[0]))?;
         if !status.success() {

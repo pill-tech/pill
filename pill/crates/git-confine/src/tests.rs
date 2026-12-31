@@ -1132,6 +1132,57 @@ mod real_git {
         }
     }
 
+    /// A file of a repository's that is another folder's too, by a hard link:
+    /// git writes in the file itself, and no wall by path keeps it from that.
+    /// So a run kept to a folder is refused there, and one that writes nothing,
+    /// or is kept to none, is as ever.
+    #[test]
+    fn a_hard_link_in_the_repository_is_not_written_through_by_a_kept_run() {
+        let git_at = Path::new("git");
+        let fetch: &[&str] = &["-c", "protocol.file.allow=always", "fetch", "-q", "../from", "+HEAD:refs/x/objects"];
+        for (at, by_link) in [("logs/refs/x/objects", None), ("FETCH_HEAD", None), ("FETCH_HEAD", Some("objects/info/mine"))] {
+            let dir = Dir::new();
+            let own = repo(&dir.0, "own");
+            repo(&dir.0, "from");
+            let victim = dir.0.join("victim");
+            std::fs::write(&victim, "the member's\n").unwrap();
+            let (at, linked) = (own.join(".git").join(at), own.join(".git").join(by_link.unwrap_or(at)));
+            std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+            std::fs::hard_link(&victim, &linked).unwrap();
+            if linked != at {
+                symlink(&linked, &at).unwrap();
+            }
+            let kept = |args: &[&str]| hold_within(git_at, &own, &own, args).map(drop);
+            let why = kept(fetch).unwrap_err();
+            assert!(why.contains(SHARED) && why.contains(REFUSED) && why.contains(at.to_str().unwrap()), "{why}");
+            assert!(kept(&["rev-parse", "HEAD"]).is_err(), "nor any other that may write");
+            assert!(hold_reading(git_at, &own, &own, &["rev-parse", "HEAD"]).is_ok(), "one that writes nothing");
+            assert!(run(&own, &["status"]).0, "one kept to no folder");
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "the member's\n");
+            // What it is refused for: git, by itself, writes in that file.
+            git(&own, fetch);
+            assert_ne!(std::fs::read_to_string(&victim).unwrap(), "the member's\n", "{}", at.display());
+        }
+    }
+
+    /// A local clone's objects are the other repository's files too: git writes
+    /// over none of them, and a kept run is not refused there.
+    #[test]
+    fn a_clone_that_shares_its_objects_files_is_not_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = Dir::new();
+        let from = repo(&dir.0, "from");
+        good(&dir.0, &["clone", "-q", "--local", "from", "own"]);
+        let own = dir.0.join("own");
+        // (git links them where the disk lets it: one is, whatever it does.)
+        let blob = good(&from, &["rev-parse", "HEAD:f"]);
+        let object = Path::new(".git/objects").join(&blob.trim()[..2]).join(&blob.trim()[2..]);
+        let _ = std::fs::remove_file(own.join(&object));
+        std::fs::hard_link(from.join(&object), own.join(&object)).unwrap();
+        assert!(own.join(&object).metadata().unwrap().nlink() > 1);
+        hold_within(Path::new("git"), &own, &own, &["fetch", "-q"]).unwrap();
+    }
+
     /// On a disk that ignores case git opens `REFS` as `refs`: a folder of any
     /// name is looked through, on any disk.
     #[test]
@@ -3673,9 +3724,9 @@ mod real_git {
         symlink(git_dir.join("file"), common.join("x")).unwrap();
         let at = Repo { git_dir: git_dir.clone(), common_dir: common.clone(), work_tree: None };
         let (common, held) = (Folder::open(&common).unwrap(), Folder::open(&git_dir).unwrap());
-        looked_through(&at, &common, &held, false, soon()).unwrap();
+        looked_through(&at, &common, &held, false, soon(), false).unwrap();
         symlink("../own/f", git_dir.join("y")).unwrap();
-        assert!(looked_through(&at, &common, &held, false, soon()).unwrap_err().contains("git-dir/y is a link"));
+        assert!(looked_through(&at, &common, &held, false, soon(), false).unwrap_err().contains("git-dir/y is a link"));
     }
 
     #[test]
@@ -3820,7 +3871,7 @@ mod real_git {
                     }
                 }
             };
-            let looked = as_met(change, || looked_through(&at, &held_common, &held, false, soon()));
+            let looked = as_met(change, || looked_through(&at, &held_common, &held, false, soon(), false));
             if planted {
                 assert!(looked.unwrap_err().contains("planted is a link that leads out of"));
                 assert_eq!(*met.borrow(), ["common", "git-dir"], "the second look ends in the common one");
@@ -3904,7 +3955,7 @@ mod real_git {
             // (A fit one for not being at its path alone, an unfit one for
             // what is in it.)
             let gone = Folder::open(&git_dir).unwrap_err();
-            for why in [looked_through(&found, &held, &held, false, soon()), looked_through(&found, &held, &held, true, soon()), contained(&found, &held, &held, soon())] {
+            for why in [looked_through(&found, &held, &held, false, soon(), false), looked_through(&found, &held, &held, true, soon(), false), contained(&found, &held, &held, soon(), false)] {
                 let why = why.unwrap_err();
                 assert_eq!(why == not_told(&git_dir, &gone), fit, "{why}");
                 assert_eq!(why.contains("leads out of"), !fit, "{why}");
@@ -4388,8 +4439,8 @@ mod real_git {
         std::fs::create_dir(&empty).unwrap();
         let none = Repo { git_dir: empty.clone(), common_dir: empty.clone(), work_tree: None };
         let held_empty = Folder::open(&empty).unwrap();
-        assert_eq!(looked_through(&none, &held_empty, &held_empty, true, soon()), Ok(()));
-        assert_eq!(looked_through(&none, &held_empty, &held_empty, true, Instant::now()), late(&empty));
+        assert_eq!(looked_through(&none, &held_empty, &held_empty, true, soon(), false), Ok(()));
+        assert_eq!(looked_through(&none, &held_empty, &held_empty, true, Instant::now(), false), late(&empty));
         let git_dir = Folder::open(&own.join("sub/.git")).unwrap();
         assert_eq!(head_in_refs(&git_dir, &git_dir, soon()), Ok(()));
         assert_eq!(head_in_refs(&git_dir, &git_dir, Instant::now()), late(git_dir.path()));

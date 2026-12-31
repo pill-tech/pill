@@ -2525,7 +2525,7 @@ pub struct NeverClosed {
             (
                 RowCollection::Threads,
                 &[
-                    "id", "project", "handle", "hue", "title", "named_by", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
+                    "id", "project", "handle", "hue", "title", "named_by", "title_by_hub", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "bumped_rev", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",

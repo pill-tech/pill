@@ -366,8 +366,8 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
     // beside it name the folder; uv's list
     // is still held to the version.
     let telegram = entry("telegram");
-    assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
-    assert_eq!(expected(&telegram), "3.5.33");
+    assert_eq!(folder(&telegram), ("dev.pill.telegram".to_owned(), Some("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
+    assert_eq!(expected(&telegram), "3.5.93");
     // An upstream fix pinned before its version is bumped: a new folder,
     // so a machine with the old commit installs the new one.
     let hotfix = |rev: &str| {
@@ -377,8 +377,8 @@ fn an_installs_folder_is_keyed_by_its_commit_and_shared_by_identical_built_ins()
         Entry { id: telegram.id.clone(), manifest, raw: raw.into(), package_dir: None }
     };
     let fixed = hotfix("0123456789abcdef0123456789abcdef01234567");
-    assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.33+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
-    assert_eq!(expected(&fixed), "3.5.33");
+    assert_eq!(folder(&fixed), ("dev.pill.telegram".to_owned(), Some("3.5.93+0123456789ab.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned())));
+    assert_eq!(expected(&fixed), "3.5.93");
     let InstallStep::Command { argv, .. } = &plan_install_in(&fixed, &catalog).unwrap().step else { panic!() };
     assert!(argv.last().is_some_and(|word| word.ends_with("@0123456789abcdef0123456789abcdef01234567")), "{argv:?}");
 
@@ -477,9 +477,9 @@ fn an_installs_folder_is_keyed_by_its_constraints_too() {
     // Telegram: commit, constraints and the package beside it.
     let telegram = entry("telegram");
     assert_eq!(pill_plugin::installer::constraints_digest(&telegram.manifest.install.as_ref().unwrap().constraints), "0fc4c169fb4d");
-    assert_eq!(planned(&telegram), ("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
+    assert_eq!(planned(&telegram), ("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312".to_owned(), "3.5.93".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n".to_owned())));
     let tightened = reinstalled(&telegram, json!({ "constraints": ["telethon>=1.45,<2", "mcp>=1.30,<2", "python-dotenv>=1.2.2,<2", "cryptography>=51"] }));
-    assert_eq!(planned(&tightened), ("3.5.33+36a598f5abd1.c-f91cc80fa035.w-c6260076c4b5.py312".to_owned(), "3.5.33".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
+    assert_eq!(planned(&tightened), ("3.5.93+5d1c740ce810.c-f91cc80fa035.w-c6260076c4b5.py312".to_owned(), "3.5.93".to_owned(), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=51\n".to_owned())));
 
     // InBody: a PyPI pin with constraints.
     let inbody = entry("inbody");

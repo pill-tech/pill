@@ -730,6 +730,7 @@ export const actions: Translated<typeof en> = {
   "tool.itemHold": "更改任务由谁负责",
   "tool.itemWait": "让任务等待",
   "tool.itemStuck": "将任务标为受阻",
+  "tool.itemUpdate": "更新任务的标题或正文",
   "tool.itemRank": "调整任务在目标中的次序",
   "tool.itemPark": "暂放任务",
   "tool.itemResume": "继续暂放的任务",

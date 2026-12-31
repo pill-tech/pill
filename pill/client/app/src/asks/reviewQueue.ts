@@ -369,7 +369,7 @@ export function rqMatters(m: Pick<MutationRecord, "target">, root?: Node | null)
  * The ask's filled answer, the one Enter (and A) presses: never What changes?'s send while it is open (`.is-req`,
  * bugs/triage #41004), wherever it is drawn: the foot a pinned file's answers stand in (`.akb-slot`) says nothing of what is
  * open in it, so the answers in it say it themselves. The view's keys (`AskView.tsx`) and the queue's Enter hint (`ReviewQueueKeys`) read this one, so
- * the hint says what Enter does.
+ * the hint names the button Enter would press.
  */
 export const RQ_PRIMARY = ":is(.akb:not(.is-req, .akb-slot), .akp-answers:not(.is-req)) .btn.pri";
 
@@ -384,10 +384,11 @@ export function openRequestField(root: ParentNode | null | undefined): HTMLTextA
 }
 
 /**
- * What the queue's Enter hint says on `root` (the ask as drawn), as the view's Enter decides it: nothing while What
- * changes? is open (Enter puts the caret there) or with no filled button Enter can press now (a held one, a file still
- * going up), Compare while a pinned file has changed, a bundle's own words while it approves every change ("Approve all
- * 14"), else Answer.
+ * What the queue's Enter hint says on `root`, read from the ask as drawn: nothing while What changes? is open (Enter
+ * puts the caret there) or with no filled button Enter can press now (a held one, a file still going up), Compare while
+ * a pinned file has changed, a bundle's own words while it approves every change ("Approve all 14"), else Answer. Not
+ * every branch of the view's Enter (`pressPrimary`, `AskView.tsx`) is here: while its asker's update waits to be looked
+ * at, the hint still names the filled button, though Enter then shows the changes and sends nothing.
  */
 export function rqEnterHint(root: ParentNode): string | null {
   if (openRequestField(root)) return null;

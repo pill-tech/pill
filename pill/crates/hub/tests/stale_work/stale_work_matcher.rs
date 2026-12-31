@@ -2383,8 +2383,8 @@ fn an_agent_decision_or_deliverable_naming_a_claimed_item_is_medium_and_never_co
 
 /// What a burst records past each cap, a fifth of a million times on the
 /// runner's loop in one day, costs next to nothing: the oldest alone go, one
-/// for each put in, and the ledger keeps what the guard keeps. When every
-/// record past the cap pruned the whole guard, this took minutes.
+/// for each put in, and the ledger keeps what the guard keeps. A pass over
+/// all that is kept for each record past a cap is what the limits here catch.
 #[test]
 fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
     const OVER: usize = 20_000;
@@ -2395,8 +2395,12 @@ fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
     // them: the first put in are the first to go either way.
     for step in [1, 0] {
         let mut guard = StaleDispatchGuard::new().with_stood_down(ledger.clone());
-        let began = Instant::now();
+        let mut began = Instant::now();
         for (n, thread) in t.iter().enumerate() {
+            // Timed from the cap: only the records past it let any go.
+            if n == DELIVERED_MOST {
+                began = Instant::now();
+            }
             let now = T0 + n as i64 * step;
             let notice = String::new();
             let action = match n % 3 {
@@ -2407,8 +2411,11 @@ fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
             guard.record_dispatched(&leader_drive(&leader, "Lead"), &action, now);
         }
         let took = began.elapsed();
-        // A second or two on a busy sandbox; pruning the whole guard each time, minutes.
-        assert!(took < Duration::from_secs(10), "{} records took {took:?}", t.len());
+        // On 8 CPUs: under a second, under 4 s with 16 busy loops beside it. A
+        // pass over the stand-down pairs alone for each of these takes over
+        // 5.5 s. Pruning the whole guard may take less and pass here: the limit
+        // on the steers and the wakes below catches it.
+        assert!(took < Duration::from_secs(5), "{OVER} records past the cap took {took:?}");
 
         assert_eq!((guard.delivered_len(), ledger.len()), (DELIVERED_MOST, DELIVERED_MOST));
         let now = T0 + t.len() as i64 * step;
@@ -2427,15 +2434,19 @@ fn recording_past_the_caps_lets_only_the_oldest_go_and_fast() {
 
     // The steers and the wakes past their own cap.
     let mut guard = StaleDispatchGuard::new();
-    let began = Instant::now();
+    let mut began = Instant::now();
     for (n, thread) in t.iter().enumerate() {
+        if n == DELIVERED_MOST {
+            began = Instant::now();
+        }
         let steer = ReactiveAction::SteerRunning { thread: thread.clone(), notice: String::new(), no_cascade: true, next_depth: 1 };
         guard.record_dispatched(&owners_decision("One", "One"), &steer, T0 + n as i64);
         guard.record_dispatched(&owners_decision("Two", "Two"), &woke(thread), T0 + n as i64);
     }
     let took = began.elapsed();
-    // As above: room for a busy sandbox, none for a quadratic pass.
-    assert!(took < Duration::from_secs(10), "{} records took {took:?}", 2 * t.len());
+    // Under 2 s, under 4 s with the busy loops; pruning the whole guard for
+    // each of these, over 5.5 s.
+    assert!(took < Duration::from_secs(5), "{} records past the cap took {took:?}", 2 * OVER);
     let now = T0 + t.len() as i64;
     for (n, thread) in t.iter().enumerate() {
         assert_eq!((guard.recent_steers(thread, now) == 1, guard.was_stale_woken(thread, now)), (n >= OVER, n >= OVER), "{n}");

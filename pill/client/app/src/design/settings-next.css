@@ -143,12 +143,13 @@ html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv > use {
     min-width: 0;
     padding-top: 0;
   }
-  /* The state before either ends 28 in, as on the phone. */
+  /* The state before either ends 28 in, as on the phone. A finger's 44 starts 34 in (the column has no room to hang it
+     further out): there every state ends at 34, so a press on its last letter opens the machine, never the menu. */
   html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more {
-    margin-inline-start: calc(26px - var(--u-tap));
+    margin-inline-start: max(-12px, calc(26px - var(--u-tap)));
   }
   html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv {
-    margin-inline-start: 2px;
+    margin-inline-start: max(2px, calc(var(--u-tap) - 36px));
   }
   .plc2 .pls-nodes .nds .ndf-in {
     display: inline;

@@ -40,12 +40,18 @@ export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string
     setChecking(true);
     let of: string;
     let got: T | null;
-    // A fault that arrived while a check was out may not be the one it looked at: asked once more, as for the member.
+    // It passed for the member, and the hub found the fault they asked about again since it was asked.
+    let overtaken: boolean;
+    let tries = 0;
+    // A fault that arrived while a check was out may not be the one it looked at: asked once more, as for the member. One
+    // overtaken is asked again too, but once: a plugin that runs may say its fault every few seconds, faster than a check.
     do {
       again = false;
       of = p.fault();
+      const found = p.foundAt();
       got = await p.ask();
-    } while (p.can() && (again || (p.fault() && p.fault() !== of)));
+      overtaken = !!got?.ok && !!p.foundAt() && p.foundAt() !== found && asked === p.fault();
+    } while (p.can() && (again || (p.fault() && p.fault() !== of) || (overtaken && ++tries === 1)));
     const by = asked;
     const now = p.fault();
     asked = null;
@@ -53,6 +59,8 @@ export function liveCheck<T extends { ok: boolean }>(p: { fault: Accessor<string
     setChecking(false);
     // Passed: over the fault the member asked about, never one they did not. Failed: not once the hub says it is well.
     if (got && (got.ok ? now && now !== by : !now)) return;
+    // Overtaken both times: the hub's fault stands, with no field, as an earlier answer named one that has passed since.
+    if (overtaken) return void setChecked(null);
     if (got) setChecked(() => got);
     if (!got?.ok && by !== null) p.failed();
   };

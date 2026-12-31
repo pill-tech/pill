@@ -18,6 +18,9 @@
 //!   ([`ViewOfferTrigger`]). Neither ever creates a View: a card is a
 //!   non-executable reference to a reviewed catalog entry
 //!   ([`ViewOfferCard`]).
+//! - **Updates.** The same app is told which built-in Views have a newer
+//!   version ([`StockViewUpdate`]), takes one, with a member's edits carried
+//!   over or not ([`StockViewUpdateCheck`]), and puts one back as shipped.
 //! - **Earned, once.** One card at most per member and scope, and at most
 //!   one unsolicited impression per scope every
 //!   [`VIEW_OFFER_IMPRESSION_WINDOW_MS`] (a lease shared with every other
@@ -278,13 +281,18 @@ pub struct ViewOfferPreviewArgs {
 }
 
 /// `view_offer.updates`: every built-in View the hub ships a newer version
-/// of. One made with a newer kit than the hub offers is not listed. It takes
-/// nothing.
+/// of; on a hub that offers it (`stock_view_edits`), the edited ones too. One
+/// made with a newer kit than the hub offers is not listed. It takes nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewOfferUpdatesArgs {}
 
-/// A built-in View, unedited, whose template the hub ships at a newer
-/// version. A View edited since (forked) never has one.
+/// The kit an update says when the hub that sent it says none: one from
+/// before kit 3 could be an update.
+fn least_kit() -> u32 {
+    crate::sidebar_page::SIDEBAR_PAGE_KIT_LEAST
+}
+
+/// A built-in View whose template the hub ships at a newer version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StockViewUpdate {
     pub page: SidebarPageId,
@@ -295,6 +303,15 @@ pub struct StockViewUpdate {
     pub from: String,
     /// The template's version the hub ships.
     pub to: String,
+    /// The kit `to` is made with, never newer than the hub offers. An app
+    /// that draws only an older one takes no such update.
+    #[serde(default = "least_kit")]
+    pub kit: u32,
+    /// It was edited since: taken only with `keep_edits`, or set aside by a
+    /// reset. Left out for one with nothing to lose, as it shipped or
+    /// brought back to an earlier stock version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
 }
 
 /// `view_offer.update`: bring one built-in View to the version the hub
@@ -303,9 +320,135 @@ pub struct StockViewUpdate {
 pub struct ViewOfferUpdateArgs {
     pub page: SidebarPageId,
     pub expected_version: u32,
+    /// Of an edited View: carry its edits over. Published only where none
+    /// clashes with the new version and the result passes what every publish
+    /// does; else nothing is, and the answer's `check` says what is left.
+    /// Published, the answer's `checked` says how it was
+    /// ([`StockViewChecked`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_edits: bool,
 }
 
-/// The closed refusals of `view_offer.respond` and `view_offer.update`.
+/// `view_offer.update_check`: what `view_offer.update` with `keep_edits`
+/// would find. Nothing is published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewOfferUpdateCheckArgs {
+    pub page: SidebarPageId,
+    pub expected_version: u32,
+}
+
+/// `view_offer.reset`: put one built-in View back as shipped, at the newest
+/// version the hub ships (else the one it was made of), compare-and-set on
+/// its live version. Its settings go too, kept with the version it replaces:
+/// a revert to that brings back both.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewOfferResetArgs {
+    pub page: SidebarPageId,
+    pub expected_version: u32,
+}
+
+/// Whether an edited View's edits go onto a newer stock version by
+/// themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockViewMerge {
+    /// They do, and the result passes what is told of a page without running
+    /// it. It is run as it is published, where the hub has a sandbox to run
+    /// it in: the answer to that says which ([`StockViewChecked`]).
+    Clean,
+    /// Both changed the same parts ([`StockViewUpdateCheck::clashes`]).
+    Conflict,
+    /// They fit, and the result is no View a publish takes
+    /// ([`StockViewUpdateCheck::why`]).
+    Refused,
+    /// Not known: the version it was made of is not kept here.
+    Unknown,
+}
+
+/// How a page was checked before it was published: `checked` in the answer to
+/// a `view_offer.update` that kept a View's edits, a page nobody has seen yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockViewChecked {
+    /// Run in a sandboxed browser, at a phone's width and a computer's: it
+    /// threw nothing and said it was ready.
+    Ran,
+    /// Never run, as nothing here could: only what its text tells was checked.
+    Static,
+}
+
+/// What a change is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockViewPart {
+    /// Lines of its page.
+    Page,
+    /// One of its Data Contract slots.
+    Slot,
+    /// An action of its own: a stock View has none, so it never clashes.
+    Action,
+}
+
+/// One change a member (or an agent for him) made to a stock View.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockViewEdit {
+    pub part: StockViewPart,
+    /// The slot, the action, or the marked section of the page
+    /// (`/*logic:begin*/`) it is in, when it is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its first line in the View's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// As it shipped; empty for what was added.
+    pub was: String,
+    /// As it is; empty for what was taken out.
+    pub now: String,
+}
+
+/// One part both a member and the newer stock version changed, otherwise.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockViewClash {
+    pub part: StockViewPart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its first line in the View's page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub base: String,
+    pub yours: String,
+    pub theirs: String,
+}
+
+/// The most bytes the clashes and edits of one [`StockViewUpdateCheck`] take in
+/// all, as JSON: what an agent is given to carry the edits by hand, never
+/// whole pages.
+pub const STOCK_VIEW_CHECK_MOST: usize = 24 * 1024;
+/// The most bytes of one text of it.
+pub const STOCK_VIEW_TEXT_MOST: usize = 2 * 1024;
+
+/// How an edited View stands to the update it is offered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StockViewUpdateCheck {
+    #[serde(flatten)]
+    pub update: StockViewUpdate,
+    /// How many parts were changed since `from`, all counted.
+    pub yours: u32,
+    pub merge: StockViewMerge,
+    /// Why, where it is refused or not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<StockViewClash>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<StockViewEdit>,
+    /// Some clash or edit is left out, or cut short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// The closed refusals of `view_offer.respond`, `view_offer.update` and
+/// `view_offer.reset`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewOfferErrorCode {
@@ -315,6 +458,9 @@ pub enum ViewOfferErrorCode {
     NotFound,
     /// Not answerable this way now.
     Invalid,
+    /// The edits do not go onto the newer version by themselves: nothing was
+    /// published, and `check` says why.
+    NeedsAgent,
 }
 
 #[cfg(test)]

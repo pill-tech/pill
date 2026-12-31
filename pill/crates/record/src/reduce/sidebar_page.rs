@@ -111,18 +111,71 @@ fn status_of(a: &SidebarPageUpsert) -> R<Option<SidebarPageStatus>> {
     }
 }
 
-/// A version summary, with the oldest dropped past the most kept. The
-/// last good version's summary is never dropped: a crashed page falls back
-/// to it, and a bare revert brings it back. Nor is a stock View's base
-/// version ([`SidebarPage::base_version`]): however many edits follow, the
-/// stock View as shipped can be brought back.
+/// A version summary, with one dropped for each past the most kept
+/// ([`to_drop`]).
 fn push_version(page: &mut SidebarPage, version: SidebarPageVersion) {
     page.versions.push(version);
-    let base = page.base_version();
     while page.versions.len() > SIDEBAR_PAGE_VERSIONS_KEPT {
-        let Some(oldest) = page.versions.iter().position(|v| Some(v.version) != page.last_good_version && Some(v.version) != base) else { break };
-        page.versions.remove(oldest);
+        let Some(at) = to_drop(page) else { break };
+        page.versions.remove(at);
     }
+}
+
+/// Which kept version goes first. Editing in place makes many: those one
+/// thread published in a row are a run, which History shows as one change
+/// and undoes as one.
+///
+/// 1. The oldest inside a run: neither its first nor its last.
+/// 2. The oldest that no run comes right after: undoing one goes back there.
+/// 3. The oldest, once as many runs are kept as there is room for.
+///
+/// Never the live one; nor the last good one, which a crashed page falls back
+/// to and a bare revert brings back; nor a stock View's base version
+/// ([`SidebarPage::base_version`]): however many edits follow, the stock View
+/// as shipped can be brought back.
+fn to_drop(page: &SidebarPage) -> Option<usize> {
+    let kept = &page.versions;
+    let last = kept.len().checked_sub(1)?;
+    let base = page.base_version();
+    let free = |n: &usize| Some(kept[*n].version) != page.last_good_version && Some(kept[*n].version) != base;
+    // Whether version `n` and the one after it are of one run.
+    let runs_on = |n: usize| n < last && kept[n].by_thread.is_some() && kept[n].by_thread == kept[n + 1].by_thread;
+    let inside = |n: &usize| *n > 0 && runs_on(*n - 1) && runs_on(*n);
+    let before_a_run = |n: &usize| !runs_on(*n) && runs_on(*n + 1);
+    (0..last).find(|n| free(n) && inside(n)).or_else(|| (0..last).find(|n| free(n) && !before_a_run(n))).or_else(|| (0..last).find(free))
+}
+
+/// Puts a stock View on `origin`. Where that is another version of its
+/// template, each version kept so far is told what it was made of first, so
+/// a revert goes back to it, and so do the edits carried to a later one. An
+/// edited one is told the stock slots too: the base version that keeps them
+/// is held for the page's own base alone, and may be dropped from here on.
+fn set_origin(page: &mut SidebarPage, origin: Option<SidebarPageOrigin>) {
+    if let (Some(had), Some(to)) = (&page.origin, &origin) {
+        if !had.same_base(to) {
+            let slots = page.base_contracts().map(<[_]>::to_vec);
+            for version in page.versions.iter_mut().filter(|version| version.origin.is_none()) {
+                version.origin = version.origin_state.map(|state| {
+                    let base_contracts = slots.clone().filter(|_| state == SidebarPageOriginState::Forked);
+                    SidebarPageOrigin { state, base_contracts, ..had.clone() }
+                });
+            }
+        }
+    }
+    page.origin = origin;
+}
+
+/// The newest version of its template a stock View has been at, as far as its
+/// kept versions say.
+fn newest_been(page: &SidebarPage) -> Option<(u64, u64, u64)> {
+    page.origin.iter().chain(page.versions.iter().filter_map(|version| version.origin.as_ref())).filter_map(|origin| sidebar_page_semver(&origin.template_version).ok()).max()
+}
+
+/// Says which of a page's settings a change chose and put back: their ids
+/// alone, as a value may be the member's own words.
+fn customized(ctx: &mut Ctx, page: &SidebarPage, set: &[String], removed: &[String]) {
+    let detail = json!({ "page": page.id, "project": page.project, "rev": page.custom_rev, "set": set, "removed": removed, "by": ctx.actor });
+    ctx.emit(EventKind::SidebarPageCustomized, ctx::row_ref(page), detail);
 }
 
 /// The refusal to an `expected_version` with no View's version to compare:
@@ -132,10 +185,48 @@ const EXPECTED_VERSION_NAMES_A_VIEW: &str = "`expected_version` is compared with
 /// The refusal to anyone but the hub naming a View's stock origin.
 const ORIGIN_HUB_ONLY: &str = "a View's stock origin is the hub's alone to set: publish without `origin`";
 
+/// The refusal to a reset sent by anyone but the hub, or of no stock View.
+const RESET_HUB_ONLY: &str = "a stock View is put back as shipped by the hub alone, with its `origin`: publish without `reset`";
+
+/// The refusal to a `takes_update` the hub did not settle, and to the hub's
+/// own word for it sent with none.
+const TAKES_UPDATE_UNSETTLED: &str = "`takes_update` names a version of the built-in View this page was made of, as this hub ships it: publish an edited built-in View with it, or leave it out";
+
+/// What a View carried to a newer version of its template is made of now, as
+/// the hub settled `takes_update`: that version, forked, or built in where the
+/// page sent (`bundle`, `contracts`, `actions`) is that version exactly, with
+/// nothing of anyone's own left in it. None where it is made of it already,
+/// which changes nothing. Never an older version than it is made of, which a
+/// hub rolled back would ship.
+fn taken_base(a: &SidebarPageUpsert, page: &SidebarPage, bundle: &str, contracts: &[ViewContractSlot], actions: &[SidebarPageAction]) -> R<Option<SidebarPageOrigin>> {
+    let (version, base) = match (&a.takes_update, &a.takes_base) {
+        (None, None) => return Ok(None),
+        (Some(version), Some(base)) => (version, base),
+        _ => return invalid(TAKES_UPDATE_UNSETTLED),
+    };
+    sidebar_page_origin(base).or_else(invalid)?;
+    let Some(had) = page.origin.as_ref().filter(|had| had.template_id == base.template_id) else { return invalid(TAKES_UPDATE_UNSETTLED) };
+    if base.template_version != *version || base.is_built_in() || base.base_contracts.is_none() || a.origin.is_some() {
+        return invalid(TAKES_UPDATE_UNSETTLED);
+    }
+    if sidebar_page_semver(&base.template_version).or_else(invalid)? < sidebar_page_semver(&had.template_version).or_else(invalid)? {
+        return invalid(sidebar_page_update_older(&base.template_version, &had.template_version));
+    }
+    if actions.is_empty() && bundle == base.base_sha256 && base.base_contracts.as_deref() == Some(contracts) {
+        return Ok(Some(SidebarPageOrigin { state: SidebarPageOriginState::BuiltIn, base_contracts: None, ..base.clone() }));
+    }
+    Ok((!had.same_base(base)).then(|| base.clone()))
+}
+
 /// A stock origin the hub sends, checked against what the View would be:
 /// built in, its base the bundle it publishes, its slots said whole (never
 /// a member's edited slots left in place under a stock label), and no
 /// actions (a stock View never carries a script that runs on a node).
+///
+/// Or, onto a View there already, forked: its edits as the hub carried them
+/// to a newer version. Then the bundle and the actions are the member's, and
+/// what the new version itself is comes with it (`base_contracts`, its bundle
+/// kept by the hub), as neither was ever live here.
 fn stock_origin(ctx: &Ctx, a: &SidebarPageUpsert, origin: &SidebarPageOrigin, bundle: &str, actions: &[SidebarPageAction]) -> R<SidebarPageOrigin> {
     if !matches!(ctx.actor, Actor::Hub) {
         return not_allowed(ORIGIN_HUB_ONLY);
@@ -145,7 +236,13 @@ fn stock_origin(ctx: &Ctx, a: &SidebarPageUpsert, origin: &SidebarPageOrigin, bu
         return invalid("a stock View's publish says its `contracts` whole, empty if it has none");
     }
     if !origin.is_built_in() {
-        return invalid("a stock View is published built in: it forks on its first edit");
+        if a.page.is_none() || a.reset {
+            return invalid("a stock View is published built in: it forks on its first edit");
+        }
+        if origin.base_contracts.is_none() {
+            return invalid("edits carried to a newer stock version say its own slots (`base_contracts`)");
+        }
+        return Ok(origin.clone());
     }
     if origin.base_sha256 != bundle {
         return invalid("a stock View's `base_sha256` is the bundle it publishes");
@@ -346,6 +443,9 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     if a.origin.is_some() && !matches!(ctx.actor, Actor::Hub) {
         return not_allowed(ORIGIN_HUB_ONLY);
     }
+    if a.reset && (a.origin.is_none() || a.page.is_none()) {
+        return invalid(RESET_HUB_ONLY);
+    }
     // A file's `path` and the hash it must have are the hub's to read and
     // check before the record is told (`WayIn::read_sidebar_page_path`
     // reads the path into `html`, `sidebar_pages::prepare` checks the hash
@@ -406,7 +506,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
         return no(Rejected::Conflict { reason: format!("the page is at version {} now: read it again", page.version) });
     }
     // A pin stays a pin: no bundle, actions, contracts or origin on it, ever.
-    if page.is_pin() && (bundle.is_some() || a.actions.is_some() || a.contracts.is_some() || a.origin.is_some()) {
+    if page.is_pin() && (bundle.is_some() || a.actions.is_some() || a.contracts.is_some() || a.origin.is_some() || a.takes_update.is_some()) {
         return invalid(if page.is_wiki_doc() { WIKI_PIN_CARRIES_NOTHING } else { PIN_CARRIES_NOTHING });
     }
     // Where it sits and what it is called change elsewhere.
@@ -454,11 +554,12 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     let contracts = contracts_of(a, page.project.is_none(), &page.contracts)?;
     let note = sidebar_page_note(a.note.as_deref()).or_else(invalid)?;
     let content_changed = bundle != page.bundle_sha256 || actions != page.actions || contracts != page.contracts;
-    // A stock View's lineage: the hub alone sends one (a stock upgrade, or
-    // the stock View made again), only onto a View of the same template;
-    // anyone's first edit of a built-in View forks it (copy on write),
-    // its lineage kept; an edit of its title, icon, layout or status alone
-    // leaves it built in.
+    // A stock View's lineage: the hub alone sends one (a stock upgrade, a
+    // reset, or edits it carried to a newer version), only onto a View of
+    // the same template; anyone's first edit of a built-in View forks it
+    // (copy on write), its lineage kept, or taken on to the version whoever
+    // made the page says it carries the edits to; an edit of its title, icon,
+    // layout or status alone leaves it built in.
     let origin = match &a.origin {
         Some(sent) => {
             let sent = stock_origin(ctx, a, sent, &bundle, &actions)?;
@@ -468,13 +569,24 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
                 None => return invalid("a custom View never becomes a stock one"),
             }
         }
-        None => match &page.origin {
-            Some(had) if had.is_built_in() && content_changed => Some(had.forked()),
-            other => other.clone(),
+        None => match (taken_base(a, &page, &bundle, &contracts, &actions)?, &page.origin) {
+            (Some(taken), _) => Some(taken),
+            (None, Some(had)) if had.is_built_in() && content_changed => Some(had.forked()),
+            (None, other) => other.clone(),
         },
     };
-    let new_version = content_changed || origin != page.origin;
-    page.origin = origin;
+    // A reset may change nothing in the bundle: a version all the same, so
+    // the settings it takes are there to bring back.
+    let new_version = a.reset || content_changed || origin != page.origin;
+    set_origin(&mut page, origin);
+    let mut put_back: Vec<String> = Vec::new();
+    if let Some(custom) = a.reset.then(|| page.custom.take()).flatten() {
+        page.custom_rev = before.customized_rev() + 1;
+        put_back.extend(custom.values.keys().cloned());
+        if let Some(replaced) = page.versions.iter_mut().find(|version| version.version == before.version) {
+            replaced.custom = Some(custom);
+        }
+    }
     // Sent again as they are too: one approved under earlier rules alone is
     // approved anew, and one waiting waits still.
     if a.actions.is_some() {
@@ -498,6 +610,8 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
             contracts,
             origin_state: page.origin.as_ref().map(|o| o.state),
             kit_version: Some(page.kit_version),
+            origin: None,
+            custom: None,
         };
         push_version(&mut page, version);
     }
@@ -507,6 +621,9 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     }
     page.updated_at = ctx.now;
     ctx.put(&mut page)?;
+    if !put_back.is_empty() {
+        customized(ctx, &page, &[], &put_back);
+    }
     if new_version {
         return Ok(published(ctx, &page, false));
     }
@@ -578,7 +695,7 @@ fn label_of(actor: &Actor, title: &str) -> R<String> {
 /// pin there wears (one pin per sidebar: the same deliverable pinned again
 /// is that pin).
 fn pin(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, deliverable: &DeliverableId) -> R<Output> {
-    if a.origin.is_some() {
+    if a.origin.is_some() || a.takes_update.is_some() {
         return invalid(PIN_CARRIES_NOTHING);
     }
     if a.html.is_some() || !a.bundle_sha256.is_empty() || a.actions.as_ref().is_some_and(|actions| !actions.is_empty()) || a.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
@@ -690,7 +807,7 @@ fn wiki_doc_for(ctx: &Ctx, caller: &Caller, wiki: &WikiPageId) -> R<(WikiPage, P
 /// per sidebar: the same doc pinned again is that pin). Never writes the
 /// doc: its prompt pin (`WikiPage::pinned`) stays as it is.
 fn pin_wiki(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, wiki: &WikiPageId) -> R<Output> {
-    if a.origin.is_some() || a.html.is_some() || !a.bundle_sha256.is_empty() || a.actions.as_ref().is_some_and(|actions| !actions.is_empty()) || a.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
+    if a.origin.is_some() || a.takes_update.is_some() || a.html.is_some() || !a.bundle_sha256.is_empty() || a.actions.as_ref().is_some_and(|actions| !actions.is_empty()) || a.contracts.as_ref().is_some_and(|c| !c.is_empty()) {
         return invalid(WIKI_PIN_CARRIES_NOTHING);
     }
     let status = status_of(a)?;
@@ -1000,6 +1117,9 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
     let Some(title) = &a.title else {
         return invalid("a new page needs its `title`: the sidebar label, at most 24 characters");
     };
+    if a.takes_update.is_some() || a.takes_base.is_some() {
+        return invalid(TAKES_UPDATE_UNSETTLED);
+    }
     let title = sidebar_page_title(title).or_else(invalid)?;
     let icon = match &a.icon {
         Some(icon) => sidebar_page_icon(icon).or_else(invalid)?,
@@ -1044,7 +1164,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         created_by_thread: by_thread.clone(),
         created_at: ctx.now,
         updated_at: ctx.now,
-        versions: vec![SidebarPageVersion { version: 1, bundle_sha256: bundle, actions: actions.clone(), at: ctx.now, by_thread, note, reverted_from: None, contracts: contracts.clone(), origin_state, kit_version: Some(kit_version) }],
+        versions: vec![SidebarPageVersion { version: 1, bundle_sha256: bundle, actions: actions.clone(), at: ctx.now, by_thread, note, reverted_from: None, contracts: contracts.clone(), origin_state, kit_version: Some(kit_version), origin: None, custom: None }],
         approved: Vec::new(),
         read_grants: Vec::new(),
         origin,
@@ -1234,13 +1354,28 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
     if page.project.is_none() {
         sidebar_page_contracts(&kept.contracts, true).or_else(invalid)?;
     }
-    // A stock View brought back to its base as its template now ships it
-    // (the base version's bundle and slots, no actions) is built in again;
-    // brought back to anything else, even an older template's version of
-    // the same bundle, it is (or stays) forked.
+    // A stock View is made again of what that version was made of. Brought
+    // back to its base as shipped (the base version's bundle and slots, no
+    // actions) it is built in again, but for one older than it has been at:
+    // whoever goes back from an update stays there until they take it, so that
+    // one is forked, as is anything edited.
+    let newest = newest_been(&page);
+    let origin = kept.origin.clone().or_else(|| page.origin.clone());
+    set_origin(&mut page, origin);
     let stock = page.is_stock_base(&kept);
     if let Some(origin) = page.origin.as_mut() {
-        origin.state = if stock { SidebarPageOriginState::BuiltIn } else { SidebarPageOriginState::Forked };
+        let newest = sidebar_page_semver(&origin.template_version).ok() >= newest;
+        origin.state = if stock && newest { SidebarPageOriginState::BuiltIn } else { SidebarPageOriginState::Forked };
+        // Built in, its own slots say it.
+        origin.base_contracts = origin.base_contracts.take().filter(|_| !origin.is_built_in());
+    }
+    // The settings a reset took with that version come back with it, never
+    // over any chosen since.
+    let mut chosen: Vec<String> = Vec::new();
+    if let Some(custom) = kept.custom.filter(|_| page.custom.is_none()) {
+        chosen.extend(custom.values.keys().cloned());
+        page.custom_rev = page.customized_rev() + 1;
+        page.custom = Some(SidebarPageCustom { by: ctx.actor.clone(), at: ctx.now, rev: page.custom_rev, ..custom });
     }
     page.version += 1;
     page.author = Some(SidebarPageAuthor::next(page.author.as_ref(), &ctx.actor, page.version, Some(to)));
@@ -1262,9 +1397,14 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
         contracts: kept.contracts,
         origin_state: page.origin.as_ref().map(|o| o.state),
         kit_version: Some(page.kit_version),
+        origin: None,
+        custom: None,
     };
     push_version(&mut page, version);
     ctx.put(&mut page)?;
+    if !chosen.is_empty() {
+        customized(ctx, &page, &chosen, &[]);
+    }
     ctx.emit(EventKind::SidebarPageReverted, ctx::row_ref(&page), json!({ "page": page.id, "project": page.project, "version": page.version, "from": to, "by": ctx.actor }));
     Ok(output(&page, false))
 }
@@ -1562,24 +1702,37 @@ pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
             return invalid(format!("the setting `{id}` is a yes or no, a number, text, or a list of texts"));
         }
     }
+    // Chosen again as it is kept, over what was chosen or put back since
+    // under another id of the same setting (named here, to let go of): the
+    // older value holds again from now on, so that is a change.
+    let let_go = |id: &String| if a.clear { !a.set.get(id).is_some_and(|value| !value.is_null()) } else { a.set.get(id).is_some_and(|value| value.is_null()) };
+    let outdone = page.custom.as_ref().and_then(|custom| custom.revs.iter().filter(|(id, _)| let_go(id)).map(|(_, rev)| *rev).max());
+    let chosen_at = |id: &String| page.custom.as_ref().and_then(|custom| custom.revs.get(id).copied()).unwrap_or(0);
+    let again = |id: &String| a.set.get(id).is_some_and(|value| !value.is_null()) && outdone.is_some_and(|rev| rev > chosen_at(id));
+    let set: Vec<String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value) || again(id)).map(|(id, _)| id.clone()).collect();
     // The same again: nothing written, and nobody told.
-    if values == had {
+    if values == had && set.is_empty() {
         return Ok(output(&page, false));
     }
     if serde_json::to_string(&values)?.len() > SIDEBAR_PAGE_CUSTOM_MOST {
         return invalid(format!("a View's settings hold at most {} KiB in all", SIDEBAR_PAGE_CUSTOM_MOST / 1024));
     }
-    let set: Vec<&String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value)).map(|(id, _)| id).collect();
-    let removed: Vec<&String> = had.keys().filter(|id| !values.contains_key(*id)).collect();
+    let removed: Vec<String> = had.keys().filter(|id| !values.contains_key(*id)).cloned().collect();
     // Counted on through a reset: a change made from what was read before one
     // never passes for one made after it.
     let rev = at + 1;
-    // Their ids alone: a value may be the member's own words.
-    let detail = json!({ "page": page.id, "project": page.project, "rev": rev, "set": set, "removed": removed, "by": ctx.actor });
+    // Every one named is chosen now, the value it had already too: what is
+    // kept under another id of the same setting is older from here on.
+    let named: Vec<String> = a.set.iter().filter(|(_, value)| !value.is_null()).map(|(id, _)| id.clone()).collect();
+    let revs = page.custom.take().filter(|_| !a.clear).map(|custom| custom.revs).unwrap_or_default();
     page.custom_rev = rev;
-    page.custom = (!values.is_empty()).then(|| SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev });
+    page.custom = (!values.is_empty()).then(|| {
+        let mut custom = SidebarPageCustom { values, by: ctx.actor.clone(), at: ctx.now, rev, revs };
+        custom.note(&named, &removed);
+        custom
+    });
     ctx.put(&mut page)?;
-    ctx.emit(EventKind::SidebarPageCustomized, ctx::row_ref(&page), detail);
+    customized(ctx, &page, &set, &removed);
     Ok(output(&page, false))
 }
 

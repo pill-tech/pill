@@ -550,6 +550,9 @@ test("a built-in View's newer version: read from the hub's answer, never for an 
   assert.equal(M.updateOf(updates, custom), null);
   assert.equal(M.updateOf(updates, stock("spg_a", "built_in", 2)), null, "published again since it was read");
   for (const answer of [null, undefined, {}, { updates: "x" }, []]) assert.deepEqual(M.stockUpdatesIn(answer), []);
+  // One made with a newer kit than this app draws is no update here; a hub from before it said the kit ships none.
+  const kits = M.stockUpdatesIn({ updates: [2, 3, 4, undefined].map((kit, i) => ({ page: `spg_${i}`, version: 1, from: "1.0.0", to: "2.0.0", kit })) });
+  assert.deepEqual(kits.map((u) => u.page), ["spg_0", "spg_1", "spg_3"]);
   // What is asked about: the built-in Views alone, each at its version, whatever their order; nothing to ask, no key.
   assert.equal(M.stockAsk([custom, fork]), "");
   assert.equal(M.stockAsk([stock("spg_z", "built_in", 3), kept, fork]), "spg_a@1,spg_z@3");

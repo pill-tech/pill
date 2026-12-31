@@ -403,3 +403,19 @@ fn splunk_is_the_members_own_splunk_mcp_server() {
     }
     assert!(splunk.check_profile_fields(None, &fields(&[("endpoint", "https://acme.splunkcloud.com/services/collector")])).is_err(), "the pattern holds the path");
 }
+
+/// A key's check tool that reads no key says so
+/// (`remote_mcp_api_key.test_reaches_only`), in the schema too; left out, it
+/// proves the key.
+#[test]
+fn a_check_tool_that_reads_no_key_says_so() {
+    let mut value = custom("https://{endpoint}", endpoint());
+    assert!(!parse(value.clone()).remote_mcp_api_key(None).unwrap().test_reaches_only);
+    value["auth"]["remote_mcp_api_key"]["test_reaches_only"] = json!(true);
+    passes(value.clone());
+    assert!(parse(value).remote_mcp_api_key(None).unwrap().test_reaches_only);
+    let schema: Value = serde_json::from_str(include_str!("../../../docs/plugins/pill-plugin.schema.json")).unwrap();
+    let spec = &schema["$defs"]["remote_mcp_api_key_spec"];
+    assert_eq!(spec["properties"]["test_reaches_only"]["type"], "boolean");
+    assert!(spec["propertyNames"]["enum"].as_array().unwrap().contains(&json!("test_reaches_only")));
+}
