@@ -49,16 +49,25 @@ function read(): FootPage | null {
   const page = { pane: box, measure: MEASURE, side: SIDE, lead: LEAD };
   const boxes = (root: HTMLElement, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
   if (over) return { ...page, bar: null, had: 0, holds: false, clear: boxes(over, ".dlv-foot,.dlv-decide,.dlv-bottom") };
-  const r = el?.getBoundingClientRect();
+  let r = el?.getBoundingClientRect();
   // None, or one with nothing in it yet (a pinned file's answers are drawn once the file is there).
   if (!el || !r || r.height <= 0) return { ...page, bar: null, had: 0, holds: false, clear: boxes(p, ":is(.btn,.u-btn).pri,.um-secret-bar") };
   bar = el;
-  const had = held?.el === el ? held.px : 0;
+  let had = held?.el === el ? held.px : 0;
   // Where the bar ends in the page's own flow, with no room made in it: at the pane's foot, or (a long ask's, on a phone)
   // below it.
   const phone = document.documentElement.dataset.uAt === "phone";
   const end = phone ? el.parentElement!.getBoundingClientRect().bottom + SIDE - had : r.bottom;
-  return { ...page, bar: r, had, holds: end <= at.bottom + 2, clear: [] };
+  const holds = end <= at.bottom + 2;
+  // The ask has grown past the pane (its pinned file drawn), or been scrolled: the bar goes with its end at once, its
+  // buttons where they are with no room made, never kept at the foot while the room eases away.
+  if (!holds && had) {
+    clear(el);
+    held = null;
+    had = 0;
+    r = el.getBoundingClientRect();
+  }
+  return { ...page, bar: r, had, holds, clear: [] };
 }
 
 function make(el: HTMLElement, px: number, guess: boolean): void {

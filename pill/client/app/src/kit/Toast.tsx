@@ -218,7 +218,13 @@ function layoutFoot(): void {
     const el = els.get(t.key);
     if (!el) return;
     if (i === 0) {
-      const at = footPlace(page, naturalHeight(t.key, el), { card: t.open, rtl: document.documentElement.dir === "rtl" });
+      const place = () => footPlace(page, naturalHeight(t.key, el), { card: t.open, rtl: document.documentElement.dir === "rtl" });
+      let at = place();
+      // A pill is taller than the line in the bar it was: measured as what it is now.
+      if (at.on === "page" && el.dataset.dock !== "page") {
+        el.dataset.dock = "page";
+        at = place();
+      }
       foot.room(at.room);
       el.dataset.dock = at.on;
       if (at.bare) el.dataset.bare = "";

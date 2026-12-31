@@ -69,7 +69,8 @@ test("Undo keeps its place at every width; then a quiet link, then the rest", ()
 });
 
 /** A page with one ask on it: its bar, whose height is `rows` and the room made in it, on the pane's foot or `below` it. */
-function askPage({ phone = false, below = 0, controls = true, rows = 54 } = {}) {
+function askPage({ phone = false, below: at = 0, controls = true, rows = 54 } = {}) {
+  let below = at;
   const el = (rect) => ({
     dataset: {},
     vars: {},
@@ -84,7 +85,7 @@ function askPage({ phone = false, below = 0, controls = true, rows = 54 } = {}) 
   bar.firstElementChild = controls ? {} : null;
   bar.parentElement = { getBoundingClientRect: () => box(16, 100, wide - 16, 828 + below + room()) };
   const pane = { clientLeft: 0, offsetWidth: wide, clientWidth: wide, getBoundingClientRect: () => box(0, 0, wide, phone ? 844 : 900), querySelector: (s) => (s.startsWith(":scope>.akv-a>:is") ? bar : null), querySelectorAll: () => [] };
-  return { bar, pane, phone };
+  return { bar, pane, phone, grow: (by) => (below += by) };
 }
 const show = (p) => (globalThis.document = { querySelector: () => p?.pane ?? null, documentElement: { dataset: p?.phone ? { uAt: "phone" } : {} } });
 
@@ -127,6 +128,12 @@ test("the bar an answer brings has its room before anything is measured, once, a
     assert.equal(ASK_FOOT.read().holds, true);
     ASK_FOOT.ready();
     assert.equal(ASK_FOOT.read().holds, true);
+    ASK_FOOT.room(40);
+    // Its file drawn, it ends far below: the bar goes with it at once, and is measured where it is now.
+    short.grow(500);
+    const grown = ASK_FOOT.read();
+    assert.deepEqual([grown.holds, grown.had, grown.bar.bottom, short.bar.dataset.said], [false, 0, 1344, undefined]);
+    assert.equal(footPlace(grown, 44).top, 844 - FOOT_OFF - 44);
 
     // A bar with nothing in it yet, and no ask at all.
     const bare = askPage({ controls: false });
