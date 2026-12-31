@@ -369,6 +369,74 @@ test("a sweep down the list: nothing listened for at rest, held or under a mouse
   assert.match(src("design/settle-touch.css"), /\.bd \.ra \.stl\{touch-action:none\}/);
 });
 
+test("a sweep down the Inbox: the document listens only while a finger is on a tick, and refuses only once it sweeps", async () => {
+  const win = target({ getSelection: () => null });
+  const page = target({ documentElement: { dataset: {} }, querySelectorAll: () => [] });
+  await withGlobals({ document: page, window: win, innerWidth: 390, innerHeight: 844, getSelection: () => null, requestAnimationFrame: () => 1, cancelAnimationFrame() {} }, async () => {
+    const [{ createInboxSweep }, { TICK_HOLD_MS }] = await loadMany(["asks/inboxSweep", "shell/sweep"], {
+      "solid-js": `import { createEffect, createMemo, createSignal, onCleanup, untrack } from "${solidUrl}";`,
+      "../platform/haptics": "const hapticTick = () => {};",
+      "../shell/swipe": "const edgeStep = () => 0;",
+      "./swipe": "const closeSwiped = () => {}, edgeStep = () => 0, within = () => true;",
+      "../shell/window": "const scrollerOf = () => null;",
+      "./window": "const scrollerAbove = () => null;",
+      "./focusQueue": "const clickStart = () => 0, pressCounts = () => true;",
+    });
+    const box = (top) => ({ top, bottom: top + 40, left: 0, right: 390, width: 390, height: 40 });
+    const rows = ["a", "b", "c"].map((id, i) => ({ dataset: { askId: id }, getBoundingClientRect: () => box(i * 40) }));
+    const list = { closest: () => null, querySelectorAll: () => rows, getBoundingClientRect: () => ({ ...box(0), bottom: 120, height: 120 }) };
+    const approved = [];
+    const [sweep, dispose] = createRoot((d) => [createInboxSweep({ list: () => list, all: () => [], tickable: () => true, risky: () => false, says: () => [], approve: (keys) => approved.push(keys.length) }), d]);
+    const at = (over) => ({ target: {}, isPrimary: true, pointerId: 7, pointerType: "touch", button: 0, buttons: 1, clientX: 370, clientY: 20, preventDefault() {}, stopPropagation() {}, ...over });
+    // The first row's own key, as the list says it.
+    const { askKey } = await load("asks/sweepApprove");
+    const key = askKey("a");
+    const moved = () => page.fire("touchmove", touch("touchmove", 370)).defaultPrevented;
+    const held = () => new Promise((r) => setTimeout(r, TICK_HOLD_MS + 40));
+    assert.equal(page.refusing(), 0, "at rest");
+
+    sweep.down(key, at());
+    assert.deepEqual([page.refusing(), moved()], [1, false], "a finger on a tick: heard, and free to scroll");
+    win.fire("pointermove", at({ clientY: 40 }));
+    assert.equal(page.refusing(), 0, "moved before its hold, it scrolls");
+
+    sweep.down(key, at());
+    win.fire("pointerup", at());
+    assert.equal(page.refusing(), 0, "a tap");
+
+    sweep.down(key, at());
+    await held();
+    assert.deepEqual([page.refusing(), moved()], [1, true], "held, the list stays still under it");
+    win.fire("pointermove", at({ clientY: 100 }));
+    win.fire("pointerup", at({ clientY: 100 }));
+    assert.deepEqual([approved, page.refusing()], [[3], 0], "let go");
+
+    for (const [what, end] of [
+      ["cancelled", () => win.fire("pointercancel", at())],
+      ["Escape", () => win.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} })],
+      ["a second finger", () => win.fire("pointerdown", at({ pointerId: 8 }))],
+      ["the window left", () => win.fire("blur", {})],
+    ]) {
+      sweep.down(key, at());
+      await held();
+      assert.equal(page.refusing(), 1, what);
+      end();
+      assert.equal(page.refusing(), 0, what);
+    }
+
+    sweep.down(key, at({ pointerType: "mouse" }));
+    assert.equal(page.refusing(), 0, "a mouse has no touch to hold");
+    win.fire("pointerup", at({ pointerType: "mouse" }));
+
+    sweep.down(key, at());
+    dispose();
+    flush();
+    assert.equal(page.refusing(), 0, "the list gone under the finger");
+    // A release takes the click after it for a while, then lets go of `window`: not once this page is gone.
+    await new Promise((r) => setTimeout(r, 500));
+  });
+});
+
 test("a file pulled away: its moves are listened for from the start on every engine, on the file alone, until it closes", async () => {
   const P = await load("kit/pullAway");
   class El {}

@@ -20,6 +20,7 @@ import type { Accessor } from "solid-js";
 import { hapticTick } from "../platform/haptics";
 import { TICK_DRAG_PX, TICK_HOLD_MS, dropPicked, markSweep, pillTop } from "../shell/sweep";
 import type { PillAt } from "../shell/sweep";
+import { touchMoves } from "../shell/touchMoves";
 import { edgeStep } from "../shell/swipe";
 import { scrollerOf } from "../shell/window";
 import { clickStart, pressCounts, pressSettled } from "./focusQueue";
@@ -101,8 +102,14 @@ function blockingStart(): void {}
  * and WebKit and Chrome settle whether a touch can be refused as it starts: each tick has its own non-passive
  * `touchstart` and `touchmove` from the first (as a View's row, `views/SidebarSlot.tsx`). A move is refused only while a
  * sweep is under way, so a finger that moves before its hold is up still scrolls; one that only drifts, then holds, has
- * the list held still for it as well (`freeze`). Its `mousedown` selects no words and takes no focus, where `pointerdown`
- * alone may not stop them (Safari with a trackpad); nor is a selection or a drag ever begun on it.
+ * the list held still for it as well (`freeze`).
+ *
+ * In Chromium the tick's own listeners are not enough: with those alone a finger held, then drawn down, lights no row,
+ * even where its first move is still on the tick (why is not known). With the document listening too it sweeps, so it
+ * does for as long as a finger is on a tick (`moves`), and never otherwise.
+ *
+ * Its `mousedown` selects no words and takes no focus, where `pointerdown` alone may not stop them (Safari with a
+ * trackpad); nor is a selection or a drag ever begun on it.
  */
 export function sweepableTick(tick: HTMLElement): void {
   tick.addEventListener("touchstart", blockingStart, { passive: false });
@@ -150,6 +157,9 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
   });
 
   const clearSelection = () => window.getSelection()?.removeAllRanges();
+  /** The document's own, from a finger's press on a tick until it scrolls, lifts or its sweep is over (`sweepableTick`). */
+  const moves = touchMoves(document, refusePan, { late: true });
+  const listen = () => moves.want(!!(hold || s?.touch));
   /** Whether a press here is a sweep's, or a finger's that may become one. */
   const pressing = () => !!(s || hold);
   const letCaptureGo = (e: PointerEvent) => {
@@ -184,6 +194,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     if (!!v !== !!s) markSweep("sweeping", v ? 1 : -1);
     sweeping = !!v;
     s = v;
+    listen();
     setState(v);
     if (v) return;
     thaw();
@@ -195,6 +206,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     if (!hold) return;
     clearTimeout(hold.timer);
     hold = null;
+    listen();
     markSweep("sweepingHold", -1);
   };
   /** Lets it go with nothing approved; the click a release still to come makes is no tick. */
@@ -283,6 +295,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
       letCaptureGo(e);
       dropHold();
       hold = { key, pointer: e.pointerId, x: e.clientX, y: e.clientY, since: performance.now(), timer: setTimeout(engage, TICK_HOLD_MS) };
+      listen();
       markSweep("sweepingHold", 1);
       return;
     }
@@ -414,6 +427,7 @@ export function createInboxSweep(opts: InboxSweepOpts): InboxSweep {
     if (s) sweeping = false;
     thaw();
     s = null;
+    moves.stop();
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
     window.removeEventListener("pointercancel", onCancel);
