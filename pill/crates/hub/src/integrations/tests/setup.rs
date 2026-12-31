@@ -2267,7 +2267,10 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     machine.wipes(Wiping::Refuses);
     let refused = runs_planned(&hub, &node, &own).await.unwrap_err();
     assert!(refused.not_sent() && !refused.is_transport(), "{refused:?}");
-    assert!(refused.into_message().contains("a file of it is in use"));
+    // Named as no profile's: it was planned for none.
+    let said = refused.into_message();
+    assert!(said.starts_with("an earlier sign-in that was removed is still on ") && said.ends_with(", under the same name, and could not be cleared yet: a file of it is in use"), "{said}");
+    assert!(!said.contains("profile"), "{said}");
     assert_eq!(writes().await, Err(ExecFailure::NotRun), "its wipe refused");
 
     assert!(hub.way.outbox.take(&node, 1));
@@ -2282,6 +2285,38 @@ async fn what_a_failed_wipe_held_up_was_never_sent() {
     send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
     assert_eq!(writes().await, Err(ExecFailure::NotRun), "disconnected");
     assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("run ")).count(), 2, "{:?}", machine.seen());
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A View's write to a machine that is away, or may not be sent it, did not
+/// run. One sent to a machine that then went away may have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_views_write_is_in_doubt_only_once_it_was_sent() {
+    use crate::view_contracts::adapter::{AdapterCall, AdapterExecutor as _, ExecFailure, LiveExecutor};
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+    let (dir, hub, _, node) = connected_hub("write-unsent").await;
+    let files = hub.way.files().unwrap().clone();
+    let connection = connection_of(&hub).await;
+    let writes = || {
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+        LiveExecutor { files: Some(files.clone()), mcp: None }.run(AdapterCall::Cli { integration: "github".into(), profile: None, connection_id: connection.clone(), host: node.clone(), run: Box::new(run), writes: true, conflict: None })
+    };
+    hub.way.outbox.take(&node, 1);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine away");
+
+    let (line, mut sent) = hub.way.outbox.line();
+    files.note_agent_managed(&node, None);
+    files.note_features(&node, &[], false);
+    hub.way.outbox.put(&node, 2, line);
+    assert_eq!(writes().await, Err(ExecFailure::NotRun), "its machine from before");
+    assert!(sent.try_recv().is_err(), "neither was queued");
+
+    files.note_features(&node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE].map(str::to_owned), false);
+    let write = tokio::spawn(writes());
+    tokio::time::timeout(Duration::from_secs(10), sent.recv()).await.expect("sent").unwrap();
+    files.node_restarted(&node, 3);
+    assert_eq!(write.await.unwrap(), Err(ExecFailure::Ambiguous), "it may have run");
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2364,6 +2399,7 @@ async fn a_session_is_stopped_as_what_it_began_under() {
     use pill_proto::{IntegrationSessionKind, IntegrationSessionRow, IntegrationSessionState};
     let (dir, hub, actor, node) = connected_hub("stop-planned").await;
     let machine = Machine::connect(&hub, &node, 1);
+    let files = hub.way.files().unwrap().clone();
     let teardown = HubTeardown { way: std::sync::Arc::downgrade(&hub.way) };
     let session = |integration: &str, kind: IntegrationSessionKind, profile_id: Option<pill_proto::IntegrationProfileId>| IntegrationSessionRow {
         id: "ise_01JD0000000000000000000001".parse().unwrap(),
@@ -2424,6 +2460,18 @@ async fn a_session_is_stopped_as_what_it_began_under() {
         add(id("add-again"), "Second").await;
         assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: nor as another's");
         assert_eq!(machine.seen().len(), before, "{integration}: neither was sent");
+
+        // Nor does it wait on, or try, a wipe owed under `default`.
+        let key = (node.clone(), integration.to_owned(), DEFAULT_PROFILE.to_owned());
+        drop({
+            let turn = files.wipe_turn(&key).await;
+            files.mark_unwiped(&key);
+            turn
+        });
+        machine.wipes(Wiping::Refuses);
+        assert!(teardown.stop(&of_first).await.is_err_and(|why| why.contains("that profile was removed")), "{integration}: not for another's wipe");
+        assert_eq!(machine.seen().len(), before, "{integration}: nor was that wipe tried");
+        machine.wipes(Wiping::Does);
 
         send_wiped(&hub, &actor, &id("disconnect"), json!({ "name": "integration.disconnect", "args": { "connection": connection } })).await;
         assert_eq!(teardown.stop(&own).await, Ok(Teardown::Stopped), "{integration}: disconnected");
