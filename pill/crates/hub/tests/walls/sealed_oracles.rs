@@ -1132,11 +1132,13 @@ async fn a_place_across_a_sealed_wall_reads_as_one_not_there_to_every_read_of_fi
 
 /// Security (`#14003` n1, `#20693` P2-1): a thread row a thread reads names
 /// the place it runs on and the place it is pinned to only where that place
-/// reaches the reader, as a line's does. An
-/// open thread bound to a place kept for a sealed project is read by an
-/// open peer and by Home with no `place` (listed and by its id): the
-/// sealed place's id, which no other read gives them, is not named. One
-/// bound to a place kept for everywhere names it; the member reads both.
+/// reaches the reader, as a line's does, and where it must run (`runs_at`)
+/// likewise. An open thread bound to a place kept for a sealed project is
+/// read by an open peer and by Home with no `place` (listed and by its id):
+/// the sealed place's id, which no other read gives them, is not named. One
+/// bound to a place kept for everywhere names it; the member reads both. So
+/// too of a machine, its Isolated VM and a sandbox provider a thread must
+/// run at (#98380 P1-1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_threads_place_across_a_sealed_wall_is_not_named_on_its_row() {
     let scratch = Scratch::new("sealed-thread-place");
@@ -1164,11 +1166,31 @@ async fn a_threads_place_across_a_sealed_wall_is_not_named_on_its_row() {
     let home = member.created("thread.create", json!({ "title": "Morning things", "harness": "a-harness" }));
     let on_vault = member.created("thread.create", json!({ "project": launch, "title": "Print run", "harness": "a-harness" }));
     let on_shared = member.created("thread.create", json!({ "project": launch, "title": "Proofs", "harness": "a-harness" }));
+    // Two machines, one kept for the sealed project: paired before a thread is
+    // bound out of its reach below, which any later change of a reach refuses.
+    let kept = json!({ "projects": { "kind": "only", "projects": [vault] }, "threads": { "kind": "none" } });
+    let mut machine = |name: &str, reach: Option<&Value>| -> String {
+        let node = member.created("node.pair", json!({ "name": name, "public_key": pill_hub::keys::digest(name) }));
+        let place = wait("the machine's place", Duration::from_secs(10), || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"] == node.as_str()).map(|place| place["row"]["id"].clone())
+        });
+        if let Some(reach) = reach {
+            member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach }));
+        }
+        node
+    };
+    let (shared_node, vault_node) = (machine("Shared Mac", None), machine("Vault Mac", Some(&kept)));
     // Each bound to its place, as the record keeps a thread's.
     let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
     raw.busy_timeout(Duration::from_secs(10)).unwrap();
     for (thread, place) in [(&on_vault, &vault_place), (&on_shared, &shared_place)] {
-        let changed = raw.execute("UPDATE r_thread SET body = json_set(body, '$.place', ?1, '$.pinned_place', ?1) WHERE id = ?2", rusqlite::params![place, thread]).unwrap();
+        let changed = raw
+            .execute(
+                "UPDATE r_thread SET body = json_set(body, '$.place', ?1, '$.pinned_place', ?1, '$.runs_at', 'place:' || ?1) WHERE id = ?2",
+                rusqlite::params![place, thread],
+            )
+            .unwrap();
         assert_eq!(changed, 1, "the premise: {thread} is there");
     }
     drop(raw);
@@ -1184,18 +1206,64 @@ async fn a_threads_place_across_a_sealed_wall_is_not_named_on_its_row() {
         let mut client = as_thread(&hub, thread, t0);
         for (row, how) in row_of(&mut client, &on_vault).into_iter().zip(["listed", "by its id"]) {
             let row = row.unwrap_or_else(|| panic!("{who} reads the open thread {how}"));
-            assert!(row.get("place").is_none() && row.get("pinned_place").is_none(), "{who}, {how}: the sealed place is named: {row}");
+            assert!(row.get("place").is_none() && row.get("pinned_place").is_none() && row.get("runs_at").is_none(), "{who}, {how}: the sealed place is named: {row}");
             assert!(!row.to_string().contains(&vault_place), "{who}, {how}: {row}");
         }
         for (row, how) in row_of(&mut client, &on_shared).into_iter().zip(["listed", "by its id"]) {
             let row = row.unwrap_or_else(|| panic!("{who} reads the open thread {how}"));
             assert_eq!((&row["place"], &row["pinned_place"]), (&json!(shared_place), &json!(shared_place)), "{who}, {how}: the shared place is named: {row}");
+            assert_eq!(row["runs_at"], json!(format!("place:{shared_place}")), "{who}, {how}: where it must run is named: {row}");
         }
     }
     for (thread, place) in [(&on_vault, &vault_place), (&on_shared, &shared_place)] {
         for (row, how) in row_of(&mut member, thread).into_iter().zip(["listed", "by its id"]) {
             let row = row.unwrap_or_else(|| panic!("the member reads {thread} {how}"));
             assert_eq!((&row["place"], &row["pinned_place"]), (&json!(place), &json!(place)), "the member, {how}: {row}");
+            assert_eq!(row["runs_at"], json!(format!("place:{place}")), "the member, {how}: {row}");
+        }
+    }
+
+    // An open thread that must run at each machine, at each one's Isolated VM
+    // and at each of two sandbox providers, one kept for the sealed project.
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(10)).unwrap();
+    let (shared_provider, vault_provider) = ("sbx_01M9A5T4XQ0S44Q5BAK8E00930", "sbx_01M9A5T4XQ0S44Q5BAK8E00931");
+    let provider = |id: &str, reach: &Value| json!({ "id": id, "name": "A provider", "kind": "custom", "plugin": "/opt/a-provider", "added_at": 1, "reach": reach });
+    let providers = json!([provider(shared_provider, &Value::Null), provider(vault_provider, &kept)]);
+    assert_eq!(raw.execute("UPDATE r_workspace SET body = json_set(body, '$.sandbox_providers', json(?1))", [providers.to_string()]).unwrap(), 1, "the premise: one workspace");
+    let mut run_at = Vec::new();
+    for (at, told) in [
+        (format!("node:{shared_node}"), true),
+        (format!("node:{vault_node}"), false),
+        (format!("vm:{shared_node}"), true),
+        (format!("vm:{vault_node}"), false),
+        (format!("sandbox:{shared_provider}"), true),
+        (format!("sandbox:{vault_provider}"), false),
+    ] {
+        let thread = member.created("thread.create", json!({ "project": launch, "title": "Must run somewhere", "harness": "a-harness" }));
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.runs_at', ?1) WHERE id = ?2", rusqlite::params![at, thread]).unwrap(), 1, "the premise: {thread} is there");
+        run_at.push((thread, at, told));
+    }
+    drop(raw);
+    let told_of = |client: &mut Client, thread: &str| -> [Value; 2] {
+        [json!({ "collection": "threads", "fields": ["id", "runs_at"], "limit": 500 }), json!({ "collection": "threads", "id": thread, "view": "full" })].map(|args| {
+            let answer = client.ask(json!({ "do": "read", "name": "record.rows", "args": args }));
+            assert_eq!(answer["ok"], true, "{answer}");
+            answer["result"]["rows"].as_array().and_then(|rows| rows.iter().find(|row| row["id"] == thread).cloned()).unwrap_or_else(|| panic!("{thread} is read by {args}: {answer}"))
+        })
+    };
+    for (who, thread) in [("an open peer", &reader), ("Home", &home)] {
+        let mut client = as_thread(&hub, thread, t0);
+        for (thread, at, told) in &run_at {
+            for (row, how) in told_of(&mut client, thread).into_iter().zip(["listed", "by its id"]) {
+                assert_eq!(row["runs_at"], told.then(|| json!(at)).unwrap_or_default(), "{who}, {how}: {row}");
+                assert_eq!(row.to_string().contains(at.split_once(':').unwrap().1), *told, "{who}, {how}: {row}");
+            }
+        }
+    }
+    for (thread, at, _) in &run_at {
+        for (row, how) in told_of(&mut member, thread).into_iter().zip(["listed", "by its id"]) {
+            assert_eq!(row["runs_at"], at.as_str(), "the member, {how}: {row}");
         }
     }
     hub.stop().await;
@@ -1581,5 +1649,102 @@ async fn a_members_notification_overrides_name_no_project_or_device_a_thread_doe
         assert!(row.get("in_app_read_at").is_none(), "Home through its View ({args}) is told how far the member has read his In-app chat: {row}");
         assert!(!row.to_string().contains(&vault), "Home through its View ({args}) is told of the sealed project: {row}");
     }
+    hub.stop().await;
+}
+
+/// A job a thread asked for and not yet started, read by `job.output`
+/// (`reads::asked_job`), is held as its ask is (`reads::ask_seen`, the
+/// record's own rule over what its parts name): one whose place is past a
+/// sealed wall from the reader reads, word for word, as a job no one asked
+/// for, though the reader sees the thread that asked and the thread it
+/// runs for; never "not allowed", which would tell it is there. The member
+/// and work the place covers read it as waiting (#16999 M4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_asked_for_on_a_place_past_a_sealed_wall_reads_as_one_not_there() {
+    let scratch = Scratch::new("sealed-asked-job-place");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+
+    // Threads in a Worker role, made by each project's Hive: a Worker
+    // speaks for no other thread, so a job of another's is read only as
+    // its project peer.
+    let in_project = |member: &mut Client, project: &str, titles: &[&str]| -> Vec<String> {
+        let role = member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Worker", "harness": "a-harness" }));
+        let hive = member.created("thread.create", json!({ "title": "Hive", "project": project }));
+        let mut hive = as_thread(&hub, &hive, t0);
+        titles.iter().map(|title| hive.created("thread.create", json!({ "title": title, "project": project, "role": role }))).collect()
+    };
+    let (launch, _) = member.project_with("Launch", json!({ "harness": "a-harness" }));
+    let peers = in_project(&mut member, &launch, &["Build", "Lint"]);
+    let (builder, linter) = (peers[0].clone(), peers[1].clone());
+    let (other, _) = member.project_with("Other", json!({ "harness": "a-harness" }));
+    let outsider = in_project(&mut member, &other, &["Elsewhere"]).remove(0);
+    let (vault, _) = member.project_with("Vault", json!({ "harness": "a-harness" }));
+    let sealed = member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let reach_of = |projects: &[&String]| json!({ "projects": { "kind": "only", "projects": projects }, "threads": { "kind": "none" } });
+    let bridge = member.created("place.add", json!({ "name": "Bridge box", "where": "away", "at_once": 1, "when_full": { "then": "queue" }, "reach": reach_of(&[&launch]) }));
+
+    let mut as_builder = as_thread(&hub, &builder, t0);
+    let mut as_linter = as_thread(&hub, &linter, t0);
+    let mut as_outsider = as_thread(&hub, &outsider, t0);
+    let started = as_builder.done("job.start", json!({ "thread": builder, "command": "cargo test", "place": bridge }));
+    let ask = started["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("no ask was raised: {started}")).to_owned();
+    let asked = member.ask_row(&ask);
+    let args = &asked["parts"][0]["spec"]["of"]["command"]["args"];
+    assert_eq!(args["place"], bridge.as_str(), "the premise: the job is asked for on the bridge: {asked}");
+    let job = args["id"].as_str().unwrap_or_else(|| panic!("no job id in the ask: {asked}")).to_owned();
+    // A job id no one asked for, of the same shape.
+    let never = "job_01JZ0000000000000000000099";
+
+    let read = |client: &mut Client, job: &str| client.ask(json!({ "do": "read", "name": "job.output", "args": { "job": job } }));
+    let waiting = |client: &mut Client, who: &str| {
+        let out = read(client, &job);
+        assert_eq!(out["ok"], true, "{who}: {out}");
+        assert_eq!(out["result"]["state"], "awaiting_approval", "{who}: {out}");
+        assert_eq!(out["result"]["ask"], ask.as_str(), "{who}: {out}");
+    };
+    let not_there = |client: &mut Client, who: &str| {
+        let out = read(client, &job);
+        assert_ne!(out["ok"], true, "{who} reads the job: {out}");
+        assert_eq!(words(&out, &job), words(&read(client, never), never), "{who}: told apart from a job no one asked for");
+        let said = out.to_string();
+        assert!(said.contains(&format!("job {job} does not exist")), "{who}: {said}");
+        for named in [ask.as_str(), bridge.as_str(), builder.as_str(), "not allowed"] {
+            assert!(!said.contains(named), "{who}: {named} is named: {said}");
+        }
+    };
+
+    // Open on both sides: the peer reads it; a thread of another open
+    // project sees the thread and is told it may not read its jobs.
+    waiting(&mut as_linter, "the project peer");
+    waiting(&mut member, "the member");
+    let out = read(&mut as_outsider, &job);
+    assert!(out.to_string().contains(&format!("not allowed to read job {job}")), "the premise: {out}");
+
+    // Bridged into the sealed compartment: work it covers still reads the
+    // job; open work it does not cover is told no job is there.
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": bridge }, "reach": reach_of(&[&launch, &vault]) }));
+    waiting(&mut as_linter, "the covered project peer");
+    waiting(&mut as_builder, "the thread that asked, covered");
+    waiting(&mut member, "the member");
+    not_there(&mut as_outsider, "open work the bridge does not cover");
+
+    // Kept for the sealed compartment alone: the thread that asked and its
+    // peer, which see each other and the thread it runs for, are told no
+    // job is there; the member still reads it as waiting.
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": bridge }, "reach": reach_of(&[&vault]) }));
+    for (client, who) in [(&mut as_linter, "the project peer"), (&mut as_builder, "the thread that asked"), (&mut as_outsider, "the other project's thread")] {
+        not_there(client, who);
+    }
+    waiting(&mut member, "the member");
     hub.stop().await;
 }

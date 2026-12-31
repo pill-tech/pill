@@ -3305,8 +3305,18 @@ async fn asked_job(record: &Record, sight: &Sight, asked: &pill_proto::reads::Jo
         .await
         .map_err(store_err)?;
     let Some((ask, part, start)) = found else { return Err(format!("job {job} does not exist")) };
-    // An ask raised by a thread the caller does not see is never named,
-    // nor whether it is there; then it reads as the job it would be.
+    // An ask the caller does not see, as `record.rows` decides it
+    // ([`ask_seen`]: its project, the thread that raised it, its items, and
+    // what its parts name, the job's place and thread among them, read
+    // across a sealed wall as the record's guard reads them), is never
+    // named, nor whether it is there; then it reads as the job it would be.
+    // Weighed before whether the caller may read the job, whose refusal
+    // would tell the ask is there.
+    let (reader, held) = (sight.clone(), ask.clone());
+    let seen = record.read(move |store| ask_seen(store, &reader, &held)).await.map_err(store_err)?;
+    if !seen {
+        return Err(format!("job {job} does not exist"));
+    }
     if let Some(raiser) = &ask.thread {
         seen_thread(record, sight, raiser).await.map_err(|_| format!("job {job} does not exist"))?;
     }
@@ -4368,11 +4378,14 @@ struct About {
     pr_links_seen: HashSet<String>,
     /// The machines, places and sandbox providers, and where each routine's
     /// turns run: what a run's error and a watcher's status are told by
-    /// ([`Seer::scrub_run`], [`Seer::scrub_watch`]).
+    /// ([`Seer::scrub_run`], [`Seer::scrub_watch`]), and, without the
+    /// routines, where a thread or a contact's assistant must run
+    /// ([`Seer::runs_at`]).
     machines: Machines,
 }
 
-/// Where work runs, as [`AboutNeeds::machines`] reads it.
+/// Where work runs, as [`AboutNeeds::machines`] reads it, or
+/// [`AboutNeeds::targets`] all but the routines' turns.
 #[derive(Default)]
 struct Machines {
     /// Whether what follows, down to `default`, is read ([`Machines::load`]).
@@ -4553,6 +4566,10 @@ struct AboutNeeds {
     things: bool,
     /// Where work runs ([`Machines`]).
     machines: bool,
+    /// Of [`AboutNeeds::machines`], what a target is weighed by alone
+    /// ([`Machines::load`], [`Seer::told_target`]): never where each
+    /// routine's turns run.
+    targets: bool,
 }
 
 impl AboutNeeds {
@@ -4576,6 +4593,7 @@ impl AboutNeeds {
             rules: true,
             things: true,
             machines: true,
+            targets: true,
         }
     }
 
@@ -4605,8 +4623,9 @@ impl AboutNeeds {
                 C::Places | C::Connections | C::GitAccounts => needs.channels = true,
                 C::Channels => (needs.channels, needs.places) = (true, true),
                 // Told only its handles, place and pre-approval that reach
-                // the caller ([`Seer::scrub_contact`]).
-                C::Contacts => (needs.channels, needs.places, needs.preapprovals) = (true, true, true),
+                // the caller, and where its assistant runs only where the
+                // caller is told of that ([`Seer::scrub_contact`]).
+                C::Contacts => (needs.channels, needs.places, needs.preapprovals, needs.targets) = (true, true, true, true),
                 // By the task and outcome its runs go to and the task its
                 // last run filed ([`Seer::sees_routine`]): one not read
                 // would read as gone, and so as holding nothing.
@@ -4617,8 +4636,9 @@ impl AboutNeeds {
                 // ([`Seer::hide_unseen_routines`]), each decided as a
                 // routine's own row is.
                 // Its place only where that place reaches the caller
-                // ([`Seer::place`]).
-                C::Threads => (needs.routines, needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.places) = (true, true, true, true, true, true),
+                // ([`Seer::place`]), and where it must run only where the
+                // caller is told of that ([`Seer::runs_at`]).
+                C::Threads => (needs.routines, needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.places, needs.targets) = (true, true, true, true, true, true, true),
                 // By the threads holding it ([`Seer::runner`]), told only
                 // the lines of its reach that reach the caller
                 // ([`Seer::scrub_reach`]).
@@ -4804,6 +4824,8 @@ impl About {
         }
         if needs.machines {
             about.machines = Machines::read(store, &about.routines)?;
+        } else if needs.targets {
+            about.machines.load(store)?;
         }
         if needs.remembered {
             about.remembered = store.remembered_by_project()?.into_iter().map(|(project, since)| (project.to_string(), since)).collect();
@@ -4916,9 +4938,10 @@ impl About {
     }
 
     /// What a thread's sight of these thread and job rows reads beside them
-    /// ([`Seer::see`]), and no more: each place, and the routines the rows
-    /// name anywhere, with the tasks and outcomes those run for and the
-    /// threads that owe those tasks ([`Seer::sees_routine`]). A routine, task
+    /// ([`Seer::see`]), and no more: each place, machine and sandbox
+    /// provider, and the routines the rows name anywhere, with the tasks and
+    /// outcomes those run for and the threads that owe those tasks
+    /// ([`Seer::sees_routine`]). A routine, task
     /// or thread that is not there is left out, as [`About::read_for`]
     /// leaves it.
     fn beside(store: &SqliteStore, rows: &[Value]) -> Result<About, StoreError> {
@@ -4932,7 +4955,7 @@ impl About {
                 _ => {}
             }
         }
-        let mut about = About::read_for(store, AboutNeeds { places: true, ..AboutNeeds::default() })?;
+        let mut about = About::read_for(store, AboutNeeds { places: true, targets: true, ..AboutNeeds::default() })?;
         let mut named = HashSet::new();
         rows.iter().for_each(|row| routines_named(row, &mut named));
         for id in named {
@@ -5732,6 +5755,43 @@ impl<'a> Seer<'a> {
         self.member() || self.about.places.get(place).is_some_and(|(reach, node)| node.as_ref().is_none_or(|node| self.sight.machines.contains(node)) && self.sight.reached(reach))
     }
 
+    /// Whether where something runs (`RunsAt`: a contact's assistant, a
+    /// thread's hard pin) may be named to the caller: a place only where it
+    /// reaches the caller ([`Seer::place`]); a node only where the caller is
+    /// told of that machine ([`Sight::machine`]); a node's Isolated VM or a
+    /// sandbox provider only where the caller is told of it as a target
+    /// ([`Seer::told_target`]: by the machine, or the VM's or the provider's
+    /// own reach). One not there, or not read, is named to no thread; the
+    /// member is told every one.
+    fn runs_at(&self, at: &pill_proto::RunsAt) -> bool {
+        if self.member() {
+            return true;
+        }
+        match at {
+            pill_proto::RunsAt::Place(place) => self.place(place.as_str()),
+            pill_proto::RunsAt::Node(node) => self.sight.machine(node),
+            pill_proto::RunsAt::Vm(node) => self.told_target(&ExecTarget::Vm { node: node.clone() }),
+            pill_proto::RunsAt::Sandbox(provider) => self.told_target(&ExecTarget::Sandbox { provider: provider.clone() }),
+        }
+    }
+
+    /// A row's `runs_at` named only where [`Seer::runs_at`] says so: none
+    /// or null is left as it is; a value that is not a `RunsAt` fails
+    /// closed and goes. The member reads it as it is.
+    fn drop_unseen_runs_at(&self, row: &mut Value) {
+        if self.member() {
+            return;
+        }
+        let Some(fields) = row.as_object_mut() else { return };
+        let unseen = match fields.get("runs_at") {
+            None | Some(Value::Null) => false,
+            Some(at) => !matches!(serde_json::from_value::<pill_proto::RunsAt>(at.clone()), Ok(at) if self.runs_at(&at)),
+        };
+        if unseen {
+            fields.remove("runs_at");
+        }
+    }
+
     /// Whether the caller sees a playbook named by its id, as the record's
     /// `Viewer::sees_playbook` has it: a project's by its project, the
     /// workspace's from open work only ([`Sight::sees_unowned`]), and one
@@ -5817,9 +5877,10 @@ impl<'a> Seer<'a> {
 
     /// A contact the caller sees, as it is told it: only its handles, a
     /// group's people, its own ways on a line and its linked agent's
-    /// handles on lines that reach it; its place and where its assistant
-    /// runs only where that place reaches it; and the pre-approval it was
-    /// approved by only where that line does.
+    /// handles on lines that reach it; its place only where that place
+    /// reaches it, and where its assistant runs only where it is told of
+    /// that ([`Seer::runs_at`]); and the pre-approval it was approved by
+    /// only where that line does.
     fn scrub_contact(&self, contact: &mut pill_proto::Contact) {
         contact.addresses.retain(|a| self.channel(&a.channel));
         contact.members.retain(|m| self.channel(&m.channel));
@@ -5828,7 +5889,7 @@ impl<'a> Seer<'a> {
             contact.place = None;
         }
         if let Some(access) = contact.access.as_mut() {
-            if matches!(&access.runs_at, Some(pill_proto::RunsAt::Place(p)) if !self.place(p.as_str())) {
+            if access.runs_at.as_ref().is_some_and(|at| !self.runs_at(at)) {
                 access.runs_at = None;
             }
             if let Some(agent) = access.agent.as_mut() {
@@ -5900,9 +5961,13 @@ impl<'a> Seer<'a> {
                     self.hide_unseen_routines(&mut row);
                     // The place it runs on and the place it is pinned to are
                     // each named only where that place reaches the caller, as
-                    // a channel's is ([`Seer::place`]).
+                    // a channel's is ([`Seer::place`]); and where it must run
+                    // (`runs_at`) only where the caller is told of that
+                    // place, machine, VM or sandbox provider, as a contact's
+                    // assistant's is ([`Seer::runs_at`]).
                     drop_unseen_id(&mut row, "place", |place| self.place(place));
                     drop_unseen_id(&mut row, "pinned_place", |place| self.place(place));
+                    self.drop_unseen_runs_at(&mut row);
                     self.scrub_last_turn(&mut row);
                     true
                 } else if !id.is_empty() && self.granted_threads.contains(id) {
@@ -5915,8 +5980,13 @@ impl<'a> Seer<'a> {
             // Seen where it reaches the caller, told only what of its reach
             // the caller sees (a project, compartment, thread or line past a
             // wall is not named), and, of a channel, the place that runs it
-            // only where that place reaches the caller too.
-            C::Channels | C::Places | C::Connections | C::GitAccounts => match serde_json::from_value::<Reach>(row["reach"].clone()) {
+            // only where that place reaches the caller too. A resource is
+            // seen by its reach as an account or a place is
+            // (`Viewer::resource_seen`): one kept for other work, across a
+            // sealed wall either way, is not there; seen, it is told only
+            // the holders the caller sees. The one place a row's own
+            // `reach` is scrubbed.
+            C::Channels | C::Places | C::Connections | C::GitAccounts | C::Resources => match serde_json::from_value::<Reach>(row["reach"].clone()) {
                 Ok(mut reach) => {
                     // A place on a machine names it: seen only by a thread
                     // told of that machine (one in an Isolated VM is told of
@@ -5935,6 +6005,11 @@ impl<'a> Seer<'a> {
                         }
                         if collection == C::Places {
                             self.scrub_node_tools(&mut row);
+                        }
+                        if collection == C::Resources {
+                            let holders: Vec<Value> = row["holders"].as_array().cloned().unwrap_or_default();
+                            let kept: Vec<Value> = holders.into_iter().filter(|h| self.runner(&h["by"])).collect();
+                            row["holders"] = Value::Array(kept);
                         }
                         // The thread that made a connection, and each one
                         // that wrote a version of its reader, named only
@@ -6086,26 +6161,6 @@ impl<'a> Seer<'a> {
                 let releasing = if row["releases"]["kind"] == "item" { row["releases"]["item"].as_str() } else { None };
                 self.sees_hold(id, releasing)
             }
-            // A resource is seen by its reach, as an account or a place is
-            // (`Viewer::resource_seen`): one kept for other work, across a
-            // sealed wall either way, is not there. Seen, it is told with
-            // only what of its reach the caller sees (a project,
-            // compartment, thread or line past a wall is not named) and
-            // only the holders the caller sees.
-            C::Resources => match serde_json::from_value::<Reach>(row["reach"].clone()) {
-                Ok(mut reach) => {
-                    let seen = self.sight.reached(&reach);
-                    if seen {
-                        self.scrub_reach(&mut reach);
-                        row["reach"] = serde_json::to_value(&reach).unwrap_or(Value::Null);
-                        let holders: Vec<Value> = row["holders"].as_array().cloned().unwrap_or_default();
-                        let kept: Vec<Value> = holders.into_iter().filter(|h| self.runner(&h["by"])).collect();
-                        row["holders"] = Value::Array(kept);
-                    }
-                    seen
-                }
-                Err(_) => false,
-            },
             // A wake by what it wakes, told the routine whose run it was
             // set for only where the caller sees it
             // ([`Seer::hide_unseen_routine_ids`]).
@@ -13198,6 +13253,178 @@ mod thread_refs {
         assert!(other.get("node").is_none(), "{other}");
     }
 
+    /// A thread row seen names where it must run (`runs_at`) as a
+    /// contact's assistant is told it ([`Seer::scrub_contact`]): a place
+    /// only where that place reaches the reader (one that does not, one on a
+    /// machine the reader is not told of, or one not there, goes); a node, a
+    /// VM or a sandbox provider only where the reader is told of it
+    /// (`a_runs_at_names_a_machine_a_vm_or_a_provider_only_to_a_reader_told_of_it`);
+    /// none or null left as it is; a value that is no `RunsAt` fails closed.
+    /// The member reads it whole.
+    #[test]
+    fn a_seen_threads_runs_at_names_a_place_only_where_it_reaches_its_reader() {
+        const KEPT_PLACE: &str = "plc_01JD0000000000000000000003";
+        const NO_MACHINES: &str = "plc_01JD0000000000000000000004";
+        const UNTOLD_PLACE: &str = "plc_01JD0000000000000000000005";
+        const NODE: &str = "nod_01JD0000000000000000000001";
+        const UNTOLD_NODE: &str = "nod_01JD0000000000000000000002";
+        const PROVIDER: &str = "sbx_01JD0000000000000000000001";
+        let mut about = about();
+        let (told_node, untold_node) = (pill_proto::NodeId::parse(NODE).unwrap(), pill_proto::NodeId::parse(UNTOLD_NODE).unwrap());
+        about.machines = Machines { loaded: true, nodes: vec![node_row(NODE, None)], providers: vec![provider_row(PROVIDER, None)], ..Machines::default() };
+        about.places = HashMap::from([
+            (PLACE.to_owned(), (Reach::everywhere(), Some(told_node.clone()))),
+            (NO_MACHINES.to_owned(), (Reach::everywhere(), None)),
+            (UNTOLD_PLACE.to_owned(), (Reach::everywhere(), Some(untold_node))),
+            (KEPT_PLACE.to_owned(), (Reach::nowhere(), None)),
+        ]);
+        let mut sight = sight(&[ME, PEER]);
+        sight.reaching = Some(Reaching::work(ReachCtx::project(None, None)));
+        sight.machines = HashSet::from([told_node]);
+        let seer = Seer::new(&sight, &about);
+        let told = |runs_at: Option<Value>| {
+            let mut row = json!({ "id": PEER, "title": "Seen" });
+            if let Some(at) = runs_at {
+                row["runs_at"] = at;
+            }
+            seer.see(RowCollection::Threads, row).expect("the peer is seen")
+        };
+        // A place that reaches it, and a machine, its VM and a provider it
+        // is told of, are named.
+        for kept in [format!("place:{PLACE}"), format!("place:{NO_MACHINES}"), format!("node:{NODE}"), format!("vm:{NODE}"), format!("sandbox:{PROVIDER}")] {
+            assert_eq!(told(Some(json!(kept)))["runs_at"], json!(kept), "{kept}: named");
+        }
+        // A place that does not reach it, one on a machine it is not told
+        // of, that machine itself, one not there, and what is no `RunsAt`
+        // (fails closed) go, the row still seen.
+        for dropped in [
+            json!(format!("place:{KEPT_PLACE}")),
+            json!(format!("place:{UNTOLD_PLACE}")),
+            json!(format!("node:{UNTOLD_NODE}")),
+            json!(format!("place:{GHOST_PLACE}")),
+            json!(KEPT_PLACE),
+            json!(""),
+            json!("place:"),
+            json!("all:x"),
+            json!(7),
+            json!({ "place": PLACE }),
+            json!([format!("place:{PLACE}")]),
+        ] {
+            let row = told(Some(dropped.clone()));
+            assert!(row.get("runs_at").is_none(), "{dropped}: {row}");
+            assert_eq!(row["id"], PEER, "{row}");
+        }
+        // None, or null, is left as it is.
+        assert!(told(None).get("runs_at").is_none());
+        assert_eq!(told(Some(Value::Null)).get("runs_at"), Some(&Value::Null));
+        // Weighed apart from its place and pinned place.
+        let row = seer
+            .see(RowCollection::Threads, json!({ "id": PEER, "title": "Seen", "place": PLACE, "pinned_place": PLACE, "runs_at": format!("place:{KEPT_PLACE}") }))
+            .expect("seen");
+        assert_eq!((row.get("place"), row.get("pinned_place"), row.get("runs_at")), (Some(&json!(PLACE)), Some(&json!(PLACE)), None), "{row}");
+        assert!(!row.to_string().contains(KEPT_PLACE), "{row}");
+        // The member reads every one of them as it is.
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        for at in [json!(format!("place:{KEPT_PLACE}")), json!(format!("place:{GHOST_PLACE}")), json!(format!("node:{UNTOLD_NODE}")), json!(7), json!("all:x"), Value::Null] {
+            let row = json!({ "id": PEER, "title": "Seen", "runs_at": at });
+            assert_eq!(Seer::new(&member, &about).see(RowCollection::Threads, row.clone()), Some(row));
+        }
+    }
+
+    /// A machine's row, its Isolated VM's own reach as given.
+    fn node_row(id: &str, vm_reach: Option<Reach>) -> pill_proto::Node {
+        serde_json::from_value(json!({ "id": id, "name": "A machine", "public_key": "", "vm_reach": vm_reach, "rev": 1, "created_rev": 1 })).unwrap()
+    }
+
+    /// A sandbox provider's row, its own reach as given.
+    fn provider_row(id: &str, reach: Option<Reach>) -> pill_proto::SandboxProvider {
+        serde_json::from_value(json!({ "id": id, "name": "A provider", "kind": "custom", "plugin": "/opt/a-provider", "added_at": 1, "reach": reach })).unwrap()
+    }
+
+    /// Where a thread must run and where a contact's assistant runs name a
+    /// machine only to a reader told of it (one in an Isolated VM is told of
+    /// none), a machine's Isolated VM only to one told of the machine or
+    /// reached by that VM, and a sandbox provider only to one it reaches: one
+    /// untold, revoked or not there goes, the row still seen. A contact's
+    /// conversation is told none of them, and where the machines are not read
+    /// it fails closed. The member reads every one (#98380 P1-1).
+    #[test]
+    fn a_runs_at_names_a_machine_a_vm_or_a_provider_only_to_a_reader_told_of_it() {
+        // Told of; untold, its place and so its VM kept for nowhere; untold,
+        // its VM alone kept for everywhere; revoked; and never there.
+        const TOLD: &str = "nod_01JD0000000000000000000001";
+        const UNTOLD: &str = "nod_01JD0000000000000000000002";
+        const VM_ALONE: &str = "nod_01JD0000000000000000000003";
+        const REVOKED: &str = "nod_01JD0000000000000000000004";
+        const NO_NODE: &str = "nod_01JD0000000000000000000005";
+        // With no reach of its own; kept for everywhere; for nowhere; and
+        // never there.
+        const OPEN: &str = "sbx_01JD0000000000000000000001";
+        const REACHED: &str = "sbx_01JD0000000000000000000002";
+        const KEPT: &str = "sbx_01JD0000000000000000000003";
+        const NO_PROVIDER: &str = "sbx_01JD0000000000000000000004";
+        let place: pill_proto::Place = serde_json::from_value(json!({
+            "id": PLACE, "name": "Its place", "node": UNTOLD, "where": "away", "at_once": 1, "when_full": { "then": "queue" }, "state": "on", "reach": Reach::nowhere(), "rev": 1, "created_rev": 1,
+        }))
+        .unwrap();
+        let mut read = about();
+        read.machines = Machines {
+            loaded: true,
+            nodes: vec![
+                node_row(TOLD, None),
+                node_row(UNTOLD, None),
+                node_row(VM_ALONE, Some(Reach::everywhere())),
+                pill_proto::Node { revoked: true, ..node_row(REVOKED, Some(Reach::everywhere())) },
+            ],
+            places: vec![place],
+            providers: vec![provider_row(OPEN, None), provider_row(REACHED, Some(Reach::everywhere())), provider_row(KEPT, Some(Reach::nowhere()))],
+            ..Machines::default()
+        };
+        let unread = about();
+
+        let every: Vec<String> = [TOLD, UNTOLD, VM_ALONE, REVOKED, NO_NODE]
+            .iter()
+            .flat_map(|node| [format!("node:{node}"), format!("vm:{node}")])
+            .chain([OPEN, REACHED, KEPT, NO_PROVIDER].iter().map(|provider| format!("sandbox:{provider}")))
+            .collect();
+        let work = |machines: &[&str]| {
+            let mut sight = sight(&[ME, PEER]);
+            sight.unowned = true;
+            sight.reaching = Some(Reaching::work(ReachCtx::project(None, None)));
+            sight.machines = machines.iter().map(|node| pill_proto::NodeId::parse(node).unwrap()).collect();
+            sight
+        };
+        let mut conversation = work(&[]);
+        let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": "A contact", "contact_tier": "trusted", "line": "iMessage" });
+        conversation.thread = Some(Thread { assistant: Some(serde_json::from_value(tag).unwrap()), ..me() });
+        assert!(conversation.thread.as_ref().unwrap().contact_conversation(), "the premise");
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+
+        let by_reach = [format!("vm:{TOLD}"), format!("vm:{VM_ALONE}"), format!("sandbox:{OPEN}"), format!("sandbox:{REACHED}")];
+        let on_the_machine: Vec<String> = [format!("node:{TOLD}")].into_iter().chain(by_reach.clone()).collect();
+        for (who, sight, about, named) in [
+            ("told of the machine", work(&[TOLD]), &read, on_the_machine),
+            ("in an Isolated VM", work(&[]), &read, by_reach.to_vec()),
+            ("a contact's conversation", conversation, &read, Vec::new()),
+            ("told of the machine, the machines not read", work(&[TOLD]), &unread, vec![format!("node:{TOLD}"), format!("vm:{TOLD}")]),
+            ("the member", member, &read, every.clone()),
+        ] {
+            let seer = Seer::new(&sight, about);
+            for at in &every {
+                let kept = named.contains(at).then(|| json!(at));
+                let thread = seer.see(RowCollection::Threads, json!({ "id": PEER, "title": "Seen", "runs_at": at })).unwrap_or_else(|| panic!("{who}: the thread is seen"));
+                assert_eq!(thread.get("runs_at").cloned(), kept, "{who}, a thread's {at}: {thread}");
+                assert_eq!(thread["id"], PEER, "{who}: {thread}");
+
+                let access = pill_proto::assistant::ContactAccess { tier: pill_proto::Tier::Trusted, runs_at: Some(at.parse().unwrap()), ..Default::default() };
+                let contact = json!({ "id": "ctc_01JD0000000000000000000001", "name": "A friend", "access": access, "rev": 1, "created_rev": 1 });
+                let contact = seer.see(RowCollection::Contacts, contact).unwrap_or_else(|| panic!("{who}: the contact is seen"));
+                assert_eq!(contact["access"].get("runs_at").filter(|at| !at.is_null()).cloned(), kept, "{who}, a contact's {at}: {contact}");
+                assert_eq!(contact["access"]["tier"], "trusted", "{who}: {contact}");
+            }
+        }
+    }
+
     /// A thread row naming `other` in every field that names a thread.
     fn naming(other: &str) -> Value {
         json!({
@@ -14562,6 +14789,97 @@ mod sight_among_parity {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every collection whose rows carry a reach (a top-level `reach`, as
+    /// its row type's schema says it) is read by it at the one site that
+    /// scrubs a row's own reach ([`Seer::scrub_reach`]); a newly added one
+    /// breaks this test until it is named here. A reach bridged across a
+    /// sealed wall (an open and a sealed project, an open thread and a
+    /// sealed helper outside projects) is seen from both sides, and each is
+    /// told only its own side's ids, never one past the wall (#12887).
+    #[test]
+    fn every_reach_bearing_collection_names_nothing_past_a_sealed_wall_to_either_side() {
+        use RowCollection as C;
+        // Every collection, read from `record.rows`' own schema so none is
+        // left out.
+        fn names(schema: &Value, into: &mut Vec<String>) {
+            match schema {
+                Value::Object(map) => {
+                    for (key, value) in map {
+                        match (key.as_str(), value) {
+                            ("enum", Value::Array(values)) => into.extend(values.iter().filter_map(Value::as_str).map(str::to_owned)),
+                            ("const", Value::String(name)) => into.push(name.clone()),
+                            _ => names(value, into),
+                        }
+                    }
+                }
+                Value::Array(values) => values.iter().for_each(|value| names(value, into)),
+                _ => {}
+            }
+        }
+        let spec = pill_proto::reads::reads().into_iter().find(|spec| spec.name == "record.rows").expect("record.rows");
+        let mut found = Vec::new();
+        names(&spec.args["$defs"]["RowCollection"], &mut found);
+        found.sort();
+        found.dedup();
+        let every: Vec<RowCollection> = found.iter().map(|name| serde_json::from_value(json!(name)).unwrap_or_else(|_| panic!("{name} is no collection"))).collect();
+        assert_eq!(every.len(), 47, "{found:?}");
+        // A guard on the schema read: a new collection breaks this match too.
+        for collection in &every {
+            match collection {
+                C::Projects | C::Outcomes | C::Items | C::Asks | C::Roles | C::Playbooks | C::Rules | C::Routines | C::Channels | C::Contacts | C::Devices | C::Members | C::Places
+                | C::Pages | C::Notices | C::Nodes | C::Models | C::Harnesses | C::Connections | C::Resources | C::Holds | C::Compartments | C::GitAccounts | C::Wakes | C::Threads
+                | C::Skills | C::McpServers | C::Decisions | C::IntegrationConnections | C::IntegrationProfiles | C::IntegrationAccess | C::IntegrationThreadGrants
+                | C::IntegrationAccessRequests | C::Workspace | C::Health | C::Sources | C::Plugins | C::ChannelRules | C::PrLinks | C::Jobs | C::Runs | C::QueueEntries | C::SignIns
+                | C::Things | C::ItemThings | C::RuleUses | C::Snippets => {}
+            }
+        }
+        // Of them, those whose row type has a top-level `reach`.
+        let mut reaching: Vec<RowCollection> = every.into_iter().filter(|c| c.row_keys().0.iter().any(|k| k == "reach")).collect();
+        reaching.sort_by_key(|c| format!("{c:?}"));
+        assert_eq!(reaching, [C::Channels, C::Connections, C::GitAccounts, C::Places, C::Resources], "a collection carrying a reach is not weighed here");
+
+        let dir = std::env::temp_dir().join(format!("pill-reach-walls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let open = r.member("project.create", json!({ "name": "Spring launch" }));
+        let sealed = r.member("project.create", json!({ "name": "Client A" }));
+        let compartment = r.member("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+        r.member("project.set_compartment", json!({ "project": sealed, "compartment": compartment }));
+        let planning = r.member("thread.create", json!({ "project": open, "title": "Planning" }));
+        let secret = r.member("thread.create", json!({ "project": sealed, "title": "Client figures" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let sealed_helper = r.member("thread.create", json!({ "title": "Client side notes", "parent": { "thread": secret, "as": "helper" } }));
+        let bridged = Reach {
+            threads: pill_proto::ThreadReach::Only { threads: [&home, &sealed_helper].iter().map(|t| ThreadId::parse(t).unwrap()).collect() },
+            ..only(&[open.as_str(), sealed.as_str()])
+        };
+        let about = About::read(&r.store).unwrap();
+        // Each side: its thread, its own ids, and the ids past its wall.
+        let sides: [(&String, &[&String], &[&String]); 2] =
+            [(&planning, &[&open, &home], &[&sealed, &sealed_helper, &compartment]), (&secret, &[&sealed, &sealed_helper], &[&open, &home, &planning])];
+        for (reader, own, past) in sides {
+            let sight = sight_of(&r.store, r.thread(reader)).unwrap();
+            let seer = Seer::new(&sight, &about);
+            for collection in &reaching {
+                let row = json!({ "id": format!("{collection:?}-bridged"), "name": "Bridged", "reach": bridged, "holders": [] });
+                let told = seer.see(*collection, row).unwrap_or_else(|| panic!("{reader} reads the bridged {collection:?} row"));
+                let words = told.to_string();
+                for id in own {
+                    assert!(words.contains(id.as_str()), "{reader} reading {collection:?}: its own side's {id} is not named: {told}");
+                }
+                for id in past {
+                    assert!(!words.contains(id.as_str()), "{reader} reading {collection:?}: {id} past the wall is named: {told}");
+                }
+                assert!(serde_json::from_value::<Reach>(told["reach"].clone()).is_ok(), "{collection:?}: told a reach that is no reach: {told}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_threads_sight_is_told_alike_by_the_threads_named_and_by_the_whole_record() {
         let dir = std::env::temp_dir().join(format!("pill-sight-among-{}", std::process::id()));
@@ -14723,11 +15041,49 @@ mod sight_among_parity {
         r.change::<Thread>(&copy, move |t| {
             t.place = Some(sealed_place.parse().unwrap());
             t.pinned_place = Some(sealed_place.parse().unwrap());
+            t.runs_at = Some(RunsAt::Place(sealed_place.parse().unwrap()));
         });
         r.change::<Thread>(&handoff, move |t| {
             t.place = Some(open_place.parse().unwrap());
             t.pinned_place = Some(open_place.parse().unwrap());
+            t.runs_at = Some(RunsAt::Place(open_place.parse().unwrap()));
         });
+        // An open thread that must run, and an open contact whose assistant
+        // runs, at a machine, its Isolated VM and a sandbox provider: each
+        // once at one open to all, and once at one kept for the sealed
+        // project.
+        let (open_node, sealed_node) = ("nod_01M9A5T4XQ0S44Q5BAK8E00920", "nod_01M9A5T4XQ0S44Q5BAK8E00921");
+        let (open_provider, sealed_provider) = ("sbx_01M9A5T4XQ0S44Q5BAK8E00922", "sbx_01M9A5T4XQ0S44Q5BAK8E00923");
+        for (node, place, name, reach) in [
+            (open_node, "plc_01M9A5T4XQ0S44Q5BAK8E00924", "Shared Mac", Reach::everywhere()),
+            (sealed_node, "plc_01M9A5T4XQ0S44Q5BAK8E00925", "Vault Mac", only(&[sealed.as_str()])),
+        ] {
+            r.put::<pill_proto::Node>(&serde_json::from_value(json!({ "id": node, "name": name, "public_key": "", "rev": 1, "created_rev": 1 })).unwrap());
+            r.put(&pill_proto::Place { node: Some(node.parse().unwrap()), ..place_reaching(place, name, &reach) });
+        }
+        let kept_for = only(&[sealed.as_str()]);
+        r.change::<Workspace>(WORKSPACE_KEY, move |workspace| {
+            for (id, reach) in [(open_provider, None), (sealed_provider, Some(kept_for))] {
+                workspace.sandbox_providers.push(serde_json::from_value(json!({ "id": id, "name": "A provider", "kind": "custom", "plugin": "/opt/a-provider", "added_at": 1, "reach": reach })).unwrap());
+            }
+        });
+        let mut run_at: Vec<(String, String, String, bool)> = Vec::new();
+        for (at, told) in [
+            (format!("node:{open_node}"), true),
+            (format!("node:{sealed_node}"), false),
+            (format!("vm:{open_node}"), true),
+            (format!("vm:{sealed_node}"), false),
+            (format!("sandbox:{open_provider}"), true),
+            (format!("sandbox:{sealed_provider}"), false),
+        ] {
+            let thread = r.member("thread.create", json!({ "project": open, "title": "Must run somewhere" }));
+            let contact = r.member("contact.add", json!({ "name": format!("Runs at {}", run_at.len()), "projects": [open] }));
+            let pin: RunsAt = at.parse().unwrap();
+            let its = pin.clone();
+            r.change::<Thread>(&thread, move |t| t.runs_at = Some(its));
+            r.change::<pill_proto::Contact>(&contact, move |c| c.access = Some(pill_proto::assistant::ContactAccess { tier: Tier::Trusted, runs_at: Some(pin), ..Default::default() }));
+            run_at.push((at, thread, contact, told));
+        }
         let mut made = 0u32;
         let mut routine = |r: &Rec, name: &str, change: &dyn Fn(&mut pill_proto::Routine)| {
             made += 1;
@@ -14966,7 +15322,40 @@ mod sight_among_parity {
             assert!(thread_told(&copy).get(key).is_none(), "{key}: the sealed place is named to open work");
             assert_eq!(thread_told(&handoff)[key], open_place, "{key}: the open place is named");
         }
+        assert!(thread_told(&copy).get("runs_at").is_none(), "runs_at: the sealed place is named to open work");
+        assert_eq!(thread_told(&handoff)["runs_at"], format!("place:{open_place}"), "runs_at: the open place is named");
         assert!(!thread_told(&copy).to_string().contains(sealed_place), "the sealed place is named to open work");
+
+        // Where a thread must run, and where a contact's assistant runs: a
+        // machine, its VM and a provider open to all are named to open work,
+        // those kept for the sealed project are not, whichever way the row
+        // is read (every row of the collection, or a page by its keys).
+        let paged = About::beside(&r.store, &thread_rows).unwrap();
+        let contact_rows = rows_of(&r.store, RowCollection::Contacts).unwrap();
+        let of_contacts = About::read_for(&r.store, AboutNeeds::of(RowCollection::Contacts, false, false)).unwrap();
+        assert!([&about, &paged, &of_contacts].iter().all(|about| about.machines.loaded && about.machines.turns.is_empty()), "the machines are read, never where each routine's turns run");
+        for (at, thread, contact, told) in &run_at {
+            let kept = told.then(|| json!(at));
+            let id = at.split_once(':').unwrap().1;
+            for (about, how) in [(&about, "every thread read"), (&paged, "a page by its keys")] {
+                let row = thread_rows.iter().find(|row| row["id"] == thread.as_str()).cloned().expect("its row");
+                let row = Seer::new(&sight, about).see(RowCollection::Threads, row).expect("an open thread");
+                assert_eq!(row.get("runs_at").cloned(), kept, "{how}: {row}");
+                assert_eq!(row.to_string().contains(id), *told, "{how}: {row}");
+            }
+            let row = contact_rows.iter().find(|row| row["id"] == contact.as_str()).cloned().expect("its row");
+            let row = Seer::new(&sight, &of_contacts).see(RowCollection::Contacts, row).expect("an open contact");
+            assert_eq!(row["access"].get("runs_at").filter(|at| !at.is_null()).cloned(), kept, "{row}");
+            assert_eq!(row.to_string().contains(id), *told, "{row}");
+        }
+        // A page of threads read by its keys tells every caller what every
+        // map read whole does.
+        let all = About::read(&r.store).unwrap();
+        for caller in callers {
+            let sight = sight_of(&r.store, r.thread(caller)).unwrap();
+            let seen = |about: &About| thread_rows.iter().cloned().filter_map(|row| Seer::new(&sight, about).see(RowCollection::Threads, row)).collect::<Vec<_>>();
+            assert_eq!(seen(&paged), seen(&all), "{caller} reading a page of threads");
+        }
 
         // A thread of work is held from the assistant's, and the open
         // project's from the sealed one's: by the threads named as by the whole.
