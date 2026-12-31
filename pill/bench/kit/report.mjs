@@ -67,6 +67,10 @@ export const RESULTS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "
  * that read a call's arguments (`gradeF3`, `gradeF7` in way/scenarios/faults/faults.mjs) have them. The follow-up to it
  * reads each Codex session file once, not once per link to it, and only those of the run's own threads, so another Pill
  * thread's calls no longer reach these criteria. Codex rows from before either are not comparable on them.
+ * And one within 1.1.0, the version and `extractor_hash` (ca884940be28c3f3) unmoved: 8d1b9c13 added `item_update`, and with
+ * it `A1.item.rewrite-spec`, so `--suite core` went from 393 scenarios to 394 (`--suite all` from 417 to 418). `--compare`
+ * against an earlier 1.1.0 report of 393 scenarios leaves it out of its cost pairs and compares Track A1 totals over one
+ * more scenario: for those totals, prefer a fresh 394-scenario baseline.
  */
 export const BENCH_VERSION = "1.1.0";
 
