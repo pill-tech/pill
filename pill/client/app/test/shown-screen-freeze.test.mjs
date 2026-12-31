@@ -148,8 +148,12 @@ test("a Deliverable's page says what is above it for the screen shown, never for
 
 test("a View's route.set writes the address only while it is still the View's own", () => {
   const v = source("views/ViewScreen.tsx");
-  assert.match(v, /set: \(p\) => \{\s*(?:\/\/[^\n]*\s*)*if \(gone \|\| !onThisView\(\)\) return;\s*replacePlace\(viewPlace\(v\(\), p\)\);\s*\},/);
-  assert.match(v, /const onThisView = \(\): boolean => \{\s*const here = untrack\(place\);\s*const view = untrack\(v\);\s*return here\.screen\.kind === "view" && here\.screen\.slug === view\.slug && here\.project === \(view\.project \?\? null\);\s*\};/);
+  assert.match(v, /set: \(p\) => \{\s*(?:\/\/[^\n]*\s*)*if \(gone \|\| !onThisView\(\)\) return;\s*replacePlace\(viewPlace\(v\(\), p, untrack\(customizing\)\)\);\s*\},/);
+  assert.match(v, /const onThisView = \(\): boolean => isThisView\(untrack\(place\)\);/, "asked of the live address");
+  assert.match(v, /const isThisView = \(p: Place \| null\): boolean => \{\s*const view = untrack\(v\);\s*return p\?\.screen\.kind === "view" && p\.screen\.slug === view\.slug && p\.project === \(view\.project \?\? null\);\s*\};/);
+  // Its one other write over the address (the Customize panel opened or closed) asks the same first.
+  assert.match(v, /if \(!same && onThisView\(\) && !pressedSinceStep\(\)\) return replacePlace\(viewPlace\(untrack\(v\), routeWas, panel\)\);/);
+  assert.equal(v.split("replacePlace(").length - 1, 2, "no other write over the address");
   assert.doesNotMatch(v, /set: \(p\) => replacePlace\(/);
 });
 
