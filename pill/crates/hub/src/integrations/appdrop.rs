@@ -18,7 +18,7 @@
 //!   saved only once the upload succeeded; opened only inside the hub's own
 //!   calls to AppDrop; never in an answer, a frame or a log.
 //! - **One server.** Every call goes to [`APPDROP_ORIGIN`] (a test alone
-//!   names another, [`with_origin`]), never through a redirect (the hub's
+//!   names another, `with_origin`), never through a redirect (the hub's
 //!   client follows none, and a 3xx is refused).
 //! - **Held to the thread's access.** Each tool needs AppDrop connected and
 //!   on, the thread to use it at `standard` (publishing) or `read_only`

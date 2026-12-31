@@ -8363,26 +8363,26 @@ pub fn seed(path: &Path, node: &NodeId, threads: &[ThreadId], pieces_each: u64, 
 ///   compaction, a handoff, a note: `m<block>`), and an ask or a page shown
 ///   inline (`e<id>`), whose title the record holds.
 /// - `piece_fts2`: its words (FTS5, `unicode61 remove_diacritics 2`) in
-///   overlapping chunks of [`CHUNK`] bytes, each by its `said` row's id and
-///   its number ([`chunk_rowid`]), with the thread's token (`t_tok`,
+///   overlapping chunks of [`said::CHUNK`] bytes, each by its `said` row's id and
+///   its number ([`said::chunk_rowid`]), with the thread's token (`t_tok`,
 ///   `t<thread's number>`) so one thread's words are found without reading
 ///   any other's, and the parts of its camelCase words (`alt`).
 /// - `long_fts2`: the distinct words of each Memory entry of more than one
-///   chunk, by its `said2` id ([`distinct_words`]; contentless: the words
+///   chunk, by its `said2` id (`distinct_words`; contentless: the words
 ///   alone), so words far apart in one long entry are found together by the
-///   index's own AND ([`entry_cte`]), each word's list a row an entry long.
+///   index's own AND (`entry_cte`), each word's list a row an entry long.
 ///   Written once an entry is whole, never while it streams:
 ///   an entry that grows is marked in `long_due2` and its row is made again
-///   once it stops ([`settle_long`]); until then its chunks find it.
+///   once it stops (`settle_long`); until then its chunks find it.
 ///   `said2.long` says the row is this hub's, made for the entry as it is.
 /// - `said_upto2`: the last piece of each thread that was indexed, so a
 ///   store written without the index (an older hub, or one whose index
 ///   changed shape) is indexed once opened.
 /// - `said_again2`: the threads whose messages an older hub indexed by
 ///   other words, each with how far it has been read again and where to
-///   stop ([`again_step`]); a thread's row goes once it is done.
+///   stop (`again_step`); a thread's row goes once it is done.
 /// - `said_meta`: the index's shape (`index`): an older one is dropped and
-///   read again from the pieces ([`migrate`]).
+///   read again from the pieces (`migrate_in_tx`).
 pub mod said {
     use std::borrow::Cow;
     use std::collections::HashMap;

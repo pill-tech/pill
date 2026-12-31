@@ -772,7 +772,7 @@ pub struct ThreadCap {
     pub why: String,
 }
 
-/// Room for a thread's sandbox at a provider ([`Scheduler::thread_slot`]),
+/// Room for a thread's sandbox at a provider (`Scheduler::thread_slot`),
 /// counted from when it is taken. Dropped, it is let go: by then the
 /// sandbox is awake, and counted as itself, or is not to be.
 pub struct ThreadSlot {
@@ -1427,7 +1427,7 @@ impl Scheduler {
     /// go, for whoever stops it: marked asleep, it has its room until its
     /// provider stopped it. Never short of room, nor let another take it: it
     /// has it already, whatever the limits say now. The thread's own claims
-    /// ([`Scheduler::thread_slot`]) stand beside it.
+    /// (`Scheduler::thread_slot`) stand beside it.
     pub fn hold_awake_slot(&self, thread: &ThreadId, provider: &SandboxProviderId) -> AwakeSlot {
         let mut st = self.state();
         let number = st.next;

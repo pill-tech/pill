@@ -5,7 +5,7 @@
 //!   content-addressed blob (`sha256:<hex>`, [`crate::pages::Pages`]) in a
 //!   folder of its own: a bundle only once the linter passed it
 //!   ([`crate::sidebar_page_lint`]), so a bundle the hub keeps is a linted
-//!   one. The record is given the hash alone ([`keep`]).
+//!   one. The record is given the hash alone ([`prepare`]).
 //! - The reads (`sidebar_page.guide`, `.list`, `.read`, `.diagnostics`,
 //!   `.store_get`, `.dataset_get`) answer from the record, under its
 //!   rule of who sees which page, and add the bytes kept here. A client

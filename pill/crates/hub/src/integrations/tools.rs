@@ -2135,7 +2135,7 @@ pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, n
 /// Whether a thread may use, where its turn runs, any integration with an
 /// event it could subscribe to (`integration_subscribe`): one of either kind,
 /// a hosted or local MCP server too, whose manifest declares a trigger this
-/// hub runs, at the level it is given ([`trigger_level_allows`]: WhatsApp's
+/// hub runs, at the level it is given (`trigger_level_allows`: WhatsApp's
 /// needs Standard), and that lets its events be kept. What it is given is read
 /// as [`usable_clis`] reads it. A hosted server's sign-in is read by its last
 /// check alone: the call itself is held to the key store's.

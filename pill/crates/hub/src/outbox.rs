@@ -142,7 +142,7 @@ pub struct Speaks {
     /// It says whether a thread holds background work of any kind.
     pub holds_background: bool,
     /// It reads a message of the hub's own as one
-    /// ([`pill_proto::wire::MessageFrom::System`]): one that does not is
+    /// ([`pill_proto::transcript::MessageFrom::System`]): one that does not is
     /// told it as from the thread itself.
     pub system_message: bool,
     /// It numbers a thread it makes after the base it is given

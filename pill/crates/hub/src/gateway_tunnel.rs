@@ -33,7 +33,7 @@
 //!   holds a whole capped body, so the sandbox link's reader calls it on
 //!   each frame as it is read.
 //! - **Cancelled at once.** [`GatewayTunnelForwarder::cancel`] (a
-//!   [`GatewayHttpCancel`]) stops the request to the gateway;
+//!   [`pill_proto::sandbox_tunnel::GatewayHttpCancel`]) stops the request to the gateway;
 //!   [`GatewayTunnelForwarder::cancel_all`] stops every one when the
 //!   sandbox's WebSocket drops.
 //!

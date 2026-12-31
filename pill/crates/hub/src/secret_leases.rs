@@ -16,7 +16,7 @@
 //! lapses, once.
 //!
 //! The owner's own commands (`integration.secret_lease_unlock`, `_lock`,
-//! `_revoke`, [`command`]) are held on the way in like the other unrecorded
+//! `_revoke`, [`command()`]) are held on the way in like the other unrecorded
 //! integration commands: never written, never kept for a replay. Lock and
 //! the minute's expiry sweep ([`sweep_expired`]) read the record, so they
 //! end leases a restarted hub never admitted.

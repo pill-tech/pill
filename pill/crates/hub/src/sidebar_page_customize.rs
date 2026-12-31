@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Read in three places, all by [`parse`]: the lint rule `customize` refuses
-//! a block that is not well formed ([`check`]), a change is held to the live
+//! a block that is not well formed ([`crate::sidebar_page_lint::check`]), a change is held to the live
 //! version's ([`Block::settle`]), and `sidebar_page.read` answers its
 //! controls with what is chosen ([`Block::chosen`]). What is chosen is the
 //! record's to keep (`SidebarPage::custom`), never the bundle's.
