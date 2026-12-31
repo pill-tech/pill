@@ -127,7 +127,8 @@ async function through(page) {
 test("the desktop app: connected to another device, disconnected, and back, with this computer's own Pill as it was", async (t) => {
   const here = await openApp({ signal: t.signal });
   const there = await other(t);
-  const shell = await deskShell(`http://127.0.0.1:${here.port}`);
+  const home = `http://127.0.0.1:${here.port}`;
+  const shell = await deskShell(home);
   const own = hubOf(here);
   const page = telling(await here.page(`${shell.at()}/#/onboarding`, { script: `globalThis.__PILL_TEST__ = true;${shell.script}${itsMachine(shell.page())}`, heard: true }));
   try {
@@ -381,7 +382,7 @@ test("the desktop app: connected to another device, disconnected, and back, with
       await page.until(`/^Pill couldn't start on this (Mac|PC|computer)\\.$/.test(document.querySelector('.ofl-under')?.textContent)`);
       shell.state.refuse = null;
       await page.run(press("Try again"));
-      await page.until(`location.origin === ${J(shell.at())} && ${APP}`, 40_000);
+      await page.until(`location.origin === ${J(home)} && ${APP}`, 40_000);
       assert.equal(await page.run(`localStorage.getItem('probe')`), "mine", "what its page kept is there");
       assert.deepEqual(own.devices().map((d) => d.id).sort(), before.devices);
       // A demo's routines make threads of their own meanwhile: none of those there before is gone.
