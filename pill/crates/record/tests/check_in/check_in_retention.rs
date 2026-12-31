@@ -914,19 +914,32 @@ fn a_parked_check_in_that_anything_waits_in_or_holds_is_kept() {
     let job = starts_job(&mut w, &jobbing, Some(false));
     end(&mut w, &jobbing, HowEnded::Interrupted);
 
-    let told = interrupted_check_in(&mut w, &launch);
-    put_back_lines(&mut w, &told, &["The venue cancelled the launch night"]);
-
-    let written = interrupted_check_in(&mut w, &launch);
-    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
-
     let bare = interrupted_check_in(&mut w, &launch);
     w.ok(w.member(), set_check_in(&launch, Some(0)));
-    w.ok(w.member(), stop(&launch));
-    w.ok(w.member(), start(&launch));
+
+    // Each in a project of its own: an idle check-in is its project's next
+    // one too, whose turn would take what waits in it.
+    let (autumn, _) = busy(&mut w, "Autumn launch");
+    let told = interrupted_check_in(&mut w, &autumn);
+    w.ok(w.member(), set_check_in(&autumn, Some(0)));
+    put_back_lines(&mut w, &told, &["The venue cancelled the launch night"]);
+
+    let (winter, _) = busy(&mut w, "Winter launch");
+    let written = interrupted_check_in(&mut w, &winter);
+    w.ok(w.member(), set_check_in(&winter, Some(0)));
+    w.ok(w.member(), Command::ThreadSend(ThreadText { thread: written.clone(), text: "Why did this stop?".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+
+    for project in [&launch, &autumn, &winter] {
+        w.ok(w.member(), stop(project));
+        w.ok(w.member(), start(project));
+    }
     let kept = [&asked, &watching, &waking, &jobbing, &told, &written];
-    for thread in kept.into_iter().chain([&bare]) {
-        assert_eq!(state(&w, thread), ThreadState::Parked, "the premise: {thread}");
+    let all: std::collections::HashSet<&ThreadId> = kept.into_iter().chain([&bare]).collect();
+    assert_eq!(all.len(), 7, "the premise: each is a thread of its own");
+    for thread in all {
+        let row = thread_row(&w, thread).unwrap();
+        let waits = thread == &told || thread == &written;
+        assert_eq!((row.state, !row.queued.is_empty()), (ThreadState::Parked, waits), "the premise: {thread}");
     }
 
     w.pass(CHECK_IN_IDLE_GRACE);
