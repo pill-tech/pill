@@ -1499,6 +1499,8 @@ test("under the system's High Contrast the row or cell chosen is outlined in the
 
 /* The legal, design and video Views: Enter, Back and the separator, and what stays readable and in reach beside a detail. */
 const LEDGERS = ["legal/contract_register", "design_creative/assembly_variants", "design_creative/asset_licences", "design_creative/component_states", "design_creative/asset_shelf", "video_production/caption_timing", "video_production/delivery_matrix", "video_production/selects_board"];
+/** All fourteen: the recruiting Views, and Redline Decisions and Review Grid, whose rows or grid are drawn another way. */
+const FOURTEEN = [...LEDGERS, "legal/redline_decisions", "legal/review_grid", "recruiting_hr/hiring_pipeline", "recruiting_hr/interview_debrief", "recruiting_hr/onboarding", "recruiting_hr/open_roles"];
 /** A View of these at a width, once its rows are drawn in their own faces. */
 const drawn = async (t, name, opts) => {
   const v = await view(t, stockViews().get(name), null, { fonts: FONTS, ...opts });
@@ -1511,6 +1513,12 @@ const PICKED = () => {
   const all = [...document.querySelectorAll(".u-split-list [data-id], .u-split-list .u-wrow[data-key]")].filter((e) => e.getClientRects().length && !e.matches(".ct-seg")), id = (e) => e.dataset.id ?? e.dataset.key;
   const at = document.activeElement;
   return { ids: all.map(id), chosen: all.filter((e) => e.matches('[aria-selected="true"], [aria-current="true"]')).map(id), show: document.querySelector(".u-split").dataset.show, at: id(at) ?? (at.className || at.tagName) };
+};
+/** The separator dragged by so many pixels, as a mouse does: it is 1px wide, so it is taken at its own. */
+const dragged = async (v, by) => {
+  const s = await v.run(() => Math.floor(document.querySelector(".u-split-sep").getBoundingClientRect().left));
+  await v.page.mouse.move(s, 400); await v.page.mouse.down(); await v.page.mouse.move(s + by / 2, 400); await v.page.mouse.move(s + by, 400); await v.page.mouse.up();
+  await wait(150);
 };
 /** The keyboard on one of them, by its id. */
 const land = (v, id) => v.run((i) => [...document.querySelectorAll(".u-split-list [data-id], .u-split-list .u-wrow[data-key]")].find((e) => (e.dataset.id ?? e.dataset.key) === i && e.getClientRects().length && !e.matches(".ct-seg")).focus(), id);
@@ -1574,15 +1582,10 @@ test("a View that draws by its list's width follows the separator, not the windo
     const v = await drawn(t, name, { width });
     const wide = () => v.run(() => document.querySelector(".u-split-list").clientWidth > 640);
     const list = () => v.run(() => { const l = document.querySelector(".u-split-list").cloneNode(true); l.querySelectorAll("*").forEach((e) => ["id", "aria-owns", "aria-labelledby", "aria-controls"].forEach((a) => e.removeAttribute(a))); return l.innerHTML; });
-    const drag = async (by) => {
-      const s = await v.run(() => { return Math.floor(document.querySelector(".u-split-sep").getBoundingClientRect().left); });
-      await v.page.mouse.move(s, 400); await v.page.mouse.down(); await v.page.mouse.move(s + by / 2, 400); await v.page.mouse.move(s + by, 400); await v.page.mouse.up();
-      await wait(150);
-    };
     assert.equal(await wide(), true, `${name}: at first`);
     const first = await list();
     for (const [by, over] of [[-240, false], [240, true]]) {
-      await drag(by);
+      await dragged(v, by);
       assert.equal(await wide(), over, `${name}: dragged ${by}`);
       const now = await list();
       if (!over) assert.notEqual(now, first, `${name}: a narrow list is drawn another way, or this proves nothing`);
@@ -1597,6 +1600,54 @@ test("a View that draws by its list's width follows the separator, not the windo
       assert.deepEqual((await v.run(PICKED)).chosen, [id], `${name}: dragged ${by}, then pressed`);
     }
   }
+});
+
+test("dragging the separator past where a View's list is drawn another way leaves the keyboard and the mark on the row pressed, and the next arrow moves on from it", async (t) => {
+  for (const [name, width] of [["design_creative/assembly_variants", 1180], ["design_creative/component_states", 1180], ["legal/review_grid", 1100], ["recruiting_hr/interview_debrief", 1180], ["recruiting_hr/onboarding", 1180], ["video_production/delivery_matrix", 1180]]) {
+    const v = await drawn(t, name, { width });
+    const over = () => v.run(() => document.querySelector(".u-split-list").clientWidth > 640);
+    assert.equal(await over(), true, `${name}: at first`);
+    // Its first read is over once its list has stood for a second: that draws the list again too, and is not what is asked here.
+    await v.run(() => new Promise((ok) => { let t = setTimeout(ok, 1000); new MutationObserver(() => { clearTimeout(t); t = setTimeout(ok, 1000); }).observe(document.querySelector(".u-split-list"), { childList: true, subtree: true }); }));
+    // The fourth: in Review Grid that is an answer to another question than the one its list would open on.
+    let id = (await v.run(PICKED)).ids[3];
+    await land(v, id);
+    await v.run(() => document.activeElement.click());
+    await wait(60);
+    for (const [by, wide] of [[-260, false], [260, true]]) {
+      await dragged(v, by);
+      assert.equal(await over(), wide, `${name}: dragged ${by}`);
+      const held = await v.run(PICKED);
+      assert.deepEqual([held.at, held.chosen], [id, [id]], `${name}: dragged ${by}`);
+      // On to the next row, past a group's heading where one stands between.
+      let next = id;
+      for (let i = 0; i < 2 && (next === id || !held.ids.includes(next)); i++) { await v.key("ArrowDown"); await wait(60); next = (await v.run(PICKED)).at; }
+      assert.ok(next !== id && held.ids.includes(next), `${name}: dragged ${by}, an arrow went from ${id} to ${next}`);
+      await v.run(() => document.activeElement.click());
+      await wait(400);
+      id = next;
+    }
+  }
+  // Never taken from another control: the search field keeps it.
+  const v = await drawn(t, "legal/review_grid", { width: 1100 });
+  await v.run(() => { document.getElementById("rg-search").click(); document.getElementById("rg-sq").focus(); });
+  await dragged(v, -260);
+  assert.equal(await v.run(() => document.activeElement.id), "rg-sq");
+});
+
+test("Delivery Matrix: with more languages than fit, the last in sight is cut inside its words, so none is taken for the end", async (t) => {
+  const four = '"languages":["EN","FR","DE","AR"]', html = stockViews().get("video_production/delivery_matrix");
+  assert.equal(html.split(four).length, 2, "the sample's own languages");
+  const v = await view(t, html.replace(four, '"languages":["EN","FR","DE","AR","PT","ES"]'), null, { fonts: FONTS, width: 1100 });
+  await v.frame.waitForFunction(() => document.querySelectorAll("#dm-grid thead tr > *").length === 7);
+  await wait(150);
+  const got = await v.run(() => {
+    const g = document.getElementById("dm-grid"), edge = g.getBoundingClientRect().left + g.clientWidth;
+    return { side: g.scrollWidth - g.clientWidth, seen: [...g.querySelectorAll("thead tr > *")].slice(1).map((h) => { const r = h.getBoundingClientRect(); return Math.round(((edge - r.left) / r.width) * 100) / 100; }) };
+  });
+  const cut = got.seen.filter((x) => x > 0 && x < 1);
+  assert.ok(got.side > 0, `it goes on past the edge, or this proves nothing: ${JSON.stringify(got)}`);
+  assert.ok(cut.length === 1 && cut[0] >= 0.2 && cut[0] <= 0.55, JSON.stringify(got));
 });
 
 /** The words `words` in each `item` in sight, chosen, in focus and both, on what is painted under them, layer by layer as the browser mixes them: those under 4.5:1, and how many were read. In one go, so nothing is drawn again between. */
@@ -1634,13 +1685,25 @@ test("Selects Board's struck-out takes and Asset Shelf's format names read at 4.
   }
 });
 
-test("the legal, design and video Views: the list's export stays while the list stands beside its detail, however narrow, and goes on one pane of a phone", async (t) => {
+test("Asset Shelf: the red of a family's grant reads at 4.5:1 on the tile in focus, in every Dark theme", async (t) => {
+  for (const palette of [null, ...PALETTES]) {
+    const v = await drawn(t, "design_creative/asset_shelf", { theme: { ...DESK, ...(palette && { palette }) } });
+    const got = await v.run(FAINT, [".sh-tile, .sh-tray", '[data-tone="fault"]']);
+    assert.ok(got.read >= 6, `${got.read} read`);
+    assert.deepEqual(got.faint.filter((f) => f.includes("in focus")), [], palette?.id ?? "Pill's own");
+  }
+});
+
+test("the recruiting, legal, design and video Views: the list's export is there on every desk and tablet, however narrow, and goes on a phone alone", async (t) => {
   const out = () => { const b = document.querySelector(".u-split-list .u-bar > .u-ib.sk-wide"), r = b.getBoundingClientRect(), bar = b.parentElement.getBoundingClientRect(); return { seen: r.width > 0, inside: r.right <= bar.right + 0.5, name: b.getAttribute("aria-label"), list: document.querySelector(".u-split-list").clientWidth }; };
-  for (const name of LEDGERS) {
-    const v = await drawn(t, name, { width: 1020 });
-    const beside = await v.run(out);
-    assert.equal(await stacked(v), false, name);
-    assert.ok(beside.list <= 640 && beside.seen && beside.inside && /^Export/.test(beside.name), `${name}: ${JSON.stringify(beside)}`);
+  for (const name of FOURTEEN) {
+    // Beside its detail; then a portrait iPad's one pane, with the app's sidebar as wide as it starts and as wide as it goes.
+    for (const [width, theme, one] of [[1020, DESK, name === "legal/review_grid"], [574, TABLET, true], [509, TABLET, true]]) {
+      const v = await drawn(t, name, { theme, width });
+      const got = await v.run(out);
+      assert.equal(await stacked(v), one, `${name} at ${width}`);
+      assert.ok((one || !LEDGERS.includes(name) || got.list <= 640) && got.seen && got.inside && /^Export/.test(got.name), `${name} at ${width}: ${JSON.stringify(got)}`);
+    }
     const phone = await drawn(t, name, { theme: PHONE, width: 390, height: 740 });
     assert.equal((await phone.run(out)).seen, false, `${name}: on a phone`);
   }

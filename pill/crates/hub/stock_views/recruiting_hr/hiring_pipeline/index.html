@@ -125,6 +125,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
   .sk-gh, .sk-call { border: 1px solid; }
 }
 /*sheet:end*/
+/* Export is hidden on a phone only. */
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 /* Hiring Pipeline's own: lines of a person's other applications and of its tasks. */
 .rv-line { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; min-height: var(--_wrow); padding-block: 4px; border-radius: 12px; }
 .rv-line-t { display: block; line-height: 20px; overflow-wrap: anywhere; }

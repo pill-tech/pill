@@ -139,7 +139,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sh-tray:hover, .sh-tray[aria-current="true"] { background: var(--u-step); }
 :is(.sh-tray, .sh-tile):is([aria-current="true"], [aria-selected="true"], :focus-visible) .sk-dot { color: var(--u-text-2); }
 .sh-tray:focus-visible { background: var(--_lit); }
-.sh-tray:focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+.sh-tray:focus-visible [data-tone="fault"] { color: var(--_fault-hov); }
 .sh-tray .sk-t { font-weight: 600; }
 .sh-tray-f { --sh-h: 20px; display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; height: 40px; }
 .sh-tray-f > .sh-th { position: relative; background: color-mix(in srgb, var(--u-text) 38%, transparent); }
@@ -152,7 +152,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .u-split[data-stack] .sh-tile[aria-selected="true"]:not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sh-tray[aria-current="true"]:not(:hover, :focus-visible) { background: var(--u-panel); }
 .sh-tile:focus-visible, .sh-tile[aria-selected="true"]:focus-visible { background: var(--_lit); }
-.sh-tile:focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
+.sh-tile:focus-visible [data-tone="fault"] { color: var(--_fault-hov); }
 .sh-tile:focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 .sh-well { --sh-h: 38px; display: flex; align-items: flex-end; gap: 4px; height: 68px; padding: 0 12px; border-bottom: 2px solid color-mix(in srgb, var(--u-text) 24%, transparent); }
 .sh-well[data-tape] { flex-direction: column; align-items: flex-start; justify-content: flex-end; }
@@ -191,7 +191,7 @@ html[data-frame="phone"] .sh-well { --sh-h: 31px; gap: 3px; height: 58px; }
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 @container u-page (max-width: 350px) { .sh-map { --sh-first: 70px; } .sh-map .sh-mini { display: none; } .sh-fmt { grid-template-columns: minmax(0, 1fr); } }
 .sh-ts { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
 .sh-ts:dir(rtl) { clip-path: inset(0 14px 0 0); }
@@ -304,6 +304,16 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* Where columns go on past the edge, the last one in sight is cut short in its words, so nobody takes it for the end. */
+var peeking = null, peek = function (box, t, heads) {
+  if (peeking) peeking.disconnect(); if (typeof ResizeObserver !== "function") return;
+  var was = t.style.minWidth, n = heads.length - 1, fit = function () {
+    t.style.minWidth = was; var over = t.offsetWidth - box.clientWidth, a = heads[1].offsetLeft, col = Math.abs(heads[n].offsetLeft - a) / (n - 1);
+    var room = box.clientWidth - Math.min(a, t.offsetWidth - a - heads[1].offsetWidth), seen = room / col;
+    if (box.clientWidth && over > col / 4 && (seen % 1 < 0.2 || seen % 1 > 0.55)) t.style.minWidth = Math.round(t.offsetWidth + n * (room / (Math.max(1, Math.floor(seen - 0.4)) + 0.4) - col)) + "px";
+  };
+  peeking = new ResizeObserver(function () { requestAnimationFrame(fit); }); peeking.observe(box);
+};
 /* A mid-dot typed in a title or a note takes the width the facts' dots have. */
 var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var D = JSON.parse(JSON.stringify(SAMPLE));
@@ -750,7 +760,7 @@ function sheet(f, g, used, p) {
     });
     bd.append(tr);
   });
-  t.append(hd, bd); var wrap = el("div", "sh-map-w"); wrap.append(t); return wrap;
+  t.append(hd, bd); var wrap = el("div", "sh-map-w"); wrap.append(t); peek(wrap, t, hr.children); return wrap;
 }
 function drawInsp(x) {
   if (x === pack()) return drawPack(x);

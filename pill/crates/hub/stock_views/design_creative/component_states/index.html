@@ -133,7 +133,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .dv-line-t { display: block; line-height: 20px; overflow-wrap: anywhere; }
 .dv-line .sk-lead { display: block; margin-bottom: 0; }
 .dv-line-e { display: flex; align-items: center; gap: 4px; }
-.cs-wrap[data-wide] { overflow-x: auto; }
+.cs-wrap[data-wide] { display: grid; overflow-x: auto; }
+.cs-wrap[data-wide] :is(.cs-row, .cs-head) { grid-template-columns: var(--_lead-w) 110px repeat(var(--cs-n, 6), minmax(0, 1fr)); }
 .cs-row, .cs-head { grid-template-columns: var(--_lead-w) minmax(88px, 1.3fr) repeat(var(--cs-n, 6), minmax(0, 1fr)); column-gap: 4px; }
 .cs-wrap[data-wide] > * { min-width: calc(140px + 84px * var(--cs-n, 6)); }
 .cs-row > :nth-child(2), .cs-head > :nth-child(2) { padding-inline-start: 6px; }
@@ -170,7 +171,7 @@ html[data-pointer="coarse"] .cs-row { min-height: 44px; }
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 @container u-page (max-width: 640px) { .sk .cs-row { align-items: start; align-content: center; } .cs-row > pill-icon:first-child { align-self: start; margin-top: calc((20px - var(--_lead-w)) / 2); } .cs-row > .sk-e > .sk-w { line-height: 20px; } }
 @media (forced-colors: active) {
   .cs-dev > span { border: 2px solid; }
@@ -279,6 +280,16 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* Where columns go on past the edge, the last one in sight is cut short in its words, so nobody takes it for the end. */
+var peeking = null, peek = function (box, t, heads) {
+  if (peeking) peeking.disconnect(); if (typeof ResizeObserver !== "function") return;
+  var was = t.style.minWidth, n = heads.length - 1, fit = function () {
+    t.style.minWidth = was; var over = t.offsetWidth - box.clientWidth, a = heads[1].offsetLeft, col = Math.abs(heads[n].offsetLeft - a) / (n - 1);
+    var room = box.clientWidth - Math.min(a, t.offsetWidth - a - heads[1].offsetWidth), seen = room / col;
+    if (box.clientWidth && over > col / 4 && (seen % 1 < 0.2 || seen % 1 > 0.55)) t.style.minWidth = Math.round(t.offsetWidth + n * (room / (Math.max(1, Math.floor(seen - 0.4)) + 0.4) - col)) + "px";
+  };
+  peeking = new ResizeObserver(function () { requestAnimationFrame(fit); }); peeking.observe(box);
+};
 /* A mid-dot typed in a title or a note takes the width the facts' dots have. */
 var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var D = JSON.parse(JSON.stringify(SAMPLE));
@@ -622,7 +633,7 @@ function drawBody() {
     }
     gr.append(li);
   });
-  wrap.append(box); bodyEl.append(wrap);
+  wrap.append(box); bodyEl.append(wrap); if (wrap.hasAttribute("data-wide")) peek(wrap, hd, Array.prototype.slice.call(hd.children, 1));
 }
 function drawInsp(r) {
   var n = tally(r), total = combos().length, s = signOf(r);
@@ -653,7 +664,15 @@ skSearch({ field: dom("find"), tabs: dom("tabs"), input: dom("q"), button: dom("
 dom("more").addEventListener("click", function () { if (MORE) MORE(dom("more")); });
 dom("csv").addEventListener("click", function () { EXPORT(); });
 var shape = function () { return narrow() + "," + ((listEl.clientWidth || innerWidth) <= 640); }, wasShape = shape();
-var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawBody(); keepSelection(); } };
+// What draws it all again takes the row that had the keyboard with it: back to the same one, where it is still in sight.
+var holding = function (draw) {
+  var a = document.activeElement, r = a && listEl.contains(a) && a.closest("[data-id], .u-wrow[data-key]");
+  var idOf = function (x) { return x.getAttribute("data-id") || x.getAttribute("data-key"); }, id = r && idOf(r);
+  draw(); if (!id) return;
+  var to = Array.prototype.filter.call(listEl.querySelectorAll("[data-id], .u-wrow[data-key]"), function (x) { return idOf(x) === id && x.getClientRects().length; })[0];
+  if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+};
+var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; holding(function () { drawBody(); keepSelection(); }); } };
 addEventListener("resize", fit);
 // The separator moves the list with no resize of the window; out of sight it has no width to go by.
 if (typeof ResizeObserver === "function") new ResizeObserver(function () { requestAnimationFrame(function () { if (listEl.clientWidth) fit(); }); }).observe(listEl);

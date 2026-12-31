@@ -158,7 +158,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 .dm-dest small { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
 .dm-dest small:dir(rtl) { clip-path: inset(0 14px 0 0); }
 .dm-dest small > .sk-f:first-child { padding-inline-start: 14px; }
@@ -266,6 +266,16 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* Where columns go on past the edge, the last one in sight is cut short in its words, so nobody takes it for the end. */
+var peeking = null, peek = function (box, t, heads) {
+  if (peeking) peeking.disconnect(); if (typeof ResizeObserver !== "function") return;
+  var was = t.style.minWidth, n = heads.length - 1, fit = function () {
+    t.style.minWidth = was; var over = t.offsetWidth - box.clientWidth, a = heads[1].offsetLeft, col = Math.abs(heads[n].offsetLeft - a) / (n - 1);
+    var room = box.clientWidth - Math.min(a, t.offsetWidth - a - heads[1].offsetWidth), seen = room / col;
+    if (box.clientWidth && over > col / 4 && (seen % 1 < 0.2 || seen % 1 > 0.55)) t.style.minWidth = Math.round(t.offsetWidth + n * (room / (Math.max(1, Math.floor(seen - 0.4)) + 0.4) - col)) + "px";
+  };
+  peeking = new ResizeObserver(function () { requestAnimationFrame(fit); }); peeking.observe(box);
+};
 /* A mid-dot typed in a title or a note takes the width the facts' dots have. */
 var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var LINKS = {};
@@ -422,7 +432,7 @@ var drawGrid = function () {
     });
     tb.append(row);
   });
-  thead.append(hr); table.append(thead, tb); grid.append(table); mark();
+  thead.append(hr); table.append(thead, tb); grid.append(table); mark(); peek(grid, table, hr.children);
 };
 /* One cell is Tab's: the one chosen, else the first. */
 var mark = function () { var all = cellsEls(), stop = all.filter(function (x) { return x.getAttribute("data-id") === state.sel; })[0] || all[0]; all.forEach(function (x) { x.setAttribute("aria-current", String(x.getAttribute("data-id") === state.sel)); x.tabIndex = x === stop ? 0 : -1; }); };
@@ -623,7 +633,15 @@ var start = function () {
   byId("more").addEventListener("click", function () { var c = cellOf(state.sel); if (c) moreMenu(c, byId("more")); });
   byId("csv").addEventListener("click", function () { exportCsv(shown(), "deliveries.csv"); });
   var shape = function () { return narrow() + "," + asList(); }, wasShape = shape();
-  var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawGrid(); } };
+  // What draws it all again takes the row that had the keyboard with it: back to the same one, where it is still in sight.
+  var holding = function (draw) {
+    var a = document.activeElement, r = a && listEl.contains(a) && a.closest("[data-id], .u-wrow[data-key]");
+    var idOf = function (x) { return x.getAttribute("data-id") || x.getAttribute("data-key"); }, id = r && idOf(r);
+    draw(); if (!id) return;
+    var to = Array.prototype.filter.call(listEl.querySelectorAll("[data-id], .u-wrow[data-key]"), function (x) { return idOf(x) === id && x.getClientRects().length; })[0];
+    if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+  };
+  var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; holding(drawGrid); } };
   addEventListener("resize", fit);
   // The separator moves the list with no resize of the window; out of sight it has no width to go by.
   if (typeof ResizeObserver === "function") new ResizeObserver(function () { requestAnimationFrame(function () { if (listEl.clientWidth) fit(); }); }).observe(listEl);

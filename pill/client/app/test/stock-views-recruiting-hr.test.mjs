@@ -1046,6 +1046,15 @@ test("browser: Enter opens the matrix row that has the keyboard, and Back gives 
       await page.waitForTimeout(80);
       assert.deepEqual([await showing(), await holder(page)], ["list", id], `${slug}: Back from ${id}`);
     }
+    // The window made narrower with a row open: the matrix goes out of sight, and Back is to the list's own row.
+    await page.focus(row(ids[2]));
+    await page.keyboard.press("Enter");
+    await page.setViewportSize({ width: 600, height: 1100 });
+    await page.waitForTimeout(120);
+    await page.focus("#rv-back");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(120);
+    assert.deepEqual([await showing(), await holder(page), await page.evaluate(() => document.activeElement.matches(".u-wrow"))], ["list", ids[2], true], `${slug}: Back once the window is narrower`);
     await page.close();
     // A phone's rows are the kit's own.
     page = await mount(slug, { width: 390, height: 844, frame: "phone" });

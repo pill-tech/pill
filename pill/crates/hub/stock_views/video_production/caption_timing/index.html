@@ -182,7 +182,7 @@ html[data-pointer="coarse"] .ct-strip, html[data-frame="phone"] .ct-strip { heig
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 /* A narrow cue: its times, then a line for each language, named, its speed at the end. */
 @container u-page (max-width: 640px) {
   .ct-row > .ct-l { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: baseline; column-gap: 8px; }

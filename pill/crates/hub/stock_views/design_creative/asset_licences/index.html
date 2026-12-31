@@ -147,7 +147,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 </style>
 <script>
 (function () {
@@ -249,6 +249,16 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* Where columns go on past the edge, the last one in sight is cut short in its words, so nobody takes it for the end. */
+var peeking = null, peek = function (box, t, heads) {
+  if (peeking) peeking.disconnect(); if (typeof ResizeObserver !== "function") return;
+  var was = t.style.minWidth, n = heads.length - 1, fit = function () {
+    t.style.minWidth = was; var over = t.offsetWidth - box.clientWidth, a = heads[1].offsetLeft, col = Math.abs(heads[n].offsetLeft - a) / (n - 1);
+    var room = box.clientWidth - Math.min(a, t.offsetWidth - a - heads[1].offsetWidth), seen = room / col;
+    if (box.clientWidth && over > col / 4 && (seen % 1 < 0.2 || seen % 1 > 0.55)) t.style.minWidth = Math.round(t.offsetWidth + n * (room / (Math.max(1, Math.floor(seen - 0.4)) + 0.4) - col)) + "px";
+  };
+  peeking = new ResizeObserver(function () { requestAnimationFrame(fit); }); peeking.observe(box);
+};
 /* A mid-dot typed in a title or a note takes the width the facts' dots have. */
 var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent.split(" \u00b7 "); if (w.length < 2 || n.children.length) return; n.textContent = ""; w.forEach(function (x, i) { if (i) n.append(skEl("span", "sk-dot", " \u00b7 ")); n.append(x); }); }); };
 var D = JSON.parse(JSON.stringify(SAMPLE));
@@ -578,7 +588,7 @@ function grantMap(r) {
     });
     bd.append(tr);
   });
-  tb.append(hd, bd); var box = skEl("div", "al-map-w"); box.append(tb); return box;
+  tb.append(hd, bd); var box = skEl("div", "al-map-w"); box.append(tb); peek(box, tb, hr.children); return box;
 }
 function drawInsp(r) {
   var n = needs(r), o = r.grant ? outside(r) : [], asks = !r.proof && !REQUESTED[r.id];

@@ -123,6 +123,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
   .sk-gh, .sk-call { border: 1px solid; }
 }
 /*sheet:end*/
+/* Export is hidden on a phone only. */
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 /* Review Grid's own. The matrix scrolls in its own frame, its heads and documents staying; a cell is the answer's words, then
    its state, from the top. Under a filter what does not match stays, quiet. */
 #rg-list[data-mode="matrix"] > .u-pane-body { display: flex; flex-direction: column; overflow: hidden; }
@@ -273,6 +275,16 @@ var skPrefs = (function () {
   return p;
 })();
 /*parts:end*/
+/* Where columns go on past the edge, the last one in sight is cut short in its words, so nobody takes it for the end. */
+var peeking = null, peek = function (box, t, heads) {
+  if (peeking) peeking.disconnect(); if (typeof ResizeObserver !== "function") return;
+  var was = t.style.minWidth, n = heads.length - 1, fit = function () {
+    t.style.minWidth = was; var over = t.offsetWidth - box.clientWidth, a = heads[1].offsetLeft, col = Math.abs(heads[n].offsetLeft - a) / (n - 1);
+    var room = box.clientWidth - Math.min(a, t.offsetWidth - a - heads[1].offsetWidth), seen = room / col;
+    if (box.clientWidth && over > col / 4 && (seen % 1 < 0.2 || seen % 1 > 0.55)) t.style.minWidth = Math.round(t.offsetWidth + n * (room / (Math.max(1, Math.floor(seen - 0.4)) + 0.4) - col)) + "px";
+  };
+  peeking = new ResizeObserver(function () { requestAnimationFrame(fit); }); peeking.observe(box);
+};
 /* A dot typed in a note takes the width the facts' dots have. */
 var evenDots = function (box, sel) { Array.prototype.forEach.call(box.querySelectorAll(sel), function (n) { var w = n.textContent; if (n.children.length || w.indexOf(" \u00b7 ") < 0) return; n.textContent = ""; skDots(n, w); }); };
 var STORE_KEY = "legal_review_grid_v1";
@@ -521,7 +533,7 @@ var drawGrid = function () {
     });
     tb.append(tr);
   });
-  table.append(head, tb); body.append(table);
+  table.append(head, tb); body.append(table); peek(body, table, hr.children);
 };
 var drawByQuestion = function () {
   var qs = questions(); if (!qs.some(function (q) { return q.q === state.question; })) state.question = qs.length ? qs[0].q : 1;
@@ -709,7 +721,7 @@ drawList = keeping(body, drawList);
 drawInsp = keeping(insp, drawInsp);
 
 /* ---- frame ---- */
-var split = pill.ui.splitPane(byId("rg-split"), { label: "Review grid", detail: 324, min: 300, max: 520, fill: true, stack: 1000, show: "list", onBack: function () {
+var split = pill.ui.splitPane(byId("rg-split"), { label: "Review grid", detail: 324, min: 300, max: 520, fill: true, stack: 1060, show: "list", onBack: function () {
   // Back to the cell, once the kit has looked for a row.
   Promise.resolve().then(function () { var b = body.querySelector('[aria-current="true"]'); if (b) b.focus(); });
 } });
@@ -727,7 +739,16 @@ byId("rg-csv").addEventListener("click", exportCsv);
 byId("rg-more").addEventListener("click", function () { var r = row(state.sel); if (r) moreMenu(r, byId("rg-more")); });
 var redraw = function () { bar.update({ tabs: tabList(), active: state.tab }); drawTop(); drawList(); drawInsp(); split.update({}); };
 var wasList = asList();
-var fit = function () { var now = asList(); if (now !== wasList) { wasList = now; drawList(); } };
+// What draws it all again takes the row that had the keyboard with it: back to the same one, where it is still in sight.
+var holding = function (draw) {
+  var a = document.activeElement, r = a && listEl.contains(a) && a.closest("[data-id], .u-wrow[data-key]");
+  var idOf = function (x) { return x.getAttribute("data-id") || x.getAttribute("data-key"); }, id = r && idOf(r);
+  draw(); if (!id) return;
+  var to = Array.prototype.filter.call(listEl.querySelectorAll("[data-id], .u-wrow[data-key]"), function (x) { return idOf(x) === id && x.getClientRects().length; })[0];
+  if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+};
+// The list shows one question at a time: the chosen answer's own.
+var fit = function () { var now = asList(); if (now !== wasList) { wasList = now; if (now && row(state.sel)) state.question = C(row(state.sel)).q; holding(drawList); } };
 addEventListener("resize", fit);
 // The separator moves the list with no resize of the window; out of sight it has no width to go by.
 if (typeof ResizeObserver === "function") new ResizeObserver(function () { requestAnimationFrame(function () { if (listEl.clientWidth) fit(); }); }).observe(listEl);

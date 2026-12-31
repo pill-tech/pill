@@ -178,7 +178,7 @@ html[data-pointer="coarse"] .av-link, html[data-frame="phone"] .av-link { min-he
 /* A fact that does not fit goes whole, with its dot. */
 .sk-src > :last-child { height: 16px; white-space: normal; }
 .sk-src .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; white-space: nowrap; }
-.u-split:not([data-stack]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 .av-c { align-content: flex-start; }
 </style>
 <script>
@@ -679,7 +679,15 @@ skSearch({ field: dom("find"), tabs: dom("tabs"), input: dom("q"), button: dom("
 dom("more").addEventListener("click", function () { if (MORE) MORE(dom("more")); });
 dom("csv").addEventListener("click", function () { EXPORT(); });
 var shape = function () { return narrow() + "," + ((listEl.clientWidth || innerWidth) <= 640); }, wasShape = shape();
-var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; drawBody(); keepSelection(); } };
+// What draws it all again takes the row that had the keyboard with it: back to the same one, where it is still in sight.
+var holding = function (draw) {
+  var a = document.activeElement, r = a && listEl.contains(a) && a.closest("[data-id], .u-wrow[data-key]");
+  var idOf = function (x) { return x.getAttribute("data-id") || x.getAttribute("data-key"); }, id = r && idOf(r);
+  draw(); if (!id) return;
+  var to = Array.prototype.filter.call(listEl.querySelectorAll("[data-id], .u-wrow[data-key]"), function (x) { return idOf(x) === id && x.getClientRects().length; })[0];
+  if (to && to !== document.activeElement) to.focus({ preventScroll: true });
+};
+var fit = function () { var now = shape(); if (now !== wasShape) { wasShape = now; holding(function () { drawBody(); keepSelection(); }); } };
 addEventListener("resize", fit);
 // The separator moves the list with no resize of the window; out of sight it has no width to go by.
 if (typeof ResizeObserver === "function") new ResizeObserver(function () { requestAnimationFrame(function () { if (listEl.clientWidth) fit(); }); }).observe(listEl);

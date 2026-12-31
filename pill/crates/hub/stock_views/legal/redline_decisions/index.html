@@ -123,6 +123,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
   .sk-gh, .sk-call { border: 1px solid; }
 }
 /*sheet:end*/
+/* Export is hidden on a phone only. */
+html:not([data-frame="phone"]) .u-bar > .u-ib.sk-wide { display: inline-grid !important; }
 /* Redline Decisions' own: a clause reads as prose; what went is struck and what came in is underlined, over the kit's own hues. */
 .rd .u-diff { font: 400 var(--u-fs)/22px var(--u-sans); }
 .rd .u-diff-line { text-wrap: pretty; }

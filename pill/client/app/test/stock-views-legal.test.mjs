@@ -256,7 +256,7 @@ async function mount(slug, { width = 1440, slots = {}, writes = [], records = {}
   };
   // Long waits (the View's retries) are the test's to end; the rest pass by themselves.
   const clock = { now: () => Date.now(), set: (fn, ms) => (ms >= 1000 ? (h.timers.push({ fn, ms }), 0) : setTimeout(fn, ms)), clear: clearTimeout };
-  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "review_grid" ? 1000 : 860), clock });
+  const { doc, ui } = await runBundle(html, pill, { width, narrow: width < (slug === "review_grid" ? 1060 : 860), clock });
   Object.assign(h, { doc, ui });
   /** Redline Decisions is a grouped list the kit draws; the other two draw their own rows and cells. */
   const list = ui.groupedLists[0];
