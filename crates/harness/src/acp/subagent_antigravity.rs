@@ -1078,6 +1078,16 @@ impl Wrapper {
     }
 }
 
+/// What a held wrapper takes of its owner's children with no chip yet
+/// ([`AntigravityTracker::claim_spawns`]).
+#[derive(Default)]
+struct Claim {
+    /// The children to give their chips now.
+    spawns: Vec<SpawnMeta>,
+    /// One of them is its own: the call did spawn, so it never renders.
+    own: bool,
+}
+
 pub(crate) struct AntigravityTracker {
     session_id: String,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
@@ -1394,31 +1404,34 @@ impl AntigravityTracker {
     /// none on disk renders as the call it was, a failed one as failed:
     /// never swallowed. One whose failed end is held under a cancel
     /// ([`Self::on_cancel_sent`]) is the cancel's: its children on disk get
-    /// their chips, and one already adopted is left unsaid.
+    /// their chips, and one already adopted is left unsaid. Several held at
+    /// once take the children of one call each ([`Self::claim_spawns`]).
     pub(crate) fn finish_open(&mut self, status: DoneStatus) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        for id in std::mem::take(&mut self.wrapper_order) {
-            let Some(wrapper) = self.wrappers.remove(&id) else {
+        let (ended, open): (Vec<String>, Vec<String>) = self
+            .claim_order(|_, w| !w.consumed)
+            .into_iter()
+            .partition(|id| self.wrappers.get(id).is_some_and(|w| w.late_failure.is_some() || w.completion.is_some()));
+        for (at, id) in ended.iter().enumerate() {
+            let claim = self.claim_spawns(id, &ended[at + 1..]);
+            let Some(wrapper) = self.drop_wrapper(id) else {
                 continue;
             };
-            if wrapper.consumed {
-                continue;
+            for meta in claim.spawns {
+                events.extend(self.open_child(&wrapper.owner, meta, false));
             }
-            let end = wrapper.late_failure.as_ref().or(wrapper.completion.as_ref());
-            let failed = end.is_some_and(reports_failure);
-            let fresh = if wrapper.late_failure.is_some() || (end.is_some() && !failed) {
-                self.fresh_spawns(&wrapper.owner, &wrapper.before)
-            } else {
-                Vec::new()
-            };
-            if fresh.is_empty() {
-                events.extend(self.render_wrapper(&wrapper, end, failed));
-            } else {
-                for meta in fresh {
-                    events.extend(self.open_child(&wrapper.owner, meta, false));
-                }
+            if !claim.own {
+                let end = wrapper.late_failure.as_ref().or(wrapper.completion.as_ref());
+                events.extend(self.render_wrapper(&wrapper, end, end.is_some_and(reports_failure)));
             }
         }
+        for id in open {
+            if let Some(wrapper) = self.drop_wrapper(&id) {
+                events.extend(self.render_wrapper(&wrapper, None, false));
+            }
+        }
+        self.wrapper_order.clear();
+        self.wrappers.clear();
         self.stray.clear();
         let open: Vec<String> = self.order.clone();
         events.extend(self.settle(open, status));
@@ -1468,7 +1481,8 @@ impl AntigravityTracker {
     /// still held gives its children on disk their chips first (settled
     /// with the rest); one with none on disk is let go ([`Wrapper::stale`]:
     /// teardown still renders it), or, its failed end already in
-    /// ([`Self::on_cancel_sent`]), renders failed.
+    /// ([`Self::on_cancel_sent`]), renders failed. Several held at once take
+    /// the children of one call each ([`Self::claim_spawns`]).
     ///
     /// Why every open child, not only the cancelled prompt's: agy_acp_server
     /// 1.5.2's `cancel(session_id)` (`server.py:4681`) calls
@@ -1505,43 +1519,37 @@ impl AntigravityTracker {
             self.drop_wrapper(&id);
             self.retired.insert(id);
         }
-        let held: Vec<String> = self
-            .wrapper_order
-            .iter()
-            .filter(|id| self.wrappers.get(*id).is_some_and(|w| w.pending() || w.late_failure.is_some()))
-            .cloned()
-            .collect();
-        for id in held {
+        let held = self.claim_order(|_, w| w.pending() || w.late_failure.is_some());
+        for (at, id) in held.iter().enumerate() {
             // One that failed before the cancel went out is not here:
             // `on_wrapper` rendered and dropped it at once.
-            let Some((owner, before, failure, completed)) = self.wrappers.get(&id).map(|w| {
+            let Some((owner, failure, completed)) = self.wrappers.get(id).map(|w| {
                 (
                     w.owner.clone(),
-                    w.before.clone(),
                     w.late_failure.clone(),
                     w.completion.is_some() || w.late_failure.is_some(),
                 )
             }) else {
                 continue;
             };
-            let fresh = self.fresh_spawns(&owner, &before);
-            if fresh.is_empty() {
+            let claim = self.claim_spawns(id, &held[at + 1..]);
+            for meta in claim.spawns {
+                events.extend(self.open_child(&owner, meta, false));
+            }
+            if !claim.own {
                 if let Some(failure) = failure {
-                    if let Some(wrapper) = self.drop_wrapper(&id) {
+                    if let Some(wrapper) = self.drop_wrapper(id) {
                         events.extend(self.render_wrapper(&wrapper, Some(&failure), true));
                     }
-                } else if let Some(wrapper) = self.wrappers.get_mut(&id) {
+                } else if let Some(wrapper) = self.wrappers.get_mut(id) {
                     wrapper.stale = true;
                 }
                 continue;
             }
-            for meta in fresh {
-                events.extend(self.open_child(&owner, meta, false));
-            }
             if completed {
-                self.drop_wrapper(&id);
-                self.retired.insert(id);
-            } else if let Some(wrapper) = self.wrappers.get_mut(&id) {
+                self.drop_wrapper(id);
+                self.retired.insert(id.clone());
+            } else if let Some(wrapper) = self.wrappers.get_mut(id) {
                 // Its completion, should it still come, is retired then
                 // (failed too: the cancel's doing).
                 wrapper.consumed = true;
@@ -1778,15 +1786,63 @@ impl AntigravityTracker {
             .unwrap_or_default()
     }
 
-    /// The children of `owner` its transcript lists that have no chip and
-    /// weren't there before `before` was taken.
-    fn fresh_spawns(&mut self, owner: &str, before: &HashSet<String>) -> Vec<SpawnMeta> {
+    /// The spawn calls (`INVOKE_SUBAGENT` steps) of `owner` with a child that
+    /// has its chip: the wrapper of each is accounted for, whichever of the
+    /// call's children spoke first.
+    fn chipped_steps(&mut self, owner: &str) -> HashSet<i64> {
         self.spawns_of(owner)
             .into_iter()
-            .filter(|m| {
-                !before.contains(&m.conversation_id) && !self.nodes.contains_key(&m.conversation_id)
-            })
+            .filter(|m| self.nodes.contains_key(&m.conversation_id))
+            .filter_map(|m| m.step)
             .collect()
+    }
+
+    /// The wrappers `held` takes, in the order they claim their children
+    /// ([`Self::claim_spawns`]): as they opened, those that completed first
+    /// (they did spawn; one a cancel cut may not have) and those let go last
+    /// ([`Wrapper::stale`]: never a waiting one's children).
+    fn claim_order(&self, held: impl Fn(&str, &Wrapper) -> bool) -> Vec<String> {
+        let mut held: Vec<(&String, &Wrapper)> = self
+            .wrapper_order
+            .iter()
+            .filter_map(|id| Some((id, self.wrappers.get(id)?)))
+            .filter(|(id, w)| held(id, w))
+            .collect();
+        held.sort_by_key(|(_, w)| (w.stale, w.completion.is_none()));
+        held.into_iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The children with no chip yet that the held wrapper `id` gives theirs,
+    /// `rivals` being the wrappers still to claim after it. The wire never
+    /// says which call spawned which child, but each call that ran is one
+    /// `INVOKE_SUBAGENT` step of its owner's transcript. So a wrapper takes
+    /// the oldest step no other has, and with it only what no rival could
+    /// take (one held alone takes everything): as many wrappers go unmatched,
+    /// and so render, as calls spawned nothing.
+    fn claim_spawns(&mut self, id: &str, rivals: &[String]) -> Claim {
+        let Some((owner, before)) = self.wrappers.get(id).map(|w| (w.owner.clone(), w.before.clone())) else {
+            return Claim::default();
+        };
+        let chipped = self.chipped_steps(&owner);
+        let mut spawns = self.spawns_of(&owner);
+        spawns.retain(|m| !before.contains(&m.conversation_id) && !self.nodes.contains_key(&m.conversation_id));
+        // A step with a chip already is another wrapper's: its other
+        // children are no sign that this one spawned.
+        let own = spawns
+            .iter()
+            .map(|m| m.step)
+            .filter(|step| step.is_none_or(|step| !chipped.contains(&step)))
+            .min_by_key(|step| step.unwrap_or(i64::MAX));
+        let rivals: Vec<&Wrapper> = rivals
+            .iter()
+            .filter_map(|rival| self.wrappers.get(rival))
+            .filter(|w| w.owner == owner && !w.consumed)
+            .collect();
+        spawns.retain(|m| Some(m.step) == own || rivals.iter().all(|w| w.before.contains(&m.conversation_id)));
+        Claim {
+            spawns,
+            own: own.is_some(),
+        }
     }
 
     /// The session or known child whose transcript lists `conversation` as
@@ -1852,7 +1908,11 @@ impl AntigravityTracker {
             .into_iter()
             .find(|m| m.conversation_id == conversation)
             .unwrap_or_else(|| SpawnMeta::bare(conversation));
-        self.consume_wrapper(&owner);
+        // A sibling of the same call spoke first: that took its wrapper, and
+        // another still held is not this child's.
+        if meta.step.is_none_or(|step| !self.chipped_steps(&owner).contains(&step)) {
+            self.consume_wrapper(&owner);
+        }
         self.open_child(&owner, meta, true)
     }
 
@@ -1949,28 +2009,34 @@ impl AntigravityTracker {
             return Vec::new();
         }
         // (A consumed one was retired above, or rendered failed.)
-        let (owner, before) = match self.wrappers.get_mut(id) {
-            Some(w) => {
-                w.completion = Some(update.clone());
-                w.since = tokio::time::Instant::now();
-                (w.owner.clone(), w.before.clone())
-            }
-            None => return Vec::new(),
-        };
-        let fresh = self.fresh_spawns(&owner, &before);
-        // Not on disk yet, or the `INVOKE_SUBAGENT` is but its
-        // `PLANNER_RESPONSE` (the specs) lands only after the call's other
-        // tool steps settle: hold on, and let each child's first wire frame
-        // adopt it with whatever has landed by then.
-        if fresh.is_empty() || fresh.iter().any(|m| !m.has_spec) {
+        let Some(w) = self.wrappers.get_mut(id) else {
             return Vec::new();
+        };
+        w.completion = Some(update.clone());
+        w.since = tokio::time::Instant::now();
+        // One of the owner's that completed before may still wait for its
+        // children: what is on disk now can be theirs.
+        let held = self.claim_order(|held, w| held == id || (w.owner == owner && w.pending()));
+        let mut events = Vec::new();
+        for (at, id) in held.iter().enumerate() {
+            if self.wrappers.get(id).is_none_or(|w| w.completion.is_none()) {
+                continue;
+            }
+            let claim = self.claim_spawns(id, &held[at + 1..]);
+            // Not on disk yet, or the `INVOKE_SUBAGENT` is but its
+            // `PLANNER_RESPONSE` (the specs) lands only after the call's other
+            // tool steps settle: hold on, and let each child's first wire frame
+            // adopt it with whatever has landed by then.
+            if !claim.own || claim.spawns.iter().any(|m| !m.has_spec) {
+                continue;
+            }
+            self.drop_wrapper(id);
+            self.retired.insert(id.clone());
+            for meta in claim.spawns {
+                events.extend(self.open_child(owner, meta, true));
+            }
         }
-        self.drop_wrapper(id);
-        self.retired.insert(id.to_owned());
-        fresh
-            .into_iter()
-            .flat_map(|meta| self.open_child(&owner, meta, true))
-            .collect()
+        events
     }
 
     /// The wrapper as the plain tool call it is (failure, or no children).
@@ -5300,6 +5366,143 @@ mod tests {
             );
             assert!(cancelled.is_empty() && !t.has_active(), "{status}");
             assert!(t.finish_open(DoneStatus::Interrupted).is_empty(), "{status}: said once");
+        }
+    }
+
+    /// The top-level calls that read failed.
+    fn failed_calls(events: &[AgentEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult { id, is_error: true, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One spawn call's steps: its `PLANNER_RESPONSE` at `index`, its
+    /// `INVOKE_SUBAGENT` right after, for `CHILDREN[children]`.
+    fn spawn_steps(index: i64, children: std::ops::Range<usize>) -> [Value; 2] {
+        let specs = ROLES[children.clone()].iter().map(|role| spec(role, "inherit")).collect();
+        [planner(index, specs), invoke(index + 1, &CHILDREN[children])]
+    }
+
+    /// Resolve what a cancel cut: as the prompt settles, or at a teardown
+    /// before it did.
+    fn resolve(t: &mut AntigravityTracker, teardown: bool) -> Vec<AgentEvent> {
+        if teardown {
+            t.finish_open(DoneStatus::Interrupted)
+        } else {
+            t.on_session_cancel().0
+        }
+    }
+
+    /// Two spawn calls cut side by side, each with a child on disk not heard
+    /// yet: each call takes its own, so neither renders failed beside its
+    /// child's `Interrupted` chip. With one child on disk one call spawned
+    /// nothing, and that one failure still shows.
+    #[test]
+    fn spawn_calls_cut_side_by_side_each_take_their_own_child() {
+        for teardown in [false, true] {
+            for spawned in [2, 1, 0] {
+                let case = format!("teardown {teardown}, spawned {spawned}");
+                let brain = tempfile::tempdir().unwrap();
+                let (mut t, _rx) = tracker(Some(brain.path()));
+                assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+                assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+                for call in 0..spawned {
+                    append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58 + 2 * call as i64, call..call + 1));
+                }
+                t.on_cancel_sent();
+                for n in [42, 43] {
+                    assert!(t.map(&cancelled_update(&format!("{PARENT}:{n}"), "failed")).is_empty(), "{case}: held");
+                }
+                let events = resolve(&mut t, teardown);
+                let roles: Vec<String> = ROLES[..spawned].iter().map(|role| format!("Agent: {role}")).collect();
+                assert_eq!(spawn_names(&events), roles, "{case}");
+                assert_eq!(dones(&events).len(), spawned, "{case}: {events:?}");
+                assert_eq!(failed_calls(&events).len(), 2 - spawned, "{case}: {events:?}");
+                assert!(t.wrappers.is_empty() && !t.has_active(), "{case}");
+                assert!(t.finish_open(DoneStatus::Interrupted).is_empty(), "{case}: said once");
+            }
+        }
+    }
+
+    /// Of two calls with one child on disk, the one that completed spawned
+    /// it, though the one the cancel cut opened first: the cut one's failure
+    /// is never swallowed for it.
+    #[test]
+    fn a_completed_spawn_call_takes_the_child_ahead_of_an_older_cut_one() {
+        for teardown in [false, true] {
+            let brain = tempfile::tempdir().unwrap();
+            let (mut t, _rx) = tracker(Some(brain.path()));
+            assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+            assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+            assert!(t.map(&wrapper_done(PARENT, 43)).is_empty(), "not on disk yet: held");
+            append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+            t.on_cancel_sent();
+            let cut = format!("{PARENT}:42");
+            assert!(t.map(&cancelled_update(&cut, "failed")).is_empty());
+            let events = resolve(&mut t, teardown);
+            assert_eq!(dones(&events), [(spawn_tool_id(CHILDREN[0]), DoneStatus::Interrupted)], "teardown {teardown}");
+            assert_eq!(failed_calls(&events), [cut.as_str()], "teardown {teardown}: {events:?}");
+        }
+    }
+
+    /// A spawn call completing beside one still open takes its own child
+    /// alone, so the other, cut after, still finds its own. Two completing
+    /// before either is on disk both give their chips once they are.
+    #[test]
+    fn a_spawn_call_completing_beside_an_open_one_leaves_it_its_child() {
+        let brain = tempfile::tempdir().unwrap();
+        let (mut t, _rx) = tracker(Some(brain.path()));
+        assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+        assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+        append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..2));
+        append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(60, 2..3));
+        let first = t.map(&wrapper_done(PARENT, 42));
+        assert_eq!(spawn_names(&first), [format!("Agent: {}", ROLES[0]), format!("Agent: {}", ROLES[1])]);
+        t.on_cancel_sent();
+        assert!(t.map(&cancelled_update(&format!("{PARENT}:43"), "failed")).is_empty());
+        let (events, cancelled) = t.on_session_cancel();
+        assert_eq!(spawn_names(&events), [format!("Agent: {}", ROLES[2])]);
+        assert!(failed_calls(&events).is_empty(), "{events:?}");
+        assert_eq!(cancelled.len(), 3);
+
+        let brain = tempfile::tempdir().unwrap();
+        let (mut t, _rx) = tracker(Some(brain.path()));
+        assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+        assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+        assert!(t.map(&wrapper_done(PARENT, 42)).is_empty(), "not on disk yet: held");
+        append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..1));
+        append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(60, 1..2));
+        let both = t.map(&wrapper_done(PARENT, 43));
+        assert_eq!(spawn_names(&both), [format!("Agent: {}", ROLES[0]), format!("Agent: {}", ROLES[1])]);
+        assert!(t.wrappers.is_empty());
+    }
+
+    /// A call that spawned two children is adopted by the first to speak;
+    /// the second, speaking or not, is no sign of another call's: that one,
+    /// cut with nothing spawned, still shows its failure.
+    #[test]
+    fn a_sibling_of_an_adopted_child_never_hides_another_calls_failure() {
+        for speaks in [false, true] {
+            let brain = tempfile::tempdir().unwrap();
+            let (mut t, _rx) = tracker(Some(brain.path()));
+            assert!(t.map(&wrapper_open(PARENT, 42)).is_empty());
+            assert!(t.map(&wrapper_open(PARENT, 43)).is_empty());
+            append(brain.path(), PARENT, TRANSCRIPT_FULL, &spawn_steps(58, 0..2));
+            assert_eq!(spawn_names(&t.map(&child_call(CHILDREN[0], 1))).len(), 1);
+            if speaks {
+                assert_eq!(spawn_names(&t.map(&child_call(CHILDREN[1], 1))).len(), 1);
+            }
+            let cut = format!("{PARENT}:43");
+            assert!(t.wrappers[&cut].pending(), "speaks {speaks}: still held");
+            t.on_cancel_sent();
+            assert!(t.map(&cancelled_update(&cut, "failed")).is_empty());
+            let (events, cancelled) = t.on_session_cancel();
+            assert_eq!(failed_calls(&events), [cut.as_str()], "speaks {speaks}: {events:?}");
+            assert_eq!(cancelled.len(), 2, "speaks {speaks}: both children told of");
         }
     }
 
