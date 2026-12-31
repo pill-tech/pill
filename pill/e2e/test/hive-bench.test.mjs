@@ -604,8 +604,9 @@ test("graders: S11 fails whoever woke C, and says who", () => {
   const message = (from) => ({ seq: 1, entry: { kind: "message", from, text: "Heads-up" } });
   assert.equal(wokenBy([{ seq: 0, entry: { kind: "turn" } }, message({ kind: "thread", thread: "thr_a" }), message({ kind: "system" })]), "thread");
   assert.equal(wokenBy([message({ kind: "system", summary: "System message" }), message({ kind: "thread", thread: "thr_a" })]), "hub");
-  assert.equal(wokenBy([]), "hub");
-  for (const [by, why] of [["thread", /: by another thread's message$/], ["hub", /: by the hub$/], [undefined, /\(wake storm risk\)$/]]) {
+  assert.equal(wokenBy([]), "unknown");
+  assert.equal(wokenBy([{ seq: 0, entry: { kind: "turn" } }]), "unknown");
+  for (const [by, why] of [["thread", /: by another thread's message$/], ["hub", /: by the hub$/], ["unknown", /\(wake storm risk\)$/], [undefined, /\(wake storm risk\)$/]]) {
     const g = s11.grade({ c_learned: true, c_auto_woken: true, c_woken_by: by });
     assert.deepEqual([g.pass, g.score, g.failure_reasons.length], [false, 70, 1]);
     assert.match(g.failure_reasons[0], why);

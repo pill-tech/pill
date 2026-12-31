@@ -969,6 +969,33 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         ("f=/a.md; (f=/b.md; echo x > $f); echo y > $f", &["/b.md", "/a.md"]),
         ("f=/a.md; echo x > $f; f=/b.md; echo x > $f", &["/a.md", "/b.md"]),
         ("if [ -d /x ]; then f=/a.md; fi; echo x > $f", &["/a.md"]),
+        // A group is the shell's own; one in a pipeline or apart is not.
+        ("{ f=/a.md; echo x > $f; }", &["/a.md"]),
+        ("{ f=/a.md; }; echo x > $f", &["/a.md"]),
+        ("f=/a.md; { echo hi; f=/b.md; } | cat; echo x > $f", &["/a.md"]),
+        ("f=/a.md; { f=/b.md; } & echo x > $f", &["/a.md"]),
+        ("f=/a.md; { f=/b.md; echo x; } > $f", &["/a.md"]),
+        // A function's own variable is gone when it ends.
+        ("f=/a.md; g() { local f=/b.md; }; g; echo x > $f", &["/a.md"]),
+        ("f=/a.md; function g { declare f=/b.md; echo x > $f; }; g; echo x > $f", &["/b.md", "/a.md"]),
+        ("f=/a.md; g() ( f=/b.md ); g; echo x > $f", &["/a.md"]),
+        // A `case` pattern's `)` closes no subshell, and is no command.
+        ("f=/b.md; (f=/a.md; case \"$m\" in a) echo x > \"$f\" ;; esac)", &["/a.md"]),
+        ("f=/b.md; (case $m in a|b) echo x ;; (c) echo y ;; esac; f=/a.md); echo x > $f", &["/b.md"]),
+        ("case $m in done) echo x > /a.md ;; if) echo y ;; esac; f=/b.md; echo x > $f", &["/a.md", "/b.md"]),
+        // Only a command run in this shell sets its variables.
+        ("X=/a.md; A=1 X=/b.md export Y=/c.md; echo x > \"$X\"; echo x > \"$Y\"", &["/a.md", "/c.md"]),
+        ("X=/a.md; env X=/b.md export Y=/c.md; echo x > \"$X\"", &["/a.md"]),
+        ("X=/a.md; sudo export X=/b.md; echo x > \"$X\"", &["/a.md"]),
+        ("f=/a.md; export f=/b.md g=$f; echo x > $g", &["/a.md"]),
+        ("declare -rx f=/a.md; echo x > $f", &["/a.md"]),
+        // A name ends where its quotes do.
+        ("f=/docs/a; fbar=/docs/wrong.md; echo x > \"$f\"bar", &["/docs/abar"]),
+        ("base=/docs/user; sed -i 's/a/b/' \"$base\"_v2.json", &["/docs/user_v2.json"]),
+        ("base=/docs/user; sed -i 's/a/b/' $base\"_v2.json\"", &["/docs/user_v2.json"]),
+        // Arithmetic compares, and redirects nothing.
+        ("n=1; if ((n > 0)); then echo $((n+1)) > /$n.md; fi", &["/1.md"]),
+        ("((cd /x; echo y > a.md); echo z > b.md)", &["/x/a.md", "b.md"]),
     ];
     for (command, want) in cases {
         assert_eq!(exec_written_paths(command), want.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), "{command}");
@@ -1025,6 +1052,32 @@ fn a_shell_command_names_the_files_it_writes_and_a_read_names_none() {
         "if true; then f=/a.md; else f=/b.md; fi; echo x > $f",
         "f=/a.md; test -e $f || f=/b.md; echo x > $f",
         "case $x in a) f=/a.md;; b) f=/b.md;; esac; echo x > $f",
+        "f=/a.md; [ -f \"$f\" ] || { echo \"no a\"; f=/b.md; }; sed -i s/a/z/ \"$f\"",
+        "f=/a.md; false && { echo skip; f=/b.md; }; echo x > $f",
+        "f=/a.md; false &&\n f=/b.md; echo x > $f",
+        "{ echo hi; f=/b.md; } | cat; echo x > $f",
+        "f=/a.md; g() { f=/b.md; }; echo x > $f",
+        "g() { f=/b.md; }; f=/a.md; g; echo x > $f",
+        "g() { eval \"$1\"; }; f=/a.md; g f=/b.md; echo x > $f",
+        "f=/a.md; g() { echo x > $f; }; f=/b.md; g",
+        "helper() { local f=/b.md; }; echo x > $f",
+        "f=/a.md; g() { local f; echo x > $f; }; g",
+        "(case \"$m\" in a) echo ok ;; esac; f=/a.md); echo x > \"$f\"",
+        "declare -n f=other; echo x > \"$f\"",
+        "f=/a.md; declare -n r=f; r=/b.md; echo x > $f",
+        "declare -l f=/Docs/A.md; echo x > \"$f\"",
+        "typeset -u f; f=/a.md; echo x > \"$f\"",
+        "declare -i n=1+1; echo x > /$n.md",
+        "env export f=/a.md; echo x > $f",
+        "n=1; let n=n+1; echo x > /$n.md",
+        "n=1; let f=1 n++; echo x > /$n.md",
+        "n=1; ((n++)); echo x > /$n.md",
+        "n=1; echo $((n+=1)); echo x > /$n.md",
+        "read -r f; if [ -d /x ]; then f=/a.md; fi; echo x > $f",
+        "echo hi | f=/b.md; echo x > $f",
+        "f=/a.md; echo hi | f=/b.md; echo x > $f",
+        "echo hi | while read -r l; do f=/b.md; done; echo x > $f",
+        "f=/a.md; bash -c \"g=/b.md; echo x > $g\"",
         "node -e \"const fs = require('fs'); const s = fs.readFileSync('src/a.ts', 'utf8'); fs.writeFileSync(process.argv[1], s)\" out.ts",
         "python3 - <<'EOF'\nimport json, os\nbase = 'out'\ncfg = json.load(open(\"config/settings.json\"))\nwith open(os.path.join(base, \"report.json\"), \"w\") as f:\n    json.dump(cfg, f)\nEOF",
         "python3 -c \"from pathlib import Path; t = Path('/docs/in.md').read_text(); print(t); open(os.environ['OUT'], 'w').write(t)\"",
@@ -1148,6 +1201,13 @@ fn a_pathological_command_is_read_quickly() {
     assert_eq!(exec_written_paths(&doubled), vec!["/docs/v.md".to_owned()]);
     let set = format!("v=/x; {}{}echo x > /docs/v.md", (0..64).map(|n| format!("v{n}{}=/x; ", "n".repeat(400))).collect::<String>(), "(v=1);".repeat(5_000));
     assert_eq!(exec_written_paths(&set), vec!["/docs/v.md".to_owned()]);
+    // What opens and never closes: arithmetic, groups, functions each
+    // setting a variable, and groups a pipe feeds beside many variables.
+    let vars = (0..64).map(|n| format!("v{n}=/x; ")).collect::<String>();
+    for open in ["((".repeat(32_000), "{ v1=1; ".repeat(8_000), "g() { a=1; ".repeat(5_800), "case a in a) ".repeat(4_900), "{ eval;".repeat(9_000), format!("{vars}{}", "|{ v1=1; };".repeat(5_000)), format!("{vars}{}", "g() { v1=1; }; ".repeat(4_000))] {
+        assert!(open.len() < 64 * 1024, "{}", open.len());
+        assert!(exec_written_paths(&open).is_empty());
+    }
     let took = reading_clock() - began;
     assert!(took < Duration::from_secs(2), "{took:?}");
 

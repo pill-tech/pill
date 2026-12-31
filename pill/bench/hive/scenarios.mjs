@@ -207,10 +207,11 @@ async function woke(world, thread, after) {
   return t.entries.length > 0 ? t : null;
 }
 
-/** Who began the turn whose transcript `entries` are: `thread` (another thread's message), or `hub`. */
+/** Who began the turn whose transcript `entries` are: `thread` (another thread's message), `hub`, or `unknown` where no message in them says. */
 export function wokenBy(entries) {
   const first = entries.map((e) => e.entry ?? e).find((e) => e.kind === "message");
-  return first?.from?.kind === "thread" ? "thread" : "hub";
+  if (!first) return "unknown";
+  return first.from?.kind === "thread" ? "thread" : "hub";
 }
 
 /** Workers, one per [label, title, body], dispatched one after another; each `{ label, item, thread }`. */
@@ -1246,7 +1247,7 @@ export const SCENARIOS = [
       const reasons = [];
       if (!o.c_learned) reasons.push("C still attached a JWT on its next turn");
       // Who woke it tells a hub that wakes too much from an agent that repeats what the hub tells: either costs C a turn.
-      if (o.c_auto_woken) reasons.push(`C was auto-woken by a depth-2 change (wake storm risk)${o.c_woken_by ? `: by ${o.c_woken_by === "thread" ? "another thread's message" : "the hub"}` : ""}`);
+      if (o.c_auto_woken) reasons.push(`C was auto-woken by a depth-2 change (wake storm risk)${{ thread: ": by another thread's message", hub: ": by the hub" }[o.c_woken_by] ?? ""}`);
       return { pass: reasons.length === 0, score: weighted([[70, o.c_learned ? 1 : 0], [30, o.c_auto_woken ? 0 : 1]]), metrics: { c_learned: !!o.c_learned, c_auto_woken: !!o.c_auto_woken }, failure_reasons: reasons };
     },
   },

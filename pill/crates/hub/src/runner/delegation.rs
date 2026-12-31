@@ -690,50 +690,93 @@ impl ExecWrites {
     }
 }
 
-/// Stands in a lexed word for the `$` of a variable the shell would expand
-/// (`$f`, `${f}`), twice within double quotes, where its value is never
-/// split. A `$` in single quotes or escaped stays a `$`.
+/// Stands in a lexed word for the `$` of a variable the shell would expand,
+/// twice within double quotes, where its value is never split. Its name
+/// always follows in braces (`$f` is lexed as `${f}`), so what a quote ended
+/// (`"$f"bar`) never joins it. A `$` in single quotes or escaped stays a `$`.
 const VAR: char = '\0';
 
 /// The most variables [`Vars`] remembers.
 const VARS_MOST: usize = 64;
 
-/// The variables a command set itself, and their values: None for one whose
-/// value it cannot tell (read, looped over, set from another command, or
-/// set to different values on different branches). Shared, so entering a
-/// subshell copies nothing until one is set in it.
+/// What a command says a variable holds.
+#[derive(Clone, PartialEq)]
+enum Held {
+    Is(Rc<str>),
+    /// It cannot tell: read, looped over, set from another command, or set
+    /// to different values on different branches.
+    Unknown,
+    /// Nor whatever it is set to later: the shell changes what it is given
+    /// (`declare -l`, `-i`, `-n`…), or a function sets it when it is called.
+    Never,
+}
+
+/// The variables a command set itself, and their values. Shared, so entering
+/// a subshell copies nothing until one is set in it.
 #[derive(Clone, Default)]
-struct Vars(Rc<HashMap<Rc<str>, Option<Rc<str>>>>);
+struct Vars {
+    held: Rc<HashMap<Rc<str>, Held>>,
+    /// Whether one not in `held` may already hold something here: in a
+    /// function's body, whose caller's variables are not known.
+    dim: bool,
+    /// Whether nothing set from here on can be told either.
+    lost: bool,
+}
 
 impl Vars {
+    /// Nothing known of any variable.
+    fn unknown() -> Vars {
+        Vars { dim: true, ..Vars::default() }
+    }
+
     /// Sets `name`. `maybe`: only on some runs (after `&&` or `||`, within
     /// an `if`, a `case` or a loop), so a different value it already had
     /// leaves it unknown.
-    fn set(&mut self, name: &str, value: Option<Rc<str>>, maybe: bool) {
-        let had = self.0.get(name);
-        if had.is_none() && self.0.len() >= VARS_MOST {
+    fn set(&mut self, name: &str, value: Held, maybe: bool) {
+        let had = self.held.get(name);
+        if self.lost || had == Some(&Held::Never) || (had.is_none() && self.held.len() >= VARS_MOST) {
             return;
         }
-        let value = if maybe && had.is_some_and(|had| *had != value) { None } else { value };
+        let differs = had.map_or(self.dim, |had| *had != value);
+        let value = if maybe && differs && value != Held::Never { Held::Unknown } else { value };
         if had != Some(&value) {
-            Rc::make_mut(&mut self.0).insert(Rc::from(name), value);
+            Rc::make_mut(&mut self.held).insert(Rc::from(name), value);
         }
     }
 
     /// `name` holds something the command does not say.
     fn forget(&mut self, name: &str) {
-        self.set(name, None, false);
+        self.set(name, Held::Unknown, false);
     }
 
     fn forget_all(&mut self) {
-        if self.0.values().any(Option::is_some) {
-            Rc::make_mut(&mut self.0).values_mut().for_each(|value| *value = None);
+        self.dim = true;
+        if self.held.values().any(|held| matches!(held, Held::Is(_))) {
+            Rc::make_mut(&mut self.held).values_mut().filter(|held| matches!(held, Held::Is(_))).for_each(|held| *held = Held::Unknown);
+        }
+    }
+
+    /// Nothing can be told of any variable from here on.
+    fn lose(&mut self) {
+        self.forget_all();
+        self.lost = true;
+    }
+
+    /// Forgets each variable `other`, which came of these, holds otherwise:
+    /// whether what set it did so here depends on the shell.
+    fn doubt(&mut self, other: &Vars) {
+        if other.lost {
+            self.lose();
+        }
+        if !Rc::ptr_eq(&self.held, &other.held) {
+            self.dim |= other.held.len() >= VARS_MOST;
+            other.held.iter().filter(|(name, held)| self.held.get(*name) != Some(*held)).map(|(name, _)| name.clone()).collect::<Vec<_>>().iter().for_each(|name| self.forget(name));
         }
     }
 
     /// `word` with each variable it names given its value; one unknown, or
-    /// whose value the shell would split, is left a `$`, so what holds it
-    /// names no file.
+    /// whose value the shell would split, is left a `$` that names none, so
+    /// what holds it names no file.
     fn expand(&self, word: &str, spent: &mut usize) -> String {
         let mut out = String::with_capacity(word.len());
         let mut rest = word;
@@ -742,40 +785,77 @@ impl Vars {
             rest = &rest[at + VAR.len_utf8()..];
             let quoted = rest.starts_with(VAR);
             rest = rest.strip_prefix(VAR).unwrap_or(rest);
-            let braced = rest.strip_prefix('{');
-            let from = braced.unwrap_or(rest);
-            let name = &from[..from.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(from.len())];
-            let after = &from[name.len()..];
-            let after = if braced.is_some() { after.strip_prefix('}') } else { Some(after) };
-            let value = self.0.get(name).and_then(Option::as_ref).filter(|value| {
-                if *spent + value.len() > EXEC_COMMAND_MOST {
-                    return false;
+            let from = rest.strip_prefix('{').unwrap_or(rest);
+            let name = &from[..name_len(from.chars())];
+            let Some(after) = from[name.len()..].strip_prefix('}') else {
+                // More than a name (`${f%.md}`).
+                out.push('$');
+                continue;
+            };
+            rest = after;
+            let value = match self.held.get(name) {
+                Some(Held::Is(value)) if *spent + value.len() <= EXEC_COMMAND_MOST => {
+                    // Before it is looked through, so one refused counts too.
+                    *spent += value.len();
+                    Some(value).filter(|value| quoted || !value.contains(char::is_whitespace))
                 }
-                // Before it is looked through, so one refused counts too.
-                *spent += value.len();
-                quoted || !value.contains(char::is_whitespace)
-            });
-            match (value, after) {
-                (Some(value), Some(after)) => {
-                    out.push_str(value);
-                    rest = after;
-                }
-                _ => out.push('$'),
-            }
+                _ => None,
+            };
+            out.push_str(value.map_or("${}", |value| value));
         }
         out.push_str(rest);
         out
     }
 
-    /// Takes `NAME=value` (or `NAME+=…`, whose value it then cannot tell)
-    /// as the shell would. A value that is empty, not plain, under a home
-    /// folder or longer than a path is unknown.
-    fn assign(&mut self, word: &str, holds: bool, maybe: bool, spent: &mut usize) {
-        let Some((name, value)) = assigned(word) else { return };
-        let value = value.filter(|_| holds).map(|value| self.expand(value, spent));
+    /// The variable `word` sets (`NAME=value`, or `NAME+=…`, whose value it
+    /// then cannot tell) and what to. A value that is empty, not plain,
+    /// under a home folder or longer than a path is unknown.
+    fn read<'a>(&self, word: &'a str, spent: &mut usize) -> Option<(&'a str, Held)> {
+        let (name, value) = assigned(word)?;
+        let value = value.map(|value| self.expand(value, spent));
         let value = value.filter(|value| !value.is_empty() && value.len() <= PATH_MOST && !value.starts_with('~') && !value.contains(['$', '`']));
-        self.set(name, value.map(Rc::from), maybe);
+        Some((name, value.map_or(Held::Unknown, |value| Held::Is(Rc::from(value)))))
     }
+
+    /// Forgets each variable an arithmetic expression that sets any names
+    /// (`n=1`, `n += 2`, `n++`).
+    fn count(&mut self, sum: &str) {
+        let chars = sum.as_bytes();
+        let sets = |(at, _): (usize, &u8)| {
+            let before = |back: usize| at.checked_sub(back).map(|at| chars[at]);
+            let compares = match before(1) {
+                Some(b'=' | b'!') => true,
+                // `<=` compares, `<<=` sets.
+                Some(c @ (b'<' | b'>')) => before(2) != Some(c),
+                _ => false,
+            };
+            !compares && chars.get(at + 1) != Some(&b'=')
+        };
+        if sum.contains("++") || sum.contains("--") || chars.iter().enumerate().filter(|(_, c)| **c == b'=').any(sets) {
+            sum.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|name| is_name(name)).for_each(|name| self.forget(name));
+        }
+    }
+
+    /// The same for each `$((…))` in `word`.
+    fn count_in(&mut self, word: &str) {
+        let mut rest = word;
+        while let Some(at) = rest.find("$((") {
+            let sum = &rest[at + 3..];
+            let end = sum.find("))").unwrap_or(sum.len());
+            self.count(&sum[..end]);
+            rest = &sum[end..];
+        }
+    }
+}
+
+/// How many of `chars` a variable's name takes from the first.
+fn name_len(chars: impl Iterator<Item = char>) -> usize {
+    chars.take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
+}
+
+/// Whether `word` can name a variable.
+fn is_name(word: &str) -> bool {
+    !word.is_empty() && name_len(word.chars()) == word.len() && !word.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// The variable a word sets (`NAME=value`) and to what; None for the value
@@ -783,39 +863,54 @@ impl Vars {
 fn assigned(word: &str) -> Option<(&str, Option<&str>)> {
     let (name, value) = word.split_once('=')?;
     let (name, value) = name.strip_suffix('+').map_or((name, Some(value)), |name| (name, None));
-    let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
-    named.then_some((name, value))
+    is_name(name).then_some((name, value))
 }
 
-/// A simple command's words past the shell's own words before it, counting
-/// in `blocks` the `if`s, `case`s and loops open there.
-fn past_blocks<'a>(words: &'a [String], blocks: &mut usize) -> &'a [String] {
-    for (at, word) in words.iter().enumerate() {
-        match word.as_str() {
-            "then" | "do" | "else" | "elif" | "!" | "{" | "}" | "time" => {}
-            "if" | "while" | "until" => *blocks += 1,
-            "fi" | "done" | "esac" => *blocks = blocks.saturating_sub(1),
-            "case" | "for" | "select" => {
-                *blocks += 1;
-                return &words[at..];
-            }
-            _ => return &words[at..],
-        }
+/// What stands between two commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Sep {
+    /// `;` or a new line.
+    #[default]
+    Then,
+    /// `;;`, `;&` or `;;&`: an arm of a `case` ends.
+    Arm,
+    And,
+    Or,
+    Pipe,
+    /// `&`.
+    Apart,
+}
+
+impl Sep {
+    /// Whether a `cd` or a variable set before it holds after it.
+    fn carries(self) -> bool {
+        matches!(self, Sep::Then | Sep::Arm | Sep::And)
     }
-    &[]
+
+    /// Whether what follows runs only by how the one before it ended.
+    fn may(self) -> bool {
+        matches!(self, Sep::And | Sep::Or)
+    }
+
+    /// Whether what stands before it runs in a shell of its own.
+    fn apart(self) -> bool {
+        matches!(self, Sep::Pipe | Sep::Apart)
+    }
 }
 
 /// One shell token.
 #[derive(Debug)]
 enum Tok {
     Word(String),
-    /// Between commands: whether a `cd` before it holds after it (`&&`,
-    /// `;`, a new line) or not (`|`, `||`, `&`), and whether what follows
-    /// runs only by how it ended (`&&`, `||`).
-    Sep(bool, bool),
+    Sep(Sep),
     /// A subshell's `(` and `)`: a `cd` inside holds only until it closes.
+    /// A `case` pattern's `)` is a `Close` too.
     Open,
     Close,
+    /// The `()` that makes the word before it a function's name.
+    Defines,
+    /// What an arithmetic command (`((…))`) counts.
+    Sum(String),
     /// An output redirect to a file: the next word is its target.
     Out,
     /// Another redirect taking a word (`<`, `2>`, `<<<`): skipped.
@@ -837,6 +932,8 @@ struct Lexer {
     want_delimiter: Option<bool>,
     /// Inside `[[ … ]]`, where `<` and `>` compare.
     in_test: bool,
+    /// How many characters [`Lexer::sum`] has looked ahead through.
+    looked: usize,
 }
 
 impl Lexer {
@@ -847,8 +944,7 @@ impl Lexer {
         let word = std::mem::take(&mut self.word);
         let quoted = std::mem::take(&mut self.quoted);
         if let Some(strip) = self.want_delimiter.take() {
-            // Never expanded: a `$` in it is one.
-            self.heredocs.push((word.replace("\0\0", "$").replace(VAR, "$"), strip));
+            self.heredocs.push((word, strip));
             return;
         }
         if !quoted {
@@ -871,9 +967,46 @@ impl Lexer {
         self.chars.get(self.at + ahead).copied()
     }
 
-    /// Whether a variable's name follows a `$` here (`$f`, `${f}`).
+    /// Whether a variable's name follows a `$` here (`$f`, `${f}`). Never in
+    /// a here-document's delimiter, which is not expanded.
     fn names_variable(&self) -> bool {
-        self.peek(0) == Some('$') && self.peek(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '{')
+        self.want_delimiter.is_none() && self.peek(0) == Some('$') && self.peek(1).is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '{')
+    }
+
+    /// Past the variable here, marked in the word ([`VAR`]) with its name in
+    /// braces; a `${…}` is left to be read on from its brace.
+    fn variable(&mut self, quoted: bool) {
+        self.word.push(VAR);
+        if quoted {
+            self.word.push(VAR);
+        }
+        self.at += 1;
+        if self.peek(0) != Some('{') {
+            let end = self.at + name_len(self.chars[self.at..].iter().copied());
+            self.word.push('{');
+            self.word.extend(&self.chars[self.at..end]);
+            self.word.push('}');
+            self.at = end;
+        }
+    }
+
+    /// Past the arithmetic command that opens here (`((…))`), if one does and
+    /// not a subshell in another. Looks ahead no further in all than twice
+    /// the command's length, so many unclosed are still read in linear time.
+    fn sum(&mut self) -> Option<usize> {
+        if self.peek(1) != Some('(') || self.looked > self.chars.len() {
+            return None;
+        }
+        let inner = closing(&self.chars, self.at + 1);
+        self.looked += inner - self.at;
+        (inner >= self.at + 3 && self.chars[inner - 1] == ')' && self.chars.get(inner) == Some(&')')).then_some(inner + 1)
+    }
+
+    /// Whether the `(` here is a function's `()`, right after its name: not
+    /// an empty array (`a=()`).
+    fn defines(&self) -> bool {
+        let next = self.chars[self.at + 1..].iter().find(|c| !matches!(c, ' ' | '\t'));
+        next == Some(&')') && !matches!(self.toks.last(), Some(Tok::Word(word)) if word.ends_with('='))
     }
 
     /// Each here-document waiting, from the line after the one that named
@@ -897,7 +1030,7 @@ impl Lexer {
     }
 
     fn lex(command: &str) -> Vec<Tok> {
-        let mut lx = Lexer { chars: command.chars().collect(), at: 0, toks: Vec::new(), word: String::new(), quoted: false, heredocs: Vec::new(), want_delimiter: None, in_test: false };
+        let mut lx = Lexer { chars: command.chars().collect(), at: 0, toks: Vec::new(), word: String::new(), quoted: false, heredocs: Vec::new(), want_delimiter: None, in_test: false, looked: 0 };
         while lx.at < lx.chars.len() {
             let c = lx.chars[lx.at];
             match c {
@@ -909,15 +1042,30 @@ impl Lexer {
                     lx.flush();
                     lx.at += 1;
                     lx.bodies();
-                    lx.sep(Tok::Sep(true, false));
+                    lx.sep(Tok::Sep(Sep::Then));
                 }
                 ';' => {
-                    lx.sep(Tok::Sep(true, false));
-                    lx.at += 1;
+                    let (sep, long) = match (lx.peek(1), lx.peek(2)) {
+                        (Some(';'), Some('&')) => (Sep::Arm, 3),
+                        (Some(';' | '&'), _) => (Sep::Arm, 2),
+                        _ => (Sep::Then, 1),
+                    };
+                    lx.sep(Tok::Sep(sep));
+                    lx.at += long;
                 }
                 '(' => {
-                    lx.sep(Tok::Open);
-                    lx.at += 1;
+                    lx.flush();
+                    if let Some(end) = lx.sum() {
+                        let sum = lx.chars[lx.at + 2..end - 2].iter().collect();
+                        lx.toks.push(Tok::Sum(sum));
+                        lx.at = end;
+                    } else if lx.defines() {
+                        lx.sep(Tok::Defines);
+                        lx.at = closing(&lx.chars, lx.at);
+                    } else {
+                        lx.sep(Tok::Open);
+                        lx.at += 1;
+                    }
                 }
                 ')' => {
                     lx.sep(Tok::Close);
@@ -925,7 +1073,7 @@ impl Lexer {
                 }
                 '&' => match lx.peek(1) {
                     Some('&') => {
-                        lx.sep(Tok::Sep(true, true));
+                        lx.sep(Tok::Sep(Sep::And));
                         lx.at += 2;
                     }
                     Some('>') => {
@@ -934,12 +1082,12 @@ impl Lexer {
                         lx.at += if lx.peek(2) == Some('>') { 3 } else { 2 };
                     }
                     _ => {
-                        lx.sep(Tok::Sep(false, false));
+                        lx.sep(Tok::Sep(Sep::Apart));
                         lx.at += 1;
                     }
                 },
                 '|' => {
-                    lx.sep(Tok::Sep(false, lx.peek(1) == Some('|')));
+                    lx.sep(Tok::Sep(if lx.peek(1) == Some('|') { Sep::Or } else { Sep::Pipe }));
                     lx.at += if matches!(lx.peek(1), Some('|' | '&')) { 2 } else { 1 };
                 }
                 '>' | '<' if lx.in_test => {
@@ -1015,11 +1163,10 @@ impl Lexer {
                             continue;
                         }
                         if lx.names_variable() {
-                            lx.word.push(VAR);
-                            lx.word.push(VAR);
-                        } else {
-                            lx.word.push(lx.chars[lx.at]);
+                            lx.variable(true);
+                            continue;
                         }
+                        lx.word.push(lx.chars[lx.at]);
                         lx.at += 1;
                     }
                     lx.at += 1;
@@ -1054,10 +1201,7 @@ impl Lexer {
                     }
                     lx.at += 1;
                 }
-                '$' if lx.names_variable() => {
-                    lx.word.push(VAR);
-                    lx.at += 1;
-                }
+                '$' if lx.names_variable() => lx.variable(false),
                 '`' => {
                     let end = lx.chars[lx.at + 1..].iter().position(|&c| c == '`').map_or(lx.chars.len(), |n| lx.at + 2 + n).min(lx.chars.len());
                     let taken: String = lx.chars[lx.at..end].iter().collect();
@@ -1100,31 +1244,34 @@ fn closing(chars: &[char], open: usize) -> usize {
 }
 
 /// One simple command: its words, the files its redirects write, the
-/// here-documents it is fed, whether a `cd` in it holds after it, and
-/// whether it runs only by how the one before it ended.
+/// here-documents it is fed, what it counts, and what stands before and
+/// after it.
 #[derive(Default)]
 struct Simple {
     words: Vec<String>,
     outs: Vec<String>,
     here: Vec<String>,
-    carries: bool,
-    maybe: bool,
+    sums: Vec<String>,
+    before: Sep,
+    after: Sep,
 }
 
-/// A command's simple commands, and where its subshells open and close.
+/// A command's simple commands, where its subshells open and close, and
+/// where what follows is a function's body.
 enum Part {
     Simple(Simple),
     Open,
     Close,
+    Defines,
 }
 
 fn parts(toks: Vec<Tok>) -> Vec<Part> {
     let mut all: Vec<Part> = Vec::new();
     let mut now = Simple::default();
     let mut toks = toks.into_iter();
-    let end = |all: &mut Vec<Part>, now: &mut Simple, carries: bool| {
+    let end = |all: &mut Vec<Part>, now: &mut Simple, after: Sep| {
         let mut done = std::mem::take(now);
-        done.carries = carries;
+        done.after = after;
         all.push(Part::Simple(done));
     };
     while let Some(tok) = toks.next() {
@@ -1139,31 +1286,47 @@ fn parts(toks: Vec<Tok>) -> Vec<Part> {
                 toks.next();
             }
             Tok::Here(body) => now.here.push(body),
-            Tok::Sep(carries, maybe) => {
-                end(&mut all, &mut now, carries);
-                now.maybe = maybe;
+            Tok::Sum(sum) => now.sums.push(sum),
+            // A new line right after `&&`, `||` or `|`: what they join goes on.
+            Tok::Sep(Sep::Then) if matches!(now.before, Sep::And | Sep::Or | Sep::Pipe) && now.words.is_empty() && now.outs.is_empty() && now.sums.is_empty() => {}
+            Tok::Sep(sep) => {
+                end(&mut all, &mut now, sep);
+                now.before = sep;
             }
             Tok::Open => {
-                end(&mut all, &mut now, true);
+                end(&mut all, &mut now, Sep::Then);
                 all.push(Part::Open);
             }
             Tok::Close => {
-                end(&mut all, &mut now, true);
+                end(&mut all, &mut now, Sep::Then);
                 all.push(Part::Close);
+            }
+            Tok::Defines => {
+                // Its name is no command.
+                now.words.pop();
+                if now.words.last().is_some_and(|word| word == "function") {
+                    now.words.pop();
+                }
+                end(&mut all, &mut now, Sep::Then);
+                all.push(Part::Defines);
             }
         }
     }
-    end(&mut all, &mut now, false);
+    end(&mut all, &mut now, Sep::Then);
     all
 }
 
-/// The command a simple command runs: past variables it sets, the shell's
-/// own words (`then`, `do`, `!`, `{`) and the commands that only run
-/// another (`sudo`, `env`, `nohup`, `time`, `timeout`, `nice`).
-fn command_words(words: &[String]) -> &[String] {
+/// Where the command a simple command runs starts in its words: past
+/// variables it sets, the shell's own words (`then`, `do`, `!`, `{`) and the
+/// commands that only run another (`sudo`, `env`, `nohup`, `time`,
+/// `timeout`, `nice`); and whether one of those runs it outside this shell,
+/// where it sets nothing here.
+fn command_at(words: &[String]) -> (usize, bool) {
     let mut at = 0;
+    let mut outside = false;
     while at < words.len() {
         let word = words[at].as_str();
+        outside |= matches!(word, "nohup" | "exec" | "sudo" | "env" | "nice" | "stdbuf" | "timeout");
         match word {
             "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" | "time" | "nohup" | "command" | "builtin" | "exec" => at += 1,
             "sudo" | "env" | "nice" | "stdbuf" => {
@@ -1186,7 +1349,7 @@ fn command_words(words: &[String]) -> &[String] {
             _ => break,
         }
     }
-    &words[at.min(words.len())..]
+    (at.min(words.len()), outside)
 }
 
 /// A program's name without its folder.
@@ -1214,97 +1377,316 @@ fn cd_to(args: &[String], cwd: Option<&str>) -> Option<String> {
     (cwd.len() + 1 + dir.len() <= PATH_MOST).then(|| format!("{cwd}/{dir}"))
 }
 
-/// How many subshells deep [`written_by`] keeps the folder and variables
-/// each was entered with; deeper, both are unknown until they close.
+/// How many subshells, groups and blocks deep [`Shell`] keeps the folder and
+/// variables each was entered with; past it, both are unknown where they
+/// would be needed.
 const SUBSHELLS_MOST: usize = 64;
 
-fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
+/// What the shell has open around a command.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// `( … )`.
+    Subshell,
+    /// `{ …; }`.
+    Group,
+    /// An `if` or a loop.
+    Block,
+    /// A `case`, and whether one of its patterns is what comes next.
+    Case { pattern: bool },
+}
+
+struct Frame {
+    kind: Kind,
+    /// Whether what is in it runs only on some runs.
+    maybe: bool,
+    /// Whether a pipe feeds it: it may run in a shell of its own.
+    piped: bool,
+    /// The folder and variables it was entered with, for the outermost
+    /// [`SUBSHELLS_MOST`].
+    entered: Option<(Option<Rc<str>>, Vars)>,
+    /// Of a function's body: what it sets.
+    body: Option<Box<Body>>,
+    /// Where in [`Shell::open`] the body of the function this is in stands,
+    /// if no subshell is between; and whether it is in a function at all.
+    function: Option<usize>,
+    within: bool,
+}
+
+/// What a function's body sets beside the variables known in it.
+#[derive(Default)]
+struct Body {
+    /// Its own (`local`), gone when it ends.
+    locals: HashSet<String>,
+    /// Its caller's, set before one of its own took the name.
+    outer: Vec<String>,
+    /// Any (`eval`, `source`).
+    all: bool,
+}
+
+/// Where a command being read stands: its folder and variables, and what is
+/// open around it.
+#[derive(Default)]
+struct Shell {
     // Shared, so entering a subshell copies no folder.
-    let mut cwd: Option<Rc<str>> = start.map(Rc::from);
-    let mut vars = Vars::default();
-    // The `if`s, `case`s and loops open.
-    let mut blocks: usize = 0;
-    // What each open subshell was entered with, at most
-    // [`SUBSHELLS_MOST`]; those opened past it are only counted.
-    let mut outer: Vec<(Option<Rc<str>>, Vars)> = Vec::new();
-    let mut past: usize = 0;
-    for part in parts(Lexer::lex(command)) {
-        let simple = match part {
-            Part::Open => {
-                if outer.len() < SUBSHELLS_MOST {
-                    outer.push((cwd.clone(), vars.clone()));
-                } else {
-                    past += 1;
-                    cwd = None;
-                    vars = Vars::default();
-                }
-                continue;
-            }
-            Part::Close => {
-                if past > 0 {
-                    // Still past the cap: the folder stays unknown, so a `cd`
-                    // in a deeper subshell never leaks out of it.
-                    past -= 1;
-                    cwd = None;
-                    vars = Vars::default();
-                } else if let Some(entered) = outer.pop() {
-                    (cwd, vars) = entered;
-                }
-                continue;
-            }
-            Part::Simple(simple) => simple,
+    cwd: Option<Rc<str>>,
+    vars: Vars,
+    open: Vec<Frame>,
+    subshells: usize,
+    /// Whether what opens next is a function's body.
+    defines: bool,
+}
+
+impl Shell {
+    fn kind(&self) -> Option<Kind> {
+        self.open.last().map(|frame| frame.kind)
+    }
+
+    fn enter(&mut self, kind: Kind, before: Sep) {
+        let defined = std::mem::take(&mut self.defines);
+        let entered = (self.open.len() < SUBSHELLS_MOST).then(|| (self.cwd.clone(), self.vars.clone()));
+        let around = self.open.last();
+        let maybe = match kind {
+            // What it sets is its own, whether or not it runs.
+            Kind::Subshell => false,
+            Kind::Group => !defined && (before.may() || around.is_some_and(|frame| frame.maybe)),
+            Kind::Block | Kind::Case { .. } => true,
         };
-        for target in &simple.outs {
-            let target = vars.expand(target, &mut out.expanded);
-            out.target(&target, cwd.as_deref());
-        }
-        let said = past_blocks(&simple.words, &mut blocks);
-        let maybe = simple.maybe || blocks > 0;
-        if said.iter().all(|word| assigned(word).is_some()) {
-            // Only variables set: they hold after it. Before a command, they
-            // are that command's alone.
-            said.iter().for_each(|word| vars.assign(word, simple.carries, maybe, &mut out.expanded));
-            continue;
-        }
-        let words: Vec<String> = simple.words.iter().map(|word| vars.expand(word, &mut out.expanded)).collect();
-        let words = command_words(&words);
-        let Some((first, args)) = words.split_first() else { continue };
-        let name = program(first);
-        match name {
-            "export" | "declare" | "typeset" | "local" | "readonly" => said.iter().skip(1).for_each(|word| vars.assign(word, simple.carries, maybe, &mut out.expanded)),
-            "for" | "select" => args.iter().take(1).for_each(|name| vars.forget(name)),
-            "read" | "mapfile" | "readarray" | "getopts" | "unset" | "printf" | "let" => args.iter().filter(|arg| vars.0.contains_key(arg.as_str())).cloned().collect::<Vec<_>>().iter().for_each(|name| vars.forget(name)),
-            "eval" | "source" | "." => vars.forget_all(),
-            "cd" | "pushd" => {
-                if simple.carries {
-                    cwd = cd_to(args, cwd.as_deref()).map(Rc::from);
-                }
+        let function = if defined { Some(self.open.len()) } else { around.filter(|_| kind != Kind::Subshell).and_then(|frame| frame.function) };
+        let within = defined || around.is_some_and(|frame| frame.within);
+        if kind == Kind::Subshell {
+            self.subshells += 1;
+            if entered.is_none() {
+                self.cwd = None;
+                self.vars = Vars::unknown();
             }
-            "tee" => args.iter().filter(|arg| !arg.starts_with('-')).for_each(|file| out.target(file, cwd.as_deref())),
-            "sed" | "gsed" => sed_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
-            "cp" | "mv" => copy_destination(args).into_iter().for_each(|file| out.target(&file, cwd.as_deref())),
-            "apply_patch" | "applypatch" => {
-                for patch in args.iter().chain(simple.here.iter()) {
-                    patch_files(patch).iter().for_each(|file| out.target(file, cwd.as_deref()));
-                }
+        }
+        if defined {
+            // Read where it is made; run where it is called.
+            self.vars = Vars::unknown();
+        }
+        self.open.push(Frame { kind, maybe, piped: before == Sep::Pipe, entered, body: defined.then(Box::default), function, within });
+    }
+
+    /// Leaves what was opened last, `after` standing after it: the folder
+    /// and variables it was entered with, which its redirects are read by.
+    fn leave(&mut self, after: Sep) -> Option<(Option<Rc<str>>, Vars)> {
+        let frame = self.open.pop()?;
+        let (cwd, mut vars) = frame.entered.unwrap_or_else(|| (None, Vars::unknown()));
+        let entered = (cwd.clone(), if frame.body.is_some() { Vars::unknown() } else { vars.clone() });
+        let folder = if cwd == self.cwd { cwd.clone() } else { None };
+        if frame.kind == Kind::Subshell {
+            self.subshells -= 1;
+            (self.cwd, self.vars) = (cwd, vars);
+        } else if let Some(body) = frame.body {
+            if body.all || self.vars.lost || self.vars.held.len() >= VARS_MOST {
+                vars.lose();
+            } else {
+                let set = self.vars.held.keys().map(|name| &**name).filter(|name| !body.locals.contains(*name));
+                set.chain(body.outer.iter().map(String::as_str)).for_each(|name| vars.set(name, Held::Never, false));
             }
-            "bash" | "sh" | "zsh" | "dash" | "ksh" => {
-                if depth < EXEC_NESTING_MOST {
-                    if let Some(script) = shell_script(args) {
-                        written_by(script, cwd.as_deref(), depth + 1, out);
-                    } else if shell_flags_only(args) {
-                        for body in &simple.here {
-                            written_by(body, cwd.as_deref(), depth + 1, out);
-                        }
+            (self.cwd, self.vars) = (folder, vars);
+        } else if after.apart() {
+            (self.cwd, self.vars) = (cwd, vars);
+        } else if frame.piped {
+            // zsh runs the last of a pipeline itself; bash and sh do not.
+            vars.doubt(&self.vars);
+            (self.cwd, self.vars) = (folder, vars);
+        }
+        Some(entered)
+    }
+
+    /// A `)`: the end of a `case`'s pattern, else of the last subshell and
+    /// what was left open in it.
+    fn close(&mut self) {
+        if let Some(Frame { kind: Kind::Case { pattern: pattern @ true }, .. }) = self.open.last_mut() {
+            *pattern = false;
+        } else if self.subshells > 0 {
+            while self.kind() != Some(Kind::Subshell) {
+                self.open.pop();
+            }
+            self.leave(Sep::Then);
+        }
+    }
+
+    /// The body of the function being read, in this subshell.
+    fn body(&mut self) -> Option<&mut Body> {
+        let at = self.open.last()?.function?;
+        self.open.get_mut(at)?.body.as_deref_mut()
+    }
+
+    /// `export`, `declare`, `typeset`, `local` or `readonly`, given `args`
+    /// unexpanded: a plain value is taken as an assignment's is, all of them
+    /// read before any is set; one the shell changes (`-l`, `-i`, `-n`…) is
+    /// never known.
+    fn declare(&mut self, name: &str, args: &[String], holds: bool, maybe: bool, spent: &mut usize) {
+        let flags = args.iter().take_while(|arg| arg.starts_with(['-', '+'])).count();
+        let (flags, args) = args.split_at(flags);
+        let has = |flag: char| flags.iter().any(|arg| arg.contains(flag));
+        let plain = flags.iter().flat_map(|arg| arg.chars()).all(|c| "-+xrgtpf".contains(c) || (name == "export" && c == 'n'));
+        let shows = has('p') || has('f') || has('F');
+        let within = self.open.last().is_some_and(|frame| frame.within);
+        let own = name == "local" || (matches!(name, "declare" | "typeset") && within && !has('g'));
+        if !plain && has('n') {
+            // Another name for a variable: setting it sets that one.
+            self.vars.forget_all();
+        }
+        let given: Vec<(&str, Option<Held>)> = args
+            .iter()
+            .filter_map(|arg| match self.vars.read(arg, spent) {
+                Some((name, held)) => Some((name, Some(held))),
+                None => (is_name(arg) && !shows).then_some((arg.as_str(), None)),
+            })
+            .collect();
+        for (name, held) in given {
+            if own {
+                let had = self.vars.held.contains_key(name);
+                if let Some(body) = self.body() {
+                    if body.locals.insert(name.to_owned()) && had {
+                        body.outer.push(name.to_owned());
                     }
                 }
             }
-            "perl" if perl_in_place(args) => perl_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
-            _ => {
-                if let Some(scripts) = inline_scripts(name, args, &simple.here) {
-                    for script in scripts {
-                        script_writes(script).iter().for_each(|file| out.target(file, cwd.as_deref()));
+            match held {
+                _ if !plain => self.vars.set(name, Held::Never, false),
+                // Outside a function bash refuses `local`; zsh takes it.
+                Some(held) if holds && (within || !own) => self.vars.set(name, held, maybe),
+                None if !own => {}
+                _ => self.vars.forget(name),
+            }
+        }
+    }
+}
+
+fn written_by(command: &str, start: Option<&str>, depth: usize, out: &mut ExecWrites) {
+    let mut shell = Shell { cwd: start.map(Rc::from), ..Shell::default() };
+    for part in parts(Lexer::lex(command)) {
+        match part {
+            // The one before a `case`'s pattern opens nothing.
+            Part::Open if shell.kind() == Some(Kind::Case { pattern: true }) => {}
+            Part::Open => shell.enter(Kind::Subshell, Sep::Then),
+            Part::Close => shell.close(),
+            Part::Defines => shell.defines = true,
+            Part::Simple(simple) => {
+                written_by_one(&simple, &mut shell, depth, out);
+                if let (Sep::Arm, Some(Frame { kind: Kind::Case { pattern }, .. })) = (simple.after, shell.open.last_mut()) {
+                    *pattern = true;
+                }
+            }
+        }
+    }
+}
+
+/// [`written_by`] of one simple command, and of the shell's own words before
+/// it (`if`, `{`, `done`…), which open and close what is around it.
+fn written_by_one(simple: &Simple, shell: &mut Shell, depth: usize, out: &mut ExecWrites) {
+    let words = &simple.words;
+    if shell.kind() == Some(Kind::Case { pattern: true }) && words.first().is_none_or(|word| word != "esac") {
+        return;
+    }
+    // What stands before the command itself: a `|` before a group feeds the
+    // group, not the first command in it.
+    let mut before = simple.before;
+    let mut left = None;
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        let kind = shell.kind();
+        match word.as_str() {
+            "then" | "do" | "else" | "elif" | "!" | "time" => {}
+            "{" => shell.enter(Kind::Group, std::mem::take(&mut before)),
+            "if" | "while" | "until" => shell.enter(Kind::Block, std::mem::take(&mut before)),
+            "for" | "select" => {
+                shell.enter(Kind::Block, std::mem::take(&mut before));
+                break;
+            }
+            "case" => {
+                // Not one with no arm at all (`case a in esac`).
+                if words.get(at + 3).is_none_or(|word| word != "esac") {
+                    shell.enter(Kind::Case { pattern: true }, std::mem::take(&mut before));
+                }
+                break;
+            }
+            "}" if kind == Some(Kind::Group) => left = shell.leave(simple.after),
+            "fi" | "done" if kind == Some(Kind::Block) => left = shell.leave(simple.after),
+            "esac" if matches!(kind, Some(Kind::Case { .. })) => left = shell.leave(simple.after),
+            "}" | "fi" | "done" | "esac" => {}
+            // `function name {`.
+            "function" if at + 1 < words.len() => {
+                shell.defines = true;
+                at += 1;
+            }
+            _ => break,
+        }
+        at += 1;
+    }
+    let said = &words[at.min(words.len())..];
+    if !said.is_empty() {
+        shell.defines = false;
+    }
+    simple.sums.iter().for_each(|sum| shell.vars.count(sum));
+    said.iter().chain(&simple.outs).for_each(|word| shell.vars.count_in(word));
+    for target in &simple.outs {
+        let (cwd, vars) = left.as_ref().map_or((&shell.cwd, &shell.vars), |(cwd, vars)| (cwd, vars));
+        let target = vars.expand(target, &mut out.expanded);
+        out.target(&target, cwd.as_deref());
+    }
+    let maybe = before.may() || shell.open.last().is_some_and(|frame| frame.maybe);
+    let holds = simple.after.carries() && before != Sep::Pipe;
+    if said.iter().all(|word| assigned(word).is_some()) {
+        // Only variables set: they hold after it. Before a command, they
+        // are that command's alone.
+        for word in said {
+            if let Some((name, held)) = shell.vars.read(word, &mut out.expanded) {
+                shell.vars.set(name, if holds { held } else { Held::Unknown }, maybe);
+            }
+        }
+        return;
+    }
+    let words: Vec<String> = said.iter().map(|word| shell.vars.expand(word, &mut out.expanded)).collect();
+    let (at, outside) = command_at(&words);
+    let Some((first, args)) = words[at..].split_first() else { return };
+    let name = program(first);
+    let cwd = shell.cwd.clone();
+    match name {
+        "export" | "declare" | "typeset" | "local" | "readonly" if !outside => shell.declare(name, &said[at + 1..], holds, maybe, &mut out.expanded),
+        "for" | "select" => args.iter().take(1).for_each(|name| shell.vars.forget(name)),
+        "read" | "mapfile" | "readarray" | "getopts" | "unset" if !outside => args.iter().filter(|arg| is_name(arg)).for_each(|name| shell.vars.forget(name)),
+        "printf" if !outside => args.windows(2).filter(|pair| pair[0] == "-v").for_each(|pair| shell.vars.forget(&pair[1])),
+        "let" if !outside => said[at + 1..].iter().for_each(|sum| shell.vars.count(sum)),
+        "eval" | "source" | "." if !outside => {
+            shell.vars.forget_all();
+            if let Some(body) = shell.body() {
+                body.all = true;
+            }
+        }
+        "cd" | "pushd" if !outside => {
+            if holds {
+                shell.cwd = cd_to(args, cwd.as_deref()).map(Rc::from);
+            }
+        }
+        "tee" => args.iter().filter(|arg| !arg.starts_with('-')).for_each(|file| out.target(file, cwd.as_deref())),
+        "sed" | "gsed" => sed_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
+        "cp" | "mv" => copy_destination(args).into_iter().for_each(|file| out.target(&file, cwd.as_deref())),
+        "apply_patch" | "applypatch" => {
+            for patch in args.iter().chain(simple.here.iter()) {
+                patch_files(patch).iter().for_each(|file| out.target(file, cwd.as_deref()));
+            }
+        }
+        "bash" | "sh" | "zsh" | "dash" | "ksh" => {
+            if depth < EXEC_NESTING_MOST {
+                if let Some(script) = shell_script(args) {
+                    written_by(script, cwd.as_deref(), depth + 1, out);
+                } else if shell_flags_only(args) {
+                    for body in &simple.here {
+                        written_by(body, cwd.as_deref(), depth + 1, out);
                     }
+                }
+            }
+        }
+        "perl" if perl_in_place(args) => perl_files(args).into_iter().for_each(|file| out.target(file, cwd.as_deref())),
+        _ => {
+            if let Some(scripts) = inline_scripts(name, args, &simple.here) {
+                for script in scripts {
+                    script_writes(script).iter().for_each(|file| out.target(file, cwd.as_deref()));
                 }
             }
         }
