@@ -6,7 +6,7 @@
 // letter (#66306); Chrome puts the caret back itself.
 
 import { isTouchOnlyPointer } from "../thread/composerKeys";
-import { letterIs } from "./shortcuts";
+import { letterIs } from "./letterIs";
 import { typingIn } from "./typing";
 
 /** What had the focus as something opened over it. */

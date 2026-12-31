@@ -22,6 +22,7 @@
 // Never while the app is covered (`paused`: the first sync, the App lock), nor under a sheet, dialog, menu or popover.
 // Pure over what it is handed, so the tests read it with no page.
 
+import { letterIs } from "./letterIs";
 import { deepActive, navKeyBlocked, navKeyOf } from "./navKeys";
 import { hasBlockingDialog, isNewThreadShortcut } from "./newShortcut";
 import { isToggleShortcut } from "./sidebarResize";
@@ -72,12 +73,6 @@ function digitOf(e: KeyPress): number | null {
   if (/^[1-9]$/.test(e.key)) return Number(e.key);
   const m = /^Digit([1-9])$/.exec(e.code ?? "");
   return m ? Number(m[1]) : null;
-}
-
-/** A Latin letter by its character, or (another script's letter) by the key's place. */
-export function letterIs(e: KeyPress, letter: string): boolean {
-  const key = typeof e.key === "string" ? e.key : "";
-  return /^[a-z]$/i.test(key) ? key.toLowerCase() === letter : e.code === `Key${letter.toUpperCase()}`;
 }
 
 /** Which of this module's shortcuts a chord is, a held key's repeat included: ⌘1–9, ⌘, and (Apple) ⌘⇧H / ⌘⇧I / ⌘⇧F. */
@@ -328,7 +323,7 @@ export function installAppShortcuts(win: Win, doc: Doc, acts: ShortcutActs): () 
   };
 }
 
-/** Search's key: ⌘K, or Ctrl+K (on every device, as ever), with no Shift nor Alt; K by its character, or by its place. */
+/** Search's key: ⌘K, or Ctrl+K (on every device, as ever), with no Shift nor Alt; K as `letterIs` reads it. */
 export function isSearchShortcut(e: KeyPress): boolean {
   return !e.shiftKey && !e.altKey && (e.metaKey || e.ctrlKey) && letterIs(e, "k");
 }
