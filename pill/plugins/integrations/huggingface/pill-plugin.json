@@ -122,6 +122,128 @@
           "verify"
         ],
         "flag": "--revision"
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "uv",
+          "run"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "run"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "uv",
+          "run"
+        ],
+        "flag": "--env-file"
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "run"
+        ],
+        "flag": "--env-file"
+      }
+    ],
+    "blocked_flag_value_substrings": [
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "uv",
+          "run"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "uv",
+          "run"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "run"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "scheduled",
+          "run"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "uv",
+          "run"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "uv",
+          "run"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "run"
+        ],
+        "flag": "-e",
+        "substrings": [
+          "HF_TOKEN"
+        ]
+      },
+      {
+        "subcommand": [
+          "jobs",
+          "run"
+        ],
+        "flag": "--env",
+        "substrings": [
+          "HF_TOKEN"
+        ]
       }
     ],
     "os_support": [

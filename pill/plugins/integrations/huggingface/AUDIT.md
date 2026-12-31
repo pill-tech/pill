@@ -37,9 +37,14 @@
   `--cache-dir` are refused at Read-only: see
   [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
 - **Printing a local file.** `hf models card`, `hf datasets card` and `hf
-  spaces card` are blocked at every level, as is `--revision` on `hf cache
-  verify`: see
-  [below](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31).
+  spaces card` are blocked at every level: see
+  [below](#blocked-card-commands-runtimeblocked_subcommands-2026-12-31). So is
+  `--revision` on `hf cache verify`: see
+  [below](#blocked-flags-runtimeblocked_flags-2026-12-31).
+- **The token in a job's environment.** The `hf jobs` commands that start or
+  schedule a job refuse `-e`/`--env` with `HF_TOKEN` in the value, and
+  `--env-file`, at every level: see
+  [below](#a-jobs-environment-blocked_flag_value_substrings-and-blocked_flags-2026-12-31).
 - **Paid actions.** `hf jobs`, `hf endpoints` and `hf sandbox` spend money
   on the member's account; they stay available (no artificial fences) and
   the safety notes ask for confirmation of cost.
@@ -189,7 +194,8 @@ Left out on purpose:
   tokens, `cache rm` and `prune` delete downloads, and `extensions remove`
   deletes an extension.
 - **`datasets sql`** runs any SQL given to it in DuckDB, which can read and
-  write local files.
+  write local files. Standard and Admin keep it: see
+  [below](#datasets-sql-at-standard-and-admin-2026-12-31).
 - **`webhooks info`** prints the webhook's signing secret (`WebhookInfo.secret`,
   `hf_api.py`). `webhooks list` leaves that out, but prints each webhook's
   URL: see below.
@@ -225,6 +231,9 @@ as encrypted, and its API's schema gives names alone.
 - `--local-dir` (global, Read-only)
 - `--cache-dir` (global, Read-only)
 - `cache verify --revision` (every level)
+- `--env-file` on `jobs run`, `jobs uv run`, `jobs scheduled run` and `jobs
+  scheduled uv run` (every level): see
+  [below](#a-jobs-environment-blocked_flag_value_substrings-and-blocked_flags-2026-12-31)
 
 ### `--token`
 
@@ -292,6 +301,72 @@ knows, and the Hub answered 404 to every one tried that starts with `/` or
 holds `..` (2026-12-31). The other commands that take `--revision` only send
 it to the Hub.
 
+## A job's environment (`blocked_flag_value_substrings` and `blocked_flags`, 2026-12-31)
+
+`hf jobs run`, `hf jobs uv run`, `hf jobs scheduled run` and `hf jobs scheduled
+uv run` take `-e`/`--env` and `--env-file`. No other `jobs` command does (read
+from the parser in the pinned 2.7.0; `jobs rerun` takes neither). A name given
+without a value, such as `-e HF_TOKEN` or a line `HF_TOKEN` in the file, gets
+its value from `hf`'s own environment (`parse_env_map`, `cli/_cli_utils.py`),
+where the profile's token is. `hf` then prints the job's environment in clear
+(`_print_job_summary`, `cli/jobs.py`): on stdout with `--dry-run`, on stderr
+before a real job is sent. The Hub keeps it in clear too, where `jobs list` and
+`jobs inspect` print it.
+
+Run on 2.7.0 with a made-up token, all four commands printed it for `-e
+HF_TOKEN`, `--env HF_TOKEN`, `--env-file /proc/self/environ` and an
+`--env-file` holding the line `HF_TOKEN`. With `-s HF_TOKEN` and
+`--secrets-file` they printed `***`.
+
+Refused on those four commands, at every level:
+
+- **`-e` and `--env` with `HF_TOKEN` in the value**, any ASCII case
+  (`runtime.blocked_flag_value_substrings`).
+- **`--env-file`**, whatever the file (`runtime.blocked_flags`): Pill doesn't
+  read the file, so it can't tell a safe one from `/proc/self/environ`.
+
+What to use: `-e NAME=value` for a plain value, `-s HF_TOKEN` for the token,
+and `-s` or `--secrets-file` for any other secret.
+
+What it costs:
+
+- **Any value with `HF_TOKEN` in it** is refused, such as `-e
+  HF_TOKEN_PATH=/x`.
+- **Words after the value count as values too**, up to the next flag; `--` is
+  not one. `hf jobs run -e FOO=bar python:3.12 python x.py HF_TOKEN` is
+  refused. With another flag after the `-e` value, such as `-e FOO=bar --flavor
+  cpu-basic`, it runs.
+- **The job's own flags are read as `hf`'s.** A `-e`, `--env` or `--env-file`
+  that belongs to the job's program is held to the same rules, and a cluster of
+  short flags with an `e` in it counts as `-e`: `bash -ec "... $HF_TOKEN"` is
+  refused, `bash -c` is not. Only `jobs run` leaves the flags after the image
+  to the program; run on 2.7.0, the other three took a trailing `-e HF_TOKEN`
+  for themselves and printed the token.
+
+This stops the token being printed by accident or by a planted argument. It
+doesn't keep it from a Standard or Admin caller set on having it: `-s HF_TOKEN`
+hands it to a job that runs what the caller chose.
+
+## `datasets sql` at Standard and Admin (2026-12-31)
+
+`hf datasets sql` is left out of Read-only and runs at Standard and Admin. It
+hands the caller's SQL to DuckDB and limits only DuckDB's dot commands
+(`_raise_on_forbidden_query`, `_dataset_viewer.py`), so a query can read and
+write any file the run can reach.
+
+- **As Pill installs it, it doesn't run.** `huggingface_hub` names `duckdb` in
+  its test and development extras alone, and Pill installs none of them. On a
+  fresh `uv` install of 2.7.0 it stopped with `DuckDB is required`.
+- **With DuckDB there, it reads local files.** `hf` uses the Python module, or
+  else a `duckdb` program on `PATH`. Run on 2.7.0 with the module added, `SELECT
+  content FROM read_text('<path>')` printed a local file, and with
+  `/proc/self/environ` the profile's `HF_TOKEN`. The `duckdb` program was read
+  in the source, not run.
+
+Accepted: querying datasets is what the command is for, no flag of it narrows
+what a query may read, and those levels already read and write the machine's
+files (`upload`, `cp`, `sync`, `download --local-dir`).
+
 ## Re-audit
 
 Bump `install.version` after reading the release notes; re-check the
@@ -308,6 +383,10 @@ revoke a token. Then match both kinds of list to the new version:
   Read its options too: one that names a folder or a file of the machine is
   kept from Read-only in `blocked_flags`.
   Keep the list above the same as the manifest's (a test compares them).
+
+Check too which `jobs` commands take `-e`, `--env` or `--env-file`: each needs
+its own entries. In the manifest the longer command comes first, so that a call
+is refused by its own entry.
 
 ## Sign-in sheet (2026-12-14)
 

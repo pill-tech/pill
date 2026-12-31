@@ -1955,11 +1955,12 @@ fn azures_values_never_aim_a_call_elsewhere() {
     }
 }
 
-/// Only Azure names the rules on a flag's value: a new one is looked at here.
+/// Only Azure and Hugging Face name the rules on a flag's value: a new one is
+/// looked at here.
 #[test]
-fn only_azure_holds_flag_values_and_hosts() {
+fn only_azure_and_hugging_face_hold_flag_values_and_hosts() {
     let named: Vec<String> = every_built_in().into_iter().filter(|(_, manifest)| !(manifest.runtime.blocked_flag_value_substrings.is_empty() && manifest.runtime.flag_value_hosts.is_empty() && manifest.runtime.tier_blocked_arg_prefixes.is_empty())).map(|(folder, _)| folder).collect();
-    assert_eq!(named, strings(&["azure"]));
+    assert_eq!(named, strings(&["azure", "huggingface"]));
 }
 
 /// `itm_01MAGMPQAF4YGT20F68XZFDRYD`: at Read-only Bitwarden and OpenBao name
@@ -2879,7 +2880,7 @@ fn hugging_face_names_no_folder_of_the_machine_at_read_only() {
 /// profile's own token in `/proc/self/environ` among them. Refused at every
 /// level, as `hf auth token` is; a card is still read with `cp` or `download`.
 #[test]
-fn hugging_face_prints_no_local_file_at_any_level() {
+fn hugging_face_cards_and_cache_verify_print_no_local_file() {
     use CapabilityTier::{Admin, ReadOnly, Standard};
     let (hf, _) = load("huggingface");
     let entry = BlockedFlag { subcommand: Some(strings(&["cache", "verify"])), flag: "--revision".into(), tier: None };
@@ -2917,6 +2918,105 @@ fn hugging_face_prints_no_local_file_at_any_level() {
         }
     }
     for argv in [&["cp", "hf://me/model/README.md", "-"][..], &["cp", "hf://datasets/me/data/README.md", "-"], &["cp", "hf://spaces/me/space/README.md", "-"]] {
+        for tier in [Standard, Admin] {
+            assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
+        }
+    }
+}
+
+/// The `hf jobs` commands that take `-e`, `--env` and `--env-file` in 2.7.0,
+/// each with what its call ends in.
+const HUGGING_FACE_JOB_RUNS: [(&[&str], &[&str]); 4] = [
+    (&["jobs", "run"], &["python:3.12", "python", "train.py"]),
+    (&["jobs", "uv", "run"], &["train.py"]),
+    (&["jobs", "scheduled", "run"], &["@daily", "python:3.12", "python", "train.py"]),
+    (&["jobs", "scheduled", "uv", "run"], &["@daily", "train.py"]),
+];
+
+/// `itm_01MB6NJ6Z8XVS3YXFDMJQJJHGG`: a bare `-e HF_TOKEN` takes the profile's
+/// token from the environment, and `hf jobs` prints a job's environment before
+/// it sends it, in clear; `--env-file` does the same with a file. Refused at
+/// every level, by the runner and by the node's own rule. A secret goes by
+/// `-s`, which prints `***`.
+#[test]
+fn hugging_face_jobs_never_put_the_token_in_clear() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let values: [(&str, &[&[&str]]); 2] = [
+        ("-e", &[&["-e", "HF_TOKEN"], &["-e=HF_TOKEN"], &["-eHF_TOKEN"], &["-e", "hf_token"], &["-e", "HF_TOKEN=x"], &["-e", "export HF_TOKEN # x"], &["-e", "A=b\nHF_TOKEN"], &["-de", "HF_TOKEN"], &["-e", "FOO=bar", "-e", "HF_TOKEN"], &[" -e", "HF_TOKEN"]]),
+        ("--env", &[&["--env", "HF_TOKEN"], &["--env=HF_TOKEN"], &["--ENV", "HF_TOKEN"], &["--env", "hf_token"], &["--env", "HF_TOKEN=x"], &["--env", "FOO=bar", "--env=HF_TOKEN"]]),
+    ];
+    let files: [&[&str]; 5] = [&["--env-file", "/proc/self/environ"], &["--env-file=.env"], &["--env-file", "-"], &["--ENV-FILE=.env"], &["-e", "FOO=bar", "--env-file", ".env"]];
+    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+        let (command, rest) = (strings(command), strings(rest));
+        // Ahead of the image or script, between other flags, after `--`, and
+        // last: all but `jobs run` read their flags there too.
+        let calls = |passed: &[&str]| {
+            let passed = strings(passed);
+            [
+                [command.clone(), passed.clone(), rest.clone()].concat(),
+                [command.clone(), strings(&["--dry-run"]), passed.clone(), strings(&["--flavor", "cpu-basic"]), rest.clone()].concat(),
+                [command.clone(), strings(&["--"]), passed.clone(), rest.clone()].concat(),
+                [command.clone(), rest.clone(), passed.clone()].concat(),
+                [strings(&["jobs", "--format", "json"]), command[1..].to_vec(), passed, rest.clone()].concat(),
+            ]
+        };
+        for tier in [ReadOnly, Standard, Admin] {
+            let rules = hf.runtime.flag_value_substrings_blocked_at(Some(tier));
+            for (flag, spellings) in values {
+                for argv in spellings.iter().flat_map(|passed| calls(passed)) {
+                    match check_blocked_flag_value_substrings(&hf, Some(tier), &argv) {
+                        Err(RunnerError::BlockedFlagValueSubstring { rule, substring }) => assert_eq!((rule.subcommand.as_ref(), rule.flag.as_deref(), substring.as_str()), (Some(&command), Some(flag), "HF_TOKEN"), "{argv:?} at {tier:?}"),
+                        other => panic!("{argv:?} at {tier:?}: {other:?}"),
+                    }
+                    assert!(pill_proto::integrations_exec::blocked_flag_value_substring(&rules, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+                    assert!(why_refused_at(&hf, tier, &argv).is_some(), "{argv:?} at {tier:?}");
+                }
+            }
+            let entry = BlockedFlag { subcommand: Some(command.clone()), flag: "--env-file".into(), tier: None };
+            let rule = [pill_proto::integrations_exec::BlockedFlagRule { subcommand: entry.subcommand.clone(), flag: entry.flag.clone() }];
+            for argv in files.iter().flat_map(|passed| calls(passed)) {
+                assert_eq!(refused_at(&hf, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+                assert!(pill_proto::integrations_exec::blocked_flag(&rule, &[], &hf.runtime.args, &argv).is_some(), "{argv:?} at {tier:?}, on the node");
+            }
+        }
+    }
+}
+
+/// The same four commands keep their everyday calls at Standard and Admin, and
+/// what the rules above cost is what `AUDIT.md` says.
+#[test]
+fn hugging_face_jobs_keep_their_everyday_calls() {
+    use CapabilityTier::{Admin, Standard};
+    let (hf, _) = load("huggingface");
+    for (command, rest) in HUGGING_FACE_JOB_RUNS {
+        for tier in [Standard, Admin] {
+            for flags in [
+                &[][..],
+                &["--dry-run"],
+                &["--dry-run", "-e", "FOO=bar"],
+                &["-e", "FOO=bar", "--env", "MODEL=me/model", "--flavor", "a10g-small"],
+                &["-s", "HF_TOKEN"],
+                &["--secrets", "HF_TOKEN", "--env", "FOO=bar"],
+                &["-e", "FOO=bar", "-s", "HF_TOKEN"],
+                &["-e", "FOO=bar", "--secrets=HF_TOKEN"],
+                &["--secrets-file", ".env.secrets"],
+            ] {
+                let argv = [strings(command), strings(flags), strings(rest)].concat();
+                assert!(hugging_face_runs(&hf, tier, &argv), "{argv:?} runs at {tier:?}");
+            }
+            let with = |flags: &[&str], after: &[&str]| [strings(command), strings(flags), strings(rest), strings(after)].concat();
+            // A flag of the job's own ends the values of `-e`, `--` does not.
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["--dry-run"][..]), (&["-e", "FOO=bar"], &["--secret-name", "HF_TOKEN"]), (&["-e", "FOO=bar"], &["-c", "print('HF_TOKEN')"]), (&["-s", "HF_TOKEN"], &["HF_TOKEN"])] {
+                assert!(hugging_face_runs(&hf, tier, &with(flags, after)), "{command:?} {flags:?} {after:?} runs at {tier:?}");
+            }
+            for (flags, after) in [(&["-e", "FOO=bar"][..], &["HF_TOKEN"][..]), (&["-e", "FOO=bar", "--"], &["HF_TOKEN"]), (&["-e", "HF_TOKEN_PATH=/x"], &[]), (&[], &["-ec", "echo $HF_TOKEN"]), (&[], &["--env-file", ".env"])] {
+                assert!(why_refused_at(&hf, tier, &with(flags, after)).is_some(), "{command:?} {flags:?} {after:?} at {tier:?}");
+            }
+        }
+    }
+    // The commands beside them that take none of the three.
+    for argv in [&["jobs", "rerun", "j1"][..], &["jobs", "logs", "j1"], &["jobs", "scheduled", "trigger", "s1"]] {
         for tier in [Standard, Admin] {
             assert!(hugging_face_runs(&hf, tier, &strings(argv)), "{argv:?} runs at {tier:?}");
         }
@@ -3044,7 +3144,7 @@ fn hugging_face_runs_no_extension_at_any_level() {
 
 /// Whether every rule the manifest gives `tier` lets `argv` run.
 fn hugging_face_runs(hf: &IntegrationManifest, tier: CapabilityTier, argv: &[String]) -> bool {
-    hf.runtime.tier_allows(tier, argv) && check_blocked_subcommands(hf, argv).is_ok() && refused_at(hf, tier, argv).is_none()
+    hf.runtime.tier_allows(tier, argv) && why_refused_at(hf, tier, argv).is_none()
 }
 
 /// A manifest's level as the hub's own rules name it.
