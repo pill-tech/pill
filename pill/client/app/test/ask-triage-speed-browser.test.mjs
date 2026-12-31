@@ -429,7 +429,8 @@ test("Request changes on a pinned file, refused: Enter pressed again never sends
     const field = `[...(${v}?.querySelectorAll('.akp-req textarea') ?? [])].find((b) => b.getClientRects().length)`;
     const sendNo = `[...(${v}?.querySelectorAll('.akp-req [data-answers="no"]') ?? [])].find((b) => b.getClientRects().length)`;
     const toasts = `[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].map((i) => i.textContent).join('|')`;
-    const NOT_SENT = "Your answer was not sent";
+    // How the app words this refusal: an option the ask never had.
+    const WHY = "isn't available for this one";
     /** Frames where Enter would press the filled Approve: it takes a press, and the focus is not at the no. */
     const WATCH = `(() => {
       window.__open = []; window.__watching = true;
@@ -483,7 +484,7 @@ test("Request changes on a pinned file, refused: Enter pressed again never sends
       await refused(from, how);
       await sleep(wait);
       const on = await app.run(`document.activeElement?.dataset?.answers ?? document.activeElement?.tagName`);
-      await app.until(`(${toasts}).includes(${J(NOT_SENT)})`, 5_000);
+      await app.until(`(${toasts}).includes(${J(WHY)})`, 5_000);
       await L.key(app, "Enter");
       await sleep(300);
       // Again, as a hand that saw nothing happen would.
@@ -506,8 +507,8 @@ test("Request changes on a pinned file, refused: Enter pressed again never sends
       const said = await app.run(`({ text: ${field}.value, why: ${v}.querySelector('.akp-req [role=alert]').textContent.trim(), toasts: ${toasts} })`);
       console.log(`  ${J(said)}`);
       assert.equal(said.text, "The dates are wrong.");
-      assert.ok(said.why.includes(NOT_SENT), J(said));
-      assert.ok(!said.toasts.includes(NOT_SENT), `said in What changes? alone: ${J(said)}`);
+      assert.ok(said.why.includes(WHY), J(said));
+      assert.ok(!said.toasts.includes(WHY), `said in What changes? alone: ${J(said)}`);
       assert.deepEqual(await app.run(`(window.__watching = false, [...new Set(window.__open)])`), []);
       await L.clickAt(app, `[...${v}.querySelectorAll('.akp-req-acts > button')].find((b) => b.textContent.trim() === 'Cancel' && b.getClientRects().length)`);
       await app.until(`!(${field})`, 5_000);

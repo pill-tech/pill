@@ -33,8 +33,12 @@ test("offline, the bar stays in the page's flow under Search, a panel over a thr
     L.cmd(app.hub, "thread.create", { project, title: "Its helper", harness: "claude-code" }, thread);
     const plain = L.raise(app.hub, thread, "Plain", L.APPROVE("the plain one"));
     const pinned = L.raisePinned(app.hub, project, thread, "Pinned plan");
-    const moved = L.raisePinned(app.hub, project, thread, "Moved plan");
-    L.moveFile(app.hub, moved, "# Moved plan\n\nThe dates moved to May.\n");
+    // One for each width: once compared, a file is not asked to be compared again.
+    const moved = [1440, 834].map((w) => {
+      const m = L.raisePinned(app.hub, project, thread, `Moved plan ${w}`);
+      L.moveFile(app.hub, m, "# Moved plan\n\nThe dates moved to May.\n");
+      return m;
+    });
 
     const go = (screen, p = project) => app.run(`(__pill.go({ project: ${J(p)}, screen: ${J(screen)} }), true)`);
     const width = async (w, h) => {
@@ -51,6 +55,9 @@ test("offline, the bar stays in the page's flow under Search, a panel over a thr
       await sleep(800);
       const before = await app.run(AT);
       await up();
+      // Where the bar goes is worked out again on any change in the page, as a live one always has some: Search itself,
+      // drawn outside the frame, is none.
+      await app.run(`(window.dispatchEvent(new Event("resize")), true)`);
       await sleep(1000);
       const under = await app.run(AT);
       await down();
@@ -87,7 +94,7 @@ test("offline, the bar stays in the page's flow under Search, a panel over a thr
       await sleep(800);
     };
 
-    for (const [w, h] of [[1440, 900], [834, 1194]]) {
+    for (const [i, [w, h]] of [[1440, 900], [834, 1194]].entries()) {
       await width(w, h);
       await go({ kind: "none" }, null);
       await app.until(`!document.querySelector('.main.akv, .main.akn')`, 10_000);
@@ -111,7 +118,7 @@ test("offline, the bar stays in the page's flow under Search, a panel over a thr
         },
       );
 
-      await openAsk(moved.ask, true);
+      await openAsk(moved[i].ask, true);
       await app.until(`/Compare/.test((${PRIMARY})?.textContent)`, 10_000);
       await stays(
         `${w}: a pinned file in Compare`,
