@@ -2672,7 +2672,7 @@ pub fn take(node: &Arc<Node>, order: UpdateOrder) {
         // other job sent then is taken, and cut by the restart.
         if let Some((plan, draining)) = held {
             ending.0 = None;
-            request_restart(&node, plan, format!("the node is restarting on version {}", order.version));
+            request_restart(&node, plan, format!("the machine is restarting on version {}", order.version));
             drop(draining);
         }
     });
