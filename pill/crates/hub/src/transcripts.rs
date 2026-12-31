@@ -731,11 +731,53 @@ struct Mem {
     /// The furthest ahead of the hub's clock a piece of it was as it came
     /// ([`Transcripts::note_ahead`]). In memory only: zero after a restart.
     ahead: Millis,
+    /// The marks of turns taken and not yet written, in order: what
+    /// [`Transcripts::turn_view`] lays over `view`.
+    unwritten: Vec<UnwrittenMark>,
     /// Whoever listens to the thread's pieces as they arrive.
     listeners: Vec<mpsc::Sender<Arc<EntryFrame>>>,
     /// How often pieces of it were written over in place: whoever listens
     /// holds this to know at once.
     rewrites: Rewrites,
+}
+
+/// A turn's start or end taken from its node and not yet written.
+struct UnwrittenMark {
+    seq: u64,
+    /// The end's turn, by name; None for a start.
+    ended: Option<Option<TurnId>>,
+    /// The hub ended the turn itself since the mark was taken
+    /// ([`Meta::Outcome`]): a start so marked opens nothing.
+    over: bool,
+}
+
+impl ThreadView {
+    /// Moves where the thread's turns stand on by a mark, as its write will
+    /// ([`Writer::put`]): which turn is open, and what tells one from the
+    /// next. How the turn ended, and what is told of it, stay as written.
+    fn move_on(&mut self, mark: &UnwrittenMark) {
+        let after_cut = self.cut_seq != 0 && mark.seq > self.cut_seq;
+        match &mark.ended {
+            None => {
+                self.starts += 1;
+                self.turn_open = !mark.over;
+                self.started_seq = mark.seq;
+            }
+            Some(turn) => {
+                self.ends += 1;
+                self.ended_started_seq = self.started_seq;
+                self.turn_open = false;
+                self.ended_seq = mark.seq;
+                self.ended_turn_id = turn.clone();
+                if after_cut {
+                    self.cut_ended_seq = mark.seq;
+                }
+            }
+        }
+        if after_cut {
+            self.cut_seq = 0;
+        }
+    }
 }
 
 impl Mem {
@@ -4022,6 +4064,11 @@ impl Transcripts {
         if piece.seq == mem.taken + 1 {
             mem.taken = piece.seq;
             mem.gaps = 0;
+            match &piece.turn {
+                Some(TurnMark::Started { .. }) => mem.unwritten.push(UnwrittenMark { seq: piece.seq, ended: None, over: false }),
+                Some(TurnMark::Ended { turn_id, .. }) => mem.unwritten.push(UnwrittenMark { seq: piece.seq, ended: Some(turn_id.clone()), over: false }),
+                None => {}
+            }
             counts.taken.fetch_add(1, Ordering::Relaxed);
             // Whoever listens to the thread hears the piece now, before it
             // is written, without what an action was given and returned.
@@ -4317,7 +4364,14 @@ impl Transcripts {
         if self.inner.shared.is_forgotten(thread) {
             return false;
         }
-        Self::apply(&mut threads.entry(thread.clone()).or_default().view, change);
+        let mem = threads.entry(thread.clone()).or_default();
+        Self::apply(&mut mem.view, change);
+        // The turn is over as far as the hub goes, its start written or not.
+        if matches!(change, Meta::Outcome { .. }) {
+            for mark in &mut mem.unwritten {
+                mark.over = true;
+            }
+        }
         true
     }
 
@@ -4870,6 +4924,23 @@ impl Transcripts {
 
     pub fn view(&self, thread: &ThreadId) -> Option<ThreadView> {
         self.inner.shared.threads().get(thread).map(|mem| mem.view.clone())
+    }
+
+    /// [`Self::view`], its turns as the pieces taken so far leave them, those
+    /// not yet written included: what says whether a call may be passed on
+    /// now. A node sends a turn's start ahead of what its harness then asks,
+    /// but the store writes every thread's pieces one write after another, so
+    /// one that takes long leaves the start taken and unwritten for as long,
+    /// with the turn running. Everything but its turns is as written, and a
+    /// mark whose write fails is let go of with it, to be sent again.
+    pub fn turn_view(&self, thread: &ThreadId) -> Option<ThreadView> {
+        self.inner.shared.threads().get(thread).map(|mem| {
+            let mut view = mem.view.clone();
+            for mark in &mem.unwritten {
+                view.move_on(mark);
+            }
+            view
+        })
     }
 
     /// When a thread last said something (0: never), and whether a turn is
@@ -6547,7 +6618,66 @@ fn recv_within(rx: &mut mpsc::UnboundedReceiver<Write>, wait: Duration) -> Resul
     }
 }
 
+/// A write of the store's that took this long or longer is said: every
+/// thread's pieces, acknowledgements and turns to start waited behind it.
+const SLOW_WRITE: Duration = Duration::from_secs(2);
+
+/// What one write holds, counted by kind: for the line that says it was slow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WriteOf {
+    pieces: usize,
+    forgets: usize,
+    fork_parts: usize,
+    redactions: usize,
+    rewrites: usize,
+    others: usize,
+}
+
+impl WriteOf {
+    fn of(batch: &[Write]) -> WriteOf {
+        let mut of = WriteOf::default();
+        for write in batch {
+            *match write {
+                Write::Piece { .. } => &mut of.pieces,
+                Write::Forget(_) => &mut of.forgets,
+                Write::ForkChunk { .. } => &mut of.fork_parts,
+                Write::RedactRetention { .. } => &mut of.redactions,
+                Write::RewriteTextBlock { .. } => &mut of.rewrites,
+                _ => &mut of.others,
+            } += 1;
+        }
+        of
+    }
+}
+
+/// The line for a write (`of`; none: a step of Memory's index catching up)
+/// that took [`SLOW_WRITE`] or longer: how long, what it held, how many
+/// writes came to wait behind it and how large the log is. Never what was
+/// written, nor whose.
+fn slow_write(took: Duration, of: Option<WriteOf>, waiting: usize, wal_bytes: u64) -> Option<String> {
+    if took < SLOW_WRITE {
+        return None;
+    }
+    let what = match of {
+        Some(WriteOf { pieces, forgets, fork_parts, redactions, rewrites, others }) => format!("write pieces={pieces} forgets={forgets} fork_parts={fork_parts} redactions={redactions} rewrites={rewrites} others={others}"),
+        None => "memory_index_step".to_owned(),
+    };
+    Some(format!("pill-hub: slow transcript write: run_ms={} waiting={waiting} wal_bytes={wal_bytes} of={what}", took.as_millis()))
+}
+
 impl Writer {
+    /// Says what began at `began` was slow, if it was.
+    fn say_slow(&self, began: Instant, of: Option<WriteOf>) {
+        let took = began.elapsed();
+        if took < SLOW_WRITE {
+            return;
+        }
+        let wal = self.conn.path().and_then(|path| std::fs::metadata(format!("{path}-wal")).ok()).map_or(0, |log| log.len());
+        if let Some(line) = slow_write(took, of, self.rx.len(), wal) {
+            eprintln!("{line}");
+        }
+    }
+
     fn run(mut self) {
         let mut last = Instant::now().checked_sub(self.every).unwrap_or_else(Instant::now);
         loop {
@@ -6565,7 +6695,9 @@ impl Writer {
                 match recv_within(&mut self.rx, wait) {
                     Ok(first) => first,
                     Err(mpsc::error::TryRecvError::Empty) => {
+                        let began = Instant::now();
                         self.catch_up_step();
+                        self.say_slow(began, None);
                         continue;
                     }
                     Err(mpsc::error::TryRecvError::Disconnected) => break,
@@ -6579,7 +6711,9 @@ impl Writer {
             }
             last = Instant::now();
             let batch = gather(first, &mut self.rx, self.most);
+            let of = WriteOf::of(&batch);
             self.write(batch, last);
+            self.say_slow(last, Some(of));
         }
     }
 
@@ -8672,7 +8806,9 @@ impl Writer {
                         if self.shared.is_forgotten(thread) {
                             continue;
                         }
-                        let view = &mut threads.entry(thread.clone()).or_default().view;
+                        let mem = threads.entry(thread.clone()).or_default();
+                        mem.unwritten.retain(|mark| mark.seq > derived.last_seq);
+                        let view = &mut mem.view;
                         view.last_seq = view.last_seq.max(derived.last_seq);
                         view.last_line = derived.last_line.clone();
                         view.last_at = derived.last_at;
@@ -8803,6 +8939,7 @@ impl Writer {
                         if let Write::Piece { node, piece, .. } = write {
                             if let Some(mem) = threads.get_mut(&piece.thread) {
                                 mem.taken = mem.view.last_seq;
+                                mem.unwritten.clear();
                             }
                             if !nodes.contains(node) {
                                 nodes.push(node.clone());
@@ -14631,6 +14768,136 @@ mod tests {
         assert_eq!(counts(&store), (1, 1, 11, 0));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What of a view says where its thread's turns stand.
+    fn turns_of(view: &ThreadView) -> impl PartialEq + std::fmt::Debug {
+        (view.turn_open, (view.started_seq, view.ended_seq, view.ended_started_seq), view.ended_turn_id.clone(), (view.starts, view.ends), (view.cut_seq, view.cut_ended_seq))
+    }
+
+    /// `itm_01MB6B5Y74TTF7F15HCNPNF222`: a turn's marks count for
+    /// [`Transcripts::turn_view`] as soon as they are taken, and leave its
+    /// turns just as their write does: whatever the marks, a turn the hub cut
+    /// among them, and however many wait for one write. The view itself still
+    /// says only what is on disk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turns_marks_count_as_taken_and_stand_as_their_write_leaves_them() {
+        let dir = scratch("turn-view");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        assert!(store.turn_view(&thread).is_none(), "nothing is held of it");
+        let turn: TurnId = ids.id(1);
+        let ended = |of: Option<&TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: of.cloned() };
+        // Each a write's worth, the hub having cut the turn open before it
+        // where it says so.
+        let writes: Vec<(bool, Vec<TurnMark>)> = vec![
+            (false, vec![started()]),
+            (false, vec![ended(Some(&turn))]),
+            (false, vec![started(), ended(None), started()]),
+            // Its end late, then the next turn whole.
+            (true, vec![ended(Some(&turn)), started(), ended(None)]),
+            // An end with no start before it.
+            (false, vec![ended(None), started()]),
+            // Never ended: the next begins.
+            (true, vec![started(), ended(Some(&turn))]),
+        ];
+        let mut seq = 0;
+        for (n, (cut, marks)) in writes.into_iter().enumerate() {
+            if cut {
+                let open = store.view(&thread).unwrap();
+                assert!(open.turn_open, "the premise");
+                store.set_durable(&thread, Meta::Cut(open.started_seq)).await;
+                store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: None }).await;
+            }
+            let before = store.view(&thread).unwrap_or_default();
+            let pieces: Vec<EntryFrame> = marks.into_iter().map(|turn| { seq += 1; mark(&thread, seq, turn) }).collect();
+            for piece in &pieces {
+                assert_eq!(store.take(&node, piece), Taken::Next);
+            }
+            let taken = store.turn_view(&thread).unwrap();
+            let unwritten = store.view(&thread).unwrap();
+            assert_eq!((turns_of(&unwritten), unwritten.last_seq), (turns_of(&before), before.last_seq), "write {n}: not on disk");
+            assert_eq!(taken.last_seq, before.last_seq, "write {n}: only its turns run ahead");
+            for piece in pieces {
+                store.write(&node, piece).await;
+            }
+            store.flush().await;
+            let written = store.view(&thread).unwrap();
+            assert_eq!(turns_of(&taken), turns_of(&written), "write {n}: as it was said ahead");
+            assert_eq!(turns_of(&store.turn_view(&thread).unwrap()), turns_of(&written), "write {n}: nothing is counted twice");
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A turn the hub ends itself while its start is still to be written is
+    /// over at once: its start, taken before, opens it no more. The next
+    /// one's does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_the_hub_ended_is_not_opened_by_its_unwritten_start() {
+        let dir = scratch("turn-view-over");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        let open = || store.turn_view(&thread).is_some_and(|view| view.turn_open);
+        assert_eq!(store.take(&node, &mark(&thread, 1, started())), Taken::Next);
+        assert!(open(), "the premise");
+        store.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()) });
+        assert!(!open(), "the hub ended it");
+        assert_eq!(store.turn_view(&thread).unwrap().started_seq, 1, "begun and over, never yet to begin");
+        assert_eq!(store.take(&node, &mark(&thread, 2, started())), Taken::Next);
+        assert!(open(), "the next is another");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Marks whose write failed are let go of with it: their node sends them
+    /// again, and they count again as they are taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn marks_whose_write_failed_count_no_more() {
+        let dir = scratch("turn-view-failed");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![mark(&thread, 1, started()), mark(&thread, 2, ended())]).await;
+        store.flush().await;
+        let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        raw.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON piece BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        hand(&store, &node, vec![mark(&thread, 3, started())]).await;
+        store.flush().await;
+        assert_eq!(store.tally().failed_writes, 1, "the premise");
+        assert!(!store.turn_view(&thread).unwrap().turn_open, "the hub does not hold it");
+        raw.execute_batch("DROP TRIGGER refused;").unwrap();
+        hand(&store, &node, vec![mark(&thread, 3, started())]).await;
+        assert!(store.turn_view(&thread).unwrap().turn_open, "sent again");
+        store.flush().await;
+        assert_eq!((store.view(&thread).unwrap().started_seq, store.view(&thread).unwrap().starts), (3, 2));
+        drop((store, raw));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A slow write says how long it took, what kinds of write it held, how
+    /// many came to wait behind it and the log's size; a quick one nothing.
+    #[test]
+    fn a_slow_write_says_what_held_the_store() {
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let batch = [
+            Write::Piece { node: node.clone(), piece: Box::new(mark(&thread, 1, started())), _room: None },
+            Write::Piece { node, piece: Box::new(mark(&thread, 2, ended())), _room: None },
+            Write::Forget(thread),
+            Write::Flush(oneshot::channel().0),
+        ];
+        let of = WriteOf::of(&batch);
+        assert_eq!(of, WriteOf { pieces: 2, forgets: 1, others: 1, ..WriteOf::default() });
+        assert_eq!(slow_write(SLOW_WRITE - Duration::from_millis(1), Some(of), 9, 9), None);
+        assert_eq!(
+            slow_write(Duration::from_millis(272_500), Some(of), 41, 1024).as_deref(),
+            Some("pill-hub: slow transcript write: run_ms=272500 waiting=41 wal_bytes=1024 of=write pieces=2 forgets=1 fork_parts=0 redactions=0 rewrites=0 others=1")
+        );
+        assert_eq!(slow_write(SLOW_WRITE, None, 0, 0).as_deref(), Some("pill-hub: slow transcript write: run_ms=2000 waiting=0 wal_bytes=0 of=memory_index_step"));
     }
 
     /// #4166 P2-1: a store from before `told_seq` gains it on open, with

@@ -576,7 +576,7 @@ impl Inner {
     /// ([`crate::mcp_proxy::McpHub::turn_held`]), which the record is still
     /// to be asked of ([`ThreadFacts::lets`]). None between turns.
     fn remote_cua_turn(&self, state: &mut State, caller: &NodeId, thread: &ThreadId) -> Option<KeptTurn> {
-        let view = self.transcripts.view(thread)?;
+        let view = self.transcripts.turn_view(thread)?;
         let held = match self.mcp.get() {
             Some(mcp) => mcp.turn_held(&view, caller, thread),
             None => HeldTurn::open(&view, caller),
@@ -892,7 +892,7 @@ impl Inner {
                 to_caller.push((p.caller.clone(), CuaRpcReply::failed(p.caller_req.clone(), "the machine took too long to answer")));
                 to_target.push((p.target.clone(), CuaRpcCancel { req_id: id, thread: p.thread.clone() }));
             }
-            state.turns.retain(|thread, turn| turn.held.stands(self.transcripts.view(thread).as_ref()));
+            state.turns.retain(|thread, turn| turn.held.stands(self.transcripts.turn_view(thread).as_ref()));
             let turns = &state.turns;
             let runs = |thread: &ThreadId, mark: i64| turns.get(thread).is_some_and(|turn| turn.mark == mark);
             let mut over = Vec::new();

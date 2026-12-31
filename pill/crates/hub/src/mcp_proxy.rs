@@ -3069,7 +3069,7 @@ impl McpHub {
     /// its last turn there was. The turn is noted given nothing too
     /// ([`McpHub::turn_held`]).
     pub fn give(&self, node: &NodeId, thread: &ThreadId, turn: Option<(&TurnId, Judged)>, runtime: Option<&EffectiveRuntime>, servers: &[ResolvedMcpServer]) {
-        let mark = CallMark::dispatched(self.transcripts.view(thread).as_ref());
+        let mark = CallMark::dispatched(self.transcripts.turn_view(thread).as_ref());
         let mut state = self.state();
         let key = (node.clone(), thread.clone());
         let turn = turn.map(|(id, judged)| GivenTurn { id: id.clone(), mark, ended_seq: judged.ended_seq, cut: judged.cut && state.may_have_run(thread, id), noted: 0 });
@@ -3180,7 +3180,7 @@ impl McpHub {
     /// be passed on: refused where its turn ended while it was checked.
     fn still(&self, taken: &TurnHeld, caller: &NodeId, thread: &ThreadId) -> Result<TurnHeld, Refusal> {
         let mut held = taken.clone();
-        held.stands(self.transcripts.view(thread).as_ref(), caller).then_some(held).ok_or((MCP_ACCESS_DENIED, TURN_ENDED))
+        held.stands(self.transcripts.turn_view(thread).as_ref(), caller).then_some(held).ok_or((MCP_ACCESS_DENIED, TURN_ENDED))
     }
 
     /// `permit`: its place among the messages being checked
@@ -3191,7 +3191,7 @@ impl McpHub {
     /// stopped before that, it is not sent, and no one is told.
     async fn forward(&self, caller: &NodeId, mut req: McpProxyReq, permit: tokio::sync::OwnedSemaphorePermit, initialized: Option<tokio::sync::watch::Sender<()>>, place: &mut HostPlace) -> Result<(), Refusal> {
         let mut permit = Some(permit);
-        let view = self.transcripts.view(&req.thread);
+        let view = self.transcripts.turn_view(&req.thread);
         let mark = CallMark::of(view.as_ref(), caller);
         let open = matches!(mark, CallMark::Open(_));
         let (given, as_of) = {
@@ -4409,7 +4409,7 @@ impl McpHub {
         let remote_gone: Vec<RemoteBound>;
         {
             let mut state = self.state();
-            let view = |thread: &ThreadId| self.transcripts.view(thread);
+            let view = |thread: &ThreadId| self.transcripts.turn_view(thread);
             let ids: Vec<String> = state.pending.keys().cloned().collect();
             for id in ids {
                 let Some(p) = state.pending.get_mut(&id) else { continue };
@@ -23361,6 +23361,35 @@ mod tests {
         assert!(state.dispatched.contains_key(&key(0)) && !state.dispatched.contains_key(&key(1)), "sent again: the newest");
         state.note_dispatched(&key(0), None);
         assert_eq!((state.dispatched.len(), state.dispatched_order.len()), (GIVEN_MOST - 1, GIVEN_MOST - 1), "its thread left");
+    }
+
+    /// `itm_01MB6B5Y74TTF7F15HCNPNF222`: a message goes by its turn's marks as
+    /// the hub took them, written or not (the store may be held up for long):
+    /// let through in a turn its node began by itself, which only its start
+    /// tells of, and refused from its end on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_goes_by_its_turns_marks_as_taken() {
+        let mut at = AwayHost::new("marks-taken").await;
+        let mut at_host = at.raise_host(2).await;
+        let (turn, runtime, servers) = at.run_a_turn().await;
+        at.give(at.judged(), &turn, &runtime, &servers);
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started(), turn_ended_of(&turn)]).await;
+        at.ask_alone("c-between", "resources/read");
+        assert_eq!(at.told("c-between").await, (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned())), "the premise: the one sent there is over");
+
+        // Taken, and never handed on to be written.
+        let take = |seq: u64, turn: pill_proto::wire::TurnMark| {
+            let piece = pill_proto::wire::EntryFrame { thread: at.thread.clone(), seq, at: 1_000, block: 0, open: false, entry: None, detail: None, turn: Some(turn), ask: None, retract: false };
+            assert_eq!(at.hub.transcripts.take(&at.caller, &piece), crate::transcripts::Taken::Next);
+        };
+        take(3, turn_started());
+        assert!(!at.hub.transcripts.view(&at.thread).unwrap().turn_open, "the premise: not written");
+        at.ask_alone("c-in", "resources/read");
+        assert_eq!(went(until_asked(&mut at_host, 1).await).as_deref(), Some("c-in"));
+        take(4, turn_ended());
+        at.ask_alone("c-after", "resources/read");
+        assert_eq!(at.told("c-after").await, (Some(MCP_ACCESS_DENIED), Some(TURN_ENDED.to_owned())));
+        let _ = std::fs::remove_dir_all(&at.dir);
     }
 
     /// `itm_01MB3N7YVCMDQZ7TJBFKA3WF7W`: a call taken for a turn, waiting for

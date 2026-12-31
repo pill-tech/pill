@@ -539,6 +539,55 @@ async fn a_call_read_before_its_turns_start_is_written_is_passed_on_in_that_turn
     assert!(req.turn_mark.is_some_and(|mark| mark < 0 && mark != first && mark != second), "{req:?}");
 }
 
+/// `itm_01MB6B5Y74TTF7F15HCNPNF222`: the store writes every thread's pieces
+/// one write after another, so one that takes long leaves a turn's start
+/// taken and unwritten while the turn runs. Calls go by what the hub has
+/// taken: a turn its node began by itself, which the hub never sent and so
+/// knows by its start alone, calls at once, and is over as its end is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_goes_by_its_turns_marks_as_taken_while_the_store_is_held_up() {
+    let mut s = stops("remote-cua-held-store").await;
+    let (thread, t) = running(&mut s.client, &mut s.studio, &s.studio_id, "Wakes by itself", json!({})).await;
+    marks(&mut s.studio, &t, 2, ended(TurnOutcome::Completed)).await;
+    wait("its turn ended", QUICK, || s.client.thread(&thread).0["turn"].is_null().then_some(()));
+
+    // Another connection writes: the hub's own waits for it, for less than
+    // the 5 s after which it would give up.
+    let store = rusqlite::Connection::open(s.hub.data.join("transcripts.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let held_up = |store: &rusqlite::Connection| {
+        store.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::time::Instant::now()
+    };
+    let written = |store: &rusqlite::Connection| -> i64 { store.query_row("SELECT last_seq FROM thread WHERE thread = ?1", [t.as_str()], |row| row.get(0)).unwrap() };
+
+    let since = held_up(&store);
+    s.studio.send(&NodeFrame::Entry(mark_piece(&t, 3, started()))).await;
+    s.studio.send(&call("r1", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    assert_eq!(req.turn_mark, Some(3), "the turn its node began");
+    assert_eq!(written(&store), 2, "the premise: its start is not written");
+    assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
+    store.execute_batch("COMMIT").unwrap();
+    s.mac.send(&NodeFrame::CuaRpcReply(CuaRpcReply::done(req.req_id, json!({ "content": [] })))).await;
+    assert!(reply(&mut s.studio, "r1").await.ok);
+    let id = t.clone();
+    s.studio.until("its start, acknowledged", move |frame| acked(frame, &id, 3)).await;
+
+    // Written, it is the same turn; and its end counts as it is taken too.
+    s.studio.send(&call("r2", &t, None)).await;
+    let req = asked(&mut s.mac).await;
+    assert_eq!(req.turn_mark, Some(3));
+    let since = held_up(&store);
+    s.studio.send(&NodeFrame::Entry(mark_piece(&t, 4, ended(TurnOutcome::Completed)))).await;
+    let_go(&mut s.mac, &t).await;
+    s.studio.send(&call("r3", &t, None)).await;
+    assert!(reply(&mut s.studio, "r3").await.error.as_deref().unwrap().contains("turn has ended"));
+    assert_eq!(written(&store), 3, "the premise: its end is not written");
+    assert!(since.elapsed() < Duration::from_secs(4), "the premise: the store was held up all the while");
+    store.execute_batch("COMMIT").unwrap();
+}
+
 /// A turn whose call went ahead of its start, and that is stopped before it
 /// ever begins, has no piece to say it is over: the record does. The call
 /// under way ends, the machine lets go, and no call goes after it.
@@ -734,7 +783,7 @@ struct Stops {
     studio: StandIn,
     mac_id: String,
     mac: StandIn,
-    _hub: HubProcess,
+    hub: HubProcess,
     _scratch: Scratch,
 }
 
@@ -760,7 +809,7 @@ async fn stops(name: &str) -> Stops {
     studio.send(&NodeFrame::Entry(mark_piece(&w, 2, ended(TurnOutcome::Completed)))).await;
     wait("the watcher's turn ended", QUICK, || client.thread(&watcher).0["turn"].is_null().then_some(()));
     let agent = Client::connect(&hub.socket(), json!({ "kind": "thread", "token": turn.token }));
-    Stops { client, agent, studio_id, studio, mac_id, mac, _hub: hub, _scratch: scratch }
+    Stops { client, agent, studio_id, studio, mac_id, mac, hub, _scratch: scratch }
 }
 
 impl Stops {
