@@ -4,7 +4,7 @@
 // ask keeps (the press guard, an update not yet looked at, a secret, a pinned file's Compare) holds as it does by hand.
 //
 // What lives here: the session (where it started, what was answered, snoozed or dismissed in it, and whether it is
-// cleared), the queue's ids and count for the Inbox and for the command bar (`startReviewQueue` from any screen), the
+// cleared), the queue's ids for the Inbox and for the command bar (`startReviewQueue` from any screen), the
 // counter's arithmetic, the next ask after one leaves, and the pure reading of a key (`classifyReviewQueueKey`).
 
 import { createSignal } from "solid-js";
@@ -72,8 +72,8 @@ export function registerReviewQueueSource(fn: (project?: string | null) => strin
 
 /**
  * Starts a session over `ids` (else the registered source's asks for `project`) and opens the first, as one opened from
- * the list. False, and nothing started, when no ask waits. From the command bar on any screen, pass the ids
- * (`waitingQueueIds` over the model) and the project: the ask opens in that place's Inbox.
+ * the list. False, and nothing started, when no ask waits. From the command bar on any screen, pass the project and its
+ * ids less those just acted on (`quickReviewTarget`): the ask opens in that place's Inbox.
  */
 export function startReviewQueue(project?: string | null, ids?: readonly string[]): boolean {
   // The Inbox it runs over, decided once: the one named, else the place shown now. Its source, its session and the

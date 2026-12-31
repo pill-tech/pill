@@ -36,6 +36,16 @@ export function quickReviewTarget(read: QuickReviewReads, project: InboxScopeId)
   return { project: null, ids: waiting(null) };
 }
 
+/**
+ * What "Jump to next waiting Ask" counts and opens (`PaletteContext.asks`): every place's waiting asks, by the rule
+ * Quick review reads them, so the two commands never disagree on which asks still wait.
+ */
+export function nextWaitingAsk(read: QuickReviewReads): PaletteContext["asks"] {
+  const { ids } = quickReviewTarget(read, null);
+  const first = read.asks().find((a) => a.id === ids[0]);
+  return { count: ids.length, first: first ? { id: String(first.id), project: read.projectOf(first) || null } : null };
+}
+
 /** The Inbox the palette is over: Home's own while it is the one shown, else the place's. */
 const shownIn = (ctx: PaletteContext): InboxScopeId => (ctx.homeInbox ? HOME_SCOPE : ctx.project);
 
