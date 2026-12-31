@@ -1291,7 +1291,7 @@ export const settings: Translated<typeof en> = {
   "auth.finishSigning": "完成登入{shown}",
   "auth.enterCodeSignPage": "在登入頁面輸入此驗證碼",
   "auth.copyCode": "複製驗證碼{code}",
-  "auth.pasteTokenAuthFileInstead": "改為貼上 Token 或驗證檔案",
+  "auth.useTokenAuthFile": "使用 Token 或驗證檔案",
   "auth.renewal": "更新",
   "auth.tokenUrl": "Token URL",
   "auth.supports": "支援",

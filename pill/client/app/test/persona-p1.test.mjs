@@ -120,23 +120,42 @@ test("the offer is named for what it does on an account, and the help says a pag
   assert.match(status, /<span>Copy the link from the address bar of the page you land on\.<\/span>\s*<span class="oac-calm">It's fine if that page doesn't load\.<\/span>/);
 });
 
-test("installed here is never a version Pill rules out, which its first use installs anew", async () => {
+test("a version Pill rules out keeps its row, said to update on first use, never installed here", async () => {
   const { installedHarnesses } = await load("home/installedHarnesses");
   const machine = (...harnesses) => [{ node: "n", name: "Sandbox", connected: true, harnesses }];
   const none = () => false;
   const found = { harness: "opencode", installed: true, version: "2.4.0", signed_in: null, error: null };
   assert.deepEqual(installedHarnesses(machine(found), none), [{ harness: "opencode", signedIn: false }]);
-  // Too old for Pill: installed anew on its first use.
-  assert.deepEqual(installedHarnesses(machine({ ...found, version: "1.4.0", error: "OpenCode 2.3.1 or later is required" }), none), []);
+  // Too old for Pill: still offered, marked, and installed anew on its first use.
+  const old = { ...found, version: "1.4.0", error: "OpenCode 2.3.1 or later is required" };
+  assert.deepEqual(installedHarnesses(machine(old), none), [{ harness: "opencode", signedIn: false, outdated: true }]);
   // One slow to say its version is run as it is, not installed again: it is here.
-  assert.equal(installedHarnesses(machine({ ...found, version: null, error: "/x/opencode did not say its version in 15 s" }), none).length, 1);
+  assert.equal(installedHarnesses(machine({ ...found, version: null, error: "/x/opencode did not say its version in 15 s" }), none)[0].outdated, undefined);
   assert.deepEqual(installedHarnesses(machine({ ...found, installed: false }), none), []);
-  // Another machine that runs it: installed there.
-  assert.equal(installedHarnesses([...machine({ ...found, version: "1.4.0", error: "no" }), ...machine(found)], none).length, 1);
-  // A row says it installs on first use only once the machines have answered.
+  // Another machine that runs it, whichever answers first: installed there.
+  for (const both of [[old, found], [found, old]]) assert.deepEqual(installedHarnesses(both.flatMap((h) => machine(h)), none), [{ harness: "opencode", signedIn: false }]);
   const row = source("onboarding/HarnessesStep.tsx");
+  assert.match(row, /if \(h\(\)\.here && h\(\)\.outdated\) return "Updates on first use";/);
   assert.match(row, /if \(h\(\)\.here\) return h\(\)\.signedInHere \? "Installed and signed in here" : "Installed here";/);
-  assert.match(row, /if \(s\.detected\(\)\) return "Installs on first use";/);
+});
+
+test("a row says it installs on first use only once every machine has said what it has", async () => {
+  const { allLooked } = await load("home/installedHarnesses");
+  const looked = { node: "n", name: "Sandbox", at: 1_798_000_000_000, harnesses: [], error: null };
+  assert.equal(allLooked([looked]), true);
+  assert.equal(allLooked([{ name: "older hub", harnesses: [] }]), true);
+  assert.equal(allLooked([]), false, "the read failed");
+  assert.equal(allLooked([looked, { ...looked, at: null, error: "no answer in 30 s" }]), false, "its look failed");
+  assert.equal(allLooked([looked, { ...looked, at: null }]), false, "never reached");
+  assert.match(source("onboarding/HarnessesStep.tsx"), /if \(s\.allLooked\(\)\) return "Installs on first use";/);
+});
+
+test("Home: one row to connect an AI, what is added and not set up yet at its end", () => {
+  const home = source("home/GettingStartedCard.tsx");
+  assert.equal(home.split('open("Harnesses")').length, 2, "one way in");
+  assert.match(home, /<span class="one">Connect AI<\/span>\s*<span class="gv">\{and\(s\.added\(\)/);
+  assert.match(home, /<span class="gk">AI<\/span>/);
+  assert.doesNotMatch(home, /Choose an AI|>Harnesses<|common\.harnesses/);
 });
 
 test("Connect: plain words, two privacy facts by the computer the files are on, and an API key in one press", () => {
@@ -154,11 +173,13 @@ test("Connect: plain words, two privacy facts by the computer the files are on, 
   assert.doesNotMatch(css, /flex-wrap/, "always one line");
 });
 
-test("New project's folded line: one model said once with its harness, two said by role, none asked for", async () => {
+test("New project's folded line: one model said once with its harness, or each role's where they differ, two said by role, none asked for", async () => {
   const { teamLine } = await load("project/newProjectState");
   const on = (role, model, harness) => ({ role, model, harness });
   assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "Claude")], "Choose a model"), ["Opus 5.6", "Claude"]);
-  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "OpenCode")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Opus 5.6"]);
+  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "OpenCode")], "Choose a model"), ["Opus 5.6", "Hive Claude", "Workhorse OpenCode"]);
+  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Sonnet 5.6", "OpenCode")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Sonnet 5.6"]);
+  assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "Opus 5.6", "")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Opus 5.6"]);
   assert.deepEqual(teamLine([on("Hive", "Opus 5.6", "Claude"), on("Workhorse", "", "")], "Choose a model"), ["Hive Opus 5.6", "Workhorse Choose a model"]);
   assert.deepEqual(teamLine([on("Hive", "", ""), on("Workhorse", "", "")], "Choose a model"), ["Choose a model"]);
   assert.deepEqual(teamLine([], "Choose a model"), []);

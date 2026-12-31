@@ -20,11 +20,12 @@ export function openNewProject(): void {
   setOpen(true);
 }
 
-/** Who starts on it, on one line: the one model both run on and its harness, else each role's own. `none`: what a role with no model says. */
+/** Who starts on it, on one line: the one model both run on and its harness (each role's, where they differ), else each role's own model. `none`: what a role with no model says. */
 export function teamLine(team: ReadonlyArray<{ role: string; model: string; harness: string }>, none: string): string[] {
   const [first] = team;
   if (!first) return [];
   if (team.every((x) => x.model === first.model && x.harness === first.harness)) return first.model ? [first.model, first.harness].filter(Boolean) : [none];
+  if (first.model && team.every((x) => x.model === first.model && x.harness)) return [first.model, ...team.map((x) => `${x.role} ${x.harness}`)];
   return team.map((x) => `${x.role} ${x.model || none}`);
 }
 

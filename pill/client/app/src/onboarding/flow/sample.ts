@@ -196,6 +196,7 @@ export function sampled(s: Setup): Setup {
     // a Mac with the two most have on it
     machine: () => "MacBook Pro",
     detected: () => true,
+    allLooked: () => true,
     noneInstalled: () => false,
     installed: () => ON_IT.filter((i) => !rowOf(i.harness)),
     unready: () => s.unready().filter((h) => !signed(h)),

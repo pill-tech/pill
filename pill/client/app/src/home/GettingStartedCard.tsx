@@ -1,7 +1,7 @@
 // The first minutes. A fresh workspace already has its machine (the hub's own node), so what is left to set up is
 // a harness and how it gets in (its account, or an API provider). The setup guide (`src/onboarding`) opens by itself the
 // first time the workspace is opened while the hub says it cannot run anything yet (`hub.status`); the card on Home
-// keeps the same two steps until the first thread, with the way back into the guide.
+// keeps that one step until the first thread, with the way back into the guide.
 // A harness a connected machine already has installed is offered in one tap; what is still missing is its action.
 
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
@@ -14,6 +14,7 @@ import { ASSISTANT_NAME, Ic, Pg, harnessName, str } from "../ui";
 import { useModel } from "../model";
 import { plainWords } from "../shell/refusals";
 import { installedHarnesses, known, squash } from "./installedHarnesses";
+import type { InstalledHarness } from "./installedHarnesses";
 import { runsNow } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
 import { useAuthOf } from "../settings/Auth";
@@ -33,13 +34,13 @@ interface Steps {
   added: Accessor<Row[]>;
   /** The added harnesses that can run: signed in, or on an API provider. */
   ready: Accessor<Row[]>;
-  installed: Accessor<Array<{ harness: string; signedIn: boolean }>>;
+  installed: Accessor<InstalledHarness[]>;
   busy: Accessor<string | null>;
   whyFor: (key: string) => string | null;
   addHarness: (harness: string) => void;
 }
 
-/** What the two steps read: the harnesses added, those a machine has installed, and which of them can run. `whole`: the
+/** What the card reads: the harnesses added, those a machine has installed, and which of them can run. `whole`: the
  *  machines have answered, so no step comes after those drawn. */
 function useSteps(whole?: () => void): Steps {
   const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
@@ -78,7 +79,7 @@ function useSteps(whole?: () => void): Steps {
   return { added, ready, installed, busy, whyFor: (key) => (why()?.key === key ? why()!.text : null), addHarness };
 }
 
-/** The two steps: a harness, then an account. Done, each is its fact, quiet; to do, each is its way in. */
+/** One step: an AI connected. To do, it is its way in, with what is added and not set up yet at its end; done, its fact, quiet. */
 function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boolean | void> }): JSX.Element {
   const s = props.s;
   // Whoever opened the list may hold the way in (Welcome, while the assistant's name failed to save).
@@ -104,37 +105,19 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
           </li>
         )}
       </For>
-      {/* A harness a machine has is offered above in one tap; with none, the way in to connect one. */}
-      <Show when={s.added().length || !s.installed().length}>
-        <li>
-          <Show
-            when={s.added().length}
-            fallback={
-              <button type="button" class="gr" onClick={() => open("Harnesses")}>
-                <span class="one">{t("panels.steps.connect")}</span>
-                <Ic i="i-chev" class="ic s" />
-              </button>
-            }
-          >
-            <div class="gr dn">
-              <span class="gk">{t("common.harnesses")}</span>
-              <span class="gv">{and(s.added().map((h) => harnessName(str(h.name))))}</span>
-            </div>
-          </Show>
-        </li>
-      </Show>
       <li>
         <Show
           when={s.ready().length}
           fallback={
-            <button type="button" class="gr" onClick={() => open("Harnesses")}>
+            <button type="button" class="gr to" onClick={() => open("Harnesses")}>
               <span class="one">{t("panels.steps.setUp")}</span>
+              <span class="gv">{and(s.added().map((h) => harnessName(str(h.name))))}</span>
               <Ic i="i-chev" class="ic s" />
             </button>
           }
         >
           <div class="gr dn">
-            <span class="gk">{t("panels.steps.ready")}</span>
+            <span class="gk">{t("panels.steps.ai")}</span>
             <span class="gv">{and(s.ready().map((h) => harnessName(str(h.name))))}</span>
           </div>
         </Show>

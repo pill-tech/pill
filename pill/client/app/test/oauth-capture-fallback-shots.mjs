@@ -191,7 +191,7 @@ try {
         if (finger) await press("/^Open the sign-in page$/");
         await paste(".us-page");
         await shot("port-in-use", ".us-page", { chevron: true, link: true });
-        await press("/^Paste a token or auth file instead$/");
+        await press("/^Use a token or auth file$/");
         await until("!!document.querySelector('.us-page .psx[open] .psxb input')");
         await shot("token-open", ".us-page", { chevron: true, fields: 2 });
 

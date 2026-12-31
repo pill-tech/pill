@@ -222,7 +222,7 @@ async function account(app, tag, mode, offered, finger) {
     await reset("");
   }
   await listens();
-  await shot(app, "acc-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the sign-in page", "Cancel", "Paste a token or auth file instead"], without: ["Sign in", "Not working?"] }, QUIET);
+  await shot(app, "acc-listening", tag, { chip: "", paste: false, says: ["Waiting for sign-in"], buttons: ["Open the sign-in page", "Cancel", "Use a token or auth file"], without: ["Sign in", "Not working?"] }, QUIET);
   const off = await app.run(CANCEL_OFF);
   check(`acc-${tag}`, "Cancel is on the form's own edge", off < 1, off);
   const open1 = await app.run("({ open: __oac.open(), windows: __oac.windows, ports: __oac.cmds.filter(([n]) => n === 'account.sign_in').map(([, a]) => a.redirect_port ?? null) })");
@@ -296,7 +296,7 @@ async function account(app, tag, mode, offered, finger) {
   await reset("");
   await listens();
   await app.run("__oac.end({ kind: 'timeout' })");
-  await shot(app, "acc-timeout", tag, { chip: "Timed out", paste: false, buttons: ["Try again", "Paste a token or auth file instead", "Cancel"], without: ["Open the sign-in page", "Sign in", "Not working?"] }, QUIET);
+  await shot(app, "acc-timeout", tag, { chip: "Timed out", paste: false, buttons: ["Try again", "Use a token or auth file", "Cancel"], without: ["Open the sign-in page", "Sign in", "Not working?"] }, QUIET);
   await press(app, "/^Try again$/");
   check(`acc-${tag}`, "Try again starts a new one", await waitsFor(app, "__oac.cmds.filter(([n]) => n === 'account.sign_in').length === 2"), null);
   // The page left: the port is let go; back, it listens again, but in a phone's app, which waits for its page's press.
@@ -309,7 +309,7 @@ async function account(app, tag, mode, offered, finger) {
   check(`acc-${tag}`, "back, it listens again", await waitsFor(app, "__oac.open().length === 1"), null);
   // The member said no at the provider: handed to the hub, which says so and trades nothing.
   await app.run("__oac.end({ kind: 'caught', query: 'error=access_denied&state=$STATE' })");
-  await shot(app, "acc-refused", tag, { chip: "", paste: false, says: ["Sign-in cancelled"], buttons: ["Try again", "Paste a token or auth file instead", "Cancel"], without: ["Open the sign-in page", "Sign in", "Not working?"] }, QUIET);
+  await shot(app, "acc-refused", tag, { chip: "", paste: false, says: ["Sign-in cancelled"], buttons: ["Try again", "Use a token or auth file", "Cancel"], without: ["Open the sign-in page", "Sign in", "Not working?"] }, QUIET);
   await press(app, "/^Cancel$/");
   check(`acc-${tag}`, "called off, nothing listens", await waitsFor(app, "__oac.open().length === 0"), null);
   if (finger) {

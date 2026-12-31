@@ -23,8 +23,8 @@ const ask = (html) => `<div class="main"><article class="ask">${html}</article><
 
 /** `[name, markup]`, each put in `.bd > .scr.pd.app.r27`. */
 export const DETAILS = [
-  // onboarding/HarnessesStep.tsx > settings/Auth.tsx, "Paste a token or auth file instead"
-  ["onboarding sign-in", `<div class="onbw oflw"><div class="onb ofl"><div class="onb-hx"><div class="stk s10g acx"><form class="stf">${psx("Paste a token or auth file instead", fields)}</form></div></div></div></div>`],
+  // onboarding/HarnessesStep.tsx > settings/Auth.tsx, "Use a token or auth file"
+  ["onboarding sign-in", `<div class="onbw oflw"><div class="onb ofl"><div class="onb-hx"><div class="stk s10g acx"><form class="stf">${psx("Use a token or auth file", fields)}</form></div></div></div></div>`],
   // settings/Auth.tsx: Renewal, Capabilities, ID and capabilities
   ["settings sign-in", settings(`<div class="stk s10g acx"><form class="stf">${psx("Renewal", row("Token URL", text("url")) + row("Model", select) + capsFields)}</form></div>`)],
   ["onboarding provider", `<div class="onbw oflw"><div class="onb ofl"><div class="onb-hx"><div class="stk s10g acx"><form class="stf">${psx("Capabilities", capsFields)}</form></div></div></div></div>`],

@@ -5,12 +5,15 @@
 //   connect            the rebuilt guide's Connect: privacy facts, Bring an API key   connect-key  that pressed
 //   connect-installed  a machine that has OpenCode: Installed here, and under More what installs on first use. What the
 //                      machine answers is made up on the page (the stand-in machine does not look around)
-//   home               Home's first steps with no harness yet: Choose an AI, Connect AI
+//   connect-outdated   the same machine with an OpenCode too old for Pill: its row stays, Updates on first use
+//   home               Home's first steps with no harness yet: one way in, Connect AI
+//   home-added         the same row with a harness added and not set up yet, named at its end
+//   token              an account's sign-in started: Use a token or auth file, under the wait
 //   np-folded, np-open New project, its team folded, then open                   np-setup     where Create lands
 //   remote-connect     Connect at https://app.pill.link (connected-route.mjs): its files by the hub's computer's name
 //   remote-listening, remote-help   Codex's sign-in there: the paste offered from the start
 //
-//   CHROME=… node test/persona-p1-shots.mjs [folder]
+//   CHROME=… node test/persona-p1-shots.mjs [folder] [only,these,walks]     a walk is a WALKS name, or home
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -25,6 +28,8 @@ import { DEVICE } from "./oauth-capture-device.mjs";
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const out = resolve(process.argv[2] ?? "/tmp/persona-p1-shots");
 mkdirSync(out, { recursive: true });
+const only = process.argv[3]?.split(",");
+const wanted = (name) => !only || only.includes(name);
 const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const missed = [];
@@ -112,6 +117,20 @@ const WALKS = {
     await app.run(`(document.querySelector('.ofl .onb-hr[data-harness=opencode]').scrollIntoView({ block: 'start', behavior: 'instant' }), true)`);
     await shot(app, "connect-installed", tag, ".ofl-pane", ".onb-key, .onb-hr .onb-btn", ["OpenCode Installed here", "Installs on first use"]);
   },
+  async outdated(app, mode, tag) {
+    await open(app, mode);
+    await app.run(`(() => { __pill.onboarding.close(); const p = __pill.the(), read = p.read.bind(p); p.read = (name, args) => (name === 'memory.detect' ? Promise.resolve({ machines: [{ node: 'n', name: 'This Mac', connected: true, harnesses: [{ harness: 'opencode', installed: true, version: '1.4.0', signed_in: null, error: 'OpenCode 2.3.1 or later is required' }] }] }) : read(name, args)); __pill.onboarding.open('harnesses'); return true; })()`);
+    await connectUp(app);
+    await app.run(`(document.querySelector('.ofl .onb-hr[data-harness=opencode]').scrollIntoView({ block: 'center', behavior: 'instant' }), true)`);
+    await shot(app, "connect-outdated", tag, ".ofl-pane", ".onb-key, .onb-hr .onb-btn", ["OpenCode Updates on first use"]);
+  },
+  async token(app, mode, tag) {
+    await open(app, mode, { hash: "#/settings/models/codex" });
+    await app.until(`!!document.querySelector('.us-page .acx-go')`, 20_000);
+    await app.run(`document.querySelector('.us-page .acx-go').click()`);
+    await app.until(`[...document.querySelectorAll('.us-page details.psx > summary')].some((e) => e.checkVisibility() && e.textContent.trim() === 'Use a token or auth file')`, 20_000);
+    await shot(app, "token", tag, ".us-page", ".us-page details.psx > summary", ["Use a token or auth file"]);
+  },
   async project(app, mode, tag) {
     await open(app, mode);
     // The sheet's code comes after the first screen's: a slow box is caught up before it is there.
@@ -181,11 +200,12 @@ for (const [view, width, height] of VIEWS) {
       cmd(app, "harness.remove", { harness: "pi" });
       await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__PILL_TEST__ = true; if (location.origin === '${APP}') { ${DEVICE} }` });
       await held(app, view, width, height);
-      for (const [name, walk] of Object.entries(WALKS)) await take(app, name, tag, walk, mode);
+      for (const [name, walk] of Object.entries(WALKS)) if (wanted(name)) await take(app, name, tag, walk, mode);
     } finally {
       await app.close();
       await remote.close();
     }
+    if (!wanted("home")) continue;
     // A workspace with nothing in it: Home's first steps, the guide closed.
     const bare = await openApp({ width, height, hover, bare: true });
     try {
@@ -195,8 +215,14 @@ for (const [view, width, height] of VIEWS) {
       await held(bare, view, width, height);
       await take(bare, "home", tag, async () => {
         await open(bare, mode);
-        await bare.until(`['Choose an AI', 'Connect AI'].every((w) => [...document.querySelectorAll('.gs .one')].some((e) => e.textContent.trim() === w))`, 20_000);
-        await shot(bare, "home", tag, ".gs", "button.gr", ["Choose an AI", "Connect AI"]);
+        await bare.until(`[...document.querySelectorAll('.gs button.gr .one')].map((e) => e.textContent.trim()).join() === 'Connect AI'`, 20_000);
+        await shot(bare, "home", tag, ".gs", "button.gr", ["Connect AI"]);
+        // Added and not set up: named at the end of the same row, never a second one.
+        cmd(bare, "harness.add", { name: "claude-code", version: "latest" });
+        await bare.until(`document.querySelector('.gs button.gr .gv')?.textContent.trim() === 'Claude'`, 20_000);
+        const ways = await bare.run(`document.querySelectorAll('.gs .gs-steps > li').length`);
+        if (ways !== 1) missed.push(`home-added-${tag}: ${ways} rows`);
+        await shot(bare, "home-added", tag, ".gs", "button.gr", ["Connect AI", "Claude"]);
       }, mode);
     } finally {
       await bare.close();

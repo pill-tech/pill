@@ -763,7 +763,7 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
           >
             <summary>
               <Ic i="i-chev" class="ic s" />
-              {t("settings.auth.pasteTokenAuthFileInstead")}
+              {t("settings.auth.useTokenAuthFile")}
             </summary>
             <div class="psxb">{token()}</div>
           </details>

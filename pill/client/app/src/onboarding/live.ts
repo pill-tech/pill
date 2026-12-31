@@ -8,7 +8,8 @@ import { send, status, the, useHealth, useRow, useRows, useRowsLoaded } from "..
 import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
-import { installedHarnesses, known, squash } from "../home/installedHarnesses";
+import { allLooked, installedHarnesses, known, squash } from "../home/installedHarnesses";
+import type { InstalledHarness } from "../home/installedHarnesses";
 import { isMobileDevice } from "../home/pair";
 import { hadSignIn, harnessOfAccount, harnessSourcesTaken, isMultiSource, severalAuths, signInOf, signedIn, sourcesNow } from "../settings/harnessAuth";
 import type { HarnessSources } from "../settings/harnessAuth";
@@ -84,9 +85,11 @@ export interface Setup {
   /** The added harnesses that can run now: signed in, or on an API provider. */
   ready: Accessor<Row[]>;
   /** Harnesses a connected machine has installed and the workspace has not added, each once. */
-  installed: Accessor<Array<{ harness: string; signedIn: boolean }>>;
+  installed: Accessor<InstalledHarness[]>;
   /** Whether `memory.detect` has answered yet. */
   detected: Accessor<boolean>;
+  /** Answered, and by every machine: a harness none of them named is on none. */
+  allLooked: Accessor<boolean>;
   /** Answered, and no connected machine has any harness Pill supports, one the workspace added included (adding one never turns this). */
   noneInstalled: Accessor<boolean>;
   accounts: Accessor<Row[]>;
@@ -507,6 +510,7 @@ export function useSetup(): Setup {
     ready,
     installed,
     detected,
+    allLooked: () => allLooked(machines()),
     noneInstalled,
     accounts,
     pillRouter,

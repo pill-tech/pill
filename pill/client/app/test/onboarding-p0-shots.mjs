@@ -179,14 +179,14 @@ try {
       await app.until(waiting(agent), 20_000);
       await wait(700);
       await shoot("06-agent-claude-browser", `document.querySelector('.onb .onb-ck')`);
-      await press(agent, "Paste a token or auth file instead", `!!${agent}.querySelector('details.psx[open] .stfr')`);
+      await press(agent, "Use a token or auth file", `!!${agent}.querySelector('details.psx[open] .stfr')`);
       await shoot("07-agent-claude-token", agent);
       await app.run(`__pill.onboarding.open('harnesses'); true`);
       await app.until(harnesses("claude-code"), 20_000);
       await wait(400);
       await app.run(`(() => { const r = ${row("claude-code")}; if (!r.classList.contains('open')) r.querySelector('.onb-hb').click(); return true; })()`);
       await app.until(waiting(row("claude-code")), 10_000);
-      await press(row("claude-code"), "Paste a token or auth file instead", `!!${row("claude-code")}.querySelector('details.psx[open] .stfr')`);
+      await press(row("claude-code"), "Use a token or auth file", `!!${row("claude-code")}.querySelector('details.psx[open] .stfr')`);
       await shoot("08-claude-token", row("claude-code"));
 
       // Codex: the address its sign-in lands on.

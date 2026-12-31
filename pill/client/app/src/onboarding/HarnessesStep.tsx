@@ -421,6 +421,8 @@ export interface RowItem {
   /** A connected machine has it installed, and it runs there as it is. */
   here: boolean;
   signedInHere: boolean;
+  /** Here, in a version its first use replaces. */
+  outdated?: boolean;
 }
 
 export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggle: () => void; onAdded: (id: string) => void; direct?: boolean }): JSX.Element {
@@ -449,10 +451,11 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
     if (ready()) return auth().mode === "api" ? t("onboarding.harness.onApi") : auth().mode === "pill_router" ? t("onboarding.harness.onRouter") : t("onboarding.harness.signedIn");
     if (switchedOff()) return harnessRowWords(auth(), s.pillRouter(), null, { harness: name(), accounts: s.accounts() }).words;
     if (added()) return waiting() ? (props.open && captureOffered() ? "" : t("onboarding.harness.waitsSignIn")) : ownSignInOnly(h().id) ? t("onboarding.harness.eachMachine") : t("onboarding.harness.notSetUp");
+    if (h().here && h().outdated) return t("onboarding.harness.updatesOnFirstUse");
     if (h().here) return h().signedInHere ? t("onboarding.harness.installedSignedIn") : t("onboarding.harness.installed");
     if (ownSignInOnly(h().id)) return t("onboarding.harness.eachMachine");
-    // The machines have answered, and none has it: said only then, so a slow one's own is never called missing.
-    if (s.detected()) return t("onboarding.harness.onFirstUse");
+    // Every machine has answered, and none has it: said only then, so one on a machine not heard from is never called missing.
+    if (s.allLooked()) return t("onboarding.harness.onFirstUse");
     // Every way in it can take, none pushed over the others; pill-router only once it is connected.
     if (s.pillRouter() && pillRouterRoutable(h().id)) return accountCapable(h().id) ? t("onboarding.harness.waysAll") : t("onboarding.harness.waysRouterApi");
     return accountCapable(h().id) ? t("onboarding.harness.waysAccountApi") : t("onboarding.way.api");
@@ -526,14 +529,14 @@ export function useHarnessList(s: Setup) {
   // ships, folded: each harness in one of them.
   const items = createMemo(() => {
     const out = new Map<string, RowItem>();
-    const put = (name: string, here: boolean, signedInHere: boolean) => {
+    const put = (name: string, here: boolean, signedInHere: boolean, outdated?: boolean) => {
       const shipped = shippedHarness(name);
       const id = shipped?.id ?? name;
       const was = out.get(squash(id));
-      out.set(squash(id), { id, label: shipped?.label ?? harnessName(name), account: shipped?.account, here: here || !!was?.here, signedInHere: signedInHere || !!was?.signedInHere });
+      out.set(squash(id), { id, label: shipped?.label ?? harnessName(name), account: shipped?.account, here: here || !!was?.here, signedInHere: signedInHere || !!was?.signedInHere, outdated });
     };
     for (const r of s.added()) put(str(r.name), false, false);
-    for (const i of s.installed()) put(i.harness, true, i.signedIn);
+    for (const i of s.installed()) put(i.harness, true, i.signedIn, i.outdated);
     const shipped = (h: (typeof HARNESSES)[number]): RowItem => out.get(squash(h.id)) ?? { id: h.id, label: h.label, account: h.account, here: false, signedInHere: false };
     // Suggested stays where it is as one of them is added, so the other never leaves from under the hand.
     const first = new Set(s.noneInstalled() ? SUGGESTED.map(squash) : []);

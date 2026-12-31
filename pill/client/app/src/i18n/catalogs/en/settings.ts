@@ -1290,7 +1290,7 @@ export const settings = english("settings", {
   "auth.finishSigning": "Finish signing in to {shown}",
   "auth.enterCodeSignPage": "Enter this code on the sign-in page",
   "auth.copyCode": "Copy the code {code}",
-  "auth.pasteTokenAuthFileInstead": "Paste a token or auth file instead",
+  "auth.useTokenAuthFile": "Use a token or auth file",
   "auth.renewal": "Renewal",
   "auth.tokenUrl": "Token URL",
   "auth.supports": "Supports",

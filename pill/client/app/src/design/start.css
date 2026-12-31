@@ -8,13 +8,16 @@
 .gs{padding-block:8px}
 .gsh{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;font:var(--u-t-name,var(--t-name))}
 .gsh h2{margin:0;font:inherit;color:var(--u-text,var(--text))}
-/* The steps share one label column (subgrid): every done step's value starts on the same edge, 12 past the longest
-   name ("Harnesses", "Ready"); a step still to do spans both columns with its own. */
+/* The steps share one label column (subgrid): a done step's value starts 12 past its name; a step still to do spans both
+   columns with its own. */
 .gs .gs-steps{grid-template-columns:minmax(64px,max-content) minmax(0,1fr);gap:2px 12px;margin-inline:-8px}
 .gs .gs-steps>li{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
 .gs .gs-steps>li>.gr{grid-column:1/-1}
 .gr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;width:100%;min-height:32px;padding:0 8px;border:0;border-radius:var(--u-r-panel,12px);background:none;color:var(--u-text,var(--text));text-align:start;font:var(--u-t-ui,var(--t-ui));box-sizing:border-box}
 button.gr{cursor:pointer}
+/* The step to do: its words whole, then what is added and not set up yet, quiet, up against the way in. */
+.gr.to{grid-template-columns:auto minmax(0,1fr) auto}
+.gr.to>.gv{color:var(--u-text-2,var(--text-2));text-align:end}
 button.gr:hover{background:var(--u-hover,var(--control-g))}
 .gr>.ic{color:var(--u-text-2,var(--text-2))}
 .gr.dn,.gr.nx{color:var(--u-text-2,var(--text-2))}
