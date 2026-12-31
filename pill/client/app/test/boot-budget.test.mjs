@@ -147,6 +147,13 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
   const words = new Set(said.match(/[A-Za-z_][\w-]*/g));
   const starts = [...new Set([...said.matchAll(/([A-Za-z_][\w-]*-)\$\{/g)].map((m) => m[1]))];
+  // The thread's ask card (`.th .ask`): its class is a word said everywhere, so what draws one is read instead. None of them
+  // is on the first screen's path, and every one comes through `later`, which waits for these sheets.
+  const CARD = /:where\(\.th \.ask\)/;
+  const drawsCard = (code) => /\bclass=(?:"(?:[^"]*\s)?ask(?:\s[^"]*)?"|\{\{[^}]*\bask:|\{`(?:[^`]*\s)?ask[\s`$])/.test(code);
+  const cards = readdirSync(SRC, { recursive: true }).map(String).filter((f) => f.endsWith(".tsx") && drawsCard(readFileSync(join(SRC, f), "utf8")));
+  assert.deepEqual(cards.sort(), ["asks/AskCard.tsx", "asks/AskView.tsx", "asks/Questions.tsx"].map((f) => join(f)), "what draws an ask card: a new one is named here once it is off the first screen's path");
+  assert.deepEqual(cards.filter((f) => boot.has(join(SRC, f))).map((f) => trail(join(SRC, f))), [], "an ask card on the first screen: design/ask.css goes back among main.tsx's");
   const known = (c) => words.has(c) || starts.some((p) => c.startsWith(p));
   const page = readFileSync(join(APP, "index.html"), "utf8");
   const parts = (sel) => {
@@ -185,7 +192,7 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
     postcss.parse(readFileSync(join(SRC, sheet), "utf8")).walkRules((r) => {
       if (r.parent.type === "atrule" && /keyframes/.test(r.parent.name)) return;
       const sel = r.selector.replace(/\s+/g, " ");
-      if (!FINE.test(sel) && parts(sel).some(could)) met.push(`${sheet}: ${sel}`);
+      if (!FINE.test(sel) && parts(sel).some((p) => !CARD.test(p) && could(p))) met.push(`${sheet}: ${sel}`);
     });
   assert.deepEqual(met, [], "drawn on the first screen: its rule belongs in a sheet of main.tsx's");
 });

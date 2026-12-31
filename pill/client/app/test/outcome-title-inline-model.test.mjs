@@ -191,7 +191,7 @@ test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow
   const main = source("main.tsx");
   assert.ok(main.indexOf('import "./design/first-under-ledger.css";') === main.indexOf('import "./design/r5a-work.css";') + 'import "./design/r5a-work.css";\n'.length, "right after r5a-work.css");
   // The rest of it comes with the first later screen, and stands right after those (`chunks.ts`).
-  assert.equal(CASCADE[CASCADE.findIndex((r) => r.sheets === "BASE") + 1].sheets.join(), "design/outcome-ledger.css");
+  assert.equal(CASCADE[CASCADE.findIndex((r) => r.sheets.includes("design/first-under-ledger.css")) + 1].sheets.join(), "design/outcome-ledger.css");
   const css = outsideForced(ledgerCss().replace(/\/\*[\s\S]*?\*\//g, ""));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|(?<![\w-])(black|white|orange)(?![\w-])/i, "no literal colour");
   assert.doesNotMatch(css, /box-shadow/, "no shadow");

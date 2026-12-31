@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appSheets } from "./app-sheets.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -369,8 +370,8 @@ function cssImports(file, source) {
   return [...source.matchAll(/^import\s+"(\.{1,2}\/[^"]+\.css)";/gm)].map((m) => resolve(dirname(resolve(SRC, file)), m[1])).filter((p) => p.startsWith(SRC + sep)).map((p) => p.slice(SRC.length + 1).split(sep).join("/"));
 }
 const TSX = new Map(filesOf(".tsx").concat(filesOf(".ts")).map((f) => [f, read(f)]));
-/** The stylesheets main.tsx loads, in its order; then every other one a component loads, which lands later. */
-const MAIN = cssImports("main.tsx", TSX.get("main.tsx"));
+/** The app's own stylesheets, each where it stands (`app-sheets.mjs`); then every other one a component loads, which lands later. */
+const MAIN = appSheets();
 const LATER = [...new Set([...TSX].flatMap(([f, s]) => (f === "main.tsx" ? [] : cssImports(f, s))))].filter((f) => !MAIN.includes(f)).sort();
 /** Stylesheets under src/ the app's document never loads, and why. */
 const FRAMED = new Map([

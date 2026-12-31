@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appSheets } from "./app-sheets.mjs";
 import { balanced, splitList } from "./css-selectors.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -242,7 +243,7 @@ test("the boards' own `.sr` is held by one hand-owned rule a board pull never wr
   assert.deepEqual(declsOf(read("design/unified.css"), ".bd .sr"), [], "never in the kit's sheet");
   assert.deepEqual(anchor, ["inset-inline-start:0"], "`.bd .sr` says the start edge and nothing else");
   // It outweighs every board's `.sr` (each (0,1,0), `:where()` weighing nothing, inside its `@scope (.bd)`): a later
-  // origin's heavier selector wins over scope proximity, and app.css loads after the boards (main.tsx).
+  // origin's heavier selector wins over scope proximity, and app.css stands after the boards (main.tsx, chunks.ts).
   const boards = ["design/board9a.css", "design/board9c.css", "design/ask.css", "design/screens.css"];
   let found = 0;
   for (const p of boards) {
@@ -256,9 +257,9 @@ test("the boards' own `.sr` is held by one hand-owned rule a board pull never wr
     }
   }
   assert.ok(found >= 1, `the boards' \`.sr\` rules are found and read: ${found}`);
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
-  const at = (p) => main.indexOf(`import "./design/${p}";`);
-  for (const p of ["board9a.css", "board9c.css", "ask.css", "screens.css"]) assert.ok(at(p) >= 0 && at(p) < at("app.css"), `app.css loads after ${p}`);
+  const order = appSheets();
+  const at = (p) => order.indexOf(`design/${p}`);
+  for (const p of ["board9a.css", "board9c.css", "ask.css", "screens.css"]) assert.ok(at(p) >= 0 && at(p) < at("app.css"), `app.css stands after ${p}`);
 });
 
 test("the Inbox's cut lines hold what they hide, and its pane scrolls down only", () => {
