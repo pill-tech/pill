@@ -5,7 +5,8 @@
 // - gate item 3, as #62368 has it: the phone's root screens (Home's Inbox, the Settings list, a project's list) opened
 //   from a thread have no Back, and an edge swipe on one goes nowhere (phone-root-back-browser.test.mjs has every root).
 //   A full Chrome has a Back of its own on that swipe, which loads the page before this one; `chrome-headless-shell`
-//   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`);
+//   (sync/bench/chrome.sh) has none, so only a full Chrome shows the swipe held from it (`swipeBack.ts`, `stay`):
+//   `npm run test:full-chrome` runs this file in one;
 // - a tablet, whose sidebar is on screen already: the edge's mark alone, no pane moved, and Back as it is let go.
 //
 //   CHROME=… node --test test/swipe-back-parity-browser.test.mjs      (needs target/release/pill-hub)

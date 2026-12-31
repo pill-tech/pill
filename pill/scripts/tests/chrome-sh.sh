@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline tests of pill/client/sync/bench/chrome.sh: Chrome for Testing's
-# headless shell, pinned by version and sha256, and a cache a run of the pin
-# keeps to the version in use (best-effort, never a version used in the last
+# headless shell, or with --full its full Chrome, pinned by version and sha256,
+# and a cache a run of the pin keeps to the version in use (best-effort, never a version used in the last
 # 30 minutes, never on a one-run version), and a run alongside never breaks.
 # curl and ldd are stand-ins on PATH (a small zip served from disk, every
 # library found), so nothing is fetched.
@@ -22,6 +22,8 @@ pin="$(sed -n 's/^pin_version=//p' "$script")"
 pin_sha="$(sed -n 's/^pin_sha256=//p' "$script")"
 check "the pin is a Chrome for Testing version" '[[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 check "the pin has a sha256" '[[ "$pin_sha" =~ ^[0-9a-f]{64}$ ]]'
+pin_full_sha="$(sed -n 's/^pin_full_sha256=//p' "$script")"
+check "  ... and the full Chrome's, another" '[[ "$pin_full_sha" =~ ^[0-9a-f]{64}$ ]] && [ "$pin_full_sha" != "$pin_sha" ]'
 
 # A stand-in zip, as Chrome for Testing lays one out.
 mkdir -p "$tmp/src/chrome-headless-shell-linux64"
@@ -29,19 +31,26 @@ printf '#!/bin/sh\necho headless\n' >"$tmp/src/chrome-headless-shell-linux64/chr
 python3 -I -c 'import sys,zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z: z.write(sys.argv[2], "chrome-headless-shell-linux64/chrome-headless-shell")' "$tmp/shell.zip" "$tmp/src/chrome-headless-shell-linux64/chrome-headless-shell"
 sha="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tmp/shell.zip")"
+mkdir -p "$tmp/src/chrome-linux64"
+printf '#!/bin/sh\necho full\n' >"$tmp/src/chrome-linux64/chrome"
+printf '#!/bin/sh\necho crashpad\n' >"$tmp/src/chrome-linux64/chrome_crashpad_handler"
+python3 -I -c 'import sys,zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for n in ("chrome", "chrome_crashpad_handler"): z.write(sys.argv[2] + "/" + n, "chrome-linux64/" + n)' "$tmp/full.zip" "$tmp/src/chrome-linux64"
+full_sha="$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$tmp/full.zip")"
 # curl: `-o <file> <url>` copies the zip and logs the URL; ldd finds everything.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/curl" <<EOF
 #!/bin/sh
-out=""
-while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; -*) shift ;; *) echo "\$1" >>"$tmp/fetched"; shift ;; esac; done
-cp "$tmp/shell.zip" "\$out"
+out="" zip="$tmp/shell.zip"
+while [ \$# -gt 0 ]; do case "\$1" in -o) out="\$2"; shift 2 ;; -*) shift ;; *) echo "\$1" >>"$tmp/fetched"; case "\$1" in */chrome-linux64.zip) zip="$tmp/full.zip" ;; esac; shift ;; esac; done
+cp "\$zip" "\$out"
 EOF
 printf '#!/bin/sh\necho "\tlinux-vdso.so.1"\n' >"$tmp/bin/ldd"
 chmod +x "$tmp/bin/curl" "$tmp/bin/ldd"
-run() { # <cache> [env...]: chrome.sh's path on stdout ($tmp/out), its words on $tmp/err (none of the caller's pin)
+run() { # <cache> [env...]: chrome.sh's path on stdout ($tmp/out), its words on $tmp/err (none of the caller's pin); $args: its arguments
   local cache="$1"; shift
-  env -u PILL_CHROME_VERSION -u PILL_CHROME_SHA256 PATH="$tmp/bin:$PATH" PILL_CHROME_CACHE="$cache" "$@" sh "$script" >"$tmp/out" 2>"$tmp/err"
+  env -u PILL_CHROME_VERSION -u PILL_CHROME_SHA256 -u PILL_CHROME_FULL_SHA256 PATH="$tmp/bin:$PATH" PILL_CHROME_CACHE="$cache" "$@" sh "$script" ${args:-} >"$tmp/out" 2>"$tmp/err"
 }
 aged() { # <path...>: last touched 2 hours ago
   touch -d '2 hours ago' "$@" 2>/dev/null || touch -t "$(date -v-2H +%Y%m%d%H%M)" "$@"
@@ -165,6 +174,43 @@ mkdir -p "$c/120.0.0.5/chrome-headless-shell-linux64"
 run "$c" PILL_CHROME_VERSION=120.0.0.5 PILL_CHROME_SHA256="$sha"
 check "half a Chrome of that version: exit 0" '[ $? = 0 ]'
 check "  ... replaced by a whole one that runs" '[ "$("$(cat "$tmp/out")")" = headless ] && [ ! -e "$c/120.0.0.5/chrome-headless-shell-linux64/libstale.so" ]'
+
+# --full: the full Chrome of that version, checked against its own hash, kept beside the shell.
+c="$tmp/c11"
+: >"$tmp/fetched"
+args=--full run "$c"
+check "--full, a zip that is not the pinned build: exit 1" '[ $? = 1 ]'
+check "  ... the pinned version of the full Chrome asked for" 'grep -qF "/$pin/linux64/chrome-linux64.zip" "$tmp/fetched"'
+check "  ... held to its own hash, nothing unpacked" 'grep -qF "want $pin_full_sha" "$tmp/err" && [ -z "$(ls -A "$c")" ]'
+run "$c" PILL_CHROME_VERSION=120.0.0.5 PILL_CHROME_SHA256="$sha"
+args=--full run "$c" PILL_CHROME_VERSION=120.0.0.5 PILL_CHROME_FULL_SHA256="$full_sha"
+check "--full, a version and its sha256: exit 0" '[ $? = 0 ]'
+check "  ... prints the full Chrome, which runs" '[ "$(cat "$tmp/out")" = "$c/120.0.0.5-full/chrome-linux64/chrome" ] && [ "$("$(cat "$tmp/out")")" = full ]'
+check "  ... its crash handler runs too" '[ -x "$c/120.0.0.5-full/chrome-linux64/chrome_crashpad_handler" ]'
+check "  ... the shell of that version left as it was" '[ "$("$c/120.0.0.5/chrome-headless-shell-linux64/chrome-headless-shell")" = headless ]'
+: >"$tmp/fetched"
+args=--full run "$c" PILL_CHROME_VERSION=120.0.0.5 PILL_CHROME_FULL_SHA256="$full_sha"
+check "  ... cached: nothing fetched" '[ $? = 0 ] && [ ! -s "$tmp/fetched" ]'
+args=--full run "$tmp/c12" PILL_CHROME_VERSION=120.0.0.5 PILL_CHROME_SHA256="$sha"
+check "--full with the shell's sha256 alone: the pin is used, saying which it wants" 'grep -qF "PILL_CHROME_VERSION and PILL_CHROME_FULL_SHA256 go together; using the pin ($pin)" "$tmp/err"'
+# The pin's two, neither used for 30 minutes: a run of one prunes the other versions, full or not, and never its pair.
+full() { # <cache> <version>: a whole full Chrome of that version in the cache
+  mkdir -p "$1/$2-full/chrome-linux64"
+  cp "$tmp/src/chrome-linux64/chrome" "$1/$2-full/chrome-linux64/chrome"
+  chmod +x "$1/$2-full/chrome-linux64/chrome"
+}
+for how in "" --full; do
+  c="$tmp/c13$how"
+  shell "$c" "$pin"
+  full "$c" "$pin"
+  shell "$c" 100.0.0.1
+  full "$c" 100.0.0.1
+  aged "$c"/*
+  args="$how" run "$c"
+  check "the pin${how:+, $how}: exit 0, every other version pruned, the shell and the full Chrome of the pin kept" '[ $? = 0 ] && [ "$(ls -A "$c" | tr "\n" " ")" = "$pin $pin-full " ]'
+done
+args=--ful run "$tmp/c14"
+check "an argument it does not know: exit 2, nothing made" '[ $? = 2 ] && [ ! -e "$tmp/c14" ]'
 
 # A caller's own pin in the environment does not reach these runs.
 PILL_CHROME_VERSION=999.0.0.1 PILL_CHROME_SHA256="$sha" run "$tmp/c8" PILL_CHROME_VERSION=120.0.0.5
