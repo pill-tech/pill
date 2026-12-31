@@ -2514,6 +2514,13 @@ impl Nodes {
         self.inner.link_features.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(id)
     }
 
+    /// Whether `id` is an Agent-Managed server, as noted before its line was
+    /// routable ([`Inner::note_managed`]); a node the hub could read no row
+    /// of counts as one ([`welcome_mark`]).
+    pub(crate) fn is_agent_managed(&self, id: &NodeId) -> bool {
+        self.inner.managed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(id)
+    }
+
     /// Whether `id` is a node whose hello named the sandbox provider it runs
     /// in ([`NodeNow::sandbox`]): a cloud sandbox, never anyone's machine.
     pub fn in_sandbox(&self, id: &NodeId) -> bool {

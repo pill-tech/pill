@@ -647,6 +647,10 @@ impl InTurn {
 pub struct NodeRows {
     pub nodes: Vec<pill_proto::Node>,
     pub places: Vec<pill_proto::Place>,
+    /// The one Agent-Managed server the job may run on: the one its own
+    /// thread runs on, for a read-only consult of that thread's folder
+    /// ([`HarnessAsker::server_pin`]). None: no server takes it.
+    pub server: Option<NodeId>,
 }
 
 impl NodeRows {
@@ -668,6 +672,14 @@ impl NodeRows {
         }
         None
     }
+
+    /// Whether `node` is an Agent-Managed server this job is not for: it is
+    /// no machine of the workspace's, so it runs no system job and no
+    /// consult but one reading the folder of its own thread
+    /// ([`NodeRows::server`]).
+    fn not_for_server(&self, node: &NodeId) -> bool {
+        self.server.as_ref() != Some(node) && self.nodes.iter().any(|n| &n.id == node && n.agent_managed.is_some())
+    }
 }
 
 /// Of the connected nodes, the one to run `harness` on: one that takes
@@ -678,7 +690,9 @@ impl NodeRows {
 /// (`own_sign_in`), a node where it says it is signed in (`signed_in`) is
 /// chosen before one where it is not known, and one where it says it is
 /// not, last. Why none can, where none can: a node set aside is said as
-/// such, never as one without the harness.
+/// such, never as one without the harness. An Agent-Managed server the job
+/// is not for is passed over as if it were not connected, and never named:
+/// whoever asked may be of another project than the server's.
 pub fn node_for(
     harness: &str,
     connected: &[(NodeId, NodeNow)],
@@ -688,12 +702,14 @@ pub fn node_for(
     name_of: &dyn Fn(&NodeId) -> String,
     set_aside: &[(NodeId, String)],
 ) -> Result<NodeId, String> {
+    let connected: Vec<&(NodeId, NodeNow)> = connected.iter().filter(|(id, _)| !rows.not_for_server(id)).collect();
     if connected.is_empty() {
         return Err(format!("no node is connected to run {harness}: start pill on a machine that has {harness}"));
     }
     let mut withheld: Vec<String> = Vec::new();
     let working: Vec<&(NodeId, NodeNow)> = connected
         .iter()
+        .copied()
         .filter(|(id, now)| match rows.withheld(id, now) {
             Some(why) => {
                 withheld.push(format!("{} ({why})", name_of(id)));
@@ -1067,7 +1083,7 @@ impl AskSnapshot {
             workspace: store.find::<Workspace>(WORKSPACE_KEY)?,
             accounts: store.all::<Account>()?,
             models: store.all::<pill_proto::Model>()?,
-            rows: NodeRows { nodes: store.all::<pill_proto::Node>()?, places: store.all::<pill_proto::Place>()? },
+            rows: NodeRows { nodes: store.all::<pill_proto::Node>()?, places: store.all::<pill_proto::Place>()?, server: None },
         })
     }
 
@@ -1281,7 +1297,7 @@ impl HarnessAsker {
     /// record ([`AskSnapshot`]): nothing more is read for it.
     pub async fn ask_on(&self, job: AskJob<'_>, extra: AskExtra, snapshot: AskSnapshot) -> Result<Asked, String> {
         let AskJob { kind, choice, system, prompt, required } = job;
-        let AskSnapshot { workspace, accounts, models, rows, .. } = snapshot;
+        let AskSnapshot { workspace, accounts, models, mut rows, .. } = snapshot;
         let row = models.iter().find(|model| model.name == choice.model).cloned();
         let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
         let routing = workspace.map(|w| w.routing).unwrap_or_default();
@@ -1302,7 +1318,8 @@ impl HarnessAsker {
             let mut tried_on: Vec<(NodeId, String)> = Vec::new();
             loop {
                 // Looked at again for each try: a node gone since is not chosen.
-                let mut connected: Vec<(NodeId, NodeNow)> = self.nodes.connected_now();
+                rows.server = self.server_pin(&extra).await;
+                let mut connected = self.connected_for(rows.server.as_ref());
                 if let Some(pin) = &extra.pin_node {
                     connected.retain(|(node, _)| node == pin);
                 }
@@ -1403,7 +1420,7 @@ impl HarnessAsker {
             let id = harness_id(harness);
             setup.last(node).and_then(|found| found.harnesses.into_iter().find(|h| harness_id(&h.harness) == id)).and_then(|h| h.signed_in)
         };
-        let connected: Vec<(NodeId, NodeNow)> = self.nodes.connected_now();
+        let connected = self.connected_for(None);
         let set_aside: Vec<(NodeId, String)> = connected.iter().filter_map(|(node, _)| self.already_silent(node).map(|silent| (node.clone(), format!("stalled: said nothing for {} s", silent.as_secs())))).collect();
         let on = Context { routing: &routing, accounts: &accounts, pill_router: pill_router.as_ref(), row: row.as_ref(), models: &models, rows: &rows, connected: &connected, set_aside: &set_aside, signed_in: &signed_in, name_of: &name_of };
         for harness in &choice.candidates {
@@ -1619,6 +1636,25 @@ impl HarnessAsker {
     /// that reads a thread's folder (`read_only_thread`), never another.
     fn sandbox_pin(&self, extra: &AskExtra) -> Option<NodeId> {
         extra.pin_node.clone().filter(|pin| extra.read_only_thread.is_some() && self.nodes.is_sandbox_link(pin))
+    }
+
+    /// The node `extra` pins a read-only consult to, where the thread whose
+    /// folder it reads may run there: the one job an Agent-Managed server is
+    /// sent, and only for a thread of its own project, as the record has both
+    /// now ([`crate::runner::server_refuses`]). None for any other job.
+    async fn server_pin(&self, extra: &AskExtra) -> Option<NodeId> {
+        let (pin, thread) = (extra.pin_node.as_ref()?, extra.read_only_thread.as_ref()?);
+        (!crate::runner::server_refuses(&self.record, thread, pin).await).then(|| pin.clone())
+    }
+
+    /// The nodes connected now, without the Agent-Managed servers but
+    /// `server` ([`HarnessAsker::server_pin`]). Judged by what the hub noted
+    /// of each before its line was routable, so a server that joined after
+    /// the job's rows were read, and is in none of them, is left out too.
+    fn connected_for(&self, server: Option<&NodeId>) -> Vec<(NodeId, NodeNow)> {
+        let mut connected = self.nodes.connected_now();
+        connected.retain(|(node, _)| server == Some(node) || !self.nodes.is_agent_managed(node));
+        connected
     }
 
     /// Whether a read-only consult can run on `harness` on the cloud
@@ -2175,7 +2211,7 @@ mod tests {
             "id": "plc_01JD0000000000000000000031", "name": "Studio", "where": "here", "at_once": 1, "when_full": { "then": "queue" }, "state": "off", "node": node(4), "rev": 1, "created_rev": 1,
         }))
         .unwrap();
-        let rows = NodeRows { nodes: vec![node_row(1, "paused", None), node_row(2, "off", None), node_row(3, "running", Some("sbx_01JD0000000000000000000003")), node_row(4, "running", None)], places: vec![place] };
+        let rows = NodeRows { nodes: vec![node_row(1, "paused", None), node_row(2, "off", None), node_row(3, "running", Some("sbx_01JD0000000000000000000003")), node_row(4, "running", None)], places: vec![place], server: None };
         let name = |id: &NodeId| id.to_string();
         assert_eq!(node_for("claude-code", &connected, &rows, false, &|_, _| None, &name, &[]), Ok(node(5)), "the one that takes work");
         let why = node_for("claude-code", &connected[..4], &rows, false, &|_, _| None, &name, &[]).unwrap_err();
@@ -2187,6 +2223,43 @@ mod tests {
         let mut sandboxed = now_of(&[HARNESS_ASK], &["claude-code"]);
         sandboxed.sandbox = Some("e2b".into());
         assert!(node_for("claude-code", &[(node(6), sandboxed)], &NodeRows::default(), false, &|_, _| None, &name, &[]).unwrap_err().contains("a sandbox"));
+    }
+
+    /// An Agent-Managed server takes no system job and no consult, alone or
+    /// beside a machine, and is never named: but the one reading its own
+    /// thread's folder, and that only while it takes work.
+    #[test]
+    fn an_agent_managed_server_is_passed_over_unnamed_but_for_its_own_threads_folder() {
+        let all = |n: u8| (node(n), now_of(&[HARNESS_ASK], &["claude-code"]));
+        let server = |n: u8, state: &str| {
+            let mut row = node_row(n, state, None);
+            row.agent_managed = Some(
+                serde_json::from_value(json!({
+                    "integration_id": "hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01M9A5T4XQ0S44Q5BAK8ENDVZC", "label": "Staging",
+                    "owner_project": "prj_01JD0000000000000000000021", "created_at": 1,
+                }))
+                .unwrap(),
+            );
+            row
+        };
+        let name = |id: &NodeId| id.to_string();
+        let pick = |connected: &[(NodeId, NodeNow)], rows: &NodeRows| node_for("claude-code", connected, rows, false, &|_, _| None, &name, &[]);
+        let mut rows = NodeRows { nodes: vec![server(1, "running"), server(2, "paused"), node_row(3, "running", None), node_row(4, "paused", None)], ..NodeRows::default() };
+        assert_eq!(pick(&[all(1), all(2), all(3)], &rows), Ok(node(3)), "the machine, though the server connected first");
+        // Alone, it is as if nothing were connected.
+        let why = pick(&[all(1)], &rows).unwrap_err();
+        assert!(why.contains("no node is connected"), "{why}");
+        // Beside machines that cannot run it, only those are named.
+        for beside in [all(4), (node(3), now_of(&[], &["claude-code"])), (node(3), now_of(&[HARNESS_ASK], &["codex"]))] {
+            let named = beside.0.to_string();
+            let why = pick(&[all(1), all(2), beside], &rows).unwrap_err();
+            assert!(why.contains(&named) && !why.contains(node(1).as_str()) && !why.contains(node(2).as_str()), "{why}");
+        }
+        // The one the job is for, and no other server.
+        rows.server = Some(node(1));
+        assert_eq!(pick(&[all(2), all(1)], &rows), Ok(node(1)));
+        rows.server = Some(node(2));
+        assert!(pick(&[all(1), all(2)], &rows).unwrap_err().contains("(paused)"), "its own rest still holds");
     }
 
     #[test]

@@ -13,6 +13,11 @@
 //! compaction of the hub's own, which is sent to no server its thread left;
 //! and a rewind of the thread asks the server nothing.
 //!
+//! Nor is the server a machine system jobs and consults run on
+//! (`itm_01MB6VKECNHSK4S16B50940VBJ`): it is sent none, and never named to
+//! whoever asked, but the read-only consult of a thread of its own project
+//! that it runs.
+//!
 //! Run with `cargo test -p pill-hub --test nodes agent_managed_moves::`.
 
 use crate::common;
@@ -23,13 +28,14 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
+use pill_hub::asker::{AskExtra, AskJob, Asked, Choice, JobKind};
 use pill_hub::transcripts::{Host, Meta, Taken};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq};
 use pill_proto::skills_mcp::{McpProxyReq, MCP_ACCESS_DENIED};
 use pill_proto::transcript::EntryBody;
 use pill_proto::wire::{
-    Carries, EntryFrame, Hello, HelperFrame, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, ToolCallFrame, TurnOutcome, HOLDS_BACKGROUND_FEATURE, HUB_COMPACT_FEATURE, HUB_MCP_PROXY_FEATURE,
+    AskHarness, Carries, EntryFrame, HarnessAnswer, HarnessState, Hello, HelperFrame, HubFrame, LiveState, NodeFrame, StartTurn, StateFrame, ToolCallFrame, TurnOutcome, HOLDS_BACKGROUND_FEATURE, HUB_COMPACT_FEATURE, HUB_MCP_PROXY_FEATURE,
     WIRE_VERSION,
 };
 use pill_proto::{Actor, Command, Envelope, IdGen, MemberId, NodeId, Place, ThreadId};
@@ -200,6 +206,45 @@ async fn joins(address: &str, node: &NodeId) {
         other => panic!("not welcomed: {other:?}"),
     }
     let _ = socket.close(None).await;
+}
+
+/// `node` dials again as one that runs system jobs and reads a thread's
+/// folder for a consult, with Claude Code installed.
+async fn runs_asks(hub: &Hub, node: &NodeId, key: &str) -> StandIn {
+    let carries = Carries { harnesses: vec![HarnessState { name: "claude-code".into(), installed: true, version: None }], ..Carries::default() };
+    let features = ["durable_steer", "thread_entry", "harness_ask_bare", "read_only_consult"];
+    let stand = match StandIn::hello_carrying(&format!("ws://{}", hub.node_address()), node.as_str(), key, None, false, &features, None, carries).await {
+        Greeted::Welcomed(stand, _) => stand,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected_when(hub, node, "harness_ask_bare", |nodes| nodes.says(node, "harness_ask_bare")).await;
+    stand
+}
+
+/// The next system job or consult `node` is sent.
+async fn asked(node: &mut StandIn) -> AskHarness {
+    node.until("a job", |frame| match frame {
+        HubFrame::AskHarness(ask) => Some(ask.clone()),
+        _ => None,
+    })
+    .await
+}
+
+/// `node` is sent no system job and no consult for a while.
+async fn asked_nothing(node: &mut StandIn) {
+    while let Ok(frame) = node.next(QUIET).await {
+        assert!(!matches!(frame, HubFrame::AskHarness(_)), "{frame:?}");
+    }
+}
+
+/// Asks `kind` of the hub in a task of its own, held to `extra`.
+fn ask(hub: &Hub, kind: JobKind, extra: AskExtra) -> tokio::task::JoinHandle<Result<Asked, String>> {
+    let asker = hub.asker.clone();
+    tokio::spawn(async move { asker.ask_with(AskJob { kind, choice: Choice::named("claude-code", "test-model-x", None), system: "s", prompt: "p", required: &[] }, extra).await })
+}
+
+async fn answers(node: &mut StandIn, job: &AskHarness) {
+    node.send(&NodeFrame::HarnessAnswer(HarnessAnswer { id: job.id.clone(), text: Some("Milo.".into()), ..HarnessAnswer::default() })).await;
 }
 
 /// Waits until the record has each of `threads` at rest.
@@ -954,5 +999,86 @@ async fn a_rewind_the_record_cannot_check_is_refused() {
     });
     assert!(asked.await, "its files are asked for");
     asking.abort();
+    w.hub.stop().await;
+}
+
+/// The server says it runs system jobs, as any node does: it is sent none,
+/// pinned or not, alone or beside a machine, and is not named in why. A
+/// read-only consult goes to it only for a thread of its project; and one
+/// that joined after the job's rows were read is passed over too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_is_sent_no_system_job_and_only_its_own_threads_read_only_consult() {
+    let mut w = World::start("amn-asks").await;
+    let (shop, other, server, studio) = (w.shop.clone(), w.other.clone(), w.server.0.clone(), w.studio.0.clone());
+    let ours = w.thread("Ours", &shop, json!({ "target": format!("node:{server}") }));
+    let theirs = w.thread("Theirs", &other, json!({}));
+    let mut on_server = runs_asks(&w.hub, &server, SERVER_KEY).await;
+    let unnamed = |why: &str| assert!(!why.contains(SERVER) && !why.contains(server.as_str()), "{why}");
+
+    // The studio runs no system jobs yet: only the server could.
+    let pinned = |thread: Option<&ThreadId>| AskExtra { pin_node: Some(server.clone()), read_only_thread: thread.cloned(), ..AskExtra::default() };
+    for (what, kind, extra) in [
+        ("Memory", JobKind::Memory, AskExtra::default()),
+        ("naming", JobKind::Naming, AskExtra::default()),
+        ("a consult", JobKind::Consult, AskExtra::default()),
+        ("a consult pinned there", JobKind::Consult, pinned(None)),
+        ("a read-only consult of another project's thread", JobKind::Consult, pinned(Some(&theirs))),
+    ] {
+        let why = tokio::time::timeout(Duration::from_secs(20), ask(&w.hub, kind, extra)).await.unwrap_or_else(|_| panic!("{what}: sent somewhere")).unwrap().unwrap_err();
+        unnamed(&why);
+    }
+    // Its row not among those read: known by what was noted as it joined.
+    let mut before = w.hub.asker.snapshot().await.unwrap();
+    before.rows.nodes.retain(|node| node.id != server);
+    let job = AskJob { kind: JobKind::Memory, choice: Choice::named("claude-code", "test-model-x", None), system: "s", prompt: "p", required: &[] };
+    let why = tokio::time::timeout(Duration::from_secs(20), w.hub.asker.ask_on(job, AskExtra::default(), before)).await.expect("sent nowhere").unwrap_err();
+    unnamed(&why);
+    asked_nothing(&mut on_server).await;
+
+    // Its own thread's folder is read there.
+    let pending = ask(&w.hub, JobKind::Consult, pinned(Some(&ours)));
+    let job = asked(&mut on_server).await;
+    assert_eq!(job.read_only_thread.as_ref(), Some(&ours));
+    answers(&mut on_server, &job).await;
+    assert_eq!(pending.await.unwrap().unwrap().node, server);
+
+    // Beside a machine that runs them, the machine takes them all.
+    let mut on_studio = runs_asks(&w.hub, &studio, STUDIO_KEY).await;
+    for kind in [JobKind::Memory, JobKind::Consult] {
+        let pending = ask(&w.hub, kind, AskExtra::default());
+        let job = asked(&mut on_studio).await;
+        answers(&mut on_studio, &job).await;
+        assert_eq!(pending.await.unwrap().unwrap().node, studio);
+    }
+    asked_nothing(&mut on_server).await;
+    w.hub.stop().await;
+}
+
+/// A thread running on its project's server asks a read-only consult: it
+/// runs there, on the thread's folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_on_its_projects_server_consults_read_only_there() {
+    let mut w = World::start("amn-consult").await;
+    let (shop, server) = (w.shop.clone(), w.server.0.clone());
+    w.member.done("account.add", json!({ "name": "Plain", "kind": "key", "provider": "custom", "format": "chat", "address": "https://models.example/v1", "credential": "plain-key", "models": {} }));
+    w.member.done("model.add", json!({ "name": "test-model-x", "names": { "harnesses": [{ "harness": "claude-code", "name": "test-model-x" }] }, "accounts": ["Plain"] }));
+    w.server.1 = runs_asks(&w.hub, &server, SERVER_KEY).await;
+    let ours = w.thread("Ours", &shop, json!({ "target": format!("node:{server}") }));
+    w.say(&ours, "Deploy");
+    serve(&w.hub, &mut w.server.1, &[&ours]).await;
+    at_rest(&mut w.member, &[&ours]);
+    let arguments = json!({ "question": "Where is the lock taken?", "model": "test-model-x", "harness": "claude-code", "read_only": true });
+    w.server.1.send(&NodeFrame::ToolCall(ToolCallFrame { call: "call-1".into(), thread: ours.clone(), tool: "consult_model".into(), arguments, at: now_ms() })).await;
+    let job = w
+        .server
+        .1
+        .until("the consult's job", |frame| match frame {
+            HubFrame::AskHarness(ask) => Some(Ok(ask.clone())),
+            HubFrame::ToolResult(result) if result.call == "call-1" => Some(Err(result.error.clone())),
+            _ => None,
+        })
+        .await
+        .expect("run, not refused");
+    assert_eq!(job.read_only_thread.as_ref(), Some(&ours));
     w.hub.stop().await;
 }
