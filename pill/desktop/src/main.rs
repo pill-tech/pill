@@ -778,7 +778,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
     let (size, smallest) = window_bounds::opening(window_bounds::Screen::first(app), window_bounds::MAIN);
     // Opened again while Pill runs: its title bar as the page last had it, before the page has loaded.
     let chrome = windows::chrome(app);
-    let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
+    let builder = script::freeze_main_frame(WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url)))
         .title("Pill")
         .inner_size(size.0, size.1)
         .min_inner_size(smallest.0, smallest.1)
@@ -950,7 +950,7 @@ fn show_failure(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let failure = WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into())).title("Pill").inner_size(480.0, 320.0).resizable(false);
+    let failure = script::freeze_main_frame(WebviewWindowBuilder::new(app, "failure", WebviewUrl::App("index.html".into()))).title("Pill").inner_size(480.0, 320.0).resizable(false);
     let failure = match script::failure_words(i18n::current()) {
         Some(words) => failure.initialization_script(words),
         None => failure,
@@ -1788,6 +1788,37 @@ mod windows_bundle_tests {
             assert!(!dir.join("lib/krun.dll").exists(), "Windows' alone");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Read as Tauri's build reads them: Windows' configuration turns Tauri's own freeze off, which would reach every
+    /// frame there (`script::freeze_main_frame` takes its place), and changes nothing else of the app's. The other
+    /// systems keep it.
+    #[test]
+    fn windows_alone_leaves_the_prototype_to_the_shell_and_keeps_the_rest_of_the_app() {
+        use tauri::utils::{config::{parse::read_from, Config}, platform::Target};
+        let dir = std::env::temp_dir().join(format!("pill-conf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            ("tauri.windows.conf.json", include_str!("../tauri.windows.conf.json")),
+            ("tauri.macos.conf.json", include_str!("../tauri.macos.conf.json")),
+            ("tauri.linux.conf.json", include_str!("../tauri.linux.conf.json")),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let base = read(include_str!("../tauri.conf.json"));
+        assert_eq!(base["app"]["security"]["freezePrototype"], true);
+        for (target, frozen) in [(Target::Windows, false), (Target::MacOS, true), (Target::Linux, true)] {
+            let (mut merged, files) = read_from(target, &dir).expect("a configuration");
+            assert_eq!(files.len(), 2, "{target}: the base and its own");
+            let config: Config = serde_json::from_value(merged.clone()).expect("one Tauri takes");
+            assert_eq!(config.app.security.freeze_prototype, frozen, "{target}");
+            assert!(config.app.security.csp.is_some() && !config.app.with_global_tauri && config.app.windows.is_empty(), "{target}");
+            merged["app"]["security"]["freezePrototype"] = true.into();
+            assert_eq!(merged["app"], base["app"], "{target}: nothing else of the app's is changed");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
