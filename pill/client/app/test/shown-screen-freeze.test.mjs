@@ -142,7 +142,7 @@ test("a thread's run and lineage are read from the screen shown; what its pane w
 
 test("a Deliverable's page says what is above it for the screen shown, never for the thread being moved to", () => {
   const page = source("deliverables/DeliverablePage.tsx");
-  assert.match(page, /return t \? \{ project: shownPlace\(\)\.project, screen: \{ kind: "thread", id: t \} \} : parentOf\(shownPlace\(\)\);/);
+  assert.match(page, /return t \? \{ project: shownPlace\(\)\.project \?\? record\(\)\?\.project \?\? null, screen: \{ kind: "thread", id: t \} \} : parentOf\(shownPlace\(\)\);/);
   assert.match(page, /\(\) => \(\{ thread: pop \? null : thread\(\), at: shownPlace\(\) \}\),/);
 });
 

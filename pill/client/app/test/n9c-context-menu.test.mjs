@@ -512,9 +512,9 @@ test("the row's More, matched: Don't auto settle where Thread.tsx offers it, Sno
   assert.match(host, /import \{ ContextMenuLayer, POPOVER_MENU, [^}]*\} from "\.\/ContextMenu";/);
   assert.doesNotMatch(host, /const POPOVER_MENUS? =/, "no copy of the selector in the host");
   assert.doesNotMatch(host, /['"]\.(?:upop|rmn|snz)[,'"]/, "no hand-kept popover selector string in the host");
-  // A hover tip (`.tipp`, a `.upop` too: settings/Form.tsx) opening never closes the context menu; a menu does.
+  // A hover tip (`.tipp`, a `.upop` too: settings/Tip.tsx) opening never closes the context menu; a menu does.
   assert.match(host, /newState !== "open" \|\| !t\?\.matches\?\.\(POPOVER_MENU\) \|\| t\.matches\("\.tipp"\) \|\| t\.closest\("\.cxm-layer, \[data-u-leave\]"\)\) return;/);
-  assert.match(src("settings/Form.tsx"), /class=\{props\.class \? `tipp upop \$\{props\.class\[1\]\}` : "tipp upop"\}/, "the tip this passes over");
+  assert.match(src("settings/Tip.tsx"), /class=\{props\.class \? `tipp upop \$\{props\.class\[1\]\}` : "tipp upop"\}/, "the tip this passes over");
   // A kit menu keeps its own open state: closed by its own Escape at its root (never hidden under it, which would leave
   // it thinking it is open, its trigger dead); only a plain popover is hidden.
   assert.match(menu, /if \(el\.matches\("\[data-nested\]"\)\) continue;/);
@@ -565,8 +565,12 @@ test("a held finger's page: nothing selected or lifted while it holds or its men
   assert.match(host, /window\.addEventListener\("dragstart", onNativeDrag, true\);/);
   assert.match(host, /const onNativeDrag = [\s\S]*?e\.preventDefault\(\);\n\s*e\.stopImmediatePropagation\(\);/);
   const rail = src("shell/sidebar-reorder.css");
-  const lift = rail.indexOf('{-webkit-user-drag:element}');
-  const none = rail.search(/@media \(any-hover:none\) and \(any-pointer:coarse\)\{\.rail>button\[draggable="true"\],\.col li\.trw\[draggable="true"\],\.col li\.og\[draggable="true"\]\{-webkit-user-drag:none\}\}/);
+  // Every row the browser may lift (a project, a discussion, an outcome, a View in the sidebar and in its index) is let go.
+  const rows = '.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"],.col li.vw-li[draggable="true"],li.vw-irow[draggable="true"]';
+  // The one other lift is a project's heading, which has no menu and no drag on its pointer for the browser's to take.
+  assert.deepEqual([...rail.matchAll(/^(.*)\{-webkit-user-drag:element\}/gm)].map((m) => m[1]), ['.pjl[draggable="true"]', rows], "what the browser may lift");
+  const lift = rail.indexOf(`\n${rows}{-webkit-user-drag:element}`);
+  const none = rail.indexOf(`@media (any-hover:none) and (any-pointer:coarse){${rows}{-webkit-user-drag:none}}`);
   assert.ok(lift > 0 && none > lift, "no lift of the browser's own where there is only a finger");
 });
 
