@@ -1701,13 +1701,17 @@ function aheadOf(q: Row): Ahead | undefined {
 /** How the ids of the hub's told messages start (`hub.rs::TOLD`). */
 const TOLD_ID = "told:";
 
+/** How the line starts that ends what the hub tells a thread of the items it owns (`hub.rs::OWNER_REACT_LINE`). */
+const OWNER_REACT_AT = "\n- React (your items): ";
+
 /**
  * Whether a queued message is one the hub joins a wake drawn ahead into (`hub.rs::told_open_for`): one it told, in the
  * app, and on no routine's run's doing (`from_routine`): the wake is for what the member did, and waits apart from a
- * run's word on every thread (`hub.rs::same_mark`).
+ * run's word on every thread (`hub.rs::same_mark`). Never what it told the thread of the items it owns, which waits in
+ * a message of its own (`hub.rs::is_owner_message`).
  */
 const joinable = (q: Row) =>
-  q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group && !q.from_routine;
+  q.local !== true && (q.by as Row | null | undefined)?.kind === "hub" && String(q.id).startsWith(TOLD_ID) && !q.via && !q.via_from && !q.via_group && !q.from_routine && !textOf(q).includes(OWNER_REACT_AT);
 
 /** The member whose direct word a queued message carries (`directed_by`), the hub's or a wake's drawn ahead; else nothing. */
 const wordOf = (q: Row): unknown => (q.directed_by as Row | null | undefined)?.member ?? undefined;

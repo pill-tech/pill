@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadMany } from "./ts.mjs";
 
 const [pending, sys, predict] = await loadMany(["thread/pending", "thread/systemMessage", "../../sync/src/predict"]);
@@ -378,10 +379,11 @@ test("two wakes drawn ahead, one with the member's word and one without: the sec
 });
 
 test("a hub's message that is not a told one, or came on a channel, is joined by nothing: the wake behind it waits", () => {
+  // Answered No, which carries no member's word: nothing but what the head is keeps the wake out of it.
   const now = Date.now();
   for (const [i, head] of [hubs("wake:w0", "Your wake fired.", now - 500), { ...hubs("told:h0", CHECK_IN, now - 500), via: "iMessage" }].entries()) {
     const t = `t-ahead-not-joined-${i}`;
-    const drawn = drawnOf(t, [], answered(t, { state: "warm", queued: [head] }, "cmd_o1", now), now);
+    const drawn = drawnOf(t, [], answered(t, { state: "warm", queued: [head] }, "cmd_o1", now, NO), now);
     assert.deepEqual(drawn.next, [`qy-cmd_o1:${t}`]);
     forget(t);
   }
@@ -403,6 +405,28 @@ test("a told message of a routine's run is joined by nothing the member did: the
   const u = "t-ahead-routine-behind";
   const past = answered(u, { state: "warm", queued: [hubs("told:h0", CHECK_IN, now - 500), marked("told:r1", now - 400)] }, "cmd_k2", now, NO);
   assert.deepEqual(drawnOf(u, [], past, now), { sent: [], flow: ["qy-told:h0", `qy-cmd_k2:${u}`], next: ["qy-told:r1"], strip: [] });
+  forget(u);
+});
+
+test("what a thread is told of the items it owns is joined by nothing: the wake waits behind it, or joins the newest told message beside it", () => {
+  // `hub.rs::is_owner_message`, known by its last line: the hub's own words, so a change to them there fails here.
+  const rust = readFileSync(new URL("../../../crates/record/src/hub.rs", import.meta.url), "utf8");
+  const react = /const OWNER_REACT_LINE: &str = "([^"]+)";/.exec(rust)?.[1];
+  assert.ok(react, "OWNER_REACT_LINE in hub.rs");
+  const now = Date.now();
+  const owner = (id, at) => hubs(id, `What happened:\n- Filed, and nobody has it: Fix the intro (\`itm_01ARZ3NDEKTSV4RRFFQ69G5FD0\`)\n- ${react}`, at);
+  const t = "t-ahead-owner-head";
+  const row = answered(t, { state: "warm", queued: [owner("told:o0", now - 500)] }, "cmd_p1", now, NO);
+  assert.deepEqual(drawnOf(t, [], row, now), { sent: [], flow: ["qy-told:o0"], next: [`qy-cmd_p1:${t}`], strip: [] });
+  // The hub's: a told message of its own, where the wake was drawn.
+  const hub = { state: "running", turn_unsaid: true, running_since: now + 30, queued: [row.queued[0], hubs("told:p1", HUBS_ANSWER, now + 30)] };
+  assert.deepEqual(drawnOf(t, [], hub, now + 40), { sent: [], flow: ["qy-told:o0"], next: ["qy-told:p1"], strip: [] });
+  forget(t);
+
+  // Behind another told message it is passed over: the wake joins that one, at the head.
+  const u = "t-ahead-owner-behind";
+  const past = answered(u, { state: "warm", queued: [hubs("told:h0", CHECK_IN, now - 500), owner("told:o1", now - 400)] }, "cmd_p2", now, NO);
+  assert.deepEqual(drawnOf(u, [], past, now), { sent: [], flow: ["qy-told:h0", `qy-cmd_p2:${u}`], next: ["qy-told:o1"], strip: [] });
   forget(u);
 });
 
