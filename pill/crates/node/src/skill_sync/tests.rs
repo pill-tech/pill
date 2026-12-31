@@ -457,7 +457,8 @@ async fn a_bundle_comes_whole_from_a_hub_that_packs_it() {
     cache.hub_packs(true);
     let (at, fetched) = cache.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req)), up).await.unwrap();
     assert!(fetched);
-    assert_eq!((blobs.asked.load(Ordering::SeqCst), packed.asked.load(Ordering::SeqCst)), (0, 2), "two pieces of one archive, no file");
+    assert_eq!((blobs.asked.load(Ordering::SeqCst), packed.asked.load(Ordering::SeqCst)), (0, packed.bytes.len().div_ceil(PACKED_PIECE as usize)), "one archive a piece at a time, no file");
+    assert!(packed.asked.load(Ordering::SeqCst) > 1);
     for file in &whole.files {
         assert_eq!(sha256_hex(&std::fs::read(at.join(&file.path)).unwrap()), file.sha256, "{}", file.path);
         assert_eq!(mode(&at.join(&file.path)), if file.executable { 0o555 } else { 0o444 }, "{}", file.path);
@@ -655,7 +656,7 @@ async fn only_an_archive_the_line_was_too_slow_for_is_not_asked_for_on_the_next(
     let dir = scratch("packed-redialled");
     let blobs = Blobs::default();
     // Its archive is two pieces.
-    let (md, big) = (b"# Notes\n".to_vec(), noise(SKILL_BLOB_PIECE_MOST as usize + 777, 5));
+    let (md, big) = (b"# Notes\n".to_vec(), noise(PACKED_PIECE as usize + 777, 5));
     for bytes in [&md, &big] {
         blobs.keep(bytes);
     }
@@ -834,7 +835,7 @@ async fn skills_that_keep_coming_are_waited_for() {
     // Five pieces of bytes that do not pack, and a sixth for what the archive
     // adds, in files no larger than one may be.
     let mut files = vec![(SKILL_MD.to_owned(), b"# Large\n".to_vec())];
-    files.extend([2, 2, 1].into_iter().enumerate().map(|(n, pieces)| (format!("data{n}.bin"), noise(SKILL_BLOB_PIECE_MOST as usize * pieces, 7 + n as u64))));
+    files.extend([2, 2, 1].into_iter().enumerate().map(|(n, pieces)| (format!("data{n}.bin"), noise(PACKED_PIECE as usize * pieces, 7 + n as u64))));
     for (_, bytes) in &files {
         blobs.keep(bytes);
     }
@@ -948,6 +949,94 @@ async fn skills_come_as_they_can_and_are_handed_on_in_order() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A line shared by all that is asked of the hub, bringing its answers one
+/// after another at `rate` bytes a second: each asked behind those before it.
+struct Slow {
+    rate: u64,
+    free_at: Mutex<Instant>,
+}
+
+impl Slow {
+    /// Brings `piece` to the read of `waiting` that asked for it, in its turn.
+    fn bring(&self, waiting: &Arc<Waiting>, piece: SkillBundlePiece) {
+        let at = {
+            let mut free = self.free_at.lock().unwrap();
+            *free = (*free).max(Instant::now()) + Duration::from_millis(piece.base64.len() as u64 * 1000 / self.rate);
+            *free
+        };
+        let waiting = waiting.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            waiting.answered_bundle(piece);
+        });
+    }
+}
+
+/// Three large skills asked for at once over a line others slow to 80 KB a
+/// second (as measured 2026-12-31, each about 800 KB packed) come as the
+/// archives they were asked for as, each read waited for while the others
+/// come: none is given up part way, to come file by file all over again.
+#[tokio::test(start_paused = true)]
+async fn archives_on_a_slow_line_are_waited_for_while_they_come() {
+    let dir = scratch("slow-line");
+    let (cache, blobs) = (Cache::new(dir.join(SKILL_CACHE)), Blobs::default());
+    cache.hub_packs(true);
+    let mut packs = HashMap::new();
+    let skills: Vec<ResolvedSkill> = ["taste", "video", "stage"]
+        .iter()
+        .enumerate()
+        .map(|(n, slug)| {
+            let (md, data) = (format!("# {slug}\n").into_bytes(), noise(800_000, 11 + n as u64));
+            blobs.keep(&md);
+            blobs.keep(&data);
+            let one = skill(slug, vec![entry(SKILL_MD, &md, false), entry("data.bin", &data, false)]);
+            packs.insert(one.bundle_hash.clone(), Packed::new(archive(&said(&one, &blobs))));
+            one
+        })
+        .collect();
+    let (waiting, line, began) = (Arc::new(Waiting::default()), Slow { rate: 80_000, free_at: Mutex::new(Instant::now()) }, Instant::now());
+    let file = |req: ReadSkillBlob| -> std::future::Ready<Result<SkillBlobPiece, String>> { panic!("asked for a file: {req:?}") };
+    let whole = |req: ReadSkillBundle| {
+        let (waiting, line, piece) = (&waiting, &line, packs[&req.bundle_hash].answer(req.clone()).unwrap());
+        async move { answer_to(waiting, |all| &all.bundles, req.id, || line.bring(waiting, piece)).await }
+    };
+    let got = fetch_all(&cache, &skills, file, whole, up).await;
+    assert!(got.iter().all(|(_, came)| came.as_ref().is_ok_and(|(_, fetched)| *fetched)), "{got:?}");
+    assert!(began.elapsed() > PIECE_WITHIN * 2 && began.elapsed() < LAY_OUT_MAX_WITHIN, "{:?}", began.elapsed());
+    assert!(waiting.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A read is given up [`PIECE_WITHIN`] after it was asked where nothing
+/// comes, or after the last piece of any read did; and at
+/// [`PIECE_MOST_WITHIN`] however steadily others come.
+#[tokio::test(start_paused = true)]
+async fn a_read_is_waited_for_while_others_are_answered_but_not_for_good() {
+    let every = Duration::from_secs(15);
+    for (others, had) in [(0, PIECE_WITHIN), (1, every + PIECE_WITHIN), (100, PIECE_MOST_WITHIN)] {
+        let waiting = Waiting::default();
+        let answers = async {
+            for n in 0..others {
+                tokio::time::sleep(every).await;
+                // One nobody waits for says nothing of the others.
+                assert!(!waiting.answered(SkillBlobPiece { id: "nobody's".into(), ..Default::default() }));
+                let (to, _from) = oneshot::channel();
+                open(&waiting.blobs).insert(n.to_string(), to);
+                assert!(waiting.answered(SkillBlobPiece { id: n.to_string(), ..Default::default() }));
+            }
+            std::future::pending::<()>().await;
+        };
+        let began = Instant::now();
+        let why = tokio::select! {
+            got = answer_to(&waiting, |all| &all.bundles, "lost".into(), || ()) => got.unwrap_err(),
+            () = answers => unreachable!(),
+        };
+        assert_eq!(began.elapsed().as_secs(), had.as_secs(), "{others}");
+        assert!(why.contains(&format!("within {} s", had.as_secs())), "{why}");
+        assert!(waiting.is_empty());
+    }
+}
+
 /// Turns that wait for one skill at once are all waited for while it comes,
 /// file by file or as an archive, though only one of them asks for it; when
 /// it stops coming, all are given up in the time one alone is.
@@ -980,7 +1069,7 @@ async fn what_comes_of_a_fetch_is_heard_by_every_turn_that_waits_for_it() {
     let cache = Cache::new(dir.join("archive"));
     cache.hub_packs(true);
     let mut files = vec![(SKILL_MD.to_owned(), b"# Large\n".to_vec())];
-    files.extend((0..5).map(|n| (format!("data{n}.bin"), noise(SKILL_BLOB_PIECE_MOST as usize, 7 + n))));
+    files.extend((0..5).map(|n| (format!("data{n}.bin"), noise(PACKED_PIECE as usize, 7 + n))));
     for (_, bytes) in &files {
         blobs.keep(bytes);
     }

@@ -73,8 +73,13 @@ use crate::node::Node;
 
 /// The node's cache of the hub's skills, in its folder.
 pub const SKILL_CACHE: &str = "skill_cache";
-/// How long the hub has to answer for one piece.
+/// How long the hub has to answer for one piece, once nothing else asked of
+/// it comes either ([`Waiting::late`]).
 pub const PIECE_WITHIN: Duration = Duration::from_secs(20);
+/// How long it has at most, however steadily others come: well within
+/// [`LAY_OUT_MAX_WITHIN`], so that one that was lost is still asked for
+/// another way.
+pub const PIECE_MOST_WITHIN: Duration = Duration::from_secs(60);
 /// How often one piece is asked for before the bundle is given up.
 const PIECE_TRIES: u32 = 4;
 /// How long the hub, busy, is given before a piece is asked for again.
@@ -134,6 +139,10 @@ pub const PACKED_MANY: usize = 8;
 /// lacking file it spares asking for by itself, where they are many
 /// ([`PACKED_MANY`]): about what a round trip to the hub is worth.
 pub const PACKED_SPARED: u64 = 32 * 1024;
+/// How many bytes of an archive are asked for at once, under
+/// [`SKILL_BLOB_PIECE_MOST`]: nothing says that a piece is on its way before
+/// all of it is here, so on a line slowed by others a large one looks lost.
+pub const PACKED_PIECE: u64 = 256 * 1024;
 /// How many pieces of one archive are asked for at once.
 const PACKED_PIECES_AT_ONCE: usize = 4;
 /// The most bytes [`BLOBS`] keeps: past them, the files used longest ago
@@ -155,21 +164,46 @@ fn open<P>(waiting: &Open<P>) -> std::sync::MutexGuard<'_, HashMap<String, onesh
 pub struct Waiting {
     blobs: Open<SkillBlobPiece>,
     bundles: Open<SkillBundlePiece>,
+    /// When a piece last came to a read that waited for it.
+    came: Mutex<Option<Instant>>,
 }
 
 impl Waiting {
+    /// Ends once a read asked at `asked` is to wait no longer: nothing of any
+    /// read came for [`PIECE_WITHIN`], or [`PIECE_MOST_WITHIN`] went by. All
+    /// share the one line, each behind those before it, so while any comes
+    /// the others are on their way: given up then, what is half here would
+    /// come again. How long it had.
+    async fn late(&self, asked: Instant) -> Duration {
+        loop {
+            let last = self.came.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map_or(asked, |came| came.max(asked));
+            let until = (last + PIECE_WITHIN).min(asked + PIECE_MOST_WITHIN);
+            if Instant::now() >= until {
+                return asked.elapsed();
+            }
+            tokio::time::sleep_until(until).await;
+        }
+    }
+
+    fn heard(&self, waited: bool) -> bool {
+        if waited {
+            *self.came.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        }
+        waited
+    }
+
     /// A piece of a file from the hub, to the read that waits for it.
     /// Whether one did: a piece nobody waits for (it came too late) is
     /// dropped.
     pub fn answered(&self, piece: SkillBlobPiece) -> bool {
         let to = open(&self.blobs).remove(&piece.id);
-        to.is_some_and(|to| to.send(piece).is_ok())
+        self.heard(to.is_some_and(|to| to.send(piece).is_ok()))
     }
 
     /// [`Waiting::answered`], of a piece of a bundle's archive.
     pub fn answered_bundle(&self, piece: SkillBundlePiece) -> bool {
         let to = open(&self.bundles).remove(&piece.id);
-        to.is_some_and(|to| to.send(piece).is_ok())
+        self.heard(to.is_some_and(|to| to.send(piece).is_ok()))
     }
 
     /// How many reads wait.
@@ -195,29 +229,36 @@ impl<P> Drop for Wait<'_, P> {
 }
 
 /// One piece of a file asked of the hub through the node's line, waited for
-/// at most [`PIECE_WITHIN`].
+/// as long as [`Waiting::late`] says.
 pub async fn ask_hub(node: &Node, req: ReadSkillBlob) -> Result<SkillBlobPiece, String> {
-    ask(node, &node.pending_skill_blobs.blobs, req.id.clone(), NodeFrame::ReadSkillBlob(req)).await
+    ask(node, |waiting| &waiting.blobs, req.id.clone(), NodeFrame::ReadSkillBlob(req)).await
 }
 
 /// [`ask_hub`], of a piece of a bundle's archive.
 pub async fn ask_hub_bundle(node: &Node, req: ReadSkillBundle) -> Result<SkillBundlePiece, String> {
-    ask(node, &node.pending_skill_blobs.bundles, req.id.clone(), NodeFrame::ReadSkillBundle(req)).await
+    ask(node, |waiting| &waiting.bundles, req.id.clone(), NodeFrame::ReadSkillBundle(req)).await
 }
 
-async fn ask<P>(node: &Node, waiting: &Open<P>, id: String, frame: NodeFrame) -> Result<P, String> {
+async fn ask<P>(node: &Node, of: impl Fn(&Waiting) -> &Open<P>, id: String, frame: NodeFrame) -> Result<P, String> {
     // No hub now: said at once, never waited for.
     if !node.link.connected() {
         return Err("the hub is not connected".into());
     }
+    answer_to(&node.pending_skill_blobs, of, id, || node.link.send(frame)).await
+}
+
+/// The answer to the read `id`, asked by `send`, waited for among `all`.
+async fn answer_to<P>(all: &Waiting, of: impl Fn(&Waiting) -> &Open<P>, id: String, send: impl FnOnce()) -> Result<P, String> {
     let (to, from) = oneshot::channel();
+    let waiting = of(all);
     open(waiting).insert(id.clone(), to);
     let _wait = Wait { waiting, id };
-    node.link.send(frame);
-    match tokio::time::timeout(PIECE_WITHIN, from).await {
-        Ok(Ok(piece)) => Ok(piece),
-        Ok(Err(_)) => Err("the hub did not answer: it went away".into()),
-        Err(_) => Err(format!("the hub did not answer within {} s", PIECE_WITHIN.as_secs())),
+    let asked = Instant::now();
+    send();
+    tokio::select! {
+        biased;
+        piece = from => piece.map_err(|_| "the hub did not answer: it went away".into()),
+        had = all.late(asked) => Err(format!("the hub did not answer within {} s", had.as_secs())),
     }
 }
 
@@ -687,7 +728,7 @@ where
     use futures::{StreamExt, TryStreamExt};
     // The piece at `offset`, and the size of the archive it says it is of.
     let piece_at = move |offset: u64| async move {
-        let req = ReadSkillBundle { id: format!("bundle:{}:{}", skill.id, uniq()), bundle_hash: skill.bundle_hash.clone(), offset, length: SKILL_BLOB_PIECE_MOST };
+        let req = ReadSkillBundle { id: format!("bundle:{}:{}", skill.id, uniq()), bundle_hash: skill.bundle_hash.clone(), offset, length: PACKED_PIECE };
         let _one = pieces.acquire().await.map_err(|err| err.to_string())?;
         let piece = piece_of(packed, req, false).await?;
         if piece.error.is_none() && piece.bundle_hash != skill.bundle_hash {
@@ -701,7 +742,7 @@ where
         return Err(format!("the hub says its archive holds {size} bytes"));
     }
     let mut archive = packed_piece(&first, 0, size)?;
-    let offsets = (1..size.div_ceil(SKILL_BLOB_PIECE_MOST)).map(|n| n * SKILL_BLOB_PIECE_MOST);
+    let offsets = (1..size.div_ceil(PACKED_PIECE)).map(|n| n * PACKED_PIECE);
     let mut rest = futures::stream::iter(offsets).map(|offset| async move { packed_piece(&piece_at(offset).await?, offset, size) }).buffered(PACKED_PIECES_AT_ONCE);
     while let Some(data) = rest.try_next().await? {
         archive.extend_from_slice(&data);
@@ -942,7 +983,7 @@ fn packed_piece(piece: &SkillBundlePiece, offset: u64, size: u64) -> Result<Vec<
     if let Some(why) = &piece.error {
         return Err(why.clone());
     }
-    if piece.offset != offset || piece.size != size || piece.length != SKILL_BLOB_PIECE_MOST.min(size.saturating_sub(offset)) {
+    if piece.offset != offset || piece.size != size || piece.length != PACKED_PIECE.min(size.saturating_sub(offset)) {
         return Err("the hub sent a piece of its archive that was not asked".into());
     }
     piece_bytes(&piece.base64, piece.length)

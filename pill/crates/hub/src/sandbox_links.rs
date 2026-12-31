@@ -1790,6 +1790,21 @@ struct Making {
     on_repos: bool,
 }
 
+/// A sandbox's repositories readied while it is made
+/// ([`SandboxLinks::ready_seeds`]): dropped once it is seeded, or not to be.
+struct Readied {
+    /// They with their keys, and what their seeding may take.
+    keyed: tokio::sync::oneshot::Receiver<(Vec<crate::sandbox_git::Seed>, crate::sandbox_git::SeedLimits)>,
+    /// Holds the hub's copies of them, once fetched, for the seeding to find.
+    ahead: tokio::task::JoinHandle<crate::sandbox_git::Ahead>,
+}
+
+impl Drop for Readied {
+    fn drop(&mut self) {
+        self.ahead.abort();
+    }
+}
+
 impl Making {
     /// Waits until its workspace is seeded. Where that fails this never
     /// ends: whoever waits is let go with the sandbox.
@@ -1834,7 +1849,13 @@ pub struct SandboxTiming {
     pub running_poll_ms: u64,
     /// Its workspace made, and what its disk came with looked at.
     pub prepare_ms: u64,
+    /// The hub's copies of its repositories waited for, once it ran, and what
+    /// it is sent of them worked out.
     pub git_clone_ms: u64,
+    /// Of that, what changed since its warm base worked out.
+    pub git_delta_ms: u64,
+    /// Of that, whole repositories packed.
+    pub git_pack_ms: u64,
     pub git_send_ms: u64,
     pub git_checkout_ms: u64,
     /// A `pill-node` of the right release put in, where it had none.
@@ -1848,12 +1869,14 @@ pub struct SandboxTiming {
 
 impl SandboxTiming {
     /// Each step's name and time.
-    pub fn steps(&self) -> [(&'static str, u64); 11] {
+    pub fn steps(&self) -> [(&'static str, u64); 13] {
         [
             ("create_ms", self.create_ms),
             ("running_poll_ms", self.running_poll_ms),
             ("prepare_ms", self.prepare_ms),
             ("git_clone_ms", self.git_clone_ms),
+            ("git_delta_ms", self.git_delta_ms),
+            ("git_pack_ms", self.git_pack_ms),
             ("git_send_ms", self.git_send_ms),
             ("git_checkout_ms", self.git_checkout_ms),
             ("bin_ensure_ms", self.bin_ensure_ms),
@@ -1919,6 +1942,8 @@ impl Drop for Timed<'_> {
             running_poll_ms: times.poll.ms(),
             prepare_ms: times.seed.prepare.ms(),
             git_clone_ms: times.seed.clone.ms(),
+            git_delta_ms: times.seed.delta.ms(),
+            git_pack_ms: times.seed.pack.ms(),
             git_send_ms: times.seed.send.ms(),
             git_checkout_ms: times.seed.checkout.ms(),
             bin_ensure_ms: times.bin.ms(),
@@ -5531,7 +5556,15 @@ impl SandboxLinks {
                 continue;
             }
             let now = match unmade.base {
-                BaseFault::None => return Err(unmade),
+                BaseFault::None => {
+                    // It ran, and could not be sent its repositories, for
+                    // their size and the line maybe: a base with them is what
+                    // spares the next that, though no thread got through.
+                    if let Some(scope) = scope.as_ref().filter(|_| making.unseeded.load(Ordering::Relaxed)) {
+                        self.make_repo_base(thread, provider, opts, &release, scope, None);
+                    }
+                    return Err(unmade);
+                }
                 BaseFault::Missing { listed } => {
                     self.warm.lost(&provider.id, &base, listed);
                     self.warm_again(provider);
@@ -5576,7 +5609,7 @@ impl SandboxLinks {
                 if now.as_ref() != Some(&wanted) {
                     return Err("the project's repositories, or what they are reached with, changed meanwhile".into());
                 }
-                let limits = links.with_keys(&mut seeds).await;
+                let limits = links.with_keys(&mut seeds).await.for_warm_base();
                 crate::sandbox_git::seed_warm_base(links.sandboxes(), &provider, &sandbox, &links.config.workspace, &seeds, &limits).await
             }
             .boxed()
@@ -5669,6 +5702,7 @@ impl SandboxLinks {
             eprintln!("pill-hub: thread {thread}'s sandbox is not made at {}: {why}", provider.name);
             Unmade::here(why)
         })?;
+        let readied = self.ready_seeds(seeds);
         let now = self.clock.now();
         let secret_key = format!("{SECRET_PREFIX}{thread}");
         let secret = crate::keys::random_hex(32).map_err(Unmade::here)?;
@@ -5822,7 +5856,7 @@ impl SandboxLinks {
         let mut tried = Tried { making: Some(making.clone()), ..Tried::default() };
         let (seeded, reached) = {
             let seeding = async {
-                let at = self.seed_workspace(provider, &b.sandbox_id, seeds, &making).await?;
+                let at = self.seed_workspace(provider, &b.sandbox_id, readied, &making).await?;
                 self.store.set_workspace(&b, &at);
                 making.seeded.send_replace(true);
                 Ok::<_, crate::sandbox_git::SeedError>(())
@@ -5931,24 +5965,44 @@ impl SandboxLinks {
             .map_err(|e| format!("the project's repositories could not be read: {e}"))?
     }
 
-    /// Makes a fresh sandbox's workspace and clones `seeds`
-    /// ([`SandboxLinks::plan_workspace`]) into it. Its whole path.
+    /// Readies `seeds` ([`SandboxLinks::plan_workspace`]) while the sandbox
+    /// they are for is made: their keys asked for, and the hub's copies of
+    /// them brought to their forges' `HEAD` as of now
+    /// ([`crate::sandbox_git::fetch_ahead`]).
+    fn ready_seeds(self: &Arc<Self>, mut seeds: Vec<crate::sandbox_git::Seed>) -> Readied {
+        let (links, since) = (self.clone(), tokio::time::Instant::now());
+        let (says, keyed) = tokio::sync::oneshot::channel();
+        let ahead = tokio::spawn(async move {
+            let limits = crate::sandbox_git::SeedLimits { since: Some(since), ..links.with_keys(&mut seeds).await };
+            // Held by this task no longer than it takes: the hub may stop.
+            drop(links);
+            // Not wanted any more: the sandbox was not made.
+            if says.send((seeds.clone(), limits.clone())).is_err() {
+                return crate::sandbox_git::Ahead::default();
+            }
+            crate::sandbox_git::fetch_ahead(&seeds, &limits).await
+        });
+        Readied { keyed, ahead }
+    }
+
+    /// Makes a fresh sandbox's workspace and clones the repositories
+    /// `readied` ([`SandboxLinks::ready_seeds`]) into it. Its whole path.
     ///
     /// A required one that cannot be seeded is an error, never a workspace
     /// without it. With none required, a workspace that could not be made
     /// is empty, and the thread works in a folder of its own.
-    fn seed_workspace<'a>(&'a self, provider: &'a SandboxProvider, sandbox: &'a str, seeds: Vec<crate::sandbox_git::Seed>, making: &'a Making) -> OnHeap<'a, Result<String, crate::sandbox_git::SeedError>> {
-        Box::pin(self.seed_workspace_unboxed(provider, sandbox, seeds, making))
+    fn seed_workspace<'a>(&'a self, provider: &'a SandboxProvider, sandbox: &'a str, readied: Readied, making: &'a Making) -> OnHeap<'a, Result<String, crate::sandbox_git::SeedError>> {
+        Box::pin(self.seed_workspace_unboxed(provider, sandbox, readied, making))
     }
 
     /// [`SandboxLinks::seed_workspace`], on the heap.
-    async fn seed_workspace_unboxed(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
+    async fn seed_workspace_unboxed(&self, provider: &SandboxProvider, sandbox: &str, mut readied: Readied, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
+        let (seeds, limits) = (&mut readied.keyed).await.map_err(|_| crate::sandbox_git::SeedError::hub("its repositories' keys could not be asked for: the hub is stopping".into()))?;
         let needs = seeds.iter().any(|seed| seed.required);
-        let limits = self.with_keys(&mut seeds).await;
         let into = if making.on_repos { crate::sandbox_git::SeedInto::RepoBase } else { crate::sandbox_git::SeedInto::Thread };
         let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, &making.times.seed, into).await;
         // Every key goes as soon as seeding is done.
-        drop(seeds);
+        drop((seeds, readied));
         match seeded {
             Ok(at) => Ok(at),
             Err(fail) if !needs => {
@@ -10568,6 +10622,8 @@ pub(crate) mod tests {
             running_poll_ms: 0,
             prepare_ms: 0,
             git_clone_ms: 0,
+            git_delta_ms: 0,
+            git_pack_ms: 0,
             git_send_ms: 0,
             git_checkout_ms: 0,
             bin_ensure_ms: 0,
@@ -10577,7 +10633,7 @@ pub(crate) mod tests {
             total_ms: 9,
         };
         let (count, steps) = summarize_timings(std::slice::from_ref(&one));
-        assert_eq!((count, steps.len(), steps[0]), (1, 11, StepSummary { step: "create_ms", p50_ms: 7, p95_ms: 7 }));
+        assert_eq!((count, steps.len(), steps[0]), (1, 13, StepSummary { step: "create_ms", p50_ms: 7, p95_ms: 7 }));
         // 100, 99, … 1: in any order.
         let many: Vec<SandboxTiming> = (1..=100).rev().map(|n| SandboxTiming { total_ms: n, ..one.clone() }).collect();
         let (count, steps) = summarize_timings(&many);

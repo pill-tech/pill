@@ -56,6 +56,8 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// `warm-lists`) fails with `unavailable`;
 /// `warm-delete-fails`: `warm delete` fails with `unavailable`;
 /// `warm-delete-hangs`: it answers nothing until that is gone;
+/// `create-awaits`: a thread's sandbox is made only once the file it names is
+/// there, for 20 s at most (`create-gave-up`);
 /// `create-as`: a sandbox made with `--ttl 7201` is given the id it holds,
 /// another's though it be;
 /// `tools-only`: `exec`'s `PATH` is this folder's `bin` and `tools` alone
@@ -78,6 +80,8 @@ create)
   fi
   n="sb-$$-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
   case "$*" in *"--ttl 7201"*) [ -f "$here/create-as" ] && n="$(cat "$here/create-as")" ;; esac
+  if [ -f "$here/create-awaits" ]; then case "$*" in *pill-sandbox-repo-*) ;; *)
+    i=0; until [ -f "$here/$(cat "$here/create-awaits")" ]; do i=$((i + 1)); [ "$i" -gt 400 ] && { : > "$here/create-gave-up"; break; }; sleep 0.05; done ;; esac; fi
   echo "$n $*" >> "$here/created-ids"
   mkdir -p "$root/$n/work" "$root/$n/home" "$root/$n/tmp"; echo running > "$root/$n/state"
   if [ -n "$from" ]; then
@@ -793,6 +797,57 @@ async fn a_projects_threads_boot_from_a_base_with_its_repositories_and_no_others
     assert!(now.len() == 2 && !now.contains(&base), "in place of its last: {now:?}");
     let (timing, from, _) = s.worked(Some(&ours), false).await;
     assert!(timing.repo_delta_hit && from.is_some_and(|from| now.contains(&from)));
+}
+
+/// A project whose repositories could be put in no thread's sandbox (too much
+/// for its line in a thread's time, say) has its base made all the same: the
+/// next thread boots from it, and is sent only what changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_none_of_whose_threads_could_be_seeded_has_its_base_made_all_the_same() {
+    let mut s = setup("s3-repo-base-unseeded").await;
+    s.real_git();
+    let head = s.commit("site", "one\n");
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+    let ours = s.member.created("project.create", json!({ "name": "Ours" }));
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    s.base_ready().await.expect("the release's base");
+    // No checkout can be made but in the staging sandbox of a project's base.
+    let only_staging = r#"#!/bin/sh
+here="$(cd "$(dirname "$0")/.." && pwd)"
+id="$(basename "$(dirname "$HOME")")"
+grep "^$id " "$here/created-ids" | grep -q pill-sandbox-repo- || { echo "fatal: no room for it" >&2; exit 1; }
+PATH="${PATH#*:}" exec git "$@"
+"#;
+    write_program(&s.here.join("bin").join("git"), only_staging);
+    let thread = s.thread("Too slow", Some(&ours));
+    let (why, _) = s.unmade(&thread, EnsureOpts { contact: false, project: Some(ours.clone()), image: None }).await;
+    assert!(why.contains("acme/site.git could not be seeded"), "{why}");
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    s.real_git();
+    let (timing, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true));
+    assert_eq!(git(&at, &["rev-parse", "HEAD"]), head);
+}
+
+/// The hub's copies of a thread's repositories are brought to the forge's
+/// `HEAD` while its sandbox is made, not once it runs: a slow forge is not
+/// waited for after a provider slower still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_repositories_are_fetched_while_its_sandbox_is_made() {
+    let mut s = setup("s3-fetched-ahead").await;
+    s.real_git();
+    let head = s.commit("site", "one\n");
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+    let ours = s.member.created("project.create", json!({ "name": "Ours" }));
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    s.base_ready().await.expect("the release's base");
+    // Its `create` ends only once the forge was asked.
+    std::fs::write(s.here.join("create-awaits"), "hub-ops").unwrap();
+    let (_, _, at) = s.worked(Some(&ours), false).await;
+    assert_eq!(git(&at, &["rev-parse", "HEAD"]), head);
+    assert!(!s.here.join("create-gave-up").exists(), "asked while it was made");
+    std::fs::remove_file(s.here.join("create-awaits")).unwrap();
+    s.repo_bases().await;
 }
 
 /// A project's base its provider boots nothing from (gone, or its image

@@ -18,12 +18,15 @@
 //!   long too where its account's or profile's own machine is away and cannot
 //!   be asked for the key ([`Asked::Away`], [`WhoseClone`]): never for a
 //!   machine revoked, a key refused, or another account, login or machine
-//!   than it was cloned with. One found broken is cloned afresh. All of it is packed only for a sandbox that needs all
+//!   than it was cloned with. One found broken is cloned afresh; one that
+//!   keeps too many commits is made anew here, of those last used alone
+//!   ([`CacheEntry::thin`]). All of it is packed only for a sandbox that needs all
 //!   of it ([`Cloned::pack`]), and that kept beside the mirror. None is kept
 //!   past 7 days unused, nor past 4 GiB in all.
 //!   Its forge is asked, and it is cloned, by one task for all that seed it
 //!   at once ([`join_refresh`]), with a clone's whole time of its own: a
-//!   seeding out of its own time stops waiting, and never the task.
+//!   seeding out of its own time stops waiting, and never the task. That is
+//!   begun as a thread's sandbox is, not once it runs ([`fetch_ahead`]).
 //!   Its account's key reaches Git there alone: through a one-shot `GIT_ASKPASS` that reads it from a file in
 //!   that folder, answers only the forge's own address, and with redirects
 //!   off. Never on a command line. The sandbox is sent the clone (a
@@ -362,11 +365,35 @@ pub struct SeedLimits {
     /// Where the hub clones, each in a folder of its own; emptied when the
     /// hub starts ([`sweep`]). None: the system's temporary folder.
     pub work: Option<PathBuf>,
+    /// When the sandbox to seed was asked for: a read of the forge since then
+    /// is new enough for it, for [`SINCE_MOST`]. None: only one since the seeding needs it is.
+    pub since: Option<tokio::time::Instant>,
+}
+
+/// How many times as long as a thread's a warm base's seeding may take
+/// ([`SeedLimits::for_warm_base`]).
+const WARM_BASE_TIMES: u32 = 4;
+
+impl SeedLimits {
+    /// For a warm base's staging sandbox, which no thread waits for: a
+    /// repository too large to be sent whole in a thread's time over a slow
+    /// line is what a base spares every thread after. By default 20 minutes
+    /// in all, which leaves the rest of what staging may live
+    /// ([`crate::sandbox_warm::STAGING_TTL_S`]) to its start and its save.
+    pub fn for_warm_base(&self) -> SeedLimits {
+        SeedLimits { total: self.total * WARM_BASE_TIMES, clone: self.clone * WARM_BASE_TIMES, since: None, ..self.clone() }
+    }
+
+    /// When a seeding that needs a clone `now` counts as come, for how new a
+    /// read of the forge answers it.
+    fn came(&self, now: tokio::time::Instant) -> tokio::time::Instant {
+        self.since.map_or(now, |since| since.min(now).max(now.checked_sub(SINCE_MOST).unwrap_or(now)))
+    }
 }
 
 impl Default for SeedLimits {
     fn default() -> SeedLimits {
-        SeedLimits { total: Duration::from_secs(300), clone: Duration::from_secs(180), most_bytes: 1024 * 1024 * 1024, git: "git".into(), work: None }
+        SeedLimits { total: Duration::from_secs(300), clone: Duration::from_secs(180), most_bytes: 1024 * 1024 * 1024, git: "git".into(), work: None, since: None }
     }
 }
 
@@ -405,6 +432,11 @@ const CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// How long before a seeding came a read of the forge may have begun and
 /// still answer it.
 const VERIFIED_COALESCE_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long before a seeding came its sandbox may have been asked for
+/// ([`SeedLimits::since`]) and that count instead: one made slowly is still
+/// not started at a commit the forge left long since.
+const SINCE_MOST: Duration = Duration::from_secs(15);
 
 /// How a Git call is retried: its waits, by attempt; and how fresh a
 /// check another made must be for one that waited to take it.
@@ -1640,6 +1672,8 @@ pub struct Cloned {
     fresh: std::sync::atomic::AtomicBool,
     /// Its place in the cache, where it has one.
     cache: Option<CacheEntry>,
+    /// Found broken: given to no other seeding ([`KeySlot::last`]).
+    broken: std::sync::atomic::AtomicBool,
 }
 
 /// Why a repository could not be packed ([`Cloned::pack`]).
@@ -1664,7 +1698,7 @@ impl Cloned {
     /// An empty folder for one clone, under `limits`' work folder.
     fn new(limits: &SeedLimits, cache: Option<&CacheEntry>) -> Result<Cloned, String> {
         let dir = private_dir(limits.work.as_deref())?;
-        Ok(Cloned { bare: dir.join("repo.git"), packed: dir.join("repo.tar"), dir, made: Default::default(), head: Default::default(), alone: Default::default(), fresh: Default::default(), cache: cache.cloned() })
+        Ok(Cloned { bare: dir.join("repo.git"), packed: dir.join("repo.tar"), dir, made: Default::default(), head: Default::default(), alone: Default::default(), fresh: Default::default(), cache: cache.cloned(), broken: Default::default() })
     }
 
     /// Whether it is the clone just made, as Git left it.
@@ -1675,6 +1709,7 @@ impl Cloned {
     /// Notes the hub's mirror this was copied from as broken, so the next
     /// refresh clones it afresh. Not the clone just made.
     fn note_broken(&self) {
+        self.broken.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(cache) = self.cache.as_ref().filter(|_| !self.is_fresh()) {
             cache.note_broken();
         }
@@ -1738,37 +1773,57 @@ impl Cloned {
     /// nor any ref to them. Git checks each object as it packs it, so a
     /// broken mirror is found here, never sent.
     async fn head_alone(&self, limits: &SeedLimits, head: &HeadRef, to: &Path, (within, spell): (Duration, Spell)) -> Result<(), PackFail> {
-        let other = |e: std::io::Error| PackFail::Other(format!("its clone could not be packed: {e}"));
         let _ = std::fs::remove_dir_all(to);
-        std::fs::create_dir_all(to.join("objects").join("pack")).map_err(other)?;
-        std::fs::create_dir_all(to.join("refs").join("heads")).map_err(other)?;
-        std::fs::copy(self.bare.join("config"), to.join("config")).map_err(|e| self.broken(format!("its config: {e}")))?;
-        match &head.symref {
-            Some(name) => {
-                std::fs::write(to.join("HEAD"), format!("ref: {name}\n")).map_err(other)?;
-                std::fs::write(to.join("packed-refs"), format!("# pack-refs with: peeled fully-peeled sorted \n{} {name}\n", head.oid)).map_err(other)?;
-            }
-            None => std::fs::write(to.join("HEAD"), format!("{}\n", head.oid)).map_err(other)?,
-        }
-        // Its history cut where the mirror's is; a first commit has none.
-        if std::fs::read_to_string(self.bare.join("shallow")).is_ok_and(|cut| cut.lines().any(|oid| oid.trim() == head.oid)) {
-            std::fs::write(to.join("shallow"), format!("{}\n", head.oid)).map_err(other)?;
-        }
-        let revs = self.dir.join("head-alone");
-        std::fs::write(&revs, format!("{}\n", head.oid)).map_err(other)?;
-        let mut pack = hub_git(limits, &self.dir);
-        pack.arg("-C").arg(&self.bare).args(["pack-objects", "-q", "--revs", "--delta-base-offset"]).arg(to.join("objects").join("pack").join("pack")).stdin(std::fs::File::open(&revs).map_err(other)?);
-        let packed = run_within(pack, within, spell, "packing its clone").await.map_err(|fail| PackFail::Other(fail.into()))?;
-        if !packed.status.success() {
-            return Err(self.broken(String::from_utf8_lossy(&packed.stderr).trim().chars().take(300).collect()));
-        }
-        Ok(())
+        std::fs::metadata(self.bare.join("config")).map_err(|e| self.broken(format!("its config: {e}")))?;
+        bare_of(&self.bare, to, head, |oid| oid == head.oid).map_err(|e| PackFail::Other(format!("its clone could not be packed: {e}")))?;
+        pack_into(limits, &self.dir, &self.bare, to, [&head.oid], (within, spell)).await.map_err(|fail| match fail {
+            PackFail::Broken(why) => self.broken(why),
+            fail => fail,
+        })
     }
 
     fn broken(&self, why: String) -> PackFail {
         self.note_broken();
         PackFail::Broken(format!("the hub's copy of it is broken: {why}"))
     }
+}
+
+/// Makes `to` a bare repository at `head`, as a shallow clone of it is, with
+/// what `from`'s config says and no object yet ([`pack_into`]): its history
+/// cut where `from`'s is, of the commits `keeps` says.
+fn bare_of(from: &Path, to: &Path, head: &HeadRef, keeps: impl Fn(&str) -> bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(to.join("objects").join("pack"))?;
+    std::fs::create_dir_all(to.join("refs").join("heads"))?;
+    std::fs::copy(from.join("config"), to.join("config"))?;
+    match &head.symref {
+        Some(name) => {
+            std::fs::write(to.join("HEAD"), format!("ref: {name}\n"))?;
+            std::fs::write(to.join("packed-refs"), format!("# pack-refs with: peeled fully-peeled sorted \n{} {name}\n", head.oid))?;
+        }
+        None => std::fs::write(to.join("HEAD"), format!("{}\n", head.oid))?,
+    }
+    // A first commit has no history to be cut.
+    let cut: String = std::fs::read_to_string(from.join("shallow")).unwrap_or_default().lines().map(str::trim).filter(|oid| keeps(oid)).map(|oid| format!("{oid}\n")).collect();
+    if !cut.is_empty() {
+        std::fs::write(to.join("shallow"), cut)?;
+    }
+    Ok(())
+}
+
+/// Packs all of the commits `oids` of the bare repository `from`, and nothing
+/// else, into `to` ([`bare_of`]). Git checks each object as it packs it:
+/// [`PackFail::Broken`] where `from` does not hold them whole.
+async fn pack_into(limits: &SeedLimits, scratch: &Path, from: &Path, to: &Path, oids: impl IntoIterator<Item = &String>, (within, spell): (Duration, Spell)) -> Result<(), PackFail> {
+    let other = |e: std::io::Error| PackFail::Other(format!("its clone could not be packed: {e}"));
+    let revs = scratch.join("revs-whole");
+    std::fs::write(&revs, oids.into_iter().map(|oid| format!("{oid}\n")).collect::<String>()).map_err(other)?;
+    let mut pack = hub_git(limits, scratch);
+    pack.arg("-C").arg(from).args(["pack-objects", "-q", "--revs", "--delta-base-offset"]).arg(to.join("objects").join("pack").join("pack")).stdin(std::fs::File::open(&revs).map_err(other)?);
+    let packed = run_within(pack, within, spell, "packing its clone").await.map_err(|fail| PackFail::Other(fail.into()))?;
+    if !packed.status.success() {
+        return Err(PackFail::Broken(String::from_utf8_lossy(&packed.stderr).trim().chars().take(300).collect()));
+    }
+    Ok(())
 }
 
 impl Drop for Cloned {
@@ -1969,6 +2024,8 @@ impl Landed {
 #[derive(Default)]
 struct KeySlot {
     running: std::sync::Mutex<Option<tokio::sync::watch::Receiver<Step>>>,
+    /// What the last refresh came to, for as long as anyone holds it.
+    last: std::sync::Mutex<Option<Last>>,
     /// Held while its tarball is put in the cache ([`CacheEntry::publish_tar`]).
     publishing: std::sync::Mutex<()>,
 }
@@ -1977,6 +2034,31 @@ impl KeySlot {
     fn running(&self) -> std::sync::MutexGuard<'_, Option<tokio::sync::watch::Receiver<Step>>> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Notes what a refresh came to, in place of the one before it.
+    fn landed(&self, landed: &Landed) {
+        let last = match (&landed.got, landed.outcome) {
+            (Ok(cloned), Some(SlotOutcome::Verified { probe_started })) => Some(Last { cloned: std::sync::Arc::downgrade(cloned), probe_started }),
+            _ => None,
+        };
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = last;
+    }
+
+    /// The clone of the last refresh, where one still holds it, it is whole,
+    /// and it read the forge late enough for a seeding that came at `came`
+    /// ([`Landed::answers`]).
+    fn last_for(&self, came: tokio::time::Instant, retry: Retry) -> Option<std::sync::Arc<Cloned>> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let last = last.as_ref().filter(|last| came.saturating_duration_since(last.probe_started) <= retry.verified_window)?;
+        last.cloned.upgrade().filter(|cloned| !cloned.broken.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// A clone the forge was just found at, or brought to, by a read of it begun
+/// at `probe_started`. Not one sent for the forge's failing.
+struct Last {
+    cloned: std::sync::Weak<Cloned>,
+    probe_started: tokio::time::Instant,
 }
 
 /// A running refresh's hold on its slot: let go however it ends (a panic
@@ -2102,9 +2184,24 @@ const MIRROR_BROKEN: &str = "pill-broken";
 /// came with is known of, and what a fetch need not bring.
 const MIRROR_HEADS: &str = "refs/pill/at";
 
-/// The most of those a mirror keeps: past them it is cloned afresh, so it
-/// never grows for good.
+/// The most of those a mirror keeps: past them it is made anew with the last
+/// [`MIRROR_HEADS_KEPT`] alone ([`CacheEntry::thin`]), so it never grows for
+/// good.
 const MIRROR_HEADS_MOST: usize = 64;
+const MIRROR_HEADS_KEPT: usize = 32;
+
+/// How many of the last it keeps instead where it is too large with all of
+/// them to be sent ([`SeedLimits::most_bytes`]).
+const MIRROR_HEADS_LEAST: usize = 4;
+
+/// Where a mirror notes each commit a sandbox was brought forward from, by an
+/// empty file named for it, its time when that was last: a warm base's
+/// commit is asked for by every sandbox made from it, long after the forge
+/// moved on, so it is kept past newer ones.
+const MIRROR_USED: &str = "pill-used";
+
+/// The most of those kept when a mirror is made anew.
+const MIRROR_USED_KEPT: usize = 16;
 
 impl CacheEntry {
     /// The cache entry for `seed`, where clones are made in a named folder.
@@ -2163,6 +2260,79 @@ impl CacheEntry {
     /// How many commits the mirror was brought to since it was cloned.
     fn heads_kept(&self) -> usize {
         std::fs::read_dir(self.mirror().join(MIRROR_HEADS)).map_or(0, |entries| entries.count())
+    }
+
+    /// Notes that a sandbox was brought forward from `oid` now
+    /// ([`MIRROR_USED`]). Only a hint: lost, that commit is asked of the forge.
+    fn note_used(&self, oid: &str) {
+        let used = self.mirror().join(MIRROR_USED);
+        if !is_oid(oid) || !self.mark().exists() {
+            return;
+        }
+        let _ = std::fs::create_dir(&used);
+        if let Ok(file) = std::fs::File::create(used.join(oid)) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+    }
+
+    /// Makes the mirror anew from itself, asking the forge nothing: its `HEAD`
+    /// (`cached`'s), the last `most` commits it was brought to, and the last a
+    /// sandbox was brought forward from ([`MIRROR_USED`]), and nothing else.
+    /// Whole before it takes the place of the one there, as a clone's is
+    /// ([`CacheEntry::promote`]), and as old as that was. Run by its refresh
+    /// alone, in `scratch`, `within` its time. Err: that one is left as it is.
+    async fn thin(&self, limits: &SeedLimits, scratch: &Path, cached: &Cached, most: usize, (within, spell): (Duration, Spell)) -> Result<(), String> {
+        let mirror = self.mirror();
+        let failed = |e: std::io::Error| format!("making its mirror anew: {e}");
+        // Newest first.
+        let named = |dir: PathBuf| {
+            let mut oids: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.file_name().into_string().ok().filter(|name| is_oid(name))?)))
+                .collect();
+            oids.sort_by(|a, b| b.cmp(a));
+            oids
+        };
+        let brought = named(mirror.join(MIRROR_HEADS));
+        // The commit it was cloned at is its branch's still, and in no other
+        // note: only what it is known to hold is asked of it.
+        let first = read_bare_head(&mirror).map(|head| head.oid);
+        let used: Vec<_> = named(mirror.join(MIRROR_USED)).into_iter().filter(|(_, oid)| first.as_ref() == Some(oid) || brought.iter().any(|(_, at)| at == oid)).take(MIRROR_USED_KEPT).collect();
+        let mut kept: std::collections::BTreeMap<String, std::time::SystemTime> = brought.into_iter().take(most).map(|(at, oid)| (oid, at)).collect();
+        for (at, oid) in &used {
+            kept.entry(oid.clone()).or_insert(*at);
+        }
+        kept.entry(cached.head.oid.clone()).or_insert_with(std::time::SystemTime::now);
+
+        let half = self.dir.join(format!("{}.git.tmp-{}", self.key, crate::keys::random_hex(6)?));
+        let made = async {
+            bare_of(&mirror, &half, &cached.head, |oid| kept.contains_key(oid)).map_err(failed)?;
+            set_mode(&half, 0o700)?;
+            pack_into(limits, scratch, &mirror, &half, kept.keys(), (within, spell)).await.map_err(String::from)?;
+            for dir in [MIRROR_HEADS, MIRROR_USED] {
+                std::fs::create_dir_all(half.join(dir)).map_err(failed)?;
+            }
+            let put = |path: PathBuf, text: &str, at: std::time::SystemTime| std::fs::write(&path, text).and_then(|()| std::fs::File::options().write(true).open(&path)?.set_modified(at)).map_err(failed);
+            for (oid, at) in &kept {
+                put(half.join(MIRROR_HEADS).join(oid), &format!("{oid}\n"), *at)?;
+            }
+            for (at, oid) in &used {
+                put(half.join(MIRROR_USED).join(oid), "", *at)?;
+            }
+            // Not found current by this: as old as it was.
+            let found = std::fs::metadata(self.mark()).and_then(|m| m.modified()).map_err(failed)?;
+            CacheEntry::note_head(&half, &cached.head, cached.alone)?;
+            std::fs::File::options().write(true).open(half.join(MIRROR_HEAD)).and_then(|mark| mark.set_modified(found)).map_err(failed)?;
+            let_go(&mirror);
+            std::fs::rename(&half, &mirror).map_err(failed)
+        }
+        .await;
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(&half);
+        }
+        made
     }
 
     /// Notes that the mirror holds all of `head` now, just found so at its
@@ -2827,8 +2997,9 @@ fn said_stale(seed: &Seed, cached: &Cached, cause: &str) {
 }
 
 async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, retry: Retry) -> Result<std::sync::Arc<Cloned>, String> {
-    let came = tokio::time::Instant::now();
-    let deadline = came + within;
+    let now = tokio::time::Instant::now();
+    let came = limits.came(now);
+    let deadline = now + within;
     let Some(cache) = CacheEntry::of(limits, seed) else {
         let cloned = Cloned::new(limits, None)?;
         fresh_clone(seed, limits, &cloned, deadline, retry).await.map_err(CloneFail::into_message)?;
@@ -2851,6 +3022,9 @@ async fn clone_on_hub_with(seed: &Seed, limits: &SeedLimits, within: Duration, r
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err("seeding ran out of time waiting for its clone (timed out)".into());
+        }
+        if let Some(cloned) = slot.last_for(came, retry) {
+            return Ok(cloned);
         }
         let mut step = join_refresh(&slot, seed, limits, &cache, retry, Refresh::AskForge);
         let waited = tokio::time::timeout_at(deadline, step.wait_for(|step| matches!(step, Step::Done(_)))).await.map(|done| done.map(|step| step.clone()));
@@ -2911,6 +3085,36 @@ enum Refresh {
     KeyAway,
 }
 
+/// How many repositories are fetched ahead at once for one sandbox.
+const AHEAD_AT_ONCE: usize = 8;
+
+/// What was fetched ahead of a seeding ([`fetch_ahead`]), for it to find
+/// until this is dropped: each repository's slot, and its clone.
+#[derive(Default)]
+pub struct Ahead {
+    _held: Vec<(std::sync::Arc<KeySlot>, std::sync::Arc<Cloned>)>,
+}
+
+/// Has the hub's copy of each of `seeds` brought to its forge's `HEAD` while
+/// the sandbox they are for is still being made: asking the forge takes
+/// seconds, most of what a sandbox that has nearly everything already waits
+/// for. The seeding with these `limits` ([`SeedLimits::since`]) then takes
+/// what this found, or joins it where it is not done. One that fails is left
+/// for the seeding to try, and to say. Nothing is done where nothing is cached.
+pub async fn fetch_ahead(seeds: &[Seed], limits: &SeedLimits) -> Ahead {
+    use futures_util::StreamExt;
+    let each: Vec<_> = seeds
+        .iter()
+        .map(|seed| async move {
+            let cache = CacheEntry::of(limits, seed)?;
+            let slot = cache_slot(&cache.dir, &cache.key);
+            let cloned = clone_on_hub(seed, limits, limits.clone).await.ok()?;
+            Some((slot, cloned))
+        })
+        .collect();
+    Ahead { _held: futures_util::stream::iter(each).buffer_unordered(AHEAD_AT_ONCE).filter_map(std::future::ready).collect().await }
+}
+
 /// The refresh of `cache` running now, else one begun now: a task of its
 /// own, with a clone's whole time ([`SeedLimits::clone`]) whoever began it
 /// and however little time they had left. It goes on when they stop
@@ -2928,6 +3132,10 @@ fn join_refresh(slot: &std::sync::Arc<KeySlot>, seed: &Seed, limits: &SeedLimits
     let (seed, limits, cache) = (seed.clone(), limits.clone(), cache.clone());
     tokio::spawn(async move {
         let landed = refresh(&seed, &limits, &cache, retry, how, &says).await;
+        // Never one sent with its key's machine away: the forge was not asked.
+        if how == Refresh::AskForge {
+            hold.0.landed(&landed);
+        }
         // Let go before it is said: one that finds it too old begins another.
         drop(hold);
         says.send_replace(Step::Done(landed));
@@ -2972,7 +3180,7 @@ async fn send_stale(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned
 /// it, and what it found of the forge. Run by one refresh at a time
 /// ([`join_refresh`]), which says to `says` what it does.
 async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cloned: &Cloned, deadline: tokio::time::Instant, retry: Retry, says: &tokio::sync::watch::Sender<Step>) -> (Result<(), SharedFail>, Option<SlotOutcome>) {
-    let Some(cached) = cache.load() else {
+    let Some(mut cached) = cache.load() else {
         // Nothing cached: cloned, and cached where its `HEAD` is known.
         return match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
             Ok(outcome) => (Ok(()), outcome),
@@ -3000,8 +3208,23 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
     let fail = match run_git(seed, limits, &cloned.dir, &ls_remote, "its check of HEAD", ask, retry, || {}).await {
         Ok(out) => {
             let head = parse_ls_remote(&String::from_utf8_lossy(&out));
-            let within = cached.bytes <= limits.most_bytes;
+            let mut within = cached.bytes <= limits.most_bytes;
             let mut fetch_failed = None;
+            // Room made in it here first where it keeps too much, never by
+            // bringing all of it over the line again.
+            let full = head.as_ref().is_some_and(|head| *head != cached.head) && cache.heads_kept() >= MIRROR_HEADS_MOST;
+            if head.is_some() && (full || !within) && cache.heads_kept() > 0 {
+                says.send_replace(Step::Doing("making room in its mirror"));
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let time = if left < PACK_WITHIN { (left, Spell::Left("its refresh")) } else { (PACK_WITHIN, Spell::Limit) };
+                match cache.thin(limits, &cloned.dir, &cached, if within { MIRROR_HEADS_KEPT } else { MIRROR_HEADS_LEAST }, time).await {
+                    Ok(()) => {
+                        cached.bytes = size_of(&cache.mirror());
+                        within = cached.bytes <= limits.most_bytes;
+                    }
+                    Err(why) => eprintln!("pill-hub: the hub's copy of {} keeps too much and could not be made anew, so it is cloned afresh: {why}", seed.url),
+                }
+            }
             // The mirror brought to it, where it is not there already, and
             // sent from: only what is new is asked of the forge.
             if let Some(head) = head.filter(|head| within && (*head == cached.head || cache.heads_kept() < MIRROR_HEADS_MOST)) {
@@ -3047,8 +3270,7 @@ async fn check_or_clone(seed: &Seed, limits: &SeedLimits, cache: &CacheEntry, cl
                     fail
                 }
                 None => {
-                    // Empty, too large with all it kept, or not whole:
-                    // cloned again.
+                    // Empty, too large, or not whole: cloned again.
                     says.send_replace(Step::Doing("its clone"));
                     match clone_into_cache(seed, limits, cache, cloned, deadline, retry).await {
                         Ok(outcome) => return (Ok(()), outcome),
@@ -3349,6 +3571,9 @@ async fn delta_on_hub(seed: &Seed, limits: &SeedLimits, cloned: &Cloned, head: &
     let mut look = hub_git(limits, &delta.dir);
     look.arg("-C").arg(&cloned.bare).args(["cat-file", "-e", &format!("{base}^{{commit}}")]);
     let known = run_within(look, left(), Spell::Limit, "looking for the sandbox's commit").await?.status.success();
+    if let Some(cache) = cloned.cache.as_ref().filter(|_| known) {
+        cache.note_used(base);
+    }
     let bare = if known { cloned.bare.clone() } else { delta.bare.clone() };
     let within = [std::ffi::OsStr::new("-C"), bare.as_os_str()];
     if !known {
@@ -3536,6 +3761,10 @@ pub struct SeedTimes {
     pub prepare: Phase,
     /// On the hub: its forge asked, cloned, or what changed worked out.
     pub clone: Phase,
+    /// Of that, what changed worked out ([`delta_on_hub`]).
+    pub delta: Phase,
+    /// Of that, all of one packed ([`Cloned::pack`]).
+    pub pack: Phase,
     /// Sent to the sandbox.
     pub send: Phase,
     /// Checked out there.
@@ -4058,7 +4287,8 @@ pub fn repo_scope(project: &ProjectId, seeds: &[Seed]) -> Option<RepoScope> {
 /// given any, and no key, received clone or half-made checkout is left. An
 /// error for whatever would keep it from being saved: a repository no thread
 /// needs that is missing only for a while too ([`SeedInto::Staging`]), or that
-/// it would be of no use ([`NOTHING_SPARED`]).
+/// it would be of no use ([`NOTHING_SPARED`]). `limits`: a warm base's own
+/// ([`SeedLimits::for_warm_base`]).
 pub async fn seed_warm_base(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, workspace: &str, seeds: &[Seed], limits: &SeedLimits) -> Result<(), String> {
     let nobodys: Vec<Seed> = seeds.iter().map(|seed| Seed { identity: None, ..seed.clone() }).collect();
     let at = seed(sandboxes, provider, sandbox, workspace, &nobodys, limits, &SeedTimes::default(), SeedInto::Staging).await.map_err(|fail| without_url_userinfo(&redact_token(&fail.why)))?;
@@ -4424,7 +4654,7 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
 /// `cloned` with all of it packed to send ([`Cloned::pack`]). Where the hub's
 /// copy of it is found broken, it is cloned afresh, once, and that is packed.
 async fn packed_whole(seed: &Seed, limits: &SeedLimits, times: &SeedTimes, cloned: std::sync::Arc<Cloned>, until: tokio::time::Instant) -> Result<std::sync::Arc<Cloned>, SeedError> {
-    let _timed = times.clone.begin();
+    let _timed = (times.clone.begin(), times.pack.begin());
     match cloned.pack(limits, until).await {
         Ok(()) => return Ok(cloned),
         Err(PackFail::Other(why)) => return Err(SeedError::hub(why)),
@@ -4450,7 +4680,7 @@ async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbo
     let mut name = String::new();
     if head.oid != have.oid {
         let delta = {
-            let _timed = guest.times.clone.begin();
+            let _timed = (guest.times.clone.begin(), guest.times.delta.begin());
             delta_on_hub(seed, limits, cloned, head, &have.oid, until).await.map_err(not)?
         };
         let bytes = std::fs::metadata(&delta.packed).map_or(0, |m| m.len());
@@ -6098,8 +6328,8 @@ exit $rc
 
     /// Each commit the forge moves on to is fetched into the one mirror,
     /// which keeps those before: what is packed whole is the last alone, as
-    /// if just cloned. Past [`MIRROR_HEADS_MOST`], or its size, it is cloned
-    /// afresh. Its config never holds a key.
+    /// if just cloned. Past [`MIRROR_HEADS_MOST`], where it cannot be made
+    /// anew, or its size, it is cloned afresh. Its config never holds a key.
     #[tokio::test]
     async fn a_mirror_is_brought_forward_and_what_is_sent_is_its_head_alone() {
         let f = Remote::new("mirror");
@@ -6145,7 +6375,7 @@ exit $rc
         ok(git(&f.src, &["branch", "-m", "main"]));
         f.calls();
 
-        // Too many kept.
+        // Too many kept, and not to be made anew: one is not there.
         for n in 0..MIRROR_HEADS_MOST {
             std::fs::write(entry.mirror().join(MIRROR_HEADS).join(format!("{n:040x}")), &heads[0]).unwrap();
         }
@@ -6164,6 +6394,130 @@ exit $rc
         assert!(f.fetch(&seed).await.is_err_and(|why| why.contains("403")));
         assert_eq!(f.calls(), ["ls-remote", "fetch"], "never asked again another way");
         assert!(!entry.mirror().exists());
+    }
+
+    /// A mirror that keeps too many commits, or too much, is made anew from
+    /// itself, and never cloned again: it keeps its last ones, and the one
+    /// every sandbox of a warm base is brought forward from however old, and
+    /// is whole. It is no newer for it.
+    #[tokio::test]
+    async fn a_mirror_that_keeps_too_much_is_made_anew_without_its_forge() {
+        let f = Remote::new("thin");
+        let seed = seed_of(None);
+        let entry = f.entry(&seed);
+        let first = f.head();
+        drop(f.fetch(&seed).await.unwrap());
+        // The commit a warm base has is neither its first nor among its last.
+        f.commit("base\n");
+        let base = f.head();
+        drop(f.fetch(&seed).await.unwrap());
+        // Many more, of a file each, brought there at once.
+        let mut heads = Vec::new();
+        for n in 0..MIRROR_HEADS_MOST {
+            std::fs::write(f.src.join("n"), noise(1_000 + n)).unwrap();
+            ok(git(&f.src, &["add", "n"]));
+            ok(git(&f.src, &["commit", "-q", "-m", "more"]));
+            heads.push(f.head());
+        }
+        let src = format!("file://{}", f.src.display());
+        let specs: Vec<String> = heads.iter().map(|oid| format!("{oid}:{MIRROR_HEADS}/{oid}")).collect();
+        let mut bring = vec!["-c", "protocol.file.allow=always", "-c", "gc.auto=0", "fetch", "-q", "--depth=1", "--no-tags", src.as_str()];
+        bring.extend(specs.iter().map(String::as_str));
+        ok(git(&entry.mirror(), &bring));
+        let old = |n: usize| Duration::from_secs(3600 - n as u64);
+        for (n, oid) in std::iter::once(&base).chain(&heads).enumerate() {
+            set_age(&entry.mirror().join(MIRROR_HEADS).join(oid), old(n));
+        }
+        CacheEntry::note_head(&entry.mirror(), &HeadRef { oid: heads[MIRROR_HEADS_MOST - 1].clone(), symref: Some("refs/heads/main".into()) }, size_of(&entry.mirror())).unwrap();
+        entry.note_used(&base);
+        // Nothing of a commit it was never brought to.
+        entry.note_used(&"a".repeat(40));
+        entry.note_used("../../escaped");
+        assert!(entry.heads_kept() > MIRROR_HEADS_MOST);
+        let holds = |oid: &str| git(&entry.mirror(), &["cat-file", "-e", &format!("{oid}^{{commit}}")]).status.success();
+        assert!(holds(&first) && holds(&heads[0]));
+
+        f.commit("last\n");
+        f.calls();
+        let cloned = f.fetch(&seed).await.unwrap();
+        assert_eq!(f.calls(), ["ls-remote", "fetch"], "never cloned again");
+        assert_eq!(f.unpack(&cloned).await, ("last\n".to_owned(), f.head()));
+        assert!(holds(&base) && holds(&f.head()) && heads[MIRROR_HEADS_MOST - MIRROR_HEADS_KEPT..].iter().all(|oid| holds(oid)), "the last, and the one used");
+        assert!(!holds(&heads[0]) && !holds(&first), "the others gone");
+        assert!(entry.heads_kept() <= MIRROR_HEADS_KEPT + 2, "{}", entry.heads_kept());
+        ok(git(&entry.mirror(), &["fsck"]));
+        // What changed since the warm base's is still worked out here alone.
+        let head = cloned.head.get().unwrap();
+        assert!(delta_on_hub(&seed, &f.limits, &cloned, head, &base, tokio::time::Instant::now() + PLENTY).await.is_ok());
+        assert!(f.calls().is_empty());
+
+        // Too large with all of them, though the forge has nothing new: as
+        // few as it can, and as old as it was.
+        let cached = entry.load().unwrap();
+        set_age(&entry.mark(), Duration::from_secs(7200));
+        entry.thin(&f.limits, &cloned.dir, &cached, MIRROR_HEADS_LEAST, (PLENTY, Spell::Limit)).await.unwrap();
+        let now = entry.load().unwrap();
+        assert!(now.bytes < cached.bytes && now.head == cached.head && now.age > Duration::from_secs(7000), "{:?}", now.age);
+        assert!(entry.heads_kept() <= MIRROR_HEADS_LEAST + 2 && holds(&base));
+        assert_eq!(f.unpack(&f.fetch(&seed).await.unwrap()).await.0, "last\n");
+        assert_eq!(f.calls(), ["ls-remote"]);
+        // One that cannot be is left as it was, and nothing half made.
+        std::fs::write(entry.mirror().join(MIRROR_HEADS).join("b".repeat(40)), "").unwrap();
+        assert!(entry.thin(&f.limits, &cloned.dir, &now, MIRROR_HEADS_KEPT, (PLENTY, Spell::Limit)).await.is_err());
+        assert!(entry.load().is_some() && std::fs::read_dir(&entry.dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
+    }
+
+    /// What was fetched ahead of a seeding is what it sends, its forge asked
+    /// nothing more, for as long as it is held, and it is whole; a seeding
+    /// whose sandbox was asked for since asks the forge itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_was_fetched_ahead_is_what_the_seeding_sends() {
+        const NOW: Retry = Retry { verified_window: Duration::ZERO, ..FAST };
+        let f = Remote::new("ahead");
+        let seed = seed_of(None);
+        let limits = SeedLimits { since: Some(tokio::time::Instant::now()), ..f.limits.clone() };
+        let ahead = fetch_ahead(std::slice::from_ref(&seed), &limits).await;
+        assert_eq!(f.calls(), ["clone"]);
+        f.commit("again\n");
+        let sent = clone_on_hub_with(&seed, &limits, PLENTY, NOW).await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&sent, &ahead._held[0].1) && f.calls().is_empty());
+
+        // Asked for since.
+        assert_eq!(f.unpack(&clone_on_hub_with(&seed, &f.limits, PLENTY, NOW).await.unwrap()).await.0, "again\n");
+        assert_eq!(f.calls(), ["ls-remote", "fetch"]);
+
+        // Found broken: never given to another.
+        let limits = SeedLimits { since: Some(tokio::time::Instant::now()), ..f.limits.clone() };
+        let ahead = fetch_ahead(std::slice::from_ref(&seed), &limits).await;
+        f.calls();
+        ahead._held[0].1.note_broken();
+        assert_eq!(f.unpack(&clone_on_hub_with(&seed, &limits, PLENTY, NOW).await.unwrap()).await.0, "again\n");
+        assert_eq!(f.calls(), ["clone"]);
+        drop(ahead);
+
+        // However long its sandbox took to be made.
+        let (then, soon) = (tokio::time::Instant::now(), Duration::from_secs(1));
+        let limits = SeedLimits { since: Some(then), ..f.limits.clone() };
+        assert_eq!((limits.came(then + soon), limits.came(then + SINCE_MOST * 2)), (then, then + SINCE_MOST));
+        assert_eq!((limits.came(then - soon), f.limits.came(then)), (then - soon, then));
+
+        // Its forge failing: nothing is held, and the seeding asks again.
+        f.fail("ls-remote", "403", Some(1));
+        let ahead = fetch_ahead(std::slice::from_ref(&seed), &limits).await;
+        assert!(ahead._held.is_empty());
+        f.calls();
+        assert!(clone_on_hub_with(&seed, &limits, PLENTY, NOW).await.is_ok());
+        assert_eq!(f.calls(), ["clone"]);
+    }
+
+    /// A warm base's seeding has longer than a thread's, and ends while its
+    /// staging sandbox still lives, with time to save it.
+    #[test]
+    fn a_warm_bases_seeding_has_longer_than_a_threads() {
+        let thread = SeedLimits { since: Some(tokio::time::Instant::now()), ..SeedLimits::default() };
+        let base = thread.for_warm_base();
+        assert!(base.total >= thread.total * 4 && base.clone >= thread.clone * 4 && base.since.is_none());
+        assert!(base.total + Duration::from_secs(600) <= Duration::from_secs(crate::sandbox_warm::STAGING_TTL_S));
     }
 
     /// A time that ran out is said as what it was, never as `0 s`, and in
