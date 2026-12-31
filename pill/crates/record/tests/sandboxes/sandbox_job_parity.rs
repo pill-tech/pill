@@ -937,14 +937,19 @@ fn asked_job(ask: &Ask) -> JobStart {
 
 /// The member's yes to an ask's job, then the hub's start of it as him.
 fn member_approves(w: &mut World, ask: &Ask) -> Job {
+    let applied = member_says_yes(w, ask).unwrap();
+    job(w, &job_of(&applied))
+}
+
+/// The member's yes to `ask`, and how the job it starts came out.
+fn member_says_yes(w: &mut World, ask: &Ask) -> Result<Applied, Rejected> {
     let member = w.member();
     w.ok(
         member.clone(),
         Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.id.clone(), part: ask.parts[0].id.clone(), value: AnswerValue::Yes, through: "the app".into(), note: String::new(), expect_rev: None }),
     );
     let envelope = Envelope::new(format!("setting-approved:{}:{}", ask.id, ask.parts[0].id), member, Command::JobStart(asked_job(ask)));
-    let applied = w.store.apply(&envelope, w.now).unwrap();
-    job(w, &job_of(&applied))
+    w.store.apply(&envelope, w.now)
 }
 
 /// A sandbox kept on a secondary heavy-job provider (an overflow) is run in
@@ -1016,7 +1021,7 @@ fn a_sandbox_kept_on_two_providers_must_name_its_provider() {
 fn a_kept_sandbox_resolves_within_its_owners_compartment_alone() {
     let mut w = World::new();
     let boat_id = boat(&mut w);
-    let lab = custom(&mut w, true);
+    let lab = custom(&mut w, false);
     let (_, hive_a, worker_a) = project(&mut w, "Web");
     let (_, hive_b, worker_b) = project(&mut w, "Ops");
     kept_on(&mut w, &worker_a, &lab, "sb-overflow", JobState::Done);
@@ -1061,7 +1066,7 @@ fn a_destroyed_kept_sandbox_is_refused_to_its_owner_and_never_told_to_another_pr
     let (_, hive, worker) = project(&mut w, "Web");
     let (_, stranger_hive, stranger) = project(&mut w, "Ops");
     let keeper = keeps(&mut w, &hive, &worker, &on, "sb-gone");
-    let lab = custom(&mut w, true);
+    let lab = custom(&mut w, false);
     assert_eq!(tried_why(&mut w, &worker, running("sb-gone")), "ran", "the premise: kept live, run in unasked");
     w.hub(said(&keeper, JobState::Done, None, None, true)).unwrap();
     let gone = "refused: the sandbox `sb-gone` was already destroyed: run the job in a new sandbox";
@@ -1140,7 +1145,7 @@ fn a_kept_sandbox_being_destroyed_is_refused_to_its_owner_and_never_told_to_anot
 fn an_ask_of_a_kept_sandbox_names_its_provider_and_the_yes_runs_it_there() {
     let mut w = World::new();
     boat(&mut w);
-    let lab = custom(&mut w, true);
+    let lab = custom(&mut w, false);
     let (_, _, worker) = project(&mut w, "Web");
     let (_, _, stranger) = project(&mut w, "Ops");
     kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Done);
@@ -1168,7 +1173,7 @@ fn an_ask_of_a_kept_sandbox_names_its_provider_and_the_yes_runs_it_there() {
 fn a_yes_after_the_askers_kept_sandbox_is_destroyed_runs_unpinned() {
     let mut w = World::new();
     boat(&mut w);
-    let lab = custom(&mut w, true);
+    let lab = custom(&mut w, false);
     let (_, _, worker) = project(&mut w, "Web");
     let kept = kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Done);
     let pulled = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running("sb-overflow") };
@@ -1176,6 +1181,83 @@ fn a_yes_after_the_askers_kept_sandbox_is_destroyed_runs_unpinned() {
     assert!(asked_words(&ask).contains("Runs in the Lab sandbox sb-overflow"), "the premise: asked there");
     w.hub(said(&kept, JobState::Done, None, None, true)).unwrap();
     assert_eq!(member_approves(&mut w, &ask).sandbox.and_then(|s| s.provider), None);
+}
+
+/// With several providers taking heavy jobs, a running sandbox no job the
+/// caller sees kept, named with no provider, is on none of them for sure:
+/// refused naming each in reach, never asked of the member as if it were on
+/// the first. Another project's kept one is refused word for word as one
+/// nobody kept. One the caller's own job kept is still found where it is;
+/// naming a provider asks for that one.
+#[test]
+fn a_running_sandbox_nobody_kept_names_its_provider_where_several_take_heavy_jobs() {
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let lab = custom(&mut w, true);
+    let (_, hive, worker) = project(&mut w, "Web");
+    let (_, stranger_hive, stranger) = project(&mut w, "Ops");
+    let kept = kept_on(&mut w, &worker, &lab, "sb-overflow", JobState::Done);
+    let which = format!("refused: several heavy-job sandbox providers have Linux sandboxes: name the sandbox's `provider` (boat.dev (`{boat_id}`), Lab (`{lab}`))");
+    for by in [&worker, &hive, &stranger, &stranger_hive] {
+        assert_eq!(tried_why(&mut w, by, running("bx-unkept")), which, "{by}");
+    }
+    for by in [&stranger, &stranger_hive] {
+        assert_eq!(tried_why(&mut w, by, running("sb-overflow")), which, "{by}: as one nobody kept");
+    }
+    assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing is asked of the member");
+    // Its owner's is found with no provider named.
+    let row = ran_job(&mut w, &worker, &worker, running("sb-overflow"));
+    assert_eq!(row.sandbox.and_then(|s| s.provider), Some(lab.clone()));
+    // Named: asked for that one, and the yes runs it there.
+    let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, JobSandbox { provider: Some(boat_id.clone()), ..running("bx-unkept") })));
+    assert!(asked_words(&ask).contains("Runs in the boat.dev sandbox bx-unkept, already running"), "{}", asked_words(&ask));
+    assert_eq!(member_approves(&mut w, &ask).sandbox.and_then(|s| s.provider), Some(boat_id));
+    // Asked while it was kept, destroyed before the yes: which provider is
+    // no longer known, so the yes starts nothing.
+    let pulled = JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some("/srv/out".into()) }), ..running("sb-overflow") };
+    let ask = raised_ask(&w.ok(World::agent(&worker), in_sandbox(&worker, pulled)));
+    w.hub(said(&kept, JobState::Done, None, None, true)).unwrap();
+    match member_says_yes(&mut w, &ask) {
+        Err(Rejected::Conflict { reason }) => assert_eq!(format!("refused: {reason}"), which),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// The ask of a sandbox kept for a bounded time says, on the line of what
+/// becomes of it, which providers it may run on are not known to destroy it
+/// when that time runs out (why it is asked at all), and which give no
+/// previews; where every one does both, it reads as it always did.
+#[test]
+fn a_kept_sandboxs_ask_names_the_providers_that_may_not_end_it_or_preview_it() {
+    const SIX_HOURS: &str = "Keeps the sandbox afterwards, for up to 6 hours from when it is made";
+    let mut w = World::new();
+    let boat_id = boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let asked = |w: &mut World, sandbox: JobSandbox| {
+        let words = asked_words(&raised_ask(&w.ok(World::agent(&hive), in_sandbox(&hive, sandbox))));
+        words.lines().find(|line| line.starts_with("Keeps the sandbox")).unwrap_or_else(|| panic!("{words}")).to_owned()
+    };
+    let on = |provider: &SandboxProviderId| JobSandbox { provider: Some(provider.clone()), ..kept_for(21_600) };
+    // boat.dev alone ends it: unasked.
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(21_600)))), "ran");
+    // A custom plugin and one that only stops its own among those it may
+    // move to: asked, naming both, and never boat.dev.
+    let lab = custom(&mut w, true);
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "daytona.io".into(), name: Some("Daytona".into()), credential: Some("daytona-api-key".into()), fields: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None }));
+    let daytona = provider_named(&w, "Daytona");
+    let previews = |w: &World, id: &SandboxProviderId| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.iter().find(|p| &p.id == id).unwrap().supports_threads();
+    assert!(previews(&w, &boat_id) && previews(&w, &daytona) && !previews(&w, &lab), "the premise");
+    assert_eq!(asked(&mut w, kept_for(21_600)), format!("{SIX_HOURS}. Not known to destroy it then: Lab, Daytona. No previews on: Lab"));
+    assert_eq!(asked(&mut w, on(&daytona)), format!("{SIX_HOURS}. Not known to destroy it then: Daytona"));
+    // Pinned to the one that ends it: unasked again, whoever else is there.
+    assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, on(&boat_id)))), "ran");
+    // With no time to live there is none to miss: its previews alone.
+    let unbounded = JobSandbox { ttl_s: None, ..on(&lab) };
+    assert_eq!(asked(&mut w, unbounded), "Keeps the sandbox afterwards: it runs until it is destroyed, unless its provider ends it. No previews on: Lab");
+    // One out of the work's reach is never named.
+    let elsewhere = w.project("Elsewhere");
+    only_for(&mut w, &lab, &elsewhere);
+    assert_eq!(asked(&mut w, kept_for(21_600)), format!("{SIX_HOURS}. Not known to destroy it then: Daytona"));
 }
 
 /// The member's own message, taken by a turn of `thread`: what it does
@@ -1201,7 +1283,7 @@ fn his_turn(w: &mut World, thread: &ThreadId) {
 fn a_job_on_the_members_direct_word_resolves_as_the_thread_it_acts_for() {
     let mut w = World::new();
     let boat_id = boat(&mut w);
-    let lab = custom(&mut w, true);
+    let lab = custom(&mut w, false);
     let (_, _, worker_a) = project(&mut w, "Web");
     let (_, _, worker_b) = project(&mut w, "Ops");
     kept_on(&mut w, &worker_a, &lab, "sb-overflow", JobState::Done);

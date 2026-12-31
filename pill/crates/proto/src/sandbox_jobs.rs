@@ -274,9 +274,13 @@ pub struct JobSandbox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<String>>")]
     pub providers: Option<Vec<SandboxProviderId>>,
-    /// A running one's id; else new.
+    /// A running sandbox's id; name `provider` unless kept.
     ///
-    /// A sandbox named here is never destroyed by the job.
+    /// Left out: a new one. One a job kept (`keep`), as the caller may see
+    /// it, is found on the provider it was kept on; any other is refused
+    /// with no `provider` where several take heavy jobs
+    /// ([`job_providers_for`]). A sandbox named here is never destroyed by
+    /// the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
     /// Sent from the thread's machine (cloud: persistent, not `/tmp`), not a path in
@@ -2186,8 +2190,9 @@ pub fn job_provider<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) ->
 /// The providers a sandbox job may run on, in the order they are tried:
 /// the one it names alone (a job pinned to a provider never moves to
 /// another); for a job run in a sandbox already running (`sandbox`), the
-/// first provider the workspace sends heavy jobs to, alone (a sandbox is
-/// one provider's, so it never moves either); else those it lists
+/// one provider the workspace sends heavy jobs to that could hold it, alone
+/// (a sandbox is one provider's, so it never moves either), and with
+/// several none: which is never guessed; else those it lists
 /// (`providers`), in its order, and no other; else every provider the
 /// workspace sends heavy jobs to, in the order the workspace keeps them
 /// (`sandbox_provider.reorder`). Never empty when it is `Ok`.
@@ -2339,11 +2344,13 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
                             several => Err(format!("several heavy-job sandbox providers offer the template `{}`: name the kept sandbox's `provider` ({})", image.escape_debug(), named(several))),
                         };
                     }
-                    heavy.truncate(1);
-                    if heavy.is_empty() {
-                        return Err(no_os().into());
-                    }
-                    return Ok(heavy);
+                    // Nor is any other's: the first for heavy jobs would be
+                    // asked for a sandbox that is likely another's.
+                    return match heavy.as_slice() {
+                        [] => Err(no_os().into()),
+                        [one] => Ok(vec![*one]),
+                        several => Err(format!("several heavy-job sandbox providers have Linux sandboxes: name the sandbox's `provider` ({})", named(several))),
+                    };
                 }
                 // A GPU job goes only where GPUs are allowed; any job only
                 // where its size is within the max job size. One that
@@ -2846,9 +2853,11 @@ mod tests {
         assert_eq!(names(job_providers(&providers, &pinned).unwrap()), ["Fly"]);
         let gone = JobSandbox { provider: Some(SandboxProviderId::parse("sbx_01JD0000000000000000000009").unwrap()), ..JobSandbox::default() };
         assert!(job_providers(&providers, &gone).unwrap_err().contains("no such sandbox provider"));
-        // In a sandbox already running: the first heavy one alone, or the one named.
+        // In a sandbox already running: the one named, else the only heavy
+        // one; with several, refused naming each, never the first guessed.
         let running = JobSandbox { sandbox: Some("sb-1".into()), ..JobSandbox::default() };
-        assert_eq!(names(job_providers(&providers, &running).unwrap()), ["Lab"]);
+        assert_eq!(job_providers(&providers, &running).unwrap_err(), format!("several heavy-job sandbox providers have Linux sandboxes: name the sandbox's `provider` (Lab (`{A}`), Fly (`{C}`))"));
+        assert_eq!(names(job_providers(&providers[..2], &running).unwrap()), ["Lab"]);
         let running_on = JobSandbox { provider: Some(SandboxProviderId::parse(C).unwrap()), ..running };
         assert_eq!(names(job_providers(&providers, &running_on).unwrap()), ["Fly"]);
         assert!(job_providers(&providers[1..2], &JobSandbox::default()).unwrap_err().contains("no sandbox provider takes heavy jobs"));
@@ -3304,6 +3313,7 @@ mod tests {
         let adds = format!("adds {pull_most} to min `ttl_s`");
         for (field, says) in [
             ("keep", vec!["Asked unless `ttl_s` bounds it", "every provider it may run on destroys on TTL", "custom plugins always ask"]),
+            ("sandbox", vec!["running sandbox's id", "name `provider` unless kept"]),
             ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str()]),
             ("pull", vec!["runs before destroy", "needs no `keep`", adds.as_str()]),
         ] {

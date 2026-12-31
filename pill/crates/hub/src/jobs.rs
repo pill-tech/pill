@@ -16376,10 +16376,11 @@ esac
         assert!(lines(&secondary.join("calls")).is_empty(), "the second is never asked");
         drop(w);
 
-        // In a sandbox named: run there or fail, never moved.
+        // In a sandbox named, on its provider: run there or fail, never moved.
         let mut w = World::new("failover-sandbox").await;
         let (jobs, primary, secondary, _) = w.two_providers().await;
-        let job = w.sandbox_job("true", json!({ "sandbox": "sb-gone", "upload": false })).await;
+        let on = w.provider_id("Primary").await;
+        let job = w.sandbox_job("true", json!({ "sandbox": "sb-gone", "provider": on, "upload": false })).await;
         jobs.start(job.clone()).await;
         let row = w.ended(&job).await;
         assert_eq!(row.state, JobState::Failed, "{:?}", row.log);

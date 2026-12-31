@@ -1727,9 +1727,12 @@ pub(crate) fn secrets_words(secrets: &std::collections::BTreeMap<String, String>
 
 /// What the member is asked of a sandbox job, line by line: where it runs
 /// (each provider it may fail over to, in order), what it sends, what
-/// becomes of the sandbox, and how long it may run. `reaching`: its
-/// thread's work, so only a provider whose reach covers it is named (as
-/// the hub runs it, `sandbox_jobs::job_providers_for`); none names any.
+/// becomes of the sandbox, and how long it may run. One it keeps says which
+/// of those providers are not known to destroy it when its time to live
+/// runs out (why a bounded one is asked, [`kept_unbounded`]), and which give
+/// no address to preview it at. `reaching`: its thread's work, so only a
+/// provider whose reach covers it is named (as the hub runs it,
+/// `sandbox_jobs::job_providers_for`); none names any.
 pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&Reaching>) -> R<Vec<String>> {
     let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
     // A sandbox a job kept, named with no provider: the one it was kept on,
@@ -1741,12 +1744,13 @@ pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&R
         _ => KeptProvider::None,
     };
     // Empty where none may be named: one out of reach, or none it runs on.
-    let names: Vec<String> = match kept {
-        KeptProvider::Found(provider) if pill_proto::targets::provider_covers(reaching, &provider) => vec![provider.name],
+    let on: Vec<&SandboxProvider> = match &kept {
+        KeptProvider::Found(provider) if pill_proto::targets::provider_covers(reaching, provider) => vec![provider.as_ref()],
         KeptProvider::Found(_) => Vec::new(),
-        _ => pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, reaching).map(|found| found.into_iter().map(|p| p.name.clone()).collect()).unwrap_or_default(),
+        _ => pill_proto::sandbox_jobs::job_providers_for(&providers, sandbox, reaching).unwrap_or_default(),
     };
-    let mut lines = vec![match (&sandbox.sandbox, names.as_slice()) {
+    let names_of = |which: fn(&SandboxProvider) -> bool| on.iter().filter(|p| which(p)).map(|p| p.name.as_str()).collect::<Vec<_>>();
+    let mut lines = vec![match (&sandbox.sandbox, names_of(|_| true).as_slice()) {
         (Some(id), []) => format!("Runs in the sandbox {id}, already running"),
         (Some(id), [on, ..]) => format!("Runs in the {on} sandbox {id}, already running"),
         (None, []) => "Runs in a new sandbox".into(),
@@ -1766,11 +1770,21 @@ pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&R
         lines.push(format!("Brings back to {to}: {}", pulled_words(&pull.paths)));
     }
     if sandbox.sandbox.is_none() {
-        lines.push(match (sandbox.keep, sandbox.ttl_s) {
+        let mut after = match (sandbox.keep, sandbox.ttl_s) {
             (true, Some(ttl)) => format!("Keeps the sandbox afterwards, for up to {} from when it is made", spoken_ttl(ttl)),
             (true, None) => "Keeps the sandbox afterwards: it runs until it is destroyed, unless its provider ends it".into(),
-            (false, _) => "Destroys the sandbox afterwards".into(),
-        });
+            (false, _) => "Destroys the sandbox afterwards".to_owned(),
+        };
+        // On the one line: an ask shows it whole, as what becomes of it.
+        if sandbox.keep {
+            let unending = if sandbox.ttl_s.is_some() { names_of(|p| !p.sets_ttl()) } else { Vec::new() };
+            for (what, names) in [("Not known to destroy it then", unending), ("No previews on", names_of(|p| !p.supports_threads()))] {
+                if !names.is_empty() {
+                    after.push_str(&format!(". {what}: {}", names.join(", ")));
+                }
+            }
+        }
+        lines.push(after);
         if sandbox.keep && sandbox.snapshots == Some(false) {
             lines.push("Background snapshots off (stopping erases the sandbox)".into());
         }

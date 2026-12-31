@@ -2155,6 +2155,10 @@ fn job_start_says_where_a_pull_lands_unasked() {
     assert!(job.description.chars().count() <= TOOL_DESCRIPTION_CHARS && !job.description.ends_with('…'), "{}", job.description);
     let input = job.input.to_string();
     assert!(input.contains("Outside own/working folder: asked."), "{input}");
+    // Nor is what a kept sandbox is asked for, or a running one needs, cut.
+    for whole in ["every provider it may run on destroys on TTL (custom plugins always ask).", "A running sandbox's id; name `provider` unless kept."] {
+        assert!(input.contains(whole), "{whole:?} in {input}");
+    }
     let whole = every_tool_uncompacted().into_iter().find(|tool| tool.name == "job_start").unwrap();
     assert!(whole.description.contains("its cloud sandbox's workspace, never a read-only `paths` folder"), "{}", whole.description);
 }

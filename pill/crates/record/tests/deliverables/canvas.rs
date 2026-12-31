@@ -568,11 +568,11 @@ fn a_sandbox_jobs_ask_names_the_providers_it_may_fail_over_to_in_order() {
     assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", kept.clone()))), "asked");
     assert_eq!(words(&w), "Runs in a new boat.dev sandbox (or Lab, Fly if unavailable)");
     // Pinned to a provider: that one alone.
-    let pinned = JobSandbox { provider: Some(boat), ..kept.clone() };
+    let pinned = JobSandbox { provider: Some(boat.clone()), ..kept.clone() };
     assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", pinned))), "asked");
     assert_eq!(words(&w), "Runs in a new boat.dev sandbox");
-    // In a sandbox already running: the provider it is on, alone.
-    let named = JobSandbox { sandbox: Some("sb-9".into()), upload: false, ..JobSandbox::default() };
+    // In a sandbox already running: the provider it is said to be on, alone.
+    let named = JobSandbox { provider: Some(boat), sandbox: Some("sb-9".into()), upload: false, ..JobSandbox::default() };
     assert_eq!(outcome(&w.ok(World::agent(&t), in_sandbox(&t, "make", named))), "asked");
     assert_eq!(words(&w), "Runs in the boat.dev sandbox sb-9, already running");
 }
