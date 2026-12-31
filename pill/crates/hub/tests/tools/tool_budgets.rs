@@ -1605,7 +1605,10 @@ mod ceilings {
     // `tts_status` (Hub-Served TTS-2) is every Hive's, a project's too
     // (which `dictation_status` is not), home's and the owner's: no worker
     // or writer has it, so neither moves.
-    pub const WORKER_BYTES: usize = 240_500;
+    // `decision_record` says Pill itself tells the threads it finds a decision
+    // bears on, so none messages those (itm_01MARBYV4BCM2XE05W31M5MYF4):
+    // deferred, never core. 240_500 -> 241_000.
+    pub const WORKER_BYTES: usize = 241_000;
     pub const WRITER_TOOLS: usize = 244;
     pub const WRITER_BYTES: usize = 247_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
