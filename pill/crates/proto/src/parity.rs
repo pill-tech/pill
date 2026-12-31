@@ -119,6 +119,9 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::Command, "thread.respond", AntiSelfForgery, "answers a request a thread's agent made of the member: a thread answering it would answer itself", &[]),
     entry(Surface::Command, "page.sign_off", AntiSelfForgery, "the member's sign-off on a page version: a thread signing off would forge his approval", &[]),
     entry(Surface::Command, "sidebar_page.action_approve", AntiSelfForgery, "the target node's owner approving what a View runs on his node: a thread approving it would let any View run code on his machine", &[]),
+    entry(Surface::Command, "fleet.desktop_restart", AntiSelfForgery, "the owner's Restart on the desktop app that runs the hub: it stops the hub and every thread on its machine, the caller's too, so a thread pressing it would answer for him that they may end", &[]),
+    entry(Surface::Command, "fleet.desktop_update", AntiSelfForgery, "the owner's Update on the desktop app that runs the hub, which restarts it by itself once it is ready: a thread pressing it would answer for him that every thread on its machine may end", &[]),
+    entry(Surface::Command, "fleet.desktop_cancel_restart", AntiSelfForgery, "the owner's Cancel on the restart the desktop app counts down to: a thread pressing it would hold back for good an update he asked for", &[]),
     entry(Surface::Command, "thread.fork", ClientTransport, "the composer's Fork on one of the member's own messages, a new thread of his from that point (§2.4): a thread starts its own with `thread_create` or hands on with `thread_handoff`", &["thread_create", "thread_handoff"]),
     entry(Surface::Command, "attachment.upload", ClientTransport, "the composer's upload of a file the member picked, for his own message: a thread hands files on by path or id", &["thread_send_attached"]),
     entry(Surface::Command, "thread.edit", ClientTransport, "rewinds the member's own composer message and runs the thread again from it: the words are his", &[]),
@@ -673,12 +676,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 133 exactly: 45 record commands (`HUMAN_ONLY_COMMANDS`), 17
+        // 136 exactly: 48 record commands (`HUMAN_ONLY_COMMANDS`), 17
         // unrecorded commands, 36 app reads, 18 `Wanted` frames, 15 client
         // frames that are a screen's own transport or its own sign-in and 2
         // kinds of row. An entry added or dropped changes this, reviewed
         // against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 133, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 136, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

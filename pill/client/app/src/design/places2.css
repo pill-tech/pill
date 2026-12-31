@@ -220,10 +220,17 @@ html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-
 :is(.upa,.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}
 /* It ends as a row's own chevron does (settings2.css): 14, its ink on the column's end edge, the count before it on the
    line the values of Earlier updates end on. The mark itself is moved: open, it is turned a quarter about its middle. */
-:is(.upr,.upw) .pfn-cv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-start:calc(var(--u-row-mark) - 24px);translate:4.6px;transition:transform .2s cubic-bezier(.16,1,.3,1),translate .2s cubic-bezier(.16,1,.3,1)}
-:is(.upr,.upw) .pfn-g[open]>summary .pfn-cv{translate:3.1px}
-:is(.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-4.6px}
-:is(.upr,.upw) .pfn-g[open]>summary .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-3.1px}
+:is(.upr,.upw,.upd) .pfn-cv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-start:calc(var(--u-row-mark) - 24px);translate:4.6px;transition:transform .2s cubic-bezier(.16,1,.3,1),translate .2s cubic-bezier(.16,1,.3,1)}
+:is(.upr,.upw,.upd) .pfn-g[open]>summary .pfn-cv{translate:3.1px}
+:is(.upr,.upw,.upd) .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-4.6px}
+:is(.upr,.upw,.upd) .pfn-g[open]>summary .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-3.1px}
+/* The desktop app's notes are one more row under its own: named as those are, not as a part's heading. */
+.upd .upd-n>summary{font:var(--u-t-ui)}
+/* As tall as those rows, whatever the pointer: over the two that size every folded part, below. */
+.upd .upd-n.pfn-g[data-notes]>summary{min-height:48px}
+/* Open, they are a row's words and not a page's: no heading in them is larger than the section's own. */
+.upd .upd-n .pfn-t{font:var(--u-t-name);letter-spacing:normal;word-spacing:normal}
+.upd .upd-n .pfn-h{color:var(--u-text-2);font:var(--u-t-name)}
 :is(.upa,.upr,.upw) .pfn-g>summary:hover .pfn-cv{color:var(--text)}
 :is(.upa,.upr,.upw) .pfn-g[open]>summary .pfn-cv{transform:rotate(90deg)}
 :is(.upa,.upr,.upw) .pfn-gb{display:grid;gap:12px;min-width:0;padding:4px 0 16px}

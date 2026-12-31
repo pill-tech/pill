@@ -360,6 +360,11 @@ pub struct Workspace {
     /// The rollout of a release to the fleet, under way or the last one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet: Option<crate::fleet::FleetRollout>,
+    /// Where the update of the desktop app that runs the hub stands. Told
+    /// from what the hub holds live, never from what is kept here, which only
+    /// moves the row on: an app that is gone says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_update: Option<crate::fleet::DesktopUpdateState>,
     /// Whether the hub rolls out a verified release on the track by itself.
     #[serde(default, skip_serializing_if = "crate::fleet::AutoUpdate::is_off")]
     pub auto_update: crate::fleet::AutoUpdate,

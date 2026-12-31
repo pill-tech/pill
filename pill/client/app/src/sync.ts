@@ -484,11 +484,13 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   setStatus(pill.status);
   tellLowBandwidth(c, pill.status?.features);
   lines++;
+  openedAt = Date.now();
   setLink((n) => n + 1);
   // Each line that opens again, as it opens: the status the page draws may hold a quick reconnect back after a resume
   // (`RESUME_QUIET_MS`), but what was asked of the line that went is asked again of this one all the same.
   pill.onLineOpen(() => {
     lines++;
+    openedAt = Date.now();
     setLink((n) => n + 1);
     paging.relink();
   });
@@ -650,6 +652,9 @@ const readyNow = () => !!pill && rawReady(pill.status);
 /** Lines opened, as `link` counts them, read with no reactive scope (the pages' and rows' epoch). */
 let lines = 0;
 const epochNow = () => lines;
+/** When the line there is opened, as it opened (`onLineOpen`): the page's own status may not have said that one went. */
+let openedAt = 0;
+export const lineOpenedAt = (): number => openedAt;
 
 /** Every list's pages on this device (`paging.ts`). */
 export const paging = createPaging({
@@ -1412,6 +1417,12 @@ const LINE_DOWN = new Set(["offline", "the line dropped"]);
 export function lineDown(e: unknown): boolean {
   return LINE_DOWN.has(e instanceof Error ? e.message : typeof e === "string" ? e : "");
 }
+
+/**
+ * Whether a command that means something only as it is pressed (`onlyNow`, @pill/sync) never went for want of a line,
+ * apart from one that went and whose answer was lost with the line: the hub may have done that one.
+ */
+export const neverWent = (reason: string): boolean => reason === "offline";
 
 /**
  * What a command that mints something answered (`node.join_token`, `device.pair_link`, `workspace.move_hub` to a

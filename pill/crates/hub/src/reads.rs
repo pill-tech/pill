@@ -5496,6 +5496,9 @@ fn workspace_tokens_dropped(row: &mut Value) {
     let Some(fields) = row.as_object_mut() else { return };
     fields.remove("enrollments");
     fields.remove("pairing_requests");
+    // As the record last kept it, which nothing is told from
+    // (`crate::desktop_control`): `fleet.status` says it live.
+    fields.remove("desktop_update");
     if let Some(Value::Object(moving)) = fields.get_mut("hub_move") {
         moving.remove("token");
     }

@@ -1641,6 +1641,7 @@ impl SqliteStore {
                 hub_version: String::new(),
                 update_available: None,
                 fleet: None,
+                desktop_update: None,
                 auto_update: Default::default(),
                 auto_update_schedule: Default::default(),
                 auto_update_download: false,

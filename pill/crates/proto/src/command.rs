@@ -8951,6 +8951,9 @@ commands! {
     "fleet.update_pause" => FleetUpdatePause(NoArgs), Member, None, "Pause a rollout: nodes mid-update finish, no new one starts.";
     "fleet.update_resume" => FleetUpdateResume(NoArgs), Member, None, "Resume a paused rollout, or one the circuit breaker halted once you have looked at why.";
     "fleet.update_cancel" => FleetUpdateCancel(NoArgs), Member, None, "Call off a rollout. Nodes already updated stay on the new version; the others stay where they are.";
+    "fleet.desktop_restart" => FleetDesktopRestart(NoArgs), Member, None, "Restart the desktop app that runs the hub into the update it has downloaded and checked: the hub and its machine's node stop and come back on the new version. The owner's alone, from a screen of his. Refused while no update is ready, or while the version running is still settling.";
+    "fleet.desktop_update" => FleetDesktopUpdate(NoArgs), Member, None, "Update the desktop app that runs the hub, and the hub with it: it downloads and checks the newer version it found, then restarts into it 30 seconds later unless that is called off. The owner's alone, from a screen of his. Refused while there is none to download.";
+    "fleet.desktop_cancel_restart" => FleetDesktopCancelRestart(NoArgs), Member, None, "Call off the restart the desktop app that runs the hub counts down to. The update stays ready, and auto-update does not restart into that version by itself. The owner's alone, from a screen of his.";
     "usage.set_settings" => UsageSetSettings(UsageSetSettings), Member, None, "Change the usage settings: the time zone usage days are read in, a price of the owner's own for a model, or a monthly plan, through the same store as the usage screen. The owner's alone; read them with `usage_settings`.";
 
     "member.rename" => MemberRename(MemberRename), Anyone, None, "Rename a member.";
@@ -9080,6 +9083,7 @@ commands! {
     "hub.fleet_progress" => HubFleetProgress(crate::fleet::FleetProgress), Hub, None, "How the hub's rollout stands: its wave, rolling, halted by the circuit breaker (and why) or done, and its nodes counted by state.";
     "hub.fleet_auto_start" => HubFleetAutoStart(crate::fleet::FleetAutoStart), Hub, None, "The hub starts a rollout of the update it found, as the workspace's auto-update allows: checked again against the workspace row before it starts.";
     "hub.update_checked" => HubUpdateChecked(crate::fleet::UpdateChecked), Hub, None, "What the hub found when it looked for a release on its channel: a newer one it verified, or none, and the version it runs.";
+    "hub.desktop_update" => HubDesktopUpdate(crate::fleet::HubDesktopUpdate), Hub, None, "Where the update of the desktop app that runs the hub stands: downloading, ready to go in at a restart, or why it did not go; none while there is nothing to say. How far a download has come moves nothing.";
     "hub.sandbox_counted" => HubSandboxCounted(SandboxCounted), Hub, None, "How many sandboxes a provider has active, as the hub last read it.";
     "hub.sandbox_described" => HubSandboxDescribed(SandboxDescribed), Hub, None, "What a provider's plugin says of itself now (`describe`), as the hub last read it: the fields it reports and what its sandboxes can do. Skipped when they are those already; its setup page and plan are left as they are.";
     "hub.sandbox_routing_expire" => HubSandboxRoutingExpire(SandboxRoutingExpire), Hub, None, "A pinned-only sandbox provider's time is up: it takes every heavy job again. Skipped when it has no end, was given more time meanwhile, or is normal already.";
@@ -10825,7 +10829,7 @@ mod tests {
                     "set_target",
                 ],
             ),
-            ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel"]),
+            ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel", "desktop_restart", "desktop_update", "desktop_cancel_restart"]),
             ("usage", vec!["set_settings"]),
             ("member", vec!["rename", "seen", "whats_new_seen", "mark_in_app_read", "set_ui_prefs", "set_notification_prefs"]),
             ("device", vec!["pair", "rename", "set_node", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
@@ -11026,7 +11030,10 @@ mod tests {
         // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
         // `sidebar_page.customize` (+1, a View's settings).
         // `item.update` (+1, an open item's title or body edited in place).
-        assert_eq!(wanted.len(), 490);
+        // `fleet.desktop_restart`, `fleet.desktop_update` and
+        // `fleet.desktop_cancel_restart` (+3, the desktop app's update taken,
+        // restarted into and held back from another device).
+        assert_eq!(wanted.len(), 493);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

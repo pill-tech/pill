@@ -511,6 +511,32 @@ test("on: one that can never fit is refused before it goes; a send that fails ho
   assert.equal(p.inFlight, 40);
 });
 
+test("a turn withdrawn never goes, and what it held back does", () => {
+  const sent: string[] = [];
+  const p = new Pacer<string>((t) => (sent.push(t.key), true), 100, 150, 10, () => new Set());
+  p.reset(true);
+  assert.equal(p.offer("a", 90, "a"), "go");
+  assert.equal(p.offer("b", 90, "b"), "wait");
+  assert.equal(p.offer("c", 40, "c"), "wait", "behind b");
+  assert.equal(p.withdraw("a"), false, "gone already");
+  assert.equal(p.withdraw("nobody"), false);
+  assert.equal(p.withdraw("b"), true);
+  p.answered("a");
+  assert.deepEqual(sent, ["c"]);
+  assert.equal(p.waiting, 0);
+});
+
+test("a turn dropped as its room came holds nothing, passed nothing, and lets the next go", () => {
+  const sent: string[] = [];
+  const p = new Pacer<string>((t) => (t.item === "late" ? "dropped" : (sent.push(t.key), true)), 100, 150, 10, () => new Set());
+  p.reset(true);
+  assert.equal(p.offer("a", 150, "a"), "go");
+  for (const [key, cost] of [["b", 90], ["c", 5], ["d", 5], ["e", 90]] as const) assert.equal(p.offer(key, cost, key === "b" || key === "c" ? "late" : key), "wait");
+  p.answered("a");
+  assert.deepEqual(sent, ["d", "e"]);
+  assert.deepEqual([p.waiting, p.inFlight], [0, 95]);
+});
+
 test("a project's picture is sent from memory only: never kept on the device, never sent again after a reload", async () => {
   assert.equal(keptOffDevice("picture.upload", { data: "AAAA" }), true);
   assert.equal(keptOffDevice("attachment.upload", { data: "AAAA" }), true);

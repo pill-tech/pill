@@ -121,7 +121,7 @@ test("one at a time: the updater's buttons wait for an add, and an update begins
   const update = source("shell/Update.tsx");
   assert.match(update, /!appImageMoving\(appImage\(\)\) && !restartSoon\(\) && d\.phase === "available"/);
   assert.match(source("shell/AppImagePrompt.tsx"), /stops=\{restartStops\([^\n]*, running\.loaded\(\)\)\}/, "nothing said of threads not read yet");
-  assert.match(update, /disabled: wait, run: \(\) => void restart\(\)/);
+  assert.match(update, /disabled: x\.at === "here" && untrack\(held\), run: \(\) => restart\(x\.at\)/);
   // And what the shell says of itself holds nothing of the updater's, which would stay said after it ended.
   assert.doesNotMatch(rust.match(/\n    fn said\([\s\S]*?\n    \}\n/)[0], /updater/);
 });

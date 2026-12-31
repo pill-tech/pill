@@ -46,6 +46,8 @@ export interface UpdaterState {
   checked_at: number | null;
   /** Why `phase` is `error`; beside another phase, why the last look asked for found nothing new to say. */
   error_code: UpdaterFault | null;
+  /** When Pill restarts into it by itself, in ms by the computer's own clock; null while it only waits. */
+  restart_at: number | null;
 }
 
 /** The shell's updater methods (`script.rs`, `updater`). Each answers the state it left, or rejects. */
@@ -53,9 +55,12 @@ export interface UpdaterApi {
   version: number;
   getState(): Promise<UpdaterState>;
   checkNow(req?: { channel?: string }): Promise<UpdaterState>;
-  download(): Promise<UpdaterState>;
+  /** `autoRestart`: the person asked for it, so Pill restarts into it half a minute after it is ready. */
+  download(req?: { autoRestart?: boolean }): Promise<UpdaterState>;
   cancel(): Promise<UpdaterState>;
   restartToUpdate(): Promise<UpdaterState>;
+  /** Calls off the restart that comes by itself. None in a shell that never has one come. */
+  cancelRestart?(): Promise<UpdaterState>;
   setChannel(channel: string): Promise<UpdaterState>;
   onState(cb: (s: UpdaterState) => void): () => void;
 }
@@ -102,6 +107,7 @@ export function readUpdater(v: unknown): UpdaterState | null {
     bytes_total: count(s.bytes_total),
     checked_at: count(s.checked_at),
     error_code: word(s.error_code) as UpdaterFault | null,
+    restart_at: count(s.restart_at),
   };
 }
 

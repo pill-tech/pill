@@ -126,6 +126,9 @@ const hubSettings = (given, from) => {
   for (const [k, v] of Object.entries(given)) {
     // models.dev's stand-in, on this machine alone: a test's hub never reads the real one.
     if (k === "PILL_MODELS_DEV_URL" && typeof v === "string" && /^http:\/\/127\.0\.0\.1:\d+\//.test(v)) continue;
+    // The desktop app's control server, stood in for on this machine alone (`test/desktop-app.mjs`).
+    if (k === "PILL_DESKTOP_CONTROL_URL" && typeof v === "string" && /^http:\/\/127\.0\.0\.1:\d+$/.test(v)) continue;
+    if (k === "PILL_DESKTOP_CONTROL_TOKEN" && typeof v === "string" && /^[0-9a-f]{64}$/.test(v)) continue;
     if (!(k.startsWith("PILL_HUB_") || k === "PILL_KEYCHAIN") || typeof v !== "string") throw new Error(`${from}: ${k} is no hub setting of text`);
   }
   return given;

@@ -137,7 +137,10 @@ test("UX-14: the desktop Settings sidebar's waiting count is in the fault colour
   assert.doesNotMatch(rule, /--u-text-2/);
   const settings = source("settings/Settings.tsx");
   assert.match(settings, /<span class="us-side-n">\{waits\(\)\}<\/span>/);
-  assert.match(settings, /fault=\{waits\(\) > 0\}/);
+  assert.match(settings, /fault=\{waits\(\) > 0 && !defs\(\)\[a\.id\]\?\.calm\?\.\(\)\}/);
+  // What an area says is nothing gone wrong (`calm`) is counted there too, in neither place in the fault colour.
+  assert.match(settings, /class="us-side-row" data-calm=\{defs\(\)\[a\.id\]\?\.calm\?\.\(\) \? "" : undefined\}/);
+  assert.match(css, /\[data-calm\] > \.us-side-n \{\s*color: var\(--u-text-2\);/);
 });
 
 test("UX-37(2): Appearance names what the page draws when the address asks for a mode", () => {

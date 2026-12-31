@@ -1607,7 +1607,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   signing off a page (`page.sign_off`), releasing a hold that waits for a
   member's go (`hold.release`) or taking off a wait on one (`wait.remove`, `item.wait` with `replace`; a hold that
   waits for a time or a task is not held), spending a saved reset
-  (`account.spend_reset`), and rolling Production back (`integration.web_deploy_rollback`);
+  (`account.spend_reset`), rolling Production back (`integration.web_deploy_rollback`), and updating the desktop
+  app that runs the hub (`fleet.desktop_update`), restarting it into its update (`fleet.desktop_restart`) or calling
+  that restart off (`fleet.desktop_cancel_restart`);
 - taking a cloud sandbox's screen over from its agent, or handing it back (`integration_session.takeover`), and
   asking for a ticket that watches and drives one (`integration_session.vnc_ticket`);
 - anything in the Vault that is yours alone. A refusal comes before what was sent is read, so it says nothing of
@@ -1780,6 +1782,21 @@ names there give the thread nothing.
 `PILL_HUB_DEMO_SEATS=1` in the hub's own environment turns the check off, along with letting the
 local key speak as any thread. It is for demos and tests. Nothing Pill ships sets it, the desktop app
 never passes it on to its hub, and a hub that has it set says so in its log as it starts.
+
+**The desktop app's update, from another device.** The hub the desktop app starts asks that app a few things
+over the loopback: how its own update stands, to download the one it found, to restart into it at once or in a
+moment, and to call that restart off. The app listens on
+`127.0.0.1` alone, on a port the system picks, and answers only a request that names that very address, comes
+from no web page (any `Origin` is refused) and carries a token made afresh at each launch. The app hands the
+token to its hub in the environment, and the hub takes it out of there before it starts anything: no node,
+plugin or agent inherits it. The app's own watchdog (`pill-watchdog`), which starts the hub again should it stop,
+is given the same environment and keeps it. Another program of your own user could still read it from either
+process; all it could do with it is take or put off an update the app itself found and checked, and what quitting Pill does.
+None of it names a version or an address. These are yours alone (`fleet.desktop_update`, `fleet.desktop_restart`,
+`fleet.desktop_cancel_restart`), from the desktop app or a paired device: no thread, no other member and, once a
+device is paired, not the local key alone. Auto-update, where you turned it on, asks the same by itself within its
+schedule, and never again for a version you called off. The app checks the build's signature and digest again before
+it goes in, however the restart was asked for.
 
 **The desktop app's own token.** The desktop app keeps its device token in the system's key store, one
 item per data folder. It hands the token to its own page in memory each time the page loads, and never

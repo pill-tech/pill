@@ -9,7 +9,7 @@ import type { RelayTarget } from "./relay.js";
 import { Copy, fresh, placeOf, splitPlace } from "./copy.js";
 import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
-import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
+import { FIRST, NoDisk, deltaMost, keptOffDevice, onlyNow } from "./disk.js";
 import { digest } from "./digest.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
@@ -292,9 +292,16 @@ function lowBandwidthOf(mode: unknown): LowBandwidth {
   return mode === "on" || mode === "off" ? mode : "auto";
 }
 
+/** How long a command that means something only now (`onlyNow`) waits for a line that is on its way: a phone just woken. */
+const ONLY_NOW_FOR = 4_000;
+/** How long such a command, gone, has no answer before its line is asked whether it is there: past what counts as heard just now (`Line.nudge`). */
+const ONLY_NOW_ASKS = 2_000;
+
 interface Pending extends Waiting {
   /** Sent on the line that is up now (or waiting its turn on it through a relay, `pace.ts`). */
   sent: boolean;
+  /** Its bytes were handed to a line, this one or one before: the hub may have it. */
+  gone?: boolean;
   /** Answered `done` at this revision: it stands until the copy gets there. */
   doneAt?: number;
 }
@@ -940,7 +947,21 @@ export class Engine {
    * Through a relay, every `cmd` and `get` is counted at what the relay holds of it until the hub answers it; one that
    * does not fit waits its turn (`pace.ts`). On only while the line is on a relay, said afresh on each line.
    */
-  private pacer = new Pacer<Paced>((turn) => this.line.sendEncoded(turn.item.bytes));
+  private pacer = new Pacer<Paced>((turn) => {
+    const w = turn.key.startsWith("c:") ? this.waiting.find((w) => w.id === turn.key.slice(2) && w.doneAt === undefined) : undefined;
+    if (w && this.tooLate(w)) {
+      this.notAnswered(w.id, "offline");
+      return "dropped";
+    }
+    const went = this.line.sendEncoded(turn.item.bytes);
+    if (went && w) this.wentOut(w.id);
+    return went;
+  });
+  /**
+   * The commands that mean something only now (`onlyNow`) and are not answered: when each stops waiting for a line, or,
+   * gone, when its line is asked.
+   */
+  private onlyNowWaits = new Map<string, ReturnType<typeof setTimeout>>();
   private madeN = 0;
   /** The rows as the page should draw them where a waiting command touches them. `null`: not there. */
   private overlay = new Map<Place, Row | null>();
@@ -1451,7 +1472,7 @@ export class Engine {
 
   /** The commands waiting, as the device keeps them: those not answered, and not kept off the device. */
   private outboxNow(): Waiting[] {
-    return this.waiting.filter((w) => w.doneAt === undefined && !keptOffDevice(w.name, w.args)).map(({ sent: _s, doneAt: _d, ...w }) => w);
+    return this.waiting.filter((w) => w.doneAt === undefined && !keptOffDevice(w.name, w.args)).map(({ sent: _s, gone: _g, doneAt: _d, ...w }) => w);
   }
 
   /**
@@ -1879,6 +1900,15 @@ export class Engine {
     let held = false;
     for (const w of [...this.waiting]) {
       if (w.doneAt !== undefined) continue;
+      // One that means something only now went on the line before: never again (`onlyNow`).
+      if (w.gone && onlyNow(w.name)) {
+        this.notAnswered(w.id, "the line dropped");
+        continue;
+      }
+      if (this.tooLate(w)) {
+        this.notAnswered(w.id, "offline");
+        continue;
+      }
       held ||= cmdWaitsForWelcome(w.name, w.args);
       if (held) {
         w.sent = false;
@@ -1887,6 +1917,7 @@ export class Engine {
       const up = this.greetUp(out, `c:${w.id}`, commandFrame(w));
       if (up === "too_large") this.refuseTooLarge(w.id, commandFrame(w));
       else w.sent = this.isUp(up);
+      if (up === "sent") this.wentOut(w.id);
     }
     for (const turn of turns) {
       const f = turn.item.frame;
@@ -1952,6 +1983,12 @@ export class Engine {
       // What was in flight went with the line; what waited its turn goes again on the next (commands) or fails (reads).
       this.pacer.reset(false);
       for (const w of this.waiting) w.sent = false;
+      // One that means something only now is not kept for the next line: what became of it is said here (`onlyNow`). One
+      // that never went still has its moment, unless no line is to come.
+      for (const w of this.waiting.filter((w) => w.doneAt === undefined && onlyNow(w.name))) {
+        if (w.gone) this.notAnswered(w.id, "the line dropped");
+        else if (state === "stopped") this.notAnswered(w.id, "offline");
+      }
       this.forgetClosing();
       this.threads.offline();
       this.copy.catching = false;
@@ -2730,8 +2767,57 @@ export class Engine {
     }
     this.rebuildOverlay();
     this.sendCommand(w);
+    if (onlyNow(name)) this.waitForLine(w);
     this.schedule();
     this.status();
+  }
+
+  /**
+   * One that means something only now (`onlyNow`), just made: not gone, it waits a moment for a line, dialled now, and no
+   * longer. Gone, its line is asked: one that is dead and not known to be would leave it unanswered for `DEAD_AFTER`.
+   */
+  private waitForLine(w: Pending) {
+    if (!this.waiting.includes(w)) return;
+    if (w.gone) return this.line.nudge("gentle");
+    if (this.stopped || this.line.state === "stopped") return this.notAnswered(w.id, "offline");
+    this.onlyNowWaits.set(
+      w.id,
+      setTimeout(() => {
+        // Still behind what a relay holds, it is not to go once its press was said to have come to nothing.
+        this.pacer.withdraw(`c:${w.id}`);
+        this.notAnswered(w.id, "offline");
+      }, ONLY_NOW_FOR),
+    );
+    if (this.ready && this.line.state === "offline") this.line.nudge();
+  }
+
+  /**
+   * One that means something only now, not gone, whose moment is over by the day's clock: its timer may not have run yet,
+   * as timers stand still while a device sleeps. Asked wherever one that waited would go.
+   */
+  private tooLate(w: Pending): boolean {
+    return onlyNow(w.name) && !w.gone && Date.now() - w.made > ONLY_NOW_FOR;
+  }
+
+  /** A command that means something only now came to nothing here: `offline` never went, `the line dropped` lost its answer. */
+  private notAnswered(id: string, reason: "offline" | "the line dropped") {
+    this.answered(id, { id, ok: false, reason, rejected: { why: "offline" } });
+  }
+
+  /** The command `id` was handed to the line: its wait for one, if it had any, is over. */
+  private wentOut(id: string) {
+    const w = this.waiting.find((w) => w.id === id);
+    if (w) w.gone = true;
+    this.endWait(id);
+    // A line heard from just now is not asked as it goes (`waitForLine`): it is once this has had no answer a moment.
+    if (w && onlyNow(w.name)) this.onlyNowWaits.set(id, setTimeout(() => this.line.nudge("gentle"), ONLY_NOW_ASKS));
+  }
+
+  private endWait(id: string) {
+    const wait = this.onlyNowWaits.get(id);
+    if (wait === undefined) return;
+    clearTimeout(wait);
+    this.onlyNowWaits.delete(id);
   }
 
   /**
@@ -2747,11 +2833,16 @@ export class Engine {
     const up = this.up(`c:${w.id}`, frame);
     if (up === "too_large") this.refuseTooLarge(w.id, frame);
     else if (up !== "offline") w.sent = true;
+    if (up === "sent") this.wentOut(w.id);
   }
 
   /** This line's welcome showed the paired hub: what waited for it goes, the commands in the order made, then the reads. */
   private flushDeferred() {
-    for (const w of [...this.waiting]) if (w.doneAt === undefined && !w.sent) this.sendCommand(w);
+    for (const w of [...this.waiting]) {
+      if (w.doneAt !== undefined || w.sent) continue;
+      if (this.tooLate(w)) this.notAnswered(w.id, "offline");
+      else this.sendCommand(w);
+    }
     for (const { req, page, frame } of this.deferredReads.splice(0)) if (this.requests.has(req)) this.sendRead(req, page, frame);
   }
 
@@ -3019,6 +3110,7 @@ export class Engine {
     // id is answered again, once for each time it was sent.
     const at = this.waiting.findIndex((w) => w.id === id && w.doneAt === undefined);
     if (at < 0) return; // answered before, on another line
+    this.endWait(id);
     const w = this.waiting[at]!;
     void this.decided.then(() => (this.writer && !this.outboxPending ? this.disk.dropCommand(w.n) : undefined)).catch(() => {});
     if (answer.ok && rev !== undefined && this.copy.rev < rev) {
@@ -5340,6 +5432,7 @@ export class Engine {
     const refused = this.waiting.filter((w) => w.doneAt === undefined);
     this.waiting = [];
     this.deferredReads = [];
+    for (const id of [...this.onlyNowWaits.keys()]) this.endWait(id);
     this.overlay.clear();
     this.taking.clear();
     this.copy.clear();
@@ -5420,6 +5513,8 @@ export class Engine {
     this.multi?.stop();
     for (const wait of this.slowWaits) clearTimeout(wait);
     this.slowWaits.clear();
+    for (const wait of this.onlyNowWaits.values()) clearTimeout(wait);
+    this.onlyNowWaits.clear();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     if (this.owedTimer) clearTimeout(this.owedTimer);

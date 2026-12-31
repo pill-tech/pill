@@ -401,6 +401,9 @@ pub(crate) const WEIGHED: &[&str] = &[
 /// removed. (A thread's own call of one it may ask for is the typed command,
 /// asked of the owner: `pill_proto::INTEGRATION_SETUP_ASKED`.)
 ///
+/// The desktop app updated or restarted into its update, which stops this hub
+/// and every turn on its machine, or held back from it.
+///
 /// And the Vault's, which the hub answers before the record is asked
 /// (`WayIn::vault`): what changes a secret or who may use it, the Vault
 /// password and what it unlocks (a no to an unlock too), a password
@@ -412,6 +415,9 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     pill_proto::integrations_exec::PR_ACTION_COMMAND,
     pill_proto::SESSION_TAKEOVER_COMMAND,
     pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND,
+    crate::desktop_control::RESTART_COMMAND,
+    crate::desktop_control::UPDATE_COMMAND,
+    crate::desktop_control::CANCEL_COMMAND,
     pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND,
     crate::integrations::PLUGIN_APPROVE_COMMAND,
     crate::integrations::PLUGIN_UPDATE_COMMAND,
@@ -1428,7 +1434,7 @@ impl Socket {
 
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
-        match self.way.lines.current(self.transcripts.current(row)) {
+        match crate::desktop_control::laid_over(&self.way.places, self.way.lines.current(self.transcripts.current(row))) {
             AnyRow::Workspace(mut workspace) if !workspace.vault_policies.is_empty() => {
                 self.names_told().hold_policies(&mut workspace);
                 AnyRow::Workspace(workspace)

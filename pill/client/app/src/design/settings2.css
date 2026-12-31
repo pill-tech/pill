@@ -970,6 +970,10 @@ html[data-u-at="phone"] {
   font: var(--u-t-small);
   font-variant-numeric: tabular-nums;
 }
+/* What waits there is nothing gone wrong (`AreaDef.calm`): counted, never in the fault colour. */
+[data-calm] > .us-side-n {
+  color: var(--u-text-2);
+}
 /* The phone's root: the field, then the sections. */
 .us-root .u-col > .u-search + * {
   margin-top: 24px;

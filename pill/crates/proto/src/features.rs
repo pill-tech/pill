@@ -418,6 +418,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // and taken over, and Windows, allowed in Settings. Unsaid, a session's row
     // draws nothing.
     redpill("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // The hub tells where the desktop app's update stands, and takes
+    // `fleet.desktop_restart`, `fleet.desktop_update` and
+    // `fleet.desktop_cancel_restart`, whatever is said here; a hub from before them
+    // does neither, so there the app says only that the update is the desktop
+    // app's.
+    stable("desktop_update_control", "The desktop app's own update on every screen: how it stands, and taking it or restarting into it from another device"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),

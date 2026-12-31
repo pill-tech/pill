@@ -867,6 +867,10 @@ event_kinds! {
     /// What the hub updates by itself, when, or whether it downloads ahead
     /// changed: `{auto_update, schedule, auto_download}`.
     AutoUpdateSet => "workspace.auto_update_set",
+    /// The update of the desktop app that runs the hub stands elsewhere:
+    /// `{phase, version}`; or there is nothing to say of one: `{cleared:
+    /// true}`. Never how far a download has come.
+    DesktopUpdateSet => "workspace.desktop_update_set",
     /// The hub found a release it had not offered: `{version, channel,
     /// updates_hub, updates_nodes, interrupts_threads}`; or the one it
     /// offered is offered no more: `{version, cleared: true}`.

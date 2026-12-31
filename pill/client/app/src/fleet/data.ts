@@ -205,6 +205,8 @@ export interface FleetStatus {
   download?: UpdateDownload | null;
   /** The desktop app updates this hub, never a rollout. Absent, as from a hub from before it: false. */
   desktop_managed?: boolean;
+  /** Where that app's own update stands now, how far its download has come too. Absent or null: nothing to say of one. */
+  desktop_update?: unknown;
   /** The hub swaps its own binaries. With neither, it is updated by hand. */
   hub_swaps_self?: boolean;
 }
@@ -263,14 +265,14 @@ export function readProgress(p: unknown): UpdateProgress | undefined {
 /** The order the node list puts them in: what needs a look first. */
 export const NODE_ORDER: readonly NodeUpdateState[] = ["failed", "rolled_back", "staging", "swapping", "unknown", "draining", "queued_offline", "waiting", "done", "current", "skipped"];
 
-/** The commands that steer a rollout. */
-export type FleetCommand = "fleet.update_start" | "fleet.update_pause" | "fleet.update_resume" | "fleet.update_cancel";
+/** The commands that steer a rollout, and those that take the desktop app's own update, restart into it or hold that restart back. */
+export type FleetCommand = "fleet.update_start" | "fleet.update_pause" | "fleet.update_resume" | "fleet.update_cancel" | "fleet.desktop_restart" | "fleet.desktop_update" | "fleet.desktop_cancel_restart";
 
 // ------------------------------------------------------------------ the stand-in
 
 export interface Fixture {
   /** The workspace row's update fields, as the hub would sync them. */
-  ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate; auto_update_schedule?: AutoUpdateSchedule; auto_update_download?: boolean };
+  ws: { hub_version: string; update_available?: UpdateAvailable; fleet?: FleetRollout; auto_update?: AutoUpdate; auto_update_schedule?: AutoUpdateSchedule; auto_update_download?: boolean; desktop_update?: Record<string, unknown> };
   /** `fleet.status`, as the hub would answer it now; a promise when the stand-in holds its answers back. */
   status(): FleetStatus | Promise<FleetStatus>;
   /** A command applied to the stand-in: its answer. */
@@ -299,7 +301,7 @@ export function touched(): void {
 // ------------------------------------------------------------------ reading
 
 /** The workspace row as the update parts read it: the stand-in's fields over the hub's row when one is in. */
-export function updateFields(ws: Row | undefined): { hubVersion: string; available: UpdateAvailable | null; rollout: FleetRollout | null; autoUpdate: AutoUpdate; schedule: AutoUpdateSchedule; autoDownload: boolean } {
+export function updateFields(ws: Row | undefined): { hubVersion: string; available: UpdateAvailable | null; rollout: FleetRollout | null; autoUpdate: AutoUpdate; schedule: AutoUpdateSchedule; autoDownload: boolean; desktop: unknown } {
   const f = fixture();
   tick();
   const from = (f ? f.ws : (ws ?? {})) as Row;
@@ -312,6 +314,8 @@ export function updateFields(ws: Row | undefined): { hubVersion: string; availab
     // The stand-in's own when it says one; else the hub's row, as the release track is read: a pick is taken by the hub.
     autoUpdate: autoUpdateOf(f && f.ws.auto_update !== undefined ? f.ws.auto_update : (ws ?? {}).auto_update),
     schedule: scheduleOf(f && f.ws.auto_update_schedule !== undefined ? f.ws.auto_update_schedule : (ws ?? {}).auto_update_schedule),
+    // Where the desktop app that runs the hub says its own update stands (`shell/desktopStanding.ts` reads it).
+    desktop: from.desktop_update ?? null,
     autoDownload: (f && f.ws.auto_update_download !== undefined ? f.ws.auto_update_download : (ws ?? {}).auto_update_download) === true,
   };
 }

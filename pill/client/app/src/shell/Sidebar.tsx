@@ -19,7 +19,7 @@ import type { PendingRef } from "../attach/format";
 import { rankAt } from "./rank";
 import { startWith } from "../attach/Chips";
 import { useWarmTop } from "../hive/warmTop";
-import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
+import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, useRowsLoaded, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { askReuse, projectTerminalPlace, resolveProjectTerminalTarget } from "../terminal/projectTarget";
@@ -76,6 +76,9 @@ import { useSync } from "./hub";
 import { lineMs, lowBandwidthRead } from "../lowBandwidth";
 import { leaveOther } from "./leave";
 import { desktopMode } from "./workspace";
+import { desktopStanding, mayRestart, pressRestart } from "./Update";
+import { inHand, standingLine } from "./desktopStanding";
+import type { DesktopStanding } from "./desktopStanding";
 import { hubLines, lineFault, healthNote, lineNote, lowBandwidthFacts, lowBandwidthNote, showSignInAgain, signInAgain, signsItselfIn } from "./link";
 import { getPlatform } from "../platform";
 import { newKeys, searchKeys } from "./keyHints";
@@ -3227,6 +3230,10 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
   const places = () => ((props.h?.places as Row[] | undefined) ?? []).filter((x) => str(x.kind) !== "hub");
   const checks = () => ((props.h?.checks as Row[] | undefined) ?? []).filter((x) => str(x.state) && str(x.state) !== "good");
   const mem = () => memoryWords(recall());
+  // The desktop app's own update, once it has it in hand; and the threads its restart would stop.
+  const standing = createMemo(() => inHandNow(model.workspace()));
+  const me = useRow("member", () => status()?.member ?? null);
+  const running = useRowsLoaded("thread", () => (standing()?.canRestart ? { kind: "thread", where: { state: "running" } } : null));
   // Letting go of the other device can take a few seconds: said on the button, which takes no second press.
   const [leaving, setLeaving] = createSignal(false);
   const again = () => {
@@ -3283,6 +3290,27 @@ export function HealthPanel(props: { h: Row | null | undefined; line: LinkWord; 
                 <button type="button" class="btn hup" aria-label={t("shell.health.viewUpdate")} onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
                   {t("common.view.verb")}
                 </button>
+              </li>
+            )}
+          </Show>
+          {/* The desktop app's own, downloading or waiting for its restart: put in from here, by who may. */}
+          <Show when={rollingOut(model.workspace()) ? null : standing()}>
+            {(s) => (
+              <li class="hl hfl" data-desktop-update={s().state.phase}>
+                <span class="n">Pill</span>
+                <span class="v num">{standingLine(s())}</span>
+                <Show
+                  when={mayRestart(s(), me())}
+                  fallback={
+                    <button type="button" class="btn hup" aria-label={t("shell.health.viewUpdate")} onClick={() => (props.onReview?.(), go(settingsAt("updates")))}>
+                      {t("common.view.verb")}
+                    </button>
+                  }
+                >
+                  <button type="button" class="btn hup" data-restart onClick={() => (void pressRestart(s().at, running), props.onReview?.())}>
+                    {t("shell.update.restart")}
+                  </button>
+                </Show>
               </li>
             )}
           </Show>
@@ -3394,6 +3422,12 @@ const rollingOut = (ws: Row | undefined): FleetRollout | null => {
   return rollout?.state === "rolling" ? rollout : null;
 };
 
+/** The desktop app's own update while it has it in hand (`desktopStanding.ts`): null for one only available, or that failed. */
+const inHandNow = (ws: Row | undefined): DesktopStanding | null => {
+  const s = desktopStanding(ws);
+  return inHand(s) ? s : null;
+};
+
 /** That rollout in a few calm words; null with none. */
 const updatingNote = (r: FleetRollout | null): string | null => {
   if (!r) return null;
@@ -3404,7 +3438,8 @@ const updatingNote = (r: FleetRollout | null): string | null => {
 /**
  * The health and the member, as the sidebar's foot, the phone's dock (More's dot) and the More sheet all say them: one
  * source, so the three never disagree. `well` is false while the line is down or the hub says a part is not working;
- * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates,
+ * `faultText` is what is wrong in a few words; `note` the calm words while the line is settling, else while Pill updates
+ * or waits for the restart that does,
  * else while a slow line is spared (`low`, those words alone).
  */
 export function useHealthSummary() {
@@ -3427,8 +3462,9 @@ export function useHealthSummary() {
   // Calm words while the line is not settled (connecting, syncing, reconnecting): never a fault's. A returning
   // device's quick reconnect and catch-up say nothing (`lingering` waits a moment before they are said).
   const model = useModel();
-  // Pill rolls out to its machines, with no fault and no line to say first: the foot's icon says so too.
-  const updating = () => (well() && !sync().lingering ? updatingNote(rollingOut(model.workspace())) : null);
+  // Pill rolls out to its machines, or its desktop app has an update in hand, with no fault and no line to say first: the
+  // foot's icon says so too. Never a fault: an update that waits for a restart is as well as can be.
+  const updating = () => (well() && !sync().lingering ? (updatingNote(rollingOut(model.workspace())) ?? (standingLine(inHandNow(model.workspace())) || null)) : null);
   // What loads by itself is held on a slow line: never a fault (`well`), and said only where nothing else is.
   const spared = () => (sync().lingering ? null : lowBandwidthNote(lowBandwidthRead()));
   const note = () => healthNote({ well: well(), syncing: sync().lingering ? lineNote(sync().word, sync().progress) : null, updating: updating(), low: spared() });

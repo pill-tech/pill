@@ -9,7 +9,7 @@
 //! `fleet.update_start` (`pill-hub`'s way in): the record keeps what it is
 //! given.
 
-use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked, CHANNELS};
+use pill_proto::fleet::{AutoUpdate, FleetAutoStart, FleetCounts, FleetProgress, FleetRollout, FleetUpdateStart, HubDesktopUpdate, RolloutState, SetAutoUpdate, SetReleaseChannel, UpdateAvailable, UpdateChecked, CHANNELS};
 use pill_proto::*;
 use serde_json::json;
 
@@ -224,6 +224,30 @@ pub(crate) fn update_checked(ctx: &mut Ctx, a: &UpdateChecked) -> R<Output> {
             ctx.emit(EventKind::UpdateChecked, ctx::row_ref(&row), json!({ "version": version, "running": row.hub_version }));
         }
     }
+    Ok(Output::Done)
+}
+
+/// `hub.desktop_update`: where the update of the desktop app that runs the
+/// hub stands. It moves the row, so every screen is told; how far a download
+/// has come alone does not.
+pub(crate) fn desktop_update(ctx: &mut Ctx, a: &HubDesktopUpdate) -> R<Output> {
+    let mut row = workspace(ctx)?;
+    let same = match (&row.desktop_update, &a.update) {
+        (None, None) => true,
+        (Some(held), Some(now)) => held.same_standing(now),
+        _ => false,
+    };
+    if same {
+        return skipped("it stands there already");
+    }
+    row.desktop_update = a.update.clone();
+    ctx.put(&mut row)?;
+    // Without one the revision stays, and no screen is told of the change.
+    let said = match &row.desktop_update {
+        Some(now) => json!({ "phase": now.phase, "version": now.available_version }),
+        None => json!({ "cleared": true }),
+    };
+    ctx.emit(EventKind::DesktopUpdateSet, ctx::row_ref(&row), said);
     Ok(Output::Done)
 }
 

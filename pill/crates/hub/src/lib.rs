@@ -74,6 +74,7 @@ pub mod decisions;
 // Agents co-editing deliverables, and a person's edits waking their threads.
 pub mod deliverable_providers;
 pub mod deliverables;
+pub mod desktop_control;
 pub mod cards;
 pub mod dictation;
 // Local models kept loaded between recordings: Parakeet's worker over
@@ -1621,7 +1622,7 @@ impl Hub {
 
         // Updates: the rollout in waves, the release files relayed to
         // nodes, the hub's own update.
-        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms);
+        let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms).with_desktop(config.desktop_control.clone());
         fleet.attach(record.clone(), &nodes);
         nodes.set_fleet(fleet.clone());
         let _ = places.fleet.set(fleet.clone());
@@ -1838,6 +1839,13 @@ impl Hub {
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);
                 let serving = clients::Clients::start(listen, needs, way.lines.clone(), &config.app_version, offered.clone(), Some(fleet.clone()), ids, direct.clone(), Some(way.streams.clone()), Some(way.remote_mcp_oauth.clone()), origins::Origins::new(Some(record.clone())), way.screens_vnc.clone()).await?;
                 let _ = std::fs::write(config.data.join(CLIENTS_ADDRESS_FILE), serving.address().to_string());
+                // Held weakly: the feed holds the way in, which holds the fleet.
+                let feed = serving.feed.downgrade();
+                fleet.desktop.announce_with(move |version| {
+                    if let Some(feed) = feed.upgrade() {
+                        feed.stop_for_update(version);
+                    }
+                });
                 Some(Arc::new(serving))
             }
             None => None,
@@ -2210,6 +2218,9 @@ impl Hub {
             let rolling = fleet::run(fleet.clone());
             stop_on_demotion.push(rolling.abort_handle());
             tasks.push(rolling);
+            let following = desktop_control::run(fleet.clone(), record.clone());
+            stop_on_demotion.push(following.abort_handle());
+            tasks.push(following);
         }
         // The leader alone reaps metered sessions, and its stops end with a
         // demotion (NI-P4).

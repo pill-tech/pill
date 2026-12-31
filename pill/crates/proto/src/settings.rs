@@ -1066,6 +1066,20 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
         "consult.pause",
         "a client's Pause on a consult's card: a thread pauses its own consult with `consult_model` (`action: \"pause\"`), which answers what it said so far",
     ),
+    // The desktop app restarted into its update: it ends every turn on that
+    // machine, the caller's own among them, so his press alone does it.
+    (
+        "fleet.desktop_restart",
+        "the owner's Restart on the desktop app that runs the hub: it stops the hub and every thread on its machine, the caller's too",
+    ),
+    (
+        "fleet.desktop_update",
+        "the owner's Update on the desktop app that runs the hub: once it is ready the app restarts by itself, and stops every thread on its machine",
+    ),
+    (
+        "fleet.desktop_cancel_restart",
+        "the owner's Cancel on the restart the desktop app that runs the hub counts down to",
+    ),
     // Secrets pasted, and trusting a machine's key or the hub's move.
     (
         "account.finish_sign_in",
@@ -3259,6 +3273,9 @@ mod tests {
             "sidebar_page.ready_ack",
             "sidebar_page.report_error",
             "consult.pause",
+            "fleet.desktop_restart",
+            "fleet.desktop_update",
+            "fleet.desktop_cancel_restart",
             "mcp_server.add",
         ] {
             assert!(human_only(name) && !offered_to_threads(name, crate::Caller::Member), "{name} is the member's alone");

@@ -86,6 +86,18 @@ html[data-u-at="phone"] .us-page .popts.sub {
   border-radius: var(--u-r-window);
   background: var(--u-panel);
 }
+/* The desktop app's notes are the last row of the update they stand under: one surface, rounded at its two ends. */
+html[data-u-at="phone"] .us-page .us-rows:has(+ .upd-n) {
+  padding-bottom: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+html[data-u-at="phone"] .us-page .us-rows + .upd-n {
+  padding-top: 0;
+  padding-bottom: 4px;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
 /* In a confirm the sheet is the surface: what stops stands on its edges. Auto-settle's Amount and Unit the same, on the
    edges its title, its refusal and Save stand on. */
 html[data-u-at="phone"] :is(.u-confirm, .pcf) .us-rows.us-stops,

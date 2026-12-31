@@ -341,6 +341,8 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     // The master key leaves the environment while the process still has one
     // thread: nothing the hub starts can inherit it.
     config.master_key = keys::kek::take_env()?;
+    // So does the desktop app's server and its token.
+    config.desktop_control = pill_hub::desktop_control::take_env();
     // The status pipe and the clients' socket of the watchdog that started
     // it, if one did: out of the environment before a second thread.
     pill_hub::phase::init_from_env();

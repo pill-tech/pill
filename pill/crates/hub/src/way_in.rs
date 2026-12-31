@@ -1769,6 +1769,13 @@ impl WayIn {
         if is_mcp_server_command(&envelope.command) && envelope.actor.member().is_none() {
             return Err(Rejected::MembersOnly { command: envelope.command.name().to_owned() });
         }
+        // The desktop app updated, restarted into its update or held back from
+        // it: asked of the app by the hub, never applied. The owner's own press
+        // alone, so nobody else's is asked of him either: refused before
+        // anything is looked at.
+        if let Some(press) = crate::desktop_control::Press::of(&envelope.command) {
+            return built_on_heap(|| self.desktop_press(press, &envelope.actor)).await.map(|done| Applying::Answered(Box::new(done)));
+        }
         // Folder access is a thread's to ask for only where the app shows it
         // (`crate::tools::FOLDER_ACCESS_FEATURE`): the member's own is taken
         // whatever this hub says.
@@ -2072,6 +2079,31 @@ impl WayIn {
             return built_on_heap(|| self.keep_pasted(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         Ok(Applying::Onward(Box::new(envelope)))
+    }
+
+    /// `fleet.desktop_restart`: the desktop app that runs this hub quits into
+    /// the update it has ready and opens again, the hub with it.
+    /// `fleet.desktop_update`: it downloads the one it found first, and goes in
+    /// by itself half a minute after; `fleet.desktop_cancel_restart`: it does
+    /// not. The workspace's owner alone: a thread's would end the turn it is
+    /// sent from, and every other on the machine.
+    async fn desktop_press(&self, press: crate::desktop_control::Press, actor: &Actor) -> Result<Applied, Rejected> {
+        use crate::desktop_control::Refused;
+        if !matches!(actor, Actor::Member { .. }) {
+            return Err(Rejected::MembersOnly { command: press.command().to_owned() });
+        }
+        if crate::registry::is_other_member(&self.record, actor).await.map_err(|error| Rejected::Failed { error })? {
+            return Err(Rejected::not_allowed("only the workspace's owner updates or restarts the desktop app"));
+        }
+        let Some(fleet) = self.places.fleet.get() else { return Err(Rejected::invalid(press.not_desktop())) };
+        match fleet.desktop.press(press).await {
+            Ok(version) => {
+                eprintln!("pill-hub: the owner {} ({version})", press.said());
+                Ok(Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })
+            }
+            Err(Refused::No(why)) => Err(Rejected::invalid(why)),
+            Err(Refused::Failed(why)) => Err(Rejected::Failed { error: why }),
+        }
     }
 
     /// A profile removed, or a connection with its profiles: once kept, each
