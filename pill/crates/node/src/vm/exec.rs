@@ -4469,7 +4469,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_windows_guest_links_a_harnesss_sessions_to_the_scratch_folder() {
-        use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("pill-kept-{}", uuid::Uuid::new_v4().simple()));
         let (tmp, bin, given) = (base.join("t m'p"), base.join("bin"), base.join("t m'p/pill-codex-home-1"));
         for dir in [&tmp, &bin, &given] {
@@ -4477,8 +4476,7 @@ mod tests {
         }
         std::fs::write(given.join("config.toml"), "model = \"m\"\n").unwrap();
         for (name, says) in [("claude", "ls \"$HOME/.claude/projects/\"; echo x > \"$HOME/.claude/projects/$1.jsonl\""), ("codex", "cat \"$CODEX_HOME/config.toml\"; ls \"$CODEX_HOME/sessions/\"; echo x > \"$CODEX_HOME/sessions/$1.jsonl\"; touch \"$CODEX_HOME/its-own\"; echo x > \"$CODEX_HOME/generated_images/$1.png\"")] {
-            std::fs::write(bin.join(name), format!("#!/bin/sh\n{says}\n")).unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_files::write_executable(&bin.join(name), format!("#!/bin/sh\n{says}\n"));
         }
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let run = |vm: &str, argv: &[&str]| {

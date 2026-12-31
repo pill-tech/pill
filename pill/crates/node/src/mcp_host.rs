@@ -3558,7 +3558,6 @@ done
     /// A node's data folder with it installed and `alice` signed in, a
     /// runner whose MCP servers are `host`'s, and the accounts' file.
     pub(crate) fn signed_in(host: &Arc<McpHost>) -> (crate::integrations::Runner, PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("pill-mcp-host-accounts-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let data = std::fs::canonicalize(&dir).unwrap().join("data");
@@ -3566,8 +3565,7 @@ done
         let runner = crate::integrations::Runner { mcp: Some(Arc::downgrade(host)), ..crate::integrations::Runner::of_data(&data) };
         std::fs::create_dir_all(runner.bin()).unwrap();
         let program = runner.bin().join("ex-accounts");
-        std::fs::write(&program, SERVER).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_files::write_executable(&program, SERVER);
         let accounts = runner.profile_dir("example", "work").unwrap().join("ex/accounts");
         std::fs::create_dir_all(accounts.parent().unwrap()).unwrap();
         std::fs::write(&accounts, "alice ").unwrap();

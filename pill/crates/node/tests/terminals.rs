@@ -607,7 +607,6 @@ async fn a_flood_on_a_slow_line_lags_and_recovers_cleanly() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_machines_clipboard_is_read_only_while_remote_commands_are_on() {
-    use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new("terminals-clipboard");
     let hub = Hub::start().await;
     std::fs::create_dir_all(scratch.dir.join("home")).unwrap();
@@ -617,8 +616,7 @@ async fn a_machines_clipboard_is_read_only_while_remote_commands_are_on() {
     std::fs::create_dir_all(&bin).unwrap();
     let (started, held) = (scratch.dir.join("started"), scratch.dir.join("held"));
     let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\n[ -f '{held}' ] || {{ echo \"Error: Can't open display: private\" >&2; exit 1; }}\nexec cat '{held}'\n", started.display(), held = held.display());
-    std::fs::write(bin.join("xclip"), script).unwrap();
-    std::fs::set_permissions(bin.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&bin.join("xclip"), script);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let _node = NodeProcess::start(&scratch.dir, &hub.address(), free_port(), &[("PATH", path.as_str()), ("DISPLAY", ":97"), ("WAYLAND_DISPLAY", "")]);
     hub.hellos(1, SOON).await;

@@ -654,7 +654,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_windows_guests_home_is_on_the_vms_own_disk() {
-        use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("pill-guest-{}", uuid::Uuid::new_v4().simple()));
         let (tmp, bin, disk) = (base.join("t m'p"), base.join("bin"), base.join("disk"));
         for made in [&tmp, &bin, &disk] {
@@ -662,8 +661,7 @@ mod tests {
         }
         let scratch = tmp.to_str().unwrap();
         let vars: BTreeMap<String, String> = [("AGY_LLM_GATEWAY_API_KEY", "turn-token"), ("AGY_LLM_GATEWAY_URL", "http://100.64.0.9:8790")].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
-        std::fs::write(bin.join("antigravity"), "#!/bin/sh\ncat \"$3/antigravity-acp/settings.json\"; echo x >> \"$3/antigravity-cli/brain/kept\"; echo; cat \"$3/antigravity-cli/brain/kept\"\n").unwrap();
-        std::fs::set_permissions(bin.join("antigravity"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_files::write_executable(&bin.join("antigravity"), "#!/bin/sh\ncat \"$3/antigravity-acp/settings.json\"; echo x >> \"$3/antigravity-cli/brain/kept\"; echo; cat \"$3/antigravity-cli/brain/kept\"\n");
         let mut last = String::new();
         for run in 1..=2 {
             let (plan, guest) = plan_with_home(&["antigravity", "acp", "--gemini-dir", r"C:\Users\ada\homes\agy"].map(str::to_owned), &vars, scratch, None, true);
@@ -838,10 +836,8 @@ mod tests {
         std::fs::write(&kept, "kept").unwrap();
         // Says its build, or how it was started.
         let muse = |says: &str| {
-            use std::os::unix::fs::PermissionsExt;
             let program = format!("#!/bin/sh\n[ \"$1\" = --version ] && {{ {says}; exit 0; }}\necho \"$* policy=${{{MUSE_POLICY_ENV}-unset}}\"\n");
-            std::fs::write(bin.join("muse"), program).unwrap();
-            std::fs::set_permissions(bin.join("muse"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_files::write_executable(&bin.join("muse"), program);
         };
         let started = |argv: &[&str]| {
             let tmp = tmp.to_str().unwrap();
