@@ -1328,7 +1328,7 @@ impl RunHook for Shared {
         // never every request refused with nothing of why.
         settings::check_pi_extension_wire(&settings, table, model.as_deref(), mode)?;
         settings::prepare_home(table, &paths)?;
-        // Antigravity's, Codex's and OpenCode's home of the mode with it
+        // Antigravity's, Codex's, OpenCode's and Muse's home of the mode with it
         // ([`settings::prepare_mode_home`]).
         settings::write_files(&settings, Some((harness, mode)), &paths)?;
         // The hub keeps the skills (Slice 2): once its hub gives turns
