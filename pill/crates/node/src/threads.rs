@@ -401,8 +401,10 @@ pub struct Threads {
     /// it stands.
     kept_for_step: Mutex<HashSet<ThreadId>>,
     /// Threads whose running turn the hub asked to stop, until the turn's end
-    /// is read.
-    stop_asked: Mutex<HashSet<ThreadId>>,
+    /// is read, or a later run's start ([`Threads::session_started`]). With
+    /// it, where the run journal stood once the stop was over and the engine
+    /// had no run of the thread left ([`Threads::stop_over`]).
+    stop_asked: Mutex<HashMap<ThreadId, Option<u64>>>,
     /// The rules each thread's last turn was given to say on every turn
     /// (`StartTurn::turn_rules`): a steer that starts the next turn itself,
     /// after the last one ended, says them too.
@@ -562,7 +564,7 @@ impl Threads {
             leaving: Mutex::new(HashSet::new()),
             stranded: Mutex::new(HashMap::new()),
             kept_for_step: Mutex::new(HashSet::new()),
-            stop_asked: Mutex::new(HashSet::new()),
+            stop_asked: Mutex::new(HashMap::new()),
             turn_rules: Mutex::new(HashMap::new()),
             deferred: Mutex::new(HashMap::new()),
             giving: Mutex::new(HashMap::new()),
@@ -706,17 +708,45 @@ impl Threads {
 
     /// The hub asked for the thread's running turn to stop.
     pub fn ask_stop(&self, thread: &ThreadId) {
-        Self::flag(&self.stop_asked, thread, true);
+        self.stops_asked().insert(thread.clone(), None);
+    }
+
+    /// The stop asked of the thread is over and the engine has no run of it
+    /// left, its journal's last event being `journal`. The stopped turn's end
+    /// may still be read, or come after `journal`; but it may never come: a
+    /// start retry the stop overtook journals none once a newer run has the
+    /// chat.
+    pub fn stop_over(&self, thread: &ThreadId, journal: u64) {
+        if let Some(over) = self.stops_asked().get_mut(thread) {
+            *over = Some(journal);
+        }
+    }
+
+    /// A session of the thread started, as its journal's event `seq` says.
+    /// After a stop was over, it is a later run's: the stopped turn has no
+    /// end to come, and the next end is not one the hub asked for. Whether it
+    /// was so.
+    fn session_started(&self, thread: &ThreadId, seq: u64) -> bool {
+        let mut asked = self.stops_asked();
+        let later = asked.get(thread).is_some_and(|over| over.is_some_and(|journal| seq > journal));
+        if later {
+            asked.remove(thread);
+        }
+        later
     }
 
     /// Whether the hub asked for the thread's turn to stop, and no end has
     /// answered it yet. Looked at only: the end that answers it takes it.
     fn stop_pending(&self, thread: &ThreadId) -> bool {
-        Self::has(&self.stop_asked, thread)
+        self.stops_asked().contains_key(thread)
     }
 
     fn take_stop_asked(&self, thread: &ThreadId) -> bool {
-        self.stop_asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread)
+        self.stops_asked().remove(thread).is_some()
+    }
+
+    fn stops_asked(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Option<u64>>> {
+        self.stop_asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn flag(set: &Mutex<HashSet<ThreadId>>, thread: &ThreadId, on: bool) {
@@ -3626,6 +3656,10 @@ impl Senders for Who<'_> {
         self.node.threads.take_stop_asked(self.thread)
     }
 
+    fn session_started(&self, seq: u64) -> bool {
+        self.node.threads.session_started(self.thread, seq)
+    }
+
     fn run_grant(&self) -> Option<pill_proto::wire::TurnGrant> {
         crate::grants::active_turn_grant(self.chat)
     }
@@ -4622,6 +4656,42 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     Threads::flag(&node.threads.busy, &thread, false);
     take_unconfirmed(node, &thread);
     Ok(false)
+}
+
+#[cfg(test)]
+mod stop_asked {
+    use super::*;
+
+    /// A stop is the next end's, whatever the journal says before it, until
+    /// it is over: then a session that starts is a later run's, and takes the
+    /// stop with it. One said before the stop was over, read late, does not,
+    /// nor does the journal's word on a turn stopped since.
+    #[test]
+    fn a_stop_goes_with_the_first_session_to_start_once_it_is_over() {
+        let threads = Threads::new();
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        threads.stop_over(&thread, 3);
+        assert!(!threads.stop_pending(&thread), "none asked: none over");
+
+        threads.ask_stop(&thread);
+        assert!(!threads.session_started(&thread, 5));
+        assert!(threads.stop_pending(&thread), "the turn stopped as it started");
+        threads.stop_over(&thread, 6);
+        assert!(!threads.session_started(&thread, 6));
+        assert!(threads.take_stop_asked(&thread), "its own start, read late: its end is still the stop's");
+        assert!(!threads.take_stop_asked(&thread), "taken once");
+
+        threads.ask_stop(&thread);
+        threads.stop_over(&thread, 6);
+        assert!(threads.session_started(&thread, 7));
+        assert!(!threads.take_stop_asked(&thread), "a later run's start: its end is its own");
+
+        threads.ask_stop(&thread);
+        threads.stop_over(&thread, 6);
+        threads.ask_stop(&thread);
+        assert!(!threads.session_started(&thread, 7));
+        assert!(threads.take_stop_asked(&thread), "the later run stopped too");
+    }
 }
 
 #[cfg(test)]

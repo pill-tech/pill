@@ -5690,6 +5690,15 @@ async fn interrupt(node: &Arc<Node>, order: ThreadOrder) -> anyhow::Result<()> {
         }
         return Err(err);
     }
+    // With no run left, the turn stopped may have no end to come, and a
+    // session that starts from here is a later run's. Read before the look
+    // for a run, so nothing of a later one is counted in.
+    let journal = node.engine.journal_tail(&row.chat);
+    if let Some(journal) = journal
+        && !node.engine.has_process(&row.chat)
+    {
+        node.threads.stop_over(&row.thread, journal.unwrap_or(0));
+    }
     threads::note(node, &row.thread, threads::Note::Look);
     // Stopped means the turn and everything the turn started.
     if let Some(turn) = turn {
@@ -13805,6 +13814,143 @@ mod tests {
             assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap()), (true, cut), "run {ran}");
             assert!(node.live_turns().unwrap().is_empty(), "run {ran}: its hello says it runs none");
             assert!(node.store().turns_not_ended(thread).unwrap().is_empty(), "run {ran}");
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A harness whose first start fails as a busy CLI's does, so the engine
+    /// starts it again. That retry is held, once, where its first run is off
+    /// the engine's list and its next is not on it yet, until `go`. Every
+    /// start after opens a session, at work until it is interrupted.
+    struct BusyOnce {
+        node: std::sync::Weak<Node>,
+        chat: String,
+        starts: std::sync::atomic::AtomicUsize,
+        held: std::sync::atomic::AtomicBool,
+        go: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for BusyOnce {
+        fn id(&self) -> zeron_engine::HarnessId {
+            zeron_engine::HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Busy once"
+        }
+        fn supports_steering(&self) -> bool {
+            true
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::StepBoundary
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[zeron_proto::ReasoningLevel::Medium]
+        }
+        // Asked of every run on its way to the list, off the engine's own tasks.
+        fn executable_path(&self) -> Option<std::path::PathBuf> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let between_runs = self.starts.load(SeqCst) == 1 && self.node.upgrade().is_some_and(|node| !node.engine.has_process(&self.chat));
+            // Let go of before the wait: the next message's run asks here too.
+            let go = if between_runs { self.go.lock().unwrap().take() } else { None };
+            if let Some(go) = go {
+                self.held.store(true, SeqCst);
+                let _ = go.recv_timeout(Duration::from_secs(60));
+            }
+            None
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(Vec::new())
+        }
+        async fn run(&self, request: zeron_proto::RunRequest, controls: zeron_harness::RunControls) -> Result<futures::stream::BoxStream<'static, Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>>, zeron_harness::HarnessError> {
+            use futures::StreamExt;
+            if self.starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Err(zeron_harness::HarnessError::Io(std::io::ErrorKind::ResourceBusy.into()));
+            }
+            let began = zeron_proto::AgentEvent::SessionStarted { harness: zeron_engine::HarnessId::Mock, model: "mock".into(), tools: Vec::new(), cwd: request.cwd, session_id: uuid::Uuid::new_v4().to_string(), assistant_message_id: uuid::Uuid::new_v4().to_string() };
+            let ends = async move {
+                controls.interrupt.cancelled().await;
+                Ok(zeron_proto::AgentEvent::Done { status: zeron_proto::DoneStatus::Interrupted, result: None, error: None, session_id: None })
+            };
+            Ok(futures::stream::iter([Ok(began)]).chain(futures::stream::once(ends)).boxed())
+        }
+    }
+
+    /// A Stop that finds a start retry between its runs may get no end: a
+    /// message sent since has the chat by the time the retry gives up. That
+    /// message's turn, cut, is cut, not stopped by the member, and its message
+    /// runs again when asked for; stopped itself, it is stopped. Where the
+    /// retry gives up first, its end is the Stop's, and the next turn's is its
+    /// own all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_whose_turn_never_ends_is_not_the_next_turns() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let place = crate::node::test_node::Place::new("stop-with-no-end");
+        let node = place.node().await;
+        for (next_first, stopped) in [(true, false), (true, true), (false, false)] {
+            let case = format!("next first: {next_first}, stopped: {stopped}");
+            let row = place.thread(node.store(), "stopped", None);
+            let thread = &row.thread;
+            let (go, held) = std::sync::mpsc::channel();
+            let harness = Arc::new(BusyOnce { node: Arc::downgrade(&node), chat: row.chat.clone(), starts: 0.into(), held: false.into(), go: std::sync::Mutex::new(Some(held)) });
+            node.engine.register_harness(harness.clone());
+            let mut ids = pill_proto::IdGen::new();
+            let order = |message: &str, turn: TurnId| {
+                let mut order = StartTurn { ask_before: Some(pill_proto::wire::AskBefore::Nothing), ..machine_turn(&row) };
+                order.id = format!("turn:{thread}:{turn}:{message}");
+                order.message.id = message.into();
+                order
+            };
+
+            start(&node, order("m1", ids.id(1)), None).await.unwrap();
+            until(&format!("{case}: the retry is between its runs"), || harness.held.load(SeqCst)).await;
+            assert!(node.engine.turn_running(&row.chat) && !node.engine.has_process(&row.chat), "{case}: the premise");
+            interrupt(&node, ThreadOrder { id: "stop-1".into(), thread: thread.clone() }).await.unwrap();
+            until(&format!("{case}: the stop is over"), || !node.threads.stopping(thread)).await;
+            assert!(ends_said(&node, thread).is_empty(), "{case}: no end yet");
+
+            if !next_first {
+                go.send(()).unwrap();
+                until(&format!("{case}: the retry ends its turn"), || turns_over(&node, thread) == (1, false)).await;
+                assert!(ends_said(&node, thread)[0].contains(r#""how":"stopped""#), "{case}: {:?}", ends_said(&node, thread));
+            }
+            start(&node, order("m2", ids.id(2)), None).await.unwrap();
+            // Its message its own, whether shown before its session started or after.
+            let has = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap().in_turn;
+            until(&format!("{case}: the next turn is under way"), || harness.starts.load(SeqCst) == 2 && turns_over(&node, thread).1 && has().contains(&"m2".to_owned())).await;
+            if next_first {
+                go.send(()).unwrap();
+            }
+            let over = usize::from(!next_first);
+            assert_eq!(turns_over(&node, thread), (over, true), "{case}");
+
+            if stopped {
+                interrupt(&node, ThreadOrder { id: "stop-2".into(), thread: thread.clone() }).await.unwrap();
+            } else {
+                assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{case}: ended under it");
+            }
+            until(&format!("{case}: the next turn is over"), || turns_over(&node, thread) == (over + 1, false)).await;
+            let said = ends_said(&node, thread).pop().unwrap();
+            let how = if stopped { r#""how":"stopped""# } else { r#""how":"cut""# };
+            assert!(said.contains(how), "{case}: {said}");
+            // Marked to run again just after its end is kept.
+            for _ in 0..100 {
+                if node.store().may_run_again(thread, "m2").unwrap() != stopped {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(node.store().may_run_again(thread, "m2").unwrap(), !stopped, "{case}");
+            assert_eq!(harness.starts.load(SeqCst), 2, "{case}: the retry never started");
+            if stopped {
+                continue;
+            }
+            // Cut, it is asked for again, and runs.
+            until(&format!("{case}: the engine is done with it"), || !node.engine.turn_running(&row.chat)).await;
+            start(&node, order("m2", ids.id(3)), None).await.unwrap();
+            until(&format!("{case}: it runs again"), || harness.starts.load(SeqCst) == 3 && turns_over(&node, thread) == (over + 1, true)).await;
+            assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{case}: ended again");
+            until(&format!("{case}: it is over again"), || turns_over(&node, thread) == (over + 2, false)).await;
         }
         node.engine.shutdown().await;
     }

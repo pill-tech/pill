@@ -7619,8 +7619,11 @@ impl Inner {
     ///
     /// A run that took the chat before (a message sent after the Stop, while
     /// the retry was on its way) has all of it already. Nothing is written
-    /// then, as at every other end of a run the chat has moved on from: the
-    /// next end journaled is that run's, and so is a shutdown's mark.
+    /// then: the next end journaled is to be that run's, and so is a
+    /// shutdown's mark. A failed start's exits check who has the chat too.
+    /// `drive_run`'s event loop does not: a run that outlives
+    /// [`SessionsEngine::terminate`]'s wait still journals its events, its
+    /// late `Done` with them, among the newer run's.
     fn abandon_retry(
         &self,
         runs: MutexGuard<'_, HashMap<String, RunHandle>>,
