@@ -686,6 +686,8 @@ const SANDBOX_START_TRANSIENT: &[&str] = &[
     "insufficient_capacity",
     "no_ready_machine",
     "out of capacity",
+    // Stopped again, by no member, as it was woken.
+    crate::sandbox_links::STOPPED_WHILE_REACHED,
     // A stop under way that outlasted the wake asked for: it wakes once
     // stopped. Never `sandbox_paused`, which waits for someone.
     "sandbox_stopping",
@@ -3738,6 +3740,8 @@ mod tests {
             "resume: boat.dev could not be reached: no answer within 25 s",
             "Boat has no room to wake this thread's sandbox now: no other thread's sandbox there is idle to put to sleep (full). It stays asleep and wakes with a later turn.",
             "Boat is busy and cannot wake this thread's sandbox now (rate limited). It stays asleep and wakes with a later turn.",
+            // Stopped again by its provider's operator as it was woken.
+            "Proxmox Threads 1's sandbox stopped while being reached. It stays asleep and wakes with a later turn.",
             "Home Sandbox is at capacity",
             "endpoint: 503 Service Unavailable",
             "create: the plugin did not answer in time",
@@ -3760,6 +3764,8 @@ mod tests {
         let permanent = [
             "auth: create: 401 unauthorized: the key was refused",
             "create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: create: HTTP 403 Forbidden",
+            "Proxmox Threads 1: resume: HTTP 403",
             "create: 404",
             "create: 402 Payment Required",
             "create: invalid api key",
