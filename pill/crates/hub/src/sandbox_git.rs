@@ -475,8 +475,9 @@ base64 -d > "$d/$1"
 /// can clean up after, it ends as a shell says that signal (128 and it), so
 /// it reads as cut off, not as failed of its own (the `)` on a line of its
 /// own in those traps is for bash 5.2 as `sh`, which without one loses a
-/// signal that waits as it comes to a `$(...)`; every shell exits before it
-/// reads that line). Where Git has no `user.name` or
+/// signal that waits as it comes to a `$(...)`; most shells exit before they
+/// read that line, but zsh as `sh` reads the whole trap as it is set and
+/// refuses it, so there it is set on one line). Where Git has no `user.name` or
 /// `user.email` for it, each missing one is set in the repository alone to
 /// the person's identity `$5`/`$6` ([`identity_of`]); the email to its
 /// `HEAD`'s author's instead where that is the same no-reply address, or it
@@ -516,11 +517,11 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 129
-)' HUP
+)' HUP 2>/dev/null || trap 'exit 129' HUP
 trap 'exit 130
-)' INT
+)' INT 2>/dev/null || trap 'exit 130' INT
 trap 'exit 143
-)' TERM
+)' TERM 2>/dev/null || trap 'exit 143' TERM
 # What an earlier try, killed as it cleaned up, left aside.
 rm -rf "$mine".pill-gone.* "$mine".pill-new.* || true
 # Whether process $1 runs, and was sent $2: never for no process, or
@@ -649,11 +650,11 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 129
-)' HUP
+)' HUP 2>/dev/null || trap 'exit 129' HUP
 trap 'exit 130
-)' INT
+)' INT 2>/dev/null || trap 'exit 130' INT
 trap 'exit 143
-)' TERM
+)' TERM 2>/dev/null || trap 'exit 143' TERM
 g() { git -c safe.directory="$dest" -C "$dest" "$@"; }
 if [ -n "$name" ]; then
   if [ -e "$mark" ] || [ "$(cat "$dest/.git/pill-seeded")" != "$base" ] || [ "$(g rev-parse --verify HEAD)" != "$base" ]; then
@@ -7266,7 +7267,7 @@ PATH="$CUT_PATH" exec rm "$@"
     /// A signal that waits as the shell comes to a `$(...)` ends a checkout,
     /// and an update, as any other does: its own exit code, nothing said, what
     /// it was sent removed. Bash 5.2, as `sh` too, lost it where the trap was
-    /// one line.
+    /// one line; zsh as `sh` refuses the trap that is not.
     #[cfg(unix)]
     #[test]
     fn a_signal_that_waits_as_a_substitution_is_read_still_ends_a_checkout_and_an_update() {
@@ -7275,15 +7276,19 @@ PATH="$CUT_PATH" exec rm "$@"
         let seed = home.join(".pill/seed");
         std::fs::create_dir_all(&seed).unwrap();
         std::fs::create_dir_all(&w).unwrap();
-        let bash_as_sh = root.join("sh");
-        let mut shells: Vec<&str> = ["sh", "dash", "bash"].into_iter().filter(|shell| std::process::Command::new(shell).args(["-c", ":"]).output().is_ok()).collect();
-        if shells.contains(&"bash") {
-            let bash = ok(std::process::Command::new("sh").args(["-c", "command -v bash"]).output().unwrap());
-            std::os::unix::fs::symlink(bash, &bash_as_sh).unwrap();
-            shells.push(bash_as_sh.to_str().unwrap());
+        let mut shells: Vec<String> = ["sh", "dash", "bash"].into_iter().filter(|shell| std::process::Command::new(shell).args(["-c", ":"]).output().is_ok()).map(str::to_string).collect();
+        // Bash and zsh each as `sh` too, where they are here.
+        for shell in ["bash", "zsh"] {
+            let at = std::process::Command::new("sh").args(["-c", &format!("command -v {shell}")]).output().unwrap();
+            if at.status.success() {
+                let as_sh = root.join(format!("as-{shell}/sh"));
+                std::fs::create_dir_all(as_sh.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(String::from_utf8_lossy(&at.stdout).trim(), &as_sh).unwrap();
+                shells.push(as_sh.to_str().unwrap().to_string());
+            }
         }
-        const LAST: &str = ")' TERM\n";
-        for shell in shells {
+        const LAST: &str = "trap 'exit 143' TERM\n";
+        for shell in &shells {
             for (what, script, args) in [("checkout", CHECKOUT, [w.to_str().unwrap(), ".", URL, "s.tar", "", ""]), ("update", UPDATE, [w.to_str().unwrap(), ".", "s.tar", "base", "head", ""])] {
                 for (signal, code) in [("HUP", 129), ("INT", 130), ("TERM", 143)] {
                     std::fs::write(seed.join("s.tar"), "sent").unwrap();

@@ -229,10 +229,11 @@ pub const PACK_SIGNALLED_TERM: i32 = 143;
 /// The traps a pack's line and an unpack's end on a signal by. The `)` on a
 /// line of its own is for bash 5.2, which a machine's `sh` may be: a signal
 /// that waits as it comes to a `$(...)` has it read the trap up to a `)`,
-/// and without one the signal is lost. Every shell exits before it reads
-/// that line.
+/// and without one the signal is lost. Most shells exit before they read
+/// that line, but zsh, which a machine's `sh` may be too, reads the whole
+/// trap as it is set and refuses it: there each is set on one line.
 fn signal_traps() -> String {
-    format!("trap 'exit {PACK_SIGNALLED_HUP}\n)' HUP; trap 'exit {PACK_SIGNALLED_INT}\n)' INT; trap 'exit {PACK_SIGNALLED_TERM}\n)' TERM; ")
+    [(PACK_SIGNALLED_HUP, "HUP"), (PACK_SIGNALLED_INT, "INT"), (PACK_SIGNALLED_TERM, "TERM")].map(|(code, signal)| format!("trap 'exit {code}\n)' {signal} 2>/dev/null || trap 'exit {code}' {signal}; ")).concat()
 }
 
 fn yes() -> bool {
@@ -5402,26 +5403,30 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         // removed by the next pack of the thread; none sooner.
         let line = pack_line(None, SELF, "a.tgz");
         assert!(line.contains(&format!("-mmin +{PACK_STALE_MINUTES} ")) && !line.contains("-mmin +720"), "{line}");
-        assert!(line.contains("trap 'exit 143\n)' TERM") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
+        assert!(line.contains("trap 'exit 143\n)' TERM 2>/dev/null || trap 'exit 143' TERM; ") && line.contains("[ \"$k\" = 1 ] || rm -f \"$a\"' EXIT"), "{line}");
     }
 
     /// A signal that waits as the shell comes to a `$(...)` ends a pack, and
     /// an unpack, as any other does: its own exit code, nothing said, nothing
-    /// left. Bash 5.2, as `sh` too, lost it where the trap was one line
-    /// ([`signal_traps`]).
+    /// left. Bash 5.2, as `sh` too, lost it where the trap was one line, and
+    /// zsh as `sh` refuses the trap that is not ([`signal_traps`]).
     #[cfg(unix)]
     #[test]
     fn a_signal_that_waits_as_a_substitution_is_read_still_ends_a_pack_and_an_unpack() {
         let pull = Pulling::new("signal-waits");
         pull.dir.write("src/a.txt", b"a");
-        let bash_as_sh = pull.dir.0.join("sh");
-        let bash = std::process::Command::new("sh").args(["-c", "command -v bash"]).output().unwrap();
-        let mut under = shells();
-        if bash.status.success() {
-            std::os::unix::fs::symlink(String::from_utf8_lossy(&bash.stdout).trim(), &bash_as_sh).unwrap();
-            under.push(bash_as_sh.to_str().unwrap());
+        let mut under: Vec<String> = shells().into_iter().map(str::to_string).collect();
+        // Bash and zsh each as `sh` too, where they are here.
+        for shell in ["bash", "zsh"] {
+            let at = std::process::Command::new("sh").args(["-c", &format!("command -v {shell}")]).output().unwrap();
+            if at.status.success() {
+                let as_sh = pull.dir.0.join(format!("as-{shell}/sh"));
+                std::fs::create_dir_all(as_sh.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(String::from_utf8_lossy(&at.stdout).trim(), &as_sh).unwrap();
+                under.push(as_sh.to_str().unwrap().to_string());
+            }
         }
-        for shell in under {
+        for shell in &under {
             for (signal, code) in [("HUP", PACK_SIGNALLED_HUP), ("INT", PACK_SIGNALLED_INT), ("TERM", PACK_SIGNALLED_TERM)] {
                 let (size, sha) = pull.archive("src", 2);
                 for (what, line) in [("pack", pack_line(None, SELF, "sandbox-job_S.tgz")), ("unpack", pull_unpack_line(None, SELF, "sandbox-job_P.pull.tgz", 2, size, &sha, &[]))] {
