@@ -6039,10 +6039,7 @@ fn board_prefix_query(words: &str) -> Option<String> {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
-    let host = |w: &str| {
-        let name = w.split(['/', ':']).next().unwrap_or(w);
-        name == "localhost" || name.trim_matches('.').contains('.')
-    };
+    let host = crate::wiki::reads_as_host;
     let term = |w: &str| match (starts(w), host(w)) {
         (true, true) => format!("(\"{w}\"* OR \"//{w}\"*)"),
         (true, false) => format!("\"{w}\"*"),

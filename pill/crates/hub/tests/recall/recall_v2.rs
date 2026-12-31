@@ -1977,8 +1977,13 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
     board_post(&hub, "docs", &worker, "reviews", "Read https://boat.dev/docs").await;
     board_post(&hub, "merge", &worker, "reviews", "store.rs needs a 3-way merge").await;
     board_post(&hub, "short", &worker, "reviews", "store.rs:3-10 opens it").await;
+    board_post(&hub, "local", &worker, "reviews", "Open http://localhost:5173/inbox").await;
+    board_post(&hub, "count", &worker, "reviews", "localhost served 51730 pages").await;
     wiki_page(&mut member, &pill, "queries", "Queries", "Built in `store.rs`, shown by `index.ts` and `app.js`.");
     wiki_page(&mut member, &pill, "layout", "Layout", "The record is `crates/record/src/store.rs`; its lantern is elsewhere.");
+    wiki_page(&mut member, &pill, "ending", "Ending", "The kestrel guard is in guard.py.");
+    wiki_page(&mut member, &pill, "hosting", "Hosting", "Read https://kite.dev/docs and https://kite.ai/start; it opens http://localhost:5173/inbox.");
+    wiki_page(&mut member, &pill, "others", "Others", "Kept in datastore.rs, store.rst and guard.pyc, by mykite.dev.");
 
     let me = Actor::Member { member: owner.clone() };
     for (query, board) in [
@@ -1995,6 +2000,10 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
         ("https://boat.dev:8080/health", vec!["Up: https://boat.dev:8080/health"]),
         ("https://boat.dev/docs", vec!["Read https://boat.dev/docs"]),
         ("https://", vec!["Read https://boat.dev/docs", "Up: https://boat.dev:8080/health"]),
+        ("localhost:5173", vec!["Open http://localhost:5173/inbox"]),
+        ("http://localhost:5173", vec!["Open http://localhost:5173/inbox"]),
+        ("http://localhost:5173/inbox", vec!["Open http://localhost:5173/inbox"]),
+        ("localhost", vec!["localhost served 51730 pages", "Open http://localhost:5173/inbox"]),
         ("部署", vec!["部署计划 is ready"]),
         ("部署 Ⓐ", vec!["部署计划 is ready"]),
     ] {
@@ -2003,10 +2012,18 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
         assert_eq!(said, board, "{query}: {found}");
     }
     for (query, pages) in [
-        ("store.rs", vec!["queries"]),
+        ("store.rs", vec!["layout", "queries"]),
+        ("src/store.rs", vec!["layout"]),
+        ("guard.py", vec!["ending"]),
+        ("kestrel guard.py", vec!["ending"]),
+        ("lantern store.rs", vec!["layout", "queries"]),
+        ("kite.dev", vec!["hosting"]),
+        ("https://kite.dev/docs", vec!["hosting"]),
+        ("kite.ai", vec!["hosting"]),
+        ("localhost:5173", vec!["hosting"]),
         ("index.ts", vec!["queries"]),
         ("app.js", vec!["queries"]),
-        ("store.rs index.ts", vec!["queries"]),
+        ("store.rs index.ts", vec!["queries", "layout"]),
         ("crates/record/src/store.rs", vec!["layout"]),
         ("lanterns", vec!["layout"]),
     ] {

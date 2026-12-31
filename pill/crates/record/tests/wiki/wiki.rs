@@ -584,6 +584,56 @@ fn memorys_wiki_search_takes_every_word_then_any_and_gives_the_sections_that_ans
     assert!(w.store.wiki_recall_search(&World::agent(&other), &p, "zephyr", 10, w.now).is_err());
 }
 
+/// Memory's search finds a page by a file it names at the end of a path, of
+/// a sentence or in marks, and by a host in a web address, never by another
+/// file or host, another project's page or an archived one.
+#[test]
+fn memorys_wiki_search_finds_files_by_their_paths_and_hosts_by_their_addresses() {
+    let mut w = World::new();
+    let p = w.project("Engineering");
+    let q = w.project("Legal");
+    let me = w.member();
+    for (slug, body) in [
+        ("bare", "It is `store.rs`."),
+        ("ending", "The guard is in store.rs."),
+        ("marked", "Read _store.rs_ first."),
+        ("path", "The record is `crates/record/src/store.rs:12`; the osprey sits there."),
+        ("styles", "Colours: web/app/main.css"),
+        ("others", "datastore.rs, src/my-store.rs, src/store.rst, storeXrs and v1.20"),
+        ("address", "Docs: https://boat.dev/docs, https://x.ai/start and http://localhost:5173/inbox"),
+        ("elsewhere", "Docs: https://myboat.dev/docs, https://max.ai/start"),
+        ("version", "Shipped in v1.2."),
+        ("old", "Was in old/store.rs"),
+    ] {
+        w.ok(me.clone(), Command::WikiWrite(write(&p, slug, "A page", body, None)));
+    }
+    w.ok(me.clone(), Command::WikiWrite(write(&q, "legal", "A page", "legal/src/store.rs", None)));
+    w.ok(me.clone(), Command::WikiArchive(on(&p, "old")));
+    let finds = |query: &str| -> Vec<String> {
+        let found = w.store.wiki_recall_search(&me, &p, query, 20, w.now).unwrap();
+        let mut slugs: Vec<String> = found["pages"].as_array().unwrap().iter().map(|page| page["slug"].as_str().unwrap().to_owned()).collect();
+        slugs.sort();
+        slugs
+    };
+    for (query, pages) in [
+        ("store.rs", vec!["bare", "ending", "marked", "path"]),
+        ("Store.rs", vec!["bare", "ending", "marked", "path"]),
+        ("src/store.rs", vec!["path"]),
+        ("crates/record/src/store.rs", vec!["path"]),
+        ("main.css", vec!["styles"]),
+        ("store.r", vec![]),
+        ("boat.dev", vec!["address"]),
+        ("boat.dev/docs", vec!["address"]),
+        ("x.ai", vec!["address"]),
+        ("localhost", vec!["address"]),
+        ("v1.2", vec!["version"]),
+    ] {
+        assert_eq!(finds(query), pages, "{query}");
+    }
+    let found = w.store.wiki_recall_search(&me, &p, "osprey store.rs", 20, w.now).unwrap();
+    assert_eq!((found["pages"][0]["slug"].as_str(), found["pages"][0]["every_word"].as_bool()), (Some("path"), Some(true)), "a path counts as the file's name: {found}");
+}
+
 #[test]
 fn a_thread_reads_and_writes_its_own_projects_wiki_alone() {
     let mut w = World::new();
