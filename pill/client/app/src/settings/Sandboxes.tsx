@@ -1660,6 +1660,16 @@ export function sandboxesTitle(path: string[]): string {
   return sandboxBook().get(`${a}/${b}`) || t("settings.sandboxes.sandbox2");
 }
 
+/**
+ * The page above one of these: one step up its path, unless that names no page of its own. "Attach a plugin" with its
+ * choice made (`add/attach/<plugin>`, `add/attach/folder`) is that page still, never one under itself, and no page is
+ * named `managed`: an integration's servers stand under the list.
+ */
+export function sandboxesUp(path: string[]): string[] {
+  if (path[0] === "add" && path[1] === "attach") return ["add"];
+  return path[0] === "managed" ? [] : path.slice(0, -1);
+}
+
 /** A list or a table: the list of providers and a provider's page (its Active table) take the wide measure (ruling 25). */
 export function sandboxesWide(path: string[]): boolean {
   return !path.length || (path.length === 1 && path[0] !== "add" && path[0] !== "managed") || isManagedPath(path);

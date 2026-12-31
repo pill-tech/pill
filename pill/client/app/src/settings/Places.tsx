@@ -36,7 +36,7 @@ import { plainWords } from "../shell/refusals";
 import { standingLine } from "../shell/desktopStanding";
 import { desktopStanding } from "../shell/Update";
 import { LanSetup, PairBox, RelayControl, TailscaleSetup, connectionOf, defaultVia, lanReady } from "./Devices";
-import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesWide } from "./Sandboxes";
+import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesUp, sandboxesWide } from "./Sandboxes";
 import { IntegrationsPart, hostedAreas } from "./Integrations";
 import { PlaceTargetPicker, useTargets } from "./PlaceTargetPicker";
 import { showPlacePicker } from "../thread/execLocation";
@@ -1392,6 +1392,7 @@ export function placesTitle(path: string[]): string {
 export const placesArea: AreaDef = {
   Area: (p) => <PlacesArea path={p.path} go={p.go} />,
   title: placesTitle,
+  up: (path) => (path[0] === "sandboxes" && path.length > 1 ? ["sandboxes", ...sandboxesUp(path.slice(1))] : path.slice(0, -1)),
   index: () => [
     { words: "hub machine pause resume turn off", name: "Hub", path: ["hub"] },
     { words: "relay pill.link tailscale local network address pairing", name: "Connection", path: ["connection"] },

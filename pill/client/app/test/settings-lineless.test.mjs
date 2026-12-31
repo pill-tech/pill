@@ -1206,6 +1206,12 @@ test("the states a page draws only sometimes, on the desktop (1440x900), a table
             await wait(200);
             await app.shot(join(SHOTS, `${name.toLowerCase().replace(/[^a-z]+/g, "-")}-${w}-${mode === "ink" ? "dark" : "light"}.png`));
           }
+          // The page above is one that is there, by its name: never the page itself again ("Page"), nor a part of the address.
+          const above = { "Agent-managed servers": "Cloud sandboxes", "A plugin's checks": "Add cloud sandboxes" }[name];
+          if (above) {
+            const crumb = await app.run(`document.querySelector('.us-page .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null`);
+            if (crumb !== above) bad.push(`${at} stands under ${J(crumb)}, want ${J(above)}`);
+          }
           // The panels the kit's list reset (.u-page ul) would leave with no inset: a row stands 12 in from both edges,
           // 16 on the phone as every panel's there, and never on the panel's top or foot (a check's row has 8 of its own);
           // the corner is a panel's, and so is the tone, never a control's.

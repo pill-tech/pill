@@ -758,6 +758,8 @@ test("Settings 14: the page names, the wide measure and the finds, as the shell 
   assert.equal(sb.sandboxesTitle(["add", "attach", "/opt/pill-sandbox-spare"]), "Attach a plugin");
   assert.equal(sb.sandboxesTitle(["add", "attach", "folder"]), "Attach a plugin");
   assert.equal(sb.sandboxesTitle(["add", "nope"]), "Not found");
+  // The page above: a choice made in Attach a plugin is that page still, and `managed` names none.
+  for (const [path, up] of [[["add"], []], [["add", "attach"], ["add"]], [["add", "attach", "folder"], ["add"]], [["add", "boat"], ["add"]], [["sbx_1"], []], [["sbx_1", "vm_1"], ["sbx_1"]], [["managed", "hetzner-cloud"], []]]) assert.deepEqual(sb.sandboxesUp(path), up, path.join("/"));
   // Before the providers are read a provider's page waits under a plain name, never "Not found".
   assert.equal(sb.sandboxesTitle(["sbx_1"]), "Provider");
   sb.noteProviders([{ id: "sbx_1", name: "Spare pool" }], true);
