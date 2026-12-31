@@ -1699,9 +1699,11 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
 
 /// The jobs queued or running since a time (bound to `?`) or before, found
 /// through the job index on [`crate::schema::JOB_ACTIVE`] among the live
-/// jobs alone.
+/// jobs alone. `+` keeps the time off the index on a job's thread and time
+/// (`schema::JOB_THREAD_AT`): with statistics, SQLite would else skip
+/// through that one, over every job there ever was.
 pub(crate) fn long_jobs_sql() -> String {
-    format!("({}) = 1 AND json_extract(body, '$.at') <= ?", crate::schema::JOB_ACTIVE)
+    format!("({}) = 1 AND +json_extract(body, '$.at') <= ?", crate::schema::JOB_ACTIVE)
 }
 
 /// The project's claims a long job holds ([`JobHeldClaim`]): one entry for
@@ -3550,8 +3552,8 @@ pub(crate) fn needs_recovery_alone(ctx: &Ctx, project: &Project, caller: Option<
 }
 
 /// The digest's stalled claims, those a long job holds and stuck items alone.
-/// `why`: why a claim's
-/// thread failed, as the caller is told it ([`WhyTold`]).
+/// `why`: why a claim's thread failed, as the caller is told it
+/// ([`WhyTold`]).
 pub(crate) fn stalled_alone(ctx: &Ctx, project: &Project, caller: Option<&dyn Fn(&ThreadId) -> bool>, why: Option<WhyTold<'_>>) -> R<StalledSection> {
     let id = &project.id;
     let (mut seen, mut behind_seen) = (AskSight::new(id, caller), BehindSight::new(id, caller));
@@ -6425,7 +6427,7 @@ mod tests {
     #[test]
     fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
         use super::{fit_lines_keeping, Line, PROTECTED_LAST};
-        assert_eq!(PROTECTED_LAST.len(), 13);
+        assert_eq!(PROTECTED_LAST.len(), 14);
         let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
         let lines = || {
             let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));

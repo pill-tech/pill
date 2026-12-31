@@ -2696,9 +2696,10 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
 /// member reads it. Never held to [`THREAD_PAGE_CAP`]: this is what a state
 /// cut to it is read on with. Each section is bounded by the record's own
 /// caps: the ledger's rows as it keeps them, 15 items to recover, 25 stalled
-/// claims, 10 a long job holds and 10 stuck items, a page of at most 50 ready items (`role`,
-/// `actionable_only`, `ready_limit` and `ready_offset` page that section
-/// alone and mean nothing to another), the project's roles and lanes.
+/// claims, 10 a long job holds and 10 stuck items, a page of at most 50
+/// ready items (`role`, `actionable_only`, `ready_limit` and `ready_offset`
+/// page that section alone and mean nothing to another), the project's roles
+/// and lanes.
 async fn answer_check_in_section(
     record: &Record,
     now: pill_proto::Millis,

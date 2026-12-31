@@ -2126,7 +2126,8 @@ impl SqliteStore {
 
     /// What other rows still wake `thread` at rest (an open ask, a pending
     /// wake for it or `item`, a queued or running job of its own or whose end
-    /// wakes it, a board watch, a live board schedule): the record's join's own rule, named, or none.
+    /// wakes it, a board watch, a live board schedule): the record's join's
+    /// own rule, named, or none.
     pub fn thread_live_wait(&self, thread: &ThreadId, item: Option<&ItemId>) -> Result<Option<&'static str>, StoreError> {
         Ok(crate::reduce::run::live_wait(&self.conn, thread, item)?)
     }

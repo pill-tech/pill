@@ -3831,8 +3831,8 @@ fn still_to_run(thread: &Thread) -> bool {
 /// What other rows still wake a thread at rest: an open ask it raised, a
 /// pending wake for it (or for `item`), a queued or running job of its own or
 /// whose end wakes it (`notify_thread`, as `check_in_ops::thread_active_work`
-/// counts one), a board watch of its, or a live board schedule it made. The first found,
-/// named; none when nothing will. Any open ask counts, blocking or not: the
+/// counts one), a board watch of its, or a live board schedule it made. The
+/// first found, named; none when nothing will. Any open ask counts, blocking or not: the
 /// hub's orphaned-claim watchdog (`SqliteStore::thread_live_wait`) leaves
 /// such a thread be. The record's join asks for blocking ones alone
 /// ([`truly_settled`]).
