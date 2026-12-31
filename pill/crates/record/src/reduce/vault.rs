@@ -212,10 +212,19 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
     if let Some(node_settings) = &a.node_settings {
         source.node_settings = node_settings.clone();
     }
-    // The owner's change mends what halted it, or what it was backing off
-    // from: it is tried again at its next slot (VS-1 P1-2).
-    // A new credential mends it as any other change does.
-    let mends = source != before || a.has_credential.is_some();
+    // A change to how it reaches its manager may mend what halted it, or what
+    // it was backing off from: it is tried again at its next slot (VS-1 P1-2),
+    // its last error told until a sync says otherwise. A new credential is one.
+    // Its name, schedule, default policy, pause or direction mends nothing: a
+    // pull is what halts it, whichever way its edits go, and the hub sets the
+    // direction itself beside a rename.
+    let mends = a.has_credential.is_some()
+        || source.mode != before.mode
+        || source.locality != before.locality
+        || source.machine_pool != before.machine_pool
+        || source.scope != before.scope
+        || source.settings != before.settings
+        || source.node_settings != before.node_settings;
     if mends && (source.status.halted || source.status.consecutive_failures > 0) {
         source.status.halted = false;
         source.status.consecutive_failures = 0;

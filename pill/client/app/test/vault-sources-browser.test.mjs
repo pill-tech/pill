@@ -976,6 +976,31 @@ test("P1-1: a login saved closes its sheet, and so does a credential, however la
   assert.deepEqual(Object.keys((await sent("vault.source_update"))[0]).sort(), ["credential", "id"]);
 });
 
+test("a source whose sign-in was refused never says Synced for an edit: a rename leaves it to its credential, a new one to a sync", async () => {
+  const head = () => run(`[document.querySelector(".vt-health").dataset.health, document.querySelector(".vt-health").textContent.trim(), document.querySelector(".vt-health").classList.contains("fault"), document.querySelector(".vt-head-a .u-btn.pri").textContent.trim()].join("|")`);
+  await open({ src: "vs_bw01" });
+  assert.equal(await head(), "halted|Sign-in refused|true|Update credential");
+  await run(`[...document.querySelectorAll('[data-vault="source-connection"] button')].find((b) => b.textContent.includes("Family Vaultwarden")).click()`);
+  assert.ok(await until(`document.querySelector(".u-sheet input")?.value === "Family Vaultwarden"`));
+  await run(`document.querySelector(".u-sheet input").select()`);
+  await type("Home vault");
+  assert.ok(await pressWords(".u-sheet", "Save"));
+  assert.ok(await until(`globalThis.__vault.workspace.vault_sources.find((s) => s.id === "vs_bw01").label === "Home vault"`), "its row is in");
+  assert.equal(await head(), "halted|Sign-in refused|true|Update credential", "as refused as it was");
+
+  await open({ src: "vs_bw01", cred: "1" });
+  await run(`(() => { const c = document.querySelector("#vt-cred-client_id"); c.focus(); return true; })()`);
+  await type("user.lab");
+  for (const k of ["client_secret", "master_password"]) {
+    await click(`.vt-cred [data-key="${k}"] textarea`);
+    await type(SECRET);
+  }
+  assert.ok(await pressWords(".vt-cred", "Save"));
+  assert.ok(await until(`globalThis.__vault.workspace.vault_sources.find((s) => s.id === "vs_bw01").status.halted === false`), "its hold is lifted");
+  assert.ok(await until(`document.querySelector(".vt-health").dataset.health === "failing"`));
+  assert.equal(await head(), "failing|Sign-in refused|true|Sync now", "not Synced before a sync says so");
+});
+
 test("P1-2: a mass removal held is said, and no sync goes out before the owner has read what goes", async () => {
   // As the hub leaves it: pulled well, not halted, no failure, its code alone.
   await open({ tab: "sources", held: "1" });

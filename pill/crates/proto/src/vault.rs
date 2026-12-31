@@ -1660,7 +1660,9 @@ pub struct VaultSourceStatus {
     /// Stopped trying on its own after an error only the owner can mend
     /// (a refused credential, a permission, a provider not supported yet, a
     /// vault its credential opens no more):
-    /// it runs again once the owner changes the source or syncs it.
+    /// it runs again once the owner syncs it, or changes how it reaches its
+    /// manager (its credential, place, machines, scope, mode or settings);
+    /// `last_error_code` stays until a sync says otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub halted: bool,
     /// Something of it kept here, a login or a change owed, cannot be read:
@@ -1684,8 +1686,8 @@ pub fn retry_backoff_ms(failures: u32) -> Millis {
 }
 
 /// Whether a sync's error code is one only the owner can mend: the
-/// scheduler stops trying on its own until the source changes or the owner
-/// syncs it.
+/// scheduler stops trying on its own until the owner changes how the source
+/// reaches its manager, or syncs it.
 pub fn error_halts(code: &str) -> bool {
     matches!(code, "bad_credential" | "needs_permission" | "not_yet_implemented" | "source_key_missing" | "share_not_found")
 }

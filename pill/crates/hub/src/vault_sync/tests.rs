@@ -721,11 +721,18 @@ async fn a_failing_source_backs_off_and_a_refused_credential_halts() {
     assert!(matches!(synced.output, Output::VaultSynced { error: Some(ref e), .. } if e == "bad_credential"), "{:?}", synced.output);
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(status.halted && status.consecutive_failures == 2, "{status:?}");
-    // The owner mends it: halt and failures cleared, due again.
+    // A rename mends nothing: halted as it was, and not tried again.
+    h.owner("vault.source_update", json!({ "id": id, "label": "Proton (work)" })).await.unwrap();
+    h.hub.way.vault_sync_tick().await;
+    let renamed = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!((renamed.label.as_str(), renamed.status), ("Proton (work)", status));
+    // The owner mends it: halt and failures cleared, due again; why it halted
+    // is told until a sync goes through.
     proton.vault.lock().unwrap().fail_with = None;
     h.owner("vault.source_update", json!({ "id": id, "credential": "pat-new-0123456789" })).await.unwrap();
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(!status.halted && status.consecutive_failures == 0, "{status:?}");
+    assert_eq!(status.last_error_code.as_deref(), Some("bad_credential"));
     h.hub.way.vault_sync_tick().await;
     let status = h.workspace().await.vault_sources.iter().find(|s| s.id == id).unwrap().status.clone();
     assert!(status.last_pull_at.is_some() && status.last_error_code.is_none(), "{status:?}");
