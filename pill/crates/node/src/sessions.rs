@@ -1569,19 +1569,21 @@ impl Extra {
     }
 }
 
+/// Why a walk told to stop ([`walk_in`]) found nothing.
+const STOPPED: &str = "the folder was not gone through in time";
+
 /// How many sessions a folder besides a harness's own holds, their bytes and
 /// when the newest was written, by the files' names and sizes alone: no file
-/// is opened. No folder is listed past `until`.
+/// is opened. No folder is listed and no file looked at past `until`: whoever
+/// asked has gone, and the thread it runs on is one of a few
+/// ([`crate::fs_probe::MAX_HELD`]).
 pub(crate) fn count_extra(shape: &SessionShape, root: &Path, placed: &HashSet<PathBuf>, extra: Option<&Extra>, until: std::time::Instant) -> anyhow::Result<(u64, u64, Option<i64>)> {
-    let lister = |dir: &Path| {
-        if std::time::Instant::now() >= until {
-            return Err(std::io::ErrorKind::TimedOut.into());
-        }
-        crate::folders::system(dir)
-    };
-    let walked = walk_in(Kind::Shape(shape), root, placed, extra, &lister, sized_at)?;
+    let late = || std::time::Instant::now() >= until;
+    // Asked here too: an interrupted listing is tried again, not past `until`.
+    let lister = |dir: &Path| if late() { Err(std::io::ErrorKind::TimedOut.into()) } else { crate::folders::system(dir) };
+    let walked = walk_in(Kind::Shape(shape), root, placed, extra, &lister, sized_at, &late)?;
     // One not gone through whole is not counted by half.
-    anyhow::ensure!(std::time::Instant::now() < until, "the folder was not counted in time");
+    anyhow::ensure!(!late(), STOPPED);
     let newest = walked.found.iter().map(|file| file.mtime / 1_000_000).max();
     Ok((walked.found.len() as u64, walked.found.iter().map(|file| file.size).sum(), newest))
 }
@@ -1672,11 +1674,12 @@ fn walk(kind: Kind, root: &Path, placed: &HashSet<PathBuf>) -> anyhow::Result<Wa
 }
 
 fn walk_with(kind: Kind, root: &Path, placed: &HashSet<PathBuf>, lister: crate::folders::Lister) -> anyhow::Result<Walked> {
-    walk_in(kind, root, placed, None, lister, found_at)
+    walk_in(kind, root, placed, None, lister, found_at, &|| false)
 }
 
 /// [`walk_with`], in a folder besides a harness's own by its rules
-/// (`extra`), each file looked at by `look`.
+/// (`extra`), each file looked at by `look`, until `stop` says so: from then
+/// on no folder is listed and no file looked at, and it is an error.
 fn walk_in(
     kind: Kind,
     root: &Path,
@@ -1684,11 +1687,18 @@ fn walk_in(
     extra: Option<&Extra>,
     lister: crate::folders::Lister,
     look: fn(Kind, &Path, &Path) -> Option<Found>,
+    stop: crate::folders::Stop,
 ) -> anyhow::Result<Walked> {
-    let walked = crate::folders::walk(root, lister).map_err(|err| anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos"))))?;
+    let walked = crate::folders::walk_until(root, lister, stop).map_err(|err| {
+        if stop() {
+            return anyhow::anyhow!(STOPPED);
+        }
+        anyhow::anyhow!(unreadable_reason(root, &err, cfg!(target_os = "macos")))
+    })?;
     let mut unreadable: Vec<(String, String)> = walked.unreadable.into_iter().map(|(dir, why)| (relative_of(root, &dir).unwrap_or_else(|| ".".to_owned()), why)).collect();
     let mut found = Vec::new();
     for entry in walked.entries.iter().filter(|entry| !placed.contains(&entry.path)) {
+        anyhow::ensure!(!stop(), STOPPED);
         match extra.map_or(Taken::Yes, |extra| extra.takes(kind, root, &entry.path)) {
             Taken::Yes => {}
             Taken::No => continue,
@@ -1857,7 +1867,7 @@ struct Indexed {
 fn index_all(sessions: &Sessions, source: &str, kind: Kind, root: &Path) -> anyhow::Result<Indexed> {
     let known = sessions.known(source)?;
     let extra = sessions.extra_of(source)?;
-    let Walked { found: on_disk, unreadable } = walk_in(kind, root, &sessions.placed(), extra.as_ref(), &crate::folders::system, found_at)?;
+    let Walked { found: on_disk, unreadable } = walk_in(kind, root, &sessions.placed(), extra.as_ref(), &crate::folders::system, found_at, &|| false)?;
     if !unreadable.is_empty() {
         let first = unreadable.first().map(|(path, why)| format!("{path}: {why}")).unwrap_or_default();
         tracing::warn!(source = %source, unreadable = unreadable.len(), first = %first, "folders or entries under a source could not be read: the sessions in them are not read");
@@ -3680,6 +3690,36 @@ mod tests {
         assert_eq!(walked.unreadable[0].0, "a");
         let _ = EntryKind::File;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A walk told to stop while it looks at the files it listed looks at no
+    /// more of them, and is an error rather than the part it found.
+    #[test]
+    fn a_walk_told_to_stop_looks_at_no_more_files() {
+        thread_local!(static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        fn look(kind: Kind, root: &Path, path: &Path) -> Option<Found> {
+            LOOKED.set(LOOKED.get() + 1);
+            sized_at(kind, root, path)
+        }
+        let dir = scratch("stopped");
+        let root = dir.join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        for n in 0..5 {
+            std::fs::write(root.join(format!("s-{n}.session.jsonl")), "{}\n").unwrap();
+        }
+        let walk = |stop: crate::folders::Stop| {
+            LOOKED.set(0);
+            walk_in(Kind::Open, &root, &HashSet::new(), None, &crate::folders::system, look, stop)
+        };
+        assert_eq!(walk(&|| false).unwrap().found.len(), 5);
+        assert_eq!(LOOKED.get(), 5);
+        let stopped = walk(&|| LOOKED.get() == 2).err().unwrap().to_string();
+        assert_eq!(stopped, STOPPED);
+        assert_eq!(LOOKED.get(), 2);
+        // Before it listed anything: said so, not as a folder macOS refuses.
+        assert_eq!(walk(&|| true).err().unwrap().to_string(), STOPPED);
+        assert_eq!(LOOKED.get(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A folder under a source that does not open is counted and passed
