@@ -284,7 +284,7 @@ fn a_rescan_in_one_threads_folder_looks_at_that_thread_alone() {
     let cache = index.shared.threads.clone().unwrap();
     index.install(Root { kind: RootKind::Threads, path: threads.clone(), volume_id: None }, &[]);
     index.set_watched(vec![threads.clone()]);
-    let held = |thread: &str| cache.scan(thread, 100).unwrap().entries.len();
+    let held = |thread: &str| cache.scan(thread, 100, &crate::Beside::now()).unwrap().entries.len();
     assert_eq!((held(A), held(B)), (1, 1));
     write(&threads.join(A).join("two.md"), "2");
     write(&threads.join(B).join("two.md"), "2");
@@ -622,6 +622,35 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
 /// open, on and off), are started again after a pause, never one upon another,
 /// however often it is asked meanwhile; and once they can, what was asked for is
 /// found. An index let go of meanwhile ends.
+#[test]
+fn a_walk_that_could_not_tell_what_is_mounted_is_started_again_as_its_pause_ends() {
+    let home = scratch("blind-wake", line!());
+    let index = index_of(&home, None, 1_000);
+    let (blind, walks) = (&index.shared.blind.0, &index.shared.blind.1);
+    blind.store(true, Ordering::Release);
+    let next = |after: usize| {
+        let began = Instant::now();
+        while walks.load(Ordering::Acquire) <= after {
+            assert!(began.elapsed() < Duration::from_secs(30), "walked again");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Instant::now()
+    };
+    // Asked just before the pause ends, the planner has only begun to wait: not
+    // told that it ended, it looks again nearly a whole tick after. (The best of
+    // a few: a busy machine is late.)
+    let soon = (0..5).any(|_| {
+        index.note(&[], true);
+        let began = next(walks.load(Ordering::Acquire));
+        std::thread::sleep(TICK * 9 / 10);
+        index.note(&[], true);
+        next(walks.load(Ordering::Acquire)).duration_since(began) < TICK * 3 / 2
+    });
+    assert!(soon, "as the pause ends");
+    drop(index);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_walk_that_cannot_tell_what_is_mounted_is_started_again_after_a_pause() {
     let home = scratch("blind", line!());

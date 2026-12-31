@@ -3084,8 +3084,9 @@ fn a_quick_find_waits_for_no_mounts_that_cannot_be_looked_up() {
 }
 
 /// What changed lately in a thread's folder names nothing mounted there from a
-/// folder that is never read, though it was looked at before that was mounted;
-/// a project mounted there it does. Where what is mounted cannot be looked up, it
+/// folder that is never read, nor a link to where such is mounted, though it was
+/// looked at before that was mounted; and nothing of it once it is no longer. A
+/// project mounted there it does name. Where what is mounted cannot be looked up, it
 /// says so, and names nothing.
 #[cfg(target_os = "linux")]
 #[test]
@@ -3102,6 +3103,9 @@ fn what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_fol
     put(&lent.join("before.txt"), "own");
     put(&one, "own");
     bind(&project, &kept.own.join("project"));
+    let led = dir.join("disk/led");
+    put(&led.join("plain.txt"), "plain");
+    std::os::unix::fs::symlink(&led, kept.own.join("leads")).unwrap();
     // As the node has it, and by a link to it.
     std::os::unix::fs::symlink(&data, dir.join("linked")).unwrap();
     for threads in [kept.threads.clone(), dir.join("linked/threads")] {
@@ -3114,6 +3118,7 @@ fn what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_fol
             assert_eq!((groups.error, files.error.clone()), (None, None));
             let [group] = groups.threads.as_slice() else { panic!("{:?}", groups.threads) };
             assert_eq!(group.total_entries as usize, group.entries.len(), "counts only what it names");
+            assert!(group.entries.iter().all(|entry| entry.name != "one.txt" || entry.size == 3), "its own, not what was mounted on it: {:?}", group.entries);
             let mut names: Vec<String> = group.entries.iter().map(|entry| entry.name.clone()).collect();
             names.sort();
             let mut files: Vec<String> = files.files.iter().map(|file| file.name.clone()).collect();
@@ -3124,8 +3129,14 @@ fn what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_fol
         for name in ["before.txt", "one.txt", "ok.txt", "project.txt"] {
             assert!(names.iter().any(|had| had == name) && files.iter().any(|had| had == name), "{name}: {names:?} {files:?}");
         }
-        assert!(names.iter().any(|name| name == "lent"));
+        assert!(names.iter().any(|name| name == "lent") && names.iter().any(|name| name == "leads"), "{names:?}");
+        // Kept, with what is shut of it, for each order that finds the same
+        // mounts.
+        let look = || cache.scan(WALL_OPEN, recent::PER_THREAD_SCAN, &Beside::now()).unwrap();
+        let before = look();
+        assert!(Arc::ptr_eq(&before, &look()), "not looked at again");
         bind(&kept.home.join(".aws/sso"), &lent);
+        assert!(!Arc::ptr_eq(&before, &look()), "looked at again");
         assert!(std::process::Command::new("mount").arg("--bind").args([&kept.home.join(".aws/credentials"), &one]).status().unwrap().success());
         for look in ["kept", "made again"] {
             let (names, files) = named();
@@ -3137,16 +3148,24 @@ fn what_changed_lately_names_nothing_never_read_that_is_mounted_in_a_threads_fol
             }
             cache.mark_all_dirty();
         }
+        assert!(named().0.iter().any(|name| name == "leads"));
+        bind(&kept.home.join(".aws/sso"), &led);
+        assert!(!named().0.iter().any(|name| name == "leads"), "it leads to what is mounted there now");
         with_no_mountinfo(|| {
             for scope in [RecentScope::Threads, RecentScope::Volumes, RecentScope::All] {
                 let page = ask(scope);
                 assert!(page.error.is_some() && page.threads.is_empty() && page.files.is_empty(), "{page:?}");
             }
         });
-        for on in [&lent, &one] {
+        for on in [&lent, &one, &led] {
             assert!(std::process::Command::new("umount").arg(on).status().unwrap().success());
         }
-        assert!(named().0.iter().any(|name| name == "one.txt"));
+        // At once: neither what was mounted, nor its size.
+        let (names, files) = named();
+        assert!(!names.iter().chain(&files).any(|name| name == "token.txt"), "{names:?} {files:?}");
+        for name in ["lent", "before.txt", "one.txt", "leads"] {
+            assert!(names.iter().any(|had| had == name), "{name}: {names:?}");
+        }
     }
 }
 

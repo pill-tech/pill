@@ -885,32 +885,37 @@ impl NeverSearched {
 /// Each place a hub's Agent-Managed folder ([`HUB_AGENT_DIR`]), or a folder or
 /// file in it, is found by a path that does not name that folder: where it is
 /// mounted, where what is mounted in it is from, and where a link at its name
-/// leads; and each of those again in a mount of the whole machine. A hub's here
-/// is one of [`names_hub_agent_keys`]'s, in Pill's data or beside a record a
-/// mount leads to, and that says of each file there whether it is one of its
-/// keys.
+/// leads; each of those again in a mount of the whole machine; and where what is
+/// mounted in any of them is from. A hub's here is one of
+/// [`names_hub_agent_keys`]'s, in Pill's data or beside a record a mount leads
+/// to, and that says of each file there whether it is one of its keys.
 fn agent_folders_elsewhere(data: &std::path::Path, at: &pill_files::Whereabouts) -> Vec<std::path::PathBuf> {
     use std::path::{Path, PathBuf};
-    let names = |path: &Path| -> Vec<PathBuf> { at.beside(path).all_names().map(Path::to_path_buf).collect() };
     let mut folders: std::collections::BTreeSet<PathBuf> = crate::drive::pill_data_roots(data, data).iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
     let is_hubs = |dir: &&Path| dir.file_name().is_some_and(is_agent_dir) && dir.parent().is_some_and(|hub| hub.join("record.db").is_file());
-    for on in at.mounts_named(is_agent_dir) {
-        for name in names(&on).iter().chain([&on]) {
-            folders.extend(name.ancestors().filter(is_hubs).map(Path::to_path_buf));
-        }
-    }
+    let mounted = at.names_of_each(at.mounts_named(is_agent_dir));
+    let above: std::collections::BTreeSet<&Path> = mounted.iter().flat_map(|name| name.ancestors()).collect();
+    folders.extend(above.into_iter().filter(is_hubs).map(Path::to_path_buf));
     let real: Vec<PathBuf> = folders.iter().filter_map(|folder| std::fs::canonicalize(folder).ok()).collect();
     folders.extend(real);
-    let mut found: std::collections::BTreeSet<PathBuf> = folders.clone();
-    for folder in &folders {
-        let there = at.beside(folder);
-        found.extend(there.mounts_of());
-        found.extend(there.mounts_inside());
+    let of = at.mounts_of_each(&folders.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    // Each by its other names too: `mounts_of_each` leaves out what is mounted
+    // there only with the whole machine, or a folder it is in
+    // (`mount --rbind / /host`).
+    let mut found = at.names_of_each(folders.into_iter().chain(of));
+    // What is mounted in one of them, by whichever name, is refused by a read
+    // where it is from too, for a hub in Pill's data; and so on, in that. And
+    // where a folder of it is mounted: `mounts_of_each` leaves those out above
+    // for one that holds the very place it is mounted on.
+    let mut inside = std::collections::HashSet::new();
+    loop {
+        let more: Vec<PathBuf> = at.mounts_inside_each(found.iter().map(PathBuf::as_path)).into_iter().filter(|on| inside.insert(on.clone())).collect();
+        if more.is_empty() {
+            break;
+        }
+        let of = at.mounts_of_each(&more.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+        found.extend(at.names_of_each(more.into_iter().chain(of)));
     }
-    // Each by its other names too: `mounts_of` leaves out what is mounted there
-    // only with the whole machine, or a folder it is in (`mount --rbind / /host`).
-    let others: Vec<PathBuf> = found.iter().flat_map(|path| names(path)).collect();
-    found.extend(others);
     found.into_iter().filter(|path| !path.iter().any(is_agent_dir)).collect()
 }
 
@@ -2508,8 +2513,11 @@ mod never_read_by_mounts_tests {
     /// where it, a folder or a file in it is mounted, where a disk mounted in it
     /// is from, in an overlay made of it, and where a link at its name leads; and
     /// by each of those in a mount of a folder they are in, or of the whole
-    /// machine, with all that is mounted there (`mount --rbind`). A folder of that
-    /// name that is no hub's is searched, by any path.
+    /// machine, with all that is mounted there (`mount --rbind`). Nor what is
+    /// mounted in one of those alone, there or where that is from, for the hub in
+    /// Pill's data: no read tells it. For one known by its record alone a read
+    /// does, and so does a search. A folder of that name that is no hub's is
+    /// searched, by any path.
     #[test]
     fn no_search_finds_the_hubs_keys_by_a_path_that_does_not_name_their_folder() {
         const NAME: &str = "files::never_read_by_mounts_tests::no_search_finds_the_hubs_keys_by_a_path_that_does_not_name_their_folder";
@@ -2546,8 +2554,28 @@ mod never_read_by_mounts_tests {
             let made = |of: &str| disk.join(format!("made-{n}")).join(of);
             let script = format!("{OVERLAY}ovl \"$@\"");
             assert!(std::process::Command::new("sh").args(["-ec", &script, "sh"]).args([&keys.join(project), &made("upper"), &made("work"), &on("over")]).status().unwrap().success());
+            // In another mount of it alone, by either path.
+            let nested = disk.join(format!("nested-{n}"));
+            put(&nested.join("x/deep-key"));
+            bind(&keys.join(project), &on("apart"));
+            bind(&nested, &on("apart").join("nested"));
+            assert!(!keys.join(project).join("nested/x").exists());
+            for there in [&nested, &on("apart").join("nested")] {
+                assert_eq!(names_hub_agent_keys(&data, &named(&there.join("x/deep-key"))), n == 0, "in Pill's data, by whose folder it is; else by its name: {}", there.display());
+            }
+            if n == 0 {
+                folders.extend([nested, on("apart")]);
+            }
             folders.extend(["whole", "project", "inside", "file", "lent", "over"].map(on).into_iter().chain([from]));
         }
+        // The folder that hub is in, mounted in its keys': so is a folder of it,
+        // where that is mounted.
+        let (around, within) = (machine.join("srv"), at.join("within"));
+        put(&around.join("x/deep-key"));
+        bind(&around, &away.join(HUB_AGENT_DIR).join("prj_01JD0000000000000000000003"));
+        bind(&around.join("x"), &within);
+        assert!(names_hub_agent_keys(&data, &named(&within.join("deep-key"))), "a read refuses it, or this proves nothing");
+        folders.extend([around.join("x"), within]);
         // The hub's folder a link to elsewhere.
         let linked = machine.join("var/linked");
         put(&linked.join(project).join("a/b/deep-key"));
@@ -2580,6 +2608,10 @@ mod never_read_by_mounts_tests {
                 let found = searched(&never, folder, query, what);
                 assert!(found.is_empty(), "{query} in {}: {found:?}", folder.display());
             }
+        }
+        // As a read says it of each, where it is the other hub's.
+        for path in [at.join("apart-1"), disk.join("nested-1")].iter().flat_map(|folder| walked(folder)) {
+            assert_eq!(never.holds(&path, &std::fs::metadata(&path).unwrap()), names_hub_agent_keys(&data, &named(&path)), "{}", path.display());
         }
         for folder in [&fine, &at.join("fine"), &again.join("fine"), &in_host(&fine), &in_host(&at.join("fine"))] {
             assert_eq!(searched(&never, folder, SAID, SearchWhat::Contents), [format!("{project}/a/b/deep-key")], "{}", folder.display());

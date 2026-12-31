@@ -694,6 +694,31 @@ struct Root {
     id: std::cell::OnceCell<Option<FolderId>>,
 }
 
+/// What was mounted, and which layers were found of it, as one look had it
+/// ([`Beside::table`]): what is told by that is so by any look that has the
+/// same. Kept, it keeps none of that itself.
+#[derive(Clone, Default)]
+struct Table {
+    #[cfg(target_os = "linux")]
+    known: std::sync::Weak<Known>,
+    #[cfg(target_os = "linux")]
+    layers: std::sync::Weak<Layers>,
+}
+
+impl Table {
+    fn is(&self, other: &Table) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.known.ptr_eq(&other.known) && self.layers.ptr_eq(&other.layers)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
 impl Beside {
     fn now() -> Beside {
         #[cfg(target_os = "linux")]
@@ -721,6 +746,22 @@ impl Beside {
         #[cfg(not(target_os = "linux"))]
         {
             None
+        }
+    }
+
+    /// What this look had, to tell whether a later one has the same: none where
+    /// it could not be looked up ([`Beside::unread`]).
+    fn table(&self) -> Option<Table> {
+        if self.unread().is_some() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Some(Table { known: Arc::downgrade(&self.mounts.known), layers: Arc::downgrade(self.mounts.layers()) })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Some(Table::default())
         }
     }
 
@@ -1117,13 +1158,45 @@ impl Whereabouts {
     /// Where something is mounted below this folder, by its path: what goes
     /// with it when it is moved.
     pub fn mounts_inside(&self) -> Vec<PathBuf> {
+        self.mounts_inside_each([self.path.as_path()])
+    }
+
+    /// Where something is mounted below any of `folders`, as
+    /// [`Whereabouts::mounts_inside`] says it of each: looked through once,
+    /// however many they are.
+    pub fn mounts_inside_each<'a>(&self, folders: impl IntoIterator<Item = &'a Path>) -> Vec<PathBuf> {
         #[cfg(target_os = "linux")]
         {
-            self.look.mounts.seen().values().flatten().map(|(on, _)| on).filter(|on| **on != self.path && on.starts_with(&self.path)).cloned().collect()
+            let folders: std::collections::HashSet<&Path> = folders.into_iter().collect();
+            let inside = |on: &&PathBuf| on.ancestors().skip(1).any(|above| folders.contains(above));
+            self.look.mounts.seen().values().flatten().map(|(on, _)| on).filter(inside).cloned().collect()
         }
         #[cfg(not(target_os = "linux"))]
         {
+            let _ = folders;
             Vec::new()
+        }
+    }
+
+    /// Each of `places` (resolved), and every other path that leads to one of
+    /// them ([`Whereabouts::all_names`]). Those that lie at one place have the
+    /// same names, and are asked of once: a folder may be mounted at hundreds.
+    pub fn names_of_each(&self, places: impl IntoIterator<Item = PathBuf>) -> std::collections::BTreeSet<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = &self.look.mounts;
+            let (mut all, mut asked) = (std::collections::BTreeSet::new(), std::collections::HashSet::new());
+            for place in places {
+                if mounts.lies(&place).is_some_and(|lies| asked.insert(lies)) {
+                    all.extend(mounts.ways_to(&place).into_iter().map(|way| way.other));
+                }
+                all.insert(place);
+            }
+            all
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            places.into_iter().collect()
         }
     }
 
@@ -1151,11 +1224,18 @@ impl Whereabouts {
     /// machine is mounted, or a folder that holds the very place it is mounted
     /// on ([`Mounts::wide`]).
     pub fn mounts_of(&self) -> Vec<PathBuf> {
+        self.mounts_of_each(&[self.path.as_path()])
+    }
+
+    /// Where any of `folders` is mounted, or a folder in it, as
+    /// [`Whereabouts::mounts_of`] says it of each: looked through once, however
+    /// many they are.
+    pub fn mounts_of_each(&self, folders: &[&Path]) -> Vec<PathBuf> {
         #[cfg(target_os = "linux")]
         {
             let mounts = &self.look.mounts;
-            let inside = self.mounts_inside().into_iter().filter_map(|on| Some((mounts.lies(&on)?, on))).filter(|(lies, on)| !mounts.says_nothing(lies, on));
-            let moved: std::collections::BTreeSet<Lies> = self.lies().cloned().into_iter().chain(inside.map(|(lies, _)| lies)).collect();
+            let inside = self.mounts_inside_each(folders.iter().copied()).into_iter().filter_map(|on| Some((mounts.lies(&on)?, on))).filter(|(lies, on)| !mounts.says_nothing(lies, on));
+            let moved: std::collections::BTreeSet<Lies> = folders.iter().filter_map(|folder| mounts.lies(folder)).chain(inside.map(|(lies, _)| lies)).collect();
             let held: std::collections::BTreeSet<Told> = moved.iter().flat_map(|lies| mounts.holds(lies)).collect();
             // What is mounted there is judged by what of the folder moved it
             // is, never by another layer of an overlay's: one made over the
@@ -1167,7 +1247,10 @@ impl Whereabouts {
             mounts.seen().iter().flat_map(|(disk, seen)| seen.iter().filter(move |(on, root)| of(on, disk, root))).map(|(on, _)| on.clone()).collect()
         }
         #[cfg(not(target_os = "linux"))]
-        Vec::new()
+        {
+            let _ = folders;
+            Vec::new()
+        }
     }
 
     /// Where this place itself lies.
@@ -1544,7 +1627,7 @@ type Seen = std::collections::HashMap<String, Vec<(PathBuf, PathBuf)>>;
 /// The overlays mounted, and where the layers each is made of lie: those that
 /// are mounted where they can be reached too.
 #[cfg(target_os = "linux")]
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Layers {
     /// Every one that may be: by these a place is held.
     all: Links,
@@ -1555,7 +1638,7 @@ struct Layers {
 
 /// Overlays and layers, each by the other.
 #[cfg(target_os = "linux")]
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Links {
     /// By an overlay's disk: its layers.
     of: std::collections::HashMap<String, Vec<Lies>>,
@@ -1835,7 +1918,11 @@ impl Mounts {
         match answer {
             Answer::Told => self.known.layers.get_or_init(|| layers).clone(),
             Answer::Denied => {
-                *denied() = Some((Instant::now(), layers.clone()));
+                let mut denied = denied();
+                // (The very ones from before, where they are alike: what was told
+                // by those is so still, [`Table`].)
+                let layers = denied.take().map(|(_, before)| before).filter(|before| *before == layers).unwrap_or(layers);
+                *denied = Some((Instant::now(), layers.clone()));
                 layers
             }
             // (It is made again by the next order.)
@@ -1916,10 +2003,8 @@ impl Mounts {
             // mounted since (a new `/run`).
             Some(_) if !far => match resolve(&name) {
                 Ok(real) => (real == name, Answer::Told),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, Answer::Told),
-                // (Not for this user to look at: taken for there.)
-                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => (true, Answer::Told),
-                Err(_) => (true, Answer::Failed),
+                // (Not for this user to look at, or not for now: taken for there.)
+                Err(err) => (err.kind() != std::io::ErrorKind::NotFound, Answer::of(&err)),
             },
             _ => (true, Answer::Told),
         };
@@ -5751,6 +5836,9 @@ mod whereabouts_tests {
             *at = at.checked_sub(DENIED_KEPT).unwrap();
         };
         past();
+        assert!(Arc::ptr_eq(&layers, &order().layers_kept(said(denied, denied))), "the very ones, where they are alike");
+        assert!(looks.get() > before, "though looked for again");
+        past();
         // One that failed for now is not kept, whatever the other said.
         let failed = order().layers_kept(said(denied, Some(ErrorKind::TimedOut)));
         assert!(looks.get() > before && !Arc::ptr_eq(&layers, &failed));
@@ -5760,6 +5848,58 @@ mod whereabouts_tests {
         past();
         let told = order().layers_kept(said(None, None));
         assert!(!Arc::ptr_eq(&again, &told) && Arc::ptr_eq(&told, &order().layers_kept(said(denied, denied))), "kept once each is answered");
+    }
+
+    /// So too a layer named by way of the overlay itself, on a disk that is
+    /// mounted there: one not for this user to look at is taken for there, for a
+    /// moment.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_in_the_overlay_that_may_not_be_looked_at_is_looked_for_again() {
+        use std::io::ErrorKind;
+        const MOUNTS: &str = "30 1 0:40 / / rw - overlay overlay rw,lowerdir=/low,upperdir=/vol/up\n\
+             31 30 8:2 / /vol rw - ext4 /dev/b rw\n";
+        let said = |up: Option<ErrorKind>| move |path: &Path| up.filter(|_| path == Path::new("/vol/up")).map_or_else(|| Ok(path.to_path_buf()), |failed| Err(failed.into()));
+        for (up, there, answer) in [(None, true, Answer::Told), (Some(ErrorKind::NotFound), false, Answer::Told), (Some(ErrorKind::PermissionDenied), true, Answer::Denied), (Some(ErrorKind::TimedOut), true, Answer::Failed)] {
+            let mounts = Mounts::read(MOUNTS.as_bytes());
+            let (given, was) = mounts.given(Path::new("/vol/up"), &"0:40".to_owned(), said(up));
+            assert_eq!((!given.gone, was), (there, answer), "{up:?}");
+            assert_eq!(mounts.layers_looked_for(said(up)).1, answer, "{up:?}");
+            mounts.layers_kept(said(up));
+            assert_eq!((mounts.known.layers.get().is_some(), mounts.known.denied.lock().unwrap().is_some()), (answer == Answer::Told, answer == Answer::Denied), "{up:?}");
+        }
+    }
+
+    /// What is asked of many places at once is what is said of each: by the
+    /// mounts of one folder, of what is in it, and of a disk mounted in it, in
+    /// the whole machine mounted again and in an overlay made of it too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn many_places_asked_of_at_once_are_told_of_as_each_is() {
+        use std::collections::BTreeSet;
+        let mut text = "30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 8:2 / /hub/keys/lent rw - ext4 /dev/b rw\n32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/hub/keys/one,upperdir=/up\n40 30 8:1 / /host rw - ext4 /dev/a rw\n".to_owned();
+        for n in 0..20 {
+            let from = ["/hub/keys", "/hub/keys/one", "/hub", "/other"][n % 4];
+            for (up, top) in [(30, ""), (40, "/host")] {
+                text += &format!("{} {up} 8:1 {from} {top}/at/{n} rw - ext4 /dev/a rw\n", 100 + 2 * n + usize::from(up == 40));
+            }
+        }
+        text += "200 100 8:2 /sub /at/0/deep rw - ext4 /dev/b rw\n";
+        let here = place(&text, "/");
+        let mounted: Vec<PathBuf> = here.look.mounts.known.on.keys().cloned().collect();
+        let more = ["/hub/keys", "/hub", "/hub/keys/one/a", "/ov/a", "/at/0/deep/x", "/hub/keys/lent/sub", "/none"].map(PathBuf::from);
+        let all: Vec<PathBuf> = mounted.into_iter().chain(more).collect();
+        assert!(all.len() > 45, "{}", all.len());
+        // (All of them, then each few: what one says, another may too.)
+        for places in std::iter::once(all.as_slice()).chain(all.chunks(3)) {
+            let each = |of: &dyn Fn(&Whereabouts) -> Vec<PathBuf>| places.iter().flat_map(|path| of(&here.beside(path))).collect::<BTreeSet<_>>();
+            let paths: Vec<&Path> = places.iter().map(PathBuf::as_path).collect();
+            let names = each(&|at| at.all_names().chain([at.path()]).map(Path::to_path_buf).collect());
+            assert_eq!(here.names_of_each(places.to_vec()), names, "{places:?}");
+            assert_eq!(here.mounts_inside_each(paths.iter().copied()).into_iter().collect::<BTreeSet<_>>(), each(&Whereabouts::mounts_inside), "{places:?}");
+            assert_eq!(here.mounts_of_each(&paths).into_iter().collect::<BTreeSet<_>>(), each(&Whereabouts::mounts_of), "{places:?}");
+        }
+        assert!(here.names_of_each([PathBuf::from("/at/0")]).contains(Path::new("/host/at/4")), "of the same folder");
     }
 
     /// Overlays' layers are looked for once for all the orders that find the

@@ -1132,6 +1132,9 @@ fn refresh(shared: &Arc<Shared>, state: &mut State, in_use: bool) {
                 if marked.0 || marked.1 {
                     state.nudged += 1;
                 }
+                // (Now, not at the planner's own next look, up to a pause later.)
+                drop(state);
+                shared_for.wake.notify_all();
                 return;
             }
             match (segment.root.kind, &cache) {
@@ -1232,10 +1235,9 @@ fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Pat
 /// when asked), secrets never, nor what is never read that is mounted in one.
 fn fill_threads(segment: &Segment, cache: &ThreadCache, budget: usize, look: &crate::Beside) {
     let mut fill = Filler::new(segment, budget);
-    let shut = cache.shut(look);
     let newest = cache.newest(THREADS_SCANNED);
-    'all: for scan in cache.scans(&newest, budget) {
-        for entry in scan.entries.iter().filter(|entry| !shut(Path::new(&entry.path))) {
+    'all: for scan in cache.scans(&newest, budget, look) {
+        for entry in &scan.entries {
             let name_at = entry.path.len() - entry.name.len();
             if !fill.push(&entry.path, name_at, entry.kind == HitKind::Folder, entry.hidden, entry.size, entry.modified) {
                 break 'all;

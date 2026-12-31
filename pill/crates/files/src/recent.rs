@@ -11,8 +11,9 @@
 //! threads agents work in now are never crowded out by old ones. Each
 //! thread's look is kept ([`ThreadCache`]) and trusted for a moment, then
 //! checked by the times its folders last changed: only a thread that changed
-//! is looked at again. Git's folder, build output and anything that holds
-//! secrets are never listed; dot names only when asked.
+//! is looked at again, or all of them once what is mounted did. Git's folder,
+//! build output and anything that holds secrets are never listed; dot names
+//! only when asked.
 //!
 //! Which threads a caller may see is the hub's to say: it names them
 //! (`RecentFiles::threads`) and drops any other before it answers.
@@ -97,6 +98,9 @@ type DirTimes = Vec<(PathBuf, Option<SystemTime>)>;
 /// A thread's look, kept.
 struct Kept {
     scan: Arc<ThreadScan>,
+    /// What was mounted then: what the folder held, and what of it is never
+    /// read for where it lies, is so while that is.
+    by: crate::Table,
     /// The folders it read, with when each last changed then.
     dirs: DirTimes,
     scanned: Instant,
@@ -107,7 +111,8 @@ struct Kept {
 
 /// Threads' own folders on a node, each looked at once and kept: looked at
 /// again only when it changed (its folders' times, or the node's watcher
-/// saying so), or a minute passed.
+/// saying so), when what is mounted did (no folder's time tells that), or a
+/// minute passed.
 pub struct ThreadCache {
     root: PathBuf,
     kept: Mutex<HashMap<String, Kept>>,
@@ -215,15 +220,19 @@ impl ThreadCache {
         pill_proto::ThreadId::parse(thread).ok().map(|_| thread.to_owned())
     }
 
-    /// `thread`'s folder, looked at, or as kept when nothing changed. `None`
-    /// for no thread's folder (a name that is no thread's, a link, a file).
-    pub fn scan(&self, thread: &str, most: usize) -> Option<Arc<ThreadScan>> {
+    /// `thread`'s folder, looked at, or as kept when nothing changed, with
+    /// none of what is never read for where it lies: what is mounted in it from
+    /// a folder that is ([`crate::Beside::shut`]). `None` for no thread's folder
+    /// (a name that is no thread's, a link, a file), and where what is mounted
+    /// could not be looked up (`look`, made before this).
+    pub(crate) fn scan(&self, thread: &str, most: usize, look: &crate::Beside) -> Option<Arc<ThreadScan>> {
         pill_proto::ThreadId::parse(thread).ok()?;
+        let by = look.table()?;
         let now = Instant::now();
         let held = {
             let mut kept = self.kept();
             kept.retain(|_, k| now.saturating_duration_since(k.used) < UNUSED);
-            kept.get_mut(thread).map(|k| {
+            kept.get_mut(thread).filter(|k| k.by.is(&by)).map(|k| {
                 k.used = now;
                 (k.scan.clone(), k.dirs.clone(), k.scanned, k.checked, k.dirty)
             })
@@ -250,40 +259,16 @@ impl ThreadCache {
             self.kept().remove(thread);
             return None;
         }
-        let (entries, cut, dirs) = scan_one(&folder, most);
+        let (entries, cut, dirs) = scan_one(&Own { real: crate::canonical(&folder).unwrap_or_else(|_| folder.clone()), folder: &folder, look }, most);
         let scan = Arc::new(ThreadScan { thread: thread.to_owned(), folder, entries, cut });
-        self.kept().insert(thread.to_owned(), Kept { scan: scan.clone(), dirs, scanned: now, checked: now, used: now, dirty: false });
+        self.kept().insert(thread.to_owned(), Kept { scan: scan.clone(), by, dirs, scanned: now, checked: now, used: now, dirty: false });
         Some(scan)
     }
 
-    /// Whether an entry of a look, by its path, is never read for where it
-    /// lies: what is mounted in a thread's folder from one that is
-    /// ([`crate::Beside::shut`]). Asked each time a look is said, never kept with
-    /// it: no folder's time tells that something was mounted in it.
-    pub(crate) fn shut<'a>(&'a self, look: &'a crate::Beside) -> impl Fn(&Path) -> bool + 'a {
-        // (What is mounted is told by resolved paths.)
-        let real = crate::canonical(&self.root).unwrap_or_else(|_| self.root.clone());
-        move |path| {
-            let Ok(rest) = path.strip_prefix(&self.root) else { return look.shut(path, None) };
-            let own = rest.components().next().map(|thread| real.join(thread));
-            look.shut(&real.join(rest), own.as_deref())
-        }
-    }
-
-    /// [`ThreadCache::scans`], with none of what is [`ThreadCache::shut`].
-    fn open_scans(&self, threads: &[String], total: usize, look: &crate::Beside) -> Vec<Arc<ThreadScan>> {
-        let shut = self.shut(look);
-        let open = |scan: Arc<ThreadScan>| {
-            let kept: Vec<Scanned> = scan.entries.iter().filter(|entry| !shut(Path::new(&entry.path))).cloned().collect();
-            if kept.len() == scan.entries.len() { scan } else { Arc::new(ThreadScan { entries: kept, ..(*scan).clone() }) }
-        };
-        self.scans(threads, total).into_iter().map(open).collect()
-    }
-
-    /// The folders of `threads`, in that order, each to [`PER_THREAD_SCAN`]
-    /// entries, until `total` entries in all: those past it are left out,
-    /// never the first named.
-    pub fn scans(&self, threads: &[String], total: usize) -> Vec<Arc<ThreadScan>> {
+    /// The folders of `threads`, in that order, each as [`ThreadCache::scan`]
+    /// says it, to [`PER_THREAD_SCAN`] entries, until `total` entries in all:
+    /// those past it are left out, never the first named.
+    pub(crate) fn scans(&self, threads: &[String], total: usize, look: &crate::Beside) -> Vec<Arc<ThreadScan>> {
         let mut seen: HashSet<&str> = HashSet::new();
         let mut left = total;
         let mut out = Vec::new();
@@ -294,7 +279,7 @@ impl ThreadCache {
             if !seen.insert(thread.as_str()) {
                 continue;
             }
-            if let Some(scan) = self.scan(thread, PER_THREAD_SCAN) {
+            if let Some(scan) = self.scan(thread, PER_THREAD_SCAN, look) {
                 left = left.saturating_sub(scan.entries.len());
                 out.push(scan);
             }
@@ -312,7 +297,7 @@ pub fn scan_threads(threads: &Path, only: Option<&[String]>, include_hidden: boo
         Some(only) => only.to_vec(),
         None => cache.newest(THREADS_SCANNED),
     };
-    cache.open_scans(&names, TOTAL_SCAN, &crate::Beside::now()).into_iter().map(|scan| visible(&scan, include_hidden)).collect()
+    cache.scans(&names, TOTAL_SCAN, &crate::Beside::now()).iter().map(|scan| visible(scan, include_hidden)).collect()
 }
 
 /// A thread's look with its dot names left out, unless asked for.
@@ -320,29 +305,49 @@ fn visible(scan: &ThreadScan, include_hidden: bool) -> ThreadScan {
     ThreadScan { entries: scan.entries.iter().filter(|e| include_hidden || !e.hidden).cloned().collect(), ..scan.clone() }
 }
 
+/// A thread's own folder, for one look at it.
+struct Own<'a> {
+    folder: &'a Path,
+    /// As it is resolved: what is mounted is told by that.
+    real: PathBuf,
+    look: &'a crate::Beside,
+}
+
+impl Own<'_> {
+    /// Whether what is at `path`, `rest` below the folder, is never read for
+    /// where it lies, or a link that leads to such or to a secret. A link is
+    /// held to where it leads as the thread's own folder holds it: one to
+    /// elsewhere inside that folder is listed as `files.list` lists it, one out
+    /// of it never to a secret or Pill's own state.
+    fn shuts(&self, path: &Path, rest: &Path, link: bool) -> bool {
+        self.look.shut(&self.real.join(rest), Some(&self.real)) || (link && crate::leads_to_secret_beside(path, Some(self.folder), self.look))
+    }
+}
+
 /// One thread's folder: its entries and those one folder down (dot names
 /// included, said hidden), with the folders read and when each last
 /// changed.
-fn scan_one(folder: &Path, most: usize) -> (Vec<Scanned>, bool, DirTimes) {
+fn scan_one(own: &Own, most: usize) -> (Vec<Scanned>, bool, DirTimes) {
+    let folder = own.folder;
     let mut out: Vec<Scanned> = Vec::new();
     let mut deeper: Vec<(PathBuf, bool)> = Vec::new();
     let mut dirs = vec![(folder.to_path_buf(), std::fs::metadata(folder).and_then(|m| m.modified()).ok())];
-    let mut cut = list_into(folder, folder, false, most, &mut out, Some(&mut deeper));
+    let mut cut = list_into(own, folder, false, most, &mut out, Some(&mut deeper));
     for (dir, hidden) in deeper {
         if out.len() >= most {
             cut = true;
             break;
         }
         dirs.push((dir.clone(), std::fs::metadata(&dir).and_then(|m| m.modified()).ok()));
-        cut |= list_into(folder, &dir, hidden, most, &mut out, None);
+        cut |= list_into(own, &dir, hidden, most, &mut out, None);
     }
     (out, cut, dirs)
 }
 
-/// The entries of `dir` (inside the thread's `folder`) into `out`, up to
+/// The entries of `dir` (inside the thread's `own` folder) into `out`, up to
 /// `most` in all; folders to look into next into `deeper`. Whether it
 /// stopped at its most.
-fn list_into(folder: &Path, dir: &Path, hidden_above: bool, most: usize, out: &mut Vec<Scanned>, mut deeper: Option<&mut Vec<(PathBuf, bool)>>) -> bool {
+fn list_into(own: &Own, dir: &Path, hidden_above: bool, most: usize, out: &mut Vec<Scanned>, mut deeper: Option<&mut Vec<(PathBuf, bool)>>) -> bool {
     let Ok(read) = std::fs::read_dir(dir) else { return false };
     for entry in read.flatten() {
         if out.len() >= most {
@@ -356,11 +361,8 @@ fn list_into(folder: &Path, dir: &Path, hidden_above: bool, most: usize, out: &m
             continue;
         }
         let hidden = hidden_above || name.starts_with('.');
-        let rest = path.strip_prefix(folder).map(|rest| rest.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-        // A link is held to where it leads as the thread's own folder holds it:
-        // one to elsewhere inside that folder is listed as `files.list` lists
-        // it, one out of it never to a secret or Pill's own state.
-        if secret_name(&name) || pill_proto::path_is_secret(&rest) || (kind.is_symlink() && crate::leads_to_secret_in(&path, Some(folder))) {
+        let rest = path.strip_prefix(own.folder).unwrap_or(Path::new(""));
+        if secret_name(&name) || pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")) || own.shuts(&path, rest, kind.is_symlink()) {
             continue;
         }
         let meta = if kind.is_symlink() { None } else { entry.metadata().ok() };
@@ -443,7 +445,7 @@ pub fn recent(order: &RecentFiles, cache: Option<&ThreadCache>, index: Option<&c
             if let Err(why) = look.looked(&cache.root().to_string_lossy()) {
                 return RecentFilesPage { error: Some(why), ..page };
             }
-            cache.open_scans(&names, TOTAL_SCAN, &look)
+            cache.scans(&names, TOTAL_SCAN, &look)
         }
         None => Vec::new(),
     };
@@ -595,7 +597,7 @@ mod tests {
         assert_eq!(newest.len(), 60);
         assert_eq!(newest[0], thread(59), "{:?}", &newest[..5]);
         // A budget of 100 entries: the ten newest threads, whole.
-        let scans = cache.scans(&newest, 100);
+        let scans = cache.scans(&newest, 100, &crate::Beside::now());
         let looked: Vec<String> = scans.iter().map(|s| s.thread.clone()).collect();
         assert_eq!(looked, (50..60).rev().map(thread).collect::<Vec<_>>());
         assert!(scans.iter().all(|s| s.entries.len() == 10));
@@ -617,22 +619,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         touch(&dir.join(A).join("one.md"), "x", 0);
         let cache = ThreadCache::new(dir.clone());
-        let first = cache.scan(A, PER_THREAD_SCAN).unwrap();
+        let look = crate::Beside::now();
+        let first = cache.scan(A, PER_THREAD_SCAN, &look).unwrap();
         assert_eq!(first.entries.len(), 1);
         touch(&dir.join(A).join("two.md"), "x", 0);
         // Trusted for a moment: the same look.
-        assert!(Arc::ptr_eq(&first, &cache.scan(A, PER_THREAD_SCAN).unwrap()));
+        assert!(Arc::ptr_eq(&first, &cache.scan(A, PER_THREAD_SCAN, &look).unwrap()));
         // The watcher said so: looked at again.
         cache.mark_dirty(A);
-        assert_eq!(cache.scan(A, PER_THREAD_SCAN).unwrap().entries.len(), 2);
+        assert_eq!(cache.scan(A, PER_THREAD_SCAN, &look).unwrap().entries.len(), 2);
         // Changes lost, whose is not known: looked at again too.
         touch(&dir.join(A).join("three.md"), "x", 0);
         cache.mark_all_dirty();
-        assert_eq!(cache.scan(A, PER_THREAD_SCAN).unwrap().entries.len(), 3);
+        assert_eq!(cache.scan(A, PER_THREAD_SCAN, &look).unwrap().entries.len(), 3);
         assert_eq!(cache.thread_of(&dir.join(A).join("two.md")).as_deref(), Some(A));
         assert_eq!(cache.thread_of(&dir.join("not-a-thread").join("x")), None);
         // No thread's folder: none.
-        assert!(cache.scan("not-a-thread", PER_THREAD_SCAN).is_none());
+        assert!(cache.scan("not-a-thread", PER_THREAD_SCAN, &look).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
